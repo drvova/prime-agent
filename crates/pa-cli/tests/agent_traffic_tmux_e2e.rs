@@ -117,7 +117,7 @@ fn start(dir: &Path) -> Pane {
       (let ([siblings (filter (lambda (agent)
                                 (and (equal? (hash-try-get agent 'relationship) "sibling")
                                      (string? (hash-try-get agent 'sessionName))))
-                              (hash-ref (agent-roster) 'agents))])
+                              (hash-ref (job-list #:kind "agents") 'agents))])
         (cond
           [(pair? siblings)
            (agent-send "contract ready for review"

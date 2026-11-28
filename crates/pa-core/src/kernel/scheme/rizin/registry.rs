@@ -33,7 +33,7 @@ const NOTE_BYTES: usize = 2 * 1024;
 /// stopped reading.
 const COMMAND_BYTES: usize = 8 * 1024;
 
-/// One open session, as `rz-sessions` lists it.
+/// One open session, as `(job-list #:kind "rz")` lists it.
 struct Opened {
     session: Arc<Session>,
     target: String,

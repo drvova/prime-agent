@@ -890,7 +890,7 @@ fn print_inline_rename_rejects_sibling_collisions_and_preserves_routing() {
                 (begin (rlm-rename "alpha" #:session-id beta) "accepted a duplicate sibling name")))
 (check (string-contains? refusal "unavailable") refusal)
 (define (named row) (string-append (hash-ref row 'rlm_child_id) "=" (hash-ref row 'session_name)))
-(check (equal? (sort (map named (agent-roster #:children #t)) string<?)
+(check (equal? (sort (map named (job-list #:kind "agents" #:children #t)) string<?)
                (sort (list (string-append (hash-ref alpha 'rlm_child_id) "=alpha")
                            (string-append (hash-ref beta 'rlm_child_id) "=beta"))
                      string<?))
@@ -962,7 +962,7 @@ fn print_inline_delete_cancels_an_executing_child_and_removes_it() {
     [else (error "the child never started its command")]))
 (define deleted (job-cancel child #:delete #t))
 (unless (equal? (hash-ref deleted 'status) "cancelled") (error (to-string deleted)))
-(unless (null? (agent-roster #:children #t)) (error "the deleted child is still listed"))
+(unless (null? (job-list #:kind "agents" #:children #t)) (error "the deleted child is still listed"))
 (define refusal
   (with-handler (lambda (e) (to-string e))
                 (begin (job-status (list child)) "the deleted child remained collectable")))

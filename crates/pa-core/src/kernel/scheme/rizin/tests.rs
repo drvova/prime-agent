@@ -344,9 +344,11 @@ async fn the_functions_drive_rizin_over_its_pipe() {
             r#"(rz-cmd s "warnj" #:json #t)"#,
             r#"(rz-cmd s "nul" #:json #t)"#,
             r#"(rz-cmd s "" #:json #t)"#,
-            "(rz-sessions)",
-            "(rz-close d)",
-            "(rz-close d)",
+            r#"(job-list #:kind "rz")"#,
+            "(job-status s)",
+            "(job-cancel d)",
+            "(job-cancel d)",
+            "(job-status 2)",
             r#"(rz-cmd d "ij")"#,
             r#"(rz-cmd s "a\nb")"#,
             r#"(rz-open "/bin/app" #:args (list "x"))"#,
@@ -380,8 +382,10 @@ async fn the_functions_drive_rizin_over_its_pipe() {
                     opened(1, "/bin/app", false, true),
                     opened(2, "/bin/app", true, false),
                 ])),
+                Ok(opened(1, "/bin/app", false, true)),
                 Ok(json!(true)),
                 Ok(json!(false)),
+                Err("Error: Generic:  job-status: no rizin session 2 in this kernel".to_string()),
                 Err("Error: Generic: rz-cmd: no such session (closed, or from before a kernel restart): open one with rz-open".to_string()),
                 Err("Error: Generic: rz-cmd: a command is one line of at most 8192 bytes: join commands with `;`".to_string()),
                 Err("Error: Generic: rz-open: args needs #:debug #t".to_string()),
@@ -413,9 +417,11 @@ async fn the_functions_drive_rizin_over_its_pipe() {
     );
 }
 
-/// `rz-cmdj` runs `rz-cmd #:json #t` and tells its notice once.
+/// `rz-cmdj` runs `rz-cmd #:json #t`, `rz-sessions` lists what
+/// `(job-list #:kind "rz")` lists and `rz-close` closes as `job-cancel`
+/// does, and each tells its notice once.
 #[tokio::test(flavor = "multi_thread")]
-async fn rz_cmdj_answers_as_rz_cmd_json_and_tells_its_notice_once() {
+async fn the_rz_aliases_answer_as_their_replacements_and_tell_their_notices_once() {
     let fake = Arc::new(Fake::default());
     let kernel = provisioner(SchemeKernelOptions::default(), &fake)
         .ensure(None, None)
@@ -426,6 +432,10 @@ async fn rz_cmdj_answers_as_rz_cmd_json_and_tells_its_notice_once() {
         r#"(begin (define s (rz-open "/bin/app")) #t)"#,
         r#"(equal? (rz-cmdj s "ij") (rz-cmd s "ij" #:json #t))"#,
         r#"(equal? (rz-cmdj s "warnj") (rz-cmd s "warnj" #:json #t))"#,
+        r#"(equal? (rz-sessions) (job-list #:kind "rz"))"#,
+        r#"(equal? (rz-sessions) (job-list #:kind "rz"))"#,
+        "(equal? (rz-close s) #t)",
+        "(equal? (list (rz-close s) (job-cancel s)) (list #f #f))",
     ] {
         let result = kernel.execute(cell, NO_OPTIONS).await.unwrap();
         printed.push((
@@ -441,6 +451,14 @@ async fn rz_cmdj_answers_as_rz_cmd_json_and_tells_its_notice_once() {
             answered(""),
             answered(
                 "rz-cmdj is deprecated and goes away in the next release: use (rz-cmd session command #:json #t)\n"
+            ),
+            answered(""),
+            answered(
+                "rz-sessions is deprecated and goes away in the next release: use (job-list #:kind \"rz\")\n"
+            ),
+            answered(""),
+            answered(
+                "rz-close is deprecated and goes away in the next release: use (job-cancel session)\n"
             ),
             answered(""),
         ]
@@ -535,7 +553,11 @@ async fn a_command_ends_with_its_limit_or_its_cell_and_a_deaf_rizin_is_killed() 
         fake.hanging.notified(),
     )
     .await;
-    let usable = values(kernel.as_ref(), &[r#"(rz-cmd s "nul")"#, "(rz-sessions)"]).await;
+    let usable = values(
+        kernel.as_ref(),
+        &[r#"(rz-cmd s "nul")"#, r#"(job-list #:kind "rz")"#],
+    )
+    .await;
 
     let deaf = Arc::new(Fake {
         unheard: AtomicUsize::new(usize::MAX),
@@ -552,7 +574,7 @@ async fn a_command_ends_with_its_limit_or_its_cell_and_a_deaf_rizin_is_killed() 
             r#"(begin (define deaf (rz-open "/bin/app")) #t)"#,
             r#"(rz-cmd deaf "hang" #:timeout-ms 50)"#,
             r#"(rz-cmd deaf "ij")"#,
-            "(cadr (rz-sessions))",
+            r#"(cadr (job-list #:kind "rz"))"#,
         ],
     )
     .await;

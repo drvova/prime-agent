@@ -195,7 +195,7 @@ mod tests {
                 r#"(rlm-spawn "fix the parser" #:name "worker" #:model "p/m" #:thinking "high" #:cwd "sub" #:better #t)"#,
                 r#"(rlm-spawn "watch CI" #:name "ci" #:root #t)"#,
                 r#"(session-info "models" #:query "claude" #:limit 5.0)"#,
-                "(agent-roster #:children #t)",
+                r#"(job-list #:kind "agents" #:children #t)"#,
                 r#"(job-wait (list " reviewer " (hash 'rlm_child_id "c1")) 0.5)"#,
                 r#"(job-list #:kind "child")"#,
                 r#"(job-cancel " worker " #:delete #t)"#,
@@ -403,9 +403,9 @@ mod tests {
                 r#"(agent-send "done" #:to "parent")"#,
                 r#"(agent-send "stop" #:all #t)"#,
                 r#"(event-wait #:timeout-ms 1000 #:sender-role "child")"#,
-                "(agent-roster)",
-                r#"(agent-roster "worker")"#,
-                r#"(agent-roster "worker" #:recent #t #:limit 3)"#,
+                r#"(job-list #:kind "agents")"#,
+                r#"(job-list "worker" #:kind "agents")"#,
+                r#"(job-list "worker" #:kind "agents" #:recent #t #:limit 3)"#,
             ],
         )
         .await;
