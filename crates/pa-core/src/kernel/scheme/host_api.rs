@@ -199,7 +199,7 @@ mod tests {
                 r#"(job-list #:kind "child")"#,
                 r#"(job-cancel " worker " #:delete #t)"#,
                 r#"(job-cancel (hash 'rlm_child_id "c1"))"#,
-                r#"(rlm-rename "renamed" #:session-id "s1")"#,
+                r#"(session-info "name" "renamed" #:session-id "s1")"#,
                 r#"(rlm-progress-note "half done")"#,
                 "(end-turn)",
                 "(rlm-reload)",
@@ -592,7 +592,7 @@ mod tests {
                 r#"(session-info "usage" #:refresh #t)"#,
                 r#"(checkpoint "before refactor")"#,
                 "(checkpoint #:list #t)",
-                r#"(checkpoint-restore "cp-1")"#,
+                r#"(checkpoint #:restore "cp-1")"#,
                 r#"(event-define "ci" #f #:kind "schedule" #:prompt "check CI" #:timer (hash 'every 1800))"#,
                 r#"(event-list #:kind "schedule" #:include-inactive #t)"#,
                 r#"(event-remove "job-1" #:kind "schedule")"#,
@@ -791,6 +791,11 @@ mod tests {
                 r#"(output-read "out:0123456789" #:grep "x" #:tail 3)"#,
                 r#"(output-read "out:0123456789" #:context 1)"#,
                 r#"(checkpoint "before" #:list #t)"#,
+                r#"(checkpoint "before" #:restore "cp-1")"#,
+                r#"(checkpoint #:list #t #:restore "cp-1")"#,
+                r#"(session-info "name")"#,
+                r#"(session-info "id" #:session-id "s1")"#,
+                r#"(job-status "c1" #:kind "cell" #:diff #t)"#,
             ],
         )
         .await;
@@ -806,6 +811,11 @@ mod tests {
                     Err("Error: Generic:  output-read: #:grep takes no #:start, #:lines, #:tail or #:info".to_string()),
                     Err("Error: Generic:  output-read: #:context and #:max-matches apply with #:grep only".to_string()),
                     Err("Error: Generic:  checkpoint: #:list takes no label".to_string()),
+                    Err("Error: Generic:  checkpoint: #:restore takes no label or #:list".to_string()),
+                    Err("Error: Generic:  checkpoint: #:restore takes no label or #:list".to_string()),
+                    Err("Error: Generic:  session-info: the name section takes the new name".to_string()),
+                    Err("Error: Generic:  session-info: #:session-id says whom the name section renames".to_string()),
+                    Err("Error: Generic:  job-status: #:diff is for a worktree, not a cell job".to_string()),
                 ],
                 Vec::new()
             )

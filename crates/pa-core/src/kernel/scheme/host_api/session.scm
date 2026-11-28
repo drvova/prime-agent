@@ -113,20 +113,21 @@
 
 ;; Snapshot the workspace now: {id, label, created_at}. #:list #t, with no
 ;; label, takes none and returns this session's checkpoints, oldest first.
-(define (checkpoint [label #f] #:list [listing #f])
+;; #:restore id, with no label or #:list, puts the workspace back to
+;; checkpoint `id` after the user confirms: {status, restored} with status
+;; "restored", "declined", or "no_user"; it raises while the user has
+;; restoring turned off.
+(define (checkpoint [label #f] #:list [listing #f] #:restore [restore #f])
   (cond
+    [(and restore (or listing label)) (error "checkpoint: #:restore takes no label or #:list")]
     [(and listing label) (error "checkpoint: #:list takes no label")]
+    [restore
+     (let ([reply (%host-call "checkpoint.restore" (hash 'id restore 'question_id (%fresh-id)))])
+       (if (equal? (hash-ref reply 'status) "disabled")
+           (error (hash-ref reply 'message))
+           reply))]
     [listing (hash-ref (%host-call "checkpoint.list" (hash)) 'checkpoints)]
     [else (hash-ref (%host-call "checkpoint.create" (hash 'label (or label ""))) 'checkpoint)]))
-
-;; Put the workspace back to checkpoint `id` after the user confirms:
-;; {status, restored} with status "restored", "declined", or "no_user".
-;; Raises while the user has restoring turned off.
-(define (checkpoint-restore id)
-  (let ([reply (%host-call "checkpoint.restore" (hash 'id id 'question_id (%fresh-id)))])
-    (if (equal? (hash-ref reply 'status) "disabled")
-        (error (hash-ref reply 'message))
-        reply)))
 
 ;; The functions `output-read #:grep` and `checkpoint` absorbed, kept
 ;; callable for one release as deprecated aliases (`deprecated/aliases.txt`);
@@ -142,6 +143,10 @@
 (define (checkpoint-list)
   (%deprecated "checkpoint-list")
   (checkpoint #:list #t))
+
+(define (checkpoint-restore id)
+  (%deprecated "checkpoint-restore")
+  (checkpoint #:restore id))
 
 ;; The refinement functions `refine` replaced, kept callable for one release
 ;; as deprecated aliases (`deprecated/aliases.txt`); the next release deletes

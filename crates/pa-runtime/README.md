@@ -256,7 +256,7 @@ SQLite implementations over `pa-log`.
   again. A headless root queues no wake: its settle drives the rows. `job-wait` on children (the `rlm.collect` request) waits on the parent's activity (each settle fires
   it) to its deadline, and ends with its cell when the kernel stops it; `job-list #:kind "agents" #:children`,
   `job-cancel #:delete` (the child and its subtree cancelled, their kernels disposed and
-  sessions closed) and `rlm-rename` read and change the roster. A session is at rest when no
+  sessions closed) and `(session-info "name" new-name #:session-id)` read and change the roster. A session is at rest when no
   child is unsettled, no late receipt is pending, no row waits on its agent and no background
   command runs: the settle drives it there, the goal and autonomous continuations wait for it,
   and `finish` ends every subagent.
