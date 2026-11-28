@@ -127,37 +127,50 @@
 ;; transcript messages whose role matches #:role (a glob or a list of globs):
 ;; {total, rows}, `total` the count of every matching message and `rows` a
 ;; list of {index, id, message}, oldest first. #:tool-call reads one tool
-;; result's full text instead.
-(define (history-read #:start [start -10]
+;; result's full text instead. #:search reads no transcript: it lists the past
+;; sessions of this project whose messages mention every word of the query,
+;; at most #:limit of them, as {session_id, title, created_at, updated_at,
+;; match_count, message_count, snippets}; it takes none of the paging options.
+(define (history-read #:start [start #f]
                       #:limit [limit 10]
-                      #:role [role "*"]
+                      #:role [role #f]
                       #:agent [agent #f]
                       #:session [session #f]
-                      #:tool-call [tool-call #f])
-  (if tool-call
-      (if (or agent session)
-          (error "history-read: #:tool-call reads this session's own transcript; drop #:agent and #:session")
-          (%history-tool-result tool-call))
-      (let* ([reply (%transcript "history-read" start limit role agent session)]
-             [messages (hash-ref reply 'messages)])
-        ;; A read of rows shows on the cell's card: how many, from where, of how
-        ;; many. A count (#:limit 0) shows nothing.
-        (unless (equal? limit 0)
-          (%cell "transcript-read"
-                 (%options (hash 'returned (length messages)
-                                 'first (if (null? messages) void (hash-ref (car messages) 'index))
-                                 'total (hash-ref reply 'total)
-                                 'roles (if (string? role) (list role) role))
-                           'agent (and (or agent session) (hash-try-get reply 'agent)))))
-        (hash 'total (hash-ref reply 'total) 'rows messages))))
+                      #:tool-call [tool-call #f]
+                      #:search [search #f])
+  (cond
+    [(and search (or start role agent session tool-call))
+     (error "history-read: #:search takes only #:limit; drop #:start, #:role, #:agent, #:session and #:tool-call")]
+    [search
+     (hash-ref (%host-call "rlm.session.search"
+                           (hash 'query search 'limit (%integer "history-read" "#:limit" limit)))
+               'hits)]
+    [tool-call
+     (if (or agent session)
+         (error "history-read: #:tool-call reads this session's own transcript; drop #:agent and #:session")
+         (%history-tool-result tool-call))]
+    [else
+     (let* ([start (or start -10)]
+            [role (or role "*")]
+            [reply (%transcript "history-read" start limit role agent session)]
+            [messages (hash-ref reply 'messages)])
+       ;; A read of rows shows on the cell's card: how many, from where, of how
+       ;; many. A count (#:limit 0) shows nothing.
+       (unless (equal? limit 0)
+         (%cell "transcript-read"
+                (%options (hash 'returned (length messages)
+                                'first (if (null? messages) void (hash-ref (car messages) 'index))
+                                'total (hash-ref reply 'total)
+                                'roles (if (string? role) (list role) role))
+                          'agent (and (or agent session) (hash-try-get reply 'agent)))))
+       (hash 'total (hash-ref reply 'total) 'rows messages))]))
 
-;; Past sessions of this project whose messages mention every word of
-;; `query`: a list of {session_id, title, created_at, updated_at,
-;; match_count, message_count, snippets}.
+;; The search `history-read #:search` absorbed, kept callable for one release
+;; as a deprecated alias (`deprecated/aliases.txt`); the next release deletes
+;; it.
 (define (history-search query #:limit [limit 10])
-  (hash-ref (%host-call "rlm.session.search"
-                        (hash 'query query 'limit (%integer "history-search" "#:limit" limit)))
-            'hits))
+  (%deprecated "history-search")
+  (history-read #:search query #:limit limit))
 
 ;; The `better` functions it absorbed, kept callable for one release as
 ;; deprecated aliases (`deprecated/aliases.txt`); the next release deletes

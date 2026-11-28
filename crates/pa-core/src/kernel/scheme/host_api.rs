@@ -329,7 +329,7 @@ mod tests {
                 r#"(history-read #:start -2 #:limit 1 #:role "user")"#,
                 r#"(hash-ref (history-read #:limit 0 #:role (list "user" "assistant") #:agent (hash 'rlm_child_id "c1")) 'total)"#,
                 r#"(hash-ref (history-read #:session (hash 'session_id "s9")) 'rows)"#,
-                r#"(history-search "parser bug" #:limit 3)"#,
+                r#"(history-read #:search "parser bug" #:limit 3)"#,
                 r#"(history-read #:tool-call "call_1")"#,
             ],
         )
@@ -590,8 +590,8 @@ mod tests {
             &[
                 r#"(session-info "settings")"#,
                 r#"(session-info "usage" #:refresh #t)"#,
-                r#"(checkpoint-create "before refactor")"#,
-                "(checkpoint-list)",
+                r#"(checkpoint "before refactor")"#,
+                "(checkpoint #:list #t)",
                 r#"(checkpoint-restore "cp-1")"#,
                 r#"(event-define "ci" #f #:kind "schedule" #:prompt "check CI" #:timer (hash 'every 1800))"#,
                 r#"(event-list #:kind "schedule" #:include-inactive #t)"#,
@@ -738,7 +738,7 @@ mod tests {
                 &format!(r#"(output-read "{handle}" #:info #t)"#),
                 &format!(r#"(output-read "{handle}" #:start 1 #:lines 2)"#),
                 &format!(r#"(output-read "{handle}" #:tail 1)"#),
-                &format!(r#"(output-grep "{handle}" "^beta" #:context 0 #:max-matches 1)"#),
+                &format!(r#"(output-read "{handle}" #:grep "^beta" #:context 0 #:max-matches 1)"#),
                 r#"(output-read "out:0000000000")"#,
             ],
         )
@@ -787,6 +787,10 @@ mod tests {
                 r#"(job-wait "c1" -1)"#,
                 r#"(ask "Which?" #:multi #t)"#,
                 r#"(todo (hash 'id "1") #:merge #t)"#,
+                r#"(history-read #:search "parser" #:start 0)"#,
+                r#"(output-read "out:0123456789" #:grep "x" #:tail 3)"#,
+                r#"(output-read "out:0123456789" #:context 1)"#,
+                r#"(checkpoint "before" #:list #t)"#,
             ],
         )
         .await;
@@ -798,6 +802,10 @@ mod tests {
                     Err("Error: Generic:  job-wait: seconds must be a non-negative number".to_string()),
                     Err("Error: Generic:  ask: #:multi needs choices".to_string()),
                     Err("Error: Generic:  todo: a #:merge item changes at least one of 'status, 'text, 'note".to_string()),
+                    Err("Error: Generic:  history-read: #:search takes only #:limit; drop #:start, #:role, #:agent, #:session and #:tool-call".to_string()),
+                    Err("Error: Generic:  output-read: #:grep takes no #:start, #:lines, #:tail or #:info".to_string()),
+                    Err("Error: Generic:  output-read: #:context and #:max-matches apply with #:grep only".to_string()),
+                    Err("Error: Generic:  checkpoint: #:list takes no label".to_string()),
                 ],
                 Vec::new()
             )

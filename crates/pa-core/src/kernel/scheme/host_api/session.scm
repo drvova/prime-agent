@@ -74,13 +74,33 @@
 ;; Lines #:start onward (0-based), at most #:lines, of a paged-out output:
 ;; {handle, start, end, storedLines, text, truncated, ...}. Read on from end.
 ;; #:tail n reads its last n lines instead; #:info #t its state and counts,
-;; which never raises for a handle without stored text.
-(define (output-read handle #:start [start #f] #:lines [lines #f] #:tail [tail #f] #:info [info #f])
+;; which never raises for a handle without stored text; #:grep pattern the
+;; lines matching that regex, with #:context lines around each (default 2) and
+;; at most #:max-matches (default 50): {matches, shown, text, truncated, ...}.
+(define (output-read handle
+                     #:start [start #f]
+                     #:lines [lines #f]
+                     #:tail [tail #f]
+                     #:info [info #f]
+                     #:grep [grep #f]
+                     #:context [context #f]
+                     #:max-matches [max-matches #f])
   (cond
+    [(and (or context max-matches) (not grep))
+     (error "output-read: #:context and #:max-matches apply with #:grep only")]
+    [(and grep (or start lines tail info))
+     (error "output-read: #:grep takes no #:start, #:lines, #:tail or #:info")]
     [(and info (or start lines tail))
      (error "output-read: #:info takes no #:start, #:lines or #:tail")]
     [(and tail (or start lines))
      (error "output-read: #:tail takes no #:start or #:lines")]
+    [grep
+     (%ctx-read "output-read"
+                "ctx.grep"
+                (hash 'handle handle
+                      'pattern grep
+                      'context (%integer "output-read" "#:context" (or context 2))
+                      'max_matches (%integer "output-read" "#:max-matches" (or max-matches 50))))]
     [info (%host-call "ctx.info" (hash 'handle handle))]
     [tail
      (%ctx-read "output-read" "ctx.tail" (hash 'handle handle 'n (%integer "output-read" "#:tail" tail)))]
@@ -91,23 +111,13 @@
                       'start (%integer "output-read" "#:start" (or start 0))
                       'lines (%integer "output-read" "#:lines" (or lines 200))))]))
 
-;; Lines of a paged-out output matching the regex `pattern`, with #:context
-;; lines around each: {matches, shown, text, truncated, ...}.
-(define (output-grep handle pattern #:context [context 2] #:max-matches [max-matches 50])
-  (%ctx-read "output-grep"
-             "ctx.grep"
-             (hash 'handle handle
-                   'pattern pattern
-                   'context (%integer "output-grep" "#:context" context)
-                   'max_matches (%integer "output-grep" "#:max-matches" max-matches))))
-
-;; Snapshot the workspace now: {id, label, created_at}.
-(define (checkpoint-create [label ""])
-  (hash-ref (%host-call "checkpoint.create" (hash 'label label)) 'checkpoint))
-
-;; This session's checkpoints, oldest first.
-(define (checkpoint-list)
-  (hash-ref (%host-call "checkpoint.list" (hash)) 'checkpoints))
+;; Snapshot the workspace now: {id, label, created_at}. #:list #t, with no
+;; label, takes none and returns this session's checkpoints, oldest first.
+(define (checkpoint [label #f] #:list [listing #f])
+  (cond
+    [(and listing label) (error "checkpoint: #:list takes no label")]
+    [listing (hash-ref (%host-call "checkpoint.list" (hash)) 'checkpoints)]
+    [else (hash-ref (%host-call "checkpoint.create" (hash 'label (or label ""))) 'checkpoint)]))
 
 ;; Put the workspace back to checkpoint `id` after the user confirms:
 ;; {status, restored} with status "restored", "declined", or "no_user".
@@ -117,6 +127,21 @@
     (if (equal? (hash-ref reply 'status) "disabled")
         (error (hash-ref reply 'message))
         reply)))
+
+;; The functions `output-read #:grep` and `checkpoint` absorbed, kept
+;; callable for one release as deprecated aliases (`deprecated/aliases.txt`);
+;; the next release deletes them.
+(define (output-grep handle pattern #:context [context 2] #:max-matches [max-matches 50])
+  (%deprecated "output-grep")
+  (output-read handle #:grep pattern #:context context #:max-matches max-matches))
+
+(define (checkpoint-create [label ""])
+  (%deprecated "checkpoint-create")
+  (checkpoint label))
+
+(define (checkpoint-list)
+  (%deprecated "checkpoint-list")
+  (checkpoint #:list #t))
 
 ;; The refinement functions `refine` replaced, kept callable for one release
 ;; as deprecated aliases (`deprecated/aliases.txt`); the next release deletes
