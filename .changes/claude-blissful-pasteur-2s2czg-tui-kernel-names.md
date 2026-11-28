@@ -1,0 +1,1 @@
+- The TUI titles a cell that calls `checkpoint` or `wait-until` after that kernel function, as it does the others.
