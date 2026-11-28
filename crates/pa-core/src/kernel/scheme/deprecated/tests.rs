@@ -1,108 +1,137 @@
-//! Deprecated aliases through a real session kernel: each answers as its
-//! old function did and tells its notice once per kernel.
+//! Deprecated aliases through a real session kernel: each sends what its
+//! replacement sends and tells its notice once per kernel.
 
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
 
-use serde_json::json;
+use serde_json::{json, Value};
 
-use crate::kernel::cell_window::{CellWindow, CellWindowConfig};
-use crate::kernel::scheme::{SchemeKernelOptions, SchemeKernelProvisioner};
+use crate::kernel::scheme::SchemeKernelProvisioner;
 use crate::kernel::shared::{host_handler, HostRequestHandlers, HostRequestPayload};
-use crate::tools::kernel_cell::{
-    ExecuteResult, KernelExecuteOptions, KernelExecutor, KernelProvisioner,
-};
+use crate::tools::kernel_cell::{KernelExecuteOptions, KernelExecutor, KernelProvisioner};
 
-/// Run one cell, waiting for the engine up to `timeout_ms` when given.
-async fn run(kernel: &dyn KernelExecutor, code: &str, timeout_ms: Option<u64>) -> ExecuteResult {
-    kernel
-        .execute(
-            code,
-            KernelExecuteOptions {
-                signal: None,
-                timeout_ms,
-                on_stream: None,
-                on_late_sent_agent_message: None,
-                tool_call_id: None,
-            },
-        )
-        .await
-        .unwrap()
+/// What each cell printed, or the error it raised.
+async fn printed(kernel: &dyn KernelExecutor, cells: &[&str]) -> Vec<Result<String, String>> {
+    let mut printed = Vec::new();
+    for cell in cells {
+        let result = kernel
+            .execute(
+                cell,
+                KernelExecuteOptions {
+                    signal: None,
+                    timeout_ms: None,
+                    on_stream: None,
+                    on_late_sent_agent_message: None,
+                    tool_call_id: None,
+                },
+            )
+            .await
+            .unwrap();
+        printed.push(match result.error {
+            None => Ok(result.stdout),
+            Some(error) => Err(error.evalue),
+        });
+    }
+    printed
 }
 
-/// A deprecated job function answers as it did and prints its notice the
-/// first time a kernel calls it; while a background cell holds the engine,
-/// its control form is answered as before, without the notice (only the
-/// alias itself tells it), and so is the job verb's.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_deprecated_alias_says_so_once_per_session() {
-    let dir = tempfile::tempdir().unwrap();
-    let release = Arc::new(tokio::sync::Notify::new());
+/// A kernel whose `web.capture` and `web.extract` record what reaches them.
+async fn recording() -> (Box<dyn KernelExecutor>, Arc<Mutex<Vec<Value>>>) {
+    let received = Arc::new(Mutex::new(Vec::new()));
     let mut handlers = HostRequestHandlers::new();
-    let held = Arc::clone(&release);
-    handlers.register(
-        "gate.wait",
-        host_handler(move |_payload: HostRequestPayload| {
-            let held = Arc::clone(&held);
-            async move {
-                held.notified().await;
-                Ok(json!({}))
-            }
-        }),
-    );
-    let kernel = SchemeKernelProvisioner::with_options(SchemeKernelOptions {
-        host_handlers: handlers,
-        cwd: dir.path().to_path_buf(),
-        cell_window: CellWindow::for_session(CellWindowConfig {
-            daemonless: false,
-            configured_ms: Some(100),
-            agent_dir: dir.path(),
-            project_dir: dir.path(),
-            on_armed: None,
-        }),
-        ..SchemeKernelOptions::default()
-    })
-    .ensure(None, None)
-    .await
-    .unwrap();
-    let patience = Some(Duration::from_secs(30).as_millis() as u64);
-    let mut printed = Vec::new();
-    for cell in ["(bash-jobs)", "(bash-jobs)", "(job-list #:kind \"bash\")"] {
-        let result = run(kernel.as_ref(), cell, patience).await;
-        printed.push((result.stdout, result.result));
+    for request_type in ["web.capture", "web.extract"] {
+        let received = Arc::clone(&received);
+        handlers.register(
+            request_type,
+            host_handler(move |payload: HostRequestPayload| {
+                received.lock().unwrap().push(payload.data);
+                async { Ok(json!({})) }
+            }),
+        );
     }
-    let long = run(
+    let kernel = SchemeKernelProvisioner::new(handlers, "/")
+        .ensure(None, None)
+        .await
+        .unwrap();
+    (kernel, received)
+}
+
+/// `web-pdf`, `web-screenshot` and `web-extract` send exactly what the
+/// `web-capture` and `web-read #:select` calls they stand for send, and each
+/// prints its notice the first time only.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_alias_sends_what_its_replacement_sends_and_tells_its_notice_once() {
+    let (kernel, received) = recording().await;
+    let returned = printed(
         kernel.as_ref(),
-        r#"(%host-request "gate.wait" (hash))"#,
-        None,
+        &[
+            r#"(web-pdf "https://example.org/" "a.pdf" #:background #t #:timeout 5)"#,
+            r#"(web-pdf "https://example.org/" "a.pdf" #:background #t #:timeout 5)"#,
+            r#"(web-capture "https://example.org/" "a.pdf" #:format "pdf" #:background #t #:timeout 5)"#,
+            r#"(web-screenshot "https://example.org/" "a.png" #:full-page #t)"#,
+            r#"(web-capture "https://example.org/" "a.png" #:full-page #t)"#,
+            r#"(web-extract "<h1>x</h1>" (hash 'heading "h1") #:cookies #f)"#,
+            r#"(web-read "<h1>x</h1>" #:select (hash 'heading "h1") #:cookies #f)"#,
+        ],
     )
     .await;
-    let id = long.backgrounded_cell.unwrap();
-    for cell in ["(cell-status)", "(job-list #:kind \"cell\")"] {
-        let result = run(kernel.as_ref(), cell, None).await;
-        printed.push((
-            result.stdout,
-            result.result.map(|listed| listed.contains(&id).to_string()),
-        ));
-    }
-    release.notify_one();
-    let line = |old: &str, new: &str| {
-        format!("{old} is deprecated and goes away in the next release: use {new}\n")
+    let received = received.lock().unwrap().clone();
+    let notice = |old: &str, new: &str| {
+        Ok(format!(
+            "{old} is deprecated and goes away in the next release: use {new}\n"
+        ))
     };
     assert_eq!(
-        printed,
-        vec![
-            (
-                line(
-                    "bash-jobs",
-                    r#"(job-list #:kind "bash"), or (job-list #:persistent #t)"#
+        (returned, received.clone()),
+        (
+            vec![
+                notice("web-pdf", r#"(web-capture source path #:format "pdf")"#),
+                Ok(String::new()),
+                Ok(String::new()),
+                notice(
+                    "web-screenshot",
+                    r#"(web-capture source path #:format "png")"#
                 ),
-                Some("()".to_string())
-            ),
-            (String::new(), Some("()".to_string())),
-            (String::new(), Some("()".to_string())),
-            (String::new(), Some("true".to_string())),
-            (String::new(), Some("true".to_string())),
-        ]
+                Ok(String::new()),
+                notice("web-extract", "(web-read source #:select selectors)"),
+                Ok(String::new()),
+            ],
+            [2, 2, 2, 4, 4, 6, 6]
+                .map(|replacement| received[replacement].clone())
+                .to_vec(),
+        )
+    );
+}
+
+/// `web-capture` refuses an option its format does not take, and `web-read`
+/// the options of the reading it is not doing, before the host hears of the
+/// call.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_option_the_format_or_reading_does_not_take_is_refused() {
+    let (kernel, received) = recording().await;
+    let returned = printed(
+        kernel.as_ref(),
+        &[
+            r#"(web-capture "https://example.org/" "a.png" #:landscape #t)"#,
+            r#"(web-capture "https://example.org/" "a.pdf" #:format 'pdf #:full-page #t)"#,
+            r#"(web-capture "https://example.org/" "a.gif" #:format "gif")"#,
+            r#"(web-read "https://example.org/" #:render #t)"#,
+            r#"(web-read "https://example.org/" #:select (hash 'h "h1") #:max-chars 10)"#,
+        ],
+    )
+    .await;
+    assert_eq!(
+        (returned, received.lock().unwrap().clone()),
+        (
+            [
+                r#"web-capture: #:landscape does not apply to #:format "png""#,
+                r#"web-capture: #:full-page does not apply to #:format "pdf""#,
+                r#"web-capture: #:format is "png" or "pdf""#,
+                "web-read: #:render applies with #:select only",
+                "web-read: #:max-chars does not apply with #:select",
+            ]
+            .map(|reason| Err(format!("Error: Generic: {reason}")))
+            .to_vec(),
+            Vec::<Value>::new(),
+        )
     );
 }

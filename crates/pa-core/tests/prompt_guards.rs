@@ -595,7 +595,7 @@ fn generic_mcp_skill_renders_in_the_prompt_inventory() {
     assert!(inventory.contains("<type>markdown</type>"));
     options.generic_mcp_servers = vec!["notion".into()];
     let second = system_prompt_breakdown(&options);
-    assert!(second.assembled.contains("(mcp-tools \"notion\")"));
+    assert!(second.assembled.contains("(mcp-list \"notion\")"));
 }
 
 // Turn discipline
