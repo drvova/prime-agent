@@ -283,7 +283,7 @@ async fn a_thinned_result_pages_back_in_whole_from_a_live_kernel() {
             "call-00".to_string(),
             format!(
                 // Grouped digits; the result is a few thousand chars.
-                "{preview}\n[out:{id} · {},{:03} chars · {lines} lines · thinned from this request; output-read/output-grep read it whole]",
+                "{preview}\n[out:{id} · {},{:03} chars · {lines} lines · thinned from this request; output-read reads it whole]",
                 chars.len() / 1000,
                 chars.len() % 1000,
             )
