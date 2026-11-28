@@ -40,6 +40,19 @@
     [else
      (%factory "export-machine" (hash 'target name 'out export 'overwrite (if overwrite #t #f)))]))
 
+;; Record one refinement pass in the store's refinements:
+;; {id, trigger, changes, evidence, outcome, created_at}. `id` is #f for a
+;; new id.
+(define (%harness-refinement who id trigger changes evidence outcome global)
+  (%harness who
+            "record-refinement"
+            (%options (hash 'trigger trigger
+                            'changes changes
+                            'evidence (or evidence "")
+                            'outcome (or outcome "")
+                            'global (if global #t #f))
+                      'id id)))
+
 ;; Create or update the entry `name` of `kind` ("memory", "prompt",
 ;; "skill", "subagent", or "factory"); the entry. A new entry is titled
 ;; `name` unless #:title says otherwise, and filed under #:path ("policy"
@@ -51,7 +64,11 @@
 ;; #:dag, validated first, and it is refused while the factory is disabled.
 ;; A factory's machine file goes to or from the machine library with
 ;; #:import path or #:export out (#:overwrite #t replaces a file there):
-;; {name, path, created} or {name, path, source}.
+;; {name, path, created} or {name, path, source}. Kind "refinement" records
+;; one refinement pass instead, with `name` its id (#f for a new one) and
+;; `content` "": #:trigger says what caused it, #:changes is one string or a
+;; list of them, #:evidence and #:outcome are optional strings, and the
+;; reply is {id, trigger, changes, evidence, outcome, created_at}.
 (define (harness-put kind name content
                      #:title [title #f]
                      #:path [path #f]
@@ -63,8 +80,22 @@
                      #:global [global #f]
                      #:import [import #f]
                      #:export [export #f]
-                     #:overwrite [overwrite #f])
+                     #:overwrite [overwrite #f]
+                     #:trigger [trigger #f]
+                     #:changes [changes #f]
+                     #:evidence [evidence #f]
+                     #:outcome [outcome #f])
   (cond
+    [(equal? kind "refinement")
+     (cond
+       [(not (equal? content ""))
+        (error "harness-put: a refinement is its #:trigger and #:changes; its content is the empty string")]
+       [(pair? (filter (lambda (given) given)
+                       (list title path reference arguments dag machine metadata import export overwrite)))
+        (error "harness-put: a refinement takes #:trigger, #:changes, #:evidence, #:outcome and #:global only")]
+       [else (%harness-refinement "harness-put" name trigger changes evidence outcome global)])]
+    [(or trigger changes evidence outcome)
+     (%raise "harness-put: #:trigger, #:changes, #:evidence and #:outcome record a refinement; pass the kind \"refinement\"")]
     [(or import export)
      (%harness-machine-file kind name content import export overwrite
                             (list title path reference arguments dag machine metadata global))]
@@ -136,17 +167,11 @@
        (error (string-append "harness-query: unknown #:view " (to-string view)
                              "; expected \"overview\", \"state\", \"reuse\", \"machines\", or a query"))])))
 
-;; Record one refinement pass: {id, trigger, changes, evidence, outcome,
-;; created_at}. `trigger` says what caused it; `changes` is one string or a
-;; list of them.
+;; The refinement record `harness-put "refinement"` absorbed, kept callable
+;; for one release as a deprecated alias (`deprecated/aliases.txt`); the next
+;; release deletes it.
 (define (refine-record trigger changes
                        #:evidence [evidence ""] #:outcome [outcome ""]
                        #:id [id #f] #:global [global #f])
-  (%harness "refine-record"
-            "record-refinement"
-            (%options (hash 'trigger trigger
-                            'changes changes
-                            'evidence evidence
-                            'outcome outcome
-                            'global (if global #t #f))
-                      'id id)))
+  (%deprecated "refine-record")
+  (%harness-refinement "refine-record" id trigger changes evidence outcome global))

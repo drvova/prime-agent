@@ -195,8 +195,8 @@ async fn a_call_its_function_does_not_declare_is_refused_before_the_function_run
             CallRefusal::UnknownOption,
         ),
         (
-            r#"(rlm-progress-note "worker" #:force #t)"#,
-            "rlm-progress-note: unknown option #:force. rlm-progress-note takes no options: (rlm-progress-note message)",
+            "(end-turn #:force #t)",
+            "end-turn: unknown option #:force. end-turn takes no options: (end-turn)",
             CallRefusal::UnknownOption,
         ),
         (

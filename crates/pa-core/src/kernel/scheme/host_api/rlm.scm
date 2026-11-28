@@ -36,9 +36,11 @@
       ;; The wire type stays "rlm.run": hosts of every version answer it.
       [else (%host-call "rlm.run" (hash 'prompt prompt 'kwargs kwargs))])))
 
-;; Report brief progress to the parent: {accepted}, or {accepted: #f,
-;; retry_after_ms} when the note was throttled.
+;; The progress note `agent-send #:progress` absorbed, kept callable for one
+;; release as a deprecated alias (`deprecated/aliases.txt`); the next release
+;; deletes it.
 (define (rlm-progress-note message)
+  (%deprecated "rlm-progress-note")
   (%host-call "rlm.progress.note" (hash 'message message)))
 
 ;; End the turn once this cell's batch settles. Raises where the host cannot.
