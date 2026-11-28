@@ -236,12 +236,12 @@ async fn a_call_its_function_does_not_declare_is_refused_before_the_function_run
         ),
         (
             r#"(job-wait "worker" 5 "other" #:kind "child")"#,
-            "job-wait: expected 1 to 2 arguments before any options, got 3: (job-wait handle [seconds] #:kind)",
+            "job-wait: expected 0 to 2 arguments before any options, got 3: (job-wait [handle] [seconds] #:kind #:timeout-ms #:sender #:sender-role)",
             CallRefusal::Arity,
         ),
         (
             "(job-wait 'worker 5)",
-            "job-wait: the symbol 'worker cannot be passed in a call that gives an optional argument (it would be dropped): pass a string: (job-wait handle [seconds] #:kind)",
+            "job-wait: the symbol 'worker cannot be passed in a call that gives an optional argument (it would be dropped): pass a string: (job-wait [handle] [seconds] #:kind #:timeout-ms #:sender #:sender-role)",
             CallRefusal::Arity,
         ),
         (

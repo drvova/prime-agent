@@ -38,16 +38,6 @@
        (%cell "agent-message" (%options receipt 'receiverRole role))
        receipt)]))
 
-;; Wait up to #:timeout-ms (1 to 600000) for a family member's direct
-;; message: {outcome, messageId, senderName, senderRole, preview,
-;; blockedVia} with outcome "message", "timeout", "cycle", or "no_sender".
-;; #:sender and #:sender-role narrow whose message counts.
-(define (event-wait #:timeout-ms [timeout-ms #f] #:sender [sender #f] #:sender-role [sender-role #f])
-  (%host-call "agent_message.wait"
-              (%options (hash 'timeout_ms (%integer "event-wait" "#:timeout-ms" timeout-ms))
-                        'sender sender
-                        'sender_role sender-role)))
-
 ;; The family, as `(job-list #:kind "agents" ...)` reads it, its refusals
 ;; worded for `who`. Without a target, the whole roster, active or not:
 ;; {current, agents}; with `children` this session's direct children as

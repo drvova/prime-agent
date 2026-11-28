@@ -77,7 +77,7 @@ In goal mode prime-agent helps an agent stay on track until a task is fully fini
 
 ## Events, schedules and heartbeats
 
-Sessions react to events instead of polling. An event source is a service with a schema: a session defines one, publishes its events, and every session subscribed to it gets a turn for each matching event. With `event-define` an agent also schedules a prompt to run in its session later (`#:kind "schedule"`), or creates a heartbeat that wakes it recurrently with remembered instructions (`#:kind "heartbeat"`).
+Sessions react to events instead of polling. An event source is a service with a schema: a session defines one, publishes its events, and every session subscribed to it (`event-define` with `#:kind "subscription"`) gets a turn for each matching event. With `event-define` an agent also schedules a prompt to run in its session later (`#:kind "schedule"`), or creates a heartbeat that wakes it recurrently with remembered instructions (`#:kind "heartbeat"`).
 
 {{calls:events}}
 

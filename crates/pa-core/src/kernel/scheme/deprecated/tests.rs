@@ -501,6 +501,71 @@ async fn the_progress_note_alias_sends_what_agent_send_progress_sends() {
     );
 }
 
+/// `event-subscribe`, `event-unsubscribe` and `event-wait` send what the
+/// `event-define`, `event-remove` and `job-wait #:kind "message"` calls they
+/// stand for send and return what those return; each prints its notice the
+/// first time.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_subscription_or_message_wait_alias_sends_what_its_replacement_sends() {
+    let received = Arc::new(Mutex::new(Vec::new()));
+    let mut handlers = HostRequestHandlers::new();
+    for (request_type, reply) in [
+        ("event.subscribe", json!({"id": "sub-1", "source": "tick"})),
+        ("event.unsubscribe", json!({"id": "sub-1"})),
+        ("agent_message.wait", json!({"outcome": "timeout"})),
+    ] {
+        let received = Arc::clone(&received);
+        handlers.register(
+            request_type,
+            host_handler(move |payload: HostRequestPayload| {
+                received.lock().unwrap().push(payload.data);
+                let reply = reply.clone();
+                async move { Ok(reply) }
+            }),
+        );
+    }
+    let kernel = SchemeKernelProvisioner::new(handlers, "/")
+        .ensure(None, None)
+        .await
+        .unwrap();
+    let returned = printed(
+        kernel.as_ref(),
+        &[
+            r#"(display (equal? (event-subscribe "tick" "Check." #:filter (hash 'env "prod") #:delivery-mode "steer" #:label "ci") (event-define "tick" #:kind "subscription" #:prompt "Check." #:filter (hash 'env "prod") #:delivery-mode "steer" #:label "ci")))"#,
+            r#"(display (equal? (event-unsubscribe (hash 'id "sub-1")) (event-remove (hash 'id "sub-1") #:kind "subscription")))"#,
+            r#"(display (equal? (event-wait #:timeout-ms 500 #:sender "beta" #:sender-role "sibling") (job-wait #:kind "message" #:timeout-ms 500 #:sender "beta" #:sender-role "sibling")))"#,
+        ],
+    )
+    .await;
+    let received = received.lock().unwrap().clone();
+    let told = |old: &str, new: &str| Ok(format!("{}#true", notice(old, new)));
+    assert_eq!(
+        (
+            returned,
+            [0, 2, 4].map(|alias| received[alias].clone()).to_vec(),
+        ),
+        (
+            vec![
+                told(
+                    "event-subscribe",
+                    r#"(event-define source #:kind "subscription" #:prompt #:filter #:delivery-mode #:label)"#
+                ),
+                told(
+                    "event-unsubscribe",
+                    r#"(event-remove id #:kind "subscription")"#
+                ),
+                told(
+                    "event-wait",
+                    r#"(job-wait #:kind "message" #:timeout-ms #:sender #:sender-role)"#
+                ),
+            ],
+            [1, 3, 5]
+                .map(|replacement| received[replacement].clone())
+                .to_vec(),
+        )
+    );
+}
+
 /// `bash` and the `fs-*` tools still take their options as one hash: the
 /// first such call of each function in a kernel prints the deprecation
 /// notice naming its keyword form, later calls and keyword calls print

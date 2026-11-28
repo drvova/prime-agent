@@ -402,7 +402,7 @@ mod tests {
                 r#"(agent-send "status?" #:to (hash 'relationship "child" 'sessionName "worker"))"#,
                 r#"(agent-send "done" #:to "parent")"#,
                 r#"(agent-send "stop" #:all #t)"#,
-                r#"(event-wait #:timeout-ms 1000 #:sender-role "child")"#,
+                r#"(job-wait #:kind "message" #:timeout-ms 1000 #:sender-role "child")"#,
                 r#"(job-list #:kind "agents")"#,
                 r#"(job-list "worker" #:kind "agents")"#,
                 r#"(job-list "worker" #:kind "agents" #:recent #t #:limit 3)"#,

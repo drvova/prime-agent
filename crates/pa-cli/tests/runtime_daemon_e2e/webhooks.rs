@@ -47,7 +47,7 @@ async fn an_authenticated_post_runs_an_untrusted_turn_and_a_bad_token_runs_none(
     let ran = bed.dir.path().join("ran");
     let define = format!(
         r#"(fs-write {:?} (value->jsexpr-string (event-define "hook" #f #:webhook (hash 'path "/ci"))))
-(event-subscribe "hook" "Summarize the CI result.")"#,
+(event-define "hook" #:kind "subscription" #:prompt "Summarize the CI result.")"#,
         defined.display().to_string()
     );
     let handle = format!("(bash {:?})", format!("touch '{}'", ran.display()));
