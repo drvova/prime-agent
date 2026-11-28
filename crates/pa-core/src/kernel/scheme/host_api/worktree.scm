@@ -2,7 +2,8 @@
 ;; edits stay out of yours, (rlm-spawn task #:name "lane-a" #:cwd (hash-ref wt
 ;; 'path)). Worktrees live under the agent dir, never inside the project, and
 ;; belong to this session; remove each one when its work is merged, with
-;; (job-cancel wt), and list them with (job-list #:kind "worktree"). A
+;; (job-cancel wt), list them with (job-list #:kind "worktree"), and read
+;; one's changes with (job-status wt #:diff #t). A
 ;; worktree is {name, path, repo, base, exists}; wherever a function here
 ;; takes one, its name works too (the job verbs take a name with #:kind
 ;; "worktree"). Every call ends with its cell.
@@ -25,11 +26,6 @@
   (%worktree "worktree-create"
              (hash 'name name 'base base 'carry_changes (if carry-changes #t #f))))
 
-;; The worktree's changes since it was made (the carried changes excluded),
-;; as a patch string.
-(define (worktree-diff target)
-  (%worktree "worktree-diff" (hash 'target target)))
-
 ;; Bring the worktree's changes home: {status, files, conflicts, branch, ok}
 ;; (branch is #f unless the changes went to one).
 ;; #:strategy "patch" (the default) applies them to your checkout only when
@@ -45,7 +41,8 @@
 
 ;; Deprecated aliases (`deprecated/aliases.txt`): each prints its notice once
 ;; and sends what it always sent. `(job-list #:kind "worktree")` lists this
-;; session's worktrees and `(job-cancel worktree #:force)` deletes one.
+;; session's worktrees, `(job-status worktree #:diff #t)` gives one's patch
+;; and `(job-cancel worktree #:force)` deletes one.
 (define (worktree-list)
   (%deprecated "worktree-list")
   (%worktree "worktree-list" (hash)))
@@ -53,3 +50,7 @@
 (define (worktree-remove target #:force [force #f])
   (%deprecated "worktree-remove")
   (%worktree "worktree-remove" (hash 'target target 'force (if force #t #f))))
+
+(define (worktree-diff target)
+  (%deprecated "worktree-diff")
+  (%worktree "worktree-diff" (hash 'target target)))

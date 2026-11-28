@@ -36,14 +36,6 @@
       ;; The wire type stays "rlm.run": hosts of every version answer it.
       [else (%host-call "rlm.run" (hash 'prompt prompt 'kwargs kwargs))])))
 
-;; Rename this session, or a direct child given as #:session-id (a session
-;; id, a spawn handle, or a subagent row); the name the host settled on.
-(define (rlm-rename new-name #:session-id [session-id #f])
-  (hash-ref (%host-call "rlm.rename"
-                        (%options (hash 'name new-name)
-                                  'session_id (and session-id (%child-selector "rlm-rename" session-id))))
-            'name))
-
 ;; The progress note `agent-send #:progress` absorbed, kept callable for one
 ;; release as a deprecated alias (`deprecated/aliases.txt`); the next release
 ;; deletes it.

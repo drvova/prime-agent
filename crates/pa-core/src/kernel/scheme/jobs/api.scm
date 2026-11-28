@@ -118,11 +118,13 @@
 
 ;; Where a job stands, without waiting: a cell's state, a bash job's
 ;; standing and output (#:tail lines), a child's collected row, a factory
-;; run's status (its live graph with #:graph #t), a rizin session's or a
-;; worktree's row.
-(define (job-status handle #:kind [kind #f] #:tail [tail #f] #:graph [graph #f])
+;; run's status (its live graph with #:graph #t), a rizin session's row, a
+;; worktree's row (with #:diff #t its changes since it was made, the carried
+;; changes excluded, as a patch string).
+(define (job-status handle #:kind [kind #f] #:tail [tail #f] #:graph [graph #f] #:diff [diff #f])
   (let ([kind (%job-kind "job-status" handle kind)])
     (%job-only "job-status" kind "#:tail" tail "bash")
+    (%job-only "job-status" kind "#:diff" diff "worktree")
     (%job-only "job-status" kind "#:graph" graph "factory")
     (cond
       [(equal? kind "cell") (%cell "status" (%job-id "job-status" handle 'cell))]
@@ -134,6 +136,9 @@
        (let ([id (%rz-id handle)])
          (%job-row "job-status" (%rz "job-status" "sessions" (hash)) 'session id
                    (string-append "no rizin session " (to-string id) " in this kernel")))]
+      [(and (equal? kind "worktree") diff)
+       (%job-worktree "job-status" "worktree-diff"
+                      (hash 'target (if (string? handle) (trim handle) handle)))]
       [(equal? kind "worktree")
        (let ([name (%job-id "job-status" handle 'name)])
          (%job-row "job-status" (%job-worktree "job-status" "worktree-list" (hash)) 'name name
