@@ -187,14 +187,14 @@ async fn scheme_validates_canonicalizes_compiles_and_orders_a_spec() {
 (define dag (hash 'nodes (list (hash 'id "collect" 'subagent "researcher")
                                (hash 'id "review" 'subagent "reviewer" 'depends_on (list "collect")))))
 (define refused
-  (with-handler (lambda (raised) "refused") (factory-canonicalize (hash 'nodes (list)))))
+  (with-handler (lambda (raised) "refused") (factory-check (hash 'nodes (list)) #:as "canonical")))
 (display (value->jsexpr-string
-  (list (factory-validate dag)
-        (factory-validate (hash 'nodes (list (hash 'id "Bad"))))
-        (hash-ref (factory-canonicalize dag) 'transitions)
-        (hash-ref (hash-ref (factory-canonicalize dag) 'run) 'max_transitions)
-        (hash-ref (factory-compile-dag (hash 'nodes 3)) 'errors)
-        (factory-topological-order (list (hash 'id "b" 'depends_on (list "a")) (hash 'id "a")))
+  (list (factory-check dag)
+        (factory-check (hash 'nodes (list (hash 'id "Bad"))))
+        (hash-ref (factory-check dag #:as "canonical") 'transitions)
+        (hash-ref (hash-ref (factory-check dag #:as "canonical") 'run) 'max_transitions)
+        (hash-ref (factory-check (hash 'nodes 3) #:as "compiled") 'errors)
+        (factory-check (list (hash 'id "b" 'depends_on (list "a")) (hash 'id "a")) #:as "order")
         refused)))
 "#;
     let result = kernel

@@ -920,7 +920,7 @@ impl Executor {
                         run.max_children_reported = true;
                         format!(
                             "run max_children {} exceeded after {} children; \
-                             no new spawns; resume with (job-cancel \"{}\" #:resume #t)",
+                             no new spawns; resume with (factory-run #:resume \"{}\")",
                             run.max_children, run.spawn_count, run.id
                         )
                     };
@@ -958,7 +958,7 @@ impl Executor {
             run.budget_reported = true;
             format!(
                 "run budget_ms {} exceeded after {}ms; no new spawns; \
-                 resume with (job-cancel \"{}\" #:resume #t)",
+                 resume with (factory-run #:resume \"{}\")",
                 run.budget_ms.unwrap_or_default(),
                 run.elapsed_ms(),
                 run.id

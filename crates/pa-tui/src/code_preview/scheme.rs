@@ -166,7 +166,9 @@ pub(crate) fn is_kernel_function(head: &str) -> bool {
             | "attach-image"
             | "compact"
             | "end-turn"
+            | "refine"
             | "session-info"
+            | "todo"
     ) || FAMILIES.iter().any(|family| head.starts_with(family))
 }
 
@@ -455,7 +457,7 @@ mod tests {
                 preview(";; step 1\n(fs-read \"src/a.rs\" (hash 'start 1))"),
                 preview("(define hits (fs-grep \"TODO\" opts))\n(length hits)\n(fs-glob \"*.rs\")\n(car hits)"),
                 preview("(job-wait (list a\n  b) 5)"),
-                preview("(todo-get #:all #t)"),
+                preview("(todo #:merge #t)"),
                 preview("(displayln (hash-ref (bash \"git status\") 'output))"),
                 preview("(bash \"make\")\n(bash \"make test\")\n(+ 1 2)"),
                 preview("(define r (bash cmd))\n(define n 1)\n(define m 2)"),
@@ -467,7 +469,7 @@ mod tests {
                 titled("fs-read", "src/a.rs", 0),
                 titled("fs-grep", "TODO", 1),
                 titled("job-wait", "(list a b)", 0),
-                titled("todo-get", "", 0),
+                titled("todo", "", 0),
                 shell("git status", 0),
                 shell("make", 1),
                 titled("bash", "cmd", 0),

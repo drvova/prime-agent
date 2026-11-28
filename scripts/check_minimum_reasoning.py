@@ -78,7 +78,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     return
                 self.server.tool_name = name
                 scenario = self.server.scenario
-                function = {'compact': 'compact', 'refine': 'refine-run'}[scenario]
+                function = {'compact': 'compact', 'refine': 'refine'}[scenario]
                 code = (f'(displayln (string-append "{MARKER}" (value->jsexpr-string '
                         f'({function} "Verify mandatory thinking"))))')
                 delta = {'tool_calls': [{'index': 0, 'id': 'call_schedule', 'type': 'function',

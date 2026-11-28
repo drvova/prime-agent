@@ -573,7 +573,7 @@ impl Executor {
                     cell,
                     "paused",
                     format!(
-                        "state {state_id} failed: {reason}; resume with (job-cancel \"{run_id}\" #:resume #t) \
+                        "state {state_id} failed: {reason}; resume with (factory-run #:resume \"{run_id}\") \
                          to re-admit the failed entry as a fresh attempt"
                     ),
                     Some(state_id),

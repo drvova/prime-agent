@@ -5,7 +5,7 @@
 //! - a turn's `ask` while no client that can answer is attached settles as
 //!   `no_user` at once;
 //! - with a client attached that declared `user_questions` (pa-tui's attach,
-//!   through `wire2_compat` on the runtime daemon), a turn's `todo-set`,
+//!   through `wire2_compat` on the runtime daemon), a turn's `todo`,
 //!   `notify` and `ask` reach it as the old `todo_update`,
 //!   `kernel_notification`, `question_open` and `question_closed` session
 //!   events, the question waits, a client attaching meanwhile reads it as
@@ -50,7 +50,7 @@ fn responses() -> Value {
         "asked first",
         cell(
             "Asking second.",
-            "(begin (todo-set (list \"ship\")) (notify \"ready\") \
+            "(begin (todo (list \"ship\")) (notify \"ready\") \
              (hash-ref (ask \"Proceed?\" (list \"yes\" \"no\")) 'answer))"
         ),
         "asked second",

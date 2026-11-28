@@ -1,6 +1,6 @@
 //! The model-facing host API of the Scheme kernel: thin Scheme wrappers over
 //! the session's typed host requests (`rlm-spawn`, `agent-send`,
-//! `todo-set`, `ask`, ...), loaded into every session engine after the host
+//! `todo`, `ask`, ...), loaded into every session engine after the host
 //! bridge.
 //!
 //! Each wrapper builds the payload its Rust handler parses, sends it through
@@ -20,8 +20,9 @@ use steel::steel_vm::register_fn::RegisterFn;
 
 /// The API's Scheme sources in load order: a later file calls the earlier
 /// ones, and Steel resolves names when a file is loaded.
-const SOURCES: [(&str, &str); 10] = [
+const SOURCES: [(&str, &str); 11] = [
     ("bridge", include_str!("host_api/bridge.scm")),
+    ("factory bridge", super::factory::BRIDGE),
     ("rlm", include_str!("host_api/rlm.scm")),
     ("agents", include_str!("host_api/agents.scm")),
     ("session", include_str!("host_api/session.scm")),
@@ -493,8 +494,8 @@ mod tests {
                 "(compact #:status #t)",
                 "(compact)",
                 r#"(compact "keep the failing test")"#,
-                "(refine-status)",
-                r#"(refine-run "the retry loop" #:global #t)"#,
+                "(refine #:status #t)",
+                r#"(refine "the retry loop" #:global #t)"#,
                 "(goal-get)",
                 r#"(goal-create "ship it" #:token-budget 50000 #:check "make check" #:verify "judge" #:max-cost-usd 2.5)"#,
                 "(goal-complete)",
@@ -597,8 +598,7 @@ mod tests {
                 r#"(event-define "queue" #f #:kind "heartbeat" #:prompt "review it again")"#,
                 r#"(event-remove "queue" #:kind "heartbeat")"#,
                 r#"(better "fix the parser" #:cwd "sub")"#,
-                "(better-checks)",
-                r#"(better-evidence "out:0123456789")"#,
+                "(better #:status #t)",
             ],
         )
         .await;
@@ -632,7 +632,6 @@ mod tests {
                     Ok(heartbeat),
                     Ok(json!("the deeper prompt")),
                     Ok(checks),
-                    Ok(evidence),
                 ],
                 vec![
                     json!({"type": "settings.session"}),
@@ -666,7 +665,6 @@ mod tests {
                     json!({"type": "rlm_heartbeat.delete", "id": "hb-1"}),
                     json!({"type": "better.run", "task": "fix the parser", "mode": "deepen", "cwd": "sub"}),
                     json!({"type": "better.checks"}),
-                    json!({"type": "better.evidence", "handle": "out:0123456789"}),
                 ],
                 json!("cp-1"),
                 Some(32),
@@ -693,9 +691,9 @@ mod tests {
                 r#"(ask "Which store?" (list "sqlite" "postgres") #:default "sqlite" #:timeout 30)"#,
                 r#"(ask "Which stores?" (list "sqlite" "postgres") #:multi #t #:default (list "sqlite" "postgres"))"#,
                 r#"(ask "What should it be called?")"#,
-                r#"(todo-set (list "write the tests" (hash 'text "ship" 'status "in_progress" 'note "after review")))"#,
-                r#"(todo-set (hash 'id "1" 'status "done" 'note "green") #:merge #t)"#,
-                "(todo-get)",
+                r#"(todo (list "write the tests" (hash 'text "ship" 'status "in_progress" 'note "after review")))"#,
+                r#"(todo (hash 'id "1" 'status "done" 'note "green") #:merge #t)"#,
+                "(todo)",
                 r#"(notify "tests pass" #:level "success")"#,
             ],
         )
@@ -785,7 +783,7 @@ mod tests {
                 r#"(rlm-spawn "fix the parser")"#,
                 r#"(job-wait "c1" -1)"#,
                 r#"(ask "Which?" #:multi #t)"#,
-                r#"(todo-set (hash 'id "1") #:merge #t)"#,
+                r#"(todo (hash 'id "1") #:merge #t)"#,
             ],
         )
         .await;
@@ -796,7 +794,7 @@ mod tests {
                     Err("Error: Generic:  rlm-spawn: #:name is required and must be a string".to_string()),
                     Err("Error: Generic:  job-wait: seconds must be a non-negative number".to_string()),
                     Err("Error: Generic:  ask: #:multi needs choices".to_string()),
-                    Err("Error: Generic:  todo-set: a #:merge item changes at least one of 'status, 'text, 'note".to_string()),
+                    Err("Error: Generic:  todo: a #:merge item changes at least one of 'status, 'text, 'note".to_string()),
                 ],
                 Vec::new()
             )

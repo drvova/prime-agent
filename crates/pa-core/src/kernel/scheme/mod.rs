@@ -65,6 +65,7 @@ pub mod skills;
 
 pub use cell::StuckCellSink;
 pub(in crate::kernel::scheme) use factory::validate_factory_spec;
+pub(crate) use factory::HELP as FACTORY_GUIDE;
 pub use factory::{factory_cli_dispatch, FactoryEnvironment};
 pub use native::run_elevation_helper;
 pub(crate) use native::FileReads;
@@ -771,9 +772,13 @@ impl KernelProvisioner for SchemeKernelProvisioner {
                 deprecated::register(&mut engine)?;
                 cell::register(&mut engine, &cells)?;
                 native::register_session_tools(&mut engine, &native_handlers, &environment);
+                let cell = native::CellSignal::default();
+                let admission = &environment.admission;
+                // Before the host API, whose harness functions reach the
+                // machine library through the factory's primitive.
+                factory::register(&mut engine, factory.clone(), Arc::clone(&cell), admission);
                 host_api::load(&mut engine)?;
                 api_help::register(&mut engine, environment.on_reference_lookup.clone())?;
-                let cell = native::CellSignal::default();
                 let jobs = native::register(
                     &mut engine,
                     native_cwd,
@@ -783,10 +788,9 @@ impl KernelProvisioner for SchemeKernelProvisioner {
                     &environment,
                     refusals.clone(),
                 )?;
-                let admission = &environment.admission;
                 mcp::register(&mut engine, mcp_client, Arc::clone(&cell), refusals, admission)?;
                 rizin::register(&mut engine, rizin_sessions, Arc::clone(&cell), admission)?;
-                factory::register(&mut engine, factory.clone(), Arc::clone(&cell), admission)?;
+                factory::load(&mut engine)?;
                 jobs::load(&mut engine)?;
                 skills.start(&mut engine);
                 contracts::load(&mut engine, SESSION_INFO)

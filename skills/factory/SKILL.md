@@ -1,6 +1,6 @@
 ---
 name: factory
-description: Run state-machine workflows of spawned child agents: store a validated machine or dag spec as a continual-harness factory entry (harness-put "factory" ...), then run, watch, stop, and resume it through the factory-* functions. For the full authoring reference and API guide, call (factory-help) in the kernel.
+description: Run state-machine workflows of spawned child agents: store a validated machine or dag spec as a continual-harness factory entry (harness-put "factory" ...), then run it with factory-run and watch, stop and resume it with the job functions and factory-run #:resume. For the full authoring reference and API guide, call (api-help "factory") in the kernel.
 ---
 
 # Factory
@@ -21,15 +21,13 @@ verdict approves), joins, or one child per list item.
 **For the full authoring reference and API guide — states, ports, guards,
 joins, foreach, residents, budgets and policies, and the `factory-run` call
 and the job functions on a run (`job-status`, `job-wait`, `job-cancel`,
-`job-list`) with worked examples — run
-`(displayln (factory-help))` in the kernel.** `(api-help "factory")` lists
-every factory function with its result.
+`job-list`) with worked examples — run `(api-help "factory")` in the
+kernel**: it lists every factory function with its result, then the guide.
 
 ## The opt-in gate
 
-The factory ships disabled. `(factory-help)`, the dry run
-(`factory-validate`, `factory-canonicalize`, `factory-compile-dag`,
-`factory-topological-order`) and the machine library answer while it is off
+The factory ships disabled. The guide, the dry run (`factory-check`) and the
+machine library answer while it is off
 (a machine can be authored before opting in), but the run functions and every
 factory harness write refuse with one message:
 `the factory is disabled; run /factory on to enable it`. The
@@ -49,9 +47,10 @@ user to run `/factory on` and restart the client.
 - The machine library: machines are `MACHINE.md` files, one directory
   per machine — the bundled seeds ship inside Prime Agent
   (`PRIME_AGENT_MACHINES_DIR` redirects that level at a team directory), and
-  the personal library lives under the agent dir. `(factory-list-machines)`
-  lists them, `(factory-import-machine path)` and
-  `(factory-export-machine target out)` store and write one, and
+  the personal library lives under the agent dir. `(harness-query #:view
+  "machines")` lists them, `(harness-put "factory" name "" #:import path)`
+  and `(harness-put "factory" target "" #:export out)` store and write one,
+  and
   `prime-agent factory list | import | export` does the same from a shell. The
   seeds are `builder`, `pr-manager`, and `review-sweep`.
 - The TUI factory page: the activity dock's `⚙ N factory` group (Enter or

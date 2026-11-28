@@ -11,18 +11,18 @@ The implementation lives in the host (the same one behind the user's `/refine`
 command); these kernel functions are the interface to it:
 
 ```scheme
-(refine-status)
-(refine-run)
-(refine-run "create a memory about always checking git status before committing")
-(refine-run "promote the error-handling pattern to a global skill" #:global #t)
+(refine #:status #t)
+(refine)
+(refine "create a memory about always checking git status before committing")
+(refine "promote the error-handling pattern to a global skill" #:global #t)
 ```
 
 ## API
 
-- `(refine-status)` — the current refine state as a hash: `pending` (whether a
-  requested refine is already queued for this turn) and `in_flight` (whether a
-  refine is currently planning or applying).
-- `(refine-run [instructions] #:global)` — schedule refinement. Returns
+- `(refine #:status #t)` — the current refine state as a hash: `pending`
+  (whether a requested refine is already queued for this turn) and `in_flight`
+  (whether a refine is currently planning or applying).
+- `(refine [instructions] #:global)` — schedule refinement. Returns
   `{scheduled #t}` immediately, or `{scheduled #f, reason}` when refinement
   cannot start. Optional `instructions` focus the refinement on a specific
   observation. Pass `#:global #t` to target the global harness store
@@ -33,7 +33,7 @@ command); these kernel functions are the interface to it:
 - Refinement never runs mid-cell. A scheduled refinement runs when the current
   turn ends; the harness applies changes and rebuilds the system prompt, then
   resumes you automatically. Continue working normally after calling it.
-- One request per turn is enough; calling `refine-run` again before the turn
+- One request per turn is enough; calling `refine` again before the turn
   ends only updates the instructions.
 - Use refinement after observing a repeated failure, a reusable tactic, a
   repeated delegation role, or a behavior policy worth persisting. Do not

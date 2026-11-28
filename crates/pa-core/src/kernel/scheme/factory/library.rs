@@ -656,7 +656,9 @@ pub(super) fn resolve_machine(
 
 /// The library's gate: parse a `MACHINE.md`, validate its spec with the
 /// write-time validator, and store the file byte for byte in the personal
-/// library. Returns `{name, path, created}`.
+/// library. Returns `{name, path, created}`. `expected_name`, when given, is
+/// the name the caller imports it as, and a file that names another machine
+/// is refused.
 ///
 /// # Errors
 ///
@@ -665,6 +667,7 @@ pub(super) fn resolve_machine(
 pub(super) fn import_machine(
     environment: &FactoryEnvironment,
     source_path: &Path,
+    expected_name: Option<&str>,
 ) -> Result<Value, String> {
     if !source_path.is_file() {
         return Err(format!("machine file not found: {}", source_path.display()));
@@ -674,6 +677,14 @@ pub(super) fn import_machine(
         .map_err(|error| format!("{}: not valid UTF-8 ({error})", source_path.display()))?;
     let machine = parse_machine_file(text, &source_path.to_string_lossy())
         .map_err(|errors| errors.join("; "))?;
+    if let Some(expected) = expected_name.filter(|expected| *expected != machine.name) {
+        return Err(format!(
+            "{} names the machine {}, not {}",
+            source_path.display(),
+            repr_str(&machine.name),
+            repr_str(expected)
+        ));
+    }
     let spec_errors = validate_factory_spec(&machine.spec);
     if !spec_errors.is_empty() {
         return Err(spec_errors.join("; "));
@@ -831,7 +842,11 @@ pub(super) fn cli_dispatch(payload: &Value, environment: &FactoryEnvironment) ->
         }
         Some("import") => match text("path") {
             None => failed("factory import requires a `path` string".to_string()),
-            Some(path) => done(import_machine(environment, Path::new(path))),
+            Some(path) => done(import_machine(
+                environment,
+                Path::new(path),
+                /*expected_name*/ None,
+            )),
         },
         Some("export") => match (text("name"), text("out")) {
             (None, _) => failed("factory export requires a `name` string".to_string()),

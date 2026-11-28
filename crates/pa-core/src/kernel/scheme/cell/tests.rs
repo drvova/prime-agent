@@ -169,7 +169,7 @@ async fn a_cells_host_calls_show_on_its_result_and_end_turn_marks_it() {
         .unwrap();
     let result = run(
         kernel.as_ref(),
-        r#"(todo-set (list "write the tests"))
+        r#"(todo (list "write the tests"))
            (ask "Which store?" (list "sqlite" "postgres") #:default "sqlite")
            (agent-send "status?" #:to (hash 'relationship "child" 'sessionName "worker"))
            (agent-send "status?" #:all #t)

@@ -104,10 +104,10 @@ kept in the session's spill store under that `out:<id>` handle.
   last notice asks the model to say what still fails.
 - A new prompt without a block disarms the checks; a prompt with a new block replaces them.
 
-The same checks are readable from the kernel. `(better-checks)` returns where they stand
+The same checks are readable from the kernel. `(better #:status #t)` returns where they stand
 (`status` is `none`, `pending`, `passed`, or `failed`, plus the checks, the rounds run, and the
-latest round's evidence). `(better-evidence "out:7f3a9c1e04")` returns one round's per-check
-results with each failure's raw reason. Telemetry counts the rounds and the checks that passed
+latest round's per-check results with each failure's raw reason). Every round's report is stored
+under the `out:<id>` handle its notice names: `(output-read "out:7f3a9c1e04")` reads it. Telemetry counts the rounds and the checks that passed
 and failed, and nothing else.
 
 ## Depth-aware delegation
