@@ -167,6 +167,7 @@ mod tests {
             json!({"rlm_child_id": "c1", "status": "done", "settled": true, "duration_ms": 1200});
         let aborted = json!({"subagent": row, "outcome": "idle"});
         let throttled = json!({"accepted": false, "retry_after_ms": 4000});
+        let progress_refused = r#"Error: Generic: agent-send: #:progress reports to the parent; pass #:to "parent" and no #:all"#;
         let reloaded = json!({
             "skillsAdded": ["lint"],
             "skills": 4,
@@ -200,7 +201,9 @@ mod tests {
                 r#"(job-cancel " worker " #:delete #t)"#,
                 r#"(job-cancel (hash 'rlm_child_id "c1"))"#,
                 r#"(rlm-rename "renamed" #:session-id "s1")"#,
-                r#"(rlm-progress-note "half done")"#,
+                r#"(agent-send "half done" #:to "parent" #:progress #t)"#,
+                r#"(agent-send "half done" #:to "worker" #:progress #t)"#,
+                r#"(agent-send "half done" #:to "parent" #:all #t #:progress #t)"#,
                 "(end-turn)",
                 "(rlm-reload)",
             ],
@@ -220,6 +223,8 @@ mod tests {
                     Ok(aborted),
                     Ok(json!("renamed")),
                     Ok(throttled),
+                    Err(progress_refused.to_string()),
+                    Err(progress_refused.to_string()),
                     Ok(json!({"endedTurn": true})),
                     Ok(reloaded),
                 ],
