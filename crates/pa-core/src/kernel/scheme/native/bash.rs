@@ -133,12 +133,12 @@ pub(super) const SCHEME: &str = r#"
       result))
 
 (define (bash command [legacy-options #f]
-              #:timeout-ms [timeout-ms (void)] #:wait-ms [wait-ms (void)]
-              #:background [background (void)] #:persistent [persistent (void)]
-              #:elevated [elevated (void)])
+              #:timeout-ms [timeout-ms void] #:wait-ms [wait-ms void]
+              #:background [background void] #:persistent [persistent void]
+              #:elevated [elevated void])
   (%bash-settled
    (%native "bash"
-            (hash-insert (%options "bash" "command" legacy-options
+            (hash-insert (%tool-options "bash" "command" legacy-options
                                    'timeout-ms timeout-ms 'wait-ms wait-ms
                                    'background background 'persistent persistent
                                    'elevated elevated)

@@ -3,7 +3,7 @@
 //!
 //! Options are keywords (`(fs-read path #:start 1 #:end 40)`); for one
 //! release each tool also takes them as one hash in their place, with a
-//! deprecation notice (`%options`).
+//! deprecation notice (`%tool-options`).
 //!
 //! - `(bash command #:timeout-ms ...)` runs a shell command in the session's working
 //!   directory and returns a hash: `'exit-code`, `'output` (stdout and stderr
@@ -116,11 +116,11 @@ const TOOLS: &str = r#"
 
 ;; The options of a call to `name`, whose positional `arguments` are written
 ;; as its keyword form writes them: the keywords `pairs` gives (each name,
-;; then its value; one left at its default, (void), is not given). For one
+;; then its value; one left at its default, `void`, is not given). For one
 ;; release a call may pass its options as one hash, `legacy`, instead: the
 ;; hash is the options, and the first such call of each function in a kernel
 ;; prints its deprecation notice. A call that passes both is refused.
-(define (%options name arguments legacy . pairs)
+(define (%tool-options name arguments legacy . pairs)
   (let loop ([rest pairs] [given (hash)])
     (cond
       [(not (null? rest))
@@ -141,20 +141,20 @@ const TOOLS: &str = r#"
        (%deprecated-options name (%keyword-form name arguments (%option-names legacy)))
        legacy])))
 
-(define (fs-read path [legacy-options #f] #:start [start (void)] #:end [end (void)])
+(define (fs-read path [legacy-options #f] #:start [start void] #:end [end void])
   (%native "fs-read"
-           (hash-insert (%options "fs-read" "path" legacy-options 'start start 'end end)
+           (hash-insert (%tool-options "fs-read" "path" legacy-options 'start start 'end end)
                         'path path)))
 
 (define (fs-grep pattern [legacy-options #f]
-                 #:path [path (void)] #:glob [glob (void)] #:type [file-type (void)]
-                 #:case [case-mode (void)] #:literal [literal (void)] #:word [word (void)]
-                 #:multiline [multiline (void)] #:context [context (void)]
-                 #:before [before (void)] #:after [after (void)] #:hidden [hidden (void)]
-                 #:gitignore [gitignore (void)] #:max-results [max-results (void)]
-                 #:max-per-file [max-per-file (void)] #:max-columns [max-columns (void)])
+                 #:path [path void] #:glob [glob void] #:type [file-type void]
+                 #:case [case-mode void] #:literal [literal void] #:word [word void]
+                 #:multiline [multiline void] #:context [context void]
+                 #:before [before void] #:after [after void] #:hidden [hidden void]
+                 #:gitignore [gitignore void] #:max-results [max-results void]
+                 #:max-per-file [max-per-file void] #:max-columns [max-columns void])
   (%native "fs-grep"
-           (hash-insert (%options "fs-grep" "pattern" legacy-options
+           (hash-insert (%tool-options "fs-grep" "pattern" legacy-options
                                   'path path 'glob glob 'type file-type 'case case-mode
                                   'literal literal 'word word 'multiline multiline
                                   'context context 'before before 'after after
@@ -164,12 +164,12 @@ const TOOLS: &str = r#"
                         'pattern pattern)))
 
 (define (fs-find [legacy-options #f]
-                 #:path [path (void)] #:glob [glob (void)] #:name [name (void)]
-                 #:kind [kind (void)] #:ignore-case [ignore-case (void)]
-                 #:max-depth [max-depth (void)] #:hidden [hidden (void)]
-                 #:gitignore [gitignore (void)] #:max-results [max-results (void)])
+                 #:path [path void] #:glob [glob void] #:name [name void]
+                 #:kind [kind void] #:ignore-case [ignore-case void]
+                 #:max-depth [max-depth void] #:hidden [hidden void]
+                 #:gitignore [gitignore void] #:max-results [max-results void])
   (%native "fs-find"
-           (%options "fs-find" "" legacy-options
+           (%tool-options "fs-find" "" legacy-options
                      'path path 'glob glob 'name name 'kind kind 'ignore-case ignore-case
                      'max-depth max-depth 'hidden hidden 'gitignore gitignore
                      'max-results max-results)))

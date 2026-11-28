@@ -65,15 +65,15 @@ use crate::tools::tool_definition::AbortSignal;
 /// The Scheme side of the file tools, defined in every session engine after
 /// the native tools' `%native`.
 pub(super) const TOOLS: &str = r#"
-(define (fs-symbol name [legacy-options #f] #:max-references [max-references (void)])
+(define (fs-symbol name [legacy-options #f] #:max-references [max-references void])
   (%native "fs-symbol"
-           (hash-insert (%options "fs-symbol" "name" legacy-options
+           (hash-insert (%tool-options "fs-symbol" "name" legacy-options
                                   'max-references max-references)
                         'name name)))
 ;; `edits` is the patch, data rather than options: it stays a hash or a list.
-(define (fs-edit path edits [legacy-options #f] #:view [view (void)] #:on-stale [on-stale (void)])
+(define (fs-edit path edits [legacy-options #f] #:view [view void] #:on-stale [on-stale void])
   (%native "fs-edit"
-           (hash-insert (hash-insert (%options "fs-edit" "path edits" legacy-options
+           (hash-insert (hash-insert (%tool-options "fs-edit" "path edits" legacy-options
                                                'view view 'on-stale on-stale)
                                      'path path)
                         'edits edits)))
