@@ -44,11 +44,9 @@ use std::future::Future;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
-use pa_types::daemon::framing::{
-    encode_private_frame, PrivateFrameLimits, PrivateFrameReader, DEFAULT_PRIVATE_FRAME_LIMITS,
-};
+use pa_types::daemon::framing::{encode_private_frame, PrivateFrameLimits, PrivateFrameReader};
 use pa_types::event_log::{AgentAccepted, NewEvent, TopicFilter, Trust};
-use pa_types::wire2::{ClientFrame, Outcome, ServerFrame, WIRE2_VERSION};
+use pa_types::wire2::{ClientFrame, Outcome, ServerFrame, WIRE2_FRAME_LIMITS, WIRE2_VERSION};
 use serde_json::json;
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{mpsc, OwnedSemaphorePermit, Semaphore};
@@ -91,7 +89,7 @@ impl Default for WireConfig {
     fn default() -> Self {
         WireConfig {
             outbound_capacity: NonZeroUsize::new(1024).expect("1024 is not zero"),
-            frame_limits: DEFAULT_PRIVATE_FRAME_LIMITS,
+            frame_limits: WIRE2_FRAME_LIMITS,
         }
     }
 }

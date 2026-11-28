@@ -9,11 +9,9 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Result};
-use pa_types::daemon::framing::{
-    encode_private_frame, PrivateFrameDecoder, DEFAULT_PRIVATE_FRAME_LIMITS,
-};
+use pa_types::daemon::framing::{encode_private_frame, PrivateFrameDecoder};
 use pa_types::platform::transport::{connect_blocking, BlockingTransportStream};
-use pa_types::wire2::{ClientFrame, Outcome, ServerFrame, WIRE2_VERSION};
+use pa_types::wire2::{ClientFrame, Outcome, ServerFrame, WIRE2_FRAME_LIMITS, WIRE2_VERSION};
 use serde_json::Value;
 
 use crate::daemon_client::{endpoint_details, node_connect_error};
@@ -55,7 +53,7 @@ impl RuntimeDaemonClient {
         let mut client = RuntimeDaemonClient {
             socket_path: socket_path.to_path_buf(),
             stream,
-            decoder: PrivateFrameDecoder::new(DEFAULT_PRIVATE_FRAME_LIMITS),
+            decoder: PrivateFrameDecoder::new(WIRE2_FRAME_LIMITS),
             frames: VecDeque::new(),
             next_id: 0,
             client: format!("daemon-client:{}", uuid::Uuid::new_v4()),
@@ -156,11 +154,7 @@ impl RuntimeDaemonClient {
     }
 
     fn send(&mut self, frame: &ClientFrame) -> Result<()> {
-        let bytes = encode_private_frame(
-            &serde_json::to_value(frame)?,
-            &[],
-            DEFAULT_PRIVATE_FRAME_LIMITS,
-        )?;
+        let bytes = encode_private_frame(&serde_json::to_value(frame)?, &[], WIRE2_FRAME_LIMITS)?;
         self.stream.write_all(&bytes)?;
         self.stream.flush()?;
         Ok(())
