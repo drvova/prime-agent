@@ -160,8 +160,11 @@ pub fn str_width(s: &str) -> usize {
     if s.is_empty() {
         return 0;
     }
-    // TS `isPrintableAscii` fast path: no grapheme segmentation needed.
-    if s.bytes().all(|b| (0x20..=0x7e).contains(&b)) {
+    // TS `isPrintableAscii` fast path: no grapheme segmentation needed. A
+    // fold, not `all`: without the early exit LLVM vectorizes the check.
+    if s.bytes()
+        .fold(true, |all, b| all & (0x20..=0x7e).contains(&b))
+    {
         return s.len();
     }
     if let Some(width) = width_cache().lock().unwrap().get(s) {
@@ -361,10 +364,16 @@ pub fn is_punctuation_char(c: char) -> bool {
 /// paint believes are drawn.
 #[must_use]
 pub fn normalize_terminal_output(s: &str) -> String {
-    if !s
-        .chars()
-        .any(|c| matches!(c, '\u{0e33}' | '\u{0eb3}' | '\u{ad}') || c.is_control())
-    {
+    let rewritten = if s.is_ascii() {
+        // The chars below are not ASCII, and an ASCII control is a C0 byte
+        // or DEL: a byte check LLVM vectorizes instead of a char decode.
+        s.bytes()
+            .fold(false, |any, b| any | (b < 0x20) | (b == 0x7f))
+    } else {
+        s.chars()
+            .any(|c| matches!(c, '\u{0e33}' | '\u{0eb3}' | '\u{ad}') || c.is_control())
+    };
+    if !rewritten {
         return s.to_string();
     }
     let mut out = String::with_capacity(s.len() + 8);
@@ -671,6 +680,16 @@ fn normalize_terminal_output_matches_ts_goldens() {
         ),
         ("ＴＡＢ\u{9}text", "ＴＡＢ   text"),
     ];
+    // All-ASCII input takes the byte check: a tab, DEL, an escape and a C0
+    // control each still send it through the rewrite.
+    for (input, expected) in [
+        ("a\tb", "a   b"),
+        ("b\u{7f}c", "bc"),
+        ("c\u{1b}[31md", "cd"),
+        ("d\u{1}e", "de"),
+    ] {
+        assert_eq!(normalize_terminal_output(input), expected, "{input:?}");
+    }
     for (input, expected) in cases {
         assert_eq!(
             normalize_terminal_output(input),
