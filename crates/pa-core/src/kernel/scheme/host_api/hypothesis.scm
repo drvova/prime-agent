@@ -30,7 +30,7 @@
 ;; in text. Every worktree but the winner's is removed (worktree is #f on
 ;; those rows); winner is the first row when it passed, else #f. Bring the
 ;; winner home with (worktree-merge (hash-ref winner 'worktree)), then
-;; `worktree-remove` it. Children still running after #:timeout-ms are
+;; `job-cancel` it. Children still running after #:timeout-ms are
 ;; aborted and their approaches fail. #:better #t first checks each child's
 ;; brief (see `better`). With a shell check, a cell stopped midway still
 ;; aborts the children and removes the worktrees; with a procedure check,

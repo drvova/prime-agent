@@ -13,7 +13,7 @@ The daemon derives your sender identity from the current session; there is no
 Call it from the kernel:
 
 ```scheme
-(define children (agent-roster #:children #t))
+(define children (job-list #:kind "agents" #:children #t))
 (define live (filter (lambda (child) (hash-try-get child 'active_session_id)) children))
 (unless (null? live)
   (agent-send "Please inspect the latest result." #:to (car live)))
@@ -22,7 +22,7 @@ Call it from the kernel:
 
 ## API
 
-- `(agent-roster)` (agent-observe skill) is the roster: it lists the
+- `(job-list #:kind "agents")` (agent-observe skill) is the roster: it lists the
   parent, siblings, and children these functions can reach, active or not,
   with the `relationship` and `sessionName` of each; a row is what
   `agent-send` takes as `#:to`.
