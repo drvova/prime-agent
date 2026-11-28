@@ -1,7 +1,8 @@
-//! Isolated git worktrees for subagents: `worktree-create`, `worktree-diff`
-//! and `worktree-merge`, and the list and removal the job verbs send
-//! (`(job-list #:kind "worktree")`, `(job-cancel worktree #:force)`) as the
-//! `worktree-list` and `worktree-remove` operations.
+//! Isolated git worktrees for subagents: `worktree-create` and
+//! `worktree-merge`, and the list, diff and removal the job verbs send
+//! (`(job-list #:kind "worktree")`, `(job-status worktree #:diff #t)`,
+//! `(job-cancel worktree #:force)`) as the `worktree-list`, `worktree-diff`
+//! and `worktree-remove` operations.
 //!
 //! A worktree is a private checkout of the session's repository under the
 //! agent dir (`worktrees/<hash of the repository path>/<session id>/<name>`),
@@ -883,9 +884,12 @@ pub(super) mod tests {
         )
         .await
         .unwrap();
-        let diff = evaluate(kernel.as_ref(), r#"(worktree-diff "lane-a")"#)
-            .await
-            .unwrap();
+        let diff = evaluate(
+            kernel.as_ref(),
+            r#"(job-status "lane-a" #:kind "worktree" #:diff #t)"#,
+        )
+        .await
+        .unwrap();
         let dry = evaluate(kernel.as_ref(), r#"(worktree-merge "lane-a" #:dry-run #t)"#)
             .await
             .unwrap();
@@ -1037,7 +1041,11 @@ pub(super) mod tests {
             r#"(job-cancel "lane-b" #:kind "worktree")"#,
         )
         .await;
-        let unknown = evaluate(kernel.as_ref(), r#"(worktree-diff "lane-b")"#).await;
+        let unknown = evaluate(
+            kernel.as_ref(),
+            r#"(job-status "lane-b" #:kind "worktree" #:diff #t)"#,
+        )
+        .await;
         assert_eq!(
             (
                 conflicted,
@@ -1072,14 +1080,14 @@ pub(super) mod tests {
                 "one\nTWO-child\nthree".to_string(),
                 "2".to_string(),
                 Ok(json!(true)),
-                Err("Error: Generic:  worktree-diff: no worktree named 'lane-b' in this session".to_string()),
+                Err("Error: Generic:  job-status: no worktree named 'lane-b' in this session".to_string()),
             )
         );
     }
 
-    /// `worktree-list` and `worktree-remove` answer as `(job-list #:kind
-    /// "worktree")` and `(job-cancel worktree #:force)` do, and each tells its
-    /// notice once.
+    /// `worktree-list`, `worktree-diff` and `worktree-remove` answer as
+    /// `(job-list #:kind "worktree")`, `(job-status worktree #:diff #t)` and
+    /// `(job-cancel worktree #:force)` do, and each tells its notice once.
     #[tokio::test(flavor = "multi_thread")]
     async fn the_worktree_aliases_answer_as_the_job_verbs_and_tell_their_notices_once() {
         let dir = tempfile::tempdir().unwrap();
@@ -1091,6 +1099,8 @@ pub(super) mod tests {
             r#"(begin (worktree-create "lane-c") #t)"#,
             r#"(equal? (worktree-list) (job-list #:kind "worktree"))"#,
             r#"(equal? (worktree-list) (job-list #:kind "worktree"))"#,
+            r#"(equal? (worktree-diff "lane-c") (job-status "lane-c" #:kind "worktree" #:diff #t))"#,
+            r#"(equal? (worktree-diff "lane-c") (job-status "lane-c" #:kind "worktree" #:diff #t))"#,
             r#"(worktree-remove "lane-c" #:force #t)"#,
             r#"(job-list #:kind "worktree")"#,
         ] {
@@ -1118,6 +1128,11 @@ pub(super) mod tests {
                 (String::new(), Some("#true".to_string())),
                 (
                     notice("worktree-list", r#"(job-list #:kind "worktree")"#),
+                    Some("#true".to_string())
+                ),
+                (String::new(), Some("#true".to_string())),
+                (
+                    notice("worktree-diff", "(job-status worktree #:diff #t)"),
                     Some("#true".to_string())
                 ),
                 (String::new(), Some("#true".to_string())),

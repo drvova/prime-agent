@@ -95,8 +95,16 @@ const SESSION_INFO: &str = r##"
 ;; "effort" the session's thinking level, and with `level` it changes it
 ;; from the next model call ("off", "minimal", "low", "medium", "high",
 ;; "xhigh", "max") and returns the effective level, raising unless the user
-;; allowed it.
-(define (session-info [section #f] [level #f] #:refresh [refresh #f] #:query [query #f] #:limit [limit #f])
+;; allowed it. "name" only sets: with `new-name` it renames this session,
+;; or the direct child #:session-id gives (a session id, a spawn handle, or a
+;; subagent row; never the child's name), and returns the name the host
+;; settled on. Names are unique among siblings.
+(define (session-info [section #f]
+                      [value #f]
+                      #:refresh [refresh #f]
+                      #:query [query #f]
+                      #:limit [limit #f]
+                      #:session-id [session-id #f])
   (let ([part
          (lambda (name)
            (cond
@@ -117,16 +125,27 @@ const SESSION_INFO: &str = r##"
                                     (hash 'query (or query "")
                                           'limit (%integer "session-info" "#:limit" (or limit 8))))
                         'models)]
-             [(and (equal? name "effort") level)
-              (hash-ref (%host-call "model.set_effort" (hash 'level level)) 'thinkingLevel)]
+             [(and (equal? name "effort") value)
+              (hash-ref (%host-call "model.set_effort" (hash 'level value)) 'thinkingLevel)]
              [(equal? name "effort") (hash-ref (%host-call "model.info" (hash)) 'thinkingLevel)]
+             [(equal? name "name")
+              (hash-ref (%host-call "rlm.rename"
+                                    (%options (hash 'name value)
+                                              'session_id
+                                              (and session-id
+                                                   (%child-selector "session-info" session-id))))
+                        'name)]
              [else
               (error (string-append "session-info: unknown section " (to-string name)
                                     "; expected one of id, cwd, artifact-dir, model, settings,"
-                                    " usage, skills-unavailable, cell, models, effort"))]))])
+                                    " usage, skills-unavailable, cell, models, effort, name"))]))])
     (cond
-      [(and level (not (equal? section "effort")))
-       (error "session-info: only the \"effort\" section takes a level")]
+      [(and (equal? section "name") (not value))
+       (error "session-info: the name section takes the new name")]
+      [(and value (not (member section (list "effort" "name"))))
+       (error "session-info: only the effort and name sections take a value")]
+      [(and session-id (not (equal? section "name")))
+       (error "session-info: #:session-id says whom the name section renames")]
       [(and (or query limit) (not (equal? section "models")))
        (error "session-info: #:query and #:limit read the \"models\" section")]
       [section (part section)]
@@ -149,6 +168,10 @@ const SESSION_INFO: &str = r##"
 (define (model-set-effort level)
   (%deprecated "model-set-effort")
   (session-info "effort" level))
+
+(define (rlm-rename new-name #:session-id [session-id #f])
+  (%deprecated "rlm-rename")
+  (session-info "name" new-name #:session-id session-id))
 "##;
 
 /// How long a stopped cell waits for the host to take back the question it
