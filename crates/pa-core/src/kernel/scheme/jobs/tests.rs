@@ -60,7 +60,9 @@ fn children() -> (HostRequestHandlers, Arc<Mutex<Vec<Value>>>) {
 /// A hash names its own kind and a bare id is looked up (a `bash` job's id
 /// is a job, any other string a child); `#:kind` says it instead; an option
 /// of one kind is refused on another before anything is sent; and
-/// `job-list` without a kind gives each kind's list under its name.
+/// `job-list` without a kind gives each kind's list under its name; a
+/// message wait's options are refused on a job, and a job's handle on a
+/// message wait.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_handle_names_its_kind_and_another_kinds_option_is_refused() {
     let dir = tempfile::tempdir().unwrap();
@@ -84,6 +86,8 @@ async fn a_handle_names_its_kind_and_another_kinds_option_is_refused() {
         "(job-cancel job #:delete #t)",
         r#"(job-wait "worker" 1 #:kind "run")"#,
         r#"(job-status (hash 'name "worker"))"#,
+        r#"(job-wait "worker" #:sender "beta")"#,
+        r#"(job-wait "worker" #:kind "message" #:timeout-ms 5)"#,
     ] {
         let result = run(kernel.as_ref(), cell, None).await;
         answers.push(result.error.map_or_else(
@@ -104,6 +108,8 @@ async fn a_handle_names_its_kind_and_another_kinds_option_is_refused() {
                 Err("Error: Generic:  job-cancel: #:delete is for a child job, not a bash job".to_string()),
                 Err("Error: Generic:  job-wait: #:kind is one of cell, bash, child, factory, not run".to_string()),
                 Err("Error: Generic:  job-status: the hash is no job's: it has none of 'cell, 'job, 'rlm_child_id, 'run_id".to_string()),
+                Err(r#"Error: Generic: job-wait: #:timeout-ms, #:sender and #:sender-role are for #:kind "message""#.to_string()),
+                Err(r#"Error: Generic: job-wait: #:kind "message" takes no handle or seconds; bound it with #:timeout-ms"#.to_string()),
             ],
             vec![
                 json!({"type": "rlm.collect", "targets": ["worker"], "timeout_ms": 0}),

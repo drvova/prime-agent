@@ -397,7 +397,7 @@ mod tests {
                 r#"(agent-send "status?" #:to (hash 'relationship "child" 'sessionName "worker"))"#,
                 r#"(agent-send "done" #:to "parent")"#,
                 r#"(agent-send "stop" #:all #t)"#,
-                r#"(event-wait #:timeout-ms 1000 #:sender-role "child")"#,
+                r#"(job-wait #:kind "message" #:timeout-ms 1000 #:sender-role "child")"#,
                 "(agent-roster)",
                 r#"(agent-roster "worker")"#,
                 r#"(agent-roster "worker" #:recent #t #:limit 3)"#,

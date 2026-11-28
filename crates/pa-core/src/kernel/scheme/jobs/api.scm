@@ -94,20 +94,40 @@
 ;; Wait up to `seconds` for a job: a bash job's window by default, 10 s
 ;; otherwise. A cell's state, a bash job's result or snapshot, a child's row
 ;; (rows for a list of children, once they settle or one waits on you), a
-;; factory run's graph with `changed`.
-(define (job-wait handle [seconds #f] #:kind [kind #f])
-  (unless (or (not seconds) (and (number? seconds) (>= seconds 0)))
-    (error "job-wait: seconds must be a non-negative number"))
-  (let ([kind (%job-kind "job-wait" handle kind)]
-        [bounded (or seconds 10)])
-    (cond
-      [(equal? kind "cell") (%cell "wait" (%job-id "job-wait" handle 'cell) bounded)]
-      [(equal? kind "bash")
-       (%job-bash "job-wait" "bash-wait" (hash 'job (%bash-job "job-wait" handle) 'seconds seconds))]
-      [(equal? kind "child")
-       (%job-children "job-wait" handle (exact (round (* bounded 1000))))]
-      [else
-       (%factory "watch" (hash 'run_id (%job-id "job-wait" handle 'run_id) 'timeout bounded))])))
+;; factory run's graph with `changed`. #:kind "message" takes no handle: it
+;; waits up to #:timeout-ms (1 to 600000) for a family member's direct
+;; message, #:sender and #:sender-role narrowing whose counts: {outcome,
+;; messageId, senderName, senderRole, preview, blockedVia} with outcome
+;; "message", "timeout", "cycle", or "no_sender".
+(define (job-wait [handle #f] [seconds #f]
+                  #:kind [kind #f]
+                  #:timeout-ms [timeout-ms #f]
+                  #:sender [sender #f]
+                  #:sender-role [sender-role #f])
+  (cond
+    [(equal? kind "message")
+     (when (or handle seconds)
+       (%raise "job-wait: #:kind \"message\" takes no handle or seconds; bound it with #:timeout-ms"))
+     (%host-call "agent_message.wait"
+                 (%options (hash 'timeout_ms (%integer "job-wait" "#:timeout-ms" timeout-ms))
+                           'sender sender
+                           'sender_role sender-role))]
+    [(or timeout-ms sender sender-role)
+     (%raise "job-wait: #:timeout-ms, #:sender and #:sender-role are for #:kind \"message\"")]
+    [(not handle) (%raise "job-wait: pass the job's handle, or #:kind \"message\"")]
+    [else
+     (unless (or (not seconds) (and (number? seconds) (>= seconds 0)))
+       (error "job-wait: seconds must be a non-negative number"))
+     (let ([kind (%job-kind "job-wait" handle kind)]
+           [bounded (or seconds 10)])
+       (cond
+         [(equal? kind "cell") (%cell "wait" (%job-id "job-wait" handle 'cell) bounded)]
+         [(equal? kind "bash")
+          (%job-bash "job-wait" "bash-wait" (hash 'job (%bash-job "job-wait" handle) 'seconds seconds))]
+         [(equal? kind "child")
+          (%job-children "job-wait" handle (exact (round (* bounded 1000))))]
+         [else
+          (%factory "watch" (hash 'run_id (%job-id "job-wait" handle 'run_id) 'timeout bounded))]))]))
 
 ;; Stop a job: a cell is interrupted, a bash job's process group signalled
 ;; (#:signal, #:grace-ms), a child's turn aborted (deleted with #:delete #t),

@@ -84,7 +84,7 @@ async fn a_publication_starts_a_turn_in_the_subscribed_session() {
     let mut bed = bed(json!([
         eval_cell(DEFINE),
         { "text": "defined" },
-        eval_cell("(event-subscribe \"deploy.finished\" \"Check the deploy.\" #:filter (hash 'env \"prod\"))"),
+        eval_cell("(event-define \"deploy.finished\" #:kind \"subscription\" #:prompt \"Check the deploy.\" #:filter (hash 'env \"prod\"))"),
         { "text": "subscribed" },
         eval_cell("(hash-ref (event-publish \"deploy.finished\" (hash 'env \"prod\")) 'matched)"),
         // The publisher's turn and the subscriber's run side by side: either
@@ -132,9 +132,9 @@ async fn a_publication_starts_a_turn_in_the_subscribed_session() {
 async fn a_publication_reaches_no_mismatched_filter_and_not_its_publisher() {
     let mut bed = bed(json!([
         eval_cell(DEFINE),
-        eval_cell("(event-subscribe \"deploy.finished\" \"Mine.\")"),
+        eval_cell("(event-define \"deploy.finished\" #:kind \"subscription\" #:prompt \"Mine.\")"),
         { "text": "defined" },
-        eval_cell("(event-subscribe \"deploy.finished\" \"Prod only.\" #:filter (hash 'env \"prod\"))"),
+        eval_cell("(event-define \"deploy.finished\" #:kind \"subscription\" #:prompt \"Prod only.\" #:filter (hash 'env \"prod\"))"),
         { "text": "subscribed" },
         eval_cell("(hash-ref (event-publish \"deploy.finished\" (hash 'env \"staging\")) 'matched)"),
         { "text": "published" },
@@ -165,7 +165,7 @@ async fn a_publication_reaches_no_mismatched_filter_and_not_its_publisher() {
 #[tokio::test]
 async fn a_topic_filter_subscription_hears_the_topics_it_matches() {
     let mut bed = bed(json!([
-        eval_cell("(event-subscribe \"source/+/published\" \"Any source.\")"),
+        eval_cell("(event-define \"source/+/published\" #:kind \"subscription\" #:prompt \"Any source.\")"),
         { "text": "subscribed" },
         eval_cell(DEFINE),
         eval_cell("(hash-ref (event-publish \"deploy.finished\" (hash 'env \"prod\")) 'matched)"),
@@ -206,9 +206,9 @@ async fn a_topic_filter_subscription_hears_the_topics_it_matches() {
 #[tokio::test]
 async fn subscriptions_to_each_others_done_stop_at_the_hop_limit() {
     let mut responses = vec![
-        eval_cell("(event-subscribe \"agent/+/done\" \"Again.\")"),
+        eval_cell("(event-define \"agent/+/done\" #:kind \"subscription\" #:prompt \"Again.\")"),
         json!({ "text": "subscribed" }),
-        eval_cell("(event-subscribe \"agent/+/done\" \"Again.\")"),
+        eval_cell("(event-define \"agent/+/done\" #:kind \"subscription\" #:prompt \"Again.\")"),
         json!({ "text": "subscribed" }),
     ];
     responses.extend(std::iter::repeat_n(
@@ -327,7 +327,7 @@ async fn a_timer_source_starts_a_turn_in_its_subscriber_for_the_run_only() {
         // An `at` time that has passed fires once, as the timer starts.
         eval_cell("(event-define \"tick\" #f #:timer (hash 'at \"2020-01-01T00:00:00Z\"))"),
         { "text": "defined" },
-        eval_cell("(event-subscribe \"tick\" \"Tick.\")"),
+        eval_cell("(event-define \"tick\" #:kind \"subscription\" #:prompt \"Tick.\")"),
         { "text": "subscribed" },
         { "text": "ticked" },
     ]))
@@ -375,7 +375,7 @@ async fn a_watch_source_starts_one_turn_for_a_burst_of_writes() {
     let mut bed = bed(json!([
         eval_cell("(event-define \"inbox\" #f #:watch (hash 'path \"inbox\" 'debounce-ms 500))"),
         { "text": "defined" },
-        eval_cell("(event-subscribe \"inbox\" \"Read the inbox.\")"),
+        eval_cell("(event-define \"inbox\" #:kind \"subscription\" #:prompt \"Read the inbox.\")"),
         { "text": "subscribed" },
         { "text": "read" },
     ]))
@@ -470,7 +470,7 @@ async fn timer_and_watch_definitions_are_refused_outside_their_rules() {
 async fn removing_a_timer_source_stops_it() {
     let mut bed = bed(json!([
         eval_cell("(event-define \"tick\" #f #:timer (hash 'every \"1h\"))"),
-        eval_cell("(event-subscribe \"tick\" \"Tick.\")"),
+        eval_cell("(event-define \"tick\" #:kind \"subscription\" #:prompt \"Tick.\")"),
         { "text": "subscribed" },
         eval_cell("(hash-ref (event-remove \"tick\") 'subscriptionsRemoved)"),
         { "text": "removed" },

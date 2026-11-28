@@ -1,4 +1,5 @@
-;; The job functions the job-* verbs replaced, kept callable for one release
+;; The job functions the job-* verbs replaced (and `event-wait`, which
+;; `job-wait #:kind "message"` replaced), kept callable for one release
 ;; as deprecated aliases (`deprecated/aliases.txt` lists each with its
 ;; replacement). Each keeps its own call form, contract and reply, and
 ;; prints its notice through `%deprecated` the first time a kernel calls it.
@@ -71,3 +72,7 @@
 (define (factory-watch run-id [seconds 0])
   (%deprecated "factory-watch")
   (%factory "watch" (hash 'run_id run-id 'timeout seconds)))
+
+(define (event-wait #:timeout-ms [timeout-ms #f] #:sender [sender #f] #:sender-role [sender-role #f])
+  (%deprecated "event-wait")
+  (job-wait #:kind "message" #:timeout-ms timeout-ms #:sender sender #:sender-role sender-role))

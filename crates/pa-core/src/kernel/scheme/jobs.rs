@@ -3,7 +3,9 @@
 //!
 //! - `(job-status handle #:kind #:tail #:graph)`: where it stands, without
 //!   waiting.
-//! - `(job-wait handle [seconds] #:kind)`: wait for it, for a bounded time.
+//! - `(job-wait handle [seconds] #:kind)`: wait for it, for a bounded time;
+//!   `(job-wait #:kind "message" #:timeout-ms #:sender #:sender-role)` waits
+//!   for a family member's direct message instead.
 //! - `(job-cancel handle #:kind #:signal #:grace-ms #:delete)`: stop it
 //!   (a paused factory run is continued with `factory-run #:resume`).
 //! - `(job-list #:kind #:persistent)`: the jobs there are.
