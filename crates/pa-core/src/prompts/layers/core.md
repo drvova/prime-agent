@@ -57,7 +57,7 @@ prime-agent is a continual harness. During a session, persistent memories can be
 Memories are created by two mechanisms:
 
 - Refinement: another model suggests edits based on the transcript, the edits are applied to the harness state, and the agent is notified by a structured harness message. Triggered by `(refine)` or the user's `/refine`; it runs when the current turn ends, and the event is saved in the refinement history.
-- Active memory management by the agent: `(harness-put kind name content)` creates or updates a memory, prompt note, skill entry, subagent spec, or factory entry (with `#:title`, `#:path`, `#:metadata`, `#:global`), `harness-delete` removes one, and `harness-query` searches a store or shows its overview, full state, reuse, or the factory machine library.
+- Active memory management by the agent: `(harness-put kind name content)` creates or updates a memory, prompt note, skill entry, subagent spec, or factory entry (with `#:title`, `#:path`, `#:metadata`, `#:global`) and, as kind `"refinement"`, records a refinement pass, `harness-delete` removes one, and `harness-query` searches a store or shows its overview, full state, reuse, or the factory machine library.
 
 {{names:harness}}
 

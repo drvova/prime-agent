@@ -4,9 +4,15 @@
 ;; Send `message` to one family member (#:to) or every one (#:all #t). #:to
 ;; is "parent", a sibling's or child's name or id, or a row naming one (a
 ;; roster row, a spawn handle, a subagent row). One member: its delivery
-;; receipt. Everyone: {receipts}, one per member.
-(define (agent-send message #:to [to #f] #:all [all #f])
+;; receipt. Everyone: {receipts}, one per member. #:progress #t with #:to
+;; "parent" reports brief progress instead (at most 512 characters, about one
+;; note per 10 seconds): {accepted #t}, or {accepted #f, retry_after_ms} when
+;; the note was throttled; the parent sees it without a reply.
+(define (agent-send message #:to [to #f] #:all [all #f] #:progress [progress #f])
   (cond
+    [(and progress (or all (not (equal? to "parent"))))
+     (%raise "agent-send: #:progress reports to the parent; pass #:to \"parent\" and no #:all")]
+    [progress (%host-call "rlm.progress.note" (hash 'message message))]
     [(and to all) (error "agent-send: pass #:to or #:all, not both")]
     [all
      (let ([reply (%host-call "agent_message.send" (hash 'target "all" 'message message))])

@@ -456,6 +456,51 @@ async fn a_restore_or_rename_alias_sends_what_its_replacement_sends() {
     );
 }
 
+/// `rlm-progress-note` sends the note `agent-send #:to "parent" #:progress #t`
+/// sends and returns its reply, and prints its notice the first time.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_progress_note_alias_sends_what_agent_send_progress_sends() {
+    let received = Arc::new(Mutex::new(Vec::new()));
+    let mut handlers = HostRequestHandlers::new();
+    let recorder = Arc::clone(&received);
+    handlers.register(
+        "rlm.progress.note",
+        host_handler(move |payload: HostRequestPayload| {
+            recorder.lock().unwrap().push(payload.data);
+            async { Ok(json!({"accepted": true})) }
+        }),
+    );
+    let kernel = SchemeKernelProvisioner::new(handlers, "/")
+        .ensure(None, None)
+        .await
+        .unwrap();
+    let returned = printed(
+        kernel.as_ref(),
+        &[
+            r#"(display (equal? (rlm-progress-note "half done") (agent-send "half done" #:to "parent" #:progress #t)))"#,
+            r#"(begin (rlm-progress-note "half done") (display ""))"#,
+        ],
+    )
+    .await;
+    let received = received.lock().unwrap().clone();
+    assert_eq!(
+        (returned, received),
+        (
+            vec![
+                Ok(format!(
+                    "{}#true",
+                    notice(
+                        "rlm-progress-note",
+                        r#"(agent-send message #:to "parent" #:progress #t)"#
+                    )
+                )),
+                Ok(String::new()),
+            ],
+            vec![json!({"type": "rlm.progress.note", "message": "half done"}); 3],
+        )
+    );
+}
+
 /// `event-subscribe`, `event-unsubscribe` and `event-wait` send what the
 /// `event-define`, `event-remove` and `job-wait #:kind "message"` calls they
 /// stand for send and return what those return; each prints its notice the
