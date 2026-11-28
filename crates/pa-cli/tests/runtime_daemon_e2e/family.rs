@@ -657,7 +657,7 @@ async fn waits_end_on_a_message_answer_a_cycle_at_once_and_time_out() {
         "{}\n{}",
         await_marker(&spawned),
         record(
-            r#"(event-wait #:sender "beta" #:timeout-ms 60000)"#,
+            r#"(job-wait #:kind "message" #:sender "beta" #:timeout-ms 60000)"#,
             "alpha-wait",
             &records
         )
@@ -667,7 +667,7 @@ async fn waits_end_on_a_message_answer_a_cycle_at_once_and_time_out() {
     let beta = [
         await_marker(&parked),
         record(
-            r#"(event-wait #:sender "alpha" #:timeout-ms 60000)"#,
+            r#"(job-wait #:kind "message" #:sender "alpha" #:timeout-ms 60000)"#,
             "beta-cycle",
             &records,
         ),
@@ -677,7 +677,7 @@ async fn waits_end_on_a_message_answer_a_cycle_at_once_and_time_out() {
             &records,
         ),
         record(
-            r#"(event-wait #:sender "alpha" #:timeout-ms 300)"#,
+            r#"(job-wait #:kind "message" #:sender "alpha" #:timeout-ms 300)"#,
             "beta-timeout",
             &records,
         ),
@@ -769,7 +769,7 @@ async fn waits_end_on_a_message_answer_a_cycle_at_once_and_time_out() {
 async fn a_kernel_timer_keeps_firing_for_its_subscription_after_a_restart() {
     let bed = Bed::new();
     let arm = r#"(event-define "tick" #f #:timer (hash 'every "2s"))
-(event-subscribe "tick" "Check the build.")"#;
+(event-define "tick" #:kind "subscription" #:prompt "Check the build.")"#;
     let daemon = bed.runtime_daemon(&json!({
         "responses": [cell("arming", arm), "armed", "ticked"],
         "repeatLastResponse": true,

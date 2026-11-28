@@ -61,9 +61,9 @@ async fn each_event_function_sends_its_typed_request() {
         &[
             r#"(event-define "deploy.finished" (hash 'type "object") #:description "a deploy ended")"#,
             r#"(event-publish "deploy.finished" (hash 'env "prod"))"#,
-            r#"(event-subscribe "deploy.finished" "check it" #:filter (hash 'env "prod") #:delivery-mode "steer" #:label "prod")"#,
-            r#"(event-subscribe "deploy.finished" "any")"#,
-            r#"(event-unsubscribe (hash 'id "sub-1"))"#,
+            r#"(event-define "deploy.finished" #:kind "subscription" #:prompt "check it" #:filter (hash 'env "prod") #:delivery-mode "steer" #:label "prod")"#,
+            r#"(event-define "deploy.finished" #:kind "subscription" #:prompt "any")"#,
+            r#"(event-remove (hash 'id "sub-1") #:kind "subscription")"#,
             r#"(event-remove "deploy.finished")"#,
             r"(event-list)",
         ],

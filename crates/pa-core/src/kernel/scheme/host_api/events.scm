@@ -34,7 +34,11 @@
 ;; name is cancelled first; the job. #:kind "heartbeat" is a recurring
 ;; prompt of this session (#:timer 'every, default every 5 minutes;
 ;; #:delivery-mode "steer" or "follow_up"; #:status "pause" or "resume"),
-;; updated in place when one has that name; the host's reply.
+;; updated in place when one has that name; the host's reply. #:kind
+;; "subscription" subscribes this session to the source (or, in a headless
+;; run, the topic filter) `name`: each matching event starts a turn with
+;; #:prompt and the event's payload (#:filter, #:delivery-mode, #:label);
+;; the subscription.
 (define (event-define name [schema #f]
                       #:kind [kind "source"]
                       #:description [description #f]
@@ -43,19 +47,33 @@
                       #:webhook [webhook #f]
                       #:prompt [prompt #f]
                       #:delivery-mode [delivery-mode #f]
-                      #:status [status #f])
+                      #:status [status #f]
+                      #:filter [filter #f]
+                      #:label [label #f])
+  (when (and (or filter label) (not (equal? kind "subscription")))
+    (%raise "event-define: #:filter and #:label are for a \"subscription\""))
   (cond
     [(equal? kind "source")
      (when (or prompt delivery-mode status)
-       (error "event-define: #:prompt, #:delivery-mode and #:status are for a \"schedule\" or \"heartbeat\""))
+       (error "event-define: #:prompt, #:delivery-mode and #:status are for a \"schedule\", \"heartbeat\" or \"subscription\""))
      (%host-call "event.define_source"
                  (%options (hash 'name name 'schema schema 'description (or description ""))
                            'timer timer
                            'watch watch
                            'webhook webhook))]
-    [(not (member kind (list "schedule" "heartbeat")))
+    [(not (member kind (list "schedule" "heartbeat" "subscription")))
      (error (string-append "event-define: unknown #:kind " (to-string kind)
-                           "; expected \"source\", \"schedule\", or \"heartbeat\""))]
+                           "; expected \"source\", \"schedule\", \"heartbeat\", or \"subscription\""))]
+    [(and (equal? kind "subscription") (or schema description timer watch webhook status))
+     (%raise "event-define: a subscription takes no schema, #:description, #:timer, #:watch, #:webhook or #:status")]
+    [(equal? kind "subscription")
+     (unless (string? prompt)
+       (%raise "event-define: a subscription needs its #:prompt"))
+     (%host-call "event.subscribe"
+                 (%options (hash 'source name 'prompt prompt)
+                           'filter filter
+                           'deliveryMode delivery-mode
+                           'label label))]
     [(or schema description watch webhook)
      (error (string-append "event-define: a " kind
                            " takes no schema, #:description, #:watch or #:webhook"))]
@@ -105,10 +123,15 @@
 ;; Remove what `name` names: one of this session's sources and every
 ;; subscription to it ({removed, subscriptionsRemoved}), or with #:kind
 ;; "schedule" its scheduled job (the cancelled job) or "heartbeat" its
-;; heartbeat (the host's reply), by id or label.
+;; heartbeat (the host's reply), by id or label, or with "subscription" one
+;; of this session's subscriptions, by id or the record `event-define`
+;; returned (the cancelled subscription).
 (define (event-remove name #:kind [kind "source"])
   (cond
     [(equal? kind "source") (%host-call "event.remove_source" (hash 'name name))]
+    [(equal? kind "subscription")
+     (%host-call "event.unsubscribe"
+                 (hash 'subscriptionId (if (hash? name) (hash-ref name 'id) name)))]
     [(member kind (list "schedule" "heartbeat"))
      (let ([named (%named-recurring kind name #f)])
        (when (null? named)
@@ -118,32 +141,27 @@
            (%host-call "rlm_heartbeat.delete" (hash 'id (hash-ref (car named) 'id)))))]
     [else
      (error (string-append "event-remove: unknown #:kind " (to-string kind)
-                           "; expected \"source\", \"schedule\", or \"heartbeat\""))]))
+                           "; expected \"source\", \"schedule\", \"heartbeat\", or \"subscription\""))]))
 
 ;; Publish one event of a source this session owns: {eventId, matched}.
 (define (event-publish source payload)
   (%host-call "event.publish" (hash 'source source 'payload payload)))
 
-;; Subscribe this session to a source (or, in a headless run, a topic
-;; filter): the subscription. Each matching event
-;; starts a turn with `prompt` and the event's payload.
+;; `event-subscribe` and `event-unsubscribe`, which `event-define` and
+;; `event-remove` with #:kind "subscription" replaced, kept callable for one
+;; release as deprecated aliases (`deprecated/aliases.txt`); the next release
+;; deletes them.
 (define (event-subscribe source prompt
                          #:filter [filter #f]
                          #:delivery-mode [delivery-mode #f]
                          #:label [label #f])
-  (%host-call "event.subscribe"
-              (%options (hash 'source source 'prompt prompt)
-                        'filter filter
-                        'deliveryMode delivery-mode
-                        'label label)))
+  (%deprecated "event-subscribe")
+  (event-define source #:kind "subscription" #:prompt prompt
+                #:filter filter #:delivery-mode delivery-mode #:label label))
 
-;; Cancel one of this session's subscriptions (its id, or the record
-;; `event-subscribe` returned): the cancelled subscription.
 (define (event-unsubscribe subscription)
-  (%host-call "event.unsubscribe"
-              (hash 'subscriptionId (if (hash? subscription)
-                                        (hash-ref subscription 'id)
-                                        subscription))))
+  (%deprecated "event-unsubscribe")
+  (event-remove subscription #:kind "subscription"))
 
 ;; Every source on the bus and this session's subscriptions: {sources,
 ;; subscriptions}. #:kind "schedule" lists this session's scheduled jobs,

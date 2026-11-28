@@ -63,7 +63,8 @@ fn children() -> (HostRequestHandlers, Arc<Mutex<Vec<Value>>>) {
 /// says it instead; an option of one kind is refused on another, and a verb
 /// a kind does not answer, before anything is sent; `job-list` without a
 /// kind gives each kind's list under its name, and with `"agents"` the
-/// roster.
+/// roster; a message wait's options are refused on a job, and a job's
+/// handle on a message wait.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_handle_names_its_kind_and_another_kinds_option_is_refused() {
     let dir = tempfile::tempdir().unwrap();
@@ -93,6 +94,8 @@ async fn a_handle_names_its_kind_and_another_kinds_option_is_refused() {
         r#"(job-list "worker")"#,
         r#"(job-status "worker" #:kind "agents")"#,
         r#"(hash-ref (job-list #:kind "agents") 'current)"#,
+        r#"(job-wait "worker" #:sender "beta")"#,
+        r#"(job-wait "worker" #:kind "message" #:timeout-ms 5)"#,
     ] {
         let result = run(kernel.as_ref(), cell, None).await;
         answers.push(result.error.map_or_else(
@@ -119,6 +122,8 @@ async fn a_handle_names_its_kind_and_another_kinds_option_is_refused() {
                 Err("Error: Generic:  job-list: a target is for the agents roster, not every kind's list".to_string()),
                 Err(r#"Error: Generic: job-status: the agents roster is read with (job-list #:kind "agents")"#.to_string()),
                 Ok("\"me\"".to_string()),
+                Err(r#"Error: Generic: job-wait: #:timeout-ms, #:sender and #:sender-role are for #:kind "message""#.to_string()),
+                Err(r#"Error: Generic: job-wait: #:kind "message" takes no handle or seconds; bound it with #:timeout-ms"#.to_string()),
             ],
             vec![
                 json!({"type": "rlm.collect", "targets": ["worker"], "timeout_ms": 0}),
