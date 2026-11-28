@@ -190,8 +190,7 @@
 //! `heartbeats_changed`, the old daemon-global broadcast, is any session's live
 //! `agent/<id>/schedules` (subscription `compat:heartbeats` on `agent/+/schedules`, `Since::Now`).
 //! `daemon_hello` is the runtime's `welcome` and its `daemon.identity` (the old hello's identity
-//! fields and the `serverCapabilities` it serves through this layer, never the direct worker
-//! link's). `session_binding` has no counterpart: a wire2 session keeps its id across rebuilds.
+//! fields and the `serverCapabilities` it serves through this layer). `session_binding` has no counterpart: a wire2 session keeps its id across rebuilds.
 //!
 //! The runtime daemon's own calls and queries, which the CLI's and ACP's wire2 clients use too,
 //! carry the rest of what the TUI sends; their result is the old response's `data`, verbatim
@@ -231,10 +230,6 @@
 //! [`outgoing`] names every command, without a wildcard; these come back
 //! [`Outgoing::Unmapped`] with their reason, and the transport refuses them:
 //!
-//! - `get_direct_worker_transport`: the old wire's direct worker link (wire2 has one connection;
-//!   the facade never asks for it on wire2).
-//! - The frames between the old daemon's own processes (`worker_*`, `get_worker_peer_transport`,
-//!   `provider_admission_*`, `ack_result`, `retry_worker`).
 //! - What the CLI's and ACP's own wire2 clients send and the TUI does not (`send_message`, the
 //!   `cron_*` commands, `wait_for_idle`, `compact`, the ACP session commands, ...).
 //! - The old-wire commands no client of this build sends (`reattach`, `restore_*`, `get_queue`,
@@ -1313,23 +1308,9 @@ pub(crate) fn outgoing(request_id: String, command: DaemonCommand) -> Result<Out
             }
             Ok(query_frame(request_id, "schedules", args))
         }
-        // The direct worker link: wire2 has one connection.
-        DaemonCommand::GetDirectWorkerTransport { .. } => Ok(unmapped(command, DIRECT_LINK)),
-        // The old daemon's own processes' frames.
-        DaemonCommand::GetWorkerPeerTransport { .. }
-        | DaemonCommand::WorkerIdlePassivation { .. }
-        | DaemonCommand::WorkerRosterDelta { .. }
-        | DaemonCommand::ProviderAdmissionAcquire { .. }
-        | DaemonCommand::ProviderAdmissionRelease { .. }
-        | DaemonCommand::WorkerAgentTraffic { .. }
-        | DaemonCommand::WorkerRegister { .. }
-        | DaemonCommand::AckResult { .. }
-        | DaemonCommand::RetryWorker { .. } => Ok(unmapped(command, WORKER_FRAME)),
         // What the CLI's and ACP's own wire2 clients send (`pa-cli` `runtime_daemon_client`,
         // `pa-runtime` `acp::wire2_link`); the TUI sends none of them.
-        DaemonCommand::ListAgentPeers { .. }
-        | DaemonCommand::EventBus { .. }
-        | DaemonCommand::CompleteOwnedSession { .. }
+        DaemonCommand::CompleteOwnedSession { .. }
         | DaemonCommand::CancelPromptAdmission { .. }
         | DaemonCommand::SendMessage { .. }
         | DaemonCommand::WaitForIdle { .. }
@@ -1488,8 +1469,6 @@ fn answered(request_id: String, command: &str) -> DaemonOutbound {
 }
 
 /// Why a command is not carried (the module docs' last table).
-const DIRECT_LINK: &str = "the direct worker link is the old daemon's: wire2 has one connection";
-const WORKER_FRAME: &str = "a frame between the old daemon's own processes";
 const OTHER_CLIENTS: &str =
     "the CLI's and ACP's own wire2 clients send it; the terminal UI does not";
 const NOT_SENT: &str = "no client of this build sends it";

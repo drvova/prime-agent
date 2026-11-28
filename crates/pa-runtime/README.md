@@ -300,7 +300,7 @@ SQLite implementations over `pa-log`.
   is the row above, `Run` (the kernel's) is held in memory for the run and never written.
   `undefine` (the kernel's `event-remove`) stops a running source before it answers.
 - **Kernel timer, watch and webhook sources** (`events.rs`): `event-define` with `#:timer`,
-  `#:watch` or `#:webhook` is a bus source record under pa-core's rules (`SourceKinds::Accepted`: one namespace
+  `#:watch` or `#:webhook` is a bus source record under pa-core's rules (one namespace
   and the 32-source limit across kinds, owner-only removal, its kind's fixed payload schema, no
   `event-publish`), and also a `Run` definition of the sources above, owned by the defining
   session; one the sources refuse (a bad schedule, a name they hold another way) is taken off
@@ -316,7 +316,7 @@ SQLite implementations over `pa-log`.
   authenticate it, never a secret. The answer carries a generated token once; every answer
   carrying a webhook's record shows the port it listens on now. Its events are Untrusted, so
   a subscription's task is (the lower trust wins) and runs behind the trust gate.
-- **RPC mode** (`rpc`, `prime-agent --mode rpc`, moved from pa-daemon in phase 7f): JSON
+- **RPC mode** (`rpc`, `prime-agent --mode rpc`): JSON
   commands on stdin, responses and the session's events on stdout, in the TS `modes/rpc`
   shapes. `rpc::run_rpc_mode(RpcOptions)` serves one in-process session engine the composition
   root assembles (`RpcEngineHandle`, holding the session's lease) and replaces it whole through
@@ -724,7 +724,7 @@ SQLite implementations over `pa-log`.
   `pa_log::Log::task_saved_at`; `host_death` by its run count): run again as queued, continued
   as the same task behind `TURN_INTERRUPTED_NOTICE`, stored done when its answer was saved, or,
   on its second death in a row, stored failed with the crash's reason. A kept launch is kept by
-  the restart owner (`daemon::keeper`, moved from pa-daemon: `KEEPER_ENV`, `enter`, `run_keeper`,
+  the restart owner (`daemon::keeper`: `KEEPER_ENV`, `enter`, `run_keeper`,
   `KeeperOptions`, `keeper_pid`, `boot_death`, `record_stop_intent`, `DAEMON_DEATH_LOG`), its
   records under `daemon2.sock`; it keeps the runtime daemon only, and its death records leave
   the sessions uncounted.

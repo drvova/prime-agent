@@ -217,7 +217,7 @@ pub(super) fn spawn_traffic_subscribe(
     let client = client.clone();
     tokio::spawn(async move {
         let result = match client
-            .request_ok_via_supervisor(DaemonCommand::AgentTrafficSubscribe {
+            .request_ok(DaemonCommand::AgentTrafficSubscribe {
                 id: None,
                 rest: serde_json::Map::default(),
             })

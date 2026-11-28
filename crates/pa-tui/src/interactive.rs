@@ -41,10 +41,7 @@ use render::{
 
 pub(crate) mod reconnect;
 
-use reconnect::{
-    Connection, ConnectionEffect, ConnectionEvent, ReconnectConnect,
-    SESSION_RECONNECT_ATTEMPT_TIMEOUT_S,
-};
+use reconnect::{Connection, ConnectionEffect, ConnectionEvent, ReconnectConnect};
 #[cfg(test)]
 use reconnect::{ReconnectLoop, DAEMON_SHUTDOWN_RECONNECT_WINDOW, SHUTDOWN_RECONNECT_RETRY};
 

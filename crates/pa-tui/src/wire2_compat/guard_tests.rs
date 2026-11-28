@@ -16,11 +16,7 @@ use serde_json::{json, Map, Value};
 use super::{outgoing, Outgoing};
 
 /// The commands the TUI builds that wire2 deliberately does not carry, each with its reason.
-const DELIBERATELY_UNMAPPED: [(&str, &str); 1] = [(
-    "GetDirectWorkerTransport",
-    "the old wire's direct worker link: `DaemonClient::upgrade_direct` asks for it only on the \
-     old wire, a wire2 connection has one link and never upgrades",
-)];
+const DELIBERATELY_UNMAPPED: [(&str, &str); 0] = [];
 
 /// Commands whose members the placeholder builder cannot guess (a nested object's own required
 /// members), as one example each.

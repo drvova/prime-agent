@@ -155,16 +155,14 @@ impl Drop for PidfdGuard {
     }
 }
 
-/// The product's own binary names: `prime-agent` (release/install) and
-/// `pa-daemon` (the workspace binary).
+/// The product's own binary name: `prime-agent`, the one binary every
+/// release ships (an earlier release's supervisor ran as it too).
 #[must_use]
 pub fn is_product_binary(exe: &str) -> bool {
-    matches!(
-        std::path::Path::new(exe)
-            .file_name()
-            .and_then(|name| name.to_str()),
-        Some("prime-agent" | "pa-daemon")
-    )
+    std::path::Path::new(exe)
+        .file_name()
+        .and_then(|name| name.to_str())
+        == Some("prime-agent")
 }
 
 /// The unforgeable executable check for one pid: `/proc/<pid>/exe` names

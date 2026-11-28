@@ -726,8 +726,7 @@ impl Wire2Link {
                 | DaemonClientEvent::SideQuestionEvent {
                     active_session_id, ..
                 } => Some(active_session_id.clone()),
-                DaemonClientEvent::DirectLinkLost { .. }
-                | DaemonClientEvent::SessionListItem { .. }
+                DaemonClientEvent::SessionListItem { .. }
                 | DaemonClientEvent::SessionListProgress { .. }
                 | DaemonClientEvent::DaemonClosing { .. }
                 | DaemonClientEvent::AgentTraffic(_)
@@ -796,8 +795,8 @@ fn done_response(id: &str, done: &Value) -> DaemonResponse {
 }
 
 /// The old `daemon_hello` the runtime's `daemon.identity` makes: its identity fields, the old
-/// protocol, and the capabilities it names as served through the compat layer (the direct worker
-/// link is never one; none when it names none).
+/// protocol, and the capabilities it names as served through the compat layer (none when it
+/// names none).
 fn old_hello(socket_path: &Path, client: &str, identity: Value) -> Value {
     let mut hello = match identity {
         Value::Object(fields) => fields,
@@ -812,13 +811,8 @@ fn old_hello(socket_path: &Path, client: &str, identity: Value) -> Value {
         .entry("socketPath".to_string())
         .or_insert_with(|| json!(socket_path.display().to_string()));
     hello.insert("clientId".to_string(), json!(client));
-    let capabilities = hello
+    hello
         .entry("serverCapabilities".to_string())
         .or_insert_with(|| json!([]));
-    if let Some(capabilities) = capabilities.as_array_mut() {
-        capabilities.retain(|capability| {
-            capability.as_str() != Some(crate::direct_transport::DIRECT_PEER_TRANSPORT_CAPABILITY)
-        });
-    }
     Value::Object(hello)
 }

@@ -1,8 +1,8 @@
-//! Per-OS daemon endpoint naming, shared by the runtime daemon and the
-//! supervisor: Unix socket files under
+//! Per-OS daemon endpoint naming: Unix socket files under
 //! `<tmpdir>/prime-agent-<uid>/`; Windows named pipes in the `\\.\\pipe\\`
-//! namespace (fixed daemon pipe, hashed worker pipes) - the TS product's
-//! exact split. A distribution build names its own endpoints
+//! namespace (the fixed daemon pipe) - the TS product's exact split, so the
+//! runtime daemon and a supervisor an earlier release left running are found
+//! where they listen. A distribution build names its own endpoints
 //! (`prime-agent-<variant>-<uid>/`, `prime-agent-<variant>-daemon`,
 //! [`pa_types::platform::StateLayout::endpoint_prefix`]), so it never reaches
 //! the official products' daemon.
@@ -19,8 +19,10 @@ pub fn socket_dir() -> PathBuf {
     socket_dir_for(&tmp, uid)
 }
 
-/// Reserve the longest generated endpoint before selecting a directory. Linux
-/// can re-anchor deep paths through /proc; other Unix platforms need a short path.
+/// Reserve the longest endpoint the directory has held (an earlier release's
+/// worker socket) before selecting it, so the directory stays the one those
+/// releases chose. Linux can re-anchor deep paths through /proc; other Unix
+/// platforms need a short path.
 #[cfg(unix)]
 fn socket_dir_for(tmp: &Path, uid: u32) -> PathBuf {
     let name = format!(
@@ -67,30 +69,8 @@ pub fn default_daemon_socket_path() -> PathBuf {
     ))
 }
 
-/// Worker endpoint next to the supervisor's: hashed supervisor key plus the
-/// worker id prefix (TS `workerSocketPath`).
-#[cfg(unix)]
-#[must_use]
-pub fn worker_socket_path(supervisor_socket_path: &Path, worker_id: &str) -> PathBuf {
-    let key = hash_key(&supervisor_socket_path.to_string_lossy(), 12);
-    socket_dir().join(format!(
-        "worker-{key}-{}.sock",
-        &worker_id[..12.min(worker_id.len())]
-    ))
-}
-
-#[cfg(not(unix))]
-#[must_use]
-pub fn worker_socket_path(supervisor_socket_path: &Path, worker_id: &str) -> PathBuf {
-    let key = hash_key(&supervisor_socket_path.to_string_lossy(), 12);
-    PathBuf::from(format!(
-        r"\\.\pipe\prime-agent-worker-{key}-{}",
-        &worker_id[..12.min(worker_id.len())]
-    ))
-}
-
-/// sha256 hex, first `chars` characters: the key that names worker
-/// endpoints, daemon logs and update-restart state after a socket path.
+/// sha256 hex, first `chars` characters: the key that names daemon logs,
+/// per-socket state and update-restart state after a socket path.
 #[must_use]
 pub fn hash_key(input: &str, chars: usize) -> String {
     let digest = Sha256::digest(input.as_bytes());
@@ -117,8 +97,9 @@ pub fn daemon_log_path(socket_path: &Path, agent_dir: &Path) -> PathBuf {
 }
 
 /// The per-socket state directory, `<agent-dir>/daemon-workers/<socket key>`:
-/// the supervisor's worker descriptors and journals, and the restart owner's
-/// records (owner, stop intent, death log) for either daemon's socket.
+/// the restart owner's records (owner, stop intent, death log) for either
+/// daemon's socket, and the worker descriptors an earlier release's
+/// supervisor left there.
 #[must_use]
 pub fn daemon_state_dir(agent_dir: &Path, socket_path: &Path) -> PathBuf {
     agent_dir
@@ -218,37 +199,14 @@ mod tests {
         );
     }
 
-    #[test]
-    fn worker_socket_names_are_deterministic() {
-        let supervisor = Path::new("/tmp/prime-agent-1/daemon.sock");
-        let a = worker_socket_path(supervisor, "0123456789abcdef");
-        let b = worker_socket_path(supervisor, "fedcba9876543210");
-        assert_ne!(a, b);
-        // Only the first 12 id characters key the name.
-        assert_eq!(a, worker_socket_path(supervisor, "0123456789abffff"));
-        #[cfg(unix)]
-        assert!(a.starts_with(socket_dir()));
-    }
-
     /// The Windows endpoint names (TS win32 arms): the fixed daemon pipe
-    /// name and the hashed worker pipe name in the `\\.\\pipe\\` namespace.
+    /// name in the `\\.\\pipe\\` namespace.
     #[test]
     #[cfg(windows)]
     fn windows_endpoints_are_the_ts_pipe_names() {
         assert_eq!(
             default_daemon_socket_path(),
             PathBuf::from(r"\\.\pipe\prime-agent-daemon")
-        );
-        let supervisor = Path::new(r"\\.\pipe\prime-agent-daemon");
-        let a = worker_socket_path(supervisor, "0123456789abcdef");
-        let rendered = a.to_string_lossy();
-        assert!(
-            rendered.starts_with(r"\\.\pipe\prime-agent-worker-"),
-            "the worker pipe namespace: {rendered}"
-        );
-        assert!(
-            rendered.ends_with("-0123456789ab"),
-            "the 12-char id suffix: {rendered}"
         );
     }
 

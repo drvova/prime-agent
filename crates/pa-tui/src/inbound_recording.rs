@@ -1,12 +1,14 @@
 //! The inbound recording tap (debug builds only): with `PA_TUI_RECORD_INBOUND` naming a file,
-//! every frame the daemon client receives - from the supervisor socket and from a direct worker
-//! link, after `message_update` deltas are restored - is appended to it as one JSON line
-//! `{"via": "supervisor" | "direct" | "wire2", "frame": <the DaemonOutbound frame>}` (the wire2
-//! link's frames are the old ones the compat layer made of the runtime's events).
+//! every frame the daemon client receives - from an old-wire supervisor socket or the wire2 link,
+//! after `message_update` deltas are restored - is appended to it as one JSON line
+//! `{"via": "supervisor" | "wire2", "frame": <the DaemonOutbound frame>}` (the wire2 link's
+//! frames are the old ones the compat layer made of the runtime's events).
 //!
 //! This is how the inbound goldens under `tests/goldens/inbound/` were recorded: the stream the
-//! TUI receives today, which a wire2 client must reproduce behind `wire2_compat` (record the
-//! compat path the same way and diff). Release builds carry none of it; a debug build without the
+//! TUI received from the supervisor, which a wire2 client must reproduce behind `wire2_compat`
+//! (record the compat path the same way and diff). They were recorded while the old client also
+//! kept a direct worker link, so they carry `"via": "direct"` lines as well; the replay reads
+//! every line alike. Release builds carry none of it; a debug build without the
 //! variable records nothing.
 
 use std::io::Write as _;
@@ -23,7 +25,6 @@ const RECORD_ENV: &str = "PA_TUI_RECORD_INBOUND";
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Via {
     Supervisor,
-    Direct,
     /// The wire2 link: the old frame the compat layer made of a runtime event.
     Wire2,
 }

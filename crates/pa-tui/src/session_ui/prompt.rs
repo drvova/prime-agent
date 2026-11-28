@@ -724,15 +724,6 @@ impl SessionUi {
         if view.todos.done_count() == view.todos.items.len() {
             view.todos = pa_types::todo::TodoList::default();
         }
-        if let crate::interactive::reconnect::Connection::SessionPlaneFailed(error) =
-            &self.connection
-        {
-            // The re-attach window expired: the connection is closed, nothing dispatches.
-            let row = format!("Daemon reconnection failed: {error}");
-            self.error_row(&row, view);
-            view.editor.set_text(text);
-            return Ok(());
-        }
         let images = self.collect_images_for(text, view);
         // The submit resolves off the render path: the cleared editor paints THIS frame without the
         // daemon round trip; the outcome folds back through [`Self::apply_prompt_outcome`].
@@ -1030,8 +1021,8 @@ impl SessionUi {
                     );
                     return Ok(());
                 }
-                // A transport failure after the frame was queued (a direct link, or the
-                // supervisor socket closing mid-flight): the daemon may have admitted the turn,
+                // A transport failure after the frame was queued (the daemon socket closing
+                // mid-flight): the daemon may have admitted the turn,
                 // so the draft stays consumed like the timeout arm.
                 if prompt_may_have_been_sent(&error) {
                     self.error_row(

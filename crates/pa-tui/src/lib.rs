@@ -61,7 +61,6 @@ mod crash_notice;
 pub mod custom_message;
 pub mod daemon_client;
 pub mod daemon_reconnect;
-pub mod direct_transport;
 mod duration_text;
 pub mod editor;
 pub mod effort_picker;

@@ -46,7 +46,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::Context as _;
 use pa_core::agent_state::{
     event_delivery_message, held_event_bus_in, store_event_bus_in, EventBusChange, EventBusState,
-    EventRequester, SourceKinds, StoredSources, TopicSubscriptions,
+    EventRequester, StoredSources,
 };
 use pa_core::session_engine::agent_messaging::{
     create_agent_session_message_prompt, AgentMessagePromptPayload,
@@ -368,13 +368,7 @@ impl EventBusController for SessionEvents {
             });
         let (change, stored) = {
             let mut kept = lock(&events.kept);
-            let change = kept.state.apply(
-                &self.requester,
-                request,
-                now,
-                TopicSubscriptions::Accepted,
-                SourceKinds::Accepted,
-            )?;
+            let change = kept.state.apply(&self.requester, request, now)?;
             sync(&mut kept, &attached.registry);
             let stored = saves
                 .then(|| {
@@ -433,13 +427,9 @@ impl EventBusController for SessionEvents {
             if let Err(error) = outcome {
                 // The bus does not keep what the runtime does not run.
                 let mut kept = lock(&events.kept);
-                let undone = kept.state.apply(
-                    &self.requester,
-                    EventBusRequest::RemoveSource { name },
-                    now,
-                    TopicSubscriptions::Accepted,
-                    SourceKinds::Accepted,
-                );
+                let undone =
+                    kept.state
+                        .apply(&self.requester, EventBusRequest::RemoveSource { name }, now);
                 if let Err(undone) = undone {
                     tracing::warn!("a refused source stays on the event bus: {undone:#}");
                 }
