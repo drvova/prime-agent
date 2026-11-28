@@ -154,6 +154,7 @@ async fn a_call_its_function_does_not_declare_is_refused_before_the_function_run
         "rlm.find_models",
         "rlm.collect",
         "rlm.abort",
+        "rlm.progress.note",
         "web.search",
         "agent_observe.recent",
     ] {
@@ -184,8 +185,8 @@ async fn a_call_its_function_does_not_declare_is_refused_before_the_function_run
             CallRefusal::UnknownOption,
         ),
         (
-            "(rlm-collect #:timeout 500)",
-            "rlm-collect: unknown option #:timeout. Did you mean #:timeout-ms? rlm-collect accepts #:timeout-ms",
+            r#"(job-status "worker" #:tial 5)"#,
+            "job-status: unknown option #:tial. Did you mean #:tail? job-status accepts #:kind #:tail #:graph",
             CallRefusal::UnknownOption,
         ),
         (
@@ -194,8 +195,8 @@ async fn a_call_its_function_does_not_declare_is_refused_before_the_function_run
             CallRefusal::UnknownOption,
         ),
         (
-            r#"(rlm-abort "worker" #:force #t)"#,
-            "rlm-abort: unknown option #:force. rlm-abort takes no options: (rlm-abort target)",
+            r#"(rlm-progress-note "worker" #:force #t)"#,
+            "rlm-progress-note: unknown option #:force. rlm-progress-note takes no options: (rlm-progress-note message)",
             CallRefusal::UnknownOption,
         ),
         (
@@ -224,18 +225,18 @@ async fn a_call_its_function_does_not_declare_is_refused_before_the_function_run
             CallRefusal::OptionWithoutValue,
         ),
         (
-            r#"(rlm-abort "worker" "other")"#,
-            "rlm-abort: expected 1 argument before any options, got 2: (rlm-abort target)",
+            r#"(job-cancel "worker" "other")"#,
+            "job-cancel: expected 1 argument before any options, got 2: (job-cancel handle #:kind #:signal #:grace-ms #:delete #:resume)",
             CallRefusal::Arity,
         ),
         (
-            r#"(rlm-collect "worker" "other" #:timeout-ms 5)"#,
-            "rlm-collect: expected 0 to 1 argument before any options, got 2: (rlm-collect [targets] #:timeout-ms)",
+            r#"(job-wait "worker" 5 "other" #:kind "child")"#,
+            "job-wait: expected 1 to 2 arguments before any options, got 3: (job-wait handle [seconds] #:kind)",
             CallRefusal::Arity,
         ),
         (
-            "(rlm-collect 'worker)",
-            "rlm-collect: the symbol 'worker cannot be passed in a call that gives an optional argument (it would be dropped): pass a string: (rlm-collect [targets] #:timeout-ms)",
+            "(job-wait 'worker 5)",
+            "job-wait: the symbol 'worker cannot be passed in a call that gives an optional argument (it would be dropped): pass a string: (job-wait handle [seconds] #:kind)",
             CallRefusal::Arity,
         ),
         (

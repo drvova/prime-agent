@@ -144,7 +144,7 @@ fn a_value_the_card_already_shows_is_not_printed_again() {
 #[test]
 fn a_cell_whose_work_goes_on_is_not_titled_done() {
     let moved = cell(
-        "(rlm-collect workers #:timeout-ms 600000)",
+        "(job-wait workers 600)",
         json!({ "status": "backgrounded", "backgroundCell": "ab12", "durationMs": 30000 }),
     );
     let job = cell(
@@ -166,7 +166,7 @@ fn a_cell_whose_work_goes_on_is_not_titled_done() {
             rows(&job, Detail::Overview, 90)
         ),
         (
-            vec![" \u{21bb} scheme \u{b7} rlm-collect workers \u{b7} \u{2191} 1 lines \u{b7} 30.0s \u{b7} in background".to_string()],
+            vec![" \u{21bb} scheme \u{b7} job-wait workers \u{b7} \u{2191} 1 lines \u{b7} 30.0s \u{b7} in background".to_string()],
             vec![" \u{21bb} bash \u{b7} npm dev \u{b7} \u{2191} 1 lines \u{b7} 12ms \u{b7} command still running".to_string()],
         )
     );

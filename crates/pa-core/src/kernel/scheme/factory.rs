@@ -17,10 +17,10 @@
 //! `(%factory-request-json operation payload-json)`, behind these functions
 //! (see `factory/api.scm` for each one's reply):
 //!
-//! - `(factory-run spec-id #:name label)`, `(factory-status run-id)`,
-//!   `(factory-stop run-id)`, `(factory-resume run-id)`,
-//!   `(factory-graph [ref])`, `(factory-watch run-id [seconds])`,
-//!   `(factory-help)`: the run API.
+//! - `(factory-run spec-id #:name label)`, `(factory-help)`: the run API. A
+//!   run is read, waited for, stopped and resumed with the job verbs
+//!   (`jobs.rs`), which send this module's `status`, `graph`, `watch`,
+//!   `stop` and `resume` operations.
 //! - `(factory-validate spec)`, `(factory-canonicalize spec)`,
 //!   `(factory-compile-dag dag)`, `(factory-topological-order nodes)`: the
 //!   dry run.
@@ -93,6 +93,13 @@ impl Executor {
             "stop" => self.stop(text("run_id")?).await,
             "resume" => self.resume(text("run_id")?).await,
             "graph" => self.graph(payload["ref"].as_str(), report::Detail::Full),
+            // The job verbs' lookup and listing: a factory that is off has no
+            // run to find or list, and says so without refusing.
+            "has-run" => Ok(json!(self.find_run(text("run_id")?).is_some())),
+            "runs" => match self.environment().require_enabled() {
+                Ok(()) => self.graph(None, report::Detail::Full),
+                Err(_) => Ok(json!({ "runs": [] })),
+            },
             "watch" => {
                 let timeout = payload["timeout"]
                     .as_f64()

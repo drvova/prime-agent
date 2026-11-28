@@ -20,7 +20,7 @@
 //!   `'running` `#t`, `'exit-code` `#f`, `'output` (its newest 20 lines),
 //!   `'output-truncated`, `'duration-ms`, `'job`, `'pid`, `'queued`,
 //!   `'command`, `'note`. Its result arrives with the `[bash-done]` notice or
-//!   through `bash-wait`. Without notices the wait has no window.
+//!   through `job-wait`. Without notices the wait has no window.
 //!
 //!   Options: `'wait-ms` (this call's window, in any session; `#f` for
 //!   none), `'timeout-ms` (kill the command after this long, and wait for it
@@ -30,21 +30,27 @@
 //!   a shell that outlives the kernel, see `bash_persistent.rs`),
 //!   `'elevated` (`#t`: run with administrator or root rights once the
 //!   user consents through the system's prompt, see `bash_elevated.rs`).
-//! - `(bash-wait job [seconds])` waits for a job, for `seconds` or the
-//!   session's window, and returns its result or a snapshot.
-//! - `(bash-output job #:tail)` returns where a job stands and what it has
-//!   written so far (its last `#:tail` lines when given), output after its
-//!   result included: a finished job's result with `'output` replaced by
+//!
+//! A job is read, waited for, killed and listed with the job verbs
+//! (`jobs.rs`), which send the operations below; the deprecated `bash-wait`,
+//! `bash-output`, `bash-kill` and `bash-jobs` send them too:
+//!
+//! - `bash-wait` (`(job-wait job [seconds])`) waits for a job, for `seconds`
+//!   or the session's window, and returns its result or a snapshot.
+//! - `bash-output` (`(job-status job #:tail)`) returns where a job stands and
+//!   what it has written so far (its last `'lines` when given), output after
+//!   its result included: a finished job's result with `'output` replaced by
 //!   that text, or the job's handle with `'exit-code` `#f` and `'output`.
 //!   `'running` is whether anything of the job still runs.
-//! - `(bash-kill job [options])` signals the job's whole process group and
-//!   returns whether it was still running. Options: `'signal` (`'term`, the
-//!   default, or `'kill`), `'grace-ms` (how long after a `'term` the group is
-//!   killed; default 5000).
-//! - `(bash-jobs #:persistent)` lists the kernel's jobs, or with
-//!   `#:persistent #t` its persistent shells, re-attached ones included.
+//! - `bash-kill` (`(job-cancel job #:signal #:grace-ms)`) signals the job's
+//!   whole process group and returns whether it was still running. Options:
+//!   `'signal` (`'term`, the default, or `'kill`), `'grace-ms` (how long
+//!   after a `'term` the group is killed; default 5000).
+//! - `bash-jobs` and `bash-persistent-shells` (`(job-list #:kind "bash")`,
+//!   `(job-list #:persistent #t)`) list the kernel's jobs, or its persistent
+//!   shells, re-attached ones included.
 //!
-//! A job argument is a job id or any hash these functions return.
+//! A job argument is a job id or any hash `bash` returns.
 //!
 //! A command the call waits for is owned by its cell while the wait lasts:
 //! a cell that is aborted or times out kills it. A background job, a
@@ -127,17 +133,6 @@ pub(super) const SCHEME: &str = r#"
 
 (define (bash command [options (hash)])
   (%bash-settled (%native "bash" (hash-insert options 'command command))))
-(define (bash-wait job [seconds #f])
-  (%bash-settled (%native "bash-wait" (hash 'job (%bash-job "bash-wait" job) 'seconds seconds))))
-(define (bash-output job #:tail [lines #f])
-  (%bash-settled
-   (%native "bash-output"
-            (let ([named (hash 'job (%bash-job "bash-output" job))])
-              (if lines (hash-insert named 'lines lines) named)))))
-(define (bash-kill job [options (hash)])
-  (%native "bash-kill" (hash-insert options 'job (%bash-job "bash-kill" job))))
-(define (bash-jobs #:persistent [persistent #f])
-  (%native (if persistent "bash-persistent-shells" "bash-jobs") (hash)))
 
 ;; Wait inside the turn until `check` holds: {status, value, checks,
 ;; waited-ms}. `check` is a procedure of no arguments (it holds when it
@@ -855,7 +850,7 @@ fn wait(
                 "command": job.command,
                 "note": format!(
                     "still running after {waited}s: this is a snapshot of its newest output. \
-                     Wait longer with (bash-wait job seconds){}",
+                     Wait longer with (job-wait job seconds){}",
                     if wired {
                         ", or end the turn: a [bash-done] notification arrives when it finishes."
                     } else {

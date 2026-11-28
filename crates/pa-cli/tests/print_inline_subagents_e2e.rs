@@ -365,9 +365,9 @@ fn print_inline_subagents_wait_for_a_retasked_child() {
     let lane = lane();
     let follow_up_cell = r#"(define (report label row)
   (displayln label (hash-ref row 'status) (hash-ref row 'settled) (hash-ref row 'answer_text)))
-(report "FIRST-TASK" (car (rlm-collect (list "kid") #:timeout-ms 60000)))
+(report "FIRST-TASK" (car (job-wait (list "kid") 60)))
 (agent-send "SECOND-RESULT" #:to "kid")
-(report "SECOND-TASK" (car (rlm-collect (list "kid") #:timeout-ms 60000)))"#
+(report "SECOND-TASK" (car (job-wait (list "kid") 60)))"#
         .to_string();
     let script = serde_json::json!({
         "responses": [
@@ -450,13 +450,12 @@ fn print_inline_subagents_report_a_failed_child_then_a_clean_retry() {
     // re-task the child from the parent.
     let retask_cell = r#"(define (report label row)
   (displayln label (hash-ref row 'status) (or (hash-try-get row 'error) "no-error")))
-(report "FIRST-COLLECT" (car (rlm-collect (list "flaky") #:timeout-ms 60000)))
+(report "FIRST-COLLECT" (car (job-wait (list "flaky") 60)))
 (agent-send "retry the task" #:to "flaky")"#
         .to_string();
     // The turn over the second reply: collect the clean retry.
     let second_collect_cell =
-        r#"(report "SECOND-COLLECT" (car (rlm-collect (list "flaky") #:timeout-ms 60000)))"#
-            .to_string();
+        r#"(report "SECOND-COLLECT" (car (job-wait (list "flaky") 60)))"#.to_string();
     let script = serde_json::json!({
         // Turn 1 spawns and ends ("WAITING"); the failed task's failure
         // row drains as turn 2 (the re-task), the second reply drains as
@@ -883,7 +882,7 @@ fn print_inline_rename_rejects_sibling_collisions_and_preserves_routing() {
 (define (check ok why) (unless ok (error why)))
 (define alpha (rlm-spawn "answer alpha" #:name "alpha"))
 (define beta (rlm-spawn "check self rename" #:name "beta"))
-(define settled (car (rlm-collect (list beta) #:timeout-ms 60000)))
+(define settled (car (job-wait (list beta) 60)))
 (check (and (hash-ref settled 'settled) (equal? (hash-ref settled 'answer_text) "beta checked"))
        "beta did not settle with its answer")
 (define refusal
@@ -897,12 +896,12 @@ fn print_inline_rename_rejects_sibling_collisions_and_preserves_routing() {
                      string<?))
        "the refused rename changed the roster")
 (check (equal? (map (lambda (row) (list (hash-ref row 'session_name) (hash-ref row 'answer_text)))
-                    (rlm-collect (list "alpha" "beta") #:timeout-ms 60000))
+                    (job-wait (list "alpha" "beta") 60))
                (list (list "alpha" "alpha answered") (list "beta" "beta checked")))
        "collecting by name lost an answer")
 (check (equal? (rlm-rename "beta" #:session-id beta) "beta") "renaming to the same name")
 (check (equal? (rlm-rename "gamma" #:session-id beta) "gamma") "renaming to a free name")
-(check (equal? (hash-ref (car (rlm-collect (list "gamma") #:timeout-ms 60000)) 'rlm_child_id)
+(check (equal? (hash-ref (car (job-wait (list "gamma") 60)) 'rlm_child_id)
                (hash-ref beta 'rlm_child_id))
        "the new name routes to another child")
 (displayln "RENAME ROUTING VERIFIED")
@@ -961,12 +960,12 @@ fn print_inline_delete_cancels_an_executing_child_and_removes_it() {
     [(= 0 (hash-ref (bash "test -e cancel-child-ready") 'exit-code)) void]
     [(> tries 0) (bash "sleep 0.05") (loop (- tries 1))]
     [else (error "the child never started its command")]))
-(define deleted (rlm-delete child))
+(define deleted (job-cancel child #:delete #t))
 (unless (equal? (hash-ref deleted 'status) "cancelled") (error (to-string deleted)))
 (unless (null? (agent-roster #:children #t)) (error "the deleted child is still listed"))
 (define refusal
   (with-handler (lambda (e) (to-string e))
-                (begin (rlm-collect (list child) #:timeout-ms 0) "the deleted child remained collectable")))
+                (begin (job-status (list child)) "the deleted child remained collectable")))
 (unless (string-contains? refusal "No direct RLM child matches") (error refusal))
 (bash "touch cancel-verified")
 "#;
@@ -1043,7 +1042,7 @@ fn print_root_wakes_on_a_background_bash_completion() {
             "WAITING",
             { "content": [
                 { "type": "toolCall", "name": "eval",
-                  "arguments": { "code": "(displayln \"WOKEN\" (bash-output job))" } },
+                  "arguments": { "code": "(displayln \"WOKEN\" (job-status job))" } },
             ] },
             "COMPLETED WOKEN",
         ],
@@ -1098,7 +1097,7 @@ fn print_inline_child_wakes_on_a_background_bash_completion() {
                 "kid waiting",
                 { "content": [
                     { "type": "toolCall", "name": "eval",
-                      "arguments": { "code": "(agent-send \"KID-BG-RESULT\" #:to \"parent\")\n(displayln \"KID WOKEN\" (bash-output job))" } },
+                      "arguments": { "code": "(agent-send \"KID-BG-RESULT\" #:to \"parent\")\n(displayln \"KID WOKEN\" (job-status job))" } },
                 ] },
                 "kid finished",
             ] },

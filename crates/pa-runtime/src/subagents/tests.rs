@@ -468,7 +468,7 @@ async fn a_collect_returns_once_the_child_settles() {
         "responses": [
             eval_cell(
                 "(rlm-spawn \"answer\" #:name \"kid\") \
-                 (hash-ref (car (rlm-collect (list \"kid\") #:timeout-ms 60000)) 'answer_text)",
+                 (hash-ref (car (job-wait (list \"kid\") 60)) 'answer_text)",
             ),
             { "text": "COLLECTED" },
         ],
@@ -494,7 +494,7 @@ async fn a_collect_ends_with_its_cancelled_cell() {
     let mut bed = bed(json!({
         "responses": [
             eval_cell(&format!(
-                "(rlm-spawn \"{HOLD_TASK}\" #:name \"kid\") (rlm-collect (list \"kid\") #:timeout-ms 600000)"
+                "(rlm-spawn \"{HOLD_TASK}\" #:name \"kid\") (job-wait (list \"kid\") 600)"
             )),
             { "text": "never read" },
         ],
@@ -920,7 +920,7 @@ async fn a_roots_family_lists_the_other_roots_as_siblings() {
 async fn a_reopened_family_builds_a_child_only_once_one_is_used() {
     let first = bed(json!({
         "responses": [
-            eval_cell("(rlm-spawn \"go\" #:name \"a\") (rlm-spawn \"go\" #:name \"b\") (rlm-collect #:timeout-ms 60000)"),
+            eval_cell("(rlm-spawn \"go\" #:name \"a\") (rlm-spawn \"go\" #:name \"b\") (job-wait (job-list #:kind \"child\") 60)"),
             { "text": "SPAWNED" },
             { "text": "PARENT" },
             { "text": "PARENT" },

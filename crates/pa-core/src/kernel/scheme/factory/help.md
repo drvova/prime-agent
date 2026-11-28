@@ -12,9 +12,9 @@ approves), joins, or one child per list item.
 The factory is opt-in: it ships disabled, and the user turns it on with
 `/factory on` (`/factory off` disables it again, `/factory status` reports
 it; the persisted setting is `factory.enabled` in the agent dir's
-settings.json). While it is disabled, `factory-run`, `factory-status`,
-`factory-stop`, `factory-resume`, `factory-graph` and `factory-watch`, plus
-every factory harness write, refuse with one clean error:
+settings.json). While it is disabled, `factory-run`, the job functions on a
+run (`job-status`, `job-wait`, `job-cancel`), plus every factory harness
+write, refuse with one clean error:
 "the factory is disabled; run /factory on to enable it". `(factory-help)`,
 the dry run (`factory-validate` and friends) and the machine library answer
 while disabled, so a machine can be authored before opting in.
@@ -300,12 +300,16 @@ for the next) where a child agent would only spend budget.
 
 ## Run and steer
 
+A run is a job: `job-status`, `job-wait`, `job-cancel` and `job-list` read,
+follow, stop and list it as they do a background cell, a `bash` job or a
+child (`(api-help "jobs")`), given its run id or any hash with its `run_id`.
+
 ```scheme
 (define result (factory-run "pr-manager"))
 ;; {run_id, spec_id "pr-manager", nodes 4, max_parallel 8,
 ;;  started ("entry"), pending ()}  -- returns immediately.
 
-(define status (factory-status (hash-ref result 'run_id)))
+(define status (job-status (hash-ref result 'run_id)))
 (hash-ref status 'state)   ; running | stopping | paused | done | failed | stopped
 (hash-ref status 'nodes)   ; per state: status, entries_used/max_entries,
                            ; instances, latest answer_preview, error
@@ -319,17 +323,17 @@ for the next) where a child agent would only spend budget.
 ;; pause_reason, last_error, remedy (while paused): why the run paused, the
 ;;   last admission or bind failure, and what to do next.
 
-(define graph (factory-graph (hash-ref result 'run_id)))
+(define graph (job-status result #:graph #t))
 ;; {run_id, spec_id, state, machine {order, states, transitions, run},
 ;;  nodes, active_nodes, last_fired, events, usage,
 ;;  budget {limit_ms, consumed_ms}}  -- structure fused with live state.
-(factory-graph)               ; every live run: {runs}
-(factory-graph "pr-manager")  ; a stored spec's static graph
+(job-list #:kind "factory")   ; every live run's graph, and the newest finished
+(job-status "pr-manager" #:kind "factory" #:graph #t)  ; a stored spec's static graph
 
-(define watched (factory-watch (hash-ref result 'run_id) 30))
+(define watched (job-wait result 30))
 ;; the same snapshot plus `changed`: the call waits until the run's state
 ;; or instance shape changes or the timeout (seconds, at most 60) elapses,
-;; so one call follows a run's progress without polling factory-status.
+;; so one call follows a run's progress without polling job-status.
 ```
 
 - `factory-run` validates the spec again and resolves every subagent
@@ -340,8 +344,8 @@ for the next) where a child agent would only spend budget.
   conversation once per kind per run (an escalate pause notifies again
   after each resume), the pause notices with the resume call spelled out: a
   paused run does not need polling to be noticed.
-- `(factory-stop run-id)` cancels every running child of the run
-  (idempotent); `(factory-resume run-id)` continues a paused run and raises
+- `(job-cancel run-id)` cancels every running child of the run
+  (idempotent); `(job-cancel run-id #:resume #t)` continues a paused run and raises
   on a non-paused one; after an escalate pause it first re-admits the failed
   entry.
 - The activity lane the daemon and TUI speak is camelCase on the wire
@@ -374,18 +378,18 @@ for the next) where a child agent would only spend budget.
 - Every subagent state spawns real children that spend budget. Bound loops
   with `max_entries`, `max_transitions`, and `run.max_children` (total
   admissions); the default `escalate` policy pauses instead of failing, so
-  read `factory-status` (or the notice) before resuming.
+  read `job-status` (or the notice) before resuming.
 - Outputs bind from the child's full final answer (the executor caps its
   own capture at 65,536 characters, the same bound the host puts on the
   answer text): a fenced json output block binds whole as long as it fits
   that cap (a bare JSON object that ends the answer binds too), so keep
   declared outputs compact and let the full answer live in the child's
   session.
-- Runs live in kernel memory: a kernel restart loses `factory-status` for
+- Runs live in kernel memory: a kernel restart loses `job-status` for
   old runs, but the children keep running under the supervisor
   (`agent-roster #:children` sees them). Stop runs before restarting, or delete
   the children by hand afterwards.
 - Residents outlive their run; stop the run (or tear down the session) to
-  retire them. Prefer `(factory-stop run-id)` over deleting a factory child
+  retire them. Prefer `(job-cancel run-id)` over deleting a factory child
   by hand: the executor claims and cancels children itself, and a hand
   deletion surfaces as a child failure through the state's policy.

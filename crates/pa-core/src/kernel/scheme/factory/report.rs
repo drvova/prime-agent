@@ -254,7 +254,7 @@ impl Run {
             if let Some(last_error) = &self.last_error {
                 payload["last_error"] = json!(last_error);
                 payload["remedy"] = json!(format!(
-                    "resume with (factory-resume \"{}\") to re-admit the \
+                    "resume with (job-cancel \"{}\" #:resume #t) to re-admit the \
                      failed state's entry as a fresh attempt (same rendered prompt, no extra \
                      max_entries); author the state with failure_policy 'continue' to run its \
                      dependents past a failure instead",

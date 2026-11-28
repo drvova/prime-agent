@@ -194,10 +194,10 @@ mod tests {
                 r#"(rlm-spawn "watch CI" #:name "ci" #:root #t)"#,
                 r#"(rlm-find-models "claude" #:limit 5.0)"#,
                 "(agent-roster #:children #t)",
-                r#"(rlm-collect (list " reviewer " (hash 'rlm_child_id "c1")) #:timeout-ms 500)"#,
-                "(rlm-collect)",
-                r#"(rlm-delete " worker ")"#,
-                r#"(rlm-abort (hash 'rlm_child_id "c1"))"#,
+                r#"(job-wait (list " reviewer " (hash 'rlm_child_id "c1")) 0.5)"#,
+                r#"(job-list #:kind "child")"#,
+                r#"(job-cancel " worker " #:delete #t)"#,
+                r#"(job-cancel (hash 'rlm_child_id "c1"))"#,
                 r#"(rlm-rename "renamed" #:session-id "s1")"#,
                 r#"(rlm-progress-note "half done")"#,
                 "(end-turn)",
@@ -783,7 +783,7 @@ mod tests {
             kernel.as_ref(),
             &[
                 r#"(rlm-spawn "fix the parser")"#,
-                "(rlm-collect #:timeout-ms 1.5)",
+                r#"(job-wait "c1" -1)"#,
                 r#"(ask "Which?" #:multi #t)"#,
                 r#"(todo-set (hash 'id "1") #:merge #t)"#,
             ],
@@ -794,7 +794,7 @@ mod tests {
             (
                 vec![
                     Err("Error: Generic:  rlm-spawn: #:name is required and must be a string".to_string()),
-                    Err("Error: Generic:  rlm-collect: #:timeout-ms must be an integer".to_string()),
+                    Err("Error: Generic:  job-wait: seconds must be a non-negative number".to_string()),
                     Err("Error: Generic:  ask: #:multi needs choices".to_string()),
                     Err("Error: Generic:  todo-set: a #:merge item changes at least one of 'status, 'text, 'note".to_string()),
                 ],

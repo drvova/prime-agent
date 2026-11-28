@@ -240,8 +240,8 @@ and was not stopped.] The session's Scheme engine runs one cell at a time and th
 until it ends, every other cell waits for it and is then refused without having run. End your turn \
 or do work that needs no `eval`; when the cell ends, a [cell-done] notice brings its value or error \
 and the tail of its output. Meanwhile each of these is answered at once when it is the whole cell: \
-`(cell-status \"{cell}\")` for its state and what it has printed, `(cell-wait \"{cell}\" seconds)` for \
-a short wait, `(cell-cancel \"{cell}\")` to stop it. A cell that must end inside this call can pass \
+`(job-status \"{cell}\")` for its state and what it has printed, `(job-wait \"{cell}\" seconds)` for \
+a short wait, `(job-cancel \"{cell}\")` to stop it. A cell that must end inside this call can pass \
 a larger `timeout`."
     )
 }

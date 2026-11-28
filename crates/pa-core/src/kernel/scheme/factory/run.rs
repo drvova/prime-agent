@@ -629,7 +629,7 @@ impl Run {
                     return Some(TransitionPause {
                         detail: format!(
                             "max_transitions {} exceeded; no new entries; \
-                             resume with (factory-resume \"{}\")",
+                             resume with (job-cancel \"{}\" #:resume #t)",
                             self.max_transitions, self.id
                         ),
                     });

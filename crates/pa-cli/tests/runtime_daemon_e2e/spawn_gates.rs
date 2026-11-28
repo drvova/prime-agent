@@ -153,7 +153,7 @@ async fn a_session_at_the_recursion_bound_may_not_spawn() {
     std::fs::create_dir_all(&records).unwrap();
     // The root spawns `mid` (depth 1), `mid` spawns `low` (depth 2, the
     // default bound), and `low` tries to spawn.
-    let collect = |name: &str| format!(r"(rlm-collect {name:?} #:timeout-ms 60000)");
+    let collect = |name: &str| format!(r"(job-wait (list {name:?}) 60)");
     let spawn = |name: &str| format!(r#"(rlm-spawn "go deeper" #:name {name:?})"#);
     let low = record(&spawn("too-deep"), "too-deep", &records);
     let _daemon = bed.runtime_daemon(&json!({
@@ -180,10 +180,14 @@ async fn a_name_is_admitted_once_among_a_parents_children_until_it_is_deleted() 
     std::fs::create_dir_all(&records).unwrap();
     let spawn = r#"(rlm-spawn "twin task" #:name "twin-worker")"#;
     let cells = format!(
-        "{}\n{}\n(rlm-collect \"twin-worker\" #:timeout-ms 60000)\n{}\n{}",
+        "{}\n{}\n(job-wait (list \"twin-worker\") 60)\n{}\n{}",
         record(spawn, "first", &records),
         record(spawn, "second", &records),
-        record(r#"(rlm-delete "twin-worker")"#, "delete", &records),
+        record(
+            r#"(job-cancel "twin-worker" #:delete #t)"#,
+            "delete",
+            &records
+        ),
         record(spawn, "again", &records),
     );
     let _daemon = bed.runtime_daemon(&json!({

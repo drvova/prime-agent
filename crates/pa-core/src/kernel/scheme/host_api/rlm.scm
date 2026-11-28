@@ -42,27 +42,6 @@
                         (hash 'query query 'limit (%integer "rlm-find-models" "#:limit" limit)))
             'models))
 
-;; Results of direct children: one target or a list of them (names, ids,
-;; spawn handles, subagent rows); none selects every child. #:timeout-ms
-;; waits that long for them to settle (0 is a snapshot); a timeout returns
-;; the current snapshots, never an error.
-(define (rlm-collect [targets '()] #:timeout-ms [timeout-ms 0])
-  (hash-ref (%host-call "rlm.collect"
-                        (hash 'targets (map (lambda (target) (%child-selector "rlm-collect" target))
-                                            (if (list? targets) targets (list targets)))
-                              'timeout_ms (%integer "rlm-collect" "#:timeout-ms" timeout-ms)))
-            'results))
-
-;; Delete one running or retained direct child; its last row.
-(define (rlm-delete target)
-  (hash-ref (%host-call "rlm.delete_subagent" (hash 'target (%child-selector "rlm-delete" target)))
-            'subagent))
-
-;; Stop one direct child's current turn without deleting it:
-;; {subagent, outcome} with outcome "aborted" or "idle".
-(define (rlm-abort target)
-  (%host-call "rlm.abort" (hash 'target (%child-selector "rlm-abort" target))))
-
 ;; Rename this session, or a direct child given as #:session-id (a session
 ;; id, a spawn handle, or a subagent row); the name the host settled on.
 (define (rlm-rename new-name #:session-id [session-id #f])

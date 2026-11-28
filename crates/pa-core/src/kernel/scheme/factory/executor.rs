@@ -230,7 +230,7 @@ impl Executor {
 
     // -- registry ----------------------------------------------------------
 
-    fn find_run(&self, run_id: &str) -> Option<RunCell> {
+    pub(super) fn find_run(&self, run_id: &str) -> Option<RunCell> {
         self.shared
             .runs
             .lock()
@@ -920,7 +920,7 @@ impl Executor {
                         run.max_children_reported = true;
                         format!(
                             "run max_children {} exceeded after {} children; \
-                             no new spawns; resume with (factory-resume \"{}\")",
+                             no new spawns; resume with (job-cancel \"{}\" #:resume #t)",
                             run.max_children, run.spawn_count, run.id
                         )
                     };
@@ -958,7 +958,7 @@ impl Executor {
             run.budget_reported = true;
             format!(
                 "run budget_ms {} exceeded after {}ms; no new spawns; \
-                 resume with (factory-resume \"{}\")",
+                 resume with (job-cancel \"{}\" #:resume #t)",
                 run.budget_ms.unwrap_or_default(),
                 run.elapsed_ms(),
                 run.id
@@ -1385,7 +1385,7 @@ impl Executor {
                 if residents > 0 {
                     let _ = write!(
                         detail,
-                        "; {residents} resident state(s) still running (stop with (factory-stop \"{}\"))",
+                        "; {residents} resident state(s) still running (stop with (job-cancel \"{}\"))",
                         run.id
                     );
                 }

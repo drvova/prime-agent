@@ -26,7 +26,7 @@ after approval instead of ending the run.
 
     (define result (factory-run "pr-manager"))
 
-Then watch progress with `(factory-status (hash-ref result 'run_id))`.
+Then watch progress with `(job-status (hash-ref result 'run_id))`.
 The alternation count is bounded by `max_transitions` and by each loop
 state's `max_entries`; the run pauses (escalates) instead of spinning.
 
