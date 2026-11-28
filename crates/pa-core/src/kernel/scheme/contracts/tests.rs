@@ -220,8 +220,8 @@ async fn a_call_its_function_does_not_declare_is_refused_before_the_function_run
             CallRefusal::UnknownOption,
         ),
         (
-            r#"(agent-roster "worker" #:recent #t #:limit 1 #:limit 2)"#,
-            "agent-roster: option #:limit is given twice: pass it once",
+            r#"(job-list "worker" #:kind "agents" #:recent #t #:limit 1 #:limit 2)"#,
+            "job-list: option #:limit is given twice: pass it once",
             CallRefusal::RepeatedOption,
         ),
         (
@@ -231,7 +231,7 @@ async fn a_call_its_function_does_not_declare_is_refused_before_the_function_run
         ),
         (
             r#"(job-cancel "worker" "other")"#,
-            "job-cancel: expected 1 argument before any options, got 2: (job-cancel handle #:kind #:signal #:grace-ms #:delete)",
+            "job-cancel: expected 1 argument before any options, got 2: (job-cancel handle #:kind #:signal #:grace-ms #:delete #:force)",
             CallRefusal::Arity,
         ),
         (

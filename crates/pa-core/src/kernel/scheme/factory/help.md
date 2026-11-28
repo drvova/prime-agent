@@ -390,7 +390,7 @@ child (`(api-help "jobs")`), given its run id or any hash with its `run_id`.
   session.
 - Runs live in kernel memory: a kernel restart loses `job-status` for
   old runs, but the children keep running under the supervisor
-  (`agent-roster #:children` sees them). Stop runs before restarting, or delete
+  (`job-list #:kind "agents" #:children` sees them). Stop runs before restarting, or delete
   the children by hand afterwards.
 - Residents outlive their run; stop the run (or tear down the session) to
   retire them. Prefer `(job-cancel run-id)` over deleting a factory child

@@ -32,7 +32,7 @@ The harness often sends messages to the agent. These are user messages starting 
 
 {{calls:jobs}}
 
-A background cell, a `bash` job, a child and a factory run are each a job, and the `job-*` functions take any job's handle: its id, or any hash that names it.
+A background cell, a `bash` job, a child, a factory run, a rizin session and a worktree are each a job, and the `job-*` functions take any job's handle: its id, or any hash that names it. `(job-list #:kind "agents")` is the family roster.
 
 `wait-until` waits inside the turn for something that sends no notice when it is ready (a program that detached, a file, a window); its time does not count toward the cell's yield window.
 

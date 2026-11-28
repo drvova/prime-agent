@@ -202,7 +202,7 @@ async fn a_childs_family_is_recorded_shown_and_reopened_after_a_restart() {
     drop(daemon);
 
     // The next daemon opens the parent again: its child comes back with it.
-    let observe = record("(agent-roster)", "observe", &records);
+    let observe = record(r#"(job-list #:kind "agents")"#, "observe", &records);
     let delete = record(r#"(job-cancel "alpha" #:delete #t)"#, "delete", &records);
     let _daemon = bed.runtime_daemon(&json!({
         "responses": [cell("observing", &format!("{observe}\n{delete}")), "deleted"],
