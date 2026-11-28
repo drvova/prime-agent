@@ -42,29 +42,36 @@
                         'sender sender
                         'sender_role sender-role)))
 
-;; The family. Without a target, the whole roster, active or not:
-;; {current, agents}; with #:children #t this session's direct children as
+;; The family, as `(job-list #:kind "agents" ...)` reads it, its refusals
+;; worded for `who`. Without a target, the whole roster, active or not:
+;; {current, agents}; with `children` this session's direct children as
 ;; subagent rows instead. With a target (an active id, session id or name,
-;; or id suffix), that member's row, or with #:recent #t bounded previews of
-;; its recent messages: {agent, messages, limit, maxChars, truncated}, #:limit
-;; 1 to 50 messages (default 8), #:max-chars 80 to 2000 characters each
-;; (default 800).
+;; or id suffix), that member's row, or with `recent` bounded previews of
+;; its recent messages: {agent, messages, limit, maxChars, truncated},
+;; `limit` 1 to 50 messages (default 8), `max-chars` 80 to 2000 characters
+;; each (default 800).
+(define (%agent-roster who target children recent limit max-chars)
+  (cond
+    [(and (or limit max-chars) (not recent))
+     (error (string-append who ": #:limit and #:max-chars bound #:recent previews"))]
+    [(and children (or target recent))
+     (error (string-append who ": #:children lists every child; it takes no target"))]
+    [(and recent (not target)) (error (string-append who ": #:recent needs a target"))]
+    [children (hash-ref (%host-call "rlm.list_subagents" (hash)) 'subagents)]
+    [recent
+     (%host-call "agent_observe.recent"
+                 (hash 'target target
+                       'limit (%integer who "#:limit" (or limit 8))
+                       'max_chars (%integer who "#:max-chars" (or max-chars 800))))]
+    [target (hash-ref (%host-call "agent_observe.get" (hash 'target target)) 'agent)]
+    [else (%host-call "agent_observe.list" (hash))]))
+
+;; Deprecated alias (`deprecated/aliases.txt`): prints its notice once and
+;; reads the roster as `(job-list #:kind "agents" ...)` does.
 (define (agent-roster [target #f]
                       #:children [children #f]
                       #:recent [recent #f]
                       #:limit [limit #f]
                       #:max-chars [max-chars #f])
-  (cond
-    [(and (or limit max-chars) (not recent))
-     (error "agent-roster: #:limit and #:max-chars bound #:recent previews")]
-    [(and children (or target recent))
-     (error "agent-roster: #:children lists every child; it takes no target")]
-    [(and recent (not target)) (error "agent-roster: #:recent needs a target")]
-    [children (hash-ref (%host-call "rlm.list_subagents" (hash)) 'subagents)]
-    [recent
-     (%host-call "agent_observe.recent"
-                 (hash 'target target
-                       'limit (%integer "agent-roster" "#:limit" (or limit 8))
-                       'max_chars (%integer "agent-roster" "#:max-chars" (or max-chars 800))))]
-    [target (hash-ref (%host-call "agent_observe.get" (hash 'target target)) 'agent)]
-    [else (%host-call "agent_observe.list" (hash))]))
+  (%deprecated "agent-roster")
+  (%agent-roster "agent-roster" target children recent limit max-chars))

@@ -450,7 +450,7 @@ const NON_MANIFEST_INTERNAL_HOST_REQUESTS: &[&str] = &[
 /// model cannot reach, and fails the guard.
 const HOST_REQUESTS_THE_SCHEME_KERNEL_DOES_NOT_ISSUE: &[&str] = &[
     // A tombstone: its handler only answers that the request was removed in favour of
-    // `agent_observe.list`, which `agent-roster` issues.
+    // `agent_observe.list`, which `(job-list #:kind "agents")` issues.
     "agent_message.list_agents",
 ];
 

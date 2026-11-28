@@ -1,4 +1,5 @@
-;; Rizin: the `rz-*` functions over the kernel's rizin sessions. Each sends
+;; Rizin: the `rz-*` functions over the kernel's rizin sessions (listed and
+;; closed by the job verbs, `jobs/api.scm`). Each sends
 ;; one operation and returns its reply; a failure raises an error that
 ;; starts with the function's name. Names starting with % are internal.
 
@@ -55,18 +56,18 @@
        (if json "cmdj" "cmd")
        (hash 'session (%rz-id session) 'command command 'timeout-ms timeout-ms)))
 
-;; This kernel's sessions: each {session, target, pid, version, debug,
-;; write, alive, reason}.
+;; Deprecated aliases (`deprecated/aliases.txt`): each prints its notice
+;; once. `(job-list #:kind "rz")` lists this kernel's sessions, each
+;; {session, target, pid, version, debug, write, alive, reason}, and
+;; `(job-cancel session)` kills a session's rizin and whatever it started.
 (define (rz-sessions)
+  (%deprecated "rz-sessions")
   (%rz "rz-sessions" "sessions" (hash)))
 
-;; Kill a session's rizin and whatever it started: #t, or #f when there is
-;; no such session.
 (define (rz-close session)
+  (%deprecated "rz-close")
   (%rz "rz-close" "close" (hash 'session (%rz-id session))))
 
-;; Deprecated alias (`deprecated/aliases.txt`): prints its notice once and
-;; calls `rz-cmd`.
 (define (rz-cmdj session command #:timeout-ms [timeout-ms 120000])
   (%deprecated "rz-cmdj")
   (rz-cmd session command #:json #t #:timeout-ms timeout-ms))

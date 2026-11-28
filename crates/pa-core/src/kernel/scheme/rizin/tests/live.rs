@@ -51,7 +51,7 @@ async fn the_installed_rizin_answers_over_its_pipe_and_its_death_is_reported() {
                        (starts-with? text "- offset -")
                        (map (lambda (mark) (substring mark 0 5)) marks)))"#,
             r#"(rz-cmd s (string-append "!kill -KILL " (number->string (hash-ref s 'pid))))"#,
-            "(hash-ref (car (rz-sessions)) 'alive)",
+            r#"(hash-ref (car (job-list #:kind "rz")) 'alive)"#,
         ],
     )
     .await;
@@ -153,7 +153,7 @@ async fn a_running_command_and_a_debuggee_are_interrupted_and_die_with_the_kerne
         &[
             r#"(rz-cmd s "echo alive")"#,
             r#"(hash? (rz-cmd d "drj" #:json #t))"#,
-            r"(map (lambda (session) (hash-ref session 'alive)) (rz-sessions))",
+            r#"(map (lambda (session) (hash-ref session 'alive)) (job-list #:kind "rz"))"#,
         ],
     )
     .await;
