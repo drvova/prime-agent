@@ -34,6 +34,11 @@ async fn printed(kernel: &dyn KernelExecutor, cells: &[&str]) -> Vec<Result<Stri
     printed
 }
 
+/// The line an alias prints the first time a kernel calls it.
+fn notice(old: &str, new: &str) -> String {
+    format!("{old} is deprecated and goes away in the next release: use {new}\n")
+}
+
 /// A kernel whose `web.capture` and `web.extract` record what reaches them.
 async fn recording() -> (Box<dyn KernelExecutor>, Arc<Mutex<Vec<Value>>>) {
     let received = Arc::new(Mutex::new(Vec::new()));
@@ -75,24 +80,20 @@ async fn an_alias_sends_what_its_replacement_sends_and_tells_its_notice_once() {
     )
     .await;
     let received = received.lock().unwrap().clone();
-    let notice = |old: &str, new: &str| {
-        Ok(format!(
-            "{old} is deprecated and goes away in the next release: use {new}\n"
-        ))
-    };
+    let told = |old: &str, new: &str| Ok(notice(old, new));
     assert_eq!(
         (returned, received.clone()),
         (
             vec![
-                notice("web-pdf", r#"(web-capture source path #:format "pdf")"#),
+                told("web-pdf", r#"(web-capture source path #:format "pdf")"#),
                 Ok(String::new()),
                 Ok(String::new()),
-                notice(
+                told(
                     "web-screenshot",
                     r#"(web-capture source path #:format "png")"#
                 ),
                 Ok(String::new()),
-                notice("web-extract", "(web-read source #:select selectors)"),
+                told("web-extract", "(web-read source #:select selectors)"),
                 Ok(String::new()),
             ],
             [2, 2, 2, 4, 4, 6, 6]
@@ -189,11 +190,7 @@ async fn a_getter_setter_alias_sends_what_its_replacement_sends() {
     )
     .await;
     let received = received.lock().unwrap().clone();
-    let notice = |old: &str, new: &str| {
-        Ok(format!(
-            "{old} is deprecated and goes away in the next release: use {new}\n"
-        ))
-    };
+    let told = |old: &str, new: &str| Ok(notice(old, new));
     assert_eq!(
         (
             returned,
@@ -204,23 +201,23 @@ async fn a_getter_setter_alias_sends_what_its_replacement_sends() {
         ),
         (
             vec![
-                notice("todo-get", "(todo)"),
+                told("todo-get", "(todo)"),
                 Ok(String::new()),
-                notice("todo-set", "(todo items #:merge)"),
+                told("todo-set", "(todo items #:merge)"),
                 Ok(String::new()),
-                notice("refine-status", "(refine #:status #t)"),
+                told("refine-status", "(refine #:status #t)"),
                 Ok(String::new()),
-                notice("refine-run", "(refine [instructions] #:global #:plan-only)"),
+                told("refine-run", "(refine [instructions] #:global #:plan-only)"),
                 Ok(String::new()),
-                notice("better-checks", "(better #:status #t)"),
+                told("better-checks", "(better #:status #t)"),
                 Ok(String::new()),
-                notice(
+                told(
                     "better-evidence",
                     "(output-read handle) on the out:<id> handle a check round's notice names"
                 ),
                 Ok(format!(
                     "{}#true",
-                    notice("factory-validate", "(factory-check spec)").unwrap()
+                    notice("factory-validate", "(factory-check spec)")
                 )),
                 Ok(format!(
                     "{}#true",
@@ -228,7 +225,6 @@ async fn a_getter_setter_alias_sends_what_its_replacement_sends() {
                         "factory-canonicalize",
                         r#"(factory-check spec #:as "canonical")"#
                     )
-                    .unwrap()
                 )),
             ],
             [1, 3, 5, 7, 9]
@@ -281,11 +277,7 @@ async fn a_folded_read_or_checkpoint_alias_sends_what_its_replacement_sends() {
     )
     .await;
     let received = received.lock().unwrap().clone();
-    let notice = |old: &str, new: &str| {
-        Ok(format!(
-            "{old} is deprecated and goes away in the next release: use {new}\n#true"
-        ))
-    };
+    let told = |old: &str, new: &str| Ok(format!("{}#true", notice(old, new)));
     assert_eq!(
         (
             returned,
@@ -293,15 +285,101 @@ async fn a_folded_read_or_checkpoint_alias_sends_what_its_replacement_sends() {
         ),
         (
             vec![
-                notice("history-search", "(history-read #:search query #:limit)"),
-                notice(
+                told("history-search", "(history-read #:search query #:limit)"),
+                told(
                     "output-grep",
                     "(output-read handle #:grep pattern #:context #:max-matches)"
                 ),
-                notice("checkpoint-create", "(checkpoint [label])"),
-                notice("checkpoint-list", "(checkpoint #:list #t)"),
+                told("checkpoint-create", "(checkpoint [label])"),
+                told("checkpoint-list", "(checkpoint #:list #t)"),
             ],
             [1, 3, 5, 7]
+                .map(|replacement| received[replacement].clone())
+                .to_vec(),
+        )
+    );
+}
+
+/// The goal functions `goal` replaced, and the cell, model and effort
+/// functions `session-info` replaced, send what their replacements send (the
+/// cell id is the same one), and each prints its notice the first time.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_goal_or_session_info_alias_sends_what_its_replacement_sends() {
+    let received = Arc::new(Mutex::new(Vec::new()));
+    let mut handlers = HostRequestHandlers::new();
+    for (request_type, reply) in [
+        ("goal.get", json!({})),
+        ("goal.create", json!({})),
+        ("goal.complete", json!({})),
+        ("rlm.find_models", json!({"models": []})),
+        ("model.set_effort", json!({"thinkingLevel": "low"})),
+    ] {
+        let received = Arc::clone(&received);
+        handlers.register(
+            request_type,
+            host_handler(move |payload: HostRequestPayload| {
+                received.lock().unwrap().push(payload.data);
+                let reply = reply.clone();
+                async move { Ok(reply) }
+            }),
+        );
+    }
+    let kernel = SchemeKernelProvisioner::new(handlers, "/")
+        .ensure(None, None)
+        .await
+        .unwrap();
+    let returned = printed(
+        kernel.as_ref(),
+        &[
+            r#"(begin (goal-get) (display ""))"#,
+            r#"(begin (goal) (display ""))"#,
+            r#"(begin (goal-create "ship it" #:token-budget 500 #:check "make check") (display ""))"#,
+            r#"(begin (goal "ship it" #:token-budget 500 #:check "make check") (display ""))"#,
+            r#"(begin (goal-complete) (display ""))"#,
+            r#"(begin (goal #:complete #t) (display ""))"#,
+            r#"(begin (rlm-find-models "claude" #:limit 3) (display ""))"#,
+            r#"(begin (session-info "models" #:query "claude" #:limit 3) (display ""))"#,
+            r#"(display (model-set-effort "low"))"#,
+            r#"(display (session-info "effort" "low"))"#,
+            r#"(display (equal? (cell-id) (session-info "cell")))"#,
+        ],
+    )
+    .await;
+    let received = received.lock().unwrap().clone();
+    assert_eq!(
+        (
+            returned,
+            [0, 2, 4, 6, 8]
+                .map(|alias| received[alias].clone())
+                .to_vec(),
+        ),
+        (
+            vec![
+                Ok(notice("goal-get", "(goal)")),
+                Ok(String::new()),
+                Ok(notice(
+                    "goal-create",
+                    "(goal objective #:token-budget #:check #:verify #:max-cost-usd)"
+                )),
+                Ok(String::new()),
+                Ok(notice("goal-complete", "(goal #:complete #t)")),
+                Ok(String::new()),
+                Ok(notice(
+                    "rlm-find-models",
+                    r#"(session-info "models" #:query #:limit)"#
+                )),
+                Ok(String::new()),
+                Ok(format!(
+                    "{}low",
+                    notice("model-set-effort", r#"(session-info "effort" level)"#)
+                )),
+                Ok("low".to_string()),
+                Ok(format!(
+                    "{}#true",
+                    notice("cell-id", r#"(session-info "cell")"#)
+                )),
+            ],
+            [1, 3, 5, 7, 9]
                 .map(|replacement| received[replacement].clone())
                 .to_vec(),
         )

@@ -89,7 +89,7 @@ async fn api_help_prints_the_topics_a_topic_and_one_function() {
     for cell in [
         "(api-help)",
         "(api-help \"cells\")",
-        "(api-help \"cell-id\")",
+        "(api-help \"end-turn\")",
         "(api-help \"bash\")",
         "(api-help \"nope\")",
     ] {
@@ -105,12 +105,16 @@ async fn api_help_prints_the_topics_a_topic_and_one_function() {
     // `bash`'s entry runs from its bullet through the bullets nested under it.
     let bash = doc("shell");
     let bash_entry = &bash[bash.find("- `(bash command").unwrap()..bash.find("\n## What").unwrap()];
+    // A one-line entry is its bullet alone.
+    let jobs = doc("jobs");
+    let end_turn = &jobs[jobs.find("- `(end-turn)`").unwrap()..];
+    let end_turn_entry = format!("{}\n", end_turn.lines().next().unwrap());
     assert_eq!(
         printed,
         vec![
             api_help(""),
             doc("jobs").to_string(),
-            "- `(cell-id)`: the id of the running cell\n".to_string(),
+            end_turn_entry,
             bash_entry.to_string(),
             format!(
                 "api-help: no topic or function is named \"nope\".\n{}",

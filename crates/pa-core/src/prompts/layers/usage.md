@@ -1,7 +1,7 @@
 The following are mandatory rules, only to be overridden by clear user intent.
 
 - Memories must be kept lean and up-to-date.
-- `(goal-complete)` must only be called once the goal is fully and unambiguously achieved.
+- `(goal #:complete #t)` must only be called once the goal is fully and unambiguously achieved.
 - Goals must only be created at a user's request.
 - Agents run shell commands with `(bash ...)`: Steel's own process functions (`command`, `spawn-process`) are closed in this kernel.
 - Scheme has one string syntax, so inside a command `"` is written `\"` and `\` is written `\\`. Agents prefer the shell's single quotes, and for a long or quote-heavy script they write it to a file and run the file.

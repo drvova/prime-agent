@@ -593,15 +593,15 @@ fn autonomous_continuation_row_at(entries: &[serde_json::Value]) -> Option<usize
 /// `goal_context` row after the seeded one — lands only AFTER the
 /// child's reply row, and its turn completes the goal, so the printed
 /// answer is the post-reply turn. No backoff sleeps: the continuation
-/// turn produces output and calls `(goal-complete)`.
+/// turn produces output and calls `(goal #:complete #t)`.
 #[test]
 fn print_inline_goal_continuation_waits_for_the_child_reply() {
     let lane = lane();
-    let complete_cell = "(goal-complete)\n(displayln \"GOAL COMPLETED\")".to_string();
+    let complete_cell = "(goal #:complete #t)\n(displayln \"GOAL COMPLETED\")".to_string();
     let script = serde_json::json!({
         // Turn 1 spawns and ends ("WAITING"); the reply drains as turn 2;
         // the owed goal continuation runs as the post-reply turn, calls
-        // `(goal-complete)`, and ends deterministically.
+        // `(goal #:complete #t)`, and ends deterministically.
         "responses": [
             { "content": [
                 { "type": "toolCall", "name": "eval",
@@ -747,7 +747,7 @@ fn print_inline_autonomous_continuation_waits_for_the_child_reply() {
 #[test]
 fn print_inline_budget_steer_from_a_drained_reply_runs_after_it() {
     let warm_lane = lane();
-    let complete_cell = "(goal-complete)\n(displayln \"GOAL COMPLETED\")".to_string();
+    let complete_cell = "(goal #:complete #t)\n(displayln \"GOAL COMPLETED\")".to_string();
     let script = serde_json::json!({
         // Turn 1 spawns and ends; the reply drains as turn 2 (crossing
         // the budget); the wrap-up steer runs as turn 3 and completes the
