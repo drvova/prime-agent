@@ -36,14 +36,6 @@
       ;; The wire type stays "rlm.run": hosts of every version answer it.
       [else (%host-call "rlm.run" (hash 'prompt prompt 'kwargs kwargs))])))
 
-;; Rename this session, or a direct child given as #:session-id (a session
-;; id, a spawn handle, or a subagent row); the name the host settled on.
-(define (rlm-rename new-name #:session-id [session-id #f])
-  (hash-ref (%host-call "rlm.rename"
-                        (%options (hash 'name new-name)
-                                  'session_id (and session-id (%child-selector "rlm-rename" session-id))))
-            'name))
-
 ;; Report brief progress to the parent: {accepted}, or {accepted: #f,
 ;; retry_after_ms} when the note was throttled.
 (define (rlm-progress-note message)
