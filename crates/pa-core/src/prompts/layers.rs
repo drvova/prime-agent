@@ -33,7 +33,7 @@ pub const API_DOCS: &[(&str, &str)] = &[
     topic!("scheme"),
     topic!("shell"),
     topic!("fs"),
-    topic!("cells"),
+    topic!("jobs"),
     topic!("subagents"),
     topic!("messaging"),
     topic!("transcript"),
@@ -116,6 +116,8 @@ pub(crate) fn splice_core_layer(template: &str) -> anyhow::Result<String> {
 /// What `(api-help topic)` prints: a topic's doc file, one function's entry (its bullet and the
 /// bullets nested under it), or, for an empty or unknown `topic`, the list of topics.
 pub(crate) fn api_help(topic: &str) -> String {
+    // `cells` is the jobs topic's name from before the job verbs merged it.
+    let topic = if topic == "cells" { "jobs" } else { topic };
     if let Some((_, doc)) = API_DOCS.iter().find(|(name, _)| *name == topic) {
         return (*doc).to_string();
     }

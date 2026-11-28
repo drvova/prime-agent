@@ -22,7 +22,7 @@ the simplest multi-child shape the factory runs.
 
     (define result (factory-run "builder"))
 
-Then watch progress with `(factory-status (hash-ref result 'run_id))`. The
+Then watch progress with `(job-status (hash-ref result 'run_id))`. The
 collector's `merged` text is the latest settle answer of the `collect`
 state.
 

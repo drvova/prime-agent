@@ -896,7 +896,7 @@ fn rpc_idle_session_runs_a_turn_on_a_background_bash_completion() {
                 "WAITING",
                 { "content": [
                     { "type": "toolCall", "name": "eval",
-                      "arguments": { "code": "(displayln \"WOKEN\" (bash-output job))" } },
+                      "arguments": { "code": "(displayln \"WOKEN\" (job-status job))" } },
                 ] },
                 "RPC WOKEN",
             ],

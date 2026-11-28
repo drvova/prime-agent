@@ -138,7 +138,7 @@ async fn a_childs_family_is_recorded_shown_and_reopened_after_a_restart() {
     let records = bed.dir.path().join("records");
     std::fs::create_dir_all(&records).unwrap();
     let spawn = format!(
-        "{}\n(rlm-collect \"alpha\" #:timeout-ms 60000)",
+        "{}\n(job-wait (list \"alpha\") 60)",
         record(
             r#"(rlm-spawn "count the files" #:name "alpha")"#,
             "spawn",
@@ -203,7 +203,7 @@ async fn a_childs_family_is_recorded_shown_and_reopened_after_a_restart() {
 
     // The next daemon opens the parent again: its child comes back with it.
     let observe = record("(agent-roster)", "observe", &records);
-    let delete = record(r#"(rlm-delete "alpha")"#, "delete", &records);
+    let delete = record(r#"(job-cancel "alpha" #:delete #t)"#, "delete", &records);
     let _daemon = bed.runtime_daemon(&json!({
         "responses": [cell("observing", &format!("{observe}\n{delete}")), "deleted"],
         "repeatLastResponse": true,
@@ -649,7 +649,7 @@ async fn waits_end_on_a_message_answer_a_cycle_at_once_and_time_out() {
     let (spawned, parked) = (records.join("spawned"), records.join("parked"));
     let body = format!("the contract is ready: {}", "x".repeat(300));
     let parent = format!(
-        "(rlm-spawn \"wait for beta\" #:name \"alpha\")\n(rlm-spawn \"talk to alpha\" #:name \"beta\")\n{}\n(rlm-collect #:timeout-ms 120000)",
+        "(rlm-spawn \"wait for beta\" #:name \"alpha\")\n(rlm-spawn \"talk to alpha\" #:name \"beta\")\n{}\n(job-wait (job-list #:kind \"child\") 120)",
         mark(&spawned)
     );
     // Alpha parks on beta once both are spawned.

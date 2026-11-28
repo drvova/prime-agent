@@ -937,15 +937,15 @@ async fn scheme_starts_a_run_that_finishes_between_cells_and_reads_it_back() {
             break;
         }
     }
-    let status = displayed(kernel, "(factory-status (hash-ref started 'run_id))")
+    let status = displayed(kernel, "(job-status (hash-ref started 'run_id))")
         .await
         .unwrap();
-    let watched = displayed(kernel, "(factory-watch (hash-ref started 'run_id) 0.5)")
+    let watched = displayed(kernel, "(job-wait (hash-ref started 'run_id) 0.5)")
         .await
         .unwrap();
     let graphs = displayed(
         kernel,
-        "(list (hash-ref (hash-ref (factory-graph (hash-ref started 'run_id)) 'machine) 'order) (length (hash-ref (factory-graph) 'runs)))",
+        "(list (hash-ref (hash-ref (job-status started #:graph #t) 'machine) 'order) (length (job-list #:kind \"factory\")))",
     )
     .await
     .unwrap();
@@ -956,8 +956,8 @@ async fn scheme_starts_a_run_that_finishes_between_cells_and_reads_it_back() {
     .await
     .unwrap();
     let refusals = (
-        displayed(kernel, "(factory-resume (hash-ref started 'run_id))").await,
-        displayed(kernel, r#"(factory-status "nope")"#).await,
+        displayed(kernel, "(job-cancel started #:resume #t)").await,
+        displayed(kernel, r#"(job-status "nope" #:kind "factory")"#).await,
     );
     fixture.settings(&json!({"factory": {"enabled": false}}));
     let disabled = displayed(kernel, r#"(factory-run "sw")"#).await;
@@ -965,11 +965,10 @@ async fn scheme_starts_a_run_that_finishes_between_cells_and_reads_it_back() {
     let help = help.as_str().unwrap();
     let advertised: Vec<&str> = [
         "factory-run",
-        "factory-status",
-        "factory-stop",
-        "factory-resume",
-        "factory-graph",
-        "factory-watch",
+        "job-status",
+        "job-wait",
+        "job-cancel",
+        "job-list",
         "factory-validate",
         "factory-canonicalize",
         "factory-compile-dag",

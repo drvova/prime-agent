@@ -253,9 +253,9 @@ SQLite implementations over `pa-log`.
   that still reads steering takes with nothing to hand over (the row is already on its agent)
   and which otherwise runs as its own task; a root's empty-input task runs the rows on its own
   agent (`Rest::OwnRows`) and ends without waiting for its children, whose settles wake it
-  again. A headless root queues no wake: its settle drives the rows. `rlm-collect` waits on the parent's activity (each settle fires
+  again. A headless root queues no wake: its settle drives the rows. `job-wait` on children (the `rlm.collect` request) waits on the parent's activity (each settle fires
   it) to its deadline, and ends with its cell when the kernel stops it; `agent-roster #:children`,
-  `rlm-delete` (the child and its subtree cancelled, their kernels disposed and
+  `job-cancel #:delete` (the child and its subtree cancelled, their kernels disposed and
   sessions closed) and `rlm-rename` read and change the roster. A session is at rest when no
   child is unsettled, no late receipt is pending, no row waits on its agent and no background
   command runs: the settle drives it there, the goal and autonomous continuations wait for it,
@@ -687,7 +687,7 @@ SQLite implementations over `pa-log`.
   reopens, off the open, the live children the ledger records under its transcript as settled
   children on their own transcripts (`Subagents::reopen_children`). `agent_message.wait` parks
   on each node's `AgentMessageWaits` (the inbox delivery reports every message it delivers) and
-  `wait_for_arrival` refuses a cycle from every open session's wait edge; `rlm-collect` reads
+  `wait_for_arrival` refuses a cycle from every open session's wait edge; `rlm.collect` reads
   `waiting_on_you` from it and ends when a child starts waiting on the caller.
   `agent_observe.list`, `get` and `recent` read the nuclear family the runtime runs
   (`session_messages` is not yet there). A subagent's RLM heartbeats are armed on its spawn's

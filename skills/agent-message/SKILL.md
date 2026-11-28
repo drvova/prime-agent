@@ -70,7 +70,7 @@ Call it from the kernel:
 - Do not delete a child immediately after sending: delivered follow-ups may
   still be running and queued receipts have not run yet. Wait until observation
   shows the child is idle and its context is no longer needed before calling
-  `(rlm-delete child)`.
+  `(job-cancel child #:delete #t)`.
 - Reach is limited to parent, siblings, and direct children; relay through an
   intermediate child instead of messaging grandchildren or cousins directly.
 - Sender identity is daemon-derived and cannot be spoofed from the kernel.

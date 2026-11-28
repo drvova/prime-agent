@@ -32,9 +32,10 @@
 //! engine, and its end is announced by a `cell.completed` host request (the
 //! `[cell-done]` notice). Until then every other cell waits for the engine
 //! for its own window and is then refused without having run, except the
-//! control forms `(cell-status [id])`, `(cell-wait id seconds)` and
-//! `(cell-cancel id)`, which the kernel answers itself
-//! when one of them is the whole cell. Without a window, the model's
+//! control forms on a background cell, `(job-status id)`, `(job-wait id
+//! [seconds])`, `(job-cancel id)` and `(job-list #:kind "cell")` (and the
+//! deprecated `cell-status`, `cell-wait` and `cell-cancel`), which the kernel
+//! answers itself when one of them is the whole cell. Without a window, the model's
 //! `timeout` interrupts the cell instead.
 
 use std::cell::RefCell;
@@ -78,13 +79,15 @@ const COMMAND_SHOWN_CHARS: usize = 1000;
 /// The shortest time between two pieces of a cell's output on its call's
 /// stream: what the cell prints in between goes out as one piece.
 const STREAM_INTERVAL: Duration = Duration::from_millis(100);
-/// How long `(cell-cancel id)` waits for the cell to end before answering.
+/// How long `(job-cancel id)` waits for the cell to end before answering.
 const CANCEL_WAIT: Duration = Duration::from_secs(5);
 /// How long the cell of a session whose lifetime ended is interrupted for
 /// before its thread is given up on.
 const END_WATCH: Duration = Duration::from_secs(60);
-/// The longest `(cell-wait id seconds)`.
+/// The longest `(job-wait id seconds)`.
 const MAX_WAIT_SECONDS: f64 = 600.0;
+/// How long `(job-wait id)` waits when it names no time.
+const DEFAULT_WAIT_SECONDS: f64 = 10.0;
 
 /// Run before each cell in the session's engine and in the one its macro
 /// bodies run in: the cell's own ports, whatever the last cell left there.
@@ -96,22 +99,6 @@ const CELL_PORTS: &str = "(current-output-port %cell-output) (current-error-port
 const CELL_API: &str = r#"
 ;; The id of the cell that is running: every `eval` call is one cell.
 (define (cell-id) (%cell "id"))
-
-;; A background cell's state: {cell, status, text, output, duration-ms}.
-;; status is "running", "ok", "error", or "interrupted"; text is the value or
-;; the error once it ended (#f before); output is what it printed since it
-;; went to the background. Without an id, every background cell of this
-;; session, oldest first: {cell, status, duration-ms} each.
-(define (cell-status [id #f]) (if id (%cell "status" id) (%cell "list")))
-
-;; Wait up to `seconds` for a background cell to end; its state as in
-;; `cell-status`. Inside a cell this never waits: the engine runs one cell at
-;; a time, so every other cell has already ended.
-(define (cell-wait id seconds) (%cell "wait" id seconds))
-
-;; Stop a background cell that is still running; its state.
-(define (cell-cancel id) (%cell "cancel" id))
-
 
 ;; Load image files (PNG, JPEG, GIF, WebP) into the model's context so it can
 ;; see them; a line saying what was loaded. Large images are scaled down and
@@ -851,7 +838,7 @@ impl Cells {
             .find(|background| background.cell.id() == id)
             .ok_or_else(|| {
                 anyhow!(
-                    "no background cell has the id {id}; (cell-status) shows the ones there are"
+                    "no background cell has the id {id}; (job-list #:kind \"cell\") shows the ones there are"
                 )
             })?;
         match control {
@@ -1030,13 +1017,44 @@ pub(super) async fn execute(
                 .filter(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric()))
                 .map(str::to_string)
         };
+        // A job verb is a control form when its handle is a background cell:
+        // one this session has, or one `#:kind "cell"` says it is.
+        let (words, said_cell) = match words.as_slice() {
+            [verb, rest @ .., "#:kind", "\"cell\""] if verb.starts_with("job-") => {
+                ([&[*verb], rest].concat(), true)
+            }
+            all => (all.to_vec(), false),
+        };
+        let cell = |word: &str| {
+            named(word).filter(|id| {
+                said_cell
+                    || cells
+                        .background
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .iter()
+                        .any(|background| background.cell.id() == id)
+            })
+        };
+        let wait = |id: Option<String>, seconds: Option<&str>| {
+            let seconds = seconds.map_or(Some(DEFAULT_WAIT_SECONDS), |seconds| {
+                seconds.parse::<f64>().ok()
+            });
+            id.zip(seconds)
+                .map(|(id, seconds)| Control::Wait(id, seconds))
+        };
+        // The deprecated forms are answered as they were, without their
+        // notice: it is told through the engine, by the alias itself.
         let control = match words.as_slice() {
+            ["job-list"] if said_cell => Some(Control::List),
+            ["job-status", id] => cell(id).map(Control::Status),
+            ["job-cancel", id] => cell(id).map(Control::Cancel),
+            ["job-wait", id] => wait(cell(id), None),
+            ["job-wait", id, seconds] => wait(cell(id), Some(seconds)),
             ["cell-status"] => Some(Control::List),
             ["cell-status", id] => named(id).map(Control::Status),
             ["cell-cancel", id] => named(id).map(Control::Cancel),
-            ["cell-wait", id, seconds] => named(id)
-                .zip(seconds.parse::<f64>().ok())
-                .map(|(id, seconds)| Control::Wait(id, seconds)),
+            ["cell-wait", id, seconds] => wait(named(id), Some(seconds)),
             _ => None,
         };
         if let Some(control) = control {
@@ -1112,8 +1130,8 @@ pub(super) async fn execute(
                             "This cell did not run. The session's Scheme engine runs one cell at a \
         time, and cell {id} still holds it in the background ({seconds} s so far). Its [cell-done] notice \
         arrives when it ends. Until then the kernel answers only these, each as a whole cell: \
-        (cell-status \"{id}\") for its state and what it has printed, (cell-wait \"{id}\" seconds) to wait \
-        for it, (cell-cancel \"{id}\") to stop it."
+        (job-status \"{id}\") for its state and what it has printed, (job-wait \"{id}\" seconds) to wait \
+        for it, (job-cancel \"{id}\") to stop it."
                         ),
                         None => "This cell did not run: the session's Scheme engine was still running \
         another cell when this cell's wait ended. Run it again."
@@ -1479,7 +1497,7 @@ pub(super) async fn execute(
                         "status": ending.0,
                         "text": text,
                         "output": if cut {
-                            format!("[... newest lines only; (cell-status \"{id}\") has the rest ...]\n{shown}")
+                            format!("[... newest lines only; (job-status \"{id}\") has the rest ...]\n{shown}")
                         } else {
                             shown
                         },

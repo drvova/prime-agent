@@ -1,0 +1,112 @@
+//! The job verbs through a real session kernel: how a handle's kind is told.
+
+use std::sync::{Arc, Mutex};
+
+use serde_json::{json, Value};
+
+use crate::kernel::scheme::{SchemeKernelOptions, SchemeKernelProvisioner};
+use crate::kernel::shared::{host_handler, HostRequestHandlers, HostRequestPayload};
+use crate::tools::kernel_cell::{
+    ExecuteResult, KernelExecuteOptions, KernelExecutor, KernelProvisioner,
+};
+
+/// Run one cell, waiting for the engine up to `timeout_ms` when given.
+async fn run(kernel: &dyn KernelExecutor, code: &str, timeout_ms: Option<u64>) -> ExecuteResult {
+    kernel
+        .execute(
+            code,
+            KernelExecuteOptions {
+                signal: None,
+                timeout_ms,
+                on_stream: None,
+                on_late_sent_agent_message: None,
+                tool_call_id: None,
+            },
+        )
+        .await
+        .unwrap()
+}
+
+/// Handlers answering the children's requests, and the payloads they get.
+fn children() -> (HostRequestHandlers, Arc<Mutex<Vec<Value>>>) {
+    let received = Arc::new(Mutex::new(Vec::new()));
+    let mut handlers = HostRequestHandlers::new();
+    for (request, reply) in [
+        (
+            "rlm.collect",
+            json!({"results": [{"rlm_child_id": "sub-1", "status": "done"}]}),
+        ),
+        (
+            "rlm.abort",
+            json!({"subagent": {"rlm_child_id": "sub-1"}, "outcome": "idle"}),
+        ),
+    ] {
+        let received = Arc::clone(&received);
+        handlers.register(
+            request,
+            host_handler(move |payload: HostRequestPayload| {
+                received.lock().unwrap().push(payload.data);
+                let reply = reply.clone();
+                async move { Ok(reply) }
+            }),
+        );
+    }
+    (handlers, received)
+}
+
+/// A hash names its own kind and a bare id is looked up (a `bash` job's id
+/// is a job, any other string a child); `#:kind` says it instead; an option
+/// of one kind is refused on another before anything is sent; and
+/// `job-list` without a kind gives each kind's list under its name.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_handle_names_its_kind_and_another_kinds_option_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let (handlers, received) = children();
+    let kernel = SchemeKernelProvisioner::with_options(SchemeKernelOptions {
+        host_handlers: handlers,
+        cwd: dir.path().to_path_buf(),
+        ..SchemeKernelOptions::default()
+    })
+    .ensure(None, None)
+    .await
+    .unwrap();
+    let mut answers = Vec::new();
+    for cell in [
+        r#"(define job (bash "echo hi" (hash 'background #t))) (hash-ref (job-wait (hash-ref job 'job)) 'exit-code)"#,
+        r"(hash-ref (job-status job #:tail 1) 'output)",
+        r#"(hash-ref (job-status "worker") 'status)"#,
+        r#"(hash-ref (job-cancel (hash 'rlm_child_id "sub-1")) 'outcome)"#,
+        r"(let ([all (job-list)]) (map (lambda (kind) (length (hash-ref all kind))) (list 'cell 'bash 'child 'factory)))",
+        r#"(job-status "worker" #:tail 3)"#,
+        "(job-cancel job #:delete #t)",
+        r#"(job-wait "worker" 1 #:kind "run")"#,
+        r#"(job-status (hash 'name "worker"))"#,
+    ] {
+        let result = run(kernel.as_ref(), cell, None).await;
+        answers.push(result.error.map_or_else(
+            || Ok(result.result.unwrap_or_default()),
+            |error| Err(error.evalue),
+        ));
+    }
+    assert_eq!(
+        (answers, received.lock().unwrap().clone()),
+        (
+            vec![
+                Ok("0".to_string()),
+                Ok("\"hi\"".to_string()),
+                Ok("\"done\"".to_string()),
+                Ok("\"idle\"".to_string()),
+                Ok("(0 1 1 0)".to_string()),
+                Err("Error: Generic:  job-status: #:tail is for a bash job, not a child job".to_string()),
+                Err("Error: Generic:  job-cancel: #:delete is for a child job, not a bash job".to_string()),
+                Err("Error: Generic:  job-wait: #:kind is one of cell, bash, child, factory, not run".to_string()),
+                Err("Error: Generic:  job-status: the hash is no job's: it has none of 'cell, 'job, 'rlm_child_id, 'run_id".to_string()),
+            ],
+            vec![
+                json!({"type": "rlm.collect", "targets": ["worker"], "timeout_ms": 0}),
+                json!({"type": "rlm.abort", "target": "sub-1"}),
+                json!({"type": "rlm.collect", "targets": [], "timeout_ms": 0}),
+            ]
+        )
+    );
+}

@@ -104,13 +104,12 @@ async fn api_help_prints_the_topics_a_topic_and_one_function() {
     };
     // `bash`'s entry runs from its bullet through the bullets nested under it.
     let bash = doc("shell");
-    let bash_entry =
-        &bash[bash.find("- `(bash command").unwrap()..bash.find("- `(bash-wait").unwrap()];
+    let bash_entry = &bash[bash.find("- `(bash command").unwrap()..bash.find("\n## What").unwrap()];
     assert_eq!(
         printed,
         vec![
             api_help(""),
-            doc("cells").to_string(),
+            doc("jobs").to_string(),
             "- `(cell-id)`: the id of the running cell\n".to_string(),
             bash_entry.to_string(),
             format!(
@@ -148,7 +147,7 @@ async fn api_help_search_ranks_the_reference_by_the_querys_words() {
         let result = kernel.execute(cell, NO_OPTIONS).await.unwrap();
         printed.push((result.status, result.stdout));
     }
-    let described = printed[1].1.contains(api_help("bash-kill").as_str());
+    let described = printed[1].1.contains(api_help("job-cancel").as_str());
     printed[1].1 = String::new();
     printed[3].1 = String::new();
     let heard = heard.lock().unwrap().clone();

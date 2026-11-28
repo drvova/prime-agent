@@ -186,7 +186,7 @@ async fn killing_an_elevated_job_ends_what_its_command_started() {
     )
     .await;
     let sleeper: u32 = read(&started).await.trim().parse().unwrap();
-    let killed = value(kernel.as_ref(), "(bash-kill job)").await;
+    let killed = value(kernel.as_ref(), "(job-cancel job)").await;
     assert_eq!(
         (begun, killed, exited(sleeper).await),
         ("#true".to_string(), "#true".to_string(), true)

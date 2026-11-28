@@ -26,10 +26,12 @@ mod attach;
 mod cell;
 mod confinement;
 mod contracts;
+mod deprecated;
 mod factory;
 mod host_api;
 #[cfg(test)]
 mod interleavings;
+mod jobs;
 mod limits;
 
 use std::future::Future;
@@ -766,6 +768,7 @@ impl KernelProvisioner for SchemeKernelProvisioner {
                 let refusals = contracts::register(&mut engine, &native_handlers)?;
                 contracts::load(&mut engine, HOST_BRIDGE)
                     .map_err(|error| anyhow!("the Scheme host bridge failed to load: {error}"))?;
+                deprecated::register(&mut engine)?;
                 cell::register(&mut engine, &cells)?;
                 native::register_session_tools(&mut engine, &native_handlers, &environment);
                 host_api::load(&mut engine)?;
@@ -784,6 +787,7 @@ impl KernelProvisioner for SchemeKernelProvisioner {
                 mcp::register(&mut engine, mcp_client, Arc::clone(&cell), refusals, admission)?;
                 rizin::register(&mut engine, rizin_sessions, Arc::clone(&cell), admission)?;
                 factory::register(&mut engine, factory.clone(), Arc::clone(&cell), admission)?;
+                jobs::load(&mut engine)?;
                 skills.start(&mut engine);
                 contracts::load(&mut engine, SESSION_INFO)
                     .map_err(|error| anyhow!("session-info failed to load: {error}"))?;

@@ -26,7 +26,7 @@ Call them from the kernel:
     (displayln (agent-roster name))
     (displayln (agent-roster name #:recent #t #:limit 6))
     ;; Deletion is a parent-owned RLM operation, not an observe mutation:
-    (rlm-delete (car live))))
+    (job-cancel (car live) #:delete #t)))
 ```
 
 ## API

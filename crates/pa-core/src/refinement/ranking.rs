@@ -344,7 +344,7 @@ pub fn format_harness_state_for_prompt(
             lines.push(format!("{kind_name}: {} (invoke a spec by turning it into a concise task prompt and spawning with `(rlm-spawn \"<task>\" #:name \"<worker>\")`; admission returns a child handle, never the answer)", entries.len()));
         } else if kind_name == "factory" && !entries.is_empty() && include_kernel_tool {
             lines.push(format!(
-                "{kind_name}: {} (state-machine workflow specs; run one with `(factory-run \"<id>\")`; watch with `(factory-status run-id)`, stop with `(factory-stop run-id)`, resume a paused run with `(factory-resume run-id)`)",
+                "{kind_name}: {} (state-machine workflow specs; run one with `(factory-run \"<id>\")`; watch with `(job-status run-id)`, stop with `(job-cancel run-id)`, resume a paused run with `(job-cancel run-id #:resume #t)`)",
                 entries.len()
             ));
         } else {
@@ -704,7 +704,7 @@ mod tests {
             },
         );
         assert!(rendered.contains(
-            "factory: 1 (state-machine workflow specs; run one with `(factory-run \"<id>\")`; watch with `(factory-status run-id)`, stop with `(factory-stop run-id)`, resume a paused run with `(factory-resume run-id)`)"
+            "factory: 1 (state-machine workflow specs; run one with `(factory-run \"<id>\")`; watch with `(job-status run-id)`, stop with `(job-cancel run-id)`, resume a paused run with `(job-cancel run-id #:resume #t)`)"
         ));
         assert!(rendered.contains("- [global:sweep] PR review sweep (review, v1): Sweep review."));
         // Without kernel examples the hint line stays a plain count.

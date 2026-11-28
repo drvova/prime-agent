@@ -287,11 +287,7 @@ pub fn create_async_bash_completion_message(
     let encoded_command = serde_json::to_string(command).unwrap_or_default();
     let mut content =
         format!("[bash-done pid:{pid} exit:{exit_code}]\n\nCommand: {encoded_command}");
-    push_output_tail(
-        &mut content,
-        output,
-        "`(bash-output job)` with the job's id",
-    );
+    push_output_tail(&mut content, output, "`(job-status job)` with the job's id");
     pa_types::session::CustomMessage {
         custom_type: ASYNC_BASH_COMPLETION_CUSTOM_TYPE.to_string(),
         content: UserContent::Text(content),
@@ -399,12 +395,12 @@ pub fn create_async_bash_quiet_message(
             } else {
                 BackgroundOutputTail::Complete(&job.output)
             },
-            "`(bash-output job)` with the job's id",
+            "`(job-status job)` with the job's id",
         );
     }
     content.push_str(
         "\n\nA command that writes nothing for this long may be stuck (waiting for input, a lock, \
-         or the network). Check it with `(bash-output job #:tail 20)`, or end it with `(bash-kill job)`. If it \
+         or the network). Check it with `(job-status job #:tail 20)`, or end it with `(job-cancel job)`. If it \
          is only slow, end the turn again: `[bash-done]` still arrives when it finishes, and a \
          command is named in at most three of these notices, each after a longer silence.",
     );
@@ -476,7 +472,7 @@ pub fn create_async_cell_completion_message(
     push_output_tail(
         &mut content,
         output,
-        &format!("`(cell-status {encoded_cell})`"),
+        &format!("`(job-status {encoded_cell})`"),
     );
     pa_types::session::CustomMessage {
         custom_type: ASYNC_CELL_COMPLETION_CUSTOM_TYPE.to_string(),
@@ -1002,7 +998,7 @@ state
                 custom_type: "async_bash_completion".to_string(),
                 content: UserContent::Text(
                     "[bash-done pid:4321 exit:0]\n\nCommand: \"sleep 12; echo RW_WAKE_DONE\"\n\n\
-                     Output (truncated, newest lines only; `(bash-output job)` with the job's id for the full output):\n\
+                     Output (truncated, newest lines only; `(job-status job)` with the job's id for the full output):\n\
                      ```\nline 19\nRW_WAKE_DONE\n```"
                         .to_string()
                 ),
@@ -1047,7 +1043,7 @@ state
                 custom_type: "async_cell_completion".to_string(),
                 content: UserContent::Text(
                     "[cell-done cell:cell-7 status:ok]\n\nValue:\n```\n'finished'\n```\n\n\
-                     Output (truncated, newest lines only; `(cell-status \"cell-7\")` for the full output):\n\
+                     Output (truncated, newest lines only; `(job-status \"cell-7\")` for the full output):\n\
                      ```\nstep 19\nstep 20\n```"
                         .to_string()
                 ),

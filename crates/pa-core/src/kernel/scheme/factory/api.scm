@@ -24,37 +24,6 @@
 (define (factory-run spec-id #:name [name #f])
   (%factory "run" (%factory-with (hash 'spec_id spec-id) 'name name)))
 
-;; A run's state: {run_id, spec_id, name, state, nodes, events, elapsed_ms,
-;; usage}, plus needs_verify when an entry keeps a provisional answer, and
-;; pause_reason, last_error and remedy while paused. `state` is running,
-;; stopping, paused, done, failed or stopped.
-(define (factory-status run-id)
-  (%factory "status" (hash 'run_id run-id)))
-
-;; Cancel every running child of the run: {run_id, state, cancelled}.
-;; Stopping twice is harmless.
-(define (factory-stop run-id)
-  (%factory "stop" (hash 'run_id run-id)))
-
-;; Continue a paused run: {run_id, state, started, pending}. After an
-;; escalate pause the failed entry is admitted again first. Raises when the
-;; run is not paused.
-(define (factory-resume run-id)
-  (%factory "resume" (hash 'run_id run-id)))
-
-;; A machine's structure fused with live state: for a run id {run_id,
-;; spec_id, name, state, pause_reason, elapsed_ms, machine, nodes,
-;; active_nodes, last_fired, events, usage, budget}; for a stored spec id
-;; the static structure; with no argument {runs}, every live run and the
-;; newest finished ones.
-(define (factory-graph [reference #f])
-  (%factory "graph" (%factory-with (hash) 'ref reference)))
-
-;; The graph of a run plus `changed`, once the run's state or instance
-;; shape changes or `seconds` (at most 60) have passed.
-(define (factory-watch run-id [seconds 0])
-  (%factory "watch" (hash 'run_id run-id 'timeout seconds)))
-
 ;; The factory guide: authoring rules, guards, joins, cycles, foreach,
 ;; budgets, and this API with worked examples.
 (define (factory-help)

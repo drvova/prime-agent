@@ -27,7 +27,7 @@ template directly from the library:
 
     (define result (factory-run "review-sweep"))
 
-Then watch progress with `(factory-status (hash-ref result 'run_id))`. The
+Then watch progress with `(job-status (hash-ref result 'run_id))`. The
 run finishes at quiescence; the aggregator's `issues` JSON is the latest
 settle answer of the `report` state.
 

@@ -1,0 +1,20 @@
+# Deprecated kernel names, one per line: the old name, a space, and the call that replaces it.
+# Each is still defined (as an alias loaded through `contracts::load`) for one release, prints
+# a one-line notice the first time a kernel calls it, and is left out of the reference, the
+# system prompt and `api-help`. The release after the one that adds a line deletes the alias
+# and the line; `tests/prompt_guards.rs` reads this file.
+cell-status (job-status id), or (job-list #:kind "cell") for every cell
+cell-wait (job-wait id [seconds])
+cell-cancel (job-cancel id)
+bash-wait (job-wait job [seconds])
+bash-output (job-status job #:tail lines)
+bash-kill (job-cancel job #:signal #:grace-ms)
+bash-jobs (job-list #:kind "bash"), or (job-list #:persistent #t)
+rlm-collect (job-status child), (job-wait children [seconds]), or (job-list #:kind "child")
+rlm-abort (job-cancel child)
+rlm-delete (job-cancel child #:delete #t)
+factory-status (job-status run-id)
+factory-graph (job-status run-id #:graph #t), or (job-list #:kind "factory")
+factory-watch (job-wait run-id [seconds])
+factory-stop (job-cancel run-id)
+factory-resume (job-cancel run-id #:resume #t)

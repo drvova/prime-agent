@@ -371,14 +371,14 @@ async fn a_cell_that_outlives_its_window_goes_on_in_the_background_and_holds_the
     .await;
     let id = long.backgrounded_cell.clone().unwrap();
     let refused = run(kernel.as_ref(), "(+ 1 2)").await;
-    let running = run(kernel.as_ref(), &format!("(cell-status \"{id}\")")).await;
+    let running = run(kernel.as_ref(), &format!("(job-status \"{id}\")")).await;
     release.notify_one();
     let completion = completions.recv().await;
     let after = run_to_its_end(kernel.as_ref(), "(+ 1 2)").await;
     let read = run_to_its_end(
         kernel.as_ref(),
         &format!(
-            "(let ([state (cell-status \"{id}\")])
+            "(let ([state (job-status \"{id}\")])
                (list (hash-ref state 'status) (hash-ref state 'text) (hash-ref state 'output)))"
         ),
     )
@@ -430,7 +430,7 @@ async fn cancelling_a_background_cell_stops_it_and_frees_the_engine() {
     let (kernel, facts) = windowed_kernel(handlers, dir.path()).await;
     let long = run(kernel.as_ref(), r#"(%host-request "never.answers" (hash))"#).await;
     let id = long.backgrounded_cell.unwrap();
-    let cancelled = run_to_its_end(kernel.as_ref(), &format!("(cell-cancel \"{id}\")")).await;
+    let cancelled = run_to_its_end(kernel.as_ref(), &format!("(job-cancel \"{id}\")")).await;
     let after = run_to_its_end(kernel.as_ref(), "(+ 1 2)").await;
     assert_eq!(
         (

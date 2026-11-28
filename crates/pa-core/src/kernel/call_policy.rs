@@ -55,7 +55,8 @@ pub enum CallKind<'a> {
 /// cell can call through a dispatcher is in exactly one family.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum NativeFamily {
-    /// `bash` and its job functions (`bash-wait`, `bash-kill`, ...).
+    /// `bash` and the job functions on its jobs (`job-wait`, `job-cancel`, ...
+    /// on a `bash` job), and a job function's lookup of a bare job id.
     Bash,
     /// `fs-read`, `fs-grep`, `fs-find`: each sends its `fs.*`
     /// host request, which the policy is asked about with its paths.
@@ -71,7 +72,8 @@ pub enum NativeFamily {
     Hypotheses,
     /// `harness-*`: the harness store.
     Harness,
-    /// `factory-*`: factory machines and their runs.
+    /// `factory-*`: factory machines and their runs, and the job functions on
+    /// a run (and on a bare job id, which they look up among the runs).
     Factory,
     /// `rz-*`: rizin sessions.
     Rizin,

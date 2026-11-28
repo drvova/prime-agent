@@ -19,9 +19,9 @@ it when a workflow needs shape: fan-out, bounded loops (review/fix until a
 verdict approves), joins, or one child per list item.
 
 **For the full authoring reference and API guide — states, ports, guards,
-joins, foreach, residents, budgets and policies, and the `factory-run`,
-`factory-status`, `factory-stop`, `factory-resume`, `factory-graph`, and
-`factory-watch` calls with worked examples — run
+joins, foreach, residents, budgets and policies, and the `factory-run` call
+and the job functions on a run (`job-status`, `job-wait`, `job-cancel`,
+`job-list`) with worked examples — run
 `(displayln (factory-help))` in the kernel.** `(api-help "factory")` lists
 every factory function with its result.
 
