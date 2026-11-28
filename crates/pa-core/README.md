@@ -181,8 +181,9 @@ login and recall` event. Non-goals: indexing and cross-project search.
 
 Kernel workspace checkpoints (`session_engine::checkpoint_host`): the
 `checkpoint.create`/`checkpoint.list`/`checkpoint.restore` host requests
-over the embedding's `WorkspaceCheckpointController` (the old daemon
-worker's shadow-git store; no embedding registers one since pa-daemon's deletion). Restore is gated by the global-only
+over the embedding's `WorkspaceCheckpointController` (the runtime daemon's root sessions'
+`KernelCheckpoints` over their shadow-git store, `pa-runtime` `session/checkpoints.rs`). Restore
+is gated by the global-only
 `replCanRestoreCheckpoints` setting (default off), limited to the session's
 own checkpoints, and confirmed by the user through the interaction hub's
 question flow; nobody to ask means refuse. Without a controller every
