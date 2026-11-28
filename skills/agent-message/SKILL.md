@@ -1,6 +1,6 @@
 ---
 name: agent-message
-description: Message an agent's parent, siblings, or direct children through the daemon. Discover reachable agents with the job-list agents roster, then send direct text without spoofing sender identity.
+description: Message an agent's parent, siblings, or direct children through the daemon. Discover reachable agents with agent-roster, then send direct text without spoofing sender identity.
 ---
 
 # Agent Message
