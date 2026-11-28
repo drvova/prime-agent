@@ -11,17 +11,12 @@ use std::time::Duration;
 
 use anyhow::{anyhow, Context, Result};
 use pa_types::daemon::{
-    is_session_plane_daemon_command, DaemonCommand, DaemonCommandEnvelope, DaemonCommandFrameType,
-    DaemonProtocolInfo, DaemonResponse, DAEMON_PROTOCOL_NAME, DAEMON_PROTOCOL_VERSION,
+    DaemonCommand, DaemonCommandEnvelope, DaemonCommandFrameType, DaemonProtocolInfo,
+    DaemonResponse, DAEMON_PROTOCOL_NAME, DAEMON_PROTOCOL_VERSION,
 };
-use serde_json::{Map, Value};
+use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
-
-use crate::direct_transport::{
-    connect_direct, direct_attach_capabilities, read_session_transport_ticket,
-    supervisor_supports_direct, DirectLink, TICKET_TIMEOUT_MS,
-};
 
 mod errors;
 #[cfg(all(test, unix))]
@@ -30,7 +25,7 @@ mod wire2;
 #[cfg(all(test, unix))]
 mod wire2_tests;
 
-use errors::{command_type_debug, response_data_or_error, DirectRequestError};
+use errors::{command_type_debug, response_data_or_error};
 pub use errors::{
     is_daemon_rejection, is_daemon_timeout, is_daemon_unreachable, is_kernel_not_running,
     is_update_restarting_rejection, rejected_provider_unauthenticated, RequestRejected,
@@ -72,9 +67,6 @@ pub enum DaemonClientEvent {
         active_session_id: String,
         reason: String,
     },
-    /// The direct worker link died: never itself a session loss — the UI
-    /// re-attaches through the supervisor, which respawns the worker.
-    DirectLinkLost { active_session_id: String },
     /// `session_list_item` progress frame: one saved row as the scan streams it, tagged with its
     /// request id.
     SessionListItem { session: Value, request_id: String },
@@ -125,8 +117,8 @@ pub enum DaemonClientEvent {
     },
 }
 
-/// One non-response frame, parsed from a supervisor JSONL line or a direct
-/// worker frame payload (both carry the same `DaemonOutbound` shapes).
+/// One non-response frame (a `DaemonOutbound` shape), parsed from a supervisor JSONL line or made
+/// by the wire2 link's compat layer.
 pub(crate) fn client_event_from_value(value: &Value) -> Option<DaemonClientEvent> {
     let frame_type = value
         .get("type")
@@ -275,7 +267,6 @@ pub(crate) fn client_event_from_value(value: &Value) -> Option<DaemonClientEvent
 
 struct PendingRequest {
     reply: oneshot::Sender<Result<DaemonResponse, anyhow::Error>>,
-    direct_owner: Option<Arc<()>>,
 }
 
 /// Connection state shared between the request side and the reader task.
@@ -292,15 +283,11 @@ impl Shared {
         &self,
         id: String,
         reply: oneshot::Sender<Result<DaemonResponse, anyhow::Error>>,
-        direct_owner: Option<Arc<()>>,
     ) {
-        self.pending.lock().unwrap().insert(
-            id,
-            PendingRequest {
-                reply,
-                direct_owner,
-            },
-        );
+        self.pending
+            .lock()
+            .unwrap()
+            .insert(id, PendingRequest { reply });
     }
 
     pub(crate) fn resolve(&self, id: &str, response: DaemonResponse) -> bool {
@@ -319,26 +306,6 @@ impl Shared {
             .keys()
             .filter(|id| id.starts_with(prefix))
             .cloned()
-            .collect();
-        for id in dead {
-            if let Some(request) = pending.remove(&id) {
-                let _ = request.reply.send(Err(anyhow!(error.to_string())));
-            }
-        }
-    }
-
-    /// A replaced link's EOF must not cancel requests sent over its successor.
-    pub(crate) fn fail_direct_pending(&self, owner: &Arc<()>, error: &str) {
-        let mut pending = self.pending.lock().unwrap();
-        let dead: Vec<String> = pending
-            .iter()
-            .filter(|(_, request)| {
-                request
-                    .direct_owner
-                    .as_ref()
-                    .is_some_and(|candidate| Arc::ptr_eq(candidate, owner))
-            })
-            .map(|(id, _)| id.clone())
             .collect();
         for id in dead {
             if let Some(request) = pending.remove(&id) {
@@ -410,16 +377,16 @@ enum Link {
     Wire2(Arc<wire2::Wire2Link>),
 }
 
-/// The old wire's connection to the supervisor socket, optionally upgraded with a direct worker
-/// link (session-plane commands and events go straight to the session process; the supervisor
-/// stays the control plane).
+/// The old wire's connection to a supervisor socket (one an earlier release left running, which
+/// this build retires and updates).
 #[derive(Clone)]
 struct OldWire {
     client_id: String,
     shared: Arc<Shared>,
     writer: mpsc::UnboundedSender<String>,
-    /// Direct-transport state (retained event sender + live worker link).
-    direct: std::sync::Arc<crate::direct_transport::DirectState>,
+    /// A retained sender of the event channel: the channel stays open after the reader exits
+    /// (the reader's death watch reports a socket loss, as on wire2) until the client closes.
+    retained_events: Arc<Mutex<Option<mpsc::UnboundedSender<DaemonClientEvent>>>>,
 }
 
 impl DaemonClient {
@@ -492,7 +459,7 @@ impl DaemonClient {
         let (reader_half, writer_half) = connect.split();
         let (line_tx, mut line_rx) = mpsc::unbounded_channel::<String>();
         let (event_tx, event_rx) = mpsc::unbounded_channel::<DaemonClientEvent>();
-        let retained_event_tx = event_tx.clone();
+        let retained_events = Arc::new(Mutex::new(Some(event_tx.clone())));
         // The supervisor reader's death signal: the retained event sender keeps
         // the event channel open after the reader exits, so a channel close can
         // never observe a supervisor socket loss.
@@ -612,9 +579,7 @@ impl DaemonClient {
                     client_id: format!("daemon-tui:{}", std::process::id()),
                     shared,
                     writer: line_tx,
-                    direct: std::sync::Arc::new(crate::direct_transport::DirectState::new(
-                        retained_event_tx,
-                    )),
+                    retained_events,
                 }),
             },
             event_rx,
@@ -699,67 +664,15 @@ impl DaemonClient {
         self.request_with_timeout(command, timeout_ms).await
     }
 
-    /// Session-plane commands for the direct link's session go straight to the
-    /// session worker socket; everything else goes to the supervisor. A dead
-    /// link before the write falls back to the supervisor; a sent request that
-    /// times out surfaces the error instead of retrying, so a prompt can never
-    /// execute twice.
+    /// Send one command and wait for its response (on the old wire one JSONL envelope; on wire2
+    /// the command's frames). A request that times out surfaces the error instead of retrying,
+    /// so a prompt can never execute twice.
     ///
     /// # Errors
     ///
     /// Returns `Err` when the frame cannot be written, the reader dies, or
     /// the timeout elapses.
     pub async fn request_with_timeout(
-        &self,
-        command: DaemonCommand,
-        timeout_ms: u64,
-    ) -> Result<DaemonResponse> {
-        let old = match &self.link {
-            Link::OldWire(old) => old,
-            Link::Wire2(_) => {
-                return Box::pin(self.request_supervisor(command, timeout_ms)).await;
-            }
-        };
-        if let Some(link) = Self::direct_link_for(old, &command) {
-            let id = format!(
-                "direct_{}",
-                self.next_request_id.fetch_add(1, Ordering::SeqCst) + 1
-            );
-            match self
-                .request_direct(old, &link, &command, &id, timeout_ms)
-                .await
-            {
-                Ok(response) => return Ok(response),
-                Err(DirectRequestError::NotSent) => {
-                    // The link was dead before the frame was queued, so
-                    // supervisor routing is safe.
-                    old.direct.drop_link();
-                }
-                Err(DirectRequestError::Wait(error)) => return Err(error),
-            }
-        }
-        self.request_supervisor(command, timeout_ms).await
-    }
-
-    /// Send one command envelope to the supervisor, bypassing any direct
-    /// worker link, and require `success: true`. The supervisor-owned arms
-    /// (`abort_compaction`) must reach the supervisor even when a direct link
-    /// serves the session: the direct link IS the wedged worker in that case.
-    ///
-    /// # Errors
-    ///
-    /// Returns `Err` when the request fails or times out, or carries `success: false`.
-    pub async fn request_ok_via_supervisor(&self, command: DaemonCommand) -> Result<Value> {
-        let name = command_type_debug(&command);
-        let response = self
-            .request_supervisor(command, DEFAULT_REQUEST_TIMEOUT_MS)
-            .await?;
-        response_data_or_error(&name, response)
-    }
-
-    /// The supervisor leg of [`Self::request_with_timeout`]: one JSONL
-    /// envelope on the supervisor connection.
-    async fn request_supervisor(
         &self,
         command: DaemonCommand,
         timeout_ms: u64,
@@ -817,7 +730,7 @@ impl DaemonClient {
         };
         let line = serde_json::to_string(&envelope)?;
         let (tx, rx) = oneshot::channel::<Result<DaemonResponse>>();
-        old.shared.register_pending(id.clone(), tx, None);
+        old.shared.register_pending(id.clone(), tx);
         // The reader runs on another worker: it can die (and run its failure
         // sweep) between the entry check and this registration. Re-check after
         // inserting — a death it missed is caught here.
@@ -858,161 +771,14 @@ impl DaemonClient {
         response_data_or_error(&name, response)
     }
 
-    /// The live direct link that may serve `command` (TS `servesDirect`):
-    /// the command must be session-plane and address the link's session.
-    fn direct_link_for(old: &OldWire, command: &DaemonCommand) -> Option<DirectLink> {
-        let link = old.direct.live_link()?;
-        let command_type = command_type_debug(command);
-        if !is_session_plane_daemon_command(&command_type) {
-            return None;
-        }
-        let session = serde_json::to_value(command).ok().and_then(|payload| {
-            payload
-                .get("activeSessionId")
-                .and_then(serde_json::Value::as_str)
-                .map(str::to_string)
-        });
-        (session.as_deref() == Some(link.active_session_id.as_str())).then_some(link)
-    }
-
-    /// One request over the direct worker link.
-    async fn request_direct(
-        &self,
-        old: &OldWire,
-        link: &DirectLink,
-        command: &DaemonCommand,
-        id: &str,
-        timeout_ms: u64,
-    ) -> std::result::Result<DaemonResponse, DirectRequestError> {
-        let payload =
-            Self::direct_command_payload(old, command).map_err(|_| DirectRequestError::NotSent)?;
-        let frame = pa_types::daemon::framing::encode_private_frame(
-            &serde_json::json!({
-                "kind": "command",
-                "requestId": id,
-                "commandType": command_type_debug(command),
-            }),
-            &serde_json::to_vec(&payload).unwrap_or_default(),
-            pa_types::daemon::framing::DEFAULT_PRIVATE_FRAME_LIMITS,
-        )
-        .map_err(|_| DirectRequestError::NotSent)?;
-        let (reply_tx, reply_rx) = oneshot::channel::<Result<DaemonResponse>>();
-        old.shared
-            .register_pending(id.to_string(), reply_tx, Some(Arc::clone(&link.owner)));
-        if !link.send(frame) {
-            old.shared.pending.lock().unwrap().remove(id);
-            return Err(DirectRequestError::NotSent);
-        }
-        match tokio::time::timeout(Duration::from_millis(timeout_ms), reply_rx).await {
-            Ok(Ok(Ok(response))) => Ok(response),
-            // The worker link died: a transport failure, never a refusal.
-            Ok(Ok(Err(error))) => Err(DirectRequestError::Wait(error)),
-            Ok(Err(_)) => Err(DirectRequestError::Wait(anyhow!(
-                "the direct session connection closed. Socket: {}.",
-                link.socket_path
-            ))),
-            Err(_) => {
-                old.shared.pending.lock().unwrap().remove(id);
-                Err(DirectRequestError::Wait(anyhow!(
-                    "Timed out after {timeout_ms}ms waiting for the session response. Socket: {}.",
-                    link.socket_path
-                )))
-            }
-        }
-    }
-
-    /// The wire payload for a direct session command: the command itself
-    /// stamped with this client's id (the supervisor stamps it on the routed
-    /// path) and, for attach, the same slim-snapshot capability set, so both
-    /// paths return identical attach results.
-    fn direct_command_payload(old: &OldWire, command: &DaemonCommand) -> Result<Value> {
-        let mut payload = serde_json::to_value(command)?;
-        if let Some(object) = payload.as_object_mut() {
-            object.insert("clientId".to_string(), serde_json::json!(old.client_id));
-            if matches!(command, DaemonCommand::Attach { .. }) {
-                object.insert(
-                    "capabilities".to_string(),
-                    serde_json::json!(direct_attach_capabilities()),
-                );
-            }
-        }
-        Ok(payload)
-    }
-
-    /// The active direct link's session, when this client upgraded.
-    #[must_use]
-    pub fn direct_session_id(&self) -> Option<String> {
-        match &self.link {
-            Link::OldWire(old) => old.direct.session_id(),
-            Link::Wire2(_) => None,
-        }
-    }
-
-    /// Drop the direct link and keep plain supervisor routing.
-    pub fn drop_direct(&self) {
-        match &self.link {
-            Link::OldWire(old) => old.direct.drop_link(),
-            Link::Wire2(_) => {}
-        }
-    }
-
-    /// Upgrade this connection with a direct worker link for
-    /// `active_session_id`.
-    ///
-    /// # Errors
-    ///
-    /// Never returns `Err`: every failure path returns `Ok(false)`.
-    pub async fn upgrade_direct(&self, active_session_id: &str) -> Result<bool> {
-        let Link::OldWire(old) = &self.link else {
-            return Ok(false);
-        };
-        if !supervisor_supports_direct(&self.hello) {
-            return Ok(false);
-        }
-        if self.direct_session_id().as_deref() == Some(active_session_id) {
-            return Ok(true);
-        }
-        self.drop_direct();
-        let Ok(ticket_response) = self
-            .request_with_timeout(
-                DaemonCommand::GetDirectWorkerTransport {
-                    id: None,
-                    active_session_id: active_session_id.to_string(),
-                    rest: Map::default(),
-                },
-                TICKET_TIMEOUT_MS,
-            )
-            .await
-        else {
-            return Ok(false);
-        };
-        if !ticket_response.success {
-            return Ok(false);
-        }
-        let Some(data) = ticket_response.data else {
-            return Ok(false);
-        };
-        let Ok(ticket) = read_session_transport_ticket(&data, active_session_id) else {
-            return Ok(false);
-        };
-        let Some(event_tx) = old.direct.event_sender() else {
-            return Ok(false);
-        };
-        match connect_direct(&ticket, Arc::clone(&old.shared), event_tx).await {
-            Ok(link) => {
-                old.direct.set_link(link);
-                Ok(true)
-            }
-            Err(_) => Ok(false),
-        }
-    }
-
     /// Close the connection; pending requests fail with the closed error.
     pub fn close(&self) {
         match &self.link {
             Link::OldWire(old) => {
-                old.direct.take_event_sender();
-                old.direct.drop_link();
+                old.retained_events
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .take();
                 let _ = old.writer.send(String::new());
             }
             Link::Wire2(link) => link.close(),
@@ -1025,8 +791,10 @@ impl DaemonClient {
     pub fn hard_close(&mut self) {
         match &mut self.link {
             Link::OldWire(old) => {
-                old.direct.take_event_sender();
-                old.direct.drop_link();
+                old.retained_events
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .take();
                 let (replacement, _) = mpsc::unbounded_channel::<String>();
                 let writer = std::mem::replace(&mut old.writer, replacement);
                 let _ = writer.send(String::new());

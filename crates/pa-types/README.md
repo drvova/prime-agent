@@ -6,23 +6,23 @@ The single shared vocabulary crate. Nothing else is shared between crates.
 
 `compaction::is_valid_threshold_percent` is the shared percentage-domain validator
 used by settings deserialization, persistence, runtime policy, and the TUI.
-Wire and domain types + serde only: AI messages/content blocks/tool calls/usage/stream events, session JSONL entry schema, daemon wire protocol messages, worker frames.
+Wire and domain types + serde only: AI messages/content blocks/tool calls/usage/stream events, session JSONL entry schema, daemon wire protocol messages.
 
 Daemon wire mechanics shared by the serving side (pa-runtime's daemon and its legacy greeter) and clients (pa-tui/pa-cli) live here because pa-tui depends on pa-types alone:
 - `daemon::replay_info`: the attach's replay verdict for a resume cursor (TS `createDaemonReplayInfo`), read by the runtime daemon's attach snapshot (the old supervisor's worker shared it).
 - `daemon::DaemonCommand::type_name`: a command's wire `type` tag without serializing it (the old-wire responses and pa-cli's wait messages).
-- `daemon::framing`: the private-frame codec of the worker socket (direct-attach clients speak it too).
-- `daemon::message_delta`: the `message_update_delta` attach capability's codec — the
-  per-connection encoder the serving side (the old supervisor's client writer and worker direct link) ran
-  over every written `session_event`, and the client decoder that restores each delta
-  `message_update` to its full message before anything else reads it.
+- `daemon::framing`: the private-frame codec wire2 speaks (the runtime daemon, its clients and its legacy greeter).
+- `daemon::message_delta`: the `message_update_delta` attach capability's client decoder, which
+  restores each delta `message_update` an earlier release's supervisor sent to its full message
+  before anything else reads it (the runtime daemon sends full frames; the tests keep the
+  supervisor's encoder as the decoder's reference).
 - `daemon::{DaemonOutbound::HistoryImport, HistoryImportPhase}`: the Rust-only `history_import` broadcast (a distribution build's background chat import started/finished) the daemon sends and the TUI reads; older clients ignore it like any unknown broadcast, so the schema id is unchanged.
 - `control`: the IO-free adaptive capacity controller (`Controller`, `ControllerConfig`,
   `Observation`, `Target`, `LearnedState`), the pure `RateBucket`, and the `Priority` classes
   with `service_deadline_ms` aging. Pure decision logic with explicit clocks (no tokio, no IO):
   pa-ai's provider admission is its first user; any later autoscaled resource wraps the same
   controller in its own permit pool and persistence.
-- `events`: the event bus's wire vocabulary: the `event_bus` command's typed `EventBusRequest`
+- `events`: the event bus's wire vocabulary: the kernel's `event.*` requests' typed `EventBusRequest`
   (define, remove, publish, subscribe, unsubscribe, list), the delivery mode, and the source and
   subscription records the daemon's bus keeps and lists, with a source's kind
   (`EventSourceKind`: bus, timer, watch, webhook), a timer's or watch's spec (`TimerSpec`,
@@ -56,8 +56,7 @@ Daemon wire mechanics shared by the serving side (pa-runtime's daemon and its le
   by id or path, its cwd, `ephemeral`, `sessionDir`, the client's `launchEnv`, and its build
   `options`), `SessionParent` a scoped child's `options.parent`, and `ApiKey` a key a client gives
   a session (its JSON form is the key; its debug form, and `SessionCreate`'s, shows no secret).
-- `daemon::plane`: the session/control command-plane table (worker-side peer gating and client-side socket routing both read it).
-- `daemon::{DaemonPeerTransportTicket, DaemonWorkerPeerGrant, DaemonPeerCommand}`: the direct-transport ticket and grant wire shapes.
+- `daemon::{is_daemon_mutating_command, is_update_drain_command}`: the update restart's admission tables (which commands the prepare transaction fences off, and which still pass while it drains).
 - `goal`: the thread-goal wire state (`GoalState`/`GoalStatus`) shared by the
   goal engine (pa-core), the daemon wire (`goal_update` session events and
   the attach snapshot's `state.goal`), and the TUI (announcement rows, tray

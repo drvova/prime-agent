@@ -469,7 +469,10 @@ below. A change that weakens one of them needs the same scrutiny as a change to 
   update stops it when only it answers and restores its sessions on the runtime daemon; and
   `status`, `doctor --fix` and `shutdown` find and stop it. Those calls speak the old wire
   through clients built on `pa_types::daemon` (pa-tui's `daemon_client`, pa-cli's
-  `daemon_client.rs`). The runtime daemon's lock records its
+  `daemon_client.rs`), and `pa_types::daemon` keeps only what those calls send and read (C3):
+  the supervisor's worker frames, the TUI's direct worker link with its session-plane reconnect,
+  and the worker endpoints are gone, so no old-wire code serves a session. The runtime daemon's
+  lock records its
   holder and restart owner, which that supervisor's boot reap spares though their command lines
   name the same socket. While nothing answers on `daemon.sock`, the runtime daemon serves its
   legacy greeter there (`crates/pa-runtime/src/daemon/legacy_greeter.rs`): each old-wire

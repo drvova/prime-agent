@@ -169,20 +169,8 @@ pub enum DaemonSessionClosedReason {
     Update,
 }
 
-/// Single-use credential for one direct TUI-to-worker connection.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DaemonPeerTransportTicket {
-    pub purpose: String,
-    pub socket_path: String,
-    pub socket_identity: SocketIdentity,
-    pub worker_instance_id: String,
-    pub active_session_id: String,
-    pub grant_id: String,
-    pub token: String,
-    pub expires_at: String,
-}
-
+/// A socket endpoint's filesystem identity (dev + ino): proves the file at a socket path is the
+/// one recorded ([`crate::platform::socket_identity`]).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SocketIdentity {
     pub dev: u64,

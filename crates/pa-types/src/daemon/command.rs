@@ -156,108 +156,9 @@ pub enum DaemonCommand {
         #[serde(flatten)]
         rest: JsonMap,
     },
-    ListAgentPeers {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        id: Option<String>,
-        /// The requester's worker token; optional on the wire (an absent
-        /// token is an auth failure, not a parse one).
-        #[serde(default)]
-        worker_token: String,
-        #[serde(flatten)]
-        rest: JsonMap,
-    },
-    /// `event_bus`: one request to the daemon's event bus from a session,
-    /// authenticated by its worker token like `list_agent_peers`.
-    EventBus {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        id: Option<String>,
-        #[serde(default)]
-        worker_token: String,
-        request: crate::events::EventBusRequest,
-        #[serde(flatten)]
-        rest: JsonMap,
-    },
-    GetDirectWorkerTransport {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        id: Option<String>,
-        active_session_id: String,
-        #[serde(flatten)]
-        rest: JsonMap,
-    },
-    /// Worker-to-worker peer ticket: mint a single-use `worker`-purpose grant for a target worker's
-    /// direct socket, bypassing the supervisor's route plane; authenticated by the requester's
-    /// worker token, like `list_agent_peers`.
-    GetWorkerPeerTransport {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        id: Option<String>,
-        worker_token: String,
-        target_active_session_id: String,
-        #[serde(flatten)]
-        rest: JsonMap,
-    },
     RosterSubscribe {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,
-        #[serde(flatten)]
-        rest: JsonMap,
-    },
-    /// Worker -> supervisor idle-passivation request: a parent-owned child whose idle clock crossed
-    /// `idleEvictionMinutes` asks for the graceful stop; the supervisor verifies the worker token
-    /// and the parent-owned descriptor. Clients never send this.
-    WorkerIdlePassivation {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        id: Option<String>,
-        worker_token: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        idle_minutes: Option<u64>,
-        #[serde(flatten)]
-        rest: JsonMap,
-    },
-    /// Worker -> supervisor roster delta (TS `roster_delta`): the worker pushes its slim session
-    /// summary so the roster tracks live status without polling.
-    WorkerRosterDelta {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        id: Option<String>,
-        worker_token: String,
-        summary: Value,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        removed: Option<Vec<String>>,
-        /// Monotonic per-worker sequence; the supervisor drops a delta older
-        /// than one already applied. Absent means unsequenced (always applied).
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        sequence: Option<u64>,
-        /// The sending worker process instance: a replacement reuses the
-        /// worker id but restarts its sequence, so the stale-delta gate keeps
-        /// one generation slot per worker and drops a predecessor's deltas.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        worker_instance_id: Option<String>,
-        #[serde(flatten)]
-        rest: JsonMap,
-    },
-    /// Worker -> supervisor: wait for a provider request permit from the
-    /// daemon-wide budget. The answer comes within `wait_ms`: granted with a
-    /// lease id, or not yet (the worker polls again, keeping the request's
-    /// `enqueuedAtMs` so it keeps its place). `request` is pa-ai's
-    /// `AdmissionRequest` (provider, credential hash, model, priority).
-    ProviderAdmissionAcquire {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        id: Option<String>,
-        #[serde(default)]
-        worker_token: String,
-        request: Value,
-        wait_ms: u64,
-        #[serde(flatten)]
-        rest: JsonMap,
-    },
-    /// Worker -> supervisor: return a provider permit with what the request
-    /// observed (outcome, latency, reported limits).
-    ProviderAdmissionRelease {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        id: Option<String>,
-        #[serde(default)]
-        worker_token: String,
-        lease_id: u64,
-        observation: crate::control::Observation,
         #[serde(flatten)]
         rest: JsonMap,
     },
@@ -278,17 +179,6 @@ pub enum DaemonCommand {
     AgentTrafficUnsubscribe {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,
-        #[serde(flatten)]
-        rest: JsonMap,
-    },
-    /// Worker -> supervisor: one accepted agent-message delivery for the traffic ring
-    /// ([`crate::agent_traffic::AgentTrafficEntry`]; the supervisor fills the root).
-    WorkerAgentTraffic {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        id: Option<String>,
-        #[serde(default)]
-        worker_token: String,
-        entry: crate::agent_traffic::AgentTrafficEntry,
         #[serde(flatten)]
         rest: JsonMap,
     },
@@ -1347,13 +1237,6 @@ pub enum DaemonCommand {
         #[serde(flatten)]
         rest: JsonMap,
     },
-    AckResult {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        id: Option<String>,
-        command_id: String,
-        #[serde(flatten)]
-        rest: JsonMap,
-    },
     /// Coordinator -> supervisor: start (or idempotently poll) the prepare transaction for
     /// `updateId`; same id returns the current state, a different id is refused.
     PrepareUpdateRestart {
@@ -1371,13 +1254,6 @@ pub enum DaemonCommand {
         id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         update_id: Option<String>,
-        #[serde(flatten)]
-        rest: JsonMap,
-    },
-    RetryWorker {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        id: Option<String>,
-        active_session_id: String,
         #[serde(flatten)]
         rest: JsonMap,
     },
@@ -1402,22 +1278,6 @@ pub enum DaemonCommand {
         id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         force: Option<bool>,
-        #[serde(flatten)]
-        rest: JsonMap,
-    },
-    /// Session-worker self-registration (worker -> supervisor); the same
-    /// command re-registers after a supervisor restart. The token was issued
-    /// by the supervisor, so only the real worker can present it.
-    WorkerRegister {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        id: Option<String>,
-        active_session_id: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        session_id: Option<String>,
-        socket_path: String,
-        worker_instance_id: String,
-        token: String,
-        pid: u64,
         #[serde(flatten)]
         rest: JsonMap,
     },
@@ -1449,19 +1309,10 @@ impl DaemonCommand {
         match self {
             DaemonCommand::List { .. } => "list",
             DaemonCommand::ListSavedSessions { .. } => "list_saved_sessions",
-            DaemonCommand::ListAgentPeers { .. } => "list_agent_peers",
-            DaemonCommand::EventBus { .. } => "event_bus",
-            DaemonCommand::GetDirectWorkerTransport { .. } => "get_direct_worker_transport",
-            DaemonCommand::GetWorkerPeerTransport { .. } => "get_worker_peer_transport",
             DaemonCommand::RosterSubscribe { .. } => "roster_subscribe",
-            DaemonCommand::WorkerIdlePassivation { .. } => "worker_idle_passivation",
-            DaemonCommand::WorkerRosterDelta { .. } => "worker_roster_delta",
-            DaemonCommand::ProviderAdmissionAcquire { .. } => "provider_admission_acquire",
-            DaemonCommand::ProviderAdmissionRelease { .. } => "provider_admission_release",
             DaemonCommand::RosterUnsubscribe { .. } => "roster_unsubscribe",
             DaemonCommand::AgentTrafficSubscribe { .. } => "agent_traffic_subscribe",
             DaemonCommand::AgentTrafficUnsubscribe { .. } => "agent_traffic_unsubscribe",
-            DaemonCommand::WorkerAgentTraffic { .. } => "worker_agent_traffic",
             DaemonCommand::Create { .. } => "create",
             DaemonCommand::Attach { .. } => "attach",
             DaemonCommand::Reattach { .. } => "reattach",
@@ -1573,14 +1424,11 @@ impl DaemonCommand {
             DaemonCommand::GetToolDefinition { .. } => "get_tool_definition",
             DaemonCommand::SetSessionEntryLabel { .. } => "set_session_entry_label",
             DaemonCommand::MarkAnthropicWarningShown { .. } => "mark_anthropic_warning_shown",
-            DaemonCommand::AckResult { .. } => "ack_result",
             DaemonCommand::PrepareUpdateRestart { .. } => "prepare_update_restart",
             DaemonCommand::CommitUpdateRestart { .. } => "commit_update_restart",
-            DaemonCommand::RetryWorker { .. } => "retry_worker",
             DaemonCommand::UpdateRestoreStatus { .. } => "update_restore_status",
             DaemonCommand::Restart { .. } => "restart",
             DaemonCommand::Shutdown { .. } => "shutdown",
-            DaemonCommand::WorkerRegister { .. } => "worker_register",
         }
     }
 }
@@ -1596,13 +1444,6 @@ mod tests {
         );
         rt::<DaemonCommand>(
             r#"{"type":"cancel_prompt_admission","activeSessionId":"s1","admissionId":"a1","cancelOwned":true}"#,
-        );
-    }
-
-    #[test]
-    fn worker_register_roundtrip() {
-        rt::<DaemonCommand>(
-            r#"{"type":"worker_register","activeSessionId":"abc123def456","sessionId":"s-uuid","socketPath":"/tmp/w.sock","workerInstanceId":"inst-1","token":"tok","pid":4242}"#,
         );
     }
 

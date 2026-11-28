@@ -7,7 +7,7 @@ use super::{
     Duration, ExitGuard, HeadlessSettle, Instant, InteractiveOptions, InteractiveOutcome,
     PaneDrive, ReconnectConnect, Renderer, Result, SelectionOrigin, SessionPanel, SessionSelection,
     SessionUi, TerminalHandoff, UiInput, UiMode, VecDeque, ACTIVITY_POLL_INTERVAL,
-    SESSION_RECONNECT_ATTEMPT_TIMEOUT_S, TELEMETRY_EXIT_TIMEOUT_MS,
+    TELEMETRY_EXIT_TIMEOUT_MS,
 };
 use crate::suspend::SuspendTerminal;
 use crate::usage_page::UsagePage;
@@ -1522,10 +1522,6 @@ async fn run_interactive_surface(
             (Connection::Recovering(driver), None) => Some(driver.next_attempt),
             _ => None,
         };
-        let session_tick_at = match &session.connection {
-            Connection::SessionPlane(state) => Some(state.next_attempt),
-            _ => None,
-        };
         tokio::select! {
             maybe_event = async {
                 match events.as_mut() {
@@ -1590,11 +1586,7 @@ async fn run_interactive_surface(
                     while let Some(Ok(event)) = events.as_mut().map(mpsc::UnboundedReceiver::try_recv) {
                         session.apply_client_event(event, &mut view);
                     }
-                    let direct_alive = session.client.direct_session_id().is_some();
-                    session.connection_event(
-                        ConnectionEvent::SupervisorDied { direct_alive },
-                        &mut view,
-                    );
+                    session.connection_event(ConnectionEvent::ReaderDied, &mut view);
                 }
             }
             maybe_input = async {
@@ -1837,53 +1829,6 @@ async fn run_interactive_surface(
                     }
                     Err(_) => {
                         // The attempt leg was dropped: the next tick re-arms.
-                    }
-                }
-            }
-            _session_reconnect_tick = async {
-                match session_tick_at {
-                    Some(at) => tokio::time::sleep_until(at).await,
-                    None => std::future::pending::<()>().await,
-                }
-            } => {
-                let ConnectionEffect::Attach(active_session_id) = session.connection_event(
-                    ConnectionEvent::SessionTick {
-                        active_session_id: session.active_session_id.clone(),
-                    },
-                    &mut view,
-                ) else {
-                    continue;
-                };
-                // The reconnect attempt's budget covers the attach alone: the surface is already
-                // up and its dock holds, so the first-frame fold's bounded fetches cannot eat the
-                // 10s attempt budget on a slow daemon.
-                let anchor = session.reader_anchor(&view);
-                let attempt = tokio::time::timeout(
-                    Duration::from_secs(SESSION_RECONNECT_ATTEMPT_TIMEOUT_S),
-                    session.attach_session(&active_session_id, crate::session_ui::DockFold::Held),
-                )
-                .await;
-                match attempt {
-                    Ok(Ok(())) => {
-                        // The resynced transcript replaces the chat, then the reconnected status
-                        // lands on the rebuilt chat.
-                        session.resync_view(anchor, &mut view).await;
-                        session.connection_event(ConnectionEvent::SessionAttached, &mut view);
-                        session.spawn_heartbeat_refresh();
-                    }
-                    Ok(Err(error)) => {
-                        session.connection_event(
-                            ConnectionEvent::SessionAttachFailed(format!("{error:#}")),
-                            &mut view,
-                        );
-                    }
-                    Err(_) => {
-                        session.connection_event(
-                            ConnectionEvent::SessionAttachFailed(
-                                "the session re-attach attempt timed out".to_string(),
-                            ),
-                            &mut view,
-                        );
                     }
                 }
             }

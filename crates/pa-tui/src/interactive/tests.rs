@@ -80,18 +80,11 @@ fn an_update_notice_replaces_the_shutdown_recovery() {
     );
 }
 
-/// A supervisor loss while the session-plane driver retries hands the recovery to the full driver:
-/// the session-plane retry would ride the dead supervisor client.
+/// A reader death on a live connection starts the full recovery for an unexpected loss.
 #[test]
-fn a_supervisor_loss_during_a_session_reattach_starts_the_full_recovery() {
+fn a_reader_death_starts_the_full_recovery() {
     let mut connection = Connection::Connected;
-    connection.on(ConnectionEvent::DirectLinkLost {
-        active_session_id: "s1".to_string(),
-    });
-    assert!(matches!(connection, Connection::SessionPlane(_)));
-    connection.on(ConnectionEvent::SupervisorDied {
-        direct_alive: false,
-    });
+    connection.on(ConnectionEvent::ReaderDied);
     assert!(
         matches!(&connection, Connection::Recovering(driver) if driver.kind == RecoveryKind::Lost)
     );

@@ -2,11 +2,11 @@
 //! the daemon's event bus: one host request per bus operation, each parsed
 //! into a typed [`EventBusRequest`] and sent through an [`EventBusController`].
 //!
-//! The bus itself lives in the daemon's supervisor (every session of the
-//! daemon shares it) or in a headless run's runtime (pa-runtime's, for the
-//! sessions it runs); each registers its controller over the default this
-//! module's [`NoEventBus`] gives a run with neither, which refuses every
-//! call with the reason.
+//! The bus itself lives in pa-runtime's runtime (the runtime daemon's, which
+//! every session of the daemon shares, or a headless run's, for the sessions
+//! it runs); it registers its controller over the default this module's
+//! [`NoEventBus`] gives a run without one, which refuses every call with the
+//! reason.
 
 use std::future::Future;
 use std::sync::Arc;

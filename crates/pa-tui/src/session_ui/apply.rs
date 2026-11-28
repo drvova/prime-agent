@@ -34,13 +34,10 @@ impl SessionUi {
             ConnectionEffect::Note(text) | ConnectionEffect::Exit { note: text, .. } => {
                 self.note(text, view);
             }
-            ConnectionEffect::Info(text) => self.note_as(text, StatusKind::Info, view),
             ConnectionEffect::Warning(text) => self.note_as(text, StatusKind::Warning, view),
-            ConnectionEffect::ErrorRow(text) => self.error_row(text, view),
             ConnectionEffect::None
             | ConnectionEffect::Connect { .. }
-            | ConnectionEffect::Launch
-            | ConnectionEffect::Attach(_) => {}
+            | ConnectionEffect::Launch => {}
         }
         if let ConnectionEffect::Exit { reason, .. } = &effect {
             self.exit_reason = reason;
@@ -51,7 +48,6 @@ impl SessionUi {
                 ConnectionEffect::None
                     | ConnectionEffect::Connect { .. }
                     | ConnectionEffect::Launch
-                    | ConnectionEffect::Attach(_)
             )
         {
             self.dirty = true;
@@ -107,10 +103,8 @@ impl SessionUi {
         let active_session_id = self.active_session_id.clone();
         let abort_notes = self.compaction_abort_notes.clone();
         tokio::spawn(async move {
-            // Via the supervisor even when a direct link serves the session: the direct link IS the
-            // wedged worker in the case the supervisor's abort arm exists for.
             let result = client
-                .request_ok_via_supervisor(DaemonCommand::AbortCompaction {
+                .request_ok(DaemonCommand::AbortCompaction {
                     id: None,
                     active_session_id: active_session_id.clone(),
                     rest: Map::default(),
@@ -356,16 +350,6 @@ impl SessionUi {
                         ),
                         _ => self.note(&format!("session closed ({reason})"), view),
                     }
-                }
-            }
-            DaemonClientEvent::DirectLinkLost { active_session_id } => {
-                // A direct-transport loss is never itself a session loss — the session re-attaches
-                // through the supervisor; only the active session arms it.
-                if active_session_id == self.active_session_id {
-                    self.connection_event(
-                        ConnectionEvent::DirectLinkLost { active_session_id },
-                        view,
-                    );
                 }
             }
             DaemonClientEvent::DaemonClosing { reason, update } => {

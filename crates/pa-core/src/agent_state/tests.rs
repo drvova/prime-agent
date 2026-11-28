@@ -220,11 +220,17 @@ fn the_event_bus_imports_its_sources_and_subscriptions() {
             delivered_count: 1,
         }],
     };
-    assert!(super::store_event_bus(&written, &state).unwrap());
+    let log = process_log().expect("the test process keeps a database");
+    assert!(
+        super::store_event_bus_in(log, &written, &state, super::StoredSources::BusOnly)
+            .unwrap()
+            .wait_blocking()
+            .unwrap()
+    );
     let original: PathBuf = dir.path().join("b").join("event-bus.json");
     let round = import_round(StateFile::EventBus, &written, &original, "{\"sources\": 7}");
     assert_eq!(
-        (round, super::held_event_bus(&original).unwrap()),
+        (round, super::held_event_bus_in(log, &original).unwrap()),
         (imported_once(), Some(state))
     );
 }

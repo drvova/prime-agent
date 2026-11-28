@@ -1,7 +1,7 @@
-//! Daemon wire protocol (TS `daemon-protocol.ts`, `daemon-worker-protocol.ts`): the local JSONL
-//! transport between clients (TUI/CLI), the supervisor, and per-session workers; shapes match the
-//! TS
-//! wire exactly, payloads owned by other subsystems ride as opaque [`Value`]s.
+//! Daemon wire protocol (TS `daemon-protocol.ts`): the old wire's JSONL transport between a
+//! client and a supervisor (one an earlier release left running, which the old-wire client finds,
+//! retires and updates) and the commands and events the TUI's views speak over either wire; shapes
+//! match the TS wire exactly, payloads owned by other subsystems ride as opaque [`Value`]s.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -93,6 +93,7 @@ pub struct DaemonEventMeta {
     pub replayed: Option<bool>,
 }
 
+mod admission;
 pub mod agent_roster;
 mod command;
 mod crash;
@@ -100,10 +101,9 @@ pub mod framing;
 pub mod launch_env;
 pub mod message_delta;
 mod outbound;
-mod plane;
 pub mod update_flow;
-mod worker;
 
+pub use admission::{is_daemon_mutating_command, is_update_drain_command};
 pub use command::{
     CycleDirection, DaemonCommand, DaemonCommandEnvelope, DaemonCommandFrameType,
     DaemonCommandWire, DaemonSessionLifecycle, ForkPosition, PromptInput, StreamingBehavior,
@@ -114,14 +114,10 @@ pub use crash::{
     SESSION_FAULT_CUSTOM_TYPE,
 };
 pub use outbound::{
-    DaemonClosingReason, DaemonErrorInfo, DaemonEventEnvelope, DaemonOutbound,
-    DaemonPeerTransportTicket, DaemonResponse, DaemonRuntimeIdentity, DaemonSavedSessionInfo,
-    DaemonSessionClosedReason, DaemonSessionSnapshot, HistoryImportPhase, SnapshotPurpose,
-    SocketIdentity, KERNEL_NOT_RUNNING_MESSAGE, UPDATE_RESTART_PREPARING_MESSAGE,
-};
-pub use plane::{
-    command_plane, is_daemon_mutating_command, is_session_plane_daemon_command,
-    is_update_drain_command, DaemonCommandPlane,
+    DaemonClosingReason, DaemonErrorInfo, DaemonEventEnvelope, DaemonOutbound, DaemonResponse,
+    DaemonRuntimeIdentity, DaemonSavedSessionInfo, DaemonSessionClosedReason,
+    DaemonSessionSnapshot, HistoryImportPhase, SnapshotPurpose, SocketIdentity,
+    KERNEL_NOT_RUNNING_MESSAGE, UPDATE_RESTART_PREPARING_MESSAGE,
 };
 pub use update_flow::{
     legacy_update_restart_status, legacy_update_restarts_dir, prepared_marker_expiry,
@@ -134,13 +130,6 @@ pub use update_flow::{
     UpdateState, UpdateStatus, UpdateStatusCounts, UpdateStatusFailure, UpdateSupervisorIdentity,
     UpdateTimeoutBudget, UPDATE_ENV_PREFIX, UPDATE_ROSTER_FORMAT_VERSION,
     UPDATE_STATUS_FORMAT_VERSION,
-};
-pub use worker::{
-    DaemonPeerCommand, DaemonUpdateRestartManifest, DaemonUpdateRestartQueue,
-    DaemonUpdateRestartSession, DaemonWorkerCommand, DaemonWorkerDescriptor,
-    DaemonWorkerFrameHeader, DaemonWorkerLifecycle, DaemonWorkerPeerGrant,
-    DaemonWorkerRosterOutbound, DurableDaemonCreateCommand, PayloadEncoding,
-    DAEMON_UPDATE_RESTART_FORMAT_VERSION,
 };
 
 /// Round-trip helper: a parsed type must serialize back to the exact original value.
@@ -244,6 +233,5 @@ mod tests {
         assert_eq!(DAEMON_PROTOCOL_VERSION, 7);
         assert_eq!(DAEMON_SCHEMA_REVISION, 30);
         assert_eq!(DAEMON_SCHEMA_ID, "protocol-7-schema-30-8e4b17c2a9f5");
-        assert_eq!(DAEMON_UPDATE_RESTART_FORMAT_VERSION, 1);
     }
 }

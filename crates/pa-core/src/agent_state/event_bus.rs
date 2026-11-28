@@ -1,27 +1,26 @@
 //! An event bus's state (`event-bus.json`): its sources are bus rows of
 //! `sources`, its subscriptions rows of `subscriptions`; and the bus's rules
-//! ([`EventBusState::apply`]), which the daemon's bus and a headless runtime's
-//! both apply, so a request is refused for the same reason in either.
+//! ([`EventBusState::apply`]), which the runtime daemon's bus and a headless
+//! runtime's both apply, so a request is refused for the same reason in either.
 //!
 //! A source is a named service with a JSON object schema for its payloads,
 //! owned by the session that defined it: only the owner publishes, redefines
-//! or removes it. A subscription names a source (or, where the bus takes
-//! them, a topic filter), a filter (payload keys whose values must be
-//! equal), and the prompt its session's turn starts from. A publication's
-//! payload is checked against the source's schema
-//! ([`pa_agent::validation::validate_tool_arguments`]); who it reaches is the
-//! bus's to decide.
+//! or removes it. A subscription names a source (or a topic filter), a
+//! filter (payload keys whose values must be equal), and the prompt its
+//! session's turn starts from. A publication's payload is checked against
+//! the source's schema ([`pa_agent::validation::validate_tool_arguments`]);
+//! who it reaches is the bus's to decide.
 //!
-//! Where the bus runs them ([`SourceKinds::Accepted`]: a headless run's and
-//! the runtime daemon's), a source may instead be a timer, a folder watch or
-//! a webhook, which publishes its own events under its kind's payload
-//! schema. Names, limits and ownership are one namespace across kinds. A
-//! webhook's record says where a sender posts and how it authenticates,
-//! never with what: its runtime keeps the secret, and fills in the port and
-//! the secret before the request is applied. Timer, watch and webhook
-//! sources live only for the run unless the bus keeps them
-//! ([`StoredSources::Every`]): otherwise they, and the subscriptions naming
-//! them, are left out of the rows the bus stores.
+//! A source may instead be a timer, a folder watch or a webhook, which its
+//! runtime runs (and refuses what it cannot: a headless run, a webhook) and
+//! which publishes its own events under its kind's payload schema. Names,
+//! limits and ownership are one namespace across kinds. A webhook's record
+//! says where a sender posts and how it authenticates, never with what: its
+//! runtime keeps the secret, and fills in the port and the secret before the
+//! request is applied. Timer, watch and webhook sources live only for the
+//! run unless the bus keeps them ([`StoredSources::Every`]): otherwise they,
+//! and the subscriptions naming them, are left out of the rows the bus
+//! stores.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -35,7 +34,7 @@ use pa_types::events::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use super::{process_log, StateFile};
+use super::StateFile;
 
 /// Longest source name.
 const MAX_SOURCE_NAME_CHARS: usize = 64;
@@ -64,28 +63,6 @@ pub struct EventRequester {
     /// Its name when it has one, else its id.
     pub name: String,
     pub cwd: String,
-}
-
-/// Whether a subscription may name a topic filter (any text holding `/`,
-/// which no source name does) in place of a source.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TopicSubscriptions {
-    /// Only sources: a `/` names no source and is refused as one.
-    Refused,
-    /// A topic filter subscribes to every event on the topics it matches.
-    Accepted,
-}
-
-/// Whether a bus defines timer, watch and webhook sources besides its bus
-/// sources.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SourceKinds {
-    /// Only bus sources (the daemon's bus): a timer, a watch or a webhook is
-    /// refused.
-    BusOnly,
-    /// Timers, watches and webhooks too, which its runtime runs (and refuses
-    /// what it cannot: a headless run, a webhook).
-    Accepted,
 }
 
 /// Which of a bus's sources, and the subscriptions to them, its stored state
@@ -135,8 +112,6 @@ impl EventBusState {
         requester: &EventRequester,
         request: EventBusRequest,
         now: u64,
-        topics: TopicSubscriptions,
-        kinds: SourceKinds,
     ) -> anyhow::Result<EventBusChange> {
         let answer = match request {
             EventBusRequest::DefineSource {
@@ -195,11 +170,6 @@ impl EventBusState {
                     }
                     EventSourceKind::Timer | EventSourceKind::Watch | EventSourceKind::Webhook => {
                         let kind_name = kind.as_str();
-                        ensure!(
-                            kinds == SourceKinds::Accepted,
-                            "this event bus (the daemon's) defines bus sources only: {kind_name} \
-                             sources run in headless runs (`prime-agent -p`) for now"
-                        );
                         ensure!(
                             matches!(schema, Value::Null | Value::Bool(false)),
                             "a {kind_name} source's payload schema is its kind's: give #f for the \
@@ -378,32 +348,30 @@ impl EventBusState {
                 delivery_mode,
                 label,
             } => {
-                match topics {
-                    TopicSubscriptions::Accepted if source.contains('/') => {
-                        TopicFilter::new(source.as_str()).map_err(|error| {
-                            anyhow!("{source:?} is not a topic filter: {error}")
-                        })?;
-                    }
-                    TopicSubscriptions::Accepted | TopicSubscriptions::Refused => {
-                        let record = self
-                            .sources
-                            .get(&source)
-                            .ok_or_else(|| anyhow!("no event source is named {source:?}"))?;
-                        // A filter names only properties the schema declares, when it declares any.
-                        if let Some(properties) =
-                            record.schema.get("properties").and_then(Value::as_object)
-                        {
-                            let unknown: Vec<&str> = filter
-                                .keys()
-                                .filter(|key| !properties.contains_key(*key))
-                                .map(String::as_str)
-                                .collect();
-                            ensure!(
-                                unknown.is_empty(),
-                                "the filter names properties the source's schema does not declare: {}",
-                                unknown.join(", ")
-                            );
-                        }
+                // A topic filter (any text holding `/`, which no source name does)
+                // subscribes to every event on the topics it matches.
+                if source.contains('/') {
+                    TopicFilter::new(source.as_str())
+                        .map_err(|error| anyhow!("{source:?} is not a topic filter: {error}"))?;
+                } else {
+                    let record = self
+                        .sources
+                        .get(&source)
+                        .ok_or_else(|| anyhow!("no event source is named {source:?}"))?;
+                    // A filter names only properties the schema declares, when it declares any.
+                    if let Some(properties) =
+                        record.schema.get("properties").and_then(Value::as_object)
+                    {
+                        let unknown: Vec<&str> = filter
+                            .keys()
+                            .filter(|key| !properties.contains_key(*key))
+                            .map(String::as_str)
+                            .collect();
+                        ensure!(
+                            unknown.is_empty(),
+                            "the filter names properties the source's schema does not declare: {}",
+                            unknown.join(", ")
+                        );
                     }
                 }
                 let prompt = prompt.trim().to_string();
@@ -567,33 +535,6 @@ pub fn held_event_bus_in(log: &Log, path: &Path) -> anyhow::Result<Option<EventB
             .map(|row| Ok(serde_json::from_str(&row.spec)?))
             .collect::<anyhow::Result<_>>()?,
     }))
-}
-
-/// The bus whose file is `path`, when the process's database holds it;
-/// `None` when there is no database or it does not yet (the caller reads
-/// the file, as before the move).
-///
-/// # Errors
-///
-/// The database could not be read, or holds rows that do not parse.
-pub fn held_event_bus(path: &Path) -> anyhow::Result<Option<EventBusState>> {
-    match process_log() {
-        Some(log) => held_event_bus_in(log, path),
-        None => Ok(None),
-    }
-}
-
-/// Store the bus whose file is `path` in the process's database; whether it
-/// was (false: there is no database, and the caller keeps its file).
-///
-/// # Errors
-///
-/// The write did not commit.
-pub fn store_event_bus(path: &Path, state: &EventBusState) -> anyhow::Result<bool> {
-    let Some(log) = process_log() else {
-        return Ok(false);
-    };
-    store_event_bus_in(log, path, state, StoredSources::BusOnly)?.wait_blocking()
 }
 
 /// Store the bus whose file is `path` in `log`, the sources `stored` keeps:

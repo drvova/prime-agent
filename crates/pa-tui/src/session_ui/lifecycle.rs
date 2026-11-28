@@ -483,26 +483,17 @@ impl SessionUi {
     }
 
     /// Detach the current session and attach `id`, rebuilding the transcript from the slim attach
-    /// snapshot; a direct worker link serves the attach when the supervisor issues a ticket (a
-    /// failed direct attach retries once over the supervisor). The NEW attach lands before the old
-    /// id detaches: a failed re-attach must not strand the pane locally bound but server-detached.
+    /// snapshot. The NEW attach lands before the old id detaches: a failed re-attach must not
+    /// strand the pane locally bound but server-detached.
     pub(crate) async fn attach_session(
         &mut self,
         active_session_id: &str,
         dock_fold: DockFold,
     ) -> Result<()> {
         let previous = self.active_session_id.clone();
-        // A direct link is bound to one session: drop it when switching.
-        if self
-            .client
-            .direct_session_id()
-            .is_some_and(|direct| direct != active_session_id)
-        {
-            self.client.drop_direct();
-        }
-        let attach_command = |session_id: &str| DaemonCommand::Attach {
+        let attach_command = DaemonCommand::Attach {
             id: None,
-            active_session_id: session_id.to_string(),
+            active_session_id: active_session_id.to_string(),
             client_id: None,
             // `elide_snapshot_images`: the transcript arrives without the base64 image payloads, so
             // an image-heavy session's attach stops transferring megabytes.
@@ -514,28 +505,7 @@ impl SessionUi {
             launch_env: None,
             rest: Map::default(),
         };
-        let direct_attached = self
-            .client
-            .upgrade_direct(active_session_id)
-            .await
-            .unwrap_or(false);
-        let attached = match self
-            .client
-            .request_ok(attach_command(active_session_id))
-            .await
-        {
-            Ok(data) => data,
-            Err(error) => {
-                if !direct_attached {
-                    return Err(error);
-                }
-                self.client.drop_direct();
-                self.client
-                    .request_ok(attach_command(active_session_id))
-                    .await?
-            }
-        };
-        let data = attached;
+        let data = self.client.request_ok(attach_command).await?;
         let attach = attach_data_from_response(data)?;
         // The bash slot follows the attached session's live state: the captured
         // state drives the next rebuild's resync edge.
@@ -582,8 +552,6 @@ impl SessionUi {
         // keeps a cursor-less attach from stashing a handoff.
         self.last_event_sequence = reconstructed.last_event_sequence;
         self.attach_cursor_present = reconstructed.cursor_present;
-        self.connection
-            .on(crate::interactive::reconnect::ConnectionEvent::Attached);
         self.session_name.clone_from(&reconstructed.session_name);
         self.service_tier.clone_from(&reconstructed.service_tier);
         self.pending_model_fallback_message = reconstructed.model_fallback_message;
@@ -1278,29 +1246,6 @@ mod backfill_tests {
         })
         .await
         .expect("mock session open and the live readings complete within ten seconds");
-    }
-
-    /// Every successful attach clears an expired re-attach window's failure: the flag is
-    /// per-connection, so a recovered connection must not keep refusing submits.
-    #[tokio::test]
-    async fn an_attach_clears_the_reconnection_failure() {
-        tokio::time::timeout(Duration::from_secs(10), async {
-            let dir = tempfile::tempdir().unwrap();
-            let socket = dir.path().join("reconnect.sock");
-            let (mut session, server) = mock_session(&socket, mpsc::unbounded_channel().0).await;
-            session.connection = crate::interactive::reconnect::Connection::SessionPlaneFailed(
-                "the session worker is gone".to_string(),
-            );
-            session.attach_session("s1", DockFold::Held).await.unwrap();
-            assert!(matches!(
-                session.connection,
-                crate::interactive::reconnect::Connection::Connected
-            ));
-            drop(session);
-            server.abort();
-        })
-        .await
-        .expect("mock session open and re-attach complete within ten seconds");
     }
 
     #[tokio::test]
