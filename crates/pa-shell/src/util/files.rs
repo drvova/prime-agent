@@ -340,14 +340,29 @@ pub(super) fn wc(invocation: &mut Invocation<'_>) -> Outcome {
                 break;
             }
             shell.alive()?;
-            for byte in chunk {
-                counts[0] += u64::from(*byte == b'\n');
-                // Every byte but a UTF-8 continuation byte starts a character.
-                counts[2] += u64::from(byte & 0xC0 != 0x80);
-                let space = matches!(byte, b' ' | b'\n' | b'\t' | b'\r' | 0x0B | 0x0C);
-                counts[1] += u64::from(!space && !in_word);
-                in_word = !space;
+            // Space, tab, newline, vertical tab, form feed, carriage return.
+            let space = |byte: u8| (byte == b' ') | (byte.wrapping_sub(b'\t') < 5);
+            // A word starts at a non-space after a space, or at the chunk's
+            // first byte when no word is open.
+            let first = chunk[0];
+            counts[0] += u64::from(first == b'\n');
+            // Every byte but a UTF-8 continuation byte starts a character.
+            counts[2] += u64::from(first & 0xC0 != 0x80);
+            counts[1] += u64::from(!space(first) && !in_word);
+            // The other bytes, each with the byte before it, in blocks short
+            // enough for byte-wide counters: a loop LLVM vectorizes.
+            for (bytes, before) in chunk[1..].chunks(128).zip(chunk.chunks(128)) {
+                let (mut lines, mut words, mut chars) = (0u8, 0u8, 0u8);
+                for (byte, previous) in bytes.iter().zip(before) {
+                    lines += u8::from(*byte == b'\n');
+                    chars += u8::from(byte & 0xC0 != 0x80);
+                    words += u8::from(!space(*byte) & space(*previous));
+                }
+                counts[0] += u64::from(lines);
+                counts[1] += u64::from(words);
+                counts[2] += u64::from(chars);
             }
+            in_word = !space(chunk[chunk.len() - 1]);
             counts[3] += chunk.len() as u64;
             let consumed = chunk.len();
             reader.consume(consumed);

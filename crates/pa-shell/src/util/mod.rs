@@ -594,7 +594,25 @@ pub(crate) fn each_line(
     let mut buffer = Vec::new();
     loop {
         buffer.clear();
-        if reader.read_until(b'\n', &mut buffer)? == 0 {
+        // `read_until(b'\n')` on memchr's vector search rather than std's
+        // word-at-a-time one.
+        loop {
+            let chunk = match reader.fill_buf() {
+                Ok(chunk) => chunk,
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(error.into()),
+            };
+            let (used, ended) = match memchr::memchr(b'\n', chunk) {
+                Some(at) => (at + 1, true),
+                None => (chunk.len(), chunk.is_empty()),
+            };
+            buffer.extend_from_slice(&chunk[..used]);
+            reader.consume(used);
+            if ended {
+                break;
+            }
+        }
+        if buffer.is_empty() {
             return Ok(());
         }
         shell.alive()?;

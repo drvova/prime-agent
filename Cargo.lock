@@ -3548,6 +3548,7 @@ dependencies = [
  "jaq-core",
  "jaq-json",
  "jaq-std",
+ "memchr",
  "nix 0.31.4",
  "pa-types",
  "regex",

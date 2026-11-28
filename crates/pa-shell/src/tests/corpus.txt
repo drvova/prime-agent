@@ -261,6 +261,11 @@ wc f; wc -l f; wc -w f; wc -c f; wc -l < f; wc -lw f g; wc -m f; printf 'no newl
  3  4 total
 14 f
       0       2      10
+### wc counts across a read buffer
+printf '%8191s' '' | tr ' ' a > w; printf 'bc d\t\v\f\r e \303\251\n' >> w; wc w; wc -m w
+--- 0
+   1    4 8205 w
+8204 w
 ### wc on a missing file
 wc -l missing; echo "rc=$?"
 --- 0
