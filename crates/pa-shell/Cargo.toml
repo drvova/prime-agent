@@ -55,6 +55,8 @@ brush-builtins = { version = "0.2.0", default-features = false, features = [
     "builtin.unset",
 ] }
 regex = "1"
+# memchr's vector newline search: every line-reading utility splits its input with it.
+memchr = "2"
 # jq's language for the `jq` utility: the interpreter, its standard library and its JSON
 # values (`util/jq.rs`). The `jaq` command itself is not linked: it reads the process's
 # arguments, environment and standard streams.
