@@ -94,7 +94,7 @@ async fn a_rewind_restores_the_files_as_the_old_daemons_does() {
     assert_eq!((written, rewound[0].clone(), restored), expected);
 }
 
-/// The kernel's `checkpoint-create` and `checkpoint-list` reach the
+/// The kernel's `checkpoint` and `checkpoint #:list` reach the
 /// session's workspace store on the runtime daemon, as on the old worker,
 /// rather than answering that no daemon keeps them.
 #[tokio::test(flavor = "multi_thread")]
@@ -110,12 +110,12 @@ async fn the_kernel_takes_and_lists_a_workspace_checkpoint() {
     let code = format!(
         "{}\n{}",
         record(
-            r#"(hash-ref (checkpoint-create "before") 'label)"#,
+            r#"(hash-ref (checkpoint "before") 'label)"#,
             "created",
             &records
         ),
         record(
-            "(map (lambda (row) (hash-ref row 'label)) (checkpoint-list))",
+            "(map (lambda (row) (hash-ref row 'label)) (checkpoint #:list #t))",
             "listed",
             &records
         ),

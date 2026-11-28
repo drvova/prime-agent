@@ -567,7 +567,7 @@ async fn with_a_spill_store_thinned_results_page_out_behind_their_handle() {
         .expect("a 4,000-char result previews")
         .text;
         let thinned = format!(
-            "{preview}\n[out:{} · {} chars · {} lines · thinned from this request; output-read/output-grep read it whole]",
+            "{preview}\n[out:{} · {} chars · {} lines · thinned from this request; output-read reads it whole]",
             content_id(&original),
             crate::kernel::spill::group_digits(chars.len()),
             original.lines().count(),

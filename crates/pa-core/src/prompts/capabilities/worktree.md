@@ -9,6 +9,5 @@ Give a subagent its own checkout so its edits stay out of yours: `(define wt (wo
 
 Checkpoints snapshot the workspace before a risky multi-file change, so it can be undone. They live in prime-agent's own shadow store (the one `/undo` uses), never in the project's git history, and belong to this session. They need the prime-agent daemon; headless runs raise.
 
-- `(checkpoint-create [label])`: snapshot the files now: `{id, label, created_at}`
-- `(checkpoint-list)`: this session's checkpoints, oldest first
+- `(checkpoint [label] #:list)`: snapshot the files now: `{id, label, created_at}`. `#:list #t`, with no label, snapshots nothing and returns this session's checkpoints, oldest first
 - `(checkpoint-restore id)`: put the files back to a checkpoint of this session, after the user confirms the listed changes: `{status, restored}`; `status` is `"restored"`, `"declined"` (keep the files; do not retry), or `"no_user"` (nobody could confirm; nothing changed); `restored` counts the paths written or removed. Raises unless the user set `replCanRestoreCheckpoints`

@@ -67,7 +67,7 @@ prime-agent compacts automatically when there is only a given number of tokens l
 
 {{calls:transcript}}
 
-A truncated output shows a handle, `[out:<id> · N chars · L lines · M chars not shown]`; the whole output is kept, so page it with `output-read` and `output-grep` instead of re-running the command.
+A truncated output shows a handle, `[out:<id> · N chars · L lines · M chars not shown]`; the whole output is kept, so page it with `output-read` (`#:grep` searches it) instead of re-running the command.
 
 ## Goal
 
