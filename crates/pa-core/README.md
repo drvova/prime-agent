@@ -350,7 +350,7 @@ event. Always on a shell process: persistent shells (they outlive the daemon), t
 commands, and a hypothesis's check command. Non-goals: the interpreter and the utilities
 themselves (`pa-shell`).
 
-Elevated commands (`kernel::scheme::native::bash_elevated`): `(bash command (hash 'elevated #t))`
+Elevated commands (`kernel::scheme::native::bash_elevated`): `(bash command #:elevated #t)`
 runs one command with administrator or root rights once the user consents through the system's own
 prompt, as a job like any other (captured output, waits, kills), never queued. Linux and macOS: no
 lasting root process; each command goes through `sudo -A` with a graphical askpass program, `pkexec`,

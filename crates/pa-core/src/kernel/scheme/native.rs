@@ -1,26 +1,31 @@
 //! The tools a session's Scheme kernel runs itself, in this process, rather
 //! than asking the session for them through `(%host-request ...)`.
 //!
-//! - `(bash command [options])` runs a shell command in the session's working
+//! Options are keywords (`(fs-read path #:start 1 #:end 40)`); for one
+//! release each tool also takes them as one hash in their place, with a
+//! deprecation notice (`%options`).
+//!
+//! - `(bash command #:timeout-ms ...)` runs a shell command in the session's working
 //!   directory and returns a hash: `'exit-code`, `'output` (stdout and stderr
 //!   together, in the order written), `'truncated`, `'timed-out`,
 //!   `'duration-ms`, and more. A failing command is a result, not an error.
 //!   Background jobs, wait windows, and the `bash-*` job functions are
 //!   described in `native/bash.rs`.
-//! - `(fs-read path [options])` returns a file's lines under edit anchors:
+//! - `(fs-read path #:start #:end)` returns a file's lines under edit anchors:
 //!   `'path`, `'start`, `'end`, `'total-lines`, `'lines` (each a hash of
 //!   `'line`, `'anchor`, `'text`), `'truncated`, `'line-ends`, `'encoding`,
-//!   `'final-newline`, `'text`. Options: `'start`, `'end` (1-based, inclusive).
-//! - `(fs-grep pattern [options])` returns `'matches` (each a hash of `'path`,
+//!   `'final-newline`, `'text`. Options: `#:start`, `#:end` (1-based, inclusive).
+//! - `(fs-grep pattern #:path ...)` returns `'matches` (each a hash of `'path`,
 //!   `'line`, `'column`, `'text`, `'extra-lines`, `'before`, `'after`),
 //!   `'files-searched`, `'files-matched`, `'truncated`, `'unreadable`, `'text`.
-//!   Options: `'path`, `'glob`, `'type`, `'case`, `'literal`, `'word`,
-//!   `'multiline`, `'context`, `'before`, `'after`, `'hidden`, `'gitignore`,
-//!   `'max-results`, `'max-per-file`, `'max-columns`.
-//! - `(fs-find [options])` returns `'entries` (each a hash of `'path`,
-//!   `'kind`, and for files `'size`), `'truncated`, `'text`. Options: `'path`,
-//!   `'hidden`, `'gitignore`, `'max-results`, and either `'glob` (a path
-//!   glob) or `'name`, `'kind`, `'ignore-case`, `'max-depth`.
+//!   Options: `#:path`, `#:glob`, `#:type`, `#:case`, `#:literal`, `#:word`,
+//!   `#:multiline`, `#:context`, `#:before`, `#:after`, `#:hidden`,
+//!   `#:gitignore`, `#:max-results`, `#:max-per-file`, `#:max-columns`.
+//! - `(fs-find #:path ...)` returns `'entries` (each a hash of `'path`,
+//!   `'kind`, and for files `'size`), `'truncated`, `'text`. Options:
+//!   `#:path`, `#:hidden`, `#:gitignore`, `#:max-results`, and either
+//!   `#:glob` (a path glob) or `#:name`, `#:kind`, `#:ignore-case`,
+//!   `#:max-depth`.
 //! - `(fs-edit path edits)` applies one atomic patch of anchored edits (one
 //!   hash, or a list of them): `(hash 'replace anchor 'text new)`, with
 //!   `(list first last)` for a range, `(hash 'delete anchor)`,
@@ -105,9 +110,69 @@ const TOOLS: &str = r#"
         (%native-raise (hash-ref reply 'error))
         (hash-ref reply 'value))))
 
-(define (fs-read path [options (hash)]) (%native "fs-read" (hash-insert options 'path path)))
-(define (fs-grep pattern [options (hash)]) (%native "fs-grep" (hash-insert options 'pattern pattern)))
-(define (fs-find [options (hash)]) (%native "fs-find" options))
+;; The names of an options hash's keys.
+(define (%option-names options)
+  (map symbol->string (filter symbol? (hash-keys->list options))))
+
+;; The options of a call to `name`, whose positional `arguments` are written
+;; as its keyword form writes them: the keywords `pairs` gives (each name,
+;; then its value; one left at its default, (void), is not given). For one
+;; release a call may pass its options as one hash, `legacy`, instead: the
+;; hash is the options, and the first such call of each function in a kernel
+;; prints its deprecation notice. A call that passes both is refused.
+(define (%options name arguments legacy . pairs)
+  (let loop ([rest pairs] [given (hash)])
+    (cond
+      [(not (null? rest))
+       (loop (cddr rest)
+             (if (void? (cadr rest)) given (hash-insert given (car rest) (cadr rest))))]
+      [(not legacy) given]
+      [(not (hash? legacy))
+       (%native-raise
+        (string-append name ": its options are keywords, not a positional argument: "
+                       (%keyword-form name arguments (list "option"))))]
+      [(> (hash-length given) 0)
+       (%native-raise
+        (string-append name ": options are given both as a hash and as keywords: "
+                       "pass them all as keywords, "
+                       (%keyword-form name arguments
+                                      (append (%option-names legacy) (%option-names given)))))]
+      [else
+       (%deprecated-options name (%keyword-form name arguments (%option-names legacy)))
+       legacy])))
+
+(define (fs-read path [legacy-options #f] #:start [start (void)] #:end [end (void)])
+  (%native "fs-read"
+           (hash-insert (%options "fs-read" "path" legacy-options 'start start 'end end)
+                        'path path)))
+
+(define (fs-grep pattern [legacy-options #f]
+                 #:path [path (void)] #:glob [glob (void)] #:type [file-type (void)]
+                 #:case [case-mode (void)] #:literal [literal (void)] #:word [word (void)]
+                 #:multiline [multiline (void)] #:context [context (void)]
+                 #:before [before (void)] #:after [after (void)] #:hidden [hidden (void)]
+                 #:gitignore [gitignore (void)] #:max-results [max-results (void)]
+                 #:max-per-file [max-per-file (void)] #:max-columns [max-columns (void)])
+  (%native "fs-grep"
+           (hash-insert (%options "fs-grep" "pattern" legacy-options
+                                  'path path 'glob glob 'type file-type 'case case-mode
+                                  'literal literal 'word word 'multiline multiline
+                                  'context context 'before before 'after after
+                                  'hidden hidden 'gitignore gitignore
+                                  'max-results max-results 'max-per-file max-per-file
+                                  'max-columns max-columns)
+                        'pattern pattern)))
+
+(define (fs-find [legacy-options #f]
+                 #:path [path (void)] #:glob [glob (void)] #:name [name (void)]
+                 #:kind [kind (void)] #:ignore-case [ignore-case (void)]
+                 #:max-depth [max-depth (void)] #:hidden [hidden (void)]
+                 #:gitignore [gitignore (void)] #:max-results [max-results (void)])
+  (%native "fs-find"
+           (%options "fs-find" "" legacy-options
+                     'path path 'glob glob 'name name 'kind kind 'ignore-case ignore-case
+                     'max-depth max-depth 'hidden hidden 'gitignore gitignore
+                     'max-results max-results)))
 "#;
 
 /// A tool's JSON reply as a Scheme value: objects become hashes keyed by

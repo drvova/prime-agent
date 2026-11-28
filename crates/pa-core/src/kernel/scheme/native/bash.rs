@@ -5,7 +5,7 @@
 //! built-in shell inside this process (`bash_engine.rs`), as the session's
 //! settings say; everything below holds for both.
 //!
-//! - `(bash command [options])` starts the command and waits for it. It
+//! - `(bash command #:timeout-ms ...)` starts the command and waits for it. It
 //!   returns its result: `'running` `#f`, `'exit-code`, `'output` (stdout and
 //!   stderr together, in the order written), `'truncated`, `'timed-out`,
 //!   `'duration-ms`, `'cached`, `'job`, `'pid`, `'handle` (the output's
@@ -22,13 +22,14 @@
 //!   `'command`, `'note`. Its result arrives with the `[bash-done]` notice or
 //!   through `job-wait`. Without notices the wait has no window.
 //!
-//!   Options: `'wait-ms` (this call's window, in any session; `#f` for
-//!   none), `'timeout-ms` (kill the command after this long, and wait for it
+//!   Options, as keywords (or, for one release, one hash of the same names):
+//!   `#:wait-ms` (this call's window, in any session; `#f` for
+//!   none), `#:timeout-ms` (kill the command after this long, and wait for it
 //!   until then without a window; default none),
-//!   `'background` (`#t`: do not wait, return the job: `'job`, `'pid`,
-//!   `'command`, `'running`, `'queued`, `'persistent`), `'persistent` (`#t`:
+//!   `#:background` (`#t`: do not wait, return the job: `'job`, `'pid`,
+//!   `'command`, `'running`, `'queued`, `'persistent`), `#:persistent` (`#t`:
 //!   a shell that outlives the kernel, see `bash_persistent.rs`),
-//!   `'elevated` (`#t`: run with administrator or root rights once the
+//!   `#:elevated` (`#t`: run with administrator or root rights once the
 //!   user consents through the system's prompt, see `bash_elevated.rs`).
 //!
 //! A job is read, waited for, killed and listed with the job verbs
@@ -131,8 +132,17 @@ pub(super) const SCHEME: &str = r#"
       (begin (displayln (hash-ref result 'announce)) (hash-remove result 'announce))
       result))
 
-(define (bash command [options (hash)])
-  (%bash-settled (%native "bash" (hash-insert options 'command command))))
+(define (bash command [legacy-options #f]
+              #:timeout-ms [timeout-ms (void)] #:wait-ms [wait-ms (void)]
+              #:background [background (void)] #:persistent [persistent (void)]
+              #:elevated [elevated (void)])
+  (%bash-settled
+   (%native "bash"
+            (hash-insert (%options "bash" "command" legacy-options
+                                   'timeout-ms timeout-ms 'wait-ms wait-ms
+                                   'background background 'persistent persistent
+                                   'elevated elevated)
+                         'command command))))
 
 ;; Wait inside the turn until `check` holds: {status, value, checks,
 ;; waited-ms}. `check` is a procedure of no arguments (it holds when it

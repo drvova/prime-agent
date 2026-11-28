@@ -1,5 +1,5 @@
 //! The kernel's persistent `bash` shells as the daemons read them
-//! (`(bash command (hash 'persistent #t))`, `kernel::scheme::native::bash_persistent`):
+//! (`(bash command #:persistent #t)`, `kernel::scheme::native::bash_persistent`):
 //! every session's shells live in one home, `<agent dir>/persistent-shells/`, as a
 //! `<id>.json` record assigned to the session that started it, plus the shell's `<id>.out`
 //! and `<id>.rc`. Both daemons read the records to list each saved session's live shells

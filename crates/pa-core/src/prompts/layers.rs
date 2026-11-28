@@ -6,7 +6,7 @@
 //! those files, and a paragraph per topic; a function's full entry (result shape, options,
 //! defaults) is read on demand in the kernel with `(api-help ...)`, which serves the same files
 //! ([`api_help`]). A doc file documents a function with a top-level bullet that opens with its
-//! call form in backticks: ``- `(fs-read path [options])`: ...``.
+//! call form in backticks: ``- `(fs-read path #:start #:end)`: ...``.
 
 use std::collections::BTreeMap;
 use std::sync::LazyLock;

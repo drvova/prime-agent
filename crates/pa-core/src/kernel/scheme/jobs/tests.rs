@@ -75,7 +75,7 @@ async fn a_handle_names_its_kind_and_another_kinds_option_is_refused() {
     .unwrap();
     let mut answers = Vec::new();
     for cell in [
-        r#"(define job (bash "echo hi" (hash 'background #t))) (hash-ref (job-wait (hash-ref job 'job)) 'exit-code)"#,
+        r#"(define job (bash "echo hi" #:background #t)) (hash-ref (job-wait (hash-ref job 'job)) 'exit-code)"#,
         r"(hash-ref (job-status job #:tail 1) 'output)",
         r#"(hash-ref (job-status "worker") 'status)"#,
         r#"(hash-ref (job-cancel (hash 'rlm_child_id "sub-1")) 'outcome)"#,

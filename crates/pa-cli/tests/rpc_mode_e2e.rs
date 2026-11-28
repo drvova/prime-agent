@@ -891,7 +891,7 @@ fn rpc_idle_session_runs_a_turn_on_a_background_bash_completion() {
             "responses": [
                 { "content": [
                     { "type": "toolCall", "name": "eval",
-                      "arguments": { "code": "(define job (bash \"sleep 3; echo RPC_BG\" (hash 'background #t)))\n(displayln \"STARTED\")" } },
+                      "arguments": { "code": "(define job (bash \"sleep 3; echo RPC_BG\" #:background #t))\n(displayln \"STARTED\")" } },
                 ] },
                 "WAITING",
                 { "content": [

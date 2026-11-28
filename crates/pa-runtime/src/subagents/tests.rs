@@ -796,7 +796,7 @@ async fn a_clients_follow_up_to_a_busy_session_queues_behind_its_turn() {
 async fn a_background_commands_end_runs_a_follow_up_turn_through_its_topic() {
     let mut bed = bed(json!({
         "responses": [
-            eval_cell("(hash-ref (bash \"sleep 1; echo hi\" (hash 'background #t)) 'running)"),
+            eval_cell("(hash-ref (bash \"sleep 1; echo hi\" #:background #t) 'running)"),
             { "text": "STARTED" },
             { "text": "SAW IT" },
         ],

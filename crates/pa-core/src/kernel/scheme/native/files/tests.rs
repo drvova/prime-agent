@@ -41,8 +41,15 @@ async fn value(kernel: &dyn KernelExecutor, expression: &str) -> Result<Value, S
         )
         .await
         .unwrap();
+    // A call passing the deprecated options hash prints its notice first; the
+    // notice itself is pinned in `deprecated/tests.rs`.
+    let shown: String = result
+        .stdout
+        .lines()
+        .filter(|line| !line.contains("'s options hash is deprecated"))
+        .collect();
     match result.error {
-        None => Ok(serde_json::from_str(&result.stdout).unwrap()),
+        None => Ok(serde_json::from_str(&shown).unwrap()),
         Some(error) => Err(error.evalue),
     }
 }
@@ -1038,5 +1045,78 @@ async fn fs_write_and_fs_edit_show_their_change_on_the_card_as_edit_does() {
             (None, true, vec![]),
             (shown("2"), false, vec![diff("c", "C", 2)]),
         ]
+    );
+}
+
+/// Each file tool sends its handler the same payload from its keywords as
+/// from the options hash they replace.
+#[tokio::test(flavor = "multi_thread")]
+async fn keywords_send_the_payload_their_options_hash_sent() {
+    let dir = tempfile::tempdir().unwrap();
+    let received = Arc::new(Mutex::new(Vec::new()));
+    let mut handlers = HostRequestHandlers::new();
+    for request_type in [
+        "fs.read",
+        "fs.grep",
+        "fs.glob",
+        "fs.find",
+        "fs.symbol",
+        "fs.edit",
+    ] {
+        let received = Arc::clone(&received);
+        handlers.register(
+            request_type,
+            host_handler(move |payload: HostRequestPayload| {
+                received
+                    .lock()
+                    .unwrap()
+                    .push((request_type.to_string(), payload.data));
+                async { Ok(json!({ "applied": false, "text": "" })) }
+            }),
+        );
+    }
+    let kernel = kernel_over(handlers, dir.path()).await;
+    let calls = [
+        (
+            r#"(fs-read "a.rs" #:start 2 #:end 3)"#,
+            r#"(fs-read "a.rs" (hash 'start 2 'end 3))"#,
+        ),
+        (
+            r#"(fs-grep "x" #:path "src" #:glob (list "*.rs") #:case "smart" #:context 2 #:max-results 5)"#,
+            r#"(fs-grep "x" (hash 'path "src" 'glob (list "*.rs") 'case "smart" 'context 2 'max-results 5))"#,
+        ),
+        (
+            r#"(fs-find #:glob "**/*.rs" #:hidden #t #:gitignore #f)"#,
+            r#"(fs-find (hash 'glob "**/*.rs" 'hidden #t 'gitignore #f))"#,
+        ),
+        (
+            r#"(fs-find #:name "*.md" #:kind "file" #:max-depth 2)"#,
+            r#"(fs-find (hash 'name "*.md" 'kind "file" 'max-depth 2))"#,
+        ),
+        (
+            r#"(fs-symbol "parse" #:max-references 5)"#,
+            r#"(fs-symbol "parse" (hash 'max-references 5))"#,
+        ),
+        (
+            r#"(fs-edit "a.rs" (hash 'delete "1:abc") #:on-stale 'return #:view (hash 'lines (list "1:abc")))"#,
+            r#"(fs-edit "a.rs" (hash 'delete "1:abc") (hash 'on-stale 'return 'view (hash 'lines (list "1:abc"))))"#,
+        ),
+    ];
+    let mut failed = Vec::new();
+    for (keywords, hash) in calls {
+        for call in [keywords, hash] {
+            if let Err(error) = value(kernel.as_ref(), &format!("(begin {call} #t)")).await {
+                failed.push(format!("{call}: {error}"));
+            }
+        }
+    }
+    let received = received.lock().unwrap().clone();
+    let (from_keywords, from_hashes): (Vec<_>, Vec<_>) = received
+        .chunks(2)
+        .map(|pair| (pair[0].clone(), pair[1].clone()))
+        .unzip();
+    assert_eq!(
+        (failed, received.len(), from_keywords),
+        (Vec::<String>::new(), 12, from_hashes)
     );
 }
