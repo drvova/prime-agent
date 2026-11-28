@@ -6,10 +6,10 @@ description: Read-only roster and observation of an agent's parent, siblings, an
 # Agent Observe
 
 Observe the current agent's nuclear family through the local daemon: parent,
-siblings, direct children, and self. `(agent-roster)` is the one family
+siblings, direct children, and self. `(job-list #:kind "agents")` is the one family
 roster and covers every member `agent-send` can reach.
-`(agent-roster target)` also returns an inactive child's roster row.
-`(agent-roster target #:recent #t)` also reads a member no worker holds (a passivated or
+`(job-list target #:kind "agents")` also returns an inactive child's roster row.
+`(job-list target #:kind "agents" #:recent #t)` also reads a member no worker holds (a passivated or
 finished child) from its session file, read-only, without waking it. They
 cannot read a root sibling that has no live session in this worker.
 These functions are read-only: they can list family sessions, inspect one
@@ -19,19 +19,19 @@ clear, kill, rename, or otherwise mutate another session.
 Call them from the kernel:
 
 ```scheme
-(define children (agent-roster #:children #t))
+(define children (job-list #:kind "agents" #:children #t))
 (define live (filter (lambda (child) (hash-try-get child 'active_session_id)) children))
 (unless (null? live)
   (let ([name (hash-ref (car live) 'session_name)])
-    (displayln (agent-roster name))
-    (displayln (agent-roster name #:recent #t #:limit 6))
+    (displayln (job-list name #:kind "agents"))
+    (displayln (job-list name #:kind "agents" #:recent #t #:limit 6))
     ;; Deletion is a parent-owned RLM operation, not an observe mutation:
     (job-cancel (car live) #:delete #t)))
 ```
 
 ## API
 
-- `(agent-roster)` returns `current` (the calling agent's own row) and
+- `(job-list #:kind "agents")` returns `current` (the calling agent's own row) and
   `agents` (the family: parent, siblings, and direct children, active or not;
   the caller is excluded from `agents`). Each row carries `sessionId`,
   optional `sessionName`, `relationship` (`parent`/`sibling`/`child`),
@@ -44,12 +44,12 @@ Call them from the kernel:
   with no live session has no `activeSessionId` and no live detail; address it
   by passing its row as `agent-send`'s `#:to`, or its `sessionName`, or its
   `sessionId` when the member has no name. For direct children,
-  `(agent-roster #:children #t)` also exposes parent-owned lifecycle rows.
-- `(agent-roster target)` returns one agent summary (the same shape as
+  `(job-list #:kind "agents" #:children #t)` also exposes parent-owned lifecycle rows.
+- `(job-list target #:kind "agents")` returns one agent summary (the same shape as
   the roster rows, including a passive child's row). `target` is resolved like
   other live-session selectors: active id, session id or name, or an
   unambiguous id suffix.
-- `(agent-roster target #:recent #t #:limit #:max-chars)` returns `agent` (the
+- `(job-list target #:kind "agents" #:recent #t #:limit #:max-chars)` returns `agent` (the
   target's summary), `messages` (up to `#:limit` recent bounded previews,
   default 8), the clamped `limit` and `maxChars`, and `truncated` (true when
   older messages exist beyond the returned window). `#:limit` must be 1-50,

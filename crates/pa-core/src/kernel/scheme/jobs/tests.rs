@@ -43,6 +43,7 @@ fn children() -> (HostRequestHandlers, Arc<Mutex<Vec<Value>>>) {
             "rlm.abort",
             json!({"subagent": {"rlm_child_id": "sub-1"}, "outcome": "idle"}),
         ),
+        ("agent_observe.list", json!({"current": "me", "agents": []})),
     ] {
         let received = Arc::clone(&received);
         handlers.register(
@@ -58,11 +59,12 @@ fn children() -> (HostRequestHandlers, Arc<Mutex<Vec<Value>>>) {
 }
 
 /// A hash names its own kind and a bare id is looked up (a `bash` job's id
-/// is a job, any other string a child); `#:kind` says it instead; an option
-/// of one kind is refused on another before anything is sent; and
-/// `job-list` without a kind gives each kind's list under its name; a
-/// message wait's options are refused on a job, and a job's handle on a
-/// message wait.
+/// is a job, an integer a rizin session, any other string a child); `#:kind`
+/// says it instead; an option of one kind is refused on another, and a verb
+/// a kind does not answer, before anything is sent; `job-list` without a
+/// kind gives each kind's list under its name, and with `"agents"` the
+/// roster; a message wait's options are refused on a job, and a job's
+/// handle on a message wait.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_handle_names_its_kind_and_another_kinds_option_is_refused() {
     let dir = tempfile::tempdir().unwrap();
@@ -86,6 +88,12 @@ async fn a_handle_names_its_kind_and_another_kinds_option_is_refused() {
         "(job-cancel job #:delete #t)",
         r#"(job-wait "worker" 1 #:kind "run")"#,
         r#"(job-status (hash 'name "worker"))"#,
+        "(job-wait 3)",
+        r#"(job-status (hash 'session 7 'target "/bin/app"))"#,
+        r#"(job-cancel "lane-a" #:force #t)"#,
+        r#"(job-list "worker")"#,
+        r#"(job-status "worker" #:kind "agents")"#,
+        r#"(hash-ref (job-list #:kind "agents") 'current)"#,
         r#"(job-wait "worker" #:sender "beta")"#,
         r#"(job-wait "worker" #:kind "message" #:timeout-ms 5)"#,
     ] {
@@ -106,8 +114,14 @@ async fn a_handle_names_its_kind_and_another_kinds_option_is_refused() {
                 Ok("(0 1 1 0)".to_string()),
                 Err("Error: Generic:  job-status: #:tail is for a bash job, not a child job".to_string()),
                 Err("Error: Generic:  job-cancel: #:delete is for a child job, not a bash job".to_string()),
-                Err("Error: Generic:  job-wait: #:kind is one of cell, bash, child, factory, not run".to_string()),
-                Err("Error: Generic:  job-status: the hash is no job's: it has none of 'cell, 'job, 'rlm_child_id, 'run_id".to_string()),
+                Err("Error: Generic:  job-wait: #:kind is one of cell, bash, child, factory, rz, worktree, agents, not run".to_string()),
+                Err("Error: Generic:  job-status: the hash is no job's: it has none of 'cell, 'job, 'rlm_child_id, 'run_id, 'session, 'repo".to_string()),
+                Err("Error: Generic: job-wait: an rz session has nothing to wait for".to_string()),
+                Err("Error: Generic:  job-status: no rizin session 7 in this kernel".to_string()),
+                Err("Error: Generic:  job-cancel: #:force is for a worktree, not a child job".to_string()),
+                Err("Error: Generic:  job-list: a target is for the agents roster, not every kind's list".to_string()),
+                Err(r#"Error: Generic: job-status: the agents roster is read with (job-list #:kind "agents")"#.to_string()),
+                Ok("\"me\"".to_string()),
                 Err(r#"Error: Generic: job-wait: #:timeout-ms, #:sender and #:sender-role are for #:kind "message""#.to_string()),
                 Err(r#"Error: Generic: job-wait: #:kind "message" takes no handle or seconds; bound it with #:timeout-ms"#.to_string()),
             ],
@@ -115,6 +129,7 @@ async fn a_handle_names_its_kind_and_another_kinds_option_is_refused() {
                 json!({"type": "rlm.collect", "targets": ["worker"], "timeout_ms": 0}),
                 json!({"type": "rlm.abort", "target": "sub-1"}),
                 json!({"type": "rlm.collect", "targets": [], "timeout_ms": 0}),
+                json!({"type": "agent_observe.list"}),
             ]
         )
     );
@@ -140,6 +155,12 @@ async fn a_deprecated_alias_says_so_once_per_session() {
             }
         }),
     );
+    handlers.register(
+        "agent_observe.list",
+        host_handler(|_payload: HostRequestPayload| async {
+            Ok(json!({"current": "me", "agents": []}))
+        }),
+    );
     let kernel = SchemeKernelProvisioner::with_options(SchemeKernelOptions {
         host_handlers: handlers,
         cwd: dir.path().to_path_buf(),
@@ -157,7 +178,13 @@ async fn a_deprecated_alias_says_so_once_per_session() {
     .unwrap();
     let patience = Some(Duration::from_secs(30).as_millis() as u64);
     let mut printed = Vec::new();
-    for cell in ["(bash-jobs)", "(bash-jobs)", "(job-list #:kind \"bash\")"] {
+    for cell in [
+        "(bash-jobs)",
+        "(bash-jobs)",
+        "(job-list #:kind \"bash\")",
+        "(hash-ref (agent-roster) 'current)",
+        "(hash-ref (agent-roster) 'current)",
+    ] {
         let result = run(kernel.as_ref(), cell, patience).await;
         printed.push((result.stdout, result.result));
     }
@@ -191,6 +218,14 @@ async fn a_deprecated_alias_says_so_once_per_session() {
             ),
             (String::new(), Some("()".to_string())),
             (String::new(), Some("()".to_string())),
+            (
+                line(
+                    "agent-roster",
+                    r#"(job-list [target] #:kind "agents" #:children #:recent #:limit #:max-chars)"#
+                ),
+                Some("\"me\"".to_string())
+            ),
+            (String::new(), Some("\"me\"".to_string())),
             (String::new(), Some("true".to_string())),
             (String::new(), Some("true".to_string())),
         ]

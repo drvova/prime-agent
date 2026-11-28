@@ -11,8 +11,9 @@
 //!   and returns what it printed, errors included; with `#:json #t` it runs
 //!   a command's JSON form and returns the parsed value, with rizin's own
 //!   keys.
-//! - `(rz-sessions)` lists the kernel's sessions, dead ones included.
-//! - `(rz-close session)` kills a session's rizin and forgets it.
+//! - `(job-list #:kind "rz")` lists the kernel's sessions, dead ones
+//!   included, and `(job-status session)` gives one (`jobs/api.scm`).
+//! - `(job-cancel session)` kills a session's rizin and forgets it.
 //!
 //! A command blocks its cell. It ends with rizin's reply, with its
 //! `#:timeout-ms`, or with the cell: on the last two rizin is interrupted

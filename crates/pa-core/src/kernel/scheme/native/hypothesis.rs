@@ -657,7 +657,7 @@ mod tests {
                                   (if (hash-ref row 'worktree) #t #f)))
                           (hash-ref table 'rows))
                      (if (hash-ref table 'winner) (hash-ref (hash-ref table 'winner) 'approach) #f)
-                     (length (worktree-list))
+                     (length (job-list #:kind \"worktree\"))
                      (length (split-many (hash-ref table 'text) \"\\n\"))))"
         )
     }
@@ -844,7 +844,7 @@ mod tests {
             (
                 stopped.unwrap().status,
                 aborted,
-                evaluate(kernel.as_ref(), "(worktree-list)").await,
+                evaluate(kernel.as_ref(), r#"(job-list #:kind "worktree")"#).await,
             ),
             (
                 ExecuteStatus::Aborted,
@@ -873,7 +873,7 @@ mod tests {
         ] {
             refused.push(evaluate(kernel.as_ref(), run).await);
         }
-        refused.push(evaluate(kernel.as_ref(), "(worktree-list)").await);
+        refused.push(evaluate(kernel.as_ref(), r#"(job-list #:kind "worktree")"#).await);
         let raised = |reason: &str| Err(format!("Error: Generic:  rlm-hypotheses: {reason}"));
         assert_eq!(
             (refused, received.lock().unwrap().clone()),

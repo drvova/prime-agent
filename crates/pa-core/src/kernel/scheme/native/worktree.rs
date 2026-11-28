@@ -1,5 +1,7 @@
-//! Isolated git worktrees for subagents: `worktree-create`, `worktree-list`,
-//! `worktree-diff`, `worktree-merge`, and `worktree-remove`.
+//! Isolated git worktrees for subagents: `worktree-create`, `worktree-diff`
+//! and `worktree-merge`, and the list and removal the job verbs send
+//! (`(job-list #:kind "worktree")`, `(job-cancel worktree #:force)`) as the
+//! `worktree-list` and `worktree-remove` operations.
 //!
 //! A worktree is a private checkout of the session's repository under the
 //! agent dir (`worktrees/<hash of the repository path>/<session id>/<name>`),
@@ -872,7 +874,15 @@ pub(super) mod tests {
         );
         std::fs::write(checkout.join("notes.txt"), "ONE\ntwo\nthree\nfour\n").unwrap();
         std::fs::write(checkout.join("added.txt"), "new\n").unwrap();
-        let listed = evaluate(kernel.as_ref(), "(worktree-list)").await.unwrap();
+        let listed = evaluate(kernel.as_ref(), r#"(job-list #:kind "worktree")"#)
+            .await
+            .unwrap();
+        let status = evaluate(
+            kernel.as_ref(),
+            r#"(job-status (car (job-list #:kind "worktree")))"#,
+        )
+        .await
+        .unwrap();
         let diff = evaluate(kernel.as_ref(), r#"(worktree-diff "lane-a")"#)
             .await
             .unwrap();
@@ -889,9 +899,12 @@ pub(super) mod tests {
             .join("s1");
         let record_before = std::fs::read_to_string(records.join("lane-a.json")).unwrap();
         std::fs::hard_link(records.join("lane-a.json"), root.join("lane-a.before")).unwrap();
-        let merged = evaluate(kernel.as_ref(), "(worktree-merge (car (worktree-list)))")
-            .await
-            .unwrap();
+        let merged = evaluate(
+            kernel.as_ref(),
+            r#"(worktree-merge (car (job-list #:kind "worktree")))"#,
+        )
+        .await
+        .unwrap();
         let mut record_names: Vec<String> = std::fs::read_dir(&records)
             .unwrap()
             .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
@@ -907,8 +920,12 @@ pub(super) mod tests {
                 vec!["lane-a".to_string(), "lane-a.json".to_string()]
             )
         );
-        let removed = evaluate(kernel.as_ref(), r#"(worktree-remove "lane-a")"#).await;
-        let left = evaluate(kernel.as_ref(), "(worktree-list)").await;
+        let removed = evaluate(
+            kernel.as_ref(),
+            r#"(job-cancel "lane-a" #:kind "worktree")"#,
+        )
+        .await;
+        let left = evaluate(kernel.as_ref(), r#"(job-list #:kind "worktree")"#).await;
         let outcome = |status: &str| {
             json!({
                 "status": status,
@@ -940,7 +957,7 @@ pub(super) mod tests {
             (
                 created,
                 carried,
-                listed,
+                (listed, status),
                 own_lines,
                 dry,
                 untouched,
@@ -960,7 +977,7 @@ pub(super) mod tests {
                     "one\ntwo\nthree\nfour\n".to_string(),
                     "untracked\n".to_string()
                 ),
-                json!([expected_tree]),
+                (json!([expected_tree.clone()]), expected_tree),
                 vec!["+new", "-one", "+ONE"],
                 outcome("clean"),
                 "one\ntwo\nthree\nfour\n".to_string(),
@@ -1004,14 +1021,22 @@ pub(super) mod tests {
         let conflicted = evaluate(kernel.as_ref(), r#"(worktree-merge "lane-b")"#)
             .await
             .unwrap();
-        let refused = evaluate(kernel.as_ref(), r#"(worktree-remove "lane-b")"#).await;
+        let refused = evaluate(
+            kernel.as_ref(),
+            r#"(job-cancel "lane-b" #:kind "worktree")"#,
+        )
+        .await;
         let branched = evaluate(
             kernel.as_ref(),
             r#"(worktree-merge "lane-b" #:strategy "branch")"#,
         )
         .await
         .unwrap();
-        let removed = evaluate(kernel.as_ref(), r#"(worktree-remove "lane-b")"#).await;
+        let removed = evaluate(
+            kernel.as_ref(),
+            r#"(job-cancel "lane-b" #:kind "worktree")"#,
+        )
+        .await;
         let unknown = evaluate(kernel.as_ref(), r#"(worktree-diff "lane-b")"#).await;
         assert_eq!(
             (
@@ -1036,7 +1061,7 @@ pub(super) mod tests {
                     "ok": false,
                 }),
                 "one\nTWO-parent\nthree\n".to_string(),
-                Err("Error: Generic:  worktree-remove: worktree 'lane-b' has changes that were not merged; merge it first or pass #:force #t".to_string()),
+                Err("Error: Generic:  job-cancel: worktree 'lane-b' has changes that were not merged; merge it first or pass #:force #t".to_string()),
                 json!({
                     "status": "branch",
                     "files": ["notes.txt"],
@@ -1049,6 +1074,59 @@ pub(super) mod tests {
                 Ok(json!(true)),
                 Err("Error: Generic:  worktree-diff: no worktree named 'lane-b' in this session".to_string()),
             )
+        );
+    }
+
+    /// `worktree-list` and `worktree-remove` answer as `(job-list #:kind
+    /// "worktree")` and `(job-cancel worktree #:force)` do, and each tells its
+    /// notice once.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_worktree_aliases_answer_as_the_job_verbs_and_tell_their_notices_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = pa_types::platform::canonicalize(dir.path()).unwrap();
+        let repo = repository(&root);
+        let (kernel, _) = kernel_in(&root, &repo).await;
+        let mut printed = Vec::new();
+        for cell in [
+            r#"(begin (worktree-create "lane-c") #t)"#,
+            r#"(equal? (worktree-list) (job-list #:kind "worktree"))"#,
+            r#"(equal? (worktree-list) (job-list #:kind "worktree"))"#,
+            r#"(worktree-remove "lane-c" #:force #t)"#,
+            r#"(job-list #:kind "worktree")"#,
+        ] {
+            let result = kernel
+                .execute(
+                    cell,
+                    KernelExecuteOptions {
+                        signal: None,
+                        timeout_ms: None,
+                        on_stream: None,
+                        on_late_sent_agent_message: None,
+                        tool_call_id: None,
+                    },
+                )
+                .await
+                .unwrap();
+            printed.push((result.stdout, result.result));
+        }
+        let notice = |old: &str, new: &str| {
+            format!("{old} is deprecated and goes away in the next release: use {new}\n")
+        };
+        assert_eq!(
+            printed,
+            vec![
+                (String::new(), Some("#true".to_string())),
+                (
+                    notice("worktree-list", r#"(job-list #:kind "worktree")"#),
+                    Some("#true".to_string())
+                ),
+                (String::new(), Some("#true".to_string())),
+                (
+                    notice("worktree-remove", "(job-cancel worktree #:force)"),
+                    Some("#true".to_string())
+                ),
+                (String::new(), Some("()".to_string())),
+            ]
         );
     }
 }
