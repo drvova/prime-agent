@@ -887,7 +887,7 @@ fn print_inline_rename_rejects_sibling_collisions_and_preserves_routing() {
        "beta did not settle with its answer")
 (define refusal
   (with-handler (lambda (e) (to-string e))
-                (begin (rlm-rename "alpha" #:session-id beta) "accepted a duplicate sibling name")))
+                (begin (session-info "name" "alpha" #:session-id beta) "accepted a duplicate sibling name")))
 (check (string-contains? refusal "unavailable") refusal)
 (define (named row) (string-append (hash-ref row 'rlm_child_id) "=" (hash-ref row 'session_name)))
 (check (equal? (sort (map named (job-list #:kind "agents" #:children #t)) string<?)
@@ -899,8 +899,8 @@ fn print_inline_rename_rejects_sibling_collisions_and_preserves_routing() {
                     (job-wait (list "alpha" "beta") 60))
                (list (list "alpha" "alpha answered") (list "beta" "beta checked")))
        "collecting by name lost an answer")
-(check (equal? (rlm-rename "beta" #:session-id beta) "beta") "renaming to the same name")
-(check (equal? (rlm-rename "gamma" #:session-id beta) "gamma") "renaming to a free name")
+(check (equal? (session-info "name" "beta" #:session-id beta) "beta") "renaming to the same name")
+(check (equal? (session-info "name" "gamma" #:session-id beta) "gamma") "renaming to a free name")
 (check (equal? (hash-ref (car (job-wait (list "gamma") 60)) 'rlm_child_id)
                (hash-ref beta 'rlm_child_id))
        "the new name routes to another child")
@@ -909,7 +909,7 @@ fn print_inline_rename_rejects_sibling_collisions_and_preserves_routing() {
     let child_cell = r#"
 (define refusal
   (with-handler (lambda (e) (to-string e))
-                (begin (rlm-rename "alpha") "accepted a duplicate sibling name")))
+                (begin (session-info "name" "alpha") "accepted a duplicate sibling name")))
 (unless (string-contains? refusal "unavailable") (error refusal))
 (displayln "SELF RENAME REJECTED")
 "#;

@@ -386,6 +386,76 @@ async fn a_goal_or_session_info_alias_sends_what_its_replacement_sends() {
     );
 }
 
+/// `checkpoint-restore` and `rlm-rename` send what `(checkpoint #:restore
+/// id)` and `(session-info "name" new-name #:session-id)` send (the restore's
+/// question id aside, which is fresh per call) and return what those return;
+/// each prints its notice the first time.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restore_or_rename_alias_sends_what_its_replacement_sends() {
+    let received = Arc::new(Mutex::new(Vec::new()));
+    let mut handlers = HostRequestHandlers::new();
+    for (request_type, reply) in [
+        (
+            "checkpoint.restore",
+            json!({"status": "restored", "restored": 2}),
+        ),
+        ("rlm.rename", json!({"name": "beta"})),
+    ] {
+        let received = Arc::clone(&received);
+        handlers.register(
+            request_type,
+            host_handler(move |payload: HostRequestPayload| {
+                let mut data = payload.data;
+                if let Some(fields) = data.as_object_mut() {
+                    fields.remove("question_id");
+                }
+                received.lock().unwrap().push(data);
+                let reply = reply.clone();
+                async move { Ok(reply) }
+            }),
+        );
+    }
+    let kernel = SchemeKernelProvisioner::new(handlers, "/")
+        .ensure(None, None)
+        .await
+        .unwrap();
+    let returned = printed(
+        kernel.as_ref(),
+        &[
+            r#"(display (equal? (checkpoint-restore "cp-1") (checkpoint #:restore "cp-1")))"#,
+            r#"(display (equal? (rlm-rename "beta" #:session-id "s2") (session-info "name" "beta" #:session-id "s2")))"#,
+            r#"(display (equal? (rlm-rename "beta") (session-info "name" "beta")))"#,
+        ],
+    )
+    .await;
+    let received = received.lock().unwrap().clone();
+    assert_eq!(
+        (
+            returned,
+            [0, 2, 4].map(|alias| received[alias].clone()).to_vec(),
+        ),
+        (
+            vec![
+                Ok(format!(
+                    "{}#true",
+                    notice("checkpoint-restore", "(checkpoint #:restore id)")
+                )),
+                Ok(format!(
+                    "{}#true",
+                    notice(
+                        "rlm-rename",
+                        r#"(session-info "name" new-name #:session-id)"#
+                    )
+                )),
+                Ok("#true".to_string()),
+            ],
+            [1, 3, 5]
+                .map(|replacement| received[replacement].clone())
+                .to_vec(),
+        )
+    );
+}
+
 /// `bash` and the `fs-*` tools still take their options as one hash: the
 /// first such call of each function in a kernel prints the deprecation
 /// notice naming its keyword form, later calls and keyword calls print

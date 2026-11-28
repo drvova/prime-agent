@@ -181,12 +181,12 @@ async fn a_call_its_function_does_not_declare_is_refused_before_the_function_run
     let refused = [
         (
             r#"(session-info "models" #:query "claude" #:limt 1)"#,
-            "session-info: unknown option #:limt. Did you mean #:limit? session-info accepts #:refresh #:query #:limit",
+            "session-info: unknown option #:limt. Did you mean #:limit? session-info accepts #:refresh #:query #:limit #:session-id",
             CallRefusal::UnknownOption,
         ),
         (
             r#"(job-status "worker" #:tial 5)"#,
-            "job-status: unknown option #:tial. Did you mean #:tail? job-status accepts #:kind #:tail #:graph",
+            "job-status: unknown option #:tial. Did you mean #:tail? job-status accepts #:kind #:tail #:graph #:diff",
             CallRefusal::UnknownOption,
         ),
         (
