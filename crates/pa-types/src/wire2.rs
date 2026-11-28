@@ -17,11 +17,22 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::daemon::framing::PrivateFrameLimits;
 use crate::event_log::{Event, Topic, TopicFilter};
 
 /// The wire's version: a client and a runtime that differ refuse each other
 /// at `hello` with a "restart the client" error.
 pub const WIRE2_VERSION: u32 = 1;
+
+/// The largest wire2 frame either end reads or writes. A wire2 frame is all
+/// header (its JSON), so the header carries what the old wire sent as a
+/// payload: an attach snapshot's message window or a transcript page can
+/// pass a megabyte. Both ends use this, so a frame one may send the other
+/// may read.
+pub const WIRE2_FRAME_LIMITS: PrivateFrameLimits = PrivateFrameLimits {
+    max_header_bytes: 256 * 1024 * 1024,
+    max_payload_bytes: 256 * 1024 * 1024,
+};
 
 /// Where a subscription's replay starts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

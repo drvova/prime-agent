@@ -1,0 +1,1 @@
+- Runtime daemon: the kernel's `checkpoint-create`, `checkpoint-list` and `checkpoint-restore` work again on a saved session, instead of answering that no daemon keeps checkpoints.

@@ -45,7 +45,7 @@ use pa_core::session_engine::agent_messaging::{
 };
 use pa_core::session_engine::event_bus_host::register_event_bus_host_handlers;
 
-use super::checkpoints::Checkpoints;
+use super::checkpoints::{Checkpoints, KernelCheckpoints};
 use super::faults::{
     keep_fault, orphan_journal, publish_fault, reap_orphans, record_crash, LifetimeFaults, Rebuild,
     SessionFaults,
@@ -67,6 +67,9 @@ use crate::turn::autonomous::{latest_assistant_error, HeadlessAutonomous};
 use crate::turn::boundary::TurnBoundary;
 use crate::turn::continuation::{wire_continuation_hook, QueuedInput, UnsettledWork};
 use crate::turn::goal::PrintGoalSurface;
+use pa_core::session_engine::checkpoint_host::{
+    register_workspace_checkpoint_host_handlers, WorkspaceCheckpointController,
+};
 
 /// How long a lifetime's runtime may take to drop its tasks once the
 /// lifetime has ended; threads still blocked after that are abandoned.
@@ -1082,6 +1085,9 @@ impl<B: SessionBuilder> Lifetime<B> {
         reason = "the seams, the engine build and the driver wiring read in the order they run"
     )]
     fn build(&self, runtime: &tokio::runtime::Runtime) -> Result<Hosted, String> {
+        // The kernel's `checkpoint.*` store, given the lifetime's checkpoints
+        // once its engine is built.
+        let kernel_checkpoints = Arc::new(KernelCheckpoints::default());
         let built = session_scope::catching_panics(AssertUnwindSafe(|| {
             let gate = TrustGate::new(self.control.trust.clone(), &self.spec.cwd);
             let mut host_handlers = pa_core::kernel::HostRequestHandlers::new();
@@ -1114,6 +1120,20 @@ impl<B: SessionBuilder> Lifetime<B> {
                     &mut host_handlers,
                 );
             }
+            // The runtime daemon's sessions ask their attached clients.
+            let interaction = in_daemon.then(|| self.node.interaction.lifetime_hub());
+            // The kernel's `checkpoint.*` on the lifetime's store, as the old
+            // worker's: a root session's on disk, in the runtime daemon.
+            if self.spec.subagent.is_none() && !self.spec.ephemeral {
+                if let Some(hub) = &interaction {
+                    register_workspace_checkpoint_host_handlers(
+                        Some(Arc::clone(&kernel_checkpoints)
+                            as Arc<dyn WorkspaceCheckpointController>),
+                        Arc::clone(hub),
+                        &mut host_handlers,
+                    );
+                }
+            }
             let seams = SessionSeams {
                 call_policy: Arc::new(gate),
                 host_handlers,
@@ -1128,8 +1148,7 @@ impl<B: SessionBuilder> Lifetime<B> {
                     .jobs
                     .get()
                     .and_then(|jobs| jobs.wiring(&self.id, &self.spec)),
-                // The runtime daemon's sessions ask their attached clients.
-                interaction: in_daemon.then(|| self.node.interaction.lifetime_hub()),
+                interaction,
             };
             runtime.block_on(self.builder.build(&self.id, &self.spec, seams))
         }));
@@ -1281,6 +1300,10 @@ impl<B: SessionBuilder> Lifetime<B> {
                     self.spec.cwd.clone(),
                 ))
             });
+            // The kernel's `checkpoint.*` share the turns' store.
+            if let Some(checkpoints) = &checkpoints {
+                kernel_checkpoints.adopt(Arc::clone(checkpoints), &built.engine);
+            }
             Hosted {
                 boundary: TurnBoundary::with_sink(json, self.publisher()),
                 goal,

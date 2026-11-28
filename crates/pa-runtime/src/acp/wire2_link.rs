@@ -41,12 +41,12 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
-use pa_types::daemon::framing::{
-    encode_private_frame, PrivateFrameReader, DEFAULT_PRIVATE_FRAME_LIMITS,
-};
+use pa_types::daemon::framing::{encode_private_frame, PrivateFrameReader};
 use pa_types::daemon::{DaemonCommand, DaemonResponse};
 use pa_types::event_log::{AgentInput, Priority, Topic, TopicFilter};
-use pa_types::wire2::{ClientFrame, Outcome, ServerFrame, Since, WIRE2_VERSION};
+use pa_types::wire2::{
+    ClientFrame, Outcome, ServerFrame, Since, WIRE2_FRAME_LIMITS, WIRE2_VERSION,
+};
 use serde_json::{json, Value};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::{mpsc, oneshot, Mutex};
@@ -124,7 +124,7 @@ impl Wire2Link {
         };
         writer_half.write_all(&encode(&hello)?).await?;
         writer_half.flush().await?;
-        let mut reader = PrivateFrameReader::new(reader_half, DEFAULT_PRIVATE_FRAME_LIMITS);
+        let mut reader = PrivateFrameReader::new(reader_half, WIRE2_FRAME_LIMITS);
         let welcome = tokio::time::timeout(std::time::Duration::from_secs(3), reader.read_frame())
             .await
             .map_err(|_| anyhow::anyhow!("the runtime daemon did not send its welcome"))??
@@ -871,9 +871,5 @@ fn backfill_slot(sub_id: &str) -> String {
 }
 
 fn encode(frame: &ClientFrame) -> anyhow::Result<Vec<u8>> {
-    encode_private_frame(
-        &serde_json::to_value(frame)?,
-        &[],
-        DEFAULT_PRIVATE_FRAME_LIMITS,
-    )
+    encode_private_frame(&serde_json::to_value(frame)?, &[], WIRE2_FRAME_LIMITS)
 }

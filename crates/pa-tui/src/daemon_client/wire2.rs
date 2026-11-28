@@ -35,15 +35,15 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use anyhow::{anyhow, Context, Result};
-use pa_types::daemon::framing::{
-    encode_private_frame, PrivateFrameReader, DEFAULT_PRIVATE_FRAME_LIMITS,
-};
+use pa_types::daemon::framing::{encode_private_frame, PrivateFrameReader};
 use pa_types::daemon::message_delta::MessageDeltaDecoder;
 use pa_types::daemon::{
     DaemonCommand, DaemonOutbound, DaemonResponse, DAEMON_PROTOCOL_NAME, DAEMON_PROTOCOL_VERSION,
 };
 use pa_types::event_log::{Event, TopicFilter};
-use pa_types::wire2::{ClientFrame, Outcome, ServerFrame, Since, WIRE2_VERSION};
+use pa_types::wire2::{
+    ClientFrame, Outcome, ServerFrame, Since, WIRE2_FRAME_LIMITS, WIRE2_VERSION,
+};
 use serde_json::{json, Value};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::{mpsc, oneshot, watch};
@@ -141,11 +141,7 @@ pub(crate) struct Connected {
 }
 
 fn encode(frame: &ClientFrame) -> Result<Vec<u8>> {
-    encode_private_frame(
-        &serde_json::to_value(frame)?,
-        &[],
-        DEFAULT_PRIVATE_FRAME_LIMITS,
-    )
+    encode_private_frame(&serde_json::to_value(frame)?, &[], WIRE2_FRAME_LIMITS)
 }
 
 impl Wire2Link {
@@ -180,7 +176,7 @@ impl Wire2Link {
             )
         })?;
         let (reader_half, mut writer_half) = stream.split();
-        let mut reader = PrivateFrameReader::new(reader_half, DEFAULT_PRIVATE_FRAME_LIMITS);
+        let mut reader = PrivateFrameReader::new(reader_half, WIRE2_FRAME_LIMITS);
         let greeting = async {
             writer_half
                 .write_all(&encode(&ClientFrame::Hello {
@@ -551,8 +547,13 @@ impl Wire2Link {
                 }
             }
             ServerFrame::Event { sub_id, event } => self.event(&sub_id, &event),
-            // The welcome was read at the connect; the connection's end follows a closing.
-            ServerFrame::Welcome { .. } | ServerFrame::Closing { .. } => {}
+            // The welcome was read at the connect.
+            ServerFrame::Welcome { .. } => {}
+            // The connection's end follows; what waits on it fails with the daemon's reason
+            // rather than a bare close.
+            ServerFrame::Closing { reason } => {
+                self.fail_pending(&format!("the daemon closed the connection: {reason}"));
+            }
         }
     }
 

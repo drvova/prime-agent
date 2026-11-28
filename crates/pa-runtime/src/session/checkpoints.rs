@@ -13,11 +13,18 @@
 //! directory, git missing, a capture past its timeout) turns them off for
 //! the lifetime, said once. Every git call runs on a blocking thread.
 
+use std::io::Write;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{SystemTime, UNIX_EPOCH};
 
+use anyhow::{anyhow, Context};
 use pa_core::session::checkpoints::{CheckpointStore, RewindTarget};
+use pa_core::session_engine::checkpoint_host::{
+    CheckpointRestore, WorkspaceCheckpoint, WorkspaceCheckpointController,
+};
 use pa_core::session_engine::engine::SessionEngine;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::lock;
@@ -164,5 +171,243 @@ impl Checkpoints {
         .await
         .ok()
         .flatten()
+    }
+}
+
+/// The kernel's `checkpoint.*` store for one lifetime
+/// (`pa_core::session_engine::checkpoint_host`), on the lifetime's
+/// [`Checkpoints`] as the old worker's was: a checkpoint is a captured tree
+/// plus a row in the transcript's own `<session>.repl.jsonl`, so another
+/// session's checkpoints and the per-turn rewind records are never found by
+/// id, and a restore writes only inside the store's workspace.
+#[derive(Default)]
+pub(crate) struct KernelCheckpoints {
+    /// The lifetime's checkpoints and the id of the transcript it runs on,
+    /// once its engine is built (the id `None` for an unsaved session).
+    adopted: OnceLock<(Arc<Checkpoints>, TranscriptId)>,
+}
+
+/// Reads the id of the transcript a lifetime runs on.
+type TranscriptId = Box<dyn Fn() -> Option<String> + Send + Sync>;
+
+/// One checkpoint row in the session's log.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ReplRow {
+    id: String,
+    label: String,
+    tree: String,
+    created_at_ms: u64,
+}
+
+impl KernelCheckpoints {
+    /// Takes the lifetime's `checkpoints`, and reads the transcript id from
+    /// `engine`, held weakly (the engine holds this store through its
+    /// kernel's handlers).
+    pub(crate) fn adopt(&self, checkpoints: Arc<Checkpoints>, engine: &Arc<SessionEngine>) {
+        let engine = Arc::downgrade(engine);
+        let transcript: TranscriptId = Box::new(move || {
+            let engine = engine.upgrade()?;
+            let manager = engine.session.shared_persistence();
+            // The kernel's requests run on a blocking thread.
+            let manager = manager.blocking_lock();
+            manager.get_session_file()?;
+            Some(manager.get_session_id().to_string())
+        });
+        let _ = self.adopted.set((checkpoints, transcript));
+    }
+
+    fn store(&self) -> anyhow::Result<Arc<CheckpointStore>> {
+        self.adopted
+            .get()
+            .and_then(|(checkpoints, transcript)| checkpoints.store(&transcript()?))
+            .ok_or_else(|| {
+                anyhow!(
+                    "this session's workspace cannot be checkpointed (an unsaved session, a \
+                     subagent, or a directory that is not a project workspace)"
+                )
+            })
+    }
+
+    /// This session's rows, oldest first (a torn last line is skipped).
+    fn rows(store: &CheckpointStore) -> Vec<ReplRow> {
+        std::fs::read_to_string(store.repl_log())
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect()
+    }
+
+    fn tree(store: &CheckpointStore, id: &str) -> anyhow::Result<String> {
+        Self::rows(store)
+            .into_iter()
+            .find(|row| row.id == id)
+            .map(|row| row.tree)
+            .ok_or_else(|| anyhow!("this session has no checkpoint {id:?}"))
+    }
+}
+
+impl WorkspaceCheckpointController for KernelCheckpoints {
+    fn create(&self, label: &str) -> anyhow::Result<WorkspaceCheckpoint> {
+        let store = self.store()?;
+        let tree = store.capture().context("capture the workspace")?;
+        let label = match label.trim() {
+            "" => format!("checkpoint {}", Self::rows(&store).len() + 1),
+            label => label.to_string(),
+        };
+        let row = ReplRow {
+            id: uuid::Uuid::new_v4().simple().to_string()[..12].to_string(),
+            label,
+            tree,
+            created_at_ms: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |since| {
+                    u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+                }),
+        };
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(store.repl_log())?;
+        writeln!(file, "{}", serde_json::to_string(&row)?)?;
+        Ok(WorkspaceCheckpoint {
+            id: row.id,
+            label: row.label,
+            created_at_ms: row.created_at_ms,
+        })
+    }
+
+    fn list(&self) -> anyhow::Result<Vec<WorkspaceCheckpoint>> {
+        let store = self.store()?;
+        Ok(Self::rows(&store)
+            .into_iter()
+            .map(|row| WorkspaceCheckpoint {
+                id: row.id,
+                label: row.label,
+                created_at_ms: row.created_at_ms,
+            })
+            .collect())
+    }
+
+    fn changes(&self, id: &str) -> anyhow::Result<Vec<String>> {
+        let store = self.store()?;
+        let tree = Self::tree(&store, id)?;
+        let now = store.capture()?;
+        Ok(store
+            .diff(&now, &tree)?
+            .into_iter()
+            .map(|(path, _)| path)
+            .collect())
+    }
+
+    fn restore(&self, id: &str) -> anyhow::Result<CheckpointRestore> {
+        let store = self.store()?;
+        let tree = Self::tree(&store, id)?;
+        // No baseline: the user confirmed the full list of paths `changes` named.
+        let (_, restored, _) = store.restore(&tree, None)?;
+        Ok(CheckpointRestore { restored })
+    }
+
+    fn restore_enabled(&self) -> bool {
+        self.adopted.get().is_some_and(|(checkpoints, _)| {
+            pa_core::settings::SettingsManager::create(
+                checkpoints.cwd.clone(),
+                &checkpoints.agent_dir,
+            )
+            .get_repl_can_restore_checkpoints()
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The kernel store of transcript `transcript` in `workspace`.
+    fn kernel(
+        root: &std::path::Path,
+        workspace: &std::path::Path,
+        transcript: &str,
+    ) -> KernelCheckpoints {
+        let kernel = KernelCheckpoints::default();
+        let transcript = transcript.to_string();
+        let checkpoints = Arc::new(Checkpoints::new(
+            root.join("agent"),
+            workspace.to_path_buf(),
+        ));
+        let _ = kernel
+            .adopted
+            .set((checkpoints, Box::new(move || Some(transcript.clone()))));
+        kernel
+    }
+
+    /// A git workspace at `<root>/<name>` and its lifetime's kernel store,
+    /// on transcript `transcript`.
+    fn project(
+        root: &std::path::Path,
+        name: &str,
+        transcript: &str,
+    ) -> (KernelCheckpoints, PathBuf) {
+        let workspace = root.join(name);
+        std::fs::create_dir_all(&workspace).unwrap();
+        let init = pa_types::session_scope::std_command("git")
+            .args(["init", "-q"])
+            .current_dir(&workspace)
+            .status();
+        assert!(init.unwrap().success());
+        std::fs::write(workspace.join("main.rs"), "v1\n").unwrap();
+        (kernel(root, &workspace, transcript), workspace)
+    }
+
+    /// A checkpoint restores the model's own edits (rewrites, removals,
+    /// additions) after the changed paths are previewed, and another
+    /// session never finds it by id.
+    #[test]
+    fn a_checkpoint_restores_the_workspace_and_stays_in_its_session() {
+        let root = tempfile::tempdir().unwrap();
+        let (checkpoints, workspace) = project(root.path(), "project", "one");
+        let taken = checkpoints.create("before refactor").unwrap();
+        assert_eq!(checkpoints.list().unwrap(), vec![taken.clone()]);
+        std::fs::write(workspace.join("main.rs"), "v2\n").unwrap();
+        std::fs::create_dir_all(workspace.join("new")).unwrap();
+        std::fs::write(workspace.join("new/added.rs"), "new\n").unwrap();
+        let mut changes = checkpoints.changes(&taken.id).unwrap();
+        changes.sort();
+        assert_eq!(
+            changes,
+            vec!["main.rs".to_string(), "new/added.rs".to_string()]
+        );
+        assert_eq!(
+            checkpoints.restore(&taken.id).unwrap(),
+            CheckpointRestore { restored: 2 }
+        );
+        assert_eq!(
+            std::fs::read_to_string(workspace.join("main.rs")).unwrap(),
+            "v1\n"
+        );
+        assert!(!workspace.join("new").exists());
+
+        // The same workspace in another session: its own (empty) list, the id unknown.
+        let other = kernel(root.path(), &workspace, "two");
+        assert_eq!(other.list().unwrap(), Vec::new());
+        assert_eq!(
+            other.restore(&taken.id).unwrap_err().to_string(),
+            format!("this session has no checkpoint {:?}", taken.id)
+        );
+    }
+
+    /// The restore gate reads the global settings only.
+    #[test]
+    fn the_restore_gate_follows_the_global_setting() {
+        let root = tempfile::tempdir().unwrap();
+        let agent_dir = root.path().join("agent");
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        let (checkpoints, _) = project(root.path(), "project", "one");
+        assert!(!checkpoints.restore_enabled());
+        std::fs::write(
+            agent_dir.join("settings.json"),
+            r#"{ "replCanRestoreCheckpoints": true }"#,
+        )
+        .unwrap();
+        assert!(checkpoints.restore_enabled());
     }
 }
