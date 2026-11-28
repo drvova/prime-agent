@@ -636,7 +636,7 @@ async fn a_failing_child_is_respawned_for_each_retry_and_then_the_run_pauses_wit
             json!("boom"),
             json!("state 'a' failed: boom"),
             json!(format!(
-                "resume with (job-cancel \"{run_id}\" #:resume #t) to re-admit the failed state's entry as a fresh attempt (same rendered prompt, no extra max_entries); author the state with failure_policy 'continue' to run its dependents past a failure instead"
+                "resume with (factory-run #:resume \"{run_id}\") to re-admit the failed state's entry as a fresh attempt (same rendered prompt, no extra max_entries); author the state with failure_policy 'continue' to run its dependents past a failure instead"
             )),
             vec!["paused".to_string()],
         )
@@ -920,7 +920,7 @@ async fn the_run_budget_pauses_the_run_once_and_a_resume_runs_past_it() {
             json!("run budget exceeded"),
             json!("running"),
             json!(format!(
-                "run budget_ms 1000 exceeded after 2000ms; no new spawns; resume with (job-cancel \"{run_id}\" #:resume #t)"
+                "run budget_ms 1000 exceeded after 2000ms; no new spawns; resume with (factory-run #:resume \"{run_id}\")"
             )),
             json!("done"),
             vec!["budget_exceeded".to_string(), "finished".to_string()],

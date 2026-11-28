@@ -904,7 +904,7 @@ mod tests {
             r#"(map (lambda (entry) (hash-ref entry 'id)) (harness-query "rollback deploy?"))"#,
             r#"(map (lambda (entry) (hash-ref entry 'id)) (harness-query "deploy" #:kind "subagent"))"#,
             r#"(map (lambda (entry) (hash-ref entry 'id)) (harness-query "登录 to" #:limit 1))"#,
-            r#"(refine-run "tests flake" #:plan-only #t)"#,
+            r#"(refine "tests flake" #:plan-only #t)"#,
             "(harness-query #:limit 1)",
         ] {
             returned.push(evaluate(kernel.as_ref(), expression).await);

@@ -15,9 +15,10 @@ it; the persisted setting is `factory.enabled` in the agent dir's
 settings.json). While it is disabled, `factory-run`, the job functions on a
 run (`job-status`, `job-wait`, `job-cancel`), plus every factory harness
 write, refuse with one clean error:
-"the factory is disabled; run /factory on to enable it". `(factory-help)`,
-the dry run (`factory-validate` and friends) and the machine library answer
-while disabled, so a machine can be authored before opting in.
+"the factory is disabled; run /factory on to enable it". This guide
+(`(api-help "factory")`), the dry run (`factory-check`) and the machine
+library answer while disabled, so a machine can be authored before opting
+in.
 
 ## Where a spec lives
 
@@ -31,12 +32,13 @@ numbers and booleans. `(factory-run id)` looks for it in two places:
   `(harness-delete "factory" "<spec_id>")` removes it. The write validates first; an
   invalid spec is never stored.
 - The machine library: a `MACHINE.md` file (see Discovering machines).
-  `(factory-import-machine "path/to/MACHINE.md")` validates and stores one,
-  and `(factory-run "<its name>")` runs it without creating a harness entry.
+  `(harness-put "factory" "<its name>" "" #:import "path/to/MACHINE.md")`
+  validates and stores one, and `(factory-run "<its name>")` runs it without
+  creating a harness entry.
 
-Check a spec before storing it: `(factory-validate spec)` returns the list
-of problems (empty when valid), and `(factory-canonicalize spec)` returns
-the machine form the executor runs, every default applied.
+Check a spec before storing it: `(factory-check spec)` returns the list of
+problems (empty when valid), and `(factory-check spec #:as "canonical")`
+returns the machine form the executor runs, every default applied.
 
 This review/fix loop is the shipped pr-manager shape:
 
@@ -98,7 +100,7 @@ This review/fix loop is the shipped pr-manager shape:
             'when (hash 'output "verdict" 'path "approved" 'op "eq" 'value #t))
       (hash 'from "fixing" 'to "reviewing"))))
 
-(factory-validate pr-manager)   ; => '()
+(factory-check pr-manager)   ; => '()
 (harness-put "factory" "pr-manager"
   "Drive a PR through review/fix cycles, then keep a resident watcher on it."
   #:machine pr-manager)
@@ -225,7 +227,7 @@ Sugar, not a second semantics: each node becomes a state entered once, a
 node with no effective dependencies becomes an entry state, and the full
 dependency set (`depends_on` plus every `inputs[].from` source) compiles to
 ONE join transition, so a fan-in node waits for every parent.
-`(factory-compile-dag dag)` shows the machine a dag compiles to. The shipped
+`(factory-check dag #:as "compiled")` shows the machine a dag compiles to. The shipped
 review-sweep shape:
 
 ```scheme
@@ -345,9 +347,9 @@ child (`(api-help "jobs")`), given its run id or any hash with its `run_id`.
   after each resume), the pause notices with the resume call spelled out: a
   paused run does not need polling to be noticed.
 - `(job-cancel run-id)` cancels every running child of the run
-  (idempotent); `(job-cancel run-id #:resume #t)` continues a paused run and raises
-  on a non-paused one; after an escalate pause it first re-admits the failed
-  entry.
+  (idempotent); `(factory-run #:resume run-id)` continues a paused run and
+  raises on a non-paused one; after an escalate pause it first re-admits the
+  failed entry.
 - The activity lane the daemon and TUI speak is camelCase on the wire
   (`runId`, `specId`, `timeoutMs`); this API is snake_case.
 
@@ -359,12 +361,13 @@ child (`(api-help "jobs")`), given its run id or any hash with its `run_id`.
   levels: the machines shipped with the product (`PRIME_AGENT_MACHINES_DIR`
   redirects that level at a team directory) first, the personal `machines/`
   library under the agent dir second; the earlier level wins on name
-  conflicts. `(factory-list-machines)` shows only what parses and validates.
-  `(factory-import-machine path)` runs the same write-time validation as a
-  stored spec, so an invalid machine never persists.
-  `(factory-export-machine target out)` writes a stored entry's spec, a
-  run's machine, or a library machine (copied verbatim) to a fresh path; an
-  existing target is refused unless `#:overwrite #t`. `(factory-run
+  conflicts. `(harness-query #:view "machines")` shows only what parses and
+  validates. `(harness-put "factory" name "" #:import path)` runs the same
+  write-time validation as a stored spec, so an invalid machine never
+  persists, and refuses a file that declares another name.
+  `(harness-put "factory" target "" #:export out)` writes a stored entry's
+  spec, a run's machine, or a library machine (copied verbatim) to a fresh
+  path; an existing target is refused unless `#:overwrite #t`. `(factory-run
   "<name>")` runs a library machine directly without creating a harness
   entry; a machine that exists but is broken names its errors instead of
   pretending the name is unknown. The shipped machines are `builder`,

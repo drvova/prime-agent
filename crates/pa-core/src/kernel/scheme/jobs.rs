@@ -4,8 +4,8 @@
 //! - `(job-status handle #:kind #:tail #:graph)`: where it stands, without
 //!   waiting.
 //! - `(job-wait handle [seconds] #:kind)`: wait for it, for a bounded time.
-//! - `(job-cancel handle #:kind #:signal #:grace-ms #:delete #:resume)`:
-//!   stop it.
+//! - `(job-cancel handle #:kind #:signal #:grace-ms #:delete)`: stop it
+//!   (a paused factory run is continued with `factory-run #:resume`).
 //! - `(job-list #:kind #:persistent)`: the jobs there are.
 //!
 //! A handle is a background cell's id or state, a `bash` job's id, result or

@@ -583,15 +583,32 @@ fn import_stores_a_valid_machine_byte_for_byte_and_nothing_of_an_invalid_one() {
         .join("machines")
         .join("sweep")
         .join("MACHINE.md");
-    let first = import_machine(&environment, &source("good.md", &crlf));
+    let first = import_machine(
+        &environment,
+        &source("good.md", &crlf),
+        /*expected_name*/ None,
+    );
     let stored_bytes = std::fs::read_to_string(&stored).unwrap();
-    let again = import_machine(&environment, &source("good.md", &crlf));
+    let again = import_machine(
+        &environment,
+        &source("good.md", &crlf),
+        /*expected_name*/ None,
+    );
     let invalid = import_machine(
         &environment,
         &source("dead.md", &machine_text("dead", &json!({"nodes": []}))),
+        /*expected_name*/ None,
     );
-    let malformed = import_machine(&environment, &source("torn.md", "# no frontmatter"));
-    let missing = import_machine(&environment, &temp.path().join("absent.md"));
+    let malformed = import_machine(
+        &environment,
+        &source("torn.md", "# no frontmatter"),
+        /*expected_name*/ None,
+    );
+    let missing = import_machine(
+        &environment,
+        &temp.path().join("absent.md"),
+        /*expected_name*/ None,
+    );
     assert_eq!(
         (
             first,
@@ -951,30 +968,31 @@ async fn scheme_starts_a_run_that_finishes_between_cells_and_reads_it_back() {
     .unwrap();
     let machines = displayed(
         kernel,
-        "(map (lambda (row) (hash-ref row 'name)) (factory-list-machines))",
+        "(map (lambda (row) (hash-ref row 'name)) (harness-query #:view \"machines\"))",
     )
     .await
     .unwrap();
     let refusals = (
-        displayed(kernel, "(job-cancel started #:resume #t)").await,
+        displayed(kernel, "(factory-run #:resume started)").await,
         displayed(kernel, r#"(job-status "nope" #:kind "factory")"#).await,
     );
     fixture.settings(&json!({"factory": {"enabled": false}}));
     let disabled = displayed(kernel, r#"(factory-run "sw")"#).await;
-    let help = displayed(kernel, "(factory-help)").await.unwrap();
-    let help = help.as_str().unwrap();
+    let help = kernel
+        .execute(r#"(api-help "factory")"#, NO_OPTIONS)
+        .await
+        .unwrap()
+        .stdout;
+    let help = help.as_str();
     let advertised: Vec<&str> = [
         "factory-run",
         "job-status",
         "job-wait",
         "job-cancel",
         "job-list",
-        "factory-validate",
-        "factory-canonicalize",
-        "factory-compile-dag",
-        "factory-list-machines",
-        "factory-import-machine",
-        "factory-export-machine",
+        "factory-check",
+        "harness-query",
+        "harness-put",
     ]
     .into_iter()
     .filter(|name| !help.contains(&format!("({name}")) && !help.contains(&format!("`{name}`")))
@@ -995,7 +1013,7 @@ async fn scheme_starts_a_run_that_finishes_between_cells_and_reads_it_back() {
                 .1
                 .map_err(|error| error.contains("unknown factory run 'nope'")),
             disabled.map_err(|error| error.contains(DISABLED)),
-            help.starts_with("# Factory\n"),
+            help.contains("\n# Factory\n"),
             advertised,
         ),
         (
@@ -1011,6 +1029,64 @@ async fn scheme_starts_a_run_that_finishes_between_cells_and_reads_it_back() {
             Err(true),
             true,
             Vec::<&str>::new(),
+        )
+    );
+}
+
+/// The machine library through the harness functions on a live kernel, while
+/// the factory and harness refinements are off: `#:import` stores a file
+/// under the name it declares and refuses another name or a content, the
+/// `"machines"` view lists it, and `#:export` copies it out once and refuses
+/// to replace the copy unasked.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_harness_functions_import_list_and_export_library_machines() {
+    let fixture = Fixture::new();
+    fixture.settings(&json!({"factory": {"enabled": false}, "harnessRefinements": false}));
+    std::fs::write(
+        fixture.work_dir().join("sweep.md"),
+        machine_text("sweep", &json!({"nodes": [worker("a")]})),
+    )
+    .unwrap();
+    let kernel = fixture.provisioner().ensure(None, None).await.unwrap();
+    let kernel = kernel.as_ref();
+    let stored = fixture.agent_dir().join("machines/sweep/MACHINE.md");
+    let exported = fixture.work_dir().join("out.md");
+    let mut returned = Vec::new();
+    for cell in [
+        r#"(harness-put "factory" "other" "" #:import "sweep.md")"#,
+        r#"(harness-put "factory" "sweep" "A sweep" #:import "sweep.md")"#,
+        r#"(harness-put "factory" "sweep" "" #:import "sweep.md" #:overwrite #t)"#,
+        r#"(harness-put "factory" "sweep" "" #:import "sweep.md")"#,
+        "(map (lambda (row) (hash-ref row 'name)) (harness-query #:view \"machines\"))",
+        r#"(harness-put "factory" "sweep" "" #:export "out.md")"#,
+        r#"(harness-put "factory" "sweep" "" #:export "out.md")"#,
+        r#"(harness-put "factory" "sweep" "" #:export "out.md" #:overwrite #t)"#,
+    ] {
+        returned.push(displayed(kernel, cell).await);
+    }
+    assert_eq!(
+        (
+            returned,
+            std::fs::read_to_string(&exported).ok(),
+        ),
+        (
+            vec![
+                Err(format!(
+                    "Error: Generic:  {} names the machine 'sweep', not 'other'",
+                    fixture.work_dir().join("sweep.md").display()
+                )),
+                Err("Error: Generic:  harness-put: the machine comes from its file; its content is the empty string".to_string()),
+                Err("Error: Generic:  harness-put: #:overwrite applies to #:export only".to_string()),
+                Ok(json!({"name": "sweep", "path": stored.to_string_lossy(), "created": true})),
+                Ok(json!(["builder", "pr-manager", "review-sweep", "sweep"])),
+                Ok(json!({"name": "sweep", "path": exported.to_string_lossy(), "source": "library"})),
+                Err(format!(
+                    "Error: Generic:  export path {} already exists (pass #:overwrite #t to replace it)",
+                    exported.display()
+                )),
+                Ok(json!({"name": "sweep", "path": exported.to_string_lossy(), "source": "library"})),
+            ],
+            Some(machine_text("sweep", &json!({"nodes": [worker("a")]}))),
         )
     );
 }

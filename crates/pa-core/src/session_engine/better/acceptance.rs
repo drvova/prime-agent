@@ -568,6 +568,71 @@ mod tests {
         assert!(host.turn_ended(&continuation()).is_none());
     }
 
+    /// A round's report is read from the kernel with `output-read` on the `out:<id>` handle its
+    /// notice names, and `(better #:status #t)` gives the latest round's per-check results: what
+    /// the retired `better-evidence` answered.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_rounds_report_is_read_with_output_read_and_its_results_with_better_status() {
+        use crate::kernel::shared::HostRequestHandlers;
+        use crate::tools::kernel_cell::{KernelExecuteOptions, KernelProvisioner};
+        let dir = tempfile::tempdir().unwrap();
+        let (host, notices) = host(dir.path());
+        let prompt =
+            "Write done.txt.\n<acceptance>\n- run: exit 0\n- exists: done.txt\n</acceptance>";
+        host.turn_ended(&[AgentMessage::user(prompt), assistant(StopReason::Stop)])
+            .expect("the armed checks run")
+            .await
+            .unwrap();
+        let handle = sent(&notices).pop().unwrap().2;
+        let mut handlers = HostRequestHandlers::new();
+        crate::kernel::spill::host::register_ctx_handlers(&mut handlers, host.spill.as_ref(), None);
+        super::super::register_better_handler(&mut handlers, &host);
+        let kernel = crate::kernel::scheme::SchemeKernelProvisioner::new(handlers, "/")
+            .ensure(None, None)
+            .await
+            .unwrap();
+        let mut returned = Vec::new();
+        for expression in [
+            format!(r#"(hash-ref (output-read "{handle}") 'text)"#),
+            "(hash-ref (better #:status #t) 'last)".to_string(),
+        ] {
+            let result = kernel
+                .execute(
+                    &format!("(display (value->jsexpr-string {expression}))"),
+                    KernelExecuteOptions {
+                        signal: None,
+                        timeout_ms: None,
+                        on_stream: None,
+                        on_late_sent_agent_message: None,
+                        tool_call_id: None,
+                    },
+                )
+                .await
+                .unwrap();
+            returned.push(serde_json::from_str::<Value>(&result.stdout).map_err(|_| result.error));
+        }
+        assert_eq!(
+            returned,
+            vec![
+                Ok(json!(
+                    "[better-checks · 1 passed · 1 failed · round 1 of 3]\n✓ run: exit 0\n\
+                     ✗ exists: done.txt\n  done.txt does not exist\n"
+                )),
+                Ok(json!({
+                    "handle": handle,
+                    "round": 1,
+                    "passed": 1,
+                    "failed": 1,
+                    "checks": [
+                        { "kind": "run", "check": "run: exit 0", "passed": true, "reason": null },
+                        { "kind": "exists", "check": "exists: done.txt", "passed": false,
+                          "reason": "done.txt does not exist" },
+                    ],
+                })),
+            ]
+        );
+    }
+
     #[tokio::test]
     async fn the_checks_stop_after_the_last_round_and_a_plain_prompt_disarms_them() {
         let dir = tempfile::tempdir().unwrap();

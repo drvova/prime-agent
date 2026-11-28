@@ -21,6 +21,25 @@
     [dag (hash 'dag dag)]
     [else arguments]))
 
+;; The machine library's half of a factory entry: #:import stores the
+;; MACHINE.md at a path in the personal machine library, #:export writes the
+;; factory entry, run or library machine `name` as MACHINE.md at a path.
+;; Either takes the machine from its file or its source, so `content` is ""
+;; and no other option applies.
+(define (%harness-machine-file kind name content import export overwrite others)
+  (cond
+    [(and import export) (error "harness-put: pass either #:import or #:export, not both")]
+    [(not (equal? kind "factory"))
+     (error "harness-put: #:import and #:export are a factory entry's machine file")]
+    [(not (equal? content ""))
+     (error "harness-put: the machine comes from its file; its content is the empty string")]
+    [(pair? (filter (lambda (given) given) others))
+     (error "harness-put: #:import and #:export take no other option but #:overwrite")]
+    [(and overwrite import) (error "harness-put: #:overwrite applies to #:export only")]
+    [import (%factory "import-machine" (hash 'path import 'name name))]
+    [else
+     (%factory "export-machine" (hash 'target name 'out export 'overwrite (if overwrite #t #f)))]))
+
 ;; Create or update the entry `name` of `kind` ("memory", "prompt",
 ;; "skill", "subagent", or "factory"); the entry. A new entry is titled
 ;; `name` unless #:title says otherwise, and filed under #:path ("policy"
@@ -30,6 +49,9 @@
 ;; and a 'callable or 'call_pattern. A factory entry is a state machine
 ;; `factory-run` runs by its name: its first write needs #:machine or
 ;; #:dag, validated first, and it is refused while the factory is disabled.
+;; A factory's machine file goes to or from the machine library with
+;; #:import path or #:export out (#:overwrite #t replaces a file there):
+;; {name, path, created} or {name, path, source}.
 (define (harness-put kind name content
                      #:title [title #f]
                      #:path [path #f]
@@ -38,15 +60,24 @@
                      #:dag [dag #f]
                      #:machine [machine #f]
                      #:metadata [metadata #f]
-                     #:global [global #f])
-  (%harness "harness-put"
-            "write"
-            (%options (hash 'kind kind 'id name 'content content 'global (if global #t #f))
-                      'title title
-                      'path path
-                      'reference reference
-                      'arguments (%harness-arguments "harness-put" arguments dag machine)
-                      'metadata metadata)))
+                     #:global [global #f]
+                     #:import [import #f]
+                     #:export [export #f]
+                     #:overwrite [overwrite #f])
+  (cond
+    [(or import export)
+     (%harness-machine-file kind name content import export overwrite
+                            (list title path reference arguments dag machine metadata global))]
+    [overwrite (error "harness-put: #:overwrite applies to #:export only")]
+    [else
+     (%harness "harness-put"
+               "write"
+               (%options (hash 'kind kind 'id name 'content content 'global (if global #t #f))
+                         'title title
+                         'path path
+                         'reference reference
+                         'arguments (%harness-arguments "harness-put" arguments dag machine)
+                         'metadata metadata))]))
 
 ;; Delete the entry `name` of `kind`; whether it existed. Allowed while the
 ;; factory is disabled: clearing a stale entry is not authoring.
@@ -59,9 +90,12 @@
 ;; #:view picks: "overview" (the default: a readable summary with each
 ;; kind's count and first #:limit entries, default 20, and the last
 ;; refinements), "state" (the store in full, {scope, file_path, entries,
-;; refinements}; #:state-dir reads another agent's), or "reuse" (how each
-;; installed skill and global entry has been reused; answered while
-;; harness refinements are off).
+;; refinements}; #:state-dir reads another agent's), "reuse" (how each
+;; installed skill and global entry has been reused), or "machines" (the
+;; factory machine library's usable machines, seeds and imported MACHINE.md
+;; files, sorted by name: {name, description, version, author, source,
+;; path}). "reuse" and "machines" are answered while harness refinements
+;; are off.
 (define (harness-query [query #f]
                        #:view [view #f]
                        #:kind [kind #f]
@@ -94,9 +128,13 @@
       [(equal? view "state")
        (%harness "harness-query" "state" (%options (hash 'global global) 'state_dir state-dir))]
       [(equal? view "reuse") (%reuse-report)]
+      [(equal? view "machines")
+       (when (or limit global)
+         (error "harness-query: #:view \"machines\" lists the whole library; it takes no #:limit or #:global"))
+       (%factory "list-machines" (hash))]
       [else
        (error (string-append "harness-query: unknown #:view " (to-string view)
-                             "; expected \"overview\", \"state\", \"reuse\", or a query"))])))
+                             "; expected \"overview\", \"state\", \"reuse\", \"machines\", or a query"))])))
 
 ;; Record one refinement pass: {id, trigger, changes, evidence, outcome,
 ;; created_at}. `trigger` says what caused it; `changes` is one string or a

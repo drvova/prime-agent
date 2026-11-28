@@ -314,7 +314,7 @@ pub fn format_harness_state_for_prompt(
         "Use these continual harness prompt notes, memories, skills, and subagent specs when they are relevant. The base system prompt is immutable; prompt entries below are supplemental notes only.".to_string(),
         String::new(),
         if include_refine {
-            "When to call `(refine-run)`: after a repeated failure, a reusable tactic emerges, a repeated delegation role should become a subagent spec, a repeated procedure should become a skill, a durable fact/preference should become a memory, a narrow behavioral policy should become a prompt addendum, a user corrects behavior that should persist locally or globally, validation shows a continual harness entry is wrong, or a skill/subagent/memory/prompt note should be created, updated, deleted, or rolled back. Keep `(refine-run)` continual harness edits small and evidence-backed.".to_string()
+            "When to call `(refine)`: after a repeated failure, a reusable tactic emerges, a repeated delegation role should become a subagent spec, a repeated procedure should become a skill, a durable fact/preference should become a memory, a narrow behavioral policy should become a prompt addendum, a user corrects behavior that should persist locally or globally, validation shows a continual harness entry is wrong, or a skill/subagent/memory/prompt note should be created, updated, deleted, or rolled back. Keep `(refine)` continual harness edits small and evidence-backed.".to_string()
         } else {
             "When to refine the continual harness: after a repeated failure, a reusable tactic emerges, a repeated delegation role should become a subagent spec, a repeated procedure should become a skill, a durable fact/preference should become a memory, a narrow behavioral policy should become a prompt addendum, a user corrects behavior that should persist locally or globally, validation shows a continual harness entry is wrong, or a skill/subagent/memory/prompt note should be created, updated, deleted, or rolled back. Keep continual harness edits small and evidence-backed.".to_string()
         },
@@ -344,7 +344,7 @@ pub fn format_harness_state_for_prompt(
             lines.push(format!("{kind_name}: {} (invoke a spec by turning it into a concise task prompt and spawning with `(rlm-spawn \"<task>\" #:name \"<worker>\")`; admission returns a child handle, never the answer)", entries.len()));
         } else if kind_name == "factory" && !entries.is_empty() && include_kernel_tool {
             lines.push(format!(
-                "{kind_name}: {} (state-machine workflow specs; run one with `(factory-run \"<id>\")`; watch with `(job-status run-id)`, stop with `(job-cancel run-id)`, resume a paused run with `(job-cancel run-id #:resume #t)`)",
+                "{kind_name}: {} (state-machine workflow specs; run one with `(factory-run \"<id>\")`; watch with `(job-status run-id)`, stop with `(job-cancel run-id)`, resume a paused run with `(factory-run #:resume run-id)`)",
                 entries.len()
             ));
         } else {
@@ -704,7 +704,7 @@ mod tests {
             },
         );
         assert!(rendered.contains(
-            "factory: 1 (state-machine workflow specs; run one with `(factory-run \"<id>\")`; watch with `(job-status run-id)`, stop with `(job-cancel run-id)`, resume a paused run with `(job-cancel run-id #:resume #t)`)"
+            "factory: 1 (state-machine workflow specs; run one with `(factory-run \"<id>\")`; watch with `(job-status run-id)`, stop with `(job-cancel run-id)`, resume a paused run with `(factory-run #:resume run-id)`)"
         ));
         assert!(rendered.contains("- [global:sweep] PR review sweep (review, v1): Sweep review."));
         // Without kernel examples the hint line stays a plain count.
@@ -945,7 +945,7 @@ mod tests {
         assert!(text.contains("- [local:m1] Fact (/m/m1, v2): the build is green"));
         assert!(text.contains("recent refinements: 1"));
         assert!(text.contains("routing improved"));
-        assert!(text.contains("When to call `(refine-run)`"));
+        assert!(text.contains("When to call `(refine)`"));
         let empty_text = format_harness_state_for_prompt(
             &empty_harness_state(),
             &HarnessStatePromptOptions::default(),

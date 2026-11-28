@@ -135,3 +135,106 @@ async fn an_option_the_format_or_reading_does_not_take_is_refused() {
         )
     );
 }
+
+/// The todo, refinement and `better` functions their getter-setter forms
+/// replaced send what those forms send (`better-evidence` its own request,
+/// which `output-read` on the round's handle stands for), and the factory's
+/// dry-run aliases answer what `factory-check` answers; each prints its
+/// notice the first time.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_getter_setter_alias_sends_what_its_replacement_sends() {
+    let received = Arc::new(Mutex::new(Vec::new()));
+    let mut handlers = HostRequestHandlers::new();
+    for request_type in [
+        "todo.get",
+        "todo.set",
+        "refine.status",
+        "refine.run",
+        "better.checks",
+        "better.evidence",
+    ] {
+        let received = Arc::clone(&received);
+        handlers.register(
+            request_type,
+            host_handler(move |payload: HostRequestPayload| {
+                received.lock().unwrap().push(payload.data);
+                async { Ok(json!({})) }
+            }),
+        );
+    }
+    let kernel = SchemeKernelProvisioner::new(handlers, "/")
+        .ensure(None, None)
+        .await
+        .unwrap();
+    let dag = r#"(hash 'nodes (list (hash 'id "b" 'subagent "w" 'depends_on (list "a")) (hash 'id "a" 'subagent "w")))"#;
+    let returned = printed(
+        kernel.as_ref(),
+        &[
+            r#"(begin (todo-get) (display ""))"#,
+            r#"(begin (todo) (display ""))"#,
+            r#"(begin (todo-set (list "ship")) (display ""))"#,
+            r#"(begin (todo (list "ship")) (display ""))"#,
+            r#"(begin (refine-status) (display ""))"#,
+            r#"(begin (refine #:status #t) (display ""))"#,
+            r#"(begin (refine-run "the loop" #:global #t) (display ""))"#,
+            r#"(begin (refine "the loop" #:global #t) (display ""))"#,
+            r#"(begin (better-checks) (display ""))"#,
+            r#"(begin (better #:status #t) (display ""))"#,
+            r#"(begin (better-evidence "out:0123456789") (display ""))"#,
+            &format!("(display (equal? (factory-validate {dag}) (factory-check {dag})))"),
+            &format!(
+                r#"(display (equal? (factory-canonicalize {dag}) (factory-check {dag} #:as "canonical")))"#
+            ),
+        ],
+    )
+    .await;
+    let received = received.lock().unwrap().clone();
+    let notice = |old: &str, new: &str| {
+        Ok(format!(
+            "{old} is deprecated and goes away in the next release: use {new}\n"
+        ))
+    };
+    assert_eq!(
+        (
+            returned,
+            [0, 2, 4, 6, 8]
+                .map(|alias| received[alias].clone())
+                .to_vec(),
+            received[10].clone(),
+        ),
+        (
+            vec![
+                notice("todo-get", "(todo)"),
+                Ok(String::new()),
+                notice("todo-set", "(todo items #:merge)"),
+                Ok(String::new()),
+                notice("refine-status", "(refine #:status #t)"),
+                Ok(String::new()),
+                notice("refine-run", "(refine [instructions] #:global #:plan-only)"),
+                Ok(String::new()),
+                notice("better-checks", "(better #:status #t)"),
+                Ok(String::new()),
+                notice(
+                    "better-evidence",
+                    "(output-read handle) on the out:<id> handle a check round's notice names"
+                ),
+                Ok(format!(
+                    "{}#true",
+                    notice("factory-validate", "(factory-check spec)").unwrap()
+                )),
+                Ok(format!(
+                    "{}#true",
+                    notice(
+                        "factory-canonicalize",
+                        r#"(factory-check spec #:as "canonical")"#
+                    )
+                    .unwrap()
+                )),
+            ],
+            [1, 3, 5, 7, 9]
+                .map(|replacement| received[replacement].clone())
+                .to_vec(),
+            json!({"type": "better.evidence", "handle": "out:0123456789"}),
+        )
+    );
+}

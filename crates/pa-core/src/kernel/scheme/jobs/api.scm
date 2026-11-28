@@ -111,19 +111,17 @@
 
 ;; Stop a job: a cell is interrupted, a bash job's process group signalled
 ;; (#:signal, #:grace-ms), a child's turn aborted (deleted with #:delete #t),
-;; a factory run's children cancelled (a paused run continued with
-;; #:resume #t instead).
+;; a factory run's children cancelled (`factory-run #:resume` continues a
+;; paused run).
 (define (job-cancel handle
                     #:kind [kind #f]
                     #:signal [signal #f]
                     #:grace-ms [grace-ms #f]
-                    #:delete [delete-child #f]
-                    #:resume [resume #f])
+                    #:delete [delete-child #f])
   (let ([kind (%job-kind "job-cancel" handle kind)])
     (%job-only "job-cancel" kind "#:signal" signal "bash")
     (%job-only "job-cancel" kind "#:grace-ms" grace-ms "bash")
     (%job-only "job-cancel" kind "#:delete" delete-child "child")
-    (%job-only "job-cancel" kind "#:resume" resume "factory")
     (cond
       [(equal? kind "cell") (%cell "cancel" (%job-id "job-cancel" handle 'cell))]
       [(equal? kind "bash")
@@ -135,8 +133,7 @@
          (if delete-child
              (hash-ref (%host-call "rlm.delete_subagent" (hash 'target target)) 'subagent)
              (%host-call "rlm.abort" (hash 'target target))))]
-      [else
-       (%factory (if resume "resume" "stop") (hash 'run_id (%job-id "job-cancel" handle 'run_id)))])))
+      [else (%factory "stop" (hash 'run_id (%job-id "job-cancel" handle 'run_id)))])))
 
 ;; The jobs of one kind as their kind lists them, or every kind's under its
 ;; name: {cell, bash, child, factory}. #:persistent #t lists the bash

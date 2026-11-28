@@ -17,15 +17,19 @@
 //! `(%factory-request-json operation payload-json)`, behind these functions
 //! (see `factory/api.scm` for each one's reply):
 //!
-//! - `(factory-run spec-id #:name label)`, `(factory-help)`: the run API. A
-//!   run is read, waited for, stopped and resumed with the job verbs
-//!   (`jobs.rs`), which send this module's `status`, `graph`, `watch`,
-//!   `stop` and `resume` operations.
-//! - `(factory-validate spec)`, `(factory-canonicalize spec)`,
-//!   `(factory-compile-dag dag)`, `(factory-topological-order nodes)`: the
-//!   dry run.
-//! - `(factory-list-machines)`, `(factory-import-machine path)`,
-//!   `(factory-export-machine target out #:overwrite #t)`: the library.
+//! - `(factory-run spec-id #:name label)`, `(factory-run #:resume run-id)`:
+//!   the run API. A run is read, waited for and stopped with the job verbs
+//!   (`jobs.rs`), which send this module's `status`, `graph`, `watch`, `stop`,
+//!   `runs` and `has-run` operations.
+//! - `(factory-check spec #:as form)`: the dry run (`validate`,
+//!   `canonicalize`, `compile-dag`, `topological-order`).
+//! - The machine library is the harness store's: `(harness-query #:view
+//!   "machines")`, `(harness-put "factory" name "" #:import path)` and
+//!   `(harness-put "factory" name "" #:export out #:overwrite #t)` send
+//!   `list-machines`, `import-machine` and `export-machine`
+//!   (`host_api/harness.scm`), which is why `%factory` is defined in the host
+//!   API's load order ([`BRIDGE`]).
+//! - `(api-help "factory")` prints the guide ([`HELP`]) after the reference.
 
 use anyhow::anyhow;
 use serde_json::{json, Value};
@@ -64,14 +68,20 @@ pub(super) use executor::Executor;
 pub(super) use spec::validate_factory_spec;
 pub use store::FactoryEnvironment;
 
+/// `%factory` and `%factory-with`, loaded by the host API right after its
+/// bridge (whose `%exact-integers` they use), once [`register`] has defined
+/// `%factory-request-json`: the harness functions reach the machine library
+/// through them.
+pub(super) const BRIDGE: &str = include_str!("factory/bridge.scm");
+
 /// The Scheme side of the factory API, defined in every session engine
-/// after its `%factory-request-json` primitive is registered and the host
-/// API (whose `%exact-integers` it uses) is loaded.
+/// after the host API is loaded ([`load`]).
 const API: &str = include_str!("factory/api.scm");
 
-/// The agent-facing guide `(factory-help)` returns: authoring rules,
-/// guards, joins, cycles, foreach, budgets, and the API with examples.
-const HELP: &str = include_str!("factory/help.md");
+/// The agent-facing guide `(api-help "factory")` prints after the topic's
+/// reference: authoring rules, guards, joins, cycles, foreach, budgets, and
+/// the API with examples.
+pub(crate) const HELP: &str = include_str!("factory/help.md");
 
 impl Executor {
     /// Answer one factory request from Scheme.
@@ -120,10 +130,12 @@ impl Executor {
                 .map(|order| json!(order))
                 .map_err(|error| anyhow!(error)),
             "list-machines" => Ok(json!(library::scan_library(self.environment()).0)),
-            "import-machine" => {
-                library::import_machine(self.environment(), &self.session_path(text("path")?))
-                    .map_err(|error| anyhow!(error))
-            }
+            "import-machine" => library::import_machine(
+                self.environment(),
+                &self.session_path(text("path")?),
+                payload["name"].as_str(),
+            )
+            .map_err(|error| anyhow!(error)),
             "export-machine" => self.export_machine(
                 text("target")?,
                 text("out")?,
@@ -138,20 +150,16 @@ impl Executor {
     }
 }
 
-/// Define the factory API in a session's engine, whose host API is already
-/// loaded. Requests are answered by `executor`; one that outlives its cell
-/// (the cell was stopped) finishes on its own, so a run is never left half
-/// started. Must be called from within a tokio runtime.
-///
-/// # Errors
-///
-/// The Scheme definitions failed to load.
+/// Define `%factory-request-json` in a session's engine, before its host
+/// API loads [`BRIDGE`]. Requests are answered by `executor`; one that
+/// outlives its cell (the cell was stopped) finishes on its own, so a run is
+/// never left half started. Must be called from within a tokio runtime.
 pub(super) fn register(
     engine: &mut Engine,
     executor: Executor,
     cell: CellSignal,
     admission: &crate::kernel::call_policy::Admission,
-) -> anyhow::Result<()> {
+) {
     let runtime = tokio::runtime::Handle::current();
     let admission = admission.clone();
     engine.register_fn(
@@ -191,9 +199,17 @@ pub(super) fn register(
             reply.to_string()
         },
     );
+}
+
+/// Define the factory API in a session's engine, whose host API (and with it
+/// [`BRIDGE`]) is already loaded.
+///
+/// # Errors
+///
+/// The Scheme definitions failed to load.
+pub(super) fn load(engine: &mut Engine) -> anyhow::Result<()> {
     super::contracts::load(engine, API)
-        .map_err(|error| anyhow!("the Scheme factory API failed to load: {error}"))?;
-    Ok(())
+        .map_err(|error| anyhow!("the Scheme factory API failed to load: {error}"))
 }
 
 /// The `prime-agent factory` subcommands' JSON facade: answer one payload

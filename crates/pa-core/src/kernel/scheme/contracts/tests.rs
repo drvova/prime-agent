@@ -226,7 +226,7 @@ async fn a_call_its_function_does_not_declare_is_refused_before_the_function_run
         ),
         (
             r#"(job-cancel "worker" "other")"#,
-            "job-cancel: expected 1 argument before any options, got 2: (job-cancel handle #:kind #:signal #:grace-ms #:delete #:resume)",
+            "job-cancel: expected 1 argument before any options, got 2: (job-cancel handle #:kind #:signal #:grace-ms #:delete)",
             CallRefusal::Arity,
         ),
         (

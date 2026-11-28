@@ -1,66 +1,78 @@
 ;; The factory API. Every function sends one request to the session's
-;; factory through `%factory-request-json` and returns its reply; a refusal
-;; raises with the factory's own sentence. Names starting with % are
-;; internal. `(factory-help)` is the full guide.
-
-(define (%factory operation payload)
-  (let ([reply (string->jsexpr (%factory-request-json operation (value->jsexpr-string payload)))])
-    (if (hash-contains? reply 'error)
-        (error (hash-ref reply 'error))
-        (%exact-integers (hash-ref reply 'value)))))
-
-;; `payload` plus `key value` when the value was given (#f and void add
-;; nothing).
-(define (%factory-with payload key value)
-  (if (or (void? value) (not value))
-      payload
-      (hash-insert payload key value)))
+;; factory through `%factory` (`factory/bridge.scm`) and returns its reply;
+;; a refusal raises with the factory's own sentence. Names starting with % are
+;; internal. `(api-help "factory")` is the full guide.
 
 ;; Start a run of a stored factory entry, or of the library machine of that
 ;; name when no entry has the id. Returns at once; the run continues after
 ;; the cell and the turn end: {run_id, spec_id, name, nodes, max_parallel,
 ;; started, pending}, plus {machine, machine_path} for a library machine.
-;; #:name labels the run in status and the TUI.
-(define (factory-run spec-id #:name [name #f])
-  (%factory "run" (%factory-with (hash 'spec_id spec-id) 'name name)))
+;; #:name labels the run in status and the TUI. #:resume continues the
+;; paused run it names (its id or a reply that has its 'run_id) instead:
+;; {run_id, state, started, pending}.
+(define (factory-run [spec-id #f] #:name [name #f] #:resume [run #f])
+  (cond
+    [(and run (or spec-id name))
+     (error "factory-run: #:resume continues a run; it takes no spec id or #:name")]
+    [run
+     (%factory "resume"
+               (hash 'run_id (cond
+                               [(string? run) run]
+                               [(and (hash? run) (string? (hash-try-get run 'run_id))) (hash-ref run 'run_id)]
+                               [else (error "factory-run: #:resume takes a run id or a hash with its 'run_id")])))]
+    [(not spec-id) (error "factory-run: pass the spec id to run, or #:resume run-id")]
+    [else (%factory "run" (%factory-with (hash 'spec_id spec-id) 'name name))]))
 
-;; The factory guide: authoring rules, guards, joins, cycles, foreach,
-;; budgets, and this API with worked examples.
+;; The factory's dry run of `spec`, by #:as: "errors" (the default) the
+;; validation sentences of a spec in either form, an empty list when it is
+;; valid; "canonical" its machine form, every default applied, {run, states,
+;; transitions}, raising the joined validation sentences; "compiled" a
+;; dag-form spec compiled to machine form, {machine, errors}, the machine
+;; void when the dag has errors; "order" the node ids of a dag-form node
+;; list in dependency order (input order among ready nodes), raising on a
+;; duplicate id, an unknown dependency, or a cycle.
+(define (factory-check spec #:as [as "errors"])
+  (cond
+    [(equal? as "errors") (%factory "validate" (hash 'spec spec))]
+    [(equal? as "canonical") (%factory "canonicalize" (hash 'spec spec))]
+    [(equal? as "compiled") (%factory "compile-dag" (hash 'dag spec))]
+    [(equal? as "order") (%factory "topological-order" (hash 'nodes spec))]
+    [else
+     (error (string-append "factory-check: #:as is \"errors\", \"canonical\", \"compiled\" or"
+                           " \"order\", not " (to-string as)))]))
+
+;; The factory functions `factory-run`, `factory-check`, `harness-query`,
+;; `harness-put` and `api-help` replaced, kept callable for one release as
+;; deprecated aliases (`deprecated/aliases.txt`); the next release deletes
+;; them.
 (define (factory-help)
+  (%deprecated "factory-help")
   (%factory "help" (hash)))
 
-;; The validation sentences of a factory spec in either form (machine, or
-;; dag sugar): an empty list means the spec is valid.
 (define (factory-validate spec)
-  (%factory "validate" (hash 'spec spec)))
+  (%deprecated "factory-validate")
+  (factory-check spec))
 
-;; The canonical machine form of a spec, every default applied:
-;; {run, states, transitions}. Raises the joined validation sentences.
 (define (factory-canonicalize spec)
-  (%factory "canonicalize" (hash 'spec spec)))
+  (%deprecated "factory-canonicalize")
+  (factory-check spec #:as "canonical"))
 
-;; A dag-form spec compiled to machine form: {machine, errors}, the machine
-;; void when the dag has errors.
 (define (factory-compile-dag dag)
-  (%factory "compile-dag" (hash 'dag dag)))
+  (%deprecated "factory-compile-dag")
+  (factory-check dag #:as "compiled"))
 
-;; Node ids of a dag-form node list in dependency order (input order among
-;; ready nodes). Raises on a duplicate id, an unknown dependency, or a cycle.
 (define (factory-topological-order nodes)
-  (%factory "topological-order" (hash 'nodes nodes)))
+  (%deprecated "factory-topological-order")
+  (factory-check nodes #:as "order"))
 
-;; The machine library's usable machines, sorted by name:
-;; a list of {name, description, version, author, source, path}.
 (define (factory-list-machines)
+  (%deprecated "factory-list-machines")
   (%factory "list-machines" (hash)))
 
-;; Validate a MACHINE.md file and store it in the personal machine library:
-;; {name, path, created}. An invalid machine is never stored.
 (define (factory-import-machine path)
+  (%deprecated "factory-import-machine")
   (%factory "import-machine" (hash 'path path)))
 
-;; Write a stored factory entry's spec, a run's machine, or a library
-;; machine as MACHINE.md at `out`: {name, path, source}. An existing file
-;; is refused unless #:overwrite #t.
 (define (factory-export-machine target out #:overwrite [overwrite #f])
+  (%deprecated "factory-export-machine")
   (%factory "export-machine" (hash 'target target 'out out 'overwrite (if overwrite #t #f))))

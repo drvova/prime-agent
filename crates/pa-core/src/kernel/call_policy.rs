@@ -72,8 +72,10 @@ pub enum NativeFamily {
     Hypotheses,
     /// `harness-*`: the harness store.
     Harness,
-    /// `factory-*`: factory machines and their runs, and the job functions on
-    /// a run (and on a bare job id, which they look up among the runs).
+    /// `factory-*`: factory machines and their runs, the job functions on a
+    /// run (and on a bare job id, which they look up among the runs), and
+    /// the harness functions' machine-library calls (`harness-query #:view
+    /// "machines"`, `harness-put`'s `#:import` and `#:export`).
     Factory,
     /// `rz-*`: rizin sessions.
     Rizin,

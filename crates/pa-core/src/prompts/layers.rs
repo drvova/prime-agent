@@ -113,13 +113,19 @@ pub(crate) fn splice_core_layer(template: &str) -> anyhow::Result<String> {
     Ok(spliced)
 }
 
-/// What `(api-help topic)` prints: a topic's doc file, one function's entry (its bullet and the
+/// What `(api-help topic)` prints: a topic's doc file (the factory's followed by its guide), one
+/// function's entry (its bullet and the
 /// bullets nested under it), or, for an empty or unknown `topic`, the list of topics.
 pub(crate) fn api_help(topic: &str) -> String {
     // `cells` is the jobs topic's name from before the job verbs merged it.
     let topic = if topic == "cells" { "jobs" } else { topic };
     if let Some((_, doc)) = API_DOCS.iter().find(|(name, _)| *name == topic) {
-        return (*doc).to_string();
+        // The factory's topic is its reference, then its authoring guide.
+        return if topic == "factory" {
+            format!("{doc}\n{}", crate::kernel::scheme::FACTORY_GUIDE)
+        } else {
+            (*doc).to_string()
+        };
     }
     if let Some(entry) = reference::function_entry(topic) {
         return format!("{}\n", entry.text);

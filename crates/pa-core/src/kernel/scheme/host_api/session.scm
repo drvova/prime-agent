@@ -11,21 +11,21 @@
     [status (%host-call "compact.status" (hash))]
     [else (%host-call "compact.run" (%options (hash) 'instructions instructions))]))
 
-;; Refinement state: {pending, in_flight}.
-(define (refine-status)
-  (%host-call "refine.status" (hash)))
-
 ;; Schedule harness refinement for when the turn ends: {scheduled: #t}, or
 ;; {scheduled: #f, reason}. #:global #t targets the cross-session store.
 ;; With #:plan-only #t nothing is scheduled: the reply is a suggested
 ;; diagnose, update, validate plan for the observation `instructions`, a
-;; list of steps.
-(define (refine-run [instructions #f] #:global [global #f] #:plan-only [plan-only #f])
+;; list of steps. With #:status #t it schedules nothing and returns the
+;; refinement state: {pending, in_flight}.
+(define (refine [instructions #f] #:status [status #f] #:global [global #f] #:plan-only [plan-only #f])
   (cond
-    [(and plan-only global) (error "refine-run: #:plan-only stores nothing, so it takes no #:global")]
+    [(and status (or instructions global plan-only))
+     (error "refine: #:status takes no instructions, #:global or #:plan-only")]
+    [status (%host-call "refine.status" (hash))]
+    [(and plan-only global) (error "refine: #:plan-only stores nothing, so it takes no #:global")]
     [plan-only
      (unless (string? instructions)
-       (error "refine-run: #:plan-only needs the observation as its instructions"))
+       (error "refine: #:plan-only needs the observation as its instructions"))
      (list (string-append "Diagnose the repeated failure or opportunity: " instructions)
            "Update the smallest useful prompt note, memory item, skill, or subagent spec."
            "Run the next action with the changed harness state, then record the outcome.")]
@@ -119,3 +119,14 @@
     (if (equal? (hash-ref reply 'status) "disabled")
         (error (hash-ref reply 'message))
         reply)))
+
+;; The refinement functions `refine` replaced, kept callable for one release
+;; as deprecated aliases (`deprecated/aliases.txt`); the next release deletes
+;; them.
+(define (refine-status)
+  (%deprecated "refine-status")
+  (refine #:status #t))
+
+(define (refine-run [instructions #f] #:global [global #f] #:plan-only [plan-only #f])
+  (%deprecated "refine-run")
+  (refine instructions #:global global #:plan-only plan-only))

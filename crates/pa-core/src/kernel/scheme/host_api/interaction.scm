@@ -32,40 +32,52 @@
   (%cell "todo" todos)
   todos)
 
-;; Create or replace the session todo list; the whole list, {items}. Each
-;; item is its text, or a hash with 'text and optional 'id, 'status
-;; ("pending", "in_progress", "done") and 'note. An empty list clears it.
-;; With #:merge #t the list is kept and each item (one hash or a list of
-;; them) changes the item its 'id names: its 'status, 'text, or 'note (""
-;; clears the note).
-(define (todo-set items #:merge [merge #f])
-  (if merge
-      (let ([changes (if (hash? items) (list items) items)])
-        (when (null? changes)
-          (error "todo-set: #:merge needs at least one item to change"))
-        (foldl (lambda (change latest)
-                 (unless (and (hash? change) (hash-contains? change 'id))
-                   (error "todo-set: with #:merge each item is a hash with the 'id it changes"))
-                 (let ([fields (hash-remove change 'id)])
-                   (when (= (hash-length fields) 0)
-                     (error "todo-set: a #:merge item changes at least one of 'status, 'text, 'note"))
-                   (for-each (lambda (key)
-                               (unless (member key (list 'status 'text 'note))
-                                 (error (string-append "todo-set: a #:merge item takes 'id, 'status, 'text and 'note, not '"
-                                                       (symbol->string key)))))
-                             (hash-keys->list fields))
-                   (%todo-changed (%host-call "todo.update" (hash-insert fields 'id (hash-ref change 'id))))))
-               #f
-               changes))
-      (%todo-changed
-       (%host-call "todo.set"
-                   (hash 'items (map (lambda (item) (if (string? item) (hash 'text item) item)) items))))))
-
-;; The current session todo list, {items} (empty when none was set).
-(define (todo-get)
-  (%host-call "todo.get" (hash)))
+;; The session todo list, {items}: without `items` the current list (empty
+;; when none was set); with them the list is created or replaced and the
+;; whole list returned. Each item is its text, or a hash with 'text and
+;; optional 'id, 'status ("pending", "in_progress", "done") and 'note. An
+;; empty list clears it. With #:merge #t the list is kept and each item (one
+;; hash or a list of them) changes the item its 'id names: its 'status,
+;; 'text, or 'note ("" clears the note).
+(define (todo [items #f] #:merge [merge #f])
+  (cond
+    [(and merge (not items)) (error "todo: #:merge needs at least one item to change")]
+    [(not items) (%host-call "todo.get" (hash))]
+    [merge
+     (let ([changes (if (hash? items) (list items) items)])
+       (when (null? changes)
+         (error "todo: #:merge needs at least one item to change"))
+       (foldl (lambda (change latest)
+                (unless (and (hash? change) (hash-contains? change 'id))
+                  (error "todo: with #:merge each item is a hash with the 'id it changes"))
+                (let ([fields (hash-remove change 'id)])
+                  (when (= (hash-length fields) 0)
+                    (error "todo: a #:merge item changes at least one of 'status, 'text, 'note"))
+                  (for-each (lambda (key)
+                              (unless (member key (list 'status 'text 'note))
+                                (error (string-append "todo: a #:merge item takes 'id, 'status, 'text and 'note, not '"
+                                                      (symbol->string key)))))
+                            (hash-keys->list fields))
+                  (%todo-changed (%host-call "todo.update" (hash-insert fields 'id (hash-ref change 'id))))))
+              #f
+              changes))]
+    [else
+     (%todo-changed
+      (%host-call "todo.set"
+                  (hash 'items (map (lambda (item) (if (string? item) (hash 'text item) item)) items))))]))
 
 ;; Ping the user with `message` without waiting; whether a user was attached
 ;; to see it. #:level is "info", "success", "warning", or "error".
 (define (notify message #:level [level "info"])
   (hash-ref (%host-call "notify.send" (hash 'message message 'level level)) 'delivered))
+
+;; The todo functions `todo` replaced, kept callable for one release as
+;; deprecated aliases (`deprecated/aliases.txt`); the next release deletes
+;; them.
+(define (todo-set items #:merge [merge #f])
+  (%deprecated "todo-set")
+  (todo items #:merge merge))
+
+(define (todo-get)
+  (%deprecated "todo-get")
+  (todo))

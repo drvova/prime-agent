@@ -1,18 +1,19 @@
 ;; Children, sessions, and the transcript: the `rlm.*` host requests.
 
 ;; The improved `task`: the deeper prompt (#:mode "deepen"), or a delegation
-;; brief checked against the repository from #:cwd (#:mode "brief").
-(define (better task #:cwd [cwd #f] #:mode [mode "deepen"])
-  (hash-ref (%host-call "better.run" (%options (hash 'task task 'mode mode) 'cwd cwd)) 'rewrite))
-
-;; Where the armed acceptance checks stand:
-;; {status, checks, rounds, max_rounds, running, last}.
-(define (better-checks)
-  (%host-call "better.checks" (hash)))
-
-;; One check round's results by its handle ("out:<id>").
-(define (better-evidence handle)
-  (%host-call "better.evidence" (hash 'handle handle)))
+;; brief checked against the repository from #:cwd (#:mode "brief"). With
+;; #:status #t and no task, where the armed acceptance checks stand:
+;; {status, checks, rounds, max_rounds, running, last}. A check round's
+;; report is stored under the "out:<id>" handle its notice names, read with
+;; `output-read`.
+(define (better [task #f] #:cwd [cwd #f] #:mode [mode #f] #:status [status #f])
+  (cond
+    [(and status (or task cwd mode)) (error "better: #:status takes no task, #:cwd or #:mode")]
+    [status (%host-call "better.checks" (hash))]
+    [(not task) (error "better: pass the task to improve, or #:status #t")]
+    [else
+     (hash-ref (%host-call "better.run" (%options (hash 'task task 'mode (or mode "deepen")) 'cwd cwd))
+               'rewrite)]))
 
 ;; Spawn a child on `prompt` and return its handle once the task is admitted:
 ;; {rlm_child_id, name, session_dir, model, queued_ms}. #:name is required
@@ -164,3 +165,14 @@
   (hash-ref (%host-call "rlm.session.search"
                         (hash 'query query 'limit (%integer "history-search" "#:limit" limit)))
             'hits))
+
+;; The `better` functions it absorbed, kept callable for one release as
+;; deprecated aliases (`deprecated/aliases.txt`); the next release deletes
+;; them.
+(define (better-checks)
+  (%deprecated "better-checks")
+  (better #:status #t))
+
+(define (better-evidence handle)
+  (%deprecated "better-evidence")
+  (%host-call "better.evidence" (hash 'handle handle)))

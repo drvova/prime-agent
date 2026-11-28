@@ -56,8 +56,8 @@ prime-agent is a continual harness. During a session, persistent memories can be
 
 Memories are created by two mechanisms:
 
-- Refinement: another model suggests edits based on the transcript, the edits are applied to the harness state, and the agent is notified by a structured harness message. Triggered by `(refine-run)` or the user's `/refine`; it runs when the current turn ends, and the event is saved in the refinement history.
-- Active memory management by the agent: `(harness-put kind name content)` creates or updates a memory, prompt note, skill entry, subagent spec, or factory entry (with `#:title`, `#:path`, `#:metadata`, `#:global`), `harness-delete` removes one, and `harness-query` searches a store or shows its overview, full state, or reuse.
+- Refinement: another model suggests edits based on the transcript, the edits are applied to the harness state, and the agent is notified by a structured harness message. Triggered by `(refine)` or the user's `/refine`; it runs when the current turn ends, and the event is saved in the refinement history.
+- Active memory management by the agent: `(harness-put kind name content)` creates or updates a memory, prompt note, skill entry, subagent spec, or factory entry (with `#:title`, `#:path`, `#:metadata`, `#:global`), `harness-delete` removes one, and `harness-query` searches a store or shows its overview, full state, reuse, or the factory machine library.
 
 {{names:harness}}
 
@@ -103,7 +103,7 @@ Reverse engineering of binaries the user owns or is authorized to examine, throu
 
 ## Factory
 
-State-machine workflows of child agents; disabled until the user runs `/factory on`. `(displayln (factory-help))` is the guide.
+State-machine workflows of child agents; disabled until the user runs `/factory on`. `(api-help "factory")` prints the guide.
 
 {{names:factory}}
 
