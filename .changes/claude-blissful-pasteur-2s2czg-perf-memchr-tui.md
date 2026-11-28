@@ -1,0 +1,1 @@
+- The TUI measures plain-ASCII text faster on every frame it paints.
