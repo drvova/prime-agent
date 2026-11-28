@@ -680,16 +680,6 @@ fn normalize_terminal_output_matches_ts_goldens() {
         ),
         ("ＴＡＢ\u{9}text", "ＴＡＢ   text"),
     ];
-    // All-ASCII input takes the byte check: a tab, DEL, an escape and a C0
-    // control each still send it through the rewrite.
-    for (input, expected) in [
-        ("a\tb", "a   b"),
-        ("b\u{7f}c", "bc"),
-        ("c\u{1b}[31md", "cd"),
-        ("d\u{1}e", "de"),
-    ] {
-        assert_eq!(normalize_terminal_output(input), expected, "{input:?}");
-    }
     for (input, expected) in cases {
         assert_eq!(
             normalize_terminal_output(input),
@@ -698,6 +688,20 @@ fn normalize_terminal_output_matches_ts_goldens() {
         );
     }
     assert_eq!(normalize_terminal_output("plain ascii"), "plain ascii");
+}
+
+/// All-ASCII input takes the byte check: a tab, DEL, an escape and a C0
+/// control each still send it through the rewrite.
+#[test]
+fn normalize_terminal_output_rewrites_ascii_controls() {
+    for (input, expected) in [
+        ("a\tb", "a   b"),
+        ("b\u{7f}c", "bc"),
+        ("c\u{1b}[31md", "cd"),
+        ("d\u{1}e", "de"),
+    ] {
+        assert_eq!(normalize_terminal_output(input), expected, "{input:?}");
+    }
 }
 
 /// `slice_line_by_column` goldens (TS `sliceByColumn` semantics): whole
