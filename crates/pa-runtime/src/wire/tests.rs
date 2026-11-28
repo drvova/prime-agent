@@ -3,9 +3,11 @@ use std::future::Future;
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
 
-use pa_types::daemon::framing::{write_frame, PrivateFrameReader, DEFAULT_PRIVATE_FRAME_LIMITS};
+use pa_types::daemon::framing::{write_frame, PrivateFrameReader};
 use pa_types::event_log::{Event, NewEvent, Topic, TopicFilter, Trust};
-use pa_types::wire2::{ClientFrame, Outcome, ServerFrame, Since, WIRE2_VERSION};
+use pa_types::wire2::{
+    ClientFrame, Outcome, ServerFrame, Since, WIRE2_FRAME_LIMITS, WIRE2_VERSION,
+};
 use serde_json::{json, Value};
 use tokio::io::{DuplexStream, ReadHalf, WriteHalf};
 use tokio::sync::oneshot;
@@ -203,7 +205,7 @@ impl Fixture {
         tokio::spawn(async move { server.serve(reader, writer).await });
         let (reader, writer) = tokio::io::split(client);
         Client {
-            frames: PrivateFrameReader::new(reader, DEFAULT_PRIVATE_FRAME_LIMITS),
+            frames: PrivateFrameReader::new(reader, WIRE2_FRAME_LIMITS),
             writer,
         }
     }
@@ -234,7 +236,7 @@ struct Client {
 impl Client {
     async fn send(&mut self, frame: &ClientFrame) {
         let header = serde_json::to_value(frame).expect("a frame serializes");
-        write_frame(&mut self.writer, &header, &[], DEFAULT_PRIVATE_FRAME_LIMITS)
+        write_frame(&mut self.writer, &header, &[], WIRE2_FRAME_LIMITS)
             .await
             .expect("the frame is written");
     }
@@ -564,5 +566,30 @@ async fn queries_and_calls_reach_their_handler_and_an_unknown_name_is_refused() 
                 }
             ),
         ]
+    );
+}
+
+/// A reply larger than a megabyte (a long session's attach snapshot) reaches
+/// its client whole, rather than the connection being closed in its place.
+#[tokio::test]
+async fn a_reply_past_a_megabyte_reaches_its_client() {
+    let fixture = fixture(16, 16);
+    let mut client = fixture.connect("tui", 1 << 16).await;
+    let args = json!({ "text": "x".repeat(3 * 1024 * 1024) });
+    client
+        .send(&ClientFrame::Query {
+            id: "q1".to_string(),
+            name: "session.snapshot".to_string(),
+            args: args.clone(),
+        })
+        .await;
+    assert_eq!(
+        client.recv().await,
+        Some(ServerFrame::Reply {
+            id: "q1".to_string(),
+            outcome: Outcome::Ok {
+                result: json!({ "query": "SessionSnapshot", "args": args })
+            },
+        })
     );
 }
