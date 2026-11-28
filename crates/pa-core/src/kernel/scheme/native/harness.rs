@@ -693,7 +693,7 @@ mod tests {
     use super::*;
     use crate::kernel::scheme::{SchemeKernelOptions, SchemeKernelProvisioner};
     use crate::kernel::shared::HostRequestHandlers;
-    use crate::tools::kernel_cell::{KernelExecutor, KernelProvisioner};
+    use crate::tools::kernel_cell::{KernelExecuteOptions, KernelExecutor, KernelProvisioner};
 
     /// A kernel for the saved session `s1` under `root`.
     async fn kernel_under(root: &Path) -> Box<dyn KernelExecutor> {
@@ -857,7 +857,7 @@ mod tests {
             r#"(harness-put "memory" "title" (list "not" "text") #:global #t)"#,
             r#"(harness-put "skill" "lint" "runs the linter" #:global #t)"#,
             r#"(harness-put "skill" "lint" "runs the linter" #:reference (hash 'type "shell") #:global #t)"#,
-            r#"(refine-record "" "a change" #:global #t)"#,
+            r#"(harness-put "refinement" #f "" #:trigger "" #:changes "a change" #:global #t)"#,
             r#"(harness-delete "memory" "missing" #:global #t)"#,
         ] {
             refused.push(evaluate(kernel.as_ref(), expression).await);
@@ -878,7 +878,7 @@ mod tests {
                     raised("harness-put: memory entry 'title' rejected: content must be a non-empty string, got a list"),
                     raised("harness-put: skill entry 'lint' rejected: skill entries require a Scheme reference"),
                     raised("harness-put: skill entry 'lint' rejected: skill reference.type must be 'scheme'"),
-                    raised("refine-record: refinement event rejected: trigger must be a non-empty string, got an empty string"),
+                    raised("harness-put: refinement event rejected: trigger must be a non-empty string, got an empty string"),
                     Ok(json!(false)),
                     raised("harness-put: this session is not saved, so it has no local harness store; pass #:global #t to persist across sessions"),
                     raised("harness-query: Harness refinements are disabled in /settings"),
@@ -900,7 +900,7 @@ mod tests {
                  (harness-put "memory" "deploy_checklist" "run the deploy script, then verify" #:title "Deploy checklist" #:path "ops")
                  (harness-put "memory" "deploy_rollback" "revert the deploy with the rollback script" #:title "Deploy rollback")
                  (harness-put "subagent" "reviewer" "review the diff for 修复登录 regressions" #:title "Reviewer")
-                 (hash-ref (refine-record "the deploy failed twice" "create memory:deploy_rollback") 'id))"#,
+                 (hash-ref (harness-put "refinement" #f "" #:trigger "the deploy failed twice" #:changes "create memory:deploy_rollback") 'id))"#,
             r#"(map (lambda (entry) (hash-ref entry 'id)) (harness-query "rollback deploy?"))"#,
             r#"(map (lambda (entry) (hash-ref entry 'id)) (harness-query "deploy" #:kind "subagent"))"#,
             r#"(map (lambda (entry) (hash-ref entry 'id)) (harness-query "登录 to" #:limit 1))"#,
@@ -945,6 +945,63 @@ mod tests {
                     "  - [refine_0001] the deploy failed twice: create memory:deploy_rollback",
                 ][..],
             )
+        );
+    }
+
+    /// `harness-put "refinement"` records the pass `refine-record` recorded,
+    /// and refuses an entry's options for it and its options for an entry.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_refinement_put_records_what_refine_record_recorded() {
+        let dir = tempfile::tempdir().unwrap();
+        let kernel = kernel_under(dir.path()).await;
+        // The alias prints its notice, so its record is read back by name.
+        kernel
+            .execute(
+                r#"(define recorded (refine-record "the deploy failed twice" (list "create memory:a" "update skill:b") #:evidence "two runs" #:outcome "passed" #:id "r1"))"#,
+                KernelExecuteOptions {
+                    signal: None,
+                    timeout_ms: None,
+                    on_stream: None,
+                    on_late_sent_agent_message: None,
+                    tool_call_id: None,
+                },
+            )
+            .await
+            .unwrap();
+        let mut returned = Vec::new();
+        for expression in [
+            "recorded",
+            r#"(harness-put "refinement" "r2" "" #:trigger "the deploy failed twice" #:changes (list "create memory:a" "update skill:b") #:evidence "two runs" #:outcome "passed")"#,
+            r#"(harness-put "refinement" #f "text" #:trigger "t" #:changes "c")"#,
+            r#"(harness-put "refinement" #f "" #:trigger "t" #:changes "c" #:title "x")"#,
+            r#"(harness-put "memory" "m" "text" #:trigger "t")"#,
+        ] {
+            returned.push(evaluate(kernel.as_ref(), expression).await.map(|mut row| {
+                if let Some(row) = row.as_object_mut() {
+                    row.remove("created_at");
+                }
+                row
+            }));
+        }
+        let recorded = |id: &str| {
+            Ok(json!({
+                "id": id,
+                "trigger": "the deploy failed twice",
+                "changes": ["create memory:a", "update skill:b"],
+                "evidence": "two runs",
+                "outcome": "passed",
+            }))
+        };
+        let raised = |reason: &str| Err(format!("Error: Generic:  {reason}"));
+        assert_eq!(
+            returned,
+            vec![
+                recorded("r1"),
+                recorded("r2"),
+                raised("harness-put: a refinement is its #:trigger and #:changes; its content is the empty string"),
+                raised("harness-put: a refinement takes #:trigger, #:changes, #:evidence, #:outcome and #:global only"),
+                Err(r#"Error: Generic: harness-put: #:trigger, #:changes, #:evidence and #:outcome record a refinement; pass the kind "refinement""#.to_string()),
+            ]
         );
     }
 }

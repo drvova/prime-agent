@@ -438,7 +438,7 @@ fn session_role_section(options: &BuildSystemPromptOptions, has_kernel: bool) ->
         }
         if has_kernel {
             lines.push(
-                "For long-running work, report brief progress with `(rlm-progress-note \"...\")` (at most 512 characters, throttled to about one note per 10 seconds); the parent sees notes without needing a reply.".to_string(),
+                "For long-running work, report brief progress with `(agent-send \"...\" #:to \"parent\" #:progress #t)` (at most 512 characters, throttled to about one note per 10 seconds); the parent sees notes without needing a reply.".to_string(),
             );
         }
     }
