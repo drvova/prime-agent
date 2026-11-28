@@ -93,3 +93,42 @@ async fn a_rewind_restores_the_files_as_the_old_daemons_does() {
     assert_eq!(old, expected);
     assert_eq!((written, rewound[0].clone(), restored), expected);
 }
+
+/// The kernel's `checkpoint-create` and `checkpoint-list` reach the
+/// session's workspace store on the runtime daemon, as on the old worker,
+/// rather than answering that no daemon keeps them.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_kernel_takes_and_lists_a_workspace_checkpoint() {
+    use super::spawn_gates::{record, recorded};
+
+    let bed = Bed::new();
+    let workspace = bed.dir.path().join("kernel-project");
+    let records = bed.dir.path().join("records");
+    std::fs::create_dir_all(&workspace).unwrap();
+    std::fs::create_dir_all(&records).unwrap();
+    std::fs::write(workspace.join("a.txt"), "one\n").unwrap();
+    let code = format!(
+        "{}\n{}",
+        record(
+            r#"(hash-ref (checkpoint-create "before") 'label)"#,
+            "created",
+            &records
+        ),
+        record(
+            "(map (lambda (row) (hash-ref row 'label)) (checkpoint-list))",
+            "listed",
+            &records
+        ),
+    );
+    let _daemon = bed.runtime_daemon_with(
+        &json!({ "responses": [cell("Checkpointing.", &code), "done"] }),
+        OFFLINE,
+    );
+    let mut session = Attached::open(&bed, &workspace).await;
+    let accepted = session.publish("checkpoint it", None).await;
+    session.done(&accepted["task"]).await;
+    assert_eq!(
+        (recorded(&records, "created"), recorded(&records, "listed")),
+        (Ok(json!("before")), Ok(json!(["before"])))
+    );
+}
