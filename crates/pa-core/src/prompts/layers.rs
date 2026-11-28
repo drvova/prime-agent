@@ -38,7 +38,7 @@ pub const API_DOCS: &[(&str, &str)] = &[
     topic!("messaging"),
     topic!("transcript"),
     topic!("harness"),
-    topic!("goal"),
+    topic!("goals"),
     topic!("events"),
     topic!("worktree"),
     topic!("web"),

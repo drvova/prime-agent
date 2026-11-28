@@ -85,11 +85,18 @@ const HOST_BRIDGE: &str = r"
 /// `(session-info [section] #:refresh)`, defined once the host API and the
 /// skill loader are: what this session runs with, as one hash or one of its
 /// sections.
-const SESSION_INFO: &str = r#"
+const SESSION_INFO: &str = r##"
 ;; The session's facts: {id, cwd, artifact-dir, model, settings, usage,
 ;; skills-unavailable}, or the one `section` names. `id` and `artifact-dir`
 ;; are #f when the host gave none; #:refresh #t re-reads the usage quotas.
-(define (session-info [section #f] #:refresh [refresh #f])
+;; Three sections are only read by name: "cell" is the running cell's id;
+;; "models" the models backed by the user's credentials that match #:query,
+;; at most #:limit, a list of {provider, id, name, selector, image_input};
+;; "effort" the session's thinking level, and with `level` it changes it
+;; from the next model call ("off", "minimal", "low", "medium", "high",
+;; "xhigh", "max") and returns the effective level, raising unless the user
+;; allowed it.
+(define (session-info [section #f] [level #f] #:refresh [refresh #f] #:query [query #f] #:limit [limit #f])
   (let ([part
          (lambda (name)
            (cond
@@ -104,16 +111,45 @@ const SESSION_INFO: &str = r#"
               (hash 'session (%host-call "usage.session" (hash))
                     'quotas (%host-call "usage.quotas" (hash 'refresh refresh)))]
              [(equal? name "skills-unavailable") (string->jsexpr (%skills-unavailable-json))]
+             [(equal? name "cell") (%cell "id")]
+             [(equal? name "models")
+              (hash-ref (%host-call "rlm.find_models"
+                                    (hash 'query (or query "")
+                                          'limit (%integer "session-info" "#:limit" (or limit 8))))
+                        'models)]
+             [(and (equal? name "effort") level)
+              (hash-ref (%host-call "model.set_effort" (hash 'level level)) 'thinkingLevel)]
+             [(equal? name "effort") (hash-ref (%host-call "model.info" (hash)) 'thinkingLevel)]
              [else
               (error (string-append "session-info: unknown section " (to-string name)
                                     "; expected one of id, cwd, artifact-dir, model, settings,"
-                                    " usage, skills-unavailable"))]))])
-    (if section
-        (part section)
-        (foldl (lambda (name info) (hash-insert info (string->symbol name) (part name)))
-               (hash)
-               (list "id" "cwd" "artifact-dir" "model" "settings" "usage" "skills-unavailable")))))
-"#;
+                                    " usage, skills-unavailable, cell, models, effort"))]))])
+    (cond
+      [(and level (not (equal? section "effort")))
+       (error "session-info: only the \"effort\" section takes a level")]
+      [(and (or query limit) (not (equal? section "models")))
+       (error "session-info: #:query and #:limit read the \"models\" section")]
+      [section (part section)]
+      [else
+       (foldl (lambda (name info) (hash-insert info (string->symbol name) (part name)))
+              (hash)
+              (list "id" "cwd" "artifact-dir" "model" "settings" "usage" "skills-unavailable"))])))
+
+;; The functions `session-info` replaced, kept callable for one release as
+;; deprecated aliases (`deprecated/aliases.txt`); the next release deletes
+;; them.
+(define (cell-id)
+  (%deprecated "cell-id")
+  (session-info "cell"))
+
+(define (rlm-find-models [query ""] #:limit [limit 8])
+  (%deprecated "rlm-find-models")
+  (session-info "models" #:query query #:limit limit))
+
+(define (model-set-effort level)
+  (%deprecated "model-set-effort")
+  (session-info "effort" level))
+"##;
 
 /// How long a stopped cell waits for the host to take back the question it
 /// had open.

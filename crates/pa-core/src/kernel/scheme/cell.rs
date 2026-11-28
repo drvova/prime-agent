@@ -97,9 +97,6 @@ const CELL_PORTS: &str = "(current-output-port %cell-output) (current-error-port
 /// The Scheme side of the cell API, defined in every session engine after
 /// its `%cell` primitive is registered and the host bridge is loaded.
 const CELL_API: &str = r#"
-;; The id of the cell that is running: every `eval` call is one cell.
-(define (cell-id) (%cell "id"))
-
 ;; Load image files (PNG, JPEG, GIF, WebP) into the model's context so it can
 ;; see them; a line saying what was loaded. Large images are scaled down and
 ;; re-encoded as JPEG; the files are not changed. Raises when the session's
@@ -114,7 +111,7 @@ const CELL_API: &str = r#"
               "attach-image: "
               (if (string? (hash-try-get model 'id)) (hash-ref model 'id) "the current model")
               " does not take images, so the image cannot be loaded into its context."
-              " To learn what it shows, spawn a child on a model whose (rlm-find-models) row has"
+              " To learn what it shows, spawn a child on a model whose (session-info \"models\") row has"
               " image_input #t and ask it to attach the file and describe it,"
               " or tell the user to switch to a model that takes images.")))
     (%cell "attach-images" paths)))
