@@ -1,5 +1,5 @@
-;; The session's own state: context, harness refinement, the goal, the
-;; model, paged-out output, and checkpoints.
+;; The session's own state: context, harness refinement, the goal,
+;; paged-out output, and checkpoints.
 
 ;; Schedule context compaction for when the turn ends: {scheduled: #t}, or
 ;; {scheduled: #f, reason}. `instructions` focus the summary. With
@@ -31,35 +31,33 @@
            "Run the next action with the changed harness state, then record the outcome.")]
     [else (%host-call "refine.run" (%options (hash) 'instructions instructions 'global global))]))
 
-;; The thread goal: {goal, remaining_tokens, completion_budget_report}.
-(define (goal-get)
-  (%host-call "goal.get" (hash)))
-
-;; Start a new active thread goal. #:check is a shell command that must exit
-;; 0 before the goal completes; #:verify "judge" adds a read-only judge call;
-;; #:max-cost-usd caps the goal's spend.
-(define (goal-create objective
-                     #:token-budget [token-budget #f]
-                     #:check [check #f]
-                     #:verify [verify #f]
-                     #:max-cost-usd [max-cost-usd #f])
-  (%host-call "goal.create"
-              (%options (hash 'objective objective)
-                        'token_budget (and token-budget (%integer "goal-create" "#:token-budget" token-budget))
-                        'check check
-                        'verify verify
-                        'max_cost_usd max-cost-usd)))
-
-;; Mark the thread goal achieved; on a checked goal `verification` says
-;; whether the claim passed and what remains.
-(define (goal-complete)
-  (%host-call "goal.complete" (hash)))
-
-;; Change this session's thinking level from the next model call ("off",
-;; "minimal", "low", "medium", "high", "xhigh", "max"); the effective level.
-;; Raises unless the user allowed it.
-(define (model-set-effort level)
-  (hash-ref (%host-call "model.set_effort" (hash 'level level)) 'thinkingLevel))
+;; The thread goal. Without arguments: {goal, remaining_tokens,
+;; completion_budget_report}. With `objective`: start a new active goal and
+;; return its state; #:check is a shell command that must exit 0 before the
+;; goal completes, #:verify "judge" adds a read-only judge call, and
+;; #:max-cost-usd caps the goal's spend. With #:complete #t: mark the goal
+;; achieved; on a checked goal `verification` says whether the claim passed
+;; and what remains.
+(define (goal [objective #f]
+              #:token-budget [token-budget #f]
+              #:check [check #f]
+              #:verify [verify #f]
+              #:max-cost-usd [max-cost-usd #f]
+              #:complete [complete #f])
+  (cond
+    [(and complete (or objective token-budget check verify max-cost-usd))
+     (error "goal: #:complete takes no objective, #:token-budget, #:check, #:verify or #:max-cost-usd")]
+    [complete (%host-call "goal.complete" (hash))]
+    [objective
+     (%host-call "goal.create"
+                 (%options (hash 'objective objective)
+                           'token_budget (and token-budget (%integer "goal" "#:token-budget" token-budget))
+                           'check check
+                           'verify verify
+                           'max_cost_usd max-cost-usd))]
+    [(or token-budget check verify max-cost-usd)
+     (error "goal: #:token-budget, #:check, #:verify and #:max-cost-usd start a goal, so they need its objective")]
+    [else (%host-call "goal.get" (hash))]))
 
 ;; One paged-out output read, or an error saying why the handle has no
 ;; stored text.
@@ -130,3 +128,22 @@
 (define (refine-run [instructions #f] #:global [global #f] #:plan-only [plan-only #f])
   (%deprecated "refine-run")
   (refine instructions #:global global #:plan-only plan-only))
+
+;; The goal functions `goal` replaced, kept callable for one release as
+;; deprecated aliases (`deprecated/aliases.txt`); the next release deletes
+;; them.
+(define (goal-get)
+  (%deprecated "goal-get")
+  (goal))
+
+(define (goal-create objective
+                     #:token-budget [token-budget #f]
+                     #:check [check #f]
+                     #:verify [verify #f]
+                     #:max-cost-usd [max-cost-usd #f])
+  (%deprecated "goal-create")
+  (goal objective #:token-budget token-budget #:check check #:verify verify #:max-cost-usd max-cost-usd))
+
+(define (goal-complete)
+  (%deprecated "goal-complete")
+  (goal #:complete #t))

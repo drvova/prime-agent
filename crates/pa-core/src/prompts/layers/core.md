@@ -73,7 +73,7 @@ A truncated output shows a handle, `[out:<id> · N chars · L lines · M chars n
 
 In goal mode prime-agent helps an agent stay on track until a task is fully finished, and handles interruptions and other issues. Goals can be user- or agent-created; only one goal can be active at a time.
 
-{{calls:goal}}
+{{calls:goals}}
 
 ## Events, schedules and heartbeats
 
@@ -115,7 +115,7 @@ State-machine workflows of child agents; disabled until the user runs `/factory 
 
 ## Session
 
-Read-only views of what this session runs with, the thinking level, and images; `attach-image` is the only way to see an image file (a screenshot, diagram, chart, or photo): reading its bytes does not show it.
+Views of what this session runs with (its facts, the running cell, the models a child can run on, and the thinking level, which `(session-info "effort" level)` changes), and images; `attach-image` is the only way to see an image file (a screenshot, diagram, chart, or photo): reading its bytes does not show it.
 
 {{calls:session}}
 

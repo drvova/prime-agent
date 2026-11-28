@@ -241,8 +241,12 @@ async fn a_cell_has_one_id_and_the_next_cell_another() {
         .ensure(None, None)
         .await
         .unwrap();
-    let first = run(kernel.as_ref(), "(display (cell-id)) (display (cell-id))").await;
-    let second = run(kernel.as_ref(), "(display (cell-id))").await;
+    let first = run(
+        kernel.as_ref(),
+        r#"(display (session-info "cell")) (display (session-info "cell"))"#,
+    )
+    .await;
+    let second = run(kernel.as_ref(), r#"(display (session-info "cell"))"#).await;
     let (once, again) = first.stdout.split_at(first.stdout.len() / 2);
     assert_eq!(
         (once == again, once.len(), once == second.stdout),

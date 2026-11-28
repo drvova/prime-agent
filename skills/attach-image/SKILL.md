@@ -44,5 +44,5 @@ original file is left untouched.
 
 Supported formats: PNG, JPEG, GIF, WebP. It raises if a file is not a
 supported image, or if the current model is not vision-capable; in that case
-spawn a child on a model whose `(rlm-find-models)` row has `image_input` `#t`
+spawn a child on a model whose `(session-info "models")` row has `image_input` `#t`
 and ask it to attach the file and describe it.

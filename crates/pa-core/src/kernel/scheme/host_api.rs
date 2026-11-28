@@ -193,7 +193,7 @@ mod tests {
             &[
                 r#"(rlm-spawn "fix the parser" #:name "worker" #:model "p/m" #:thinking "high" #:cwd "sub" #:better #t)"#,
                 r#"(rlm-spawn "watch CI" #:name "ci" #:root #t)"#,
-                r#"(rlm-find-models "claude" #:limit 5.0)"#,
+                r#"(session-info "models" #:query "claude" #:limit 5.0)"#,
                 "(agent-roster #:children #t)",
                 r#"(job-wait (list " reviewer " (hash 'rlm_child_id "c1")) 0.5)"#,
                 r#"(job-list #:kind "child")"#,
@@ -496,11 +496,12 @@ mod tests {
                 r#"(compact "keep the failing test")"#,
                 "(refine #:status #t)",
                 r#"(refine "the retry loop" #:global #t)"#,
-                "(goal-get)",
-                r#"(goal-create "ship it" #:token-budget 50000 #:check "make check" #:verify "judge" #:max-cost-usd 2.5)"#,
-                "(goal-complete)",
+                "(goal)",
+                r#"(goal "ship it" #:token-budget 50000 #:check "make check" #:verify "judge" #:max-cost-usd 2.5)"#,
+                "(goal #:complete #t)",
                 r#"(session-info "model")"#,
-                r#"(model-set-effort "low")"#,
+                r#"(session-info "effort" "low")"#,
+                r#"(session-info "effort")"#,
             ],
         )
         .await;
@@ -518,6 +519,7 @@ mod tests {
                     Ok(goal),
                     Ok(model),
                     Ok(json!("low")),
+                    Ok(json!("high")),
                 ],
                 vec![
                     json!({"type": "compact.status"}),
@@ -537,6 +539,7 @@ mod tests {
                     json!({"type": "goal.complete"}),
                     json!({"type": "model.info"}),
                     json!({"type": "model.set_effort", "level": "low"}),
+                    json!({"type": "model.info"}),
                 ]
             )
         );

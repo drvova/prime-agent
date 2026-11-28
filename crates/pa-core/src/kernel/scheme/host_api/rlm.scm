@@ -36,13 +36,6 @@
       ;; The wire type stays "rlm.run": hosts of every version answer it.
       [else (%host-call "rlm.run" (hash 'prompt prompt 'kwargs kwargs))])))
 
-;; Models backed by the user's credentials that match `query`:
-;; a list of {provider, id, name, selector, image_input}.
-(define (rlm-find-models [query ""] #:limit [limit 8])
-  (hash-ref (%host-call "rlm.find_models"
-                        (hash 'query query 'limit (%integer "rlm-find-models" "#:limit" limit)))
-            'models))
-
 ;; Rename this session, or a direct child given as #:session-id (a session
 ;; id, a spawn handle, or a subagent row); the name the host settled on.
 (define (rlm-rename new-name #:session-id [session-id #f])
@@ -76,7 +69,7 @@
 ;; counts a cell's decisions under its id.
 (define (rlm-decide question options #:context [context #f])
   (let ([reply (%host-call "rlm.decide"
-                           (%options (hash 'question question 'options options 'cell (cell-id))
+                           (%options (hash 'question question 'options options 'cell (%cell "id"))
                                      'context context))])
     (when (string? (hash-try-get reply 'row))
       (displayln (hash-ref reply 'row)))

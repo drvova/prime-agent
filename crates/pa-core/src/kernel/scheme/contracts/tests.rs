@@ -180,8 +180,8 @@ async fn a_call_its_function_does_not_declare_is_refused_before_the_function_run
         .unwrap();
     let refused = [
         (
-            r#"(rlm-find-models "claude" #:limt 1)"#,
-            "rlm-find-models: unknown option #:limt. Did you mean #:limit? rlm-find-models accepts #:limit",
+            r#"(session-info "models" #:query "claude" #:limt 1)"#,
+            "session-info: unknown option #:limt. Did you mean #:limit? session-info accepts #:refresh #:query #:limit",
             CallRefusal::UnknownOption,
         ),
         (
@@ -220,8 +220,8 @@ async fn a_call_its_function_does_not_declare_is_refused_before_the_function_run
             CallRefusal::RepeatedOption,
         ),
         (
-            r#"(rlm-find-models "claude" #:limit)"#,
-            "rlm-find-models: option #:limit has no value: write #:limit followed by its value",
+            r#"(session-info "models" #:query "claude" #:limit)"#,
+            "session-info: option #:limit has no value: write #:limit followed by its value",
             CallRefusal::OptionWithoutValue,
         ),
         (

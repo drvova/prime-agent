@@ -166,6 +166,7 @@ pub(crate) fn is_kernel_function(head: &str) -> bool {
             | "attach-image"
             | "compact"
             | "end-turn"
+            | "goal"
             | "refine"
             | "session-info"
             | "todo"
