@@ -366,9 +366,11 @@ pub fn is_punctuation_char(c: char) -> bool {
 pub fn normalize_terminal_output(s: &str) -> String {
     let rewritten = if s.is_ascii() {
         // The chars below are not ASCII, and an ASCII control is a C0 byte
-        // or DEL: a byte check LLVM vectorizes instead of a char decode.
+        // or DEL: a byte check LLVM vectorizes instead of a char decode. It
+        // folds `u8`s, since a lazy `||` would bring back the early exit.
         s.bytes()
-            .fold(false, |any, b| any | (b < 0x20) | (b == 0x7f))
+            .fold(0u8, |any, b| any | u8::from(b < 0x20) | u8::from(b == 0x7f))
+            != 0
     } else {
         s.chars()
             .any(|c| matches!(c, '\u{0e33}' | '\u{0eb3}' | '\u{ad}') || c.is_control())
