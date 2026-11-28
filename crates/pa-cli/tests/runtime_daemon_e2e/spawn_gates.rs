@@ -21,7 +21,7 @@ use super::Bed;
 
 /// A form that writes `call`'s value as JSON to `<dir>/<name>.json`, or its
 /// error's message to `<name>.error`.
-fn record(call: &str, name: &str, dir: &Path) -> String {
+pub(super) fn record(call: &str, name: &str, dir: &Path) -> String {
     let path = dir.join(format!("{name}.json")).display().to_string();
     let error = dir.join(format!("{name}.error")).display().to_string();
     format!(
@@ -35,7 +35,7 @@ fn record(call: &str, name: &str, dir: &Path) -> String {
 /// The record `name` wrote: its value, or `Err` with its error's message
 /// (as the host raised it: the kernel's message leads with a space and
 /// escapes its quotes).
-fn recorded(dir: &Path, name: &str) -> Result<Value, String> {
+pub(super) fn recorded(dir: &Path, name: &str) -> Result<Value, String> {
     if let Ok(error) = std::fs::read_to_string(dir.join(format!("{name}.error"))) {
         return Err(error.trim().replace("\\\"", "\""));
     }
