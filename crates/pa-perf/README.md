@@ -229,8 +229,9 @@ writable. The snapshot's write-ahead log is copied in every time; its
 database file (about 14 GB on `large`) only when the live copy may have
 changed: on Linux an inotify watch on the live copy's inode, set as it is
 copied in, proves a launch wrote nothing to it (no write, truncation,
-rename or removal, the same inode at the snapshot's length), and a proven
-copy is kept (a cold-import launch parks it beside the snapshot by rename).
+rename or removal, the same inode at the snapshot's length, and once no
+process holds it open, so a daemon still exiting cannot write it later), and
+a proven copy is kept (a cold-import launch parks it beside the snapshot by rename).
 Anything else is copied again, and without inotify every run copies. So
 every run measures identical state and no run leaks state into the next. A
 discarded warm-up run precedes the samples.

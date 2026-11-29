@@ -409,6 +409,11 @@ pub(super) fn run_suite(options: &RunOptions) -> anyhow::Result<Vec<BenchResult>
             println!("idle-cost skipped: it reads /proc (Linux-only)");
         }
     }
+    println!(
+        "agent database copies: {} cold, {} warm (every other launch kept its proven copy)",
+        cold_ctx.db.copies(),
+        warm_ctx.db.copies()
+    );
     for (scenario, spent) in &wall {
         println!(
             "wall {}: {:.1}s",
@@ -1594,7 +1599,9 @@ mod tests {
         // Each sample's database link count: a second name, outside the
         // agent dir, marks the inode (no copy carries it).
         let mut links = Vec::new();
-        let samples = sample_runs(&ctx, 3, DbState::Imported, |index| {
+        // A process the sample left holding the database open.
+        let mut lingering = None;
+        let samples = sample_runs(&ctx, 4, DbState::Imported, |index| {
             assert!(
                 !sidecar.exists(),
                 "sample {index} inherited a prior sidecar"
@@ -1625,6 +1632,8 @@ mod tests {
                     .write_all(&vec![b'x'; PRISTINE_DB.len()])?,
                 // Nothing written to the database itself.
                 2 => std::fs::hard_link(&database, dir.path().join("marked-db"))?,
+                // Nothing written yet, but the file is still held open.
+                3 => lingering = Some(std::fs::File::open(&database)?),
                 _ => {}
             }
             launches.push(index);
@@ -1637,12 +1646,17 @@ mod tests {
         let samples: Vec<Vec<f64>> = samples.into_iter().map(|run| run.settled).collect();
         assert_eq!(
             (launches, samples),
-            (vec![0, 1, 2, 3], vec![vec![1.0], vec![2.0], vec![3.0]])
+            (
+                vec![0, 1, 2, 3, 4],
+                vec![vec![1.0], vec![2.0], vec![3.0], vec![4.0]]
+            )
         );
-        // The database the third sample left untouched is the fourth's,
-        // not a copy, where a watch proves it untouched.
+        // The database the third sample left untouched and closed is the
+        // fourth's, not a copy, where a watch proves it untouched; the one
+        // still held open is copied.
         let kept = if cfg!(target_os = "linux") { 2 } else { 1 };
-        assert_eq!(links, vec![1, 1, 1, kept]);
+        assert_eq!(links, vec![1, 1, 1, kept, 1]);
+        drop(lingering);
     }
 
     /// cold-import starts before the first boot (no database, the originals

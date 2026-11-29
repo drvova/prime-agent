@@ -16,18 +16,31 @@
 //! on the live file's inode, set as the pristine copy lands, reports every
 //! write, truncation, rename and deletion of it by any process. A file is
 //! kept only when its watch reported nothing, the path still names the
-//! watched inode, and its length is the snapshot's. Anything else, an
+//! watched inode, its length is the snapshot's, and no process holds it
+//! open (a daemon still exiting could otherwise write it later). Anything else, an
 //! overflowed event queue included, is copied again. A cold-import launch
 //! (no database) parks the proven copy beside the snapshot by rename and
 //! takes it back the same way. Platforms without inotify always copy.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
+
+use std::time::{Duration, Instant};
 
 use anyhow::Context;
 
 use super::DbState;
 use crate::corpus::AgentDb;
+
+/// How long a restore waits for the last launch's processes to close the
+/// live database before it copies a fresh one instead (the unit tests' mock
+/// holder never closes it, so they wait less).
+const CLOSE_WAIT: Duration = if cfg!(test) {
+    Duration::from_millis(200)
+} else {
+    Duration::from_secs(10)
+};
 
 /// The live database the agent dir holds, and its pristine source.
 pub(super) struct PristineDb {
@@ -46,6 +59,8 @@ pub(super) struct PristineDb {
     mode: u32,
     /// The watched copy, while one is proven pristine.
     tracked: Mutex<Option<Tracked>>,
+    /// How many restores copied the database file in.
+    copies: AtomicUsize,
 }
 
 /// A pristine copy and the watch that proves it stays so.
@@ -81,7 +96,13 @@ impl PristineDb {
             len: metadata.len(),
             mode: metadata.permissions().mode(),
             tracked: Mutex::new(None),
+            copies: AtomicUsize::new(0),
         })
+    }
+
+    /// How many restores so far copied the database file in.
+    pub(super) fn copies(&self) -> usize {
+        self.copies.load(Ordering::Relaxed)
     }
 
     /// The live database file, which the agent dir's sweep leaves to
@@ -122,6 +143,7 @@ impl PristineDb {
                 remove(&self.live)?;
                 std::fs::copy(&self.main, &self.live)
                     .with_context(|| format!("restore {}", self.main.display()))?;
+                self.copies.fetch_add(1, Ordering::Relaxed);
                 let id = file_id(&self.live).context("the restored database is a file")?;
                 *slot = watch::Watch::start(&self.live)?.map(|watch| Tracked {
                     watch,
@@ -162,8 +184,19 @@ impl PristineDb {
     }
 
     /// Nothing wrote, moved or removed the tracked copy since its watch
-    /// started, and its path still names it at the snapshot's length.
+    /// started, its path still names it at the snapshot's length, and no
+    /// process holds it open (so nothing can write it before the next
+    /// launch opens it).
     fn untouched(&self, tracked: &Tracked) -> bool {
+        // A daemon whose lock is released can still be closing its files:
+        // wait for that, then read what it did.
+        let closing = Instant::now() + CLOSE_WAIT;
+        while watch::held_open(tracked.id) {
+            if Instant::now() >= closing {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
         tracked.watch.quiet() && self.untouched_now(tracked)
     }
 
@@ -250,6 +283,24 @@ mod watch {
             }
         }
     }
+
+    /// Whether any process this one can inspect has the file `id` names
+    /// open (`/proc/<pid>/fd`); an unreadable `/proc` counts as held.
+    pub(super) fn held_open(id: (u64, u64)) -> bool {
+        use std::os::unix::fs::MetadataExt;
+
+        let Ok(processes) = std::fs::read_dir("/proc") else {
+            return true;
+        };
+        processes.flatten().any(|process| {
+            std::fs::read_dir(process.path().join("fd")).is_ok_and(|fds| {
+                fds.flatten().any(|fd| {
+                    std::fs::metadata(fd.path())
+                        .is_ok_and(|metadata| (metadata.dev(), metadata.ino()) == id)
+                })
+            })
+        })
+    }
 }
 
 /// No change notification to prove a copy untouched: every restore copies.
@@ -271,5 +322,10 @@ mod watch {
         pub(super) fn only_moved(&self) -> bool {
             match *self {}
         }
+    }
+
+    /// Unknown here, so held.
+    pub(super) fn held_open(_id: (u64, u64)) -> bool {
+        true
     }
 }
