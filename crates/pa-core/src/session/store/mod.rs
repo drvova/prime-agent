@@ -34,6 +34,7 @@
 
 use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 
 use sha2::Digest;
@@ -279,19 +280,25 @@ pub struct TranscriptImportReport {
 /// Each file is imported whole or not at all, then made read-only and never
 /// written again. Slow on a large history: run it in the background, never
 /// on a path a client waits on (until then, the files are read as they are).
+/// Once `stopping` is set, the pass ends before its next file and marks no
+/// tree it did not finish, so the next pass resumes it.
 #[must_use]
-pub fn import_session_trees(agent_dir: &Path) -> Option<TranscriptImportReport> {
+pub fn import_session_trees(
+    agent_dir: &Path,
+    stopping: &AtomicBool,
+) -> Option<TranscriptImportReport> {
     let Selected::Sqlite(store, ..) = selected() else {
         return None;
     };
     database_log_of(agent_dir)?;
-    import_trees(store, &session_trees(agent_dir))
+    import_trees(store, &session_trees(agent_dir), stopping)
 }
 
 /// [`import_session_trees`] into `store`.
 fn import_trees(
     store: &SqliteTranscriptStore,
     roots: &[PathBuf],
+    stopping: &AtomicBool,
 ) -> Option<TranscriptImportReport> {
     let pending: Vec<(&PathBuf, String)> = roots
         .iter()
@@ -307,6 +314,9 @@ fn import_trees(
         let mut files = Vec::new();
         session_files(root, &mut files, &mut report.failed);
         for file in files {
+            if stopping.load(Ordering::Relaxed) {
+                return Some(report);
+            }
             match store.import_original(&file) {
                 Ok(OriginalImport::Imported(bytes)) => {
                     report.imported += 1;

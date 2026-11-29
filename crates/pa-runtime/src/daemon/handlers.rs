@@ -110,8 +110,8 @@ pub(super) struct RuntimeHandlers<B: SessionBuilder> {
     /// (`daemon.identity`).
     boot: super::UpdateBoot,
     /// The boot's imports: the history import's started frame while it
-    /// copies (`system.history_import`).
-    boot_import: Arc<pa_core::session::boot_import::BootImport>,
+    /// copies (`system.history_import`), stopped as the daemon stops.
+    pub(super) boot_import: Arc<pa_core::session::boot_import::BootImport>,
     agent_dir: PathBuf,
     session_dir: PathBuf,
     cwd: PathBuf,

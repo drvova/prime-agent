@@ -777,7 +777,8 @@ SQLite implementations over `pa-log`.
   pool, so neither readiness nor a client's first frame waits on them, a distribution build's
   one-time history import (the official build's chats into its own agent dir), then the agent
   dir's JSONL session files into the transcript store, then the agent's other state files with
-  this daemon's event bus and crash log. The history import's `history_import` frames, without
+  this daemon's event bus and crash log. The daemon's stop ends them at their next file
+  (`BootImport::stop`), so no copy holds the stopped process open; the next boot resumes them. The history import's `history_import` frames, without
   `type`, go out in order on the live-only `system/history_import` (started before the first
   file is copied, finished after the marker); `system.history_import` answers the running one's
   started frame (`null` while none runs) for a client that connects mid-import, as the old

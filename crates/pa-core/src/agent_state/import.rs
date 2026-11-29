@@ -10,6 +10,7 @@
 //! originals are), and never written again: it is the rollback.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use pa_log::{Log, Origin};
 use sha2::Digest;
@@ -201,17 +202,22 @@ fn state_files(agent_dir: &Path) -> Vec<(StateFile, PathBuf)> {
 /// daemon's event bus and crash log) that the database does not hold yet;
 /// `None` when nothing ran (the file store is in use, or `agent_dir` is not
 /// the one whose database the process opened). Idempotent, and each file is
-/// its own transaction, so a pass that stopped part way resumes. Run it in
-/// the background, never on a path a client waits on: until then, each
-/// store reads its file.
+/// its own transaction, so a pass that stopped part way resumes; once
+/// `stopping` is set, the pass ends before its next file. Run it in the
+/// background, never on a path a client waits on: until then, each store
+/// reads its file.
 #[must_use]
 pub fn import_agent_state(
     agent_dir: &Path,
     more: &[(StateFile, PathBuf)],
+    stopping: &AtomicBool,
 ) -> Option<StateImportReport> {
     let log = crate::session::store::database_log_of(agent_dir)?;
     let mut report = StateImportReport::default();
     for (file, path) in state_files(agent_dir).iter().chain(more) {
+        if stopping.load(Ordering::Relaxed) {
+            break;
+        }
         match import_state_file(log, *file, path) {
             Ok(StateImport::Imported { duplicate_job_ids }) => {
                 report.imported += 1;

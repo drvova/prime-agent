@@ -62,7 +62,9 @@
 //!   a distribution build's history import, announced on the live-only
 //!   `system/history_import` (`system.history_import` reads a running one),
 //!   then the transcript and agent-state imports, on their own task once the
-//!   daemon serves (`handlers/history_import.rs`).
+//!   daemon serves (`handlers/history_import.rs`). A stop ends them at their
+//!   next file, so no copy holds the stopped process open; the next boot
+//!   resumes them.
 //! - **Telemetry.** One `daemon event` (kind `catalog_refresh`,
 //!   `daemon_kind: runtime`) once the startup catalog refresh settles, off
 //!   the accept path; nothing the daemon serves waits on the network.
@@ -457,6 +459,10 @@ pub async fn run<B: SessionBuilder>(
         }
     }
     drop(listener);
+    // The boot's imports end at their next file: aborting their task below
+    // leaves a copy on the blocking pool running, and the process's runtime
+    // waits on that pool as it ends. The next boot resumes them.
+    handlers.boot_import.stop();
     // The old socket closes with the daemon's own.
     greeter.abort();
     let _ = greeter.await;
@@ -490,7 +496,7 @@ pub async fn run<B: SessionBuilder>(
     }
     connections.shutdown().await;
     drop(server);
-    // An import still copying resumes on the next boot.
+    // An import stopped part way resumes on the next boot.
     for task in feed_tasks.into_iter().chain(import_tasks) {
         task.abort();
         let _ = task.await;

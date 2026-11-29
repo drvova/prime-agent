@@ -3,6 +3,7 @@
 
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 
 use super::export::export_from;
 use super::file::FileTranscriptStore;
@@ -148,8 +149,8 @@ fn session_trees_import_once_and_leave_the_originals_untouched() {
     let journal = sessions.join("recovery.jsonl");
     std::fs::write(&journal, "{\"op\":\"x\"}\n").unwrap();
     let roots = [sessions, archive];
-    let first = import_trees(&store, &roots);
-    let second = import_trees(&store, &roots);
+    let first = import_trees(&store, &roots, &AtomicBool::new(false));
+    let second = import_trees(&store, &roots, &AtomicBool::new(false));
     let again = store.import_original(&originals[0]).unwrap();
     let untouched: Vec<(bool, bool, bool)> = originals
         .iter()
@@ -187,6 +188,33 @@ fn session_trees_import_once_and_leave_the_originals_untouched() {
             OriginalImport::AlreadyStored,
             vec![(true, true, true); 2],
             false,
+        )
+    );
+}
+
+/// A daemon's stop ends the import before its next file: a stopped pass
+/// imports nothing and marks no tree, so the next pass imports it all.
+#[test]
+fn a_stopped_import_marks_no_tree_and_the_next_pass_resumes() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = sqlite(dir.path());
+    let sessions = dir.path().join("sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    let captured = captured();
+    std::fs::write(sessions.join("a.jsonl"), &captured[0]).unwrap();
+    let roots = [sessions];
+    let stopped = import_trees(&store, &roots, &AtomicBool::new(true));
+    let resumed = import_trees(&store, &roots, &AtomicBool::new(false));
+    assert_eq!(
+        (stopped, resumed),
+        (
+            Some(TranscriptImportReport::default()),
+            Some(TranscriptImportReport {
+                imported: 1,
+                bytes: captured[0].len() as u64,
+                already_stored: 0,
+                failed: Vec::new(),
+            }),
         )
     );
 }
