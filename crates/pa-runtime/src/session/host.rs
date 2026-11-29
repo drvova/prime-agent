@@ -624,7 +624,7 @@ enum Ended {
     Replaced(Replacement),
     /// It crashed; the session goes on in a new lifetime (or, supervised and
     /// crashing too often, is given up).
-    Crashed(Crashed),
+    Crashed(Box<Crashed>),
 }
 
 /// A lifetime's crash, and the task it cut off, if it cut one off.
@@ -740,7 +740,7 @@ fn serve<B: SessionBuilder>(
                 replaced = Some(replacement.built);
                 continue;
             }
-            Ended::Crashed(crashed) => crashed,
+            Ended::Crashed(crashed) => *crashed,
         };
         let supervision = match &lifetime.faults {
             SessionFaults::Contained => {
@@ -924,10 +924,10 @@ impl<B: SessionBuilder> Lifetime<B> {
                     return self.crashed(
                         runtime,
                         hosted,
-                        Crashed {
+                        Box::new(Crashed {
                             crash,
                             cut_off: None,
-                        },
+                        }),
                     )
                 }
             };
@@ -954,7 +954,7 @@ impl<B: SessionBuilder> Lifetime<B> {
         &self,
         runtime: &tokio::runtime::Runtime,
         hosted: Result<Hosted, String>,
-        crashed: Crashed,
+        crashed: Box<Crashed>,
     ) -> Ended {
         // Its subagents are closed with the lifetime they were spawned in,
         // and its family opened again settled (`close_children_after_crash`).
@@ -1005,13 +1005,17 @@ impl<B: SessionBuilder> Lifetime<B> {
     /// Runs one item of work on `session` and answers it. A crash under it
     /// is returned with the task it cut off, whose end is reported once the
     /// crash is recorded: the lifetime ends.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one arm per kind of work, each run, answered and its crash handed back in order"
+    )]
     fn answer(
         &self,
         runtime: &tokio::runtime::Runtime,
         session: &mut Hosted,
         work: Work,
         faults: &LifetimeFaults,
-    ) -> Result<(), Crashed> {
+    ) -> Result<(), Box<Crashed>> {
         match work {
             Work::Task {
                 task,
@@ -1086,7 +1090,7 @@ impl<B: SessionBuilder> Lifetime<B> {
                 self.node.stream.task_ended(&task.id);
                 let done = done_event(&self.topics, &task, &end, &cause);
                 match (panicked, armed) {
-                    (Err(crash), settle) => Err(Crashed {
+                    (Err(crash), settle) => Err(Box::new(Crashed {
                         crash,
                         cut_off: Some(CutOff {
                             done,
@@ -1094,7 +1098,7 @@ impl<B: SessionBuilder> Lifetime<B> {
                             end,
                             settle,
                         }),
-                    }),
+                    })),
                     (Ok(()), armed) => {
                         self.outbox.send(done);
                         let _ = outcome.send(Ran::Reported(end));
@@ -1121,9 +1125,11 @@ impl<B: SessionBuilder> Lifetime<B> {
                 self.outbox.then(move || {
                     let _ = settled.send(answer);
                 });
-                panicked.map_err(|crash| Crashed {
-                    crash,
-                    cut_off: None,
+                panicked.map_err(|crash| {
+                    Box::new(Crashed {
+                        crash,
+                        cut_off: None,
+                    })
                 })
             }
             Work::Finish(finished) => {
@@ -1135,9 +1141,11 @@ impl<B: SessionBuilder> Lifetime<B> {
                 self.outbox.then(move || {
                     let _ = finished.send(answer);
                 });
-                panicked.map_err(|crash| Crashed {
-                    crash,
-                    cut_off: None,
+                panicked.map_err(|crash| {
+                    Box::new(Crashed {
+                        crash,
+                        cut_off: None,
+                    })
                 })
             }
         }
