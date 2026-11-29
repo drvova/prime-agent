@@ -54,6 +54,14 @@ pub enum Scenario {
     /// new session's first `eval` result. What a session started on a
     /// running daemon waits for.
     WarmFirstEval,
+    /// The one-time migration, measured on its own: cold corpus WITHOUT its
+    /// agent database (the JSONL files as before a first boot), exec -> the
+    /// daemon's boot import has moved every corpus file into a fresh
+    /// `agent.db`. Report-only (no baseline).
+    ColdImport,
+    /// The same launch as cold-import, timed to the attach pill while the
+    /// import runs: whether launch stays responsive during the migration.
+    ColdImportReady,
 }
 
 /// Every bench knob for one scenario over one corpus.
@@ -73,10 +81,11 @@ pub struct BenchOptions {
     pub liveness_secs: u64,
 }
 
-/// The whole-suite driver: generates the cold and warm corpora, runs every
-/// scenario on the corpus state it needs (cold scenarios on `--cache
-/// cold`, warm-* on `--cache warm`), and writes one result JSON per
-/// scenario.
+/// The whole-suite driver: generates the cold and warm corpora with their
+/// pre-imported agent databases, runs every scenario on the corpus state it
+/// needs (cold scenarios on `--cache cold`, warm-* on `--cache warm`, each
+/// launch from the pristine database except cold-import's, which starts
+/// with none), and writes one result JSON per scenario.
 #[derive(Debug, Clone)]
 pub struct RunOptions {
     /// The release binary under test.
@@ -91,6 +100,9 @@ pub struct RunOptions {
     pub runs: usize,
     /// The per-run liveness deadline (seconds).
     pub liveness_secs: u64,
+    /// The `pa-perf` binary whose hidden import command builds each
+    /// corpus's agent database (the running `pa-perf`).
+    pub importer: PathBuf,
 }
 
 /// The measured outcome of one scenario over one corpus.
