@@ -597,12 +597,16 @@ async fn with_a_spill_store_thinned_results_page_out_behind_their_handle() {
 }
 
 /// The request path never waits on the spill write: with the store's writer
-/// hung on its first file, thinning returns at once, and its view is the one
-/// a working store gives (the handle is the content hash, not a store state).
+/// held at its first step, thinning returns while the writer has stored
+/// nothing, and its view is the one a working store gives (the handle is the
+/// content hash, not a store state).
 #[cfg(unix)]
 #[test]
 fn a_hanging_spill_writer_never_delays_the_thinned_view() {
-    use crate::kernel::spill::{content_id, SpillStore};
+    use crate::kernel::spill::SpillStore;
+    // A hang guard only, never a measure: thinning is CPU work alone, which a
+    // starved machine slows, and the writer stays held whatever it takes.
+    const HANG_GUARD: std::time::Duration = std::time::Duration::from_secs(120);
 
     let messages = history(20, 4_000);
     let working = tempfile::TempDir::new().expect("temp dir");
@@ -615,14 +619,12 @@ fn a_hanging_spill_writer_never_delays_the_thinned_view() {
     let hung = tempfile::TempDir::new().expect("temp dir");
     let spill_dir = hung.path().join("spill");
     std::fs::create_dir_all(&spill_dir).expect("spill dir");
-    // Opening a FIFO for writing blocks until a reader opens it: the writer
-    // thread's temp-file create for the first thinned result never returns.
-    let fifo = spill_dir.join(format!("{}.tmp", content_id(&result_text(&messages[2]))));
-    let status = pa_types::session_scope::std_command("mkfifo")
-        .arg(&fifo)
-        .status()
-        .expect("mkfifo");
-    assert!(status.success());
+    // The writer's first step for its first job loads the index. Opening a
+    // FIFO for reading blocks until a writer opens it, and reading it blocks
+    // while that end stays open: the writer is held there, before any spill
+    // file, for as long as this test wants.
+    let index = spill_dir.join("index.jsonl");
+    nix::unistd::mkfifo(&index, nix::sys::stat::Mode::S_IRWXU).expect("fifo");
     let store = SpillStore::for_session_dir(hung.path());
 
     // On its own thread, so a thinning that waited on the write fails this
@@ -633,7 +635,29 @@ fn a_hanging_spill_writer_never_delays_the_thinned_view() {
         let _ = sender.send(view);
     });
     let view = receiver
-        .recv_timeout(std::time::Duration::from_secs(2))
+        .recv_timeout(HANG_GUARD)
         .expect("thinning must not wait on the spill write");
-    assert_eq!(view, expected);
+
+    // With the view built, meet the writer at its index load: the open
+    // returns once the writer's own open is there, and nothing is stored.
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let held = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&index)
+            .expect("the writer's index load");
+        let stored: Vec<std::ffi::OsString> = std::fs::read_dir(&spill_dir)
+            .expect("spill dir")
+            .map(|entry| entry.expect("entry").file_name())
+            .filter(|name| name != "index.jsonl")
+            .collect();
+        // Never closed, so the writer stays parked in its read and touches
+        // nothing the temp dir's removal could race.
+        std::mem::forget(held);
+        let _ = sender.send(stored);
+    });
+    let stored_while_held = receiver
+        .recv_timeout(HANG_GUARD)
+        .expect("the writer reaches its index load");
+    assert_eq!((view, stored_while_held), (expected, Vec::new()));
 }
