@@ -274,8 +274,14 @@ impl ModelRegistry {
     }
 
     pub fn has_configured_auth(&self, model: &Model) -> bool {
-        self.auth.has_auth(&model.provider)
-            || self.has_configured_provider_request_auth(&model.provider)
+        self.has_provider_auth(&model.provider)
+    }
+
+    /// Whether `provider` has a credential or request auth configured
+    /// (`auth.json`, the environment, `models.json`): what a catalog fetch
+    /// never brings.
+    pub(super) fn has_provider_auth(&self, provider: &str) -> bool {
+        self.auth.has_auth(provider) || self.has_configured_provider_request_auth(provider)
     }
 
     /// The run-start auth refusal of a turn on `model` (TS

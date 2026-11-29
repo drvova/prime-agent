@@ -2,6 +2,10 @@
 //! session's saved model can be missing only because the boot's
 //! catalog/auth refresh has not settled. Without the wait the restore
 //! silently lands on the startup-chain default instead of the saved model.
+//! The wait is a catalog fetch (a network round trip a session's open
+//! waits on), so it is taken only when the fetch can bring the model: a
+//! saved model whose provider has no auth configured is not restorable
+//! whatever the catalog holds, and falls back at once.
 
 use std::time::Duration;
 
@@ -40,6 +44,13 @@ pub async fn find_session_model_with_readiness_wait(
     let direct = find_restorable(registry, provider, model_id);
     if direct.is_some() {
         return direct;
+    }
+    // Auth is read from disk, never fetched: a sign-in since the registry
+    // was made is picked up here, and without one no fetch can help.
+    registry.refresh();
+    let reloaded = find_restorable(registry, provider, model_id);
+    if reloaded.is_some() || !registry.has_provider_auth(provider) {
+        return reloaded;
     }
     let _ = tokio::time::timeout(
         Duration::from_millis(readiness_timeout_ms),

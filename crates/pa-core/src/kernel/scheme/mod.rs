@@ -481,9 +481,15 @@ struct ProvisionerState {
     on_unavailable_skills: Option<skills::UnavailableSchemeSkillsCallback>,
     on_started: Option<KernelStartObserver>,
     on_state_lost: Option<Arc<dyn Fn() + Send + Sync>>,
-    /// The session's engine once started; the async lock holds concurrent
-    /// `ensure` calls to one startup.
+    /// The session's engine once started. Held only to read or fill the
+    /// slot, never across a start: a read of the kernel's activity (the
+    /// dock's `list_kernel_bash`, the factory lane) answers at once while a
+    /// start is in flight, as of a kernel that is not running yet.
     session: tokio::sync::Mutex<Option<Arc<SessionEngine>>>,
+    /// Held for the whole of a start, and by `kill`: concurrent `ensure`
+    /// calls make one startup, and a kill waits for a start in flight so
+    /// the kernel it started is the one stopped.
+    starting: tokio::sync::Mutex<()>,
 }
 
 /// Owns one session's Scheme kernel: started on the first `ensure` from the
@@ -585,6 +591,7 @@ impl SchemeKernelProvisioner {
                 handlers,
                 environment,
                 session: tokio::sync::Mutex::new(None),
+                starting: tokio::sync::Mutex::new(()),
             }),
         }
     }
@@ -647,11 +654,9 @@ impl KernelProvisioner for SchemeKernelProvisioner {
             if signal.as_ref().is_some_and(AbortSignal::is_cancelled) {
                 return Err(anyhow!("Kernel start aborted"));
             }
-            let mut slot = state.session.lock().await;
-            if let Some(session) = slot.as_ref() {
-                return Ok(Box::new(SchemeKernel {
-                    session: Arc::clone(session),
-                }) as Box<dyn KernelExecutor>);
+            let _starting = state.starting.lock().await;
+            if let Some(session) = state.session.lock().await.clone() {
+                return Ok(Box::new(SchemeKernel { session }) as Box<dyn KernelExecutor>);
             }
             // The learned window's stored state loads while the engine starts.
             state.environment.cell_window.prime();
@@ -913,7 +918,7 @@ impl KernelProvisioner for SchemeKernelProvisioner {
                     }
                 }));
             }
-            *slot = Some(Arc::clone(&session));
+            *state.session.lock().await = Some(Arc::clone(&session));
             // The spare is spent: build the next session's.
             prewarm_scheme_kernel();
             Ok(Box::new(SchemeKernel { session }) as Box<dyn KernelExecutor>)
@@ -925,7 +930,9 @@ impl KernelProvisioner for SchemeKernelProvisioner {
         Box::pin(async move {
             // A cell still running holds its own reference: interrupt it so
             // the dropped engine stops instead of running on unobserved.
-            if let Some(session) = state.session.lock().await.take() {
+            let _starting = state.starting.lock().await;
+            let stopped = state.session.lock().await.take();
+            if let Some(session) = stopped {
                 session.cells.kill();
                 session.jobs.kill_all();
                 // The runs lived in this kernel: their loops end with it.

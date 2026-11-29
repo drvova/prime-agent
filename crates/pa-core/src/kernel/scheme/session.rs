@@ -158,8 +158,8 @@ impl SchemeKernelProvisioner {
             runtime.spawn(self.kill());
             return;
         }
-        // A start in flight holds the lock: its kernel ends with the
-        // provisioner's last reference instead.
+        // A start in flight has not filled the slot yet: its kernel ends
+        // with the provisioner's last reference instead.
         let session = self
             .state
             .session
@@ -178,7 +178,8 @@ impl SchemeKernelProvisioner {
     /// for the engine: `list` answers `{activities}`, `tail` the newest
     /// `lines` lines of one command's output as `{activityId, tail}`, and
     /// `kill` stops one as `{activityId, killed}`. An idle kernel is not
-    /// started for it.
+    /// started for it, and a start in flight (a session's early start) is
+    /// not waited for: until it is done the kernel is not running.
     ///
     /// # Errors
     ///
