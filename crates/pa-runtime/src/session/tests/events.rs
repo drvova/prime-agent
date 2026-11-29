@@ -472,7 +472,7 @@ async fn removing_a_timer_source_stops_it() {
         eval_cell("(event-define \"tick\" #f #:timer (hash 'every \"1h\"))"),
         eval_cell("(event-define \"tick\" #:kind \"subscription\" #:prompt \"Tick.\")"),
         { "text": "subscribed" },
-        eval_cell("(hash-ref (event-remove \"tick\") 'subscriptionsRemoved)"),
+        eval_cell("(hash-ref (event-define \"tick\" #:remove #t) 'subscriptionsRemoved)"),
         { "text": "removed" },
     ]))
     .await;
