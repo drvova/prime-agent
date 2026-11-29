@@ -46,7 +46,7 @@ pub(crate) use lifecycle::StatsUpdate;
 pub(crate) use model_picker::picker_viewport_rows;
 pub(crate) use model_picker::ModelCatalogUpdate;
 pub(crate) use model_picker::ThinkingCycleNote;
-pub(crate) use notes::TakeoverMoment;
+pub(crate) use notes::{AnthropicWarningMarker, TakeoverMoment};
 use panels::pop_superseded_attempt_row;
 pub(crate) use panels::ActivityUpdates;
 use prompt::PromptOrder;
@@ -239,10 +239,14 @@ pub(crate) struct SessionUi {
     /// `anthropicSubscriptionWarningShown`): this VIEW's own
     /// once-per-instance gate. The once-per-SESSION-lifecycle gate (the
     /// operator 2026-09-29 fix for the every-open re-warn) is the
-    /// daemon-side marker read through `get_state` — see
+    /// daemon-side marker — see [`AnthropicWarningMarker`],
     /// [`Self::anthropic_warning_already_shown`] and
     /// [`Self::mark_anthropic_warning_shown`].
     anthropic_subscription_warning_shown: bool,
+    /// The session's persisted marker as the last attach snapshot reported it
+    /// (`summary.anthropicWarningShown`; `false` when the field is absent, so the
+    /// gate fails open): the startup check reads it instead of a `get_state`.
+    attached_anthropic_warning_shown: bool,
     /// The in-flight `mark_anthropic_warning_shown` fire-and-forget: set
     /// when the mark task is spawned, cleared by the task itself at its
     /// end (ack, error, or bound) — the headless exit gate reads it so a
@@ -644,25 +648,6 @@ impl SessionUi {
         self.session_name
             .clone()
             .unwrap_or_else(|| crate::chrome::display_name(&self.cwd.to_string_lossy()))
-    }
-
-    pub(crate) async fn current_model_provider(&mut self) -> Option<String> {
-        let state = self
-            .bounded_request(
-                Duration::from_millis(UI_REQUEST_TIMEOUT_MS),
-                DaemonCommand::GetState {
-                    id: None,
-                    active_session_id: self.active_session_id.clone(),
-                    rest: Map::default(),
-                },
-            )
-            .await
-            .ok()?;
-        state
-            .get("model")?
-            .get("provider")?
-            .as_str()
-            .map(str::to_string)
     }
 
     async fn bounded_request(&self, timeout: Duration, command: DaemonCommand) -> Result<Value> {
