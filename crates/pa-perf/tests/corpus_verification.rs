@@ -9,7 +9,13 @@ use std::path::Path;
 use pa_core::session::manager::load_entries_from_file;
 use pa_core::session::parse_session_entries;
 use pa_core::session_engine::rlm_ledger::RlmSpawnLedger;
-use pa_perf::corpus::{generate, CacheMode, CorpusOptions, Profile};
+use pa_perf::corpus::{build, generate, CacheMode, CorpusOptions, Profile};
+
+/// The pa-perf binary, whose hidden import command builds a corpus's agent
+/// database.
+fn importer() -> &'static Path {
+    Path::new(env!("CARGO_BIN_EXE_pa-perf"))
+}
 
 fn tiny(profile: Profile, out: &Path) -> CorpusOptions {
     CorpusOptions {
@@ -266,7 +272,7 @@ fn the_warm_pass_writes_product_sidecars() {
     let dir = tempfile::tempdir().expect("temp dir");
     let mut options = tiny(Profile::Small, dir.path());
     options.cache = CacheMode::Warm;
-    let manifest = generate(&options).expect("generate");
+    let manifest = build(&options, importer()).expect("build");
     let sidecars = manifest
         .files
         .iter()
@@ -277,6 +283,47 @@ fn the_warm_pass_writes_product_sidecars() {
         options.sessions + options.archive,
         "every openable session gained a window-cache sidecar"
     );
+}
+
+/// The corpus's agent database is the product's own boot import of it: every
+/// transcript in the session trees is held in the snapshot (read back with
+/// the original gone), and every original it moved is recorded read-only.
+#[test]
+fn the_agent_database_holds_every_transcript_the_import_moved() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let options = tiny(Profile::Small, dir.path());
+    let manifest = build(&options, importer()).expect("build");
+    let agent_db = manifest.agent_db.expect("the pre-imported database");
+    assert!(!manifest.paths.agent_dir.join("agent.db").exists());
+    let transcripts: Vec<std::path::PathBuf> = manifest
+        .files
+        .iter()
+        .map(std::path::PathBuf::from)
+        .filter(|file| {
+            file.extension().is_some_and(|ext| ext == "jsonl")
+                && [&manifest.paths.sessions_dir, &manifest.paths.archive_dir]
+                    .iter()
+                    .any(|tree| file.parent() == Some(tree.as_path()))
+        })
+        .collect();
+    let moved: HashSet<&std::path::PathBuf> = agent_db.imported.iter().collect();
+    let database =
+        pa_core::session::store::open_database(&agent_db.snapshot[0]).expect("open the snapshot");
+    for transcript in &transcripts {
+        assert!(moved.contains(transcript), "not imported: {transcript:?}");
+        assert!(std::fs::metadata(transcript)
+            .unwrap()
+            .permissions()
+            .readonly());
+        let original = std::fs::read(transcript).expect("the original");
+        std::fs::remove_file(transcript).expect("remove the original");
+        assert_eq!(
+            database.read(transcript).expect("held in the database"),
+            original,
+            "{transcript:?}"
+        );
+    }
+    assert_eq!(transcripts.len(), options.sessions + options.archive);
 }
 
 /// The switch-b row is the ONLY session the switch query can match. The
