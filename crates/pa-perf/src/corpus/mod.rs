@@ -192,8 +192,8 @@ pub struct ManifestMarkers {
     pub roster_inactive: usize,
     /// The session-switch search query (uniquely matches the switch-b row).
     pub switch_query: String,
-    /// The switch-b row's rendered name (the picker paints it fully on the
-    /// empty-picker -> hit transition; the echoed query does not contain it).
+    /// The switch-b row's rendered name: the filtered picker's one row, read
+    /// from the screen model (the echoed query does not contain it).
     pub switch_row: String,
     /// The @-completion target file name under the project dir.
     pub at_file: String,
