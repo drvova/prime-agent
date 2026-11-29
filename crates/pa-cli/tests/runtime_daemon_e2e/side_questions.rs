@@ -9,8 +9,8 @@
 //! leave the same `/better` learning on disk. The expectations are the old
 //! daemon's `supervisor_e2e` side-question test's, on the faux provider.
 //!
-//! The old daemon's side is frozen: its answers are read from a golden
-//! ([`super::old_reference`]).
+//! The old daemon's answers, recorded before it was deleted, are the
+//! reference: a golden holds them ([`super::daemon_golden`]).
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use pa_types::daemon::DaemonCommand;
 use serde_json::{json, Value};
 
-use super::old_reference::OldReference;
+use super::daemon_golden::DaemonGolden;
 use super::switches::read_as_the_tui_does;
 use super::turns::Attached;
 use super::Bed;
@@ -211,9 +211,9 @@ async fn runtime_record(bed: &Bed) -> Recorded {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn side_runs_answer_and_stream_as_the_old_daemons_do() {
-    let old_bed = Bed::new();
-    let old: Recorded = OldReference::open("side_runs", &old_bed).take("record");
+async fn side_runs_answer_and_stream_as_their_golden() {
+    let golden = DaemonGolden::open("side_runs", &Bed::new());
+    let old: Recorded = golden.take("record");
     let runtime = runtime_record(&Bed::new()).await;
 
     let answered =
@@ -260,5 +260,5 @@ async fn side_runs_answer_and_stream_as_the_old_daemons_do() {
         )
     );
     assert!(old.learning["estimate"].is_object(), "{}", old.learning);
-    assert_eq!(runtime, old);
+    golden.check("record", &runtime);
 }

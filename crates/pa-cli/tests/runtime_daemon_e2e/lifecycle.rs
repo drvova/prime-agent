@@ -16,8 +16,8 @@
 //!
 //! Each daemon runs on a bed of its own.
 //!
-//! The old daemon's side is frozen: its answers are read from a golden
-//! ([`super::old_reference`]).
+//! The old daemon's answers, recorded before it was deleted, are the
+//! reference: a golden holds them ([`super::daemon_golden`]).
 
 use std::os::unix::net::UnixStream;
 use std::path::Path;
@@ -31,7 +31,7 @@ use pa_types::event_log::TopicFilter;
 use pa_types::wire2::{ClientFrame, ServerFrame, Since};
 use serde_json::{json, Value};
 
-use super::old_reference::OldReference;
+use super::daemon_golden::DaemonGolden;
 use super::switches::read_as_the_tui_does;
 use super::turns::{cell, Attached};
 use super::{turn_rows, Bed, Client, Daemon, FRAME_WAIT};
@@ -173,11 +173,11 @@ async fn runtime_stop(bed: &Bed, stop: Stop) -> Stopped {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_stop_answers_tells_every_client_and_exits_as_on_the_old_daemon() {
+async fn a_stop_answers_tells_every_client_and_exits_as_its_golden() {
     let mut seen = Vec::new();
-    let reference = OldReference::open("daemon_stop", &Bed::new());
+    let golden = DaemonGolden::open("daemon_stop", &Bed::new());
     for stop in [Stop::Shutdown, Stop::Signal] {
-        let old: Stopped = reference.take(&format!("{stop:?}"));
+        let old: Stopped = golden.take(&format!("{stop:?}"));
         let runtime = runtime_stop(&Bed::new(), stop).await;
         seen.push((stop, old, runtime));
     }
@@ -201,10 +201,8 @@ async fn a_stop_answers_tells_every_client_and_exits_as_on_the_old_daemon() {
             &stopped(vec![closing.clone()]),
         )
     );
-    assert_eq!(
-        (runtime_shutdown, runtime_signal),
-        (old_shutdown, old_signal)
-    );
+    golden.check(&format!("{:?}", Stop::Shutdown), &runtime_shutdown);
+    golden.check(&format!("{:?}", Stop::Signal), &runtime_signal);
 }
 
 /// The turn the restart cuts off: its cell touches `started`, then waits on

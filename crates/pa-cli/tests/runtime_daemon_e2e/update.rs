@@ -16,8 +16,8 @@
 //!
 //! Each daemon runs on a bed of its own.
 //!
-//! The old daemon's side is frozen: its answers are read from a golden
-//! ([`super::old_reference`]).
+//! The old daemon's answers, recorded before it was deleted, are the
+//! reference: a golden holds them ([`super::daemon_golden`]).
 
 use std::path::Path;
 
@@ -28,8 +28,8 @@ use serde_json::{json, Value};
 
 use pa_core::session::revival::UPDATE_RESTART_CONTINUATION_PROMPT;
 
+use super::daemon_golden::DaemonGolden;
 use super::lifecycle::{await_started, closing_follower, cut_off_turn, exit_code};
-use super::old_reference::OldReference;
 use super::switches::read_as_the_tui_does;
 use super::turns::Attached;
 use super::{Bed, Client, FRAME_WAIT};
@@ -355,8 +355,9 @@ async fn runtime_update(bed: &Bed) -> Updated {
 /// the runtime daemon: the same responses, refusals, closing, roster, restore
 /// status and continued turn.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_prepare_commit_and_restore_answer_and_continue_as_on_the_old_daemon() {
-    let old: Updated = OldReference::open("update_restart", &Bed::new()).take("update");
+async fn a_prepare_commit_and_restore_answer_and_continue_as_their_golden() {
+    let golden = DaemonGolden::open("update_restart", &Bed::new());
+    let old: Updated = golden.take("update");
     let runtime = runtime_update(&Bed::new()).await;
     let response = |command: &str, data: Value| json!({ "type": "response", "command": command, "success": true, "data": data });
     let prepared = json!({ "updateId": UPDATE, "state": "prepared", "acceptedAt": "<time>",
@@ -423,5 +424,5 @@ async fn a_prepare_commit_and_restore_answer_and_continue_as_on_the_old_daemon()
         },
         "the old daemon's own expectations"
     );
-    assert_eq!(runtime, old);
+    golden.check("update", &runtime);
 }

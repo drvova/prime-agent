@@ -16,8 +16,8 @@
 //! Every daemon runs offline (`PI_OFFLINE=1`) on real engines: the faux
 //! script would hide the model and key a create chooses.
 //!
-//! The old daemon's side is frozen: its answers are read from a golden
-//! ([`super::old_reference`]).
+//! The old daemon's answers, recorded before it was deleted, are the
+//! reference: a golden holds them ([`super::daemon_golden`]).
 
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
@@ -27,7 +27,7 @@ use pa_types::daemon::DaemonCommand;
 use pa_types::wire2::{ClientFrame, Since};
 use serde_json::{json, Value};
 
-use super::old_reference::OldReference;
+use super::daemon_golden::DaemonGolden;
 use super::switches::read_as_the_tui_does;
 use super::{Bed, Client, Daemon};
 
@@ -373,11 +373,12 @@ fn written_under(dir: &Path, needle: &[u8]) -> Vec<PathBuf> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_tui_create_builds_on_the_runtime_daemon_what_it_builds_on_the_old_daemon() {
+async fn a_tui_create_builds_on_the_runtime_daemon_what_its_golden_holds() {
     let runtime_bed = Bed::new();
     let (runtime_origin, runtime_bearers) = completions();
     seed(&runtime_bed, &runtime_origin);
-    let old: Vec<Value> = OldReference::open("tui_create", &Bed::new()).take("builds");
+    let golden = DaemonGolden::open("tui_create", &runtime_bed);
+    let old: Vec<Value> = golden.take("builds");
     let runtime = runtime_builds(&runtime_bed, &runtime_bearers).await;
     let pin = json!({ "provider": "openai", "id": "c_00000000e2e0work", "label": "work" });
     // The variants do what they say on the old daemon.
@@ -419,6 +420,7 @@ async fn a_tui_create_builds_on_the_runtime_daemon_what_it_builds_on_the_old_dae
     for (index, (old, runtime)) in old.iter().zip(&runtime).enumerate() {
         assert_eq!(runtime, old, "create {index}: {}", sent[index]);
     }
+    golden.check("builds", &runtime);
     // Its stores, its log and its transcripts included.
     let database = pa_core::session::store::database_path(&runtime_bed.agent_dir());
     let mut written = written_under(runtime_bed.dir.path(), b"key-given");
