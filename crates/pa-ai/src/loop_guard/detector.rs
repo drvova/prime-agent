@@ -48,6 +48,22 @@ fn fnv1a(seed: u64, bytes: &[u8]) -> u64 {
     hash
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The bytes the detectors on this thread have read, compared or moved: a measure of their
+    /// work that does not depend on how the thread is scheduled.
+    pub(super) static WORK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Count `steps` bytes read, compared or moved toward [`WORK`].
+#[cfg(test)]
+fn tally(steps: usize) {
+    WORK.with(|work| work.set(work.get() + steps));
+}
+
+#[cfg(not(test))]
+fn tally(_steps: usize) {}
+
 /// Bytes of the stream's tail the exact-cycle check scans.
 const TAIL_WINDOW: usize = 4096;
 /// The longest exact cycle considered, in bytes.
@@ -137,7 +153,9 @@ impl LoopDetector {
             return None;
         }
         self.tail.extend_from_slice(delta.as_bytes());
+        tally(delta.len());
         if self.tail.len() > 2 * TAIL_WINDOW {
+            tally(self.tail.len());
             self.tail.drain(..self.tail.len() - TAIL_WINDOW);
         }
         // At a bounded cadence: a scan per token-sized delta would be quadratic.
@@ -203,6 +221,7 @@ impl LoopDetector {
             while i + zi < n && text[last - zi] == text[last - i - zi] {
                 zi += 1;
             }
+            tally(zi + 1);
             z[i] = zi;
             if i + zi > right + 1 {
                 left = i;
@@ -216,6 +235,7 @@ impl LoopDetector {
                 continue;
             }
             let unit = &text[n - len..];
+            tally(len);
             let data = unit.iter().all(|byte| {
                 byte.is_ascii_hexdigit()
                     || byte.is_ascii_whitespace()
@@ -246,6 +266,7 @@ impl LoopDetector {
     /// the pending text is scanned once per byte.
     fn take_paragraph(&mut self) -> Option<String> {
         let bytes = self.pending.as_bytes();
+        tally(bytes.len() - self.scan_from);
         let mut index = self.scan_from;
         let mut resume = bytes.len();
         while index < bytes.len() {
@@ -263,6 +284,7 @@ impl LoopDetector {
             }
             if let Some(end) = last_newline {
                 let paragraph = self.pending[..index].to_string();
+                tally(self.pending.len());
                 self.pending.drain(..=end);
                 self.scan_from = 0;
                 return Some(paragraph);
@@ -281,6 +303,7 @@ impl LoopDetector {
                 cut -= 1;
             }
             let paragraph = self.pending[..cut].to_string();
+            tally(self.pending.len());
             self.pending.drain(..cut);
             self.scan_from = 0;
             return Some(paragraph);
@@ -306,6 +329,7 @@ impl LoopDetector {
     }
 
     fn judge_segment(&mut self, raw: &str) -> Option<String> {
+        tally(raw.len());
         let segment = raw
             .lines()
             .filter(|line| !is_structured_line(line))
@@ -347,6 +371,11 @@ impl LoopDetector {
                 })
                 .collect()
         };
+        tally(
+            trigrams.len() * self.trigrams.len()
+                + words.len() * (1 + self.words.len())
+                + segment.len() * (1 + self.anchors.len()),
+        );
         // Near-duplicates: the same paragraph with cosmetic drift, at a word-trigram Jaccard of
         // 4/5 or more.
         let cluster = 1 + self

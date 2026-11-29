@@ -316,9 +316,9 @@ async fn a_runaway_stream_is_cut_early_through_the_stream_entry() {
     );
 }
 
-/// The detector is pure CPU on the streaming path and O(n) amortized: 4x the bytes costs about
-/// 4x the time (a quadratic scan would cost 16x). Measured relative to itself, so the budget
-/// holds on any machine and build profile.
+/// The detector is O(n) amortized: 4x the bytes costs about 4x the work (a quadratic scan would
+/// cost 16x). Work is the bytes the detectors read, compared or moved (`detector::WORK`), so the
+/// bound holds however the thread is scheduled.
 #[test]
 fn the_detector_stays_linear_over_a_megabyte_stream() {
     /// Varied prose: words drawn from a large pool by an LCG, so no paragraph repeats another.
@@ -342,30 +342,25 @@ fn the_detector_stays_linear_over_a_megabyte_stream() {
         }
         text
     }
-    fn time_guard(level: LoopGuardLevel, text: &str) -> std::time::Duration {
+    fn work(level: LoopGuardLevel, text: &str) -> usize {
         let mut guard = StreamLoopGuard::new(level).unwrap();
-        let events: Vec<AssistantMessageEvent> = text
-            .as_bytes()
-            .chunks(16)
-            .map(|chunk| text_delta(std::str::from_utf8(chunk).unwrap()))
-            .collect();
-        let started = std::time::Instant::now();
-        for event in &events {
-            assert_eq!(guard.observe(event), None);
+        let before = detector::WORK.with(std::cell::Cell::get);
+        for chunk in text.as_bytes().chunks(16) {
+            assert_eq!(
+                guard.observe(&text_delta(std::str::from_utf8(chunk).unwrap())),
+                None
+            );
         }
-        started.elapsed()
+        detector::WORK.with(std::cell::Cell::get) - before
     }
     let quarter = benign_stream(256 * 1024);
     let full = benign_stream(1024 * 1024);
     for level in [LoopGuardLevel::Exact, LoopGuardLevel::Semantic] {
-        // Warm up the allocator and regex caches, then take the best of three for each size.
-        let _ = time_guard(level, &quarter);
-        let best = |text: &str| (0..3).map(|_| time_guard(level, text)).min().unwrap();
-        let (small, large) = (best(&quarter), best(&full));
-        eprintln!("loop guard measurement ({level:?}): 256 KiB in {small:?}, 1 MiB in {large:?}");
+        let (small, large) = (work(level, &quarter), work(level, &full));
+        eprintln!("loop guard measurement ({level:?}): 256 KiB in {small} steps, 1 MiB in {large}");
         assert!(
-            large < small * 8,
-            "4x the stream must cost well under 16x the time at {level:?}: {small:?} -> {large:?}"
+            large * 4 < small * 18,
+            "4x the stream must cost about 4x the work, not 16x, at {level:?}: {small} -> {large}"
         );
     }
 }
