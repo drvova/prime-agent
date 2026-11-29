@@ -31,6 +31,20 @@ enum Command {
     /// Aggregate a directory of trial records (cost and time per task and
     /// per pass, with 95% task-bootstrap intervals) as JSON.
     Trials(TrialsArgs),
+    /// The child process that builds a generated corpus's agent database
+    /// (`corpus` and `run` start it; not for direct use).
+    #[command(name = corpus::IMPORT_COMMAND, hide = true)]
+    ImportAgentDb(ImportAgentDbArgs),
+}
+
+#[derive(clap::Args)]
+struct ImportAgentDbArgs {
+    /// The generated corpus root (holds corpus.json).
+    #[arg(long)]
+    corpus: PathBuf,
+    /// Write the window-cache sidecars after the import.
+    #[arg(long, value_enum)]
+    cache: CacheMode,
 }
 
 #[derive(clap::Args)]
@@ -106,7 +120,8 @@ struct CorpusArgs {
     /// Write the per-session artifact partitions.
     #[arg(long, default_value_t = true)]
     artifacts: bool,
-    /// Write the window-cache sidecars via the product's window-store open.
+    /// Write the window-cache sidecars via the product's window-store open
+    /// (after the agent database is imported).
     #[arg(long, value_enum, default_value_t = CacheMode::Cold)]
     cache: CacheMode,
 }
@@ -174,6 +189,7 @@ fn main() -> anyhow::Result<()> {
         Command::Bench(args) => bench_command(args),
         Command::Run(args) => run_command(args),
         Command::Report(args) => report_command(&args),
+        Command::ImportAgentDb(args) => corpus::run_import(&args.corpus, args.cache),
         Command::SessionMetrics(args) => {
             let runs = pa_core::session_engine::run_metrics::transcript_run_metrics(
                 &std::fs::read_to_string(&args.session)?,
@@ -251,7 +267,7 @@ fn corpus_command(args: CorpusArgs) -> anyhow::Result<()> {
     }
     options.artifacts = args.artifacts;
     options.cache = args.cache;
-    let manifest = corpus::generate(&options)?;
+    let manifest = corpus::build(&options, &std::env::current_exe()?)?;
     println!(
         "corpus: profile={} sessions={} rows={} total_rows={} child_sessions={} archive={} cache={}",
         report::profile_key(options.profile),
@@ -296,6 +312,7 @@ fn run_command(args: RunArgs) -> anyhow::Result<()> {
         seed: args.seed,
         runs: args.runs,
         liveness_secs: args.liveness_secs,
+        importer: std::env::current_exe()?,
     };
     pa_perf::bench::run_suite(&options)?;
     Ok(())

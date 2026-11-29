@@ -1,10 +1,15 @@
 //! The deterministic corpus generator: one `generate` pass writes the full
 //! agent-state layout under an isolated `--out` dir and returns the manifest
-//! the bench harness needles read.
+//! the bench harness needles read; [`build`] then adds the agent database
+//! the product's boot import makes of it (`agent_db`).
 
+mod agent_db;
 pub(crate) mod artifacts;
 pub(crate) mod rows;
 
+#[cfg(unix)]
+pub(crate) use agent_db::import;
+pub use agent_db::{build, run_import, AgentDb, IMPORT_COMMAND};
 pub use rows::ORDINAL_PREFIX;
 
 use std::path::{Path, PathBuf};
@@ -60,7 +65,7 @@ impl Profile {
 }
 
 /// Whether the warm-up pass runs the product's window-store open over the
-/// generated session files (writing their window-cache sidecars).
+/// imported session transcripts (writing their window-cache sidecars).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ValueEnum)]
 #[serde(rename_all = "lowercase")]
 pub enum CacheMode {
@@ -132,6 +137,10 @@ const MTIME_STEP_MS: u64 = 720_000;
 /// The header-timestamp hour step (a session's rows spread over an hour).
 const HOUR_MS: u64 = 3_600_000;
 
+/// The manifest schema [`generate`] writes (2: the pre-imported agent
+/// database, [`Manifest::agent_db`]).
+const MANIFEST_SCHEMA: u32 = 2;
+
 /// The corpus manifest: what the bench reads (needles are DATA, never
 /// layout-position), and the file-set baseline the per-run restore uses.
 #[derive(Debug, Serialize, Deserialize)]
@@ -145,6 +154,10 @@ pub struct Manifest {
     /// the bench deletes anything else the product wrote between runs).
     pub files: Vec<String>,
     pub markers: ManifestMarkers,
+    /// The pre-imported agent database ([`build`]); `None` for a corpus
+    /// [`generate`] wrote alone, or one an earlier pa-perf generated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_db: Option<AgentDb>,
 }
 
 /// The corpus's on-disk anchor paths (absolute, canonical).
@@ -390,16 +403,8 @@ pub fn generate(options: &CorpusOptions) -> anyhow::Result<Manifest> {
         set_mtime(&file, start + HOUR_MS)?;
     }
 
-    // The warm-up pass: the product's own window-store open writes the
-    // window-cache sidecars (the info-cache sidecar has no product writer
-    // outside a worker lease release; the bench measures that warmth via
-    // the daemon's own process cache — see README).
-    if options.cache == CacheMode::Warm {
-        warm_sidecars(&sessions_dir, &archive_dir)?;
-    }
-
     let manifest = Manifest {
-        schema: 1,
+        schema: MANIFEST_SCHEMA,
         profile: options.profile,
         seed: options.seed,
         paths: ManifestPaths {
@@ -433,6 +438,7 @@ pub fn generate(options: &CorpusOptions) -> anyhow::Result<Manifest> {
             switch_row: "switch target zqmark".to_string(),
             at_file,
         },
+        agent_db: None,
     };
     std::fs::write(
         out.join("corpus.json"),
@@ -443,6 +449,8 @@ pub fn generate(options: &CorpusOptions) -> anyhow::Result<Manifest> {
 
 /// Replace only a prior corpus owned by this suite; arbitrary populated output
 /// remains an error. `remove_dir_all` does not follow nested directory symlinks.
+/// The new corpus is generated alone: the caller imports its agent database
+/// ([`agent_db::import`]).
 #[cfg(any(unix, test))]
 pub(crate) fn regenerate_for_suite(options: &CorpusOptions) -> anyhow::Result<Manifest> {
     anyhow::ensure!(
@@ -463,7 +471,7 @@ pub(crate) fn regenerate_for_suite(options: &CorpusOptions) -> anyhow::Result<Ma
             serde_json::from_slice(&std::fs::read(canonical.join("corpus.json"))?)
                 .context("refuse to replace output without a corpus manifest")?;
         anyhow::ensure!(
-            manifest.schema == 1
+            matches!(manifest.schema, 1 | MANIFEST_SCHEMA)
                 && manifest.paths.manifest_file == canonical.join("corpus.json")
                 && manifest.paths.agent_dir == canonical.join("agent")
                 && manifest.paths.project_dir == canonical.join("project"),
@@ -545,6 +553,11 @@ fn count_rows(path: &Path) -> usize {
     })
 }
 
+/// The warm-up pass: the product's own window-store open writes the
+/// window-cache sidecars (the info-cache sidecar has no product writer
+/// outside a worker lease release; the bench measures that warmth via the
+/// daemon's own process cache — see README). Run in the import's process,
+/// after the import, so each sidecar certifies the database's transcript.
 fn warm_sidecars(sessions_dir: &Path, archive_dir: &Path) -> anyhow::Result<()> {
     for dir in [sessions_dir, archive_dir] {
         for entry in std::fs::read_dir(dir)? {
