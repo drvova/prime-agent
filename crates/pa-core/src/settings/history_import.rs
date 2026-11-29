@@ -82,7 +82,8 @@ pub enum HistoryImportCheck {
     Pending(HistoryImportPlan),
 }
 
-/// One import, planned: what it will copy. Holds the import lock.
+/// One import, planned: what it will copy. Holds the import lock until it
+/// is dropped.
 #[derive(Debug)]
 pub struct HistoryImportPlan {
     source: PathBuf,
@@ -91,7 +92,16 @@ pub struct HistoryImportPlan {
     config: Vec<&'static str>,
     chats: usize,
     bytes: u64,
-    _lock: std::fs::File,
+    lock: std::fs::File,
+}
+
+impl Drop for HistoryImportPlan {
+    fn drop(&mut self) {
+        // Released explicitly: a child another thread is spawning holds a
+        // copy of the lock's handle until its exec, and closing only ours
+        // would keep the import locked (`Busy`) until then.
+        let _ = crate::platform::unlock_file(&self.lock);
+    }
 }
 
 /// What a finished import did.
@@ -277,7 +287,7 @@ pub fn plan_official_history_import(
         config,
         chats,
         bytes,
-        _lock: lock,
+        lock,
     }))
 }
 

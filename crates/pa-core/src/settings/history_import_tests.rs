@@ -315,3 +315,19 @@ fn only_a_distribution_builds_own_dir_imports_and_the_marker_gates_it() {
     let again = pending(home.path(), HistoryImportRun::Again);
     assert_eq!(again.chats(), 4);
 }
+
+/// A dropped plan frees the import at once, even while a copy of its lock's
+/// handle lives on: the copy a child takes from its spawning process holds
+/// it until the child's exec, so a lock left to its handles' closing reads
+/// `Busy` to the next run while any thread of the process spawns a program.
+#[test]
+fn a_dropped_plan_frees_the_import_while_a_copy_of_its_handle_lives() {
+    let home = tempfile::tempdir().unwrap();
+    official_dir(home.path());
+    let plan = pending(home.path(), HistoryImportRun::Once);
+    let inherited = plan.lock.try_clone().unwrap();
+    drop(plan);
+
+    pending(home.path(), HistoryImportRun::Once);
+    drop(inherited);
+}
