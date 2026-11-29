@@ -725,6 +725,18 @@ fn roster_settled(screen: &str, expected: usize) -> bool {
     roster_counts(screen).is_some_and(|(loaded, unloaded)| loaded + unloaded == expected)
 }
 
+/// The agents-view search has applied `query`: the prompt echoes all of it
+/// and the ranked picker lists one session row, the one naming `row`.
+fn picker_filtered(screen: &str, query: &str, row: &str) -> bool {
+    let echoed = screen
+        .lines()
+        .any(|line| line.trim().strip_prefix('>').map(str::trim) == Some(query));
+    let mut rows = screen
+        .lines()
+        .filter(|line| line.trim_start().starts_with('•'));
+    echoed && rows.next().is_some_and(|line| line.contains(row)) && rows.next().is_none()
+}
+
 fn wait_roster(ctx: &RunCtx, child: &mut PtyChild, expected: usize) -> anyhow::Result<Instant> {
     child.wait_screen(
         "the agents view roster",
@@ -746,14 +758,16 @@ fn switch_to_target_b(ctx: &RunCtx, child: &mut PtyChild) -> anyhow::Result<Meas
     // session A renders as one IDLE row, so the settled roster counts the
     // remaining sessions.
     wait_roster(ctx, child, ctx.manifest.markers.roster_inactive - 1)?;
-    child.write(ctx.manifest.markers.switch_query.as_bytes())?;
-    // The echoed query does not contain the row's "switch" prefix, so this
-    // needle is the picker's result row, not the echo.
-    child.wait_from(
-        child.mark(),
-        ctx.manifest.markers.switch_row.as_bytes(),
+    let markers = &ctx.manifest.markers;
+    child.write(markers.switch_query.as_bytes())?;
+    // The picker is cell-diffed: a keystroke the TUI paints on its own can
+    // leave switch-b's row on cells that already read "switch target ", so
+    // the stream then carries only the changed tail. The screen model sees
+    // the filtered picker whatever the frames were.
+    child.wait_screen(
         "the switch-b picker row",
         Instant::now() + ctx.liveness,
+        |screen| picker_filtered(screen, &markers.switch_query, &markers.switch_row),
     )?;
     let mark = child.mark();
     let started = Instant::now();
@@ -1757,6 +1771,37 @@ mod tests {
             elapsed < Duration::from_secs(7),
             "hello blocked for {elapsed:?}"
         );
+    }
+
+    /// A loaded run's picker (2 failed launches in 220 on the small corpus
+    /// under a CPU hog), its bytes as the TUI wrote them: ratatui skips the
+    /// cells a frame leaves unchanged, blanks included, so switch-b's row
+    /// first lands as words between cursor moves, and the `z` frame that
+    /// filters switch-a out writes only "zqmark" over the selected row that
+    /// already read "switch target ". The stream never carries the row's
+    /// name whole (the old byte needle timed out); the screen shows the
+    /// filtered picker.
+    #[test]
+    fn the_filtered_picker_is_read_from_the_screen_not_the_diffed_stream() {
+        let query = "target zqmark";
+        let row = "switch target zqmark";
+        let two_hits = "\x1b[2J\x1b[10;1H >  target\
+            \x1b[14;1H\x1b[48;5;236m\u{2022} switch target a   kimi-k3.1-pro:medium\
+            \x1b[15;1H\x1b[49m\u{2022}\x1b[15;3Hswitch\x1b[15;10Htarget\x1b[15;17Hzqmark";
+        let one_hit = "\x1b[10;11H zqmark\x1b[14;17H\x1b[48;5;236mzqmark   glm-5.2:high      \
+            \x1b[15;1H\x1b[49m \x1b[15;3H      \x1b[15;10H      \x1b[15;17H      ";
+        let mut terminal = vt100::Parser::new(36, 120, 0);
+        terminal.process(two_hits.as_bytes());
+        let before = terminal.screen().contents();
+        assert!(!picker_filtered(&before, query, row), "{before}");
+        terminal.process(one_hit.as_bytes());
+        let after = terminal.screen().contents();
+        assert!(!format!("{two_hits}{one_hit}").contains(row));
+        assert!(picker_filtered(&after, query, row), "{after}");
+        // The roster before any keystroke lists the row under the placeholder.
+        let unfiltered = " >   Search sessions\n\nIdle (1)\n\u{2022} switch target a\n\
+            Inactive (2)\n\u{2022} switch target zqmark\n\u{2022} huge corpus session";
+        assert!(!picker_filtered(unfiltered, query, row));
     }
 
     #[test]
