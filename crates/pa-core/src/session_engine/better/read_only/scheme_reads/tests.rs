@@ -49,6 +49,24 @@ fn a_cell_of_literal_reader_calls_parses_to_its_calls() {
     );
 }
 
+/// The keyword form parses to the same calls as the options hash it replaces.
+#[test]
+fn a_cell_of_keyword_reader_calls_parses_to_the_calls_of_its_hash_form() {
+    assert_eq!(
+        parse_eval_cell(
+            "(displayln (hash-ref (fs-read \"src/lib.rs\" #:start 1 #:end 40) 'text))\n\
+             (fs-grep \"fn \\\\w+\" #:path \"src\" #:glob (list \"*.rs\" \"!target/**\")\n  #:case \"smart\" #:word #t)\n\
+             [fs-find #:kind \"file\" #:max-depth 2] (fs-find #:glob \"**/*.toml\") (display (fs-symbol \"parse\"))",
+        ),
+        Ok(parse_eval_cell(
+            "(displayln (hash-ref (fs-read \"src/lib.rs\" (hash 'start 1 'end 40)) 'text))\n\
+             (fs-grep \"fn \\\\w+\" (hash 'path \"src\" 'glob (list \"*.rs\" \"!target/**\")\n  'case \"smart\" 'word #t))\n\
+             [fs-find (hash 'kind \"file\" 'max-depth 2)] (fs-find (hash 'glob \"**/*.toml\")) (display (fs-symbol \"parse\"))",
+        )
+        .expect("the hash form parses"))
+    );
+}
+
 #[test]
 fn anything_but_a_literal_reader_call_is_refused() {
     const SHAPE: &str = "each form must be one fs-read/fs-grep/fs-find/fs-symbol call";
@@ -76,7 +94,20 @@ fn anything_but_a_literal_reader_call_is_refused() {
         ),
         (
             "(fs-read \"a\" options)",
-            "fs-read: options are one `(hash 'name value ...)`".to_string(),
+            "fs-read: options are keywords, `#:name value ...`".to_string(),
+        ),
+        (
+            "(fs-read \"a\" #:start (bash \"echo 1\"))",
+            "only literal arguments are accepted, and a list is `(list ...)`".to_string(),
+        ),
+        (
+            "(fs-read \"a\" #:start)",
+            "fs-read: an option has no value".to_string(),
+        ),
+        (
+            "(fs-read \"a\" (hash 'start 1) #:end 2)",
+            "fs-read: options are given both as a hash and as keywords: pass them all as keywords"
+                .to_string(),
         ),
         (
             "(fs-read \"a\" (hash \"start\" 1))",

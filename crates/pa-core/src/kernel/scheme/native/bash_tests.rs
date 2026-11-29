@@ -252,6 +252,49 @@ async fn a_background_job_is_tailed_polled_waited_and_listed(shell) {
 }
 
 on_each_shell! {
+/// The keyword form of the job above: the same job.
+async fn a_background_job_started_by_keyword_is_tailed_polled_waited_and_listed(shell) {
+    let dir = tempfile::tempdir().unwrap();
+    let (started, gate) = (pipe_in(dir.path(), "started"), pipe_in(dir.path(), "gate"));
+    let (_provisioner, kernel) = kernel_in(shell, HostRequestHandlers::new(), dir.path()).await;
+    let begun = value(
+        kernel.as_ref(),
+        "(define job (bash \"echo first; echo up > started; read -r line < gate; echo \\\"got $line\\\"\"
+                           #:background #t))
+         (list (hash-ref job 'running) (hash-ref job 'queued) (hash-ref job 'persistent))",
+    )
+    .await;
+    read(&started).await;
+    let running = value(
+        kernel.as_ref(),
+        "(define (shown) (let ([tail (hash-ref (job-status job) 'output)]) (if (equal? tail \"\") (shown) tail)))
+         (list (shown) (hash-ref (job-status job) 'exit-code) (hash-ref (job-status job) 'running)
+               (map (lambda (row) (hash-ref row 'status)) (job-list #:kind \"bash\")))",
+    )
+    .await;
+    write(&gate, "go\n").await;
+    let ended = value(
+        kernel.as_ref(),
+        "(define result (job-wait job))
+         (define (ended) (if (hash-ref (job-status job) 'running) (ended) (job-status job)))
+         (list (hash-ref result 'exit-code) (hash-ref result 'output) (hash-ref result 'running)
+               (hash-ref (ended) 'exit-code)
+               (hash-ref (job-status job #:tail 1) 'output)
+               (map (lambda (row) (list (hash-ref row 'status) (hash-ref row 'exit-code))) (job-list #:kind \"bash\")))",
+    )
+    .await;
+    assert_eq!(
+        (begun.as_str(), running.as_str(), ended.as_str()),
+        (
+            "(#true #false #false)",
+            "(\"first\\n\" #false #true (\"running\"))",
+            "(0 \"first\\ngot go\\n\" #false 0 \"got go\" ((\"finished\" 0)))",
+        )
+    );
+}
+}
+
+on_each_shell! {
 async fn killing_a_job_ends_every_process_of_its_group(shell) {
     let dir = tempfile::tempdir().unwrap();
     let started = pipe_in(dir.path(), "started");

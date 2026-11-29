@@ -565,3 +565,55 @@ async fn a_subscription_or_message_wait_alias_sends_what_its_replacement_sends()
         )
     );
 }
+
+/// `bash` and the `fs-*` tools still take their options as one hash: the
+/// first such call of each function in a kernel prints the deprecation
+/// notice naming its keyword form, later calls and keyword calls print
+/// nothing, and a call that passes both a hash and keywords is refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_options_hash_tells_its_notice_once_per_function_and_cannot_join_keywords() {
+    let dir = tempfile::tempdir().unwrap();
+    let kernel = SchemeKernelProvisioner::new(HostRequestHandlers::new(), dir.path())
+        .ensure(None, None)
+        .await
+        .unwrap();
+    let returned = printed(
+        kernel.as_ref(),
+        &[
+            r#"(begin (fs-find (hash 'glob "*.none" 'hidden #t)) (display ""))"#,
+            r#"(begin (fs-find (hash 'glob "*.none")) (display ""))"#,
+            r#"(begin (fs-find #:glob "*.none") (display ""))"#,
+            r#"(begin (bash "true" (hash 'timeout-ms 5000)) (display ""))"#,
+            r#"(begin (bash "true" #:timeout-ms 5000) (display ""))"#,
+            r#"(fs-read "a.txt" (hash 'start 1) #:end 2)"#,
+            r#"(fs-read "a.txt" "1")"#,
+        ],
+    )
+    .await;
+    assert_eq!(
+        returned,
+        vec![
+            Ok(notice(
+                "fs-find's options hash",
+                "(fs-find #:glob value #:hidden value)"
+            )),
+            Ok(String::new()),
+            Ok(String::new()),
+            Ok(notice(
+                "bash's options hash",
+                "(bash command #:timeout-ms value)"
+            )),
+            Ok(String::new()),
+            Err(
+                "Error: Generic: fs-read: options are given both as a hash and as keywords: \
+                 pass them all as keywords, (fs-read path #:end value #:start value)"
+                    .to_string()
+            ),
+            Err(
+                "Error: Generic: fs-read: its options are keywords, not a positional \
+                 argument: (fs-read path #:option value)"
+                    .to_string()
+            ),
+        ]
+    );
+}

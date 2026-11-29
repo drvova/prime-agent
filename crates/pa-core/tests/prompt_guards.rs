@@ -230,7 +230,11 @@ fn kernel_functions() -> BTreeMap<String, Option<String>> {
                     written.push(parameter.clone());
                 } else if let Some(optional) = parameter.strip_prefix('[') {
                     let name = optional.split_whitespace().next().unwrap_or(optional);
-                    written.push(format!("[{name}]"));
+                    // The options hash `bash` and the `fs-*` tools still take for one
+                    // release (`contracts::LEGACY_OPTIONS`): never taught.
+                    if name != "legacy-options" {
+                        written.push(format!("[{name}]"));
+                    }
                 } else {
                     written.push(parameter.clone());
                 }
@@ -563,7 +567,7 @@ fn bounded_wait_contract_renders_in_daemon_and_daemonless_sessions() {
         assert!(
             prompt.contains("`running` is `#t`")
                 && prompt.contains("`exit-code` is `#f`")
-                && prompt.contains("`(bash cmd (hash 'wait-ms 120000))`"),
+                && prompt.contains("`(bash cmd #:wait-ms 120000)`"),
             "daemonless={daemonless}: the prompt must carry the bounded-wait result contract: {prompt}"
         );
     }

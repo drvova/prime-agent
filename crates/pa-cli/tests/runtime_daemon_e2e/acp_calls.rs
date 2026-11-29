@@ -152,7 +152,7 @@ async fn a_queue_clear_bounces_the_agent_messages_to_their_senders() {
     let bed = Bed::new();
     // Every session's first turn runs a cell that waits until it is stopped.
     let _daemon = bed.runtime_daemon(&json!({
-        "responses": [cell("Waiting.", "(bash \"sleep 300\" (hash 'wait-ms #f))")],
+        "responses": [cell("Waiting.", "(bash \"sleep 300\" #:wait-ms #f)")],
         "repeatLastResponse": true,
     }));
     let (mut client, _) = Client::connect(&bed.runtime_socket()).await;

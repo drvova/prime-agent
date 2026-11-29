@@ -1255,7 +1255,7 @@ async fn wait_until_takes_a_shell_command_that_holds_when_it_exits_0() {
     let (kernel, _facts) = windowed_kernel(HostRequestHandlers::new(), dir.path()).await;
     let result = run_to_its_end(
         kernel.as_ref(),
-        r#"(bash "sleep 0.3 && echo ready > flag" (hash 'background #t))
+        r#"(bash "sleep 0.3 && echo ready > flag" #:background #t)
            (let ([waited (wait-until "test -f flag" #:every 0.05)])
              (list (hash-ref waited 'status) (hash-ref (hash-ref waited 'value) 'exit-code)))"#,
     )

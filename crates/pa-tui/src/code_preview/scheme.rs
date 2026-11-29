@@ -184,7 +184,7 @@ pub struct SchemeBashCalls {
     pub count: usize,
     /// How many of the cell's lines the top-level forms holding them span.
     pub lines: usize,
-    /// Whether any of them asks to run elevated (`'elevated #t`).
+    /// Whether any of them asks to run elevated (`#:elevated #t`).
     pub elevated: bool,
 }
 
@@ -345,7 +345,8 @@ pub fn scheme_outline(code: &str) -> SchemeOutline {
                     if let Some(open) = form.as_mut() {
                         open.2 = true;
                     }
-                    // `'elevated #t` anywhere in the call's own parentheses.
+                    // `#:elevated #t` (or, in an options hash, `'elevated #t`)
+                    // anywhere in the call's own parentheses.
                     let (mut nesting, mut last) = (1usize, ["", ""]);
                     let mut elevated = false;
                     for (kind, word) in tokens[index + 1..]
@@ -367,7 +368,8 @@ pub fn scheme_outline(code: &str) -> SchemeOutline {
                         if nesting == 0 {
                             break;
                         }
-                        elevated |= last == ["'", "elevated"] && matches!(*word, "#t" | "#true");
+                        elevated |= (last == ["'", "elevated"] || last[1] == "#:elevated")
+                            && matches!(*word, "#t" | "#true");
                         last = [last[1], word];
                     }
                     match outline.bash.as_mut() {
@@ -457,7 +459,7 @@ mod tests {
         let shell = |text: &str, more| (true, String::new(), text.to_string(), more);
         assert_eq!(
             [
-                preview(";; step 1\n(fs-read \"src/a.rs\" (hash 'start 1))"),
+                preview(";; step 1\n(fs-read \"src/a.rs\" #:start 1)"),
                 preview("(define hits (fs-grep \"TODO\" opts))\n(length hits)\n(fs-glob \"*.rs\")\n(car hits)"),
                 preview("(job-wait (list a\n  b) 5)"),
                 preview("(todo #:merge #t)"),
