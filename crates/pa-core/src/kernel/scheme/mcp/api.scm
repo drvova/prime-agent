@@ -125,36 +125,3 @@
 ;; the next call opens it again with the current configuration.
 (define (mcp-reload [server #f])
   (%mcp "mcp-reload" "reload" (hash 'server server)))
-
-;; Deprecated aliases (`deprecated/aliases.txt`): each takes its old
-;; parameters, prints its notice once, and calls `mcp-list`.
-
-(define (mcp-tools [server #f] #:tool [tool #f] #:search [query #f] #:limit [limit #f])
-  (%deprecated "mcp-tools")
-  (mcp-list server #:kind "tools" #:tool tool #:search query #:limit limit))
-
-(define (mcp-status [servers #f] #:timeout-ms [timeout-ms #f])
-  (%deprecated "mcp-status")
-  (mcp-list servers #:kind "connections" #:timeout-ms timeout-ms))
-
-(define (mcp-plugins #:search [query #f]
-                     #:connection-status [connection-status #f]
-                     #:limit [limit #f]
-                     #:cursor [cursor #f])
-  (%deprecated "mcp-plugins")
-  (mcp-list #:kind "catalog"
-            #:search query
-            #:connection-status connection-status
-            #:limit limit
-            #:cursor cursor))
-
-(define (mcp-resources server #:uri [uri #f] #:templates [templates #f])
-  (%deprecated "mcp-resources")
-  (cond
-    [(and uri templates) (error "mcp-resources: pass #:uri or #:templates, not both")]
-    [templates (mcp-list server #:kind "templates")]
-    [else (mcp-list server #:kind "resources" #:uri uri)]))
-
-(define (mcp-prompts server #:name [name #f] #:arguments [arguments #f])
-  (%deprecated "mcp-prompts")
-  (mcp-list server #:kind "prompts" #:name name #:arguments arguments))

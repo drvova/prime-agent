@@ -147,22 +147,6 @@
 (define (event-publish source payload)
   (%host-call "event.publish" (hash 'source source 'payload payload)))
 
-;; `event-subscribe` and `event-unsubscribe`, which `event-define` and
-;; `event-remove` with #:kind "subscription" replaced, kept callable for one
-;; release as deprecated aliases (`deprecated/aliases.txt`); the next release
-;; deletes them.
-(define (event-subscribe source prompt
-                         #:filter [filter #f]
-                         #:delivery-mode [delivery-mode #f]
-                         #:label [label #f])
-  (%deprecated "event-subscribe")
-  (event-define source #:kind "subscription" #:prompt prompt
-                #:filter filter #:delivery-mode delivery-mode #:label label))
-
-(define (event-unsubscribe subscription)
-  (%deprecated "event-unsubscribe")
-  (event-remove subscription #:kind "subscription"))
-
 ;; Every source on the bus and this session's subscriptions: {sources,
 ;; subscriptions}. #:kind "schedule" lists this session's scheduled jobs,
 ;; soonest first, and "heartbeat" its heartbeats ({heartbeats}); with

@@ -201,44 +201,19 @@ async fn a_stdio_server_is_opened_once_and_its_tools_resources_and_prompts_answe
     );
 }
 
-/// Each deprecated `mcp-*` name answers what its `mcp-list` kind answers and
-/// tells its notice once; `mcp-list` refuses an option its kind does not take
-/// before any server or host hears of it.
+/// `mcp-list` refuses an option its kind does not take before any server or
+/// host hears of it.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
-async fn the_old_names_answer_as_mcp_list_and_a_kind_refuses_an_option_it_does_not_take() {
+async fn a_kind_refuses_an_option_it_does_not_take() {
     let fixture = StdioFixture::new();
-    let mut handlers = configured(json!({ "files": fixture.config("files", &json!({}), &[]) }));
-    for (request_type, reply) in [
-        (
-            "mcp.list_connections",
-            json!({"connections": [{"connectionId": "files", "status": "connected"}]}),
-        ),
-        (
-            "mcp.list_plugins",
-            json!({"plugins": [{"id": "notion"}], "nextCursor": null}),
-        ),
-    ] {
-        handlers.register(
-            request_type,
-            host_handler(move |_payload: HostRequestPayload| {
-                let reply = reply.clone();
-                async move { Ok(reply) }
-            }),
-        );
-    }
+    let handlers = configured(json!({ "files": fixture.config("files", &json!({}), &[]) }));
     let kernel = SchemeKernelProvisioner::new(handlers, "/")
         .ensure(None, None)
         .await
         .unwrap();
     let mut returned = Vec::new();
     for cell in [
-        r#"(equal? (mcp-tools "files" #:tool "pid") (mcp-list "files" #:tool "pid"))"#,
-        r#"(equal? (mcp-tools "files") (mcp-list "files"))"#,
-        r#"(equal? (mcp-resources "files" #:templates #t) (mcp-list "files" #:kind "templates"))"#,
-        r#"(equal? (mcp-prompts "files") (mcp-list "files" #:kind "prompts"))"#,
-        r#"(equal? (mcp-status) (mcp-list #:kind "connections"))"#,
-        r#"(equal? (mcp-plugins #:limit 3) (mcp-list #:kind "catalog" #:limit 3))"#,
         r#"(mcp-list "files" #:kind "resources" #:tool "pid")"#,
         r#"(mcp-list "files" #:kind "templates" #:uri "memo://one")"#,
         r#"(mcp-list "files" #:kind "catalog")"#,
@@ -251,25 +226,12 @@ async fn the_old_names_answer_as_mcp_list_and_a_kind_refuses_an_option_it_does_n
             Some(error) => Err(error.evalue),
         });
     }
-    let told = |old: &str, new: &str| {
-        Ok((
-            format!("{old} is deprecated and goes away in the next release: use {new}\n"),
-            Some("#true".to_string()),
-        ))
+    let refused = |reason: &str| -> Result<(String, Option<String>), String> {
+        Err(format!("Error: Generic: mcp-list: {reason}"))
     };
-    let refused = |reason: &str| Err(format!("Error: Generic: mcp-list: {reason}"));
     assert_eq!(
         returned,
         vec![
-            told("mcp-tools", r#"(mcp-list [server] #:kind "tools")"#),
-            Ok((String::new(), Some("#true".to_string()))),
-            told(
-                "mcp-resources",
-                r#"(mcp-list server #:kind "resources") or #:kind "templates""#
-            ),
-            told("mcp-prompts", r#"(mcp-list server #:kind "prompts")"#),
-            told("mcp-status", r#"(mcp-list [servers] #:kind "connections")"#),
-            told("mcp-plugins", r#"(mcp-list #:kind "catalog")"#),
             refused(r#"#:tool does not apply to #:kind "resources", which takes #:uri"#),
             refused(r#"#:uri does not apply to #:kind "templates", which takes no options"#),
             refused(r#"#:kind "catalog" takes no server"#),

@@ -40,39 +40,3 @@
     [else
      (error (string-append "factory-check: #:as is \"errors\", \"canonical\", \"compiled\" or"
                            " \"order\", not " (to-string as)))]))
-
-;; The factory functions `factory-run`, `factory-check`, `harness-query`,
-;; `harness-put` and `api-help` replaced, kept callable for one release as
-;; deprecated aliases (`deprecated/aliases.txt`); the next release deletes
-;; them.
-(define (factory-help)
-  (%deprecated "factory-help")
-  (%factory "help" (hash)))
-
-(define (factory-validate spec)
-  (%deprecated "factory-validate")
-  (factory-check spec))
-
-(define (factory-canonicalize spec)
-  (%deprecated "factory-canonicalize")
-  (factory-check spec #:as "canonical"))
-
-(define (factory-compile-dag dag)
-  (%deprecated "factory-compile-dag")
-  (factory-check dag #:as "compiled"))
-
-(define (factory-topological-order nodes)
-  (%deprecated "factory-topological-order")
-  (factory-check nodes #:as "order"))
-
-(define (factory-list-machines)
-  (%deprecated "factory-list-machines")
-  (%factory "list-machines" (hash)))
-
-(define (factory-import-machine path)
-  (%deprecated "factory-import-machine")
-  (%factory "import-machine" (hash 'path path)))
-
-(define (factory-export-machine target out #:overwrite [overwrite #f])
-  (%deprecated "factory-export-machine")
-  (%factory "export-machine" (hash 'target target 'out out 'overwrite (if overwrite #t #f))))

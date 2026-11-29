@@ -33,9 +33,8 @@
 //! `[cell-done]` notice). Until then every other cell waits for the engine
 //! for its own window and is then refused without having run, except the
 //! control forms on a background cell, `(job-status id)`, `(job-wait id
-//! [seconds])`, `(job-cancel id)` and `(job-list #:kind "cell")` (and the
-//! deprecated `cell-status`, `cell-wait` and `cell-cancel`), which the kernel
-//! answers itself when one of them is the whole cell. Without a window, the model's
+//! [seconds])`, `(job-cancel id)` and `(job-list #:kind "cell")`, which the
+//! kernel answers itself when one of them is the whole cell. Without a window, the model's
 //! `timeout` interrupts the cell instead.
 
 use std::cell::RefCell;
@@ -1040,18 +1039,12 @@ pub(super) async fn execute(
             id.zip(seconds)
                 .map(|(id, seconds)| Control::Wait(id, seconds))
         };
-        // The deprecated forms are answered as they were, without their
-        // notice: it is told through the engine, by the alias itself.
         let control = match words.as_slice() {
             ["job-list"] if said_cell => Some(Control::List),
             ["job-status", id] => cell(id).map(Control::Status),
             ["job-cancel", id] => cell(id).map(Control::Cancel),
             ["job-wait", id] => wait(cell(id), None),
             ["job-wait", id, seconds] => wait(cell(id), Some(seconds)),
-            ["cell-status"] => Some(Control::List),
-            ["cell-status", id] => named(id).map(Control::Status),
-            ["cell-cancel", id] => named(id).map(Control::Cancel),
-            ["cell-wait", id, seconds] => wait(named(id), Some(seconds)),
             _ => None,
         };
         if let Some(control) = control {

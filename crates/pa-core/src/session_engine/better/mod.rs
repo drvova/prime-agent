@@ -391,11 +391,7 @@ pub(crate) const BETTER_REQUEST_TYPE: &str = "better.run";
 /// The kernel's `better.checks()`: where the armed acceptance checks stand.
 pub(crate) const BETTER_CHECKS_REQUEST_TYPE: &str = "better.checks";
 
-/// The kernel's `better.evidence(handle)`: one check round's per-check results.
-pub(crate) const BETTER_EVIDENCE_REQUEST_TYPE: &str = "better.evidence";
-
-/// Register [`BETTER_REQUEST_TYPE`], [`BETTER_CHECKS_REQUEST_TYPE`], and
-/// [`BETTER_EVIDENCE_REQUEST_TYPE`] on `host`.
+/// Register [`BETTER_REQUEST_TYPE`] and [`BETTER_CHECKS_REQUEST_TYPE`] on `host`.
 pub(crate) fn register_better_handler(
     handlers: &mut crate::kernel::shared::HostRequestHandlers,
     host: &Arc<BetterHost>,
@@ -406,29 +402,6 @@ pub(crate) fn register_better_handler(
         crate::kernel::shared::host_handler(move |_payload| {
             let status = checks_host.checks_status();
             async move { Ok(status) }
-        }),
-    );
-    let evidence_host = Arc::clone(host);
-    handlers.register(
-        BETTER_EVIDENCE_REQUEST_TYPE,
-        crate::kernel::shared::host_handler(move |payload| {
-            let host = Arc::clone(&evidence_host);
-            async move {
-                let Some(handle) = payload
-                    .data
-                    .get("handle")
-                    .and_then(serde_json::Value::as_str)
-                else {
-                    anyhow::bail!("better.evidence handle must be a string");
-                };
-                match host.evidence(handle) {
-                    Some(evidence) => Ok(evidence.to_json()),
-                    None => anyhow::bail!(
-                        "no acceptance-check evidence {handle:?} in this session (read a stored \
-                         report's text with ctx.page)"
-                    ),
-                }
-            }
         }),
     );
     let host = Arc::clone(host);

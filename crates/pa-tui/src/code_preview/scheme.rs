@@ -345,7 +345,7 @@ pub fn scheme_outline(code: &str) -> SchemeOutline {
                     if let Some(open) = form.as_mut() {
                         open.2 = true;
                     }
-                    // `#:elevated #t` (or, in an options hash, `'elevated #t`)
+                    // `#:elevated #t` (or, in a saved cell's options hash, `'elevated #t`)
                     // anywhere in the call's own parentheses.
                     let (mut nesting, mut last) = (1usize, ["", ""]);
                     let mut elevated = false;

@@ -55,19 +55,3 @@
   (%rz "rz-cmd"
        (if json "cmdj" "cmd")
        (hash 'session (%rz-id session) 'command command 'timeout-ms timeout-ms)))
-
-;; Deprecated aliases (`deprecated/aliases.txt`): each prints its notice
-;; once. `(job-list #:kind "rz")` lists this kernel's sessions, each
-;; {session, target, pid, version, debug, write, alive, reason}, and
-;; `(job-cancel session)` kills a session's rizin and whatever it started.
-(define (rz-sessions)
-  (%deprecated "rz-sessions")
-  (%rz "rz-sessions" "sessions" (hash)))
-
-(define (rz-close session)
-  (%deprecated "rz-close")
-  (%rz "rz-close" "close" (hash 'session (%rz-id session))))
-
-(define (rz-cmdj session command #:timeout-ms [timeout-ms 120000])
-  (%deprecated "rz-cmdj")
-  (rz-cmd session command #:json #t #:timeout-ms timeout-ms))

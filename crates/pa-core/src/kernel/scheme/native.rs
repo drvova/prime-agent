@@ -110,43 +110,20 @@ const TOOLS: &str = r#"
         (%native-raise (hash-ref reply 'error))
         (hash-ref reply 'value))))
 
-;; The names of an options hash's keys.
-(define (%option-names options)
-  (map symbol->string (filter symbol? (hash-keys->list options))))
-
-;; The options of a call to `name`, whose positional `arguments` are written
-;; as its keyword form writes them: the keywords `pairs` gives (each name,
-;; then its value; one left at its default, `void`, is not given). For one
-;; release a call may pass its options as one hash, `legacy`, instead: the
-;; hash is the options, and the first such call of each function in a kernel
-;; prints its deprecation notice. A call that passes both is refused.
-(define (%tool-options name arguments legacy . pairs)
+;; The options of a call: the keywords `pairs` gives (each name, then its
+;; value; one left at its default, `void`, is not given).
+(define (%tool-options . pairs)
   (let loop ([rest pairs] [given (hash)])
-    (cond
-      [(not (null? rest))
-       (loop (cddr rest)
-             (if (void? (cadr rest)) given (hash-insert given (car rest) (cadr rest))))]
-      [(not legacy) given]
-      [(not (hash? legacy))
-       (%native-raise
-        (string-append name ": its options are keywords, not a positional argument: "
-                       (%keyword-form name arguments (list "option"))))]
-      [(> (hash-length given) 0)
-       (%native-raise
-        (string-append name ": options are given both as a hash and as keywords: "
-                       "pass them all as keywords, "
-                       (%keyword-form name arguments
-                                      (append (%option-names legacy) (%option-names given)))))]
-      [else
-       (%deprecated-options name (%keyword-form name arguments (%option-names legacy)))
-       legacy])))
+    (if (null? rest)
+        given
+        (loop (cddr rest)
+              (if (void? (cadr rest)) given (hash-insert given (car rest) (cadr rest)))))))
 
-(define (fs-read path [legacy-options #f] #:start [start void] #:end [end void])
+(define (fs-read path #:start [start void] #:end [end void])
   (%native "fs-read"
-           (hash-insert (%tool-options "fs-read" "path" legacy-options 'start start 'end end)
-                        'path path)))
+           (hash-insert (%tool-options 'start start 'end end) 'path path)))
 
-(define (fs-grep pattern [legacy-options #f]
+(define (fs-grep pattern
                  #:path [path void] #:glob [glob void] #:type [file-type void]
                  #:case [case-mode void] #:literal [literal void] #:word [word void]
                  #:multiline [multiline void] #:context [context void]
@@ -154,25 +131,22 @@ const TOOLS: &str = r#"
                  #:gitignore [gitignore void] #:max-results [max-results void]
                  #:max-per-file [max-per-file void] #:max-columns [max-columns void])
   (%native "fs-grep"
-           (hash-insert (%tool-options "fs-grep" "pattern" legacy-options
-                                  'path path 'glob glob 'type file-type 'case case-mode
-                                  'literal literal 'word word 'multiline multiline
-                                  'context context 'before before 'after after
-                                  'hidden hidden 'gitignore gitignore
-                                  'max-results max-results 'max-per-file max-per-file
-                                  'max-columns max-columns)
+           (hash-insert (%tool-options 'path path 'glob glob 'type file-type 'case case-mode
+                                       'literal literal 'word word 'multiline multiline
+                                       'context context 'before before 'after after
+                                       'hidden hidden 'gitignore gitignore
+                                       'max-results max-results 'max-per-file max-per-file
+                                       'max-columns max-columns)
                         'pattern pattern)))
 
-(define (fs-find [legacy-options #f]
-                 #:path [path void] #:glob [glob void] #:name [name void]
+(define (fs-find #:path [path void] #:glob [glob void] #:name [name void]
                  #:kind [kind void] #:ignore-case [ignore-case void]
                  #:max-depth [max-depth void] #:hidden [hidden void]
                  #:gitignore [gitignore void] #:max-results [max-results void])
   (%native "fs-find"
-           (%tool-options "fs-find" "" legacy-options
-                     'path path 'glob glob 'name name 'kind kind 'ignore-case ignore-case
-                     'max-depth max-depth 'hidden hidden 'gitignore gitignore
-                     'max-results max-results)))
+           (%tool-options 'path path 'glob glob 'name name 'kind kind 'ignore-case ignore-case
+                          'max-depth max-depth 'hidden hidden 'gitignore gitignore
+                          'max-results max-results)))
 "#;
 
 /// A tool's JSON reply as a Scheme value: objects become hashes keyed by

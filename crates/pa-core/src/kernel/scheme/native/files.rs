@@ -10,11 +10,10 @@
 //! over [`crate::fs_search`], [`crate::fs_edit`], and
 //! [`crate::symbol_index`], which shape and count nothing.
 //!
-//! Each call's options (its keywords, or the options hash a call may pass
-//! instead for one release) become the payload those handlers parse: option
-//! names map to payload keys, an unknown option is refused instead of
-//! ignored, and `path` resolves against the session's working directory. A
-//! call ends with its cell: a stopped cell does not wait for a long search.
+//! Each call's options (its keywords) become the payload those handlers
+//! parse: option names map to payload keys, an unknown option is refused
+//! instead of ignored, and `path` resolves against the session's working
+//! directory. A call ends with its cell: a stopped cell does not wait for a long search.
 //!
 //! Beyond what `native.rs` lists:
 //! - `(fs-read path #:start #:end)` in a session that keeps paged-out output
@@ -65,17 +64,13 @@ use crate::tools::tool_definition::AbortSignal;
 /// The Scheme side of the file tools, defined in every session engine after
 /// the native tools' `%native`.
 pub(super) const TOOLS: &str = r#"
-(define (fs-symbol name [legacy-options #f] #:max-references [max-references void])
+(define (fs-symbol name #:max-references [max-references void])
   (%native "fs-symbol"
-           (hash-insert (%tool-options "fs-symbol" "name" legacy-options
-                                  'max-references max-references)
-                        'name name)))
+           (hash-insert (%tool-options 'max-references max-references) 'name name)))
 ;; `edits` is the patch, data rather than options: it stays a hash or a list.
-(define (fs-edit path edits [legacy-options #f] #:view [view void] #:on-stale [on-stale void])
+(define (fs-edit path edits #:view [view void] #:on-stale [on-stale void])
   (%native "fs-edit"
-           (hash-insert (hash-insert (%tool-options "fs-edit" "path edits" legacy-options
-                                               'view view 'on-stale on-stale)
-                                     'path path)
+           (hash-insert (hash-insert (%tool-options 'view view 'on-stale on-stale) 'path path)
                         'edits edits)))
 (define (fs-write path text) (%native "fs-write" (hash 'path path 'text text)))
 "#;

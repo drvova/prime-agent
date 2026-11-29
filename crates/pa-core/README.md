@@ -311,8 +311,8 @@ declare before the function runs, naming what it accepts and the nearest accepte
 a keyword given twice or without a value, too few or too many arguments, and a symbol where an
 optional argument is given (Steel passes over it). The contract is read from each
 `(define (name ...) ...)` when its source is loaded through `contracts::load`, which is how every
-kernel source and every skill's Scheme source reaches an engine; the options-hash tools (`bash`,
-`fs-*`) refuse an unknown key against the table they read from, and `mcp-call` refuses an
+kernel source and every skill's Scheme source reaches an engine; the natives behind `bash` and
+`fs-*` refuse an unknown key against the table they read from, and `mcp-call` refuses an
 argument outside a tool schema that lists its properties and opens no other door. Each refusal is
 reported through the fire-and-forget `call.refused` host request (`kernel::call_refusals`) by its
 class and rides the `agent kernel call refusals` event. Non-goals: checking or coercing argument

@@ -95,7 +95,7 @@ async fn an_elevated_command_runs_after_consent_with_its_output_captured() {
     let (_provisioner, kernel, mut counted) = elevating_kernel(dir.path(), true).await;
     let ran = value(
         kernel.as_ref(),
-        r#"(let ([r (bash "echo out; echo err >&2; pwd; exit 3" (hash 'elevated #t))])
+        r#"(let ([r (bash "echo out; echo err >&2; pwd; exit 3" #:elevated #t)])
              (list (hash-ref r 'exit-code) (hash-ref r 'output) (hash-ref r 'running)))"#,
     )
     .await;
@@ -123,7 +123,7 @@ async fn an_elevated_command_runs_after_consent_with_its_output_captured() {
 /// persistent shell is refused before anything runs.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_declined_or_unavailable_elevation_returns_its_error_result() {
-    let cell = r#"(let ([r (bash "touch ran" (hash 'elevated #t))])
+    let cell = r#"(let ([r (bash "touch ran" #:elevated #t)])
                     (list (hash-ref r 'exit-code) (hash-ref r 'output)))"#;
     let mut seen = Vec::new();
     for graphical in [true, false] {
@@ -139,7 +139,7 @@ async fn a_declined_or_unavailable_elevation_returns_its_error_result() {
             seen.push((
                 value(
                     kernel.as_ref(),
-                    r#"(bash "true" (hash 'elevated #t 'persistent #t))"#,
+                    r#"(bash "true" #:elevated #t #:persistent #t)"#,
                 )
                 .await,
                 Value::Null,
@@ -181,7 +181,7 @@ async fn killing_an_elevated_job_ends_what_its_command_started() {
     let (_provisioner, kernel, _counted) = elevating_kernel(dir.path(), true).await;
     let begun = value(
         kernel.as_ref(),
-        r#"(define job (bash "/bin/sleep 600 & echo $! > started; wait" (hash 'elevated #t 'background #t)))
+        r#"(define job (bash "/bin/sleep 600 & echo $! > started; wait" #:elevated #t #:background #t))
            (hash-ref job 'running)"#,
     )
     .await;
