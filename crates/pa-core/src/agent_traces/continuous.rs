@@ -260,11 +260,10 @@ impl ContinuousTraceUpload {
 fn mark_pending(agent_dir: &Path, session_file: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(agent_trace_outbox_dir(agent_dir))?;
     let primary = agent_trace_outbox_entry_path(agent_dir, session_file);
-    let mutation = outbox_mutation_lock(&primary)?;
     // Never wait behind a pruner or cursor writer on the host thread. A stable
     // fallback marker retains intent even if the primary is about to be pruned.
-    let acquired = crate::platform::try_lock_exclusive(&mutation).is_ok();
-    let entry = if acquired {
+    let mutation = crate::platform::HeldFileLock::try_exclusive(outbox_mutation_lock(&primary)?);
+    let entry = if mutation.is_ok() {
         primary
     } else {
         primary.with_extension("pending.json")
@@ -308,12 +307,11 @@ fn prune_entry(entry: &Path, observed: &str, missing_session: Option<&Path>) {
     {
         return;
     }
-    let Ok(mutation) = outbox_mutation_lock(entry) else {
+    let Ok(_mutation) =
+        outbox_mutation_lock(entry).and_then(crate::platform::HeldFileLock::try_exclusive)
+    else {
         return;
     };
-    if crate::platform::try_lock_exclusive(&mutation).is_err() {
-        return;
-    }
     let mut current = String::new();
     let Ok(file) = std::fs::File::open(entry) else {
         return;
@@ -339,15 +337,13 @@ fn prune_entry(entry: &Path, observed: &str, missing_session: Option<&Path>) {
     }
 }
 
-fn delivery_lease(agent_dir: &Path, path: &Path) -> Option<std::fs::File> {
+fn delivery_lease(agent_dir: &Path, path: &Path) -> Option<crate::platform::HeldFileLock> {
     let lock = agent_trace_outbox_entry_path(agent_dir, path).with_extension("lock");
     std::fs::create_dir_all(agent_trace_outbox_dir(agent_dir)).ok()?;
     let mut options = std::fs::OpenOptions::new();
     options.create(true).read(true).write(true).truncate(false);
     crate::platform::perms::set_private_mode(&mut options);
-    let file = options.open(lock).ok()?;
-    crate::platform::try_lock_exclusive(&file).ok()?;
-    Some(file)
+    crate::platform::HeldFileLock::try_exclusive(options.open(lock).ok()?).ok()
 }
 
 #[derive(Clone)]
