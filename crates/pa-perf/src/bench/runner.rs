@@ -8,10 +8,13 @@ use std::time::{Duration, Instant};
 use anyhow::Context;
 
 use crate::bench::{BenchCorpus, BenchOptions, BenchResult, RunOptions, Scenario, Series};
-use crate::corpus::{self, CacheMode, CorpusOptions, Manifest, Profile};
+use crate::corpus::{self, AgentDb, CacheMode, CorpusOptions, Manifest, Profile};
 
 use super::pty::PtyChild;
 
+/// The cold-import pair (a launch with no agent database, timed to the boot
+/// import's end).
+mod cold_import;
 /// The kernel scenarios (daemon wire, no TUI).
 mod kernel;
 
@@ -77,6 +80,8 @@ fn millis(duration: Duration) -> f64 {
 struct RunCtx {
     binary: PathBuf,
     manifest: Manifest,
+    /// The corpus's pre-imported agent database.
+    agent_db: AgentDb,
     corpus_root: PathBuf,
     project_dir: PathBuf,
     agent_dir: PathBuf,
@@ -92,7 +97,14 @@ impl RunCtx {
                 .with_context(|| format!("read {}", manifest_path.display()))?,
         )
         .with_context(|| format!("parse {}", manifest_path.display()))?;
+        let agent_db = manifest.agent_db.clone().with_context(|| {
+            format!(
+                "the corpus at {} has no pre-imported agent database: generate it again with `pa-perf corpus`",
+                corpus_root.display()
+            )
+        })?;
         Ok(Self {
+            agent_db,
             // Spawns run in the generated project directory. Resolve the
             // caller's path before changing cwd (including `make perf`).
             binary: pa_types::platform::canonicalize(binary)
@@ -154,10 +166,13 @@ pub(super) fn run(options: &BenchOptions) -> anyhow::Result<BenchResult> {
         &options.corpus,
         Duration::from_secs(options.liveness_secs),
     )?;
-    let runs = sample_runs(&ctx, options.runs, |index| match options.scenario {
+    let db = db_state(options.scenario);
+    let runs = sample_runs(&ctx, options.runs, db, |index| match options.scenario {
         Scenario::FirstEval | Scenario::SubagentFirstEval | Scenario::WarmFirstEval => {
             launch_kernel(&ctx, options.scenario, index)
         }
+        Scenario::ColdImport => Ok(cold_import::launch(&ctx, index)?.import),
+        Scenario::ColdImportReady => Ok(cold_import::launch(&ctx, index)?.ready),
         Scenario::ColdStart
         | Scenario::ColdReady
         | Scenario::WarmStart
@@ -176,18 +191,20 @@ pub(super) fn run(options: &BenchOptions) -> anyhow::Result<BenchResult> {
     Ok(result)
 }
 
-/// Restore the manifest baseline before every standalone launch, including
-/// its discarded warm-up. The scenario callback keeps this loop testable
-/// with filesystem mutations instead of running the product.
+/// Restore the manifest baseline (with the agent database `db` says) before
+/// every standalone launch, including its discarded warm-up. The scenario
+/// callback keeps this loop testable with filesystem mutations instead of
+/// running the product.
 fn sample_runs(
     ctx: &RunCtx,
     runs: usize,
+    db: DbState,
     mut scenario: impl FnMut(usize) -> anyhow::Result<Measured>,
 ) -> anyhow::Result<Vec<Measured>> {
     let mut measured = Vec::with_capacity(runs);
     let total = runs + 1;
     for index in 0..total {
-        restore(ctx)?;
+        restore(ctx, db)?;
         let started = Instant::now();
         let outcome = scenario(index);
         if index == 0 {
@@ -284,17 +301,18 @@ pub(super) fn run_suite(options: &RunOptions) -> anyhow::Result<Vec<BenchResult>
         seed: options.seed,
         ..options.profile.defaults()
     };
-    println!("=== generating the cold corpus");
-    corpus::regenerate_for_suite(&CorpusOptions {
-        out: options.out.join("corpus-cold"),
-        ..knobs()
-    })?;
-    println!("=== generating the warm corpus");
-    corpus::regenerate_for_suite(&CorpusOptions {
-        out: options.out.join("corpus-warm"),
-        cache: CacheMode::Warm,
-        ..knobs()
-    })?;
+    for (name, cache) in [("cold", CacheMode::Cold), ("warm", CacheMode::Warm)] {
+        println!("=== generating the {name} corpus");
+        let manifest = corpus::regenerate_for_suite(&CorpusOptions {
+            out: options.out.join(format!("corpus-{name}")),
+            cache,
+            ..knobs()
+        })?;
+        // Once per corpus: the agent database a real agent dir holds after
+        // its first boot, restored before every launch.
+        println!("=== importing the {name} corpus's agent database");
+        corpus::import(manifest, cache, &options.importer)?;
+    }
     let cold_ctx = RunCtx::load(&options.binary, &options.out.join("corpus-cold"), liveness)?;
     let warm_ctx = RunCtx::load(&options.binary, &options.out.join("corpus-warm"), liveness)?;
 
@@ -305,10 +323,11 @@ pub(super) fn run_suite(options: &RunOptions) -> anyhow::Result<Vec<BenchResult>
     for index in 0..total {
         let started = Instant::now();
         // The schedule: cold scenarios on the cold corpus, warm-* on the
-        // warm corpus. `launch_cold`/`launch_warm` below run one scenario
-        // per launch; the cold-start/cold-ready (and warm-*) pairs share
-        // one launch each.
-        restore(&cold_ctx)?;
+        // warm corpus, each from the pristine agent database but
+        // cold-import's. The loops below run one scenario per launch; the
+        // cold-start/cold-ready, cold-import/cold-import-ready (and warm-*)
+        // pairs share one launch each.
+        restore(&cold_ctx, DbState::Imported)?;
         let (start, launched) = launch(&cold_ctx, Scenario::ColdStart, index)?;
         let ready = launched.ready.context("the cold launch never attached")?;
         push(&mut samples, index, Scenario::ColdStart, start);
@@ -318,6 +337,12 @@ pub(super) fn run_suite(options: &RunOptions) -> anyhow::Result<Vec<BenchResult>
             Scenario::ColdReady,
             Measured::single(ready),
         );
+        let launched = Instant::now();
+        restore(&cold_ctx, DbState::NotImported)?;
+        let pair = cold_import::launch(&cold_ctx, index)?;
+        push(&mut samples, index, Scenario::ColdImport, pair.import);
+        push(&mut samples, index, Scenario::ColdImportReady, pair.ready);
+        *wall.entry(Scenario::ColdImport).or_default() += launched.elapsed();
         for scenario in [
             Scenario::AgentsView,
             Scenario::AgentsViewWarm,
@@ -328,7 +353,7 @@ pub(super) fn run_suite(options: &RunOptions) -> anyhow::Result<Vec<BenchResult>
             Scenario::TranscriptTop,
         ] {
             let launched = Instant::now();
-            restore(&cold_ctx)?;
+            restore(&cold_ctx, DbState::Imported)?;
             let (measured, _) = launch(&cold_ctx, scenario, index)?;
             push(&mut samples, index, scenario, measured);
             *wall.entry(scenario).or_default() += launched.elapsed();
@@ -341,12 +366,12 @@ pub(super) fn run_suite(options: &RunOptions) -> anyhow::Result<Vec<BenchResult>
             Scenario::WarmFirstEval,
         ] {
             let launched = Instant::now();
-            restore(&cold_ctx)?;
+            restore(&cold_ctx, DbState::Imported)?;
             let measured = launch_kernel(&cold_ctx, scenario, index)?;
             push(&mut samples, index, scenario, measured);
             *wall.entry(scenario).or_default() += launched.elapsed();
         }
-        restore(&warm_ctx)?;
+        restore(&warm_ctx, DbState::Imported)?;
         let (start, launched) = launch(&warm_ctx, Scenario::WarmStart, index)?;
         let ready = launched.ready.context("the warm launch never attached")?;
         push(&mut samples, index, Scenario::WarmStart, start);
@@ -367,7 +392,7 @@ pub(super) fn run_suite(options: &RunOptions) -> anyhow::Result<Vec<BenchResult>
     if options.profile == Profile::Medium {
         if cfg!(target_os = "linux") {
             let launched = Instant::now();
-            restore(&cold_ctx)?;
+            restore(&cold_ctx, DbState::Imported)?;
             let (measured, _) = launch(&cold_ctx, Scenario::IdleCost, total)?;
             samples.insert(Scenario::IdleCost, vec![measured]);
             wall.insert(Scenario::IdleCost, launched.elapsed());
@@ -432,7 +457,9 @@ fn corpus_for<'a>(scenario: Scenario, cold: &'a RunCtx, warm: &'a RunCtx) -> &'a
         | Scenario::IdleCost
         | Scenario::FirstEval
         | Scenario::SubagentFirstEval
-        | Scenario::WarmFirstEval => cold,
+        | Scenario::WarmFirstEval
+        | Scenario::ColdImport
+        | Scenario::ColdImportReady => cold,
     }
 }
 
@@ -536,6 +563,9 @@ fn post_launch(
         }
         Scenario::FirstEval | Scenario::SubagentFirstEval | Scenario::WarmFirstEval => {
             anyhow::bail!("{scenario:?} runs over the daemon wire (launch_kernel), not the TUI")
+        }
+        Scenario::ColdImport | Scenario::ColdImportReady => {
+            anyhow::bail!("{scenario:?} runs its own launch (cold_import::launch)")
         }
     }
 }
@@ -936,10 +966,48 @@ fn stop_daemon(socket: &Path) -> anyhow::Result<()> {
     )
 }
 
+/// Which agent database a launch starts from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DbState {
+    /// The pristine pre-imported `agent.db` (what a real agent dir holds
+    /// after its first boot), every file the import moved read-only.
+    Imported,
+    /// No agent database and every file the import moves writable again:
+    /// the agent dir before its first boot, so the launch's daemon runs the
+    /// whole boot import.
+    NotImported,
+}
+
+/// The agent database each scenario's launches start from.
+fn db_state(scenario: Scenario) -> DbState {
+    match scenario {
+        Scenario::ColdImport | Scenario::ColdImportReady => DbState::NotImported,
+        Scenario::ColdStart
+        | Scenario::ColdReady
+        | Scenario::WarmStart
+        | Scenario::WarmReady
+        | Scenario::AgentsView
+        | Scenario::AgentsViewWarm
+        | Scenario::OpenSession
+        | Scenario::SessionSwitch
+        | Scenario::AtCompletion
+        | Scenario::TranscriptPaging
+        | Scenario::TranscriptTop
+        | Scenario::IdleCost
+        | Scenario::FirstEval
+        | Scenario::SubagentFirstEval
+        | Scenario::WarmFirstEval => DbState::Imported,
+    }
+}
+
 /// Restore the corpus's exact generated state: delete every file under the
 /// agent dir that the manifest does not list (the product's new session
-/// files, sidecars, logs, leases), then prune the emptied dirs.
-fn restore(ctx: &RunCtx) -> anyhow::Result<()> {
+/// files, sidecars, logs, leases, and the agent database the last launch
+/// wrote), then prune the emptied dirs; then put back the agent database
+/// `db` names: the pristine snapshot's files copied in, or none.
+fn restore(ctx: &RunCtx, db: DbState) -> anyhow::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
     let baseline: std::collections::HashSet<&str> =
         ctx.manifest.files.iter().map(String::as_str).collect();
     let mut dirs = Vec::new();
@@ -959,6 +1027,33 @@ fn restore(ctx: &RunCtx) -> anyhow::Result<()> {
     }
     for dir in dirs.iter().rev() {
         let _ = std::fs::remove_dir(dir);
+    }
+    for file in &ctx.agent_db.imported {
+        let mut permissions = std::fs::metadata(file)
+            .with_context(|| format!("stat {}", file.display()))?
+            .permissions();
+        let mode = permissions.mode();
+        // The import makes a file read-only as it moves it (all write
+        // bits cleared); before it, the file was its owner's to write.
+        let wanted = match db {
+            DbState::Imported => mode & !0o222,
+            DbState::NotImported => mode | 0o200,
+        };
+        if wanted != mode {
+            permissions.set_mode(wanted);
+            std::fs::set_permissions(file, permissions)
+                .with_context(|| format!("chmod {}", file.display()))?;
+        }
+    }
+    match db {
+        DbState::Imported => {
+            for kept in &ctx.agent_db.snapshot {
+                let name = kept.file_name().context("a snapshot file name")?;
+                std::fs::copy(kept, ctx.agent_dir.join(name))
+                    .with_context(|| format!("restore {}", kept.display()))?;
+            }
+        }
+        DbState::NotImported => {}
     }
     Ok(())
 }
@@ -1066,6 +1161,13 @@ fn needle_of(scenario: Scenario, ctx: &RunCtx) -> String {
         Scenario::WarmFirstEval => {
             "the create command -> the first eval result event, on a daemon reporting a built spare engine"
                 .to_string()
+        }
+        Scenario::ColdImport => format!(
+            "no agent.db: exec -> the boot import moved all {} corpus files into the database (each made read-only)",
+            ctx.agent_db.imported.len()
+        ),
+        Scenario::ColdImportReady => {
+            "no agent.db: exec -> the attach pill while the boot import runs".to_string()
         }
     }
 }
@@ -1244,8 +1346,11 @@ mod idle {
 mod tests {
     use super::*;
 
+    /// The pristine snapshot's stand-in bytes.
+    const PRISTINE_DB: &[u8] = b"the pristine agent database";
+
     fn tiny_context(root: &Path) -> RunCtx {
-        corpus::generate(&CorpusOptions {
+        let mut manifest = corpus::generate(&CorpusOptions {
             out: root.to_path_buf(),
             sessions: 3,
             rows: 100,
@@ -1256,6 +1361,21 @@ mod tests {
             ..crate::corpus::Profile::Small.defaults()
         })
         .expect("generate the tiny corpus");
+        // A stand-in for the imported database: these tests pin restore's
+        // file mechanics; the corpus integration tests build the real one
+        // through the product's import.
+        let snapshot = manifest.paths.manifest_file.with_file_name("agent-db");
+        std::fs::create_dir_all(&snapshot).expect("snapshot dir");
+        std::fs::write(snapshot.join("agent.db"), PRISTINE_DB).expect("snapshot");
+        manifest.agent_db = Some(AgentDb {
+            snapshot: vec![snapshot.join("agent.db")],
+            imported: vec![manifest.markers.huge.file.clone()],
+        });
+        std::fs::write(
+            &manifest.paths.manifest_file,
+            serde_json::to_string(&manifest).expect("manifest"),
+        )
+        .expect("rewrite the manifest");
         // A relative file is sufficient: loading does not execute it.
         RunCtx::load(Path::new("Cargo.toml"), root, Duration::ZERO).expect("load corpus")
     }
@@ -1338,6 +1458,7 @@ mod tests {
             seed: 1,
             runs: 0,
             liveness_secs: 1,
+            importer: absent.clone(),
         });
         assert_eq!(
             suite.expect_err("zero suite runs rejected").to_string(),
@@ -1395,7 +1516,7 @@ mod tests {
         let file_link = ctx.agent_dir.join("outside-file");
         symlink(external.path(), &directory_link).expect("directory link");
         symlink(&sentinel, &file_link).expect("file link");
-        restore(&ctx).expect("restore without following links");
+        restore(&ctx, DbState::Imported).expect("restore without following links");
         assert_eq!(
             std::fs::read(&sentinel).expect("external file retained"),
             b"external data"
@@ -1413,10 +1534,11 @@ mod tests {
         let dir = tempfile::tempdir().expect("temp dir");
         let ctx = tiny_context(dir.path());
         let sidecar = ctx.agent_dir.join("sessions/mock.window-cache.json");
+        let database = ctx.agent_dir.join("agent.db");
         // Even the discarded warm-up starts from the original baseline.
         std::fs::write(&sidecar, "previous invocation").expect("old sidecar");
         let mut launches = Vec::new();
-        let samples = sample_runs(&ctx, 2, |index| {
+        let samples = sample_runs(&ctx, 2, DbState::Imported, |index| {
             assert!(
                 !sidecar.exists(),
                 "sample {index} inherited a prior sidecar"
@@ -1424,7 +1546,19 @@ mod tests {
             for file in &ctx.manifest.files {
                 assert!(Path::new(file).exists(), "baseline file missing: {file}");
             }
+            // Each launch starts from the pristine database, whatever the
+            // previous one wrote to it.
+            assert_eq!(
+                std::fs::read(&database).expect("the restored database"),
+                PRISTINE_DB,
+                "sample {index}"
+            );
             std::fs::write(&sidecar, "written by the mock scenario")?;
+            std::fs::write(&database, "written by the mock scenario")?;
+            std::fs::write(
+                ctx.agent_dir.join("agent.db-wal"),
+                "written by the mock scenario",
+            )?;
             launches.push(index);
             Ok(Measured {
                 settled: vec![index as f64],
@@ -1437,6 +1571,31 @@ mod tests {
             (launches, samples),
             (vec![0, 1, 2], vec![vec![1.0], vec![2.0]])
         );
+    }
+
+    /// cold-import starts before the first boot (no database, the originals
+    /// writable); every other launch from the imported state.
+    #[test]
+    fn restore_switches_between_the_imported_and_the_unimported_agent_dir() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let ctx = tiny_context(dir.path());
+        let database = ctx.agent_dir.join("agent.db");
+        let original = &ctx.agent_db.imported[0];
+        let state = || {
+            (
+                std::fs::read(&database).ok(),
+                std::fs::metadata(original)
+                    .expect("the original stays")
+                    .permissions()
+                    .readonly(),
+            )
+        };
+        restore(&ctx, DbState::Imported).expect("restore imported");
+        assert_eq!(state(), (Some(PRISTINE_DB.to_vec()), true));
+        restore(&ctx, DbState::NotImported).expect("restore unimported");
+        assert_eq!(state(), (None, false));
+        restore(&ctx, DbState::Imported).expect("restore imported again");
+        assert_eq!(state(), (Some(PRISTINE_DB.to_vec()), true));
     }
 
     #[test]
