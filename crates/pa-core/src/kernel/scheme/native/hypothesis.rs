@@ -1,4 +1,4 @@
-//! Parallel hypotheses: `(rlm-hypotheses task approaches #:check ...)`.
+//! Parallel hypotheses: `(rlm-spawn task #:approaches (list ...) #:check ...)`.
 //!
 //! Each approach gets its own worktree and one child spawned in it. Once the
 //! children settle (or the time runs out, and the stragglers are aborted),
@@ -151,7 +151,7 @@ impl Hypotheses {
         let max_depth = host["rlmMaxDepth"]["maxDepth"].as_u64().unwrap_or(0);
         if max_depth > 0 && depth + 1 > max_depth {
             bail!(
-                "rlm-hypotheses needs one level of children, but this session is at rlm depth {depth} of max {max_depth}"
+                "rlm-spawn #:approaches needs one level of children, but this session is at rlm depth {depth} of max {max_depth}"
             );
         }
 
@@ -482,7 +482,7 @@ pub(super) fn register(
                 .and_then(|options| {
                     admission.admit(crate::kernel::call_policy::CallKind::Native {
                         family: crate::kernel::call_policy::NativeFamily::Hypotheses,
-                        name: "rlm-hypotheses",
+                        name: "rlm-spawn #:approaches",
                     })?;
                     runtime.block_on(async {
                         match operation.as_str() {
@@ -495,7 +495,7 @@ pub(super) fn register(
                         }
                     })
                 });
-            super::reply_json("rlm-hypotheses", outcome)
+            super::reply_json("rlm-spawn", outcome)
         },
     );
 }
@@ -674,10 +674,10 @@ mod tests {
         let table = evaluate(
             kernel.as_ref(),
             &decided(
-                r#"(rlm-hypotheses "make the check pass"
-                                   (list "change nothing" "big marker" "slow marker" "marker")
-                                   #:check "test -f fixed.txt"
-                                   #:timeout-ms 5000)"#,
+                r#"(rlm-spawn "make the check pass"
+                              #:approaches (list "change nothing" "big marker" "slow marker" "marker")
+                              #:check "test -f fixed.txt"
+                              #:timeout-ms 5000)"#,
             ),
         )
         .await;
@@ -739,7 +739,7 @@ mod tests {
             r#"(lambda (path) (if (pair? (hash-ref (fs-find #:glob "fixed.txt" #:path path) 'entries)) 3 (error "no marker")))"#,
         ] {
             let run = format!(
-                r#"(rlm-hypotheses "make the check pass" (list "change nothing" "marker") #:check {check})"#
+                r#"(rlm-spawn "make the check pass" #:approaches (list "change nothing" "marker") #:check {check})"#
             );
             tables.push(evaluate(kernel.as_ref(), &decided(&run)).await);
         }
@@ -811,7 +811,7 @@ mod tests {
         let kernel = kernel_in(&root, handlers).await;
         let signal = AbortSignal::new();
         let mut running = std::pin::pin!(kernel.execute(
-            r#"(rlm-hypotheses "make the check pass" (list "marker" "big marker") #:check "test -f fixed.txt")"#,
+            r#"(rlm-spawn "make the check pass" #:approaches (list "marker" "big marker") #:check "test -f fixed.txt")"#,
             KernelExecuteOptions {
                 signal: Some(signal.clone()),
                 timeout_ms: None,
@@ -857,8 +857,9 @@ mod tests {
         );
     }
 
-    /// A session at its depth bound, or a malformed run, is refused before
-    /// any worktree is made or child spawned.
+    /// A session at its depth bound, or a malformed run (a single child's
+    /// keyword with `#:approaches`, or a fan-out's without it), is refused
+    /// before any worktree is made or child spawned.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_run_that_cannot_have_children_is_refused_before_it_starts() {
         let dir = tempfile::tempdir().unwrap();
@@ -867,25 +868,68 @@ mod tests {
         let kernel = kernel_in(&root, handlers).await;
         let mut refused = Vec::new();
         for run in [
-            r#"(rlm-hypotheses "task" (list "one way" "another") #:check "true")"#,
-            r#"(rlm-hypotheses "task" (list "one way" "one way") #:check "true")"#,
-            r#"(rlm-hypotheses "task" (list "one way" "another"))"#,
+            r#"(rlm-spawn "task" #:approaches (list "one way" "another") #:check "true")"#,
+            r#"(rlm-spawn "task" #:approaches (list "one way" "one way") #:check "true")"#,
+            r#"(rlm-spawn "task" #:approaches (list "one way" "another"))"#,
+            r#"(rlm-spawn "task" #:approaches (list "one way" "another") #:check "true" #:name "lane")"#,
+            r#"(rlm-spawn "task" #:name "lane" #:check "true")"#,
         ] {
             refused.push(evaluate(kernel.as_ref(), run).await);
         }
         refused.push(evaluate(kernel.as_ref(), r#"(job-list #:kind "worktree")"#).await);
-        let raised = |reason: &str| Err(format!("Error: Generic:  rlm-hypotheses: {reason}"));
+        let raised = |reason: &str| Err(format!("Error: Generic:  rlm-spawn: {reason}"));
         assert_eq!(
             (refused, received.lock().unwrap().clone()),
             (
                 vec![
-                    raised("rlm-hypotheses needs one level of children, but this session is at rlm depth 1 of max 1"),
+                    raised("rlm-spawn #:approaches needs one level of children, but this session is at rlm depth 1 of max 1"),
                     raised("approaches must be distinct"),
-                    raised("#:check must be a shell command string or a procedure taking the checkout path"),
+                    raised("#:approaches needs #:check, a shell command string or a procedure taking the checkout path"),
+                    raised("#:approaches names each child and gives it its own worktree, so it takes no #:name, #:model, #:thinking, #:cwd or #:root"),
+                    raised("#:check and #:timeout-ms go with #:approaches"),
                     Ok(json!([])),
                 ],
                 Vec::<Value>::new(),
             )
+        );
+    }
+
+    /// The deprecated `rlm-hypotheses` still runs the fan-out with its old
+    /// parameters, and tells its notice the first time only.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_rlm_hypotheses_alias_runs_the_fan_out_and_tells_its_notice_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = pa_types::platform::canonicalize(dir.path()).unwrap();
+        let (handlers, _received) = host(3, None);
+        let kernel = kernel_in(&root, handlers).await;
+        let cell = r#"(display (hash-ref (hash-ref (rlm-hypotheses "make the check pass" (list "change nothing" "marker") #:check "test -f fixed.txt" #:timeout-ms 5000) 'winner) 'approach))"#;
+        let mut printed = Vec::new();
+        for _ in 0..2 {
+            let result = kernel
+                .execute(
+                    cell,
+                    KernelExecuteOptions {
+                        signal: None,
+                        timeout_ms: None,
+                        on_stream: None,
+                        on_late_sent_agent_message: None,
+                        tool_call_id: None,
+                    },
+                )
+                .await
+                .unwrap();
+            printed.push(
+                result
+                    .error
+                    .map_or(Ok(result.stdout), |error| Err(error.evalue)),
+            );
+        }
+        assert_eq!(
+            printed,
+            vec![
+                Ok("rlm-hypotheses is deprecated and goes away in the next release: use (rlm-spawn task #:approaches (list ...) #:check #:timeout-ms #:better)\nmarker".to_string()),
+                Ok("marker".to_string()),
+            ]
         );
     }
 }

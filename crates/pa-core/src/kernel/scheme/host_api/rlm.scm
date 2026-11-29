@@ -21,20 +21,35 @@
 ;; #:better #t first checks the prompt as a brief (see `better`). With
 ;; #:root #t it creates and prompts a resident top-level daemon session
 ;; instead: {active_session_id, session_id, name, session_file, model}.
+;; With #:approaches (2 to 6 distinct strings) it fans `prompt` out instead,
+;; one child per approach in its own worktree, and returns the ranked table
+;; once #:check has run in every checkout (`%hypotheses-run`); #:better #t
+;; then checks each child's brief. The fan-out names each child and gives it
+;; its checkout and the session's model, so it takes no #:name, #:model,
+;; #:thinking, #:cwd or #:root; #:check and #:timeout-ms go with it only.
 (define (rlm-spawn prompt
                    #:name [name #f]
                    #:model [model #f]
                    #:thinking [thinking #f]
                    #:cwd [cwd #f]
                    #:better [check-brief #f]
-                   #:root [root #f])
-  (let ([kwargs (%options (hash) 'name name 'model model 'thinking thinking 'cwd cwd)]
-        [prompt (if check-brief (better prompt #:cwd cwd #:mode "brief") prompt)])
-    (cond
-      [root (%host-call "rlm.create_session" (hash 'prompt prompt 'kwargs kwargs))]
-      [(not (string? name)) (error "rlm-spawn: #:name is required and must be a string")]
-      ;; The wire type stays "rlm.run": hosts of every version answer it.
-      [else (%host-call "rlm.run" (hash 'prompt prompt 'kwargs kwargs))])))
+                   #:root [root #f]
+                   #:approaches [approaches #f]
+                   #:check [check #f]
+                   #:timeout-ms [timeout-ms #f])
+  (cond
+    [(and approaches (or name model thinking cwd root))
+     (error "rlm-spawn: #:approaches names each child and gives it its own worktree, so it takes no #:name, #:model, #:thinking, #:cwd or #:root")]
+    [approaches (%hypotheses-run prompt approaches check (or timeout-ms 1800000) check-brief)]
+    [(or check timeout-ms) (error "rlm-spawn: #:check and #:timeout-ms go with #:approaches")]
+    [else
+     (let ([kwargs (%options (hash) 'name name 'model model 'thinking thinking 'cwd cwd)]
+           [prompt (if check-brief (better prompt #:cwd cwd #:mode "brief") prompt)])
+       (cond
+         [root (%host-call "rlm.create_session" (hash 'prompt prompt 'kwargs kwargs))]
+         [(not (string? name)) (error "rlm-spawn: #:name is required and must be a string")]
+         ;; The wire type stays "rlm.run": hosts of every version answer it.
+         [else (%host-call "rlm.run" (hash 'prompt prompt 'kwargs kwargs))]))]))
 
 ;; The progress note `agent-send #:progress` absorbed, kept callable for one
 ;; release as a deprecated alias (`deprecated/aliases.txt`); the next release
