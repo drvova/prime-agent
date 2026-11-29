@@ -678,6 +678,28 @@ mod tests {
         assert_eq!(rejected.instructions, None);
     }
 
+    /// A model that states no window (0) is sized against the fallback
+    /// window, so a refinement still fits a trimmed prompt and its output.
+    #[test]
+    fn a_refinement_for_an_unknown_window_is_sized_against_the_fallback() {
+        let model = pa_types::ai::Model {
+            context_window: 0,
+            ..test_model()
+        };
+        let conversation = "a".repeat(600_000);
+        let (max_tokens, prompt) = refinement_request(
+            &model,
+            "system",
+            &conversation,
+            &|text| text.to_string(),
+            4_000,
+        )
+        .unwrap();
+        // 128,000 less the 4,000 output reserve is the input budget; the
+        // system prompt and its overhead take 1,030 of it.
+        assert_eq!((max_tokens, prompt.len()), (4_000, 122_970));
+    }
+
     fn test_model() -> pa_types::ai::Model {
         pa_types::ai::Model {
             id: "test".to_string(),

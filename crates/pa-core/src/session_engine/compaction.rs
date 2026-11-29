@@ -21,6 +21,25 @@ pub const DEFAULT_THRESHOLD_PERCENT: f64 = COMPACT_THRESHOLD_RATIO * 100.0;
 /// chars/4 estimate error); `reserve_tokens` raises it when larger.
 pub const COMBINED_LIMIT_HEADROOM_FLOOR: u64 = 4_096;
 
+/// The window a request sized from the model's window is sized against when
+/// the model states none (a `models.json` model without `contextWindow`, a
+/// catalog entry without specs: a window of 0). It only trims what a one-off
+/// request carries (a branch summary, a refinement, what a compaction keeps);
+/// an unknown window never triggers a compaction, which the provider's own
+/// overflow error then owns.
+const UNKNOWN_WINDOW_SIZING_TOKENS: u64 = 128_000;
+
+/// The window to size a request against: `context_window`, or
+/// [`UNKNOWN_WINDOW_SIZING_TOKENS`] when it is unknown (0).
+#[must_use]
+pub(crate) fn sizing_window(context_window: u64) -> u64 {
+    if context_window == 0 {
+        UNKNOWN_WINDOW_SIZING_TOKENS
+    } else {
+        context_window
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CompactionSettings {
     pub enabled: bool,

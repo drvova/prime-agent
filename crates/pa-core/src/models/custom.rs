@@ -504,7 +504,11 @@ pub fn load_custom_models(
                     || cost_from_config(&ModelCostConfig::default()),
                     cost_from_config,
                 ),
-                context_window: model_def.context_window.unwrap_or(128_000),
+                // An unstated window is unknown (0), never a guess: a guessed
+                // window smaller than the model's own compacts early and
+                // throws the prompt cache away, so an unknown one leaves
+                // compaction to the provider's overflow error.
+                context_window: model_def.context_window.unwrap_or(0),
                 max_tokens: model_def.max_tokens.unwrap_or(16_384),
                 // A configured `maxTokens` is explicit; the 16_384
                 // default is not, so a defaulted model stays capped.
@@ -592,7 +596,7 @@ mod tests {
         assert_eq!(result.models.len(), 1);
         assert_eq!(result.models[0].id, "llama3");
         assert_eq!(result.models[0].base_url, "http://localhost:11434");
-        assert_eq!(result.models[0].context_window, 128_000);
+        assert_eq!(result.models[0].context_window, 0);
     }
 
     #[test]
