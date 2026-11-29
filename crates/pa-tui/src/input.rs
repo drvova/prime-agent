@@ -151,8 +151,11 @@ where
             });
             match crossterm::event::poll_opt(timeout) {
                 Ok(false) => {
+                    // The poll found the console empty: the only evidence of a quiet gap, so the
+                    // only place a held burst's window or its tail may close.
                     let now = Instant::now();
-                    let rounds = coalescer.push_round(guard.flush_expired(now), now);
+                    let mut rounds = coalescer.observe_quiet(now);
+                    rounds.extend(coalescer.push_round(guard.flush_expired(now), now));
                     let whole = !probe_pending && !crate::enhanced_keys::kitty_probe_pending();
                     if !forward_rounds(rounds, whole, &mut on_input) {
                         return;
@@ -209,7 +212,8 @@ where
 /// How long after a held burst is released a lone text round still reads as that paste's tail
 /// ([`BurstCoalescer`]): the console pipe can hand a paste's last line break over after the
 /// continuation window closed, and a lone Enter there must stay text. Shorter than a person's
-/// reaction to the pasted text appearing. Windows only, like the window itself.
+/// reaction to the pasted text appearing. Windows only, like the window itself. Like the window,
+/// it is quiet the reader observed, never wall time between two reads.
 const PASTE_TAIL: Duration = if cfg!(windows) {
     Duration::from_millis(100)
 } else {
@@ -268,6 +272,13 @@ fn forward_chunk(round: Round, whole: bool, on_input: &mut dyn FnMut(ReaderInput
 /// rounds as one [`RoundOrigin::PasteContinuation`] round, in stream order. A burst its window
 /// released leaves a [`PASTE_TAIL`] in which a single text press opens a hold too. A zero window
 /// disables the hold.
+///
+/// The window and the tail close only on quiet the reader observed ([`Self::observe_quiet`], a
+/// poll that timed out on an empty console), never because wall time passed between two reads: a
+/// reader the scheduler held off its deadline finds the paste's next records already queued, and
+/// they are the same paste however late it reads them. Judging them by the clock let a loaded
+/// reader release `pa` of `pa\r\nste` as keys, close the tail, and dispatch the queued `\r` as
+/// a submit.
 struct BurstCoalescer {
     window: Duration,
     held: Vec<GuardOutput>,
@@ -289,22 +300,31 @@ impl BurstCoalescer {
         }
     }
 
-    /// The time left before a held burst must be released; `None` when nothing is held.
+    /// The time the reader may park before it must observe quiet: the held burst's window, else
+    /// the open tail; `None` when neither is open.
     fn poll_deadline(&self, now: Instant) -> Option<Duration> {
         self.deadline
+            .or(self.tail)
             .map(|deadline| deadline.saturating_duration_since(now))
     }
 
-    /// The held burst as one round once its window has passed.
-    fn flush_expired(&mut self, now: Instant) -> Vec<Round> {
+    /// The reader's poll timed out with the console empty at `now`: a held burst whose window has
+    /// passed is released as one round, and its tail runs from this observation; an open tail
+    /// that has passed closes.
+    fn observe_quiet(&mut self, now: Instant) -> Vec<Round> {
         match self.deadline {
             Some(deadline) if now >= deadline => {
                 self.deadline = None;
-                // The tail runs from the window's close, however late the reader observed it.
-                self.tail = Some(deadline + self.tail_length);
+                self.tail = Some(now + self.tail_length);
                 vec![Round::held(std::mem::take(&mut self.held))]
             }
-            Some(_) | None => Vec::new(),
+            Some(_) => Vec::new(),
+            None => {
+                if self.tail.is_some_and(|tail| now >= tail) {
+                    self.tail = None;
+                }
+                Vec::new()
+            }
         }
     }
 
@@ -316,9 +336,11 @@ impl BurstCoalescer {
         }
     }
 
-    /// Take one drained round; returns the rounds now ready to forward, in stream order.
+    /// Take one drained round; returns the rounds now ready to forward, in stream order. The
+    /// round was queued while the window or tail was open, however late `now` is: only
+    /// [`Self::observe_quiet`] closes them.
     fn push_round(&mut self, outputs: Vec<GuardOutput>, now: Instant) -> Vec<Round> {
-        let mut ready = self.flush_expired(now);
+        let mut ready = Vec::new();
         if outputs.is_empty() {
             return ready;
         }
@@ -327,7 +349,7 @@ impl BurstCoalescer {
         let text_presses = burst_text(&outputs)
             .filter(|(text, _)| !text.chars().any(is_control_shortcut))
             .map(|(_, presses)| presses);
-        let in_tail = self.tail.is_some_and(|tail| now < tail);
+        let in_tail = self.tail.is_some();
         if self.deadline.is_some() {
             if text_presses.is_some() {
                 self.held.extend(outputs);
@@ -1287,8 +1309,10 @@ mod tests {
         text.chars().flat_map(windows_key_records).collect()
     }
 
-    /// Drive the coalescer the way the reader does: each round lands at its offset (ms), then the
-    /// reader idles past every deadline. Returns what reached the surface.
+    /// Drive the coalescer the way a prompt reader does: it parks until the coalescer's deadline
+    /// and observes quiet there whenever the next round has not landed yet; each round lands at
+    /// its offset (ms); then the reader idles past every deadline. Returns what reached the
+    /// surface.
     fn drive(window: Duration, rounds: Vec<(u64, Vec<GuardOutput>)>) -> Vec<ReaderInput> {
         let start = Instant::now();
         let mut coalescer = BurstCoalescer::new(window, WINDOWS_TAIL);
@@ -1297,17 +1321,34 @@ mod tests {
             inputs.push(input);
             true
         };
-        for (offset, round) in rounds {
-            let ready = coalescer.push_round(round, start + Duration::from_millis(offset));
-            assert!(forward_rounds(ready, false, &mut sink));
+        let mut clock = start;
+        let lands = rounds
+            .into_iter()
+            .map(|(offset, round)| (Some(start + Duration::from_millis(offset)), round))
+            .chain(std::iter::once((None, Vec::new())));
+        for (at, round) in lands {
+            while let Some(wait) = coalescer.poll_deadline(clock) {
+                let wake = clock + wait;
+                if at.is_some_and(|at| wake > at) {
+                    break;
+                }
+                clock = wake;
+                assert!(forward_rounds(
+                    coalescer.observe_quiet(clock),
+                    false,
+                    &mut sink
+                ));
+            }
+            if let Some(at) = at {
+                clock = at;
+                assert!(forward_rounds(
+                    coalescer.push_round(round, at),
+                    false,
+                    &mut sink
+                ));
+            }
         }
-        let idle = start + Duration::from_secs(60);
-        assert!(forward_rounds(
-            coalescer.flush_expired(idle),
-            false,
-            &mut sink
-        ));
-        assert_eq!(coalescer.poll_deadline(idle), None);
+        assert_eq!(coalescer.poll_deadline(clock), None);
         inputs
     }
 
@@ -1375,6 +1416,58 @@ mod tests {
                 ReaderInput::BurstPaste("\r".into()),
             ]
         );
+    }
+
+    /// The pseudoconsole battery's paste (CI job 141477044544): the console host writes `pa`, then
+    /// the line break, as separate batches, and the reader drained `pa` alone. A reader the
+    /// scheduler holds off its window's deadline finds the line break already queued: it is the
+    /// same paste, never a submit, however late the reader's clock reads.
+    #[test]
+    fn a_late_reader_joins_the_queued_rest_of_a_held_paste() {
+        let mut coalescer = BurstCoalescer::new(WINDOWS_WINDOW, WINDOWS_TAIL);
+        let start = Instant::now();
+        assert!(coalescer.push_round(windows_paste("pa"), start).is_empty());
+        let late = start + Duration::from_millis(500);
+        assert!(coalescer.push_round(windows_paste("\r"), late).is_empty());
+        let quiet = late + WINDOWS_WINDOW;
+        assert_eq!(
+            collect_rounds(coalescer.observe_quiet(quiet)),
+            vec![ReaderInput::BurstPaste("pa\r".into())]
+        );
+    }
+
+    /// The tail closes on quiet the reader observed too: a line break the reader finds queued once
+    /// the window released the burst stays pasted text, however long the reader took to read it.
+    #[test]
+    fn a_late_reader_keeps_a_queued_line_break_in_the_paste_tail() {
+        let _guard = crate::enhanced_keys::TEST_STATE_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        crate::enhanced_keys::set_kitty_active_for_tests(false);
+        let mut coalescer = BurstCoalescer::new(WINDOWS_WINDOW, WINDOWS_TAIL);
+        let start = Instant::now();
+        assert!(coalescer.push_round(windows_paste("pa"), start).is_empty());
+        let mut ready = coalescer.observe_quiet(start + WINDOWS_WINDOW);
+        let late = start + Duration::from_millis(500);
+        ready.extend(coalescer.push_round(windows_paste("\r"), late));
+        ready.extend(coalescer.observe_quiet(late + WINDOWS_WINDOW));
+        assert_eq!(
+            collect_rounds(ready),
+            vec![
+                ReaderInput::Event(key(KeyCode::Char('p'), KeyModifiers::NONE)),
+                ReaderInput::Event(key(KeyCode::Char('a'), KeyModifiers::NONE)),
+                ReaderInput::BurstPaste("\r".into()),
+            ]
+        );
+    }
+
+    fn collect_rounds(rounds: Vec<Round>) -> Vec<ReaderInput> {
+        let mut inputs = Vec::new();
+        assert!(forward_rounds(rounds, false, &mut |input| {
+            inputs.push(input);
+            true
+        }));
+        inputs
     }
 
     /// Windows Terminal types a dropped file's path as keys: the held burst goes to the paste path,
