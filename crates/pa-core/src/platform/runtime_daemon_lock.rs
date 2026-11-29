@@ -1,6 +1,7 @@
 //! The runtime daemon's single-instance lock on an agent dir: an
 //! operating-system file lock on `<agent dir>/runtime-daemon.lock`, held for
-//! the daemon process's life (released with the process however it ends).
+//! the daemon process's life (released when it is dropped, and with the
+//! process however it ends).
 //! The holder is recorded inside ([`RecordedHolder`]): its pid, the socket it
 //! serves and its restart owner. A second runtime daemon on the agent dir is
 //! refused, unless the holder is a wedged runtime daemon on the same socket,
@@ -9,7 +10,6 @@
 //! restart owner, whose command lines name the same socket, for a
 //! predecessor of its own.
 
-use std::fs::File;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -24,7 +24,7 @@ const LOCK_FILE: &str = "runtime-daemon.lock";
 /// The held lock; dropping it clears the record and releases the lock.
 #[derive(Debug)]
 pub struct RuntimeDaemonLock {
-    file: File,
+    lock: super::HeldFileLock,
 }
 
 /// What the lock file says about the runtime daemon that holds it (a holder
@@ -66,27 +66,29 @@ impl RuntimeDaemonLock {
         std::fs::create_dir_all(agent_dir)
             .with_context(|| format!("create the agent dir {}", agent_dir.display()))?;
         let path = agent_dir.join(LOCK_FILE);
-        let mut file = std::fs::OpenOptions::new()
+        let file = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
             .create(true)
             .truncate(false)
             .open(&path)
             .with_context(|| format!("open {}", path.display()))?;
-        if let Err(error) = super::try_lock_exclusive(&file) {
-            return match error.kind() {
-                std::io::ErrorKind::WouldBlock => Ok(None),
-                _ => Err(anyhow::Error::new(error).context(format!("lock {}", path.display()))),
-            };
-        }
+        let lock = match super::HeldFileLock::try_exclusive(file) {
+            Ok(lock) => lock,
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return Ok(None),
+            Err(error) => {
+                return Err(anyhow::Error::new(error).context(format!("lock {}", path.display())))
+            }
+        };
         let holder = RecordedHolder {
             pid: std::process::id(),
             socket: socket.to_path_buf(),
             keeper,
         };
+        let mut file = lock.file();
         file.set_len(0)?;
         writeln!(file, "{}", serde_json::to_string(&holder)?)?;
-        Ok(Some(RuntimeDaemonLock { file }))
+        Ok(Some(RuntimeDaemonLock { lock }))
     }
 
     /// The holder the agent dir's lock file records.
@@ -143,7 +145,34 @@ impl RuntimeDaemonLock {
 
 impl Drop for RuntimeDaemonLock {
     fn drop(&mut self) {
-        // The lock itself goes with the file handle.
-        let _ = self.file.set_len(0);
+        // The record is cleared while the lock is still held, so it never
+        // clears a successor's; the lock is released after, as the field
+        // drops, explicitly: a child another thread is spawning holds a copy
+        // of the handle until its exec, and closing only ours would keep the
+        // next daemon out until then.
+        let _ = self.lock.file().set_len(0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_dropped_lock_frees_the_agent_dir_while_a_copy_of_its_handle_lives() {
+        let agent_dir = tempfile::tempdir().unwrap();
+        let socket = agent_dir.path().join("daemon2.sock");
+        let lock = RuntimeDaemonLock::try_acquire(agent_dir.path(), &socket, None)
+            .unwrap()
+            .unwrap();
+        // The copy a child holds from its fork to its exec.
+        let inherited = lock.lock.file().try_clone().unwrap();
+        drop(lock);
+        let successor = RuntimeDaemonLock::try_acquire(agent_dir.path(), &socket, None).unwrap();
+        assert!(
+            successor.is_some(),
+            "a stopped daemon's lock must free for its successor"
+        );
+        drop(inherited);
     }
 }
