@@ -497,3 +497,39 @@ async fn session_model_restore_fast_path_never_fetches() {
         "the fast path never fetches"
     );
 }
+
+/// A saved model whose provider has no auth configured is not restorable
+/// whatever the catalog holds, so its restore falls back without a fetch:
+/// the readiness window is a network round trip a resumed session's open
+/// (and its first frame) would wait on for nothing. Held by a catalog that
+/// never answers, the restore still returns at once and asks it nothing.
+#[tokio::test]
+async fn session_model_restore_never_fetches_for_a_provider_without_auth() {
+    let agent_dir = tempfile::tempdir().unwrap();
+    let bundled_dir = tempfile::tempdir().unwrap();
+    let server = common::MockServer::start_scripted(vec![common::Scripted::Hang]).await;
+    install_mock_catalog(agent_dir.path(), bundled_dir.path(), &server);
+
+    let mut registry = ModelRegistry::create(
+        prime_auth("test-key", "team-1"),
+        agent_dir.path().join("models.json"),
+    );
+    let restored = tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        find_session_model_with_readiness_wait(
+            &mut registry,
+            "anthropic",
+            "claude-opus-4-6",
+            SESSION_MODEL_RESTORE_READINESS_TIMEOUT_MS,
+        ),
+    )
+    .await
+    .expect("the restore returns without the readiness window");
+    assert_eq!(
+        (
+            restored.map(|model| model.id),
+            server.recorded_requests().len()
+        ),
+        (None, 0)
+    );
+}
