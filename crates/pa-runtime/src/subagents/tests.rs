@@ -487,6 +487,36 @@ async fn a_collect_returns_once_the_child_settles() {
     bed.close().await;
 }
 
+/// A child's `done` update is on its parent's stream before a collect that
+/// saw it settle returns: the parent's cell never reports a settled child
+/// the roster still shows running.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_childs_done_reaches_the_parents_stream_before_its_collect_returns() {
+    let mut bed = bed(json!({
+        "responses": [
+            eval_cell("(rlm-spawn \"answer\" #:name \"kid\") (job-wait (list \"kid\") 60)"),
+            { "text": "COLLECTED" },
+        ],
+        "children": { "kid": [{ "text": "kid answered" }] },
+    }))
+    .await;
+    bed.input("collect").await;
+    let (stream, _) = bed.until_done().await;
+    let order: Vec<Value> = stream
+        .iter()
+        .filter_map(|payload| match payload["type"].as_str() {
+            Some("rlm_child_update") => Some(payload["child"]["status"].clone()),
+            Some("tool_execution_end") => Some(json!("tool_execution_end")),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        order,
+        [json!("running"), json!("done"), json!("tool_execution_end")]
+    );
+    bed.close().await;
+}
+
 /// A collect waiting on a child that never settles ends with its cell: the
 /// cancelled task ends long before the collect's deadline.
 #[tokio::test]
