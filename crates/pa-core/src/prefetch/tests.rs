@@ -30,6 +30,8 @@ fn crate_repo() -> tempfile::TempDir {
 
 type Facts = Arc<Mutex<Vec<PrefetchFact>>>;
 
+/// Each read waits for its prefetch: a read past the budget returns no handles,
+/// so what a test sees would depend on the machine's load.
 fn prefetcher(root: &Path, session: &Path) -> (Prefetcher, Facts, SymbolIndex) {
     let facts: Facts = Arc::new(Mutex::new(Vec::new()));
     let index = SymbolIndex::for_project(root, None);
@@ -42,7 +44,8 @@ fn prefetcher(root: &Path, session: &Path) -> (Prefetcher, Facts, SymbolIndex) {
             let facts = Arc::clone(&facts);
             Arc::new(move |fact| facts.lock().unwrap().push(fact))
         }),
-    );
+    )
+    .without_budget();
     (prefetcher, facts, index)
 }
 
