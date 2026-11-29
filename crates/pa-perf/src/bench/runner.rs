@@ -17,6 +17,8 @@ use super::pty::PtyChild;
 mod cold_import;
 /// The kernel scenarios (daemon wire, no TUI).
 mod kernel;
+/// The pristine agent database each launch starts from.
+mod pristine_db;
 
 /// The first paint's needle: the brand splash is the empty chat's header
 /// (the corpus settings keep the TUI out of the first-run flow). Pinned
@@ -82,6 +84,8 @@ struct RunCtx {
     manifest: Manifest,
     /// The corpus's pre-imported agent database.
     agent_db: AgentDb,
+    /// The live copy of it each launch starts from.
+    db: pristine_db::PristineDb,
     corpus_root: PathBuf,
     project_dir: PathBuf,
     agent_dir: PathBuf,
@@ -104,6 +108,7 @@ impl RunCtx {
             )
         })?;
         Ok(Self {
+            db: pristine_db::PristineDb::new(&manifest.paths.agent_dir, &agent_db)?,
             agent_db,
             // Spawns run in the generated project directory. Resolve the
             // caller's path before changing cwd (including `make perf`).
@@ -204,7 +209,7 @@ fn sample_runs(
     let mut measured = Vec::with_capacity(runs);
     let total = runs + 1;
     for index in 0..total {
-        restore(ctx, db)?;
+        let restored = restore(ctx, db)?;
         let started = Instant::now();
         let outcome = scenario(index);
         if index == 0 {
@@ -213,9 +218,10 @@ fn sample_runs(
         }
         let run = outcome.context("a sampled run failed")?;
         println!(
-            "run {index}/{runs}: {:.1?}ms (wall {:.1}s)",
+            "run {index}/{runs}: {:.1?}ms (wall {:.1}s, restore {:.1}ms)",
             run.settled,
-            started.elapsed().as_secs_f32()
+            started.elapsed().as_secs_f32(),
+            millis(restored)
         );
         measured.push(run);
     }
@@ -322,12 +328,14 @@ pub(super) fn run_suite(options: &RunOptions) -> anyhow::Result<Vec<BenchResult>
     let total = options.runs + 1;
     for index in 0..total {
         let started = Instant::now();
+        // The run's share spent putting the corpus back between launches.
+        let mut restored = Duration::ZERO;
         // The schedule: cold scenarios on the cold corpus, warm-* on the
         // warm corpus, each from the pristine agent database but
         // cold-import's. The loops below run one scenario per launch; the
         // cold-start/cold-ready, cold-import/cold-import-ready (and warm-*)
         // pairs share one launch each.
-        restore(&cold_ctx, DbState::Imported)?;
+        restored += restore(&cold_ctx, DbState::Imported)?;
         let (start, launched) = launch(&cold_ctx, Scenario::ColdStart, index)?;
         let ready = launched.ready.context("the cold launch never attached")?;
         push(&mut samples, index, Scenario::ColdStart, start);
@@ -338,7 +346,7 @@ pub(super) fn run_suite(options: &RunOptions) -> anyhow::Result<Vec<BenchResult>
             Measured::single(ready),
         );
         let launched = Instant::now();
-        restore(&cold_ctx, DbState::NotImported)?;
+        restored += restore(&cold_ctx, DbState::NotImported)?;
         let pair = cold_import::launch(&cold_ctx, index)?;
         push(&mut samples, index, Scenario::ColdImport, pair.import);
         push(&mut samples, index, Scenario::ColdImportReady, pair.ready);
@@ -353,7 +361,7 @@ pub(super) fn run_suite(options: &RunOptions) -> anyhow::Result<Vec<BenchResult>
             Scenario::TranscriptTop,
         ] {
             let launched = Instant::now();
-            restore(&cold_ctx, DbState::Imported)?;
+            restored += restore(&cold_ctx, DbState::Imported)?;
             let (measured, _) = launch(&cold_ctx, scenario, index)?;
             push(&mut samples, index, scenario, measured);
             *wall.entry(scenario).or_default() += launched.elapsed();
@@ -366,12 +374,12 @@ pub(super) fn run_suite(options: &RunOptions) -> anyhow::Result<Vec<BenchResult>
             Scenario::WarmFirstEval,
         ] {
             let launched = Instant::now();
-            restore(&cold_ctx, DbState::Imported)?;
+            restored += restore(&cold_ctx, DbState::Imported)?;
             let measured = launch_kernel(&cold_ctx, scenario, index)?;
             push(&mut samples, index, scenario, measured);
             *wall.entry(scenario).or_default() += launched.elapsed();
         }
-        restore(&warm_ctx, DbState::Imported)?;
+        restored += restore(&warm_ctx, DbState::Imported)?;
         let (start, launched) = launch(&warm_ctx, Scenario::WarmStart, index)?;
         let ready = launched.ready.context("the warm launch never attached")?;
         push(&mut samples, index, Scenario::WarmStart, start);
@@ -382,9 +390,10 @@ pub(super) fn run_suite(options: &RunOptions) -> anyhow::Result<Vec<BenchResult>
             Measured::single(ready),
         );
         println!(
-            "run {index}/{} complete ({:.1}s)",
+            "run {index}/{} complete ({:.1}s, {:.1}s of it restoring)",
             options.runs,
-            started.elapsed().as_secs_f32()
+            started.elapsed().as_secs_f32(),
+            restored.as_secs_f32()
         );
     }
     // One idle window per suite on one profile: an idle ready session's
@@ -1000,27 +1009,47 @@ fn db_state(scenario: Scenario) -> DbState {
     }
 }
 
-/// Restore the corpus's exact generated state: delete every file under the
-/// agent dir that the manifest does not list (the product's new session
-/// files, sidecars, logs, leases, and the agent database the last launch
-/// wrote), then prune the emptied dirs; then put back the agent database
-/// `db` names: the pristine snapshot's files copied in, or none.
-fn restore(ctx: &RunCtx, db: DbState) -> anyhow::Result<()> {
+/// The runtime daemon's single-instance lock file in the agent dir
+/// (`pa_core::platform::RuntimeDaemonLock`), held for the daemon process's
+/// whole life.
+const DAEMON_LOCK_FILE: &str = "runtime-daemon.lock";
+
+/// How long [`restore`] waits for the last launch's daemon to exit.
+const DAEMON_EXIT_WAIT: Duration = Duration::from_secs(10);
+
+/// Restore the corpus's exact generated state: wait until the last launch's
+/// daemon has exited (its lock released), delete every file under the agent
+/// dir that the manifest does not list (the product's new session files,
+/// sidecars, logs, leases, and the write-ahead log the last launch wrote),
+/// then prune the emptied dirs; then put back the agent database `db`
+/// names ([`pristine_db::PristineDb::restore`]). Returns the time it took.
+fn restore(ctx: &RunCtx, db: DbState) -> anyhow::Result<Duration> {
     use std::os::unix::fs::PermissionsExt;
 
+    let started = Instant::now();
+    await_daemon_exit(&ctx.agent_dir)?;
     let baseline: std::collections::HashSet<&str> =
         ctx.manifest.files.iter().map(String::as_str).collect();
     let mut dirs = Vec::new();
     let mut stack = vec![ctx.agent_dir.clone()];
     while let Some(dir) = stack.pop() {
-        for entry in std::fs::read_dir(&dir)? {
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            // A dir the last launch's processes removed meanwhile is gone
+            // already, as the sweep wants it.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                return Err(anyhow::Error::new(error).context(format!("list {}", dir.display())))
+            }
+        };
+        for entry in entries {
             let entry = entry?;
             let path = entry.path();
             // Never follow product-created links outside the owned corpus.
             if entry.file_type()?.is_dir() {
                 dirs.push(path.clone());
                 stack.push(path);
-            } else if !baseline.contains(path.to_string_lossy().as_ref()) {
+            } else if path != ctx.db.live() && !baseline.contains(path.to_string_lossy().as_ref()) {
                 let _ = std::fs::remove_file(&path);
             }
         }
@@ -1045,17 +1074,38 @@ fn restore(ctx: &RunCtx, db: DbState) -> anyhow::Result<()> {
                 .with_context(|| format!("chmod {}", file.display()))?;
         }
     }
-    match db {
-        DbState::Imported => {
-            for kept in &ctx.agent_db.snapshot {
-                let name = kept.file_name().context("a snapshot file name")?;
-                std::fs::copy(kept, ctx.agent_dir.join(name))
-                    .with_context(|| format!("restore {}", kept.display()))?;
+    ctx.db.restore(db)?;
+    Ok(started.elapsed())
+}
+
+/// Wait until no process holds the agent dir's runtime-daemon lock: a
+/// daemon whose socket closed can still be exiting, and nothing of it may
+/// write once the restore begins.
+fn await_daemon_exit(agent_dir: &Path) -> anyhow::Result<()> {
+    let path = agent_dir.join(DAEMON_LOCK_FILE);
+    let file = match std::fs::File::open(&path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => {
+            return Err(anyhow::Error::new(error).context(format!("open {}", path.display())))
+        }
+    };
+    let deadline = Instant::now() + DAEMON_EXIT_WAIT;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(()),
+            Err(std::fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(std::fs::TryLockError::WouldBlock) => anyhow::bail!(
+                "a daemon still holds {} {DAEMON_EXIT_WAIT:?} after its launch ended",
+                path.display()
+            ),
+            Err(std::fs::TryLockError::Error(error)) => {
+                return Err(anyhow::Error::new(error).context(format!("lock {}", path.display())))
             }
         }
-        DbState::NotImported => {}
     }
-    Ok(())
 }
 
 /// The result object for one scenario's runs (settled marks pooled).
@@ -1531,6 +1581,9 @@ mod tests {
 
     #[test]
     fn every_standalone_sample_restores_the_manifest_baseline() {
+        use std::io::Write as _;
+        use std::os::unix::fs::MetadataExt;
+
         let dir = tempfile::tempdir().expect("temp dir");
         let ctx = tiny_context(dir.path());
         let sidecar = ctx.agent_dir.join("sessions/mock.window-cache.json");
@@ -1538,7 +1591,10 @@ mod tests {
         // Even the discarded warm-up starts from the original baseline.
         std::fs::write(&sidecar, "previous invocation").expect("old sidecar");
         let mut launches = Vec::new();
-        let samples = sample_runs(&ctx, 2, DbState::Imported, |index| {
+        // Each sample's database link count: a second name, outside the
+        // agent dir, marks the inode (no copy carries it).
+        let mut links = Vec::new();
+        let samples = sample_runs(&ctx, 3, DbState::Imported, |index| {
             assert!(
                 !sidecar.exists(),
                 "sample {index} inherited a prior sidecar"
@@ -1553,12 +1609,24 @@ mod tests {
                 PRISTINE_DB,
                 "sample {index}"
             );
+            links.push(std::fs::metadata(&database)?.nlink());
             std::fs::write(&sidecar, "written by the mock scenario")?;
-            std::fs::write(&database, "written by the mock scenario")?;
             std::fs::write(
                 ctx.agent_dir.join("agent.db-wal"),
                 "written by the mock scenario",
             )?;
+            match index {
+                // A rewrite of another length.
+                0 => std::fs::write(&database, "written by the mock scenario")?,
+                // A checkpoint's write: in place, the length and inode kept.
+                1 => std::fs::OpenOptions::new()
+                    .write(true)
+                    .open(&database)?
+                    .write_all(&vec![b'x'; PRISTINE_DB.len()])?,
+                // Nothing written to the database itself.
+                2 => std::fs::hard_link(&database, dir.path().join("marked-db"))?,
+                _ => {}
+            }
             launches.push(index);
             Ok(Measured {
                 settled: vec![index as f64],
@@ -1569,8 +1637,12 @@ mod tests {
         let samples: Vec<Vec<f64>> = samples.into_iter().map(|run| run.settled).collect();
         assert_eq!(
             (launches, samples),
-            (vec![0, 1, 2], vec![vec![1.0], vec![2.0]])
+            (vec![0, 1, 2, 3], vec![vec![1.0], vec![2.0], vec![3.0]])
         );
+        // The database the third sample left untouched is the fourth's,
+        // not a copy, where a watch proves it untouched.
+        let kept = if cfg!(target_os = "linux") { 2 } else { 1 };
+        assert_eq!(links, vec![1, 1, 1, kept]);
     }
 
     /// cold-import starts before the first boot (no database, the originals
@@ -1594,6 +1666,12 @@ mod tests {
         assert_eq!(state(), (Some(PRISTINE_DB.to_vec()), true));
         restore(&ctx, DbState::NotImported).expect("restore unimported");
         assert_eq!(state(), (None, false));
+        // A cold-import launch builds its own database; the next one (the
+        // standalone cold-import samples) starts without it again.
+        std::fs::write(&database, "built by the boot import").expect("imported database");
+        restore(&ctx, DbState::NotImported).expect("restore unimported again");
+        assert_eq!(state(), (None, false));
+        std::fs::write(&database, "built by the boot import").expect("imported database");
         restore(&ctx, DbState::Imported).expect("restore imported again");
         assert_eq!(state(), (Some(PRISTINE_DB.to_vec()), true));
     }

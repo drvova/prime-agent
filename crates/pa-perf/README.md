@@ -219,13 +219,21 @@ session with NO controlling tty (`setsid` pre-exec; vendored crossterm
 falls back to the stdio pty), 120x36, kitty probe answered identically every
 run, `PRIME_AGENT_CODING_AGENT_DIR` + `--daemon-socket` isolate it, and the
 env is rebuilt from scratch (no ambient credentials leak in). Between runs
-the harness restores the corpus to the manifest's file set (the product's
-new session files, sidecars, logs, leases, and the database the last launch
-wrote are deleted), then puts back the agent database the scenario starts
-from: the pristine snapshot copied in from `agent-db/` with the imported
-originals read-only, or (cold-import) none with them writable. So every run
-measures identical state and no run leaks state into the next. A discarded
-warm-up run precedes the samples.
+the harness waits for the last launch's daemon to exit (its
+`runtime-daemon.lock` released), restores the corpus to the manifest's file
+set (the product's new session files, sidecars, logs, leases, and the
+write-ahead log the last launch wrote are deleted), then puts back the agent
+database the scenario starts from: the pristine snapshot from `agent-db/`
+with the imported originals read-only, or (cold-import) none with them
+writable. The snapshot's write-ahead log is copied in every time; its
+database file (about 14 GB on `large`) only when the live copy may have
+changed: on Linux an inotify watch on the live copy's inode, set as it is
+copied in, proves a launch wrote nothing to it (no write, truncation,
+rename or removal, the same inode at the snapshot's length), and a proven
+copy is kept (a cold-import launch parks it beside the snapshot by rename).
+Anything else is copied again, and without inotify every run copies. So
+every run measures identical state and no run leaks state into the next. A
+discarded warm-up run precedes the samples.
 
 Teardown signals only the harness's own child pids; the daemon stops by the
 shutdown protocol and the run FAILS if it keeps accepting — never a
