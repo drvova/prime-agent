@@ -148,13 +148,45 @@ async fn marker_rows(client: &mut Client, id: &str) -> Vec<Value> {
         .collect()
 }
 
+/// The spend page's `daily` rows are the 30 days ending on the day the reads
+/// run, so their dates follow the test's clock, not the daemon: the frozen
+/// answers' window ended on the day they were recorded. Each answer's window
+/// is checked to be 30 dates in order, then each date becomes its place in
+/// the window, so the rows' totals are still compared one for one.
+fn mask_daily_dates(answers: &mut [Value]) {
+    for answer in answers {
+        let Some(daily) = answer
+            .pointer_mut("/data/daily")
+            .and_then(Value::as_array_mut)
+        else {
+            continue;
+        };
+        let dates: Vec<String> = daily
+            .iter()
+            .map(|day| {
+                day["date"]
+                    .as_str()
+                    .expect("a daily row's date")
+                    .to_string()
+            })
+            .collect();
+        assert!(
+            dates.len() == 30 && dates.windows(2).all(|pair| pair[0] < pair[1]),
+            "the spend page's window is 30 days in order: {dates:?}"
+        );
+        for (place, day) in daily.iter_mut().enumerate() {
+            day["date"] = json!(format!("{{day {place}}}"));
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_session_info_reads_answer_as_the_old_daemons_do() {
     let bed = Bed::new();
     models(&bed.agent_dir());
     resources(&bed.agent_dir(), bed.dir.path());
     let reference = OldReference::open("session_info", &bed);
-    let (old, _, _): (Vec<Value>, String, PathBuf) = reference.take("answers");
+    let (mut old, _, _): (Vec<Value>, String, PathBuf) = reference.take("answers");
 
     let _daemon = bed.runtime_daemon_with(&json!({ "responses": ["hi"] }), OFFLINE);
     let (mut client, _) = Client::connect(&bed.runtime_socket()).await;
@@ -176,6 +208,8 @@ async fn the_session_info_reads_answer_as_the_old_daemons_do() {
         (late_command(&answers[0]), late_command(&answers[8])),
         (false, true)
     );
+    mask_daily_dates(&mut answers);
+    mask_daily_dates(&mut old);
     assert_eq!(answers, old);
     // The marker row is in the stored transcript, as it is in the old
     // daemon's.
