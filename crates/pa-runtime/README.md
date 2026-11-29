@@ -298,7 +298,7 @@ SQLite implementations over `pa-log`.
   `shutdown` stops every source and stores the last claims first; nothing else waits on a source,
   so a run's settle does not. A definition's `SourceLifetime` says whether it is stored: `Kept`
   is the row above, `Run` (the kernel's) is held in memory for the run and never written.
-  `undefine` (the kernel's `event-remove`) stops a running source before it answers.
+  `undefine` (the kernel's `event-define #:remove #t`) stops a running source before it answers.
 - **Kernel timer, watch and webhook sources** (`events.rs`): `event-define` with `#:timer`,
   `#:watch` or `#:webhook` is a bus source record under pa-core's rules (one namespace
   and the 32-source limit across kinds, owner-only removal, its kind's fixed payload schema, no

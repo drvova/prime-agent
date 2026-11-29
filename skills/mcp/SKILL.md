@@ -5,9 +5,9 @@ description: Use external MCP services generically from the Scheme kernel - sear
 
 # MCP Services
 
-Every external service reachable over MCP uses the same four `mcp-*`
-functions of the Scheme kernel: `mcp-list` (by `#:kind`), `mcp-call`,
-`mcp-login` and `mcp-reload`. Adding a service is data (a catalog entry plus a user
+Every external service reachable over MCP uses the same three `mcp-*`
+functions of the Scheme kernel: `mcp-list` (by `#:kind`), `mcp-call` and
+`mcp-reload` (which logs in with `#:login #t`). Adding a service is data (a catalog entry plus a user
 login), never a new package, and there are no per-service skills to read.
 `(api-help "mcp")` prints the reference of every function.
 
@@ -40,7 +40,7 @@ entry (e.g. "Connecting Notion would let me search your workspace directly")
 and tell the user to open `/plugins` (or run `/mcp login <service>`) to connect.
 Recommendations and catalog lookups never install anything, open a browser,
 use credentials, or request extra scopes. When a server needs the user to sign
-in, `(mcp-login server)` starts their interactive login and waits; if the user
+in, `(mcp-reload server #:login #t)` starts their interactive login and waits; if the user
 connects mid-task, the connection works on the next call without a reload.
 
 ## Discover, then call

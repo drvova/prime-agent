@@ -16,7 +16,7 @@ Call them from the kernel:
 (event-define "build" #f #:kind "heartbeat" #:prompt "watch build" #:delivery-mode "follow_up")
 (event-list #:kind "heartbeat")
 (event-define "tests" #f #:kind "heartbeat" #:prompt "check test progress" #:status "pause")
-(event-remove "tests" #:kind "heartbeat")
+(event-define "tests" #:kind "heartbeat" #:remove #t)
 ```
 
 ## API
@@ -30,8 +30,8 @@ Call them from the kernel:
   Multiple RLM heartbeats may run at once; their names distinguish them.
   `#:delivery-mode` is `"steer"` (default) or `"follow_up"`; `#:status` may be
   `"pause"` or `"resume"`.
-- `(event-remove name #:kind "heartbeat")` — cancel one RLM heartbeat by name
-  or id.
+- `(event-define name #:kind "heartbeat" #:remove #t)` — cancel one RLM
+  heartbeat by name or id.
 
 ## Delivery mode
 
