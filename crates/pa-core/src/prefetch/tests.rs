@@ -192,6 +192,8 @@ async fn a_hanging_neighbour_never_holds_the_read() {
 
 /// Two sessions on one project learn into one share, and it is saved: the
 /// reads one session left unused leave the other's next read without handles.
+/// Each read waits for its prefetch: a read past the budget returns no handles
+/// to wait on, so it would settle nothing and the share would learn less.
 #[tokio::test]
 async fn sessions_on_one_project_share_what_they_learn() {
     let repo = crate_repo();
@@ -210,6 +212,7 @@ async fn sessions_on_one_project_share_what_they_learn() {
             SpillStore::for_session_dir(session.path()),
             Some(Arc::new(move |fact| facts.lock().unwrap().push(fact))),
         )
+        .without_budget()
     });
     let file = repo.path().join("src/store.rs");
     for _ in 0..4 {
