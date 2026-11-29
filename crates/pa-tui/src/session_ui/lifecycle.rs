@@ -106,6 +106,7 @@ impl SessionUi {
             speed_stats: None,
             client_settings: options.client_settings.clone(),
             anthropic_subscription_warning_shown: false,
+            attached_anthropic_warning_shown: false,
             anthropic_warning_mark_pending: std::sync::Arc::default(),
             active_side_question_id: None,
             side_question_counter: 0,
@@ -523,6 +524,12 @@ impl SessionUi {
         };
         self.user_bash_running = resync_bash.snap_running;
         self.resync_bash = Some(resync_bash);
+        self.attached_anthropic_warning_shown = attach
+            .snapshot
+            .get("summary")
+            .and_then(|summary| summary.get("anthropicWarningShown"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         let reconstructed = reconstruct(&attach);
         let mounted_session_changes = previous != attach.active_session_id;
         self.active_session_id = attach.active_session_id;
