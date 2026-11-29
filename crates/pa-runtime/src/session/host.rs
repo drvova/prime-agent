@@ -624,7 +624,36 @@ enum Ended {
     Replaced(Replacement),
     /// It crashed; the session goes on in a new lifetime (or, supervised and
     /// crashing too often, is given up).
-    Crashed(SessionCrash),
+    Crashed(Crashed),
+}
+
+/// A lifetime's crash, and the task it cut off, if it cut one off.
+struct Crashed {
+    crash: SessionCrash,
+    cut_off: Option<CutOff>,
+}
+
+/// A task a crash cut off, its end held until the crash is recorded: a
+/// client that hears the task's `done` has heard `agent/<id>/crashed` (and
+/// the stream's `session_crashed`, then the run's end) first, as the old
+/// supervisor sent a crash ahead of the run it ended.
+struct CutOff {
+    done: pa_types::event_log::NewEvent,
+    outcome: oneshot::Sender<Ran>,
+    end: TaskEnd,
+    /// The settle armed behind the task: the task stopped the run.
+    settle: Option<SettleAnswer>,
+}
+
+impl CutOff {
+    /// Sends the task's `done`, then answers its caller and its armed settle.
+    fn report(self, outbox: &Outbox) {
+        outbox.send(self.done);
+        let _ = self.outcome.send(Ran::Reported(self.end));
+        if let Some(settled) = self.settle {
+            let _ = settled.send(Ok(None));
+        }
+    }
 }
 
 /// The host thread: one lifetime after another until the session closes
@@ -702,7 +731,7 @@ fn serve<B: SessionBuilder>(
         // runtime goes, so nothing it leaves running writes again.
         scope.end();
         runtime.shutdown_timeout(RUNTIME_SHUTDOWN);
-        let crash = match ended {
+        let Crashed { crash, cut_off } = match ended {
             Ended::Closed => return,
             Ended::Replaced(replacement) => {
                 lifetime.spec.transcript = Some(replacement.transcript);
@@ -711,10 +740,15 @@ fn serve<B: SessionBuilder>(
                 replaced = Some(replacement.built);
                 continue;
             }
-            Ended::Crashed(crash) => crash,
+            Ended::Crashed(crashed) => crashed,
         };
         let supervision = match &lifetime.faults {
-            SessionFaults::Contained => continue,
+            SessionFaults::Contained => {
+                if let Some(cut_off) = cut_off {
+                    cut_off.report(&lifetime.outbox);
+                }
+                continue;
+            }
             SessionFaults::Supervised(supervision) => supervision,
         };
         // A lifetime that lived long enough proved healthy: this crash
@@ -741,6 +775,9 @@ fn serve<B: SessionBuilder>(
             &crashed,
         );
         lifetime.node.stream.crashed(&crashed.crash);
+        if let Some(cut_off) = cut_off {
+            cut_off.report(&lifetime.outbox);
+        }
         if failures > MAX_CONSECUTIVE_FAILURES {
             let given_up = SessionFaultEvent::SessionFailed { failures };
             let reason = format!(
@@ -883,7 +920,16 @@ impl<B: SessionBuilder> Lifetime<B> {
                     });
                     return Ended::Closed;
                 }
-                Err(crash) => return self.crashed(runtime, hosted, crash),
+                Err(crash) => {
+                    return self.crashed(
+                        runtime,
+                        hosted,
+                        Crashed {
+                            crash,
+                            cut_off: None,
+                        },
+                    )
+                }
             };
             if hosted.is_err() {
                 hosted = self.build(runtime);
@@ -895,8 +941,8 @@ impl<B: SessionBuilder> Lifetime<B> {
                     continue;
                 }
             };
-            if let Err(crash) = self.answer(runtime, session, work, faults) {
-                return self.crashed(runtime, hosted, crash);
+            if let Err(crashed) = self.answer(runtime, session, work, faults) {
+                return self.crashed(runtime, hosted, crashed);
             }
         }
     }
@@ -908,7 +954,7 @@ impl<B: SessionBuilder> Lifetime<B> {
         &self,
         runtime: &tokio::runtime::Runtime,
         hosted: Result<Hosted, String>,
-        crash: SessionCrash,
+        crashed: Crashed,
     ) -> Ended {
         // Its subagents are closed with the lifetime they were spawned in,
         // and its family opened again settled (`close_children_after_crash`).
@@ -919,7 +965,7 @@ impl<B: SessionBuilder> Lifetime<B> {
                 close_children_after_crash(&node).await;
             });
         }));
-        Ended::Crashed(crash)
+        Ended::Crashed(crashed)
     }
 
     /// Runs `work` on `runtime` until it ends or a fault ends the lifetime:
@@ -957,14 +1003,15 @@ impl<B: SessionBuilder> Lifetime<B> {
     }
 
     /// Runs one item of work on `session` and answers it. A crash under it
-    /// is answered as its failure and returned: the lifetime ends.
+    /// is returned with the task it cut off, whose end is reported once the
+    /// crash is recorded: the lifetime ends.
     fn answer(
         &self,
         runtime: &tokio::runtime::Runtime,
         session: &mut Hosted,
         work: Work,
         faults: &LifetimeFaults,
-    ) -> Result<(), SessionCrash> {
+    ) -> Result<(), Crashed> {
         match work {
             Work::Task {
                 task,
@@ -1034,20 +1081,34 @@ impl<B: SessionBuilder> Lifetime<B> {
                 };
                 // The `done` goes behind the turn's stream and ahead of
                 // anything a settle streams; the queue view's end of the
-                // task goes ahead of it.
+                // task goes ahead of it. A crash's `done` goes behind the
+                // crash's record.
                 self.node.stream.task_ended(&task.id);
-                self.outbox
-                    .send(done_event(&self.topics, &task, &end, &cause));
-                let _ = outcome.send(Ran::Reported(end));
-                match armed {
-                    Some(settled) if settles => {
-                        self.answer(runtime, session, Work::Settle(settled), faults)
+                let done = done_event(&self.topics, &task, &end, &cause);
+                match (panicked, armed) {
+                    (Err(crash), settle) => Err(Crashed {
+                        crash,
+                        cut_off: Some(CutOff {
+                            done,
+                            outcome,
+                            end,
+                            settle,
+                        }),
+                    }),
+                    (Ok(()), armed) => {
+                        self.outbox.send(done);
+                        let _ = outcome.send(Ran::Reported(end));
+                        match armed {
+                            Some(settled) if settles => {
+                                self.answer(runtime, session, Work::Settle(settled), faults)
+                            }
+                            Some(settled) => {
+                                let _ = settled.send(Ok(None));
+                                Ok(())
+                            }
+                            None => Ok(()),
+                        }
                     }
-                    Some(settled) => {
-                        let _ = settled.send(Ok(None));
-                        panicked
-                    }
-                    None => panicked,
                 }
             }
             Work::Settle(settled) => {
@@ -1060,7 +1121,10 @@ impl<B: SessionBuilder> Lifetime<B> {
                 self.outbox.then(move || {
                     let _ = settled.send(answer);
                 });
-                panicked
+                panicked.map_err(|crash| Crashed {
+                    crash,
+                    cut_off: None,
+                })
             }
             Work::Finish(finished) => {
                 let answer = Self::contained(runtime, faults, self.finish(session));
@@ -1071,7 +1135,10 @@ impl<B: SessionBuilder> Lifetime<B> {
                 self.outbox.then(move || {
                     let _ = finished.send(answer);
                 });
-                panicked
+                panicked.map_err(|crash| Crashed {
+                    crash,
+                    cut_off: None,
+                })
             }
         }
     }

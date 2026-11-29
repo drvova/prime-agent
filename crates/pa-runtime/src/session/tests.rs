@@ -13,7 +13,8 @@ use pa_types::event_log::{
 use serde_json::{json, Value};
 
 use super::{
-    BuiltSession, DriverEvents, Finished, SessionBuilder, SessionSeams, SessionSpec, SettleAfter,
+    BuiltSession, DriverEvents, Finished, SessionBuilder, SessionFaults, SessionSeams, SessionSpec,
+    SettleAfter, Supervision,
 };
 use crate::bus::{Heard, Listener};
 use crate::runtime::{Runtime, RuntimeOptions};
@@ -153,13 +154,15 @@ struct Bed<B: SessionBuilder = FauxBuilder> {
     _dir: tempfile::TempDir,
 }
 
-/// A runtime over `agent_dir` whose sessions `builder` builds.
+/// A runtime over `agent_dir` whose sessions `builder` builds, and whose
+/// sessions' crashes do what `faults` says.
 async fn open_runtime<B: SessionBuilder>(
     agent_dir: &std::path::Path,
     cwd: &std::path::Path,
     builder: B,
+    faults: SessionFaults,
 ) -> Runtime<B> {
-    Runtime::open(
+    Runtime::open_with(
         agent_dir,
         RuntimeOptions {
             builder,
@@ -170,6 +173,7 @@ async fn open_runtime<B: SessionBuilder>(
             sessions: Vec::new(),
             hidden_env: std::collections::BTreeSet::new(),
         },
+        faults,
     )
     .await
     .unwrap()
@@ -180,16 +184,18 @@ async fn bed(responses: Value) -> Bed {
         responses,
         json!({ "compaction": { "enabled": false } }),
         |faux| faux,
+        SessionFaults::Contained,
     )
     .await
 }
 
-/// A bed whose agent dir has `settings`, and whose sessions `wrap` builds
-/// over the faux builder.
+/// A bed whose agent dir has `settings`, whose sessions `wrap` builds over
+/// the faux builder, and whose sessions' crashes do what `faults` says.
 async fn bed_with<B: SessionBuilder>(
     responses: Value,
     settings: Value,
     wrap: impl FnOnce(FauxBuilder) -> B,
+    faults: SessionFaults,
 ) -> Bed<B> {
     let dir = tempfile::TempDir::new().unwrap();
     let agent_dir = dir.path().join("agent");
@@ -218,6 +224,7 @@ async fn bed_with<B: SessionBuilder>(
             agent_dir: agent_dir.clone(),
             hold: Arc::clone(&hold),
         }),
+        faults,
     )
     .await;
     let listener = runtime.listen();
@@ -621,6 +628,7 @@ async fn a_task_cancelled_before_its_session_thread_starts_it_runs_nothing() {
         json!(["never sent"]),
         json!({ "compaction": { "enabled": false } }),
         |faux| GatedBuild(faux, Arc::clone(&gate)),
+        SessionFaults::Contained,
     )
     .await;
     bed.input("never run", None).await;
@@ -667,6 +675,44 @@ async fn a_panicking_turn_fails_its_task_and_the_next_one_runs() {
             (TaskState::Done, None, None),
         ]
     );
+    bed.runtime.shutdown().await;
+}
+
+/// Under supervision a crash is recorded before the task it cut off ends: a
+/// client that hears the task's `done` has heard `agent/<id>/crashed`, so
+/// it never counts the crashes short and addresses a session given up
+/// meanwhile.
+#[tokio::test]
+async fn a_supervised_crash_is_recorded_before_its_tasks_done() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let mut bed = bed_with(
+        json!([]),
+        json!({ "compaction": { "enabled": false } }),
+        |faux| faux,
+        SessionFaults::Supervised(Arc::new(Supervision {
+            crash_log: dir.path().join("session-crashes.jsonl"),
+            counted: Box::new(|_| {}),
+        })),
+    )
+    .await;
+    bed.input(PANIC_PROMPT, None).await;
+    let crashed = format!("agent/{}/crashed", bed.session);
+    let done = format!("agent/{}/done", bed.session);
+    let mut heard = Vec::new();
+    while heard.last() != Some(&done) {
+        let next = tokio::time::timeout(std::time::Duration::from_secs(60), bed.listener.recv())
+            .await
+            .expect("the session publishes")
+            .expect("the bus is open");
+        let Heard::Event(event) = next else {
+            panic!("the listener lagged");
+        };
+        let topic = event.event.topic.as_str().to_string();
+        if topic == crashed || topic == done {
+            heard.push(topic);
+        }
+    }
+    assert_eq!(heard, [crashed, done]);
     bed.runtime.shutdown().await;
 }
 
@@ -760,6 +806,7 @@ async fn finishing_after_a_failed_task_drains_an_in_flight_refine() {
             "autoRefine": { "enabled": true, "compact": true, "cooldownMs": 0 },
         }),
         FailingAfterSeed,
+        SessionFaults::Contained,
     )
     .await;
     bed.input("/refine", None).await;
@@ -819,7 +866,13 @@ impl SessionBuilder for FailingBuild {
 
 #[tokio::test]
 async fn a_task_whose_engine_cannot_be_built_reports_its_failure() {
-    let mut bed = bed_with(json!([]), json!({}), |_| FailingBuild).await;
+    let mut bed = bed_with(
+        json!([]),
+        json!({}),
+        |_| FailingBuild,
+        SessionFaults::Contained,
+    )
+    .await;
     bed.input("hello", None).await;
     let (_, done) = bed.until_done().await;
     assert_eq!(
@@ -849,6 +902,7 @@ async fn a_second_runtime_on_the_database_leaves_other_sessions_tasks_alone() {
             agent_dir: bed.agent_dir.clone(),
             hold: Arc::clone(&bed.hold),
         },
+        SessionFaults::Contained,
     )
     .await;
     second
