@@ -19,8 +19,8 @@
 //! Each daemon runs on a bed of its own; the ids, pids and times the beds
 //! differ in compare by their form.
 //!
-//! The old daemon's side is frozen: its answers are read from a golden
-//! ([`super::old_reference`]).
+//! The old daemon's answers, recorded before it was deleted, are the
+//! reference: a golden holds them ([`super::daemon_golden`]).
 
 use std::os::unix::process::CommandExt;
 use std::process::Command;
@@ -28,7 +28,7 @@ use std::process::Command;
 use pa_types::daemon::DaemonCommand;
 use serde_json::{json, Value};
 
-use super::old_reference::OldReference;
+use super::daemon_golden::DaemonGolden;
 use super::saved_list::runtime_list;
 use super::switches::read_as_the_tui_does;
 use super::turns::{cell, Attached};
@@ -166,9 +166,9 @@ async fn runtime_kernel_activity(bed: &Bed) -> Vec<Value> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn kernel_bash_and_the_factory_lane_answer_as_the_old_daemons_do() {
-    let old_bed = Bed::new();
-    let old: Vec<Value> = OldReference::open("kernel_activity", &old_bed).take("answers");
+async fn kernel_bash_and_the_factory_lane_answer_as_their_golden() {
+    let golden = DaemonGolden::open("kernel_activity", &Bed::new());
+    let old: Vec<Value> = golden.take("answers");
     let runtime = runtime_kernel_activity(&Bed::new()).await;
 
     let refused = |command: &str, error: &str| json!({ "type": "response", "command": command, "success": false, "error": error });
@@ -215,7 +215,7 @@ async fn kernel_bash_and_the_factory_lane_answer_as_the_old_daemons_do() {
         ),
         "{old:#?}"
     );
-    assert_eq!(runtime, old);
+    golden.check("answers", &runtime);
 }
 
 /// The persistent shells' sleeper: its own process group, reaped by a thread
@@ -357,9 +357,9 @@ fn catalog_command(bed: &Bed) -> Value {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn persistent_shells_answer_as_the_old_daemons_do() {
-    let old_bed = Bed::new();
-    let old: Vec<Value> = OldReference::open("persistent_shells", &old_bed).take("answers");
+async fn persistent_shells_answer_as_their_golden() {
+    let golden = DaemonGolden::open("persistent_shells", &Bed::new());
+    let old: Vec<Value> = golden.take("answers");
     let runtime = {
         let bed = Bed::new();
         let _sleeper = shell_fixture(&bed);
@@ -431,5 +431,5 @@ async fn persistent_shells_answer_as_the_old_daemons_do() {
         ],
         "the old daemon's answers"
     );
-    assert_eq!(runtime, old);
+    golden.check("answers", &runtime);
 }

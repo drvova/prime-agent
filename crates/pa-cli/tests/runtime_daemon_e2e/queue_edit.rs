@@ -7,8 +7,8 @@
 //! same queue view after each edit, and the edited queue runs into the same
 //! turns.
 //!
-//! The old daemon's side is frozen: its answers are read from a golden
-//! ([`super::old_reference`]).
+//! The old daemon's answers, recorded before it was deleted, are the
+//! reference: a golden holds them ([`super::daemon_golden`]).
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -17,7 +17,7 @@ use pa_types::daemon::DaemonCommand;
 use pa_types::wire2::ClientFrame;
 use serde_json::{json, Value};
 
-use super::old_reference::OldReference;
+use super::daemon_golden::DaemonGolden;
 use super::switches::read_as_the_tui_does;
 use super::turns::{cell, Attached};
 use super::{ok, Bed, Client};
@@ -134,10 +134,10 @@ async fn runtime_rows(client: &mut Client, id: &str) -> Value {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_queue_edits_answer_and_run_as_the_old_daemons_do() {
+async fn the_queue_edits_answer_and_run_as_their_golden() {
     let bed = Bed::new();
-    let (old, old_texts): (Vec<Value>, Vec<String>) =
-        OldReference::open("queue_edits", &bed).take("edits");
+    let golden = DaemonGolden::open("queue_edits", &bed);
+    let (old, old_texts): (Vec<Value>, Vec<String>) = golden.take("edits");
 
     let _daemon = bed.runtime_daemon_with(&json!({ "responses": responses() }), OFFLINE);
     let mut session = Attached::open(&bed, bed.dir.path()).await;
@@ -200,10 +200,11 @@ async fn the_queue_edits_answer_and_run_as_the_old_daemons_do() {
         failed("mutate_queued_message requires mutation.type \"delete\", \"move\", or \"replace\""),
     ]);
     assert_eq!(Value::from(old), expected);
-    assert_eq!(Value::from(answers), expected);
+    assert_eq!(Value::from(answers.clone()), expected);
     // The edited queue runs into the same turns, one per follow-up.
     assert_eq!(texts, old_texts);
     assert_eq!(old_texts, ["first", "f3 edited", "f1"].map(str::to_string));
+    golden.check("edits", &(answers, texts));
 }
 
 /// The settings that hold a failed request's retry for ten minutes, and
@@ -272,7 +273,7 @@ async fn a_compaction_and_a_retry_stop_when_aborted() {
     // `supervisor_e2e` compaction test held it to the same golden; this copy
     // outlived it).
     let golden: Value = serde_json::from_str(include_str!(
-        "../fixtures/old_daemon/compaction-live-ts.json"
+        "../fixtures/daemon_goldens/compaction-live-ts.json"
     ))
     .unwrap();
     assert_eq!(

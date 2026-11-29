@@ -115,7 +115,7 @@
       {
         "type": "response",
         "data": {
-          "path": "{old-daemon-bed}/export.html"
+          "path": "{bed-dir}/export.html"
         },
         "command": "export_html",
         "success": true

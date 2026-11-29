@@ -10,16 +10,16 @@
 //! and on the runtime daemon the session's subscriber hears its next turn,
 //! which the imported copy keeps.
 //!
-//! The old daemon's side is frozen: its answers are read from a golden
-//! ([`super::old_reference`]).
+//! The old daemon's answers, recorded before it was deleted, are the
+//! reference: a golden holds them ([`super::daemon_golden`]).
 
 use std::path::{Path, PathBuf};
 
 use pa_types::wire2::{ServerFrame, Since};
 use serde_json::{json, Value};
 
+use super::daemon_golden::DaemonGolden;
 use super::info::runtime_answers;
-use super::old_reference::OldReference;
 use super::tree::{seed, SEEDED};
 use super::{ok, run_turn, Bed, Client};
 
@@ -133,7 +133,7 @@ fn expected(bed: &Bed, sessions: &Path) -> Value {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_replacements_answer_and_fork_as_the_old_daemons_do() {
+async fn the_replacements_answer_and_fork_as_their_golden() {
     let bed = Bed::new();
     let sessions = bed.agent_dir().join("sessions");
     // The old daemon's session, which the agent dir held beside the runtime
@@ -149,9 +149,9 @@ async fn the_replacements_answer_and_fork_as_the_old_daemons_do() {
         "0199a000-0000-7000-8000-00000000000d",
     );
 
-    let reference = OldReference::open("replacements", &bed);
-    let old: Value = reference.take("answers");
-    let old_ids: Vec<String> = reference.take("message_ids");
+    let golden = DaemonGolden::open("replacements", &bed);
+    let old: Value = golden.take("answers");
+    let old_ids: Vec<String> = golden.take("message_ids");
 
     let _daemon = bed.runtime_daemon_with(&json!({ "responses": ["after the import"] }), OFFLINE);
     let (mut client, _) = Client::connect(&bed.runtime_socket()).await;
@@ -166,10 +166,12 @@ async fn the_replacements_answer_and_fork_as_the_old_daemons_do() {
 
     // What the old daemon answered, as the TUI reads it.
     assert_eq!(old, expected(&bed, &sessions));
-    assert_eq!(named_alike(&answers, "runtime"), old);
+    golden.check("answers", &named_alike(&answers, "runtime"));
     // A fork copies: the transcripts forked from are as they were.
+    let ids = message_ids(&runtime_path);
+    golden.check("message_ids", &ids);
     assert_eq!(
-        (message_ids(&runtime_path), old_ids),
+        (ids, old_ids),
         (
             SEEDED.map(str::to_string).to_vec(),
             SEEDED.map(str::to_string).to_vec()

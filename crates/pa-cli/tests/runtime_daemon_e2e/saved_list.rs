@@ -11,8 +11,9 @@
 //! Both sides' frames are read through `pa_types::daemon::DaemonOutbound`,
 //! the shape the TUI's client takes them in; the request ids are the test's
 //! own on both, and a `nextCursor` (the walk's snapshot id, a fresh UUID per
-//! daemon) compares by its form. The old daemon's frames are frozen
-//! ([`super::old_reference`]).
+//! daemon) compares by its form. The old daemon's frames, recorded before
+//! it was deleted and kept as the TUI reads them, are the reference: a
+//! golden holds them ([`super::daemon_golden`]).
 
 use std::path::Path;
 use std::time::{Duration, SystemTime};
@@ -21,7 +22,7 @@ use pa_types::daemon::{DaemonCommand, DaemonOutbound};
 use pa_types::wire2::{ClientFrame, ServerFrame};
 use serde_json::{json, Value};
 
-use super::old_reference::OldReference;
+use super::daemon_golden::DaemonGolden;
 use super::{Bed, Client};
 
 /// One assistant usage block that costs `cost`, billed as `billing`.
@@ -224,7 +225,7 @@ fn cursor(frames: &[Value]) -> String {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_saved_session_list_streams_the_old_daemons_rows() {
+async fn the_saved_session_list_streams_its_golden_rows() {
     let bed = Bed::new();
     store(&bed.agent_dir().join("sessions"));
     let page = |cursor: Option<&str>| {
@@ -236,7 +237,8 @@ async fn the_saved_session_list_streams_the_old_daemons_rows() {
     };
     let scoped = json!({ "type": "list_saved_sessions", "cwd": "/work/a", "scope": "current" });
     let no_cwd = json!({ "type": "list_saved_sessions" });
-    let old: [Vec<Value>; 4] = OldReference::open("saved_session_list", &bed).take("lists");
+    let golden = DaemonGolden::open("saved_session_list", &bed);
+    let old: [Vec<Value>; 4] = golden.take("lists");
     let _daemon = bed.runtime_daemon(&json!([]));
     let (mut client, _) = Client::connect(&bed.runtime_socket()).await;
     let streamed = |frames: &[Value]| frames.len() - 1;
@@ -261,7 +263,7 @@ async fn the_saved_session_list_streams_the_old_daemons_rows() {
         [4, 6, 6, 1],
         "the old daemon's frames: {old:#?}"
     );
-    assert_eq!(read(&runtime), read(&old));
+    golden.check("lists", &read(&runtime));
 }
 
 /// A saved parent and its subagent, whose transcript only the spawn ledger
@@ -330,12 +332,13 @@ fn passive_family(agent_dir: &Path) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn passive_subagents_join_the_saved_catalog_as_on_the_old_daemon() {
+async fn passive_subagents_join_the_saved_catalog_as_their_golden() {
     let bed = Bed::new();
     passive_family(&bed.agent_dir());
     let all = json!({ "type": "list_saved_sessions", "cwd": "/work/a" });
     let scoped = json!({ "type": "list_saved_sessions", "cwd": "/work/a", "scope": "current" });
-    let old: [Vec<Value>; 2] = OldReference::open("passive_subagents", &bed).take("lists");
+    let golden = DaemonGolden::open("passive_subagents", &bed);
+    let old: [Vec<Value>; 2] = golden.take("lists");
     let _daemon = bed.runtime_daemon(&json!([]));
     let (mut client, _) = Client::connect(&bed.runtime_socket()).await;
     let streamed = |frames: &[Value]| frames.len() - 1;
@@ -389,7 +392,7 @@ async fn passive_subagents_join_the_saved_catalog_as_on_the_old_daemon() {
         ),
         "the old daemon's frames: {old:#?}"
     );
-    assert_eq!(read(&runtime), read(&old));
+    golden.check("lists", &read(&runtime));
 }
 
 /// `sessions.list` lists the subagents only the spawn ledger keeps below a

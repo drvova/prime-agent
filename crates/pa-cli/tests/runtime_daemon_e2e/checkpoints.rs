@@ -5,15 +5,15 @@
 //! answers it on the same turns, and leaves the same files on disk: the
 //! workspace as it was before that turn.
 //!
-//! The old daemon's side is frozen: its answers are read from a golden
-//! ([`super::old_reference`]).
+//! The old daemon's answers, recorded before it was deleted, are the
+//! reference: a golden holds them ([`super::daemon_golden`]).
 
 use std::path::Path;
 
 use serde_json::{json, Value};
 
+use super::daemon_golden::DaemonGolden;
 use super::info::runtime_answers;
-use super::old_reference::OldReference;
 use super::turns::{cell, Attached};
 use super::Bed;
 
@@ -54,9 +54,10 @@ fn back_onto(forkable: &Value, prompt: &str) -> Value {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_rewind_restores_the_files_as_the_old_daemons_does() {
+async fn a_rewind_restores_the_files_as_its_golden() {
     let bed = Bed::new();
-    let old: (Value, Value, Value) = OldReference::open("checkpoint_rewind", &bed).take("rewind");
+    let golden = DaemonGolden::open("checkpoint_rewind", &bed);
+    let old: (Value, Value, Value) = golden.take("rewind");
 
     let workspace = bed.dir.path().join("runtime-project");
     std::fs::create_dir_all(&workspace).unwrap();
@@ -91,7 +92,9 @@ async fn a_rewind_restores_the_files_as_the_old_daemons_does() {
         json!({ "a.txt": "one\n", "b.txt": null }),
     );
     assert_eq!(old, expected);
-    assert_eq!((written, rewound[0].clone(), restored), expected);
+    let runtime = (written, rewound[0].clone(), restored);
+    assert_eq!(runtime, expected);
+    golden.check("rewind", &runtime);
 }
 
 /// The kernel's `checkpoint` and `checkpoint #:list` reach the
