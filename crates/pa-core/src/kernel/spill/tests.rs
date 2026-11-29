@@ -126,39 +126,72 @@ async fn a_write_that_keeps_failing_answers_not_stored() {
 #[cfg(unix)]
 #[tokio::test]
 async fn a_hanging_disk_never_blocks_a_spill() {
+    // A hang guard only, never a measure: a spill is CPU work alone, which a
+    // starved machine slows, and the writer stays held whatever it takes.
+    const HANG_GUARD: std::time::Duration = std::time::Duration::from_secs(120);
+
     let dir = tempfile::TempDir::new().expect("temp dir");
     let spill_dir = dir.path().join(SPILL_DIR);
     std::fs::create_dir_all(&spill_dir).expect("spill dir");
-    let first = output(10, "hang");
-    // Opening a FIFO for writing blocks until a reader opens it: the writer
-    // thread's temp-file create never returns.
-    let fifo = spill_dir.join(format!("{}.tmp", content_id(&first)));
-    let status = pa_types::session_scope::std_command("mkfifo")
-        .arg(&fifo)
-        .status()
-        .expect("mkfifo");
-    assert!(status.success());
+    // The writer's first step for its first job loads the index. Opening a
+    // FIFO for reading blocks until a writer opens it, and reading it blocks
+    // while that end stays open: the writer is held there, before any spill
+    // file, for as long as this test wants.
+    let index = spill_dir.join("index.jsonl");
+    nix::unistd::mkfifo(&index, nix::sys::stat::Mode::S_IRWXU).expect("fifo");
     let store = store_in(&dir, u64::MAX);
 
-    let started = std::time::Instant::now();
-    let hung = store.spill(SpillCopy::of_text(&first));
-    // The queue fills behind the hung write; once full, spills are refused
-    // at once with an honest answer instead of waiting.
-    let refused = (0..64)
-        .map(|n| store.spill(SpillCopy::of_text(&output(2, &format!("more{n}")))))
-        .find(|handle| handle.outcome != SpillOutcome::Queued)
-        .expect("a full queue refuses");
-    assert!(started.elapsed() < std::time::Duration::from_secs(1));
+    // On their own thread, so a spill that waited on the writer fails this
+    // test instead of hanging it. The queue fills behind the held write;
+    // once full, spills are refused at once with an honest answer.
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let spilling = store.clone();
+    std::thread::spawn(move || {
+        let hung = spilling.spill(SpillCopy::of_text(&output(10, "hang")));
+        let refused = (0..64)
+            .map(|n| spilling.spill(SpillCopy::of_text(&output(2, &format!("more{n}")))))
+            .find(|handle| handle.outcome != SpillOutcome::Queued)
+            .expect("a full queue refuses");
+        let _ = sender.send((hung, refused));
+    });
+    let (hung, refused) = receiver
+        .recv_timeout(HANG_GUARD)
+        .expect("a spill must not wait on the writer");
+
+    // With the spills answered, meet the writer at its index load: the open
+    // returns once the writer's own open is there, and nothing is stored.
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let held = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&index)
+            .expect("the writer's index load");
+        let stored: Vec<std::ffi::OsString> = std::fs::read_dir(&spill_dir)
+            .expect("spill dir")
+            .map(|entry| entry.expect("entry").file_name())
+            .filter(|name| name != "index.jsonl")
+            .collect();
+        // Never closed, so the writer stays parked in its read and touches
+        // nothing the temp dir's removal could race.
+        std::mem::forget(held);
+        let _ = sender.send(stored);
+    });
+    let stored_while_held = receiver
+        .recv_timeout(HANG_GUARD)
+        .expect("the writer reaches its index load");
     assert_eq!(
-        (hung.outcome, refused.outcome.clone()),
+        (
+            hung.outcome,
+            refused.outcome.clone(),
+            store.lookup(&refused.id).await,
+            stored_while_held,
+        ),
         (
             SpillOutcome::Queued,
-            SpillOutcome::NotStored("the spill writer is busy".to_string())
+            SpillOutcome::NotStored("the spill writer is busy".to_string()),
+            SpillLookup::NotStored("the spill writer is busy".to_string()),
+            Vec::new(),
         )
-    );
-    assert_eq!(
-        store.lookup(&refused.id).await,
-        SpillLookup::NotStored("the spill writer is busy".to_string())
     );
 }
 
