@@ -976,7 +976,7 @@ fn print_inline_delete_cancels_an_executing_child_and_removes_it() {
     let long_program = "C:/Windows/System32/PING.EXE -n 600 127.0.0.1";
     let child_cell = format!(
         r#"
-(bash "{long_program} & printf %s $! > cancel-child-pid; touch cancel-child-ready; wait" (hash 'wait-ms #f))
+(bash "{long_program} & printf %s $! > cancel-child-pid; touch cancel-child-ready; wait" #:wait-ms #f)
 (bash "touch cancel-child-finished")
 "#
     );
@@ -1037,7 +1037,7 @@ fn print_root_wakes_on_a_background_bash_completion() {
         "responses": [
             { "content": [
                 { "type": "toolCall", "name": "eval",
-                  "arguments": { "code": "(define job (bash \"sleep 3; echo BG_DONE\" (hash 'background #t)))\n(displayln \"STARTED\" (hash-ref job 'pid))" } },
+                  "arguments": { "code": "(define job (bash \"sleep 3; echo BG_DONE\" #:background #t))\n(displayln \"STARTED\" (hash-ref job 'pid))" } },
             ] },
             "WAITING",
             { "content": [
@@ -1092,7 +1092,7 @@ fn print_inline_child_wakes_on_a_background_bash_completion() {
             "bgkid": { "responses": [
                 { "content": [
                     { "type": "toolCall", "name": "eval",
-                      "arguments": { "code": "(define job (bash \"sleep 3; echo KID_BG\" (hash 'background #t)))\n(displayln \"KID STARTED\")" } },
+                      "arguments": { "code": "(define job (bash \"sleep 3; echo KID_BG\" #:background #t))\n(displayln \"KID STARTED\")" } },
                 ] },
                 "kid waiting",
                 { "content": [

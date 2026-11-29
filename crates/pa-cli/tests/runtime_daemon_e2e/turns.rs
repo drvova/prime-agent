@@ -273,7 +273,7 @@ async fn steers_parked_mid_cell_co_deliver_and_follow_ups_run_after_one_turn_eac
     let cwd = bed.dir.path().join("work");
     std::fs::create_dir_all(&cwd).unwrap();
     let _daemon = bed.runtime_daemon(&json!({ "responses": [
-        cell("Running the sleep cell.", "(bash \"sleep 3\" (hash 'wait-ms #f))\n(displayln \"slept\")"),
+        cell("Running the sleep cell.", "(bash \"sleep 3\" #:wait-ms #f)\n(displayln \"slept\")"),
         "batch reply for all three steers",
         "follow one reply",
         "follow two reply",
@@ -347,7 +347,7 @@ fn wedge_script() -> Value {
     json!({ "responses": [
         cell(
             "Running the wedge cell.",
-            "(bash \"touch wedge-started; sleep 300; touch wedge-finished\" (hash 'wait-ms #f))\n(displayln \"cell completed\")",
+            "(bash \"touch wedge-started; sleep 300; touch wedge-finished\" #:wait-ms #f)\n(displayln \"cell completed\")",
         ),
         "batch reply to the steers",
         "follow-up reply",
@@ -464,7 +464,7 @@ async fn withdrawn_input_comes_back_in_order_and_restored_input_steers_the_turn(
     let cwd = bed.dir.path().join("work");
     std::fs::create_dir_all(&cwd).unwrap();
     let _daemon = bed.runtime_daemon(&json!({ "responses": [
-        cell("Running the sleep cell.", "(bash \"sleep 3\" (hash 'wait-ms #f))\n(displayln \"slept\")"),
+        cell("Running the sleep cell.", "(bash \"sleep 3\" #:wait-ms #f)\n(displayln \"slept\")"),
         "reply to the restored input",
     ]}));
     let mut session = Attached::open(&bed, &cwd).await;

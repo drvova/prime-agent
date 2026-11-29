@@ -4,16 +4,17 @@
 //!
 //! Accepted forms, one or more per cell:
 //!
-//! - `(fs-read "path" [options])`, `(fs-grep "pattern" [options])`, `(fs-find [options])`,
-//!   `(fs-symbol "name" [options])`, where `options` is
-//!   `(hash 'key value ...)` and each value is a string, an integer, `#t`/`#f`, or a `(list ...)`
-//!   of those;
+//! - `(fs-read "path" #:key value ...)`, `(fs-grep "pattern" #:key value ...)`,
+//!   `(fs-find #:key value ...)`, `(fs-symbol "name" #:key value ...)`, where each value is a
+//!   string, an integer, `#t`/`#f`, or a `(list ...)` of those; for one release, as the kernel's
+//!   functions do, the options may instead be one `(hash 'key value ...)` of the same names, but
+//!   not both;
 //! - one of those inside `(displayln ...)`, `(display ...)`, or `(hash-ref ... 'text)`, the ways a
 //!   session prints a reader's result.
 //!
 //! Everything else is refused with the reason: a definition, a variable, a call of any other
 //! function (so no `bash`, `fs-edit`, `fs-write`, or Steel builtin), quasiquotation, and any `#`
-//! syntax but the booleans.
+//! syntax but the booleans and the options' keywords.
 
 use serde_json::{Map, Value};
 
@@ -25,9 +26,9 @@ mod tests;
 
 pub(super) const EVAL_ACCEPTS: &str = "eval in this read-only helper accepts only file reads \
      with literal arguments, one call per form, e.g. `(displayln (hash-ref (fs-read \
-     \"src/lib.rs\" (hash 'start 1 'end 80)) 'text))`, `(fs-grep \"fn parse\" (hash 'path \
-     \"src\" 'glob \"*.rs\"))`, `(fs-find (hash 'glob \"**/*.toml\"))`, `(fs-find (hash \
-     'name \"Makefile\"))`, `(fs-symbol \"parse\")`.";
+     \"src/lib.rs\" #:start 1 #:end 80) 'text))`, `(fs-grep \"fn parse\" #:path \"src\" \
+     #:glob \"*.rs\")`, `(fs-find #:glob \"**/*.toml\")`, `(fs-find #:name \"Makefile\")`, \
+     `(fs-symbol \"parse\")`.";
 
 /// One piece of a cell, as read.
 #[derive(Debug, Clone, PartialEq)]
@@ -37,6 +38,8 @@ enum Datum {
     Int(i64),
     Bool(bool),
     Symbol(String),
+    /// An option's keyword, `#:name`, held without its `#:`.
+    Keyword(String),
     Quoted(Box<Datum>),
 }
 
@@ -168,6 +171,9 @@ impl Reader<'_> {
                 match word.as_str() {
                     "#t" | "#true" => Ok(Datum::Bool(true)),
                     "#f" | "#false" => Ok(Datum::Bool(false)),
+                    word if word.len() > 2 && word.starts_with("#:") => {
+                        Ok(Datum::Keyword(word[2..].to_string()))
+                    }
                     word if word.starts_with('#') => Err(format!("`{word}` is not accepted here")),
                     word => Ok(word
                         .parse::<i64>()
@@ -200,6 +206,7 @@ fn literal(datum: &Datum) -> Result<Value, String> {
         Datum::Symbol(name) => Err(format!(
             "`{name}` is a name, and only literal arguments are accepted"
         )),
+        Datum::Keyword(name) => Err(format!("`#:{name}` is an option, not a value")),
     }
 }
 
@@ -229,6 +236,13 @@ fn call(form: &Datum) -> Result<FsCall, String> {
         (Some(option), None) => return Err(format!("{}: `{option}` is required", op.name())),
         (None, _) => (None, arguments),
     };
+    let is_hash = |datum: &Datum| matches!(datum, Datum::List(items) if items.first() == Some(&Datum::Symbol("hash".to_string())));
+    if rest.iter().any(is_hash) && rest.iter().any(|datum| matches!(datum, Datum::Keyword(_))) {
+        return Err(format!(
+            "{}: options are given both as a hash and as keywords: pass them all as keywords",
+            op.name()
+        ));
+    }
     let mut options = Map::new();
     match rest {
         [] => {}
@@ -258,9 +272,28 @@ fn call(form: &Datum) -> Result<FsCall, String> {
                 options.insert(name, literal(value)?);
             }
         }
+        keywords if matches!(keywords.first(), Some(Datum::Keyword(_))) => {
+            let (pairs, unpaired) = keywords.as_chunks::<2>();
+            if !unpaired.is_empty() {
+                return Err(format!("{}: an option has no value", op.name()));
+            }
+            for [name, value] in pairs {
+                match name {
+                    Datum::Keyword(name) => {
+                        options.insert(name.clone(), literal(value)?);
+                    }
+                    _ => {
+                        return Err(format!(
+                            "{}: options are keywords, `#:name value ...`",
+                            op.name()
+                        ));
+                    }
+                }
+            }
+        }
         _ => {
             return Err(format!(
-                "{}: options are one `(hash 'name value ...)`",
+                "{}: options are keywords, `#:name value ...`",
                 op.name()
             ));
         }

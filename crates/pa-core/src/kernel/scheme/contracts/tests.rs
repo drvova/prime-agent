@@ -200,8 +200,13 @@ async fn a_call_its_function_does_not_declare_is_refused_before_the_function_run
             CallRefusal::UnknownOption,
         ),
         (
-            r#"(bash "true" #:timeout-ms 5000)"#,
-            "bash: unknown option #:timeout-ms. bash takes no options as keywords: its options are one hash, (hash 'timeout-ms value), passed as [options] in (bash command [options])",
+            r#"(bash "true" #:timout-ms 5000)"#,
+            "bash: unknown option #:timout-ms. Did you mean #:timeout-ms? bash accepts #:timeout-ms #:wait-ms #:background #:persistent #:elevated",
+            CallRefusal::UnknownOption,
+        ),
+        (
+            "(fs-find #:max-result 1)",
+            "fs-find: unknown option #:max-result. Did you mean #:max-results? fs-find accepts #:path #:glob #:name #:kind #:ignore-case #:max-depth #:hidden #:gitignore #:max-results",
             CallRefusal::UnknownOption,
         ),
         (
@@ -241,7 +246,7 @@ async fn a_call_its_function_does_not_declare_is_refused_before_the_function_run
         ),
         (
             r#"(bash "true" (hash) 5000)"#,
-            "bash: expected 1 to 2 arguments before any options, got 3: (bash command [options])",
+            "bash: expected 1 to 2 arguments before any options, got 3: (bash command #:timeout-ms #:wait-ms #:background #:persistent #:elevated)",
             CallRefusal::Arity,
         ),
     ];

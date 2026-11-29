@@ -1,4 +1,4 @@
-//! `(bash command (hash 'persistent #t))`: a shell that outlives its kernel.
+//! `(bash command #:persistent #t)`: a shell that outlives its kernel.
 //!
 //! A persistent shell survives kernel, worker, and daemon restarts and its
 //! session's delete or archive; only its own exit or an explicit kill ends

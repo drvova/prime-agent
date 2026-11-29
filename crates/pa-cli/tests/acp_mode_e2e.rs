@@ -2842,7 +2842,7 @@ fn acp_prompt_reports_outstanding_background_bash_jobs() {
         "responses": [
             { "content": [
                 { "type": "toolCall", "name": "eval", "arguments": { "code":
-                    "(define job (bash \"sleep 5; echo QUIESCENT_JOB_DONE\" (hash 'background #t)))\n(displayln \"job launched\" (hash-ref job 'running))" } },
+                    "(define job (bash \"sleep 5; echo QUIESCENT_JOB_DONE\" #:background #t))\n(displayln \"job launched\" (hash-ref job 'running))" } },
             ] },
             { "text": "bash lane turn done" },
             { "text": "notice seen" },

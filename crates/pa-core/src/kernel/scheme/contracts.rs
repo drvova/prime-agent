@@ -28,10 +28,13 @@
 //! Names starting with `%` are the kernel's own plumbing and are not wrapped,
 //! and a function a cell defines for itself keeps Steel's own binding.
 //!
-//! The tools that take their options as a hash (`bash`, the `fs-*` tools)
-//! check its keys in Rust against the table they read them from, and an MCP
-//! tool's arguments are checked against its schema; both word their refusal
-//! through [`undeclared`], and all three are counted through [`Refusals`].
+//! `bash` and the `fs-*` tools take keywords like every other function, and
+//! for one release still take the options hash they took before in place of
+//! them: an optional parameter bound as [`LEGACY_OPTIONS`], which counts as
+//! an argument and is left out of the call form. The hash's keys are checked
+//! in Rust against the table the tool reads them from, and an MCP tool's
+//! arguments are checked against its schema; both word their refusal through
+//! [`undeclared`], and all three are counted through [`Refusals`].
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write;
@@ -293,6 +296,11 @@ pub(super) fn register(
     Ok(refusals)
 }
 
+/// The binding of the optional parameter through which `bash` and the
+/// `fs-*` tools take a deprecated options hash: counted, never written in
+/// the call form.
+const LEGACY_OPTIONS: &str = "legacy-options";
+
 /// What one function's definition declares.
 struct Contract {
     function: String,
@@ -369,6 +377,7 @@ pub(super) fn load(engine: &mut Engine, source: &str) -> Result<(), SteelErr> {
                 } else if let ExprKind::List(default) = parameter {
                     contract.optional += 1;
                     let _ = match default.first() {
+                        Some(binding) if binding.to_string() == LEGACY_OPTIONS => Ok(()),
                         Some(binding) => write!(contract.usage, " [{binding}]"),
                         None => write!(contract.usage, " []"),
                     };
