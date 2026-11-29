@@ -12,15 +12,15 @@
 //!   `state.pendingQuestion`, and `answer_question` settles it with the old
 //!   reply; answering it again is the old refusal.
 //!
-//! The old daemon's side is frozen: its answers are read from a golden
-//! ([`super::old_reference`]).
+//! The old daemon's answers, recorded before it was deleted, are the
+//! reference: a golden holds them ([`super::daemon_golden`]).
 
 use pa_types::daemon::DaemonCommand;
 use pa_types::wire2::ClientFrame;
 use serde_json::{json, Value};
 
+use super::daemon_golden::DaemonGolden;
 use super::info::runtime_answers;
-use super::old_reference::OldReference;
 use super::switches::read_as_the_tui_does;
 use super::turns::{cell, Attached};
 use super::{Bed, Client};
@@ -149,9 +149,10 @@ fn stream_events(session: &Attached) -> Vec<Value> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn questions_wait_for_an_answering_client_as_on_the_old_daemon() {
+async fn questions_wait_for_an_answering_client_as_their_golden() {
     let bed = Bed::new();
-    let old: Seen = OldReference::open("questions", &bed).take("flow");
+    let golden = DaemonGolden::open("questions", &bed);
+    let old: Seen = golden.take("flow");
 
     let workspace = bed.dir.path().join("runtime-project");
     std::fs::create_dir_all(&workspace).unwrap();
@@ -213,4 +214,5 @@ async fn questions_wait_for_an_answering_client_as_on_the_old_daemon() {
     };
     assert_eq!(old, expected);
     assert_eq!(runtime, expected);
+    golden.check("flow", &runtime);
 }

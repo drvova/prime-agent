@@ -14,15 +14,15 @@
 //! Each daemon runs on a bed of its own; the ids and times the beds differ
 //! in compare by their form.
 //!
-//! The old daemon's side is frozen: its answers are read from a golden
-//! ([`super::old_reference`]).
+//! The old daemon's answers, recorded before it was deleted, are the
+//! reference: a golden holds them ([`super::daemon_golden`]).
 
 use std::path::Path;
 
 use serde_json::{json, Value};
 
+use super::daemon_golden::DaemonGolden;
 use super::kernel_activity::runtime_answer;
-use super::old_reference::OldReference;
 use super::switches::read_as_the_tui_does;
 use super::turns::{cell, Attached};
 use super::Bed;
@@ -173,9 +173,9 @@ async fn runtime_flow(bed: &Bed) -> Seen {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_sessions_heartbeat_answers_and_withdraws_as_the_old_daemons_does() {
-    let old_bed = Bed::new();
-    let old: Seen = OldReference::open("heartbeats", &old_bed).take("flow");
+async fn a_sessions_heartbeat_answers_and_withdraws_as_its_golden() {
+    let golden = DaemonGolden::open("heartbeats", &Bed::new());
+    let old: Seen = golden.take("flow");
     let runtime = runtime_flow(&Bed::new()).await;
 
     let answered = |command: &str, heartbeat: Value| {
@@ -226,8 +226,5 @@ async fn a_sessions_heartbeat_answers_and_withdraws_as_the_old_daemons_does() {
         "{:#?}",
         old.answers
     );
-    assert_eq!(
-        (runtime.answers, runtime.heartbeat_rows),
-        (old.answers, old.heartbeat_rows)
-    );
+    golden.check("flow", &runtime);
 }

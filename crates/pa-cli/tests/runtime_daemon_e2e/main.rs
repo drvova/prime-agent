@@ -6,9 +6,10 @@
 //!   turn's stream and its `done`, then `transcript.page` holds the turn; a
 //!   second client subscribing `after` a sequence number replays the same
 //!   stored events, gap-free, in order.
-//! - The tests that compare the runtime daemon with the old daemon (the
-//!   deleted supervisor) read the old daemon's answers from committed,
-//!   frozen goldens: [`old_reference`].
+//! - The tests that pin the runtime daemon to answers recorded from the old
+//!   daemon (the deleted supervisor) read them from committed goldens, which
+//!   `PA_BLESS_DAEMON_GOLDENS=1` records again from the runtime daemon:
+//!   [`daemon_golden`].
 //! - One runtime daemon per agent dir.
 //! - Interactive turn semantics (phase 7b): [`turns`].
 //! - Reliability (phase 7c): crashes, heals, give-ups, stuck cells and the
@@ -111,6 +112,7 @@ mod checkpoints;
 mod client_surface;
 mod compaction_outcome;
 mod create;
+mod daemon_golden;
 mod family;
 mod goal_recovery;
 mod goldens;
@@ -125,7 +127,6 @@ mod leases;
 mod legacy_update;
 mod lifecycle;
 mod mcp_catalog;
-mod old_reference;
 mod openai_mock;
 mod parent_death;
 mod provider_pinning;
