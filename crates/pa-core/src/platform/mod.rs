@@ -14,6 +14,7 @@ pub mod runtime_daemon_lock;
 pub mod shell;
 
 pub use fs::fsync;
+pub(crate) use lock_dir::HeldFileLock;
 pub use lock_dir::{lock_exclusive, try_lock_exclusive, unlock_file, LockDir};
 pub use perms::{file_mode, is_executable, restrict_dir, restrict_file, set_private_mode};
 pub use process::{

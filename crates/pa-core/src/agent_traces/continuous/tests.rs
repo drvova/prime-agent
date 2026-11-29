@@ -164,6 +164,21 @@ fn competing_delivery_is_nonblocking_and_crash_recoverable() {
     assert!(delivery_lease(&fixture.agent_dir, &path).is_some());
 }
 
+#[test]
+fn a_dropped_delivery_lease_frees_the_delivery_while_a_copy_of_its_handle_lives() {
+    let fixture = Fixture::new();
+    let path = fixture.write_session("inherited.jsonl", "inherited");
+    let lease = delivery_lease(&fixture.agent_dir, &path).unwrap();
+    // The copy a child holds from its fork to its exec.
+    let inherited = lease.file().try_clone().unwrap();
+    drop(lease);
+    assert!(
+        delivery_lease(&fixture.agent_dir, &path).is_some(),
+        "a dropped delivery lease must free the delivery"
+    );
+    drop(inherited);
+}
+
 #[tokio::test(start_paused = true)]
 async fn controller_drop_cancels_timer_without_waiting_for_delivery() {
     let fixture = Fixture::new();
@@ -509,8 +524,8 @@ fn persist_racing_a_pruner_retains_a_complete_nonblocking_fallback_marker() {
     let entry = agent_trace_outbox_entry_path(&fixture.agent_dir, &path);
     std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
     std::fs::write(&entry, "{").unwrap();
-    let pruner = outbox_mutation_lock(&entry).unwrap();
-    pruner.lock().unwrap();
+    let pruner =
+        crate::platform::HeldFileLock::exclusive(outbox_mutation_lock(&entry).unwrap()).unwrap();
     mark_pending(&fixture.agent_dir, &path).unwrap();
     let fallback = entry.with_extension("pending.json");
     let raw = std::fs::read_to_string(&fallback).unwrap();
