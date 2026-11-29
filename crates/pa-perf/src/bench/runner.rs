@@ -792,16 +792,26 @@ fn wait_ordinal_frame(ctx: &RunCtx, child: &mut PtyChild) -> anyhow::Result<Inst
     )
 }
 
-/// The smallest block ordinal on screen is the topmost block.
+/// The mark the chat view's pinned prompt row starts with (pa-tui
+/// `view::navigation::PROMPT_MARK`): a paused viewport pins the prompt it
+/// reads under over the window's first row, a copy, not a transcript row.
+const PINNED_PROMPT_MARK: &str = "\u{276f} ";
+
+/// The smallest block ordinal on screen is the topmost block; the pinned
+/// prompt row is not a block.
 fn topmost_ordinal(screen: &str) -> Option<u64> {
     screen
-        .match_indices(corpus::ORDINAL_PREFIX)
-        .filter_map(|(at, prefix)| {
-            let digits = &screen[at + prefix.len()..];
-            let end = digits
-                .find(|c: char| !c.is_ascii_digit())
-                .unwrap_or(digits.len());
-            digits[..end].parse().ok()
+        .lines()
+        .filter(|line| !line.trim_start().starts_with(PINNED_PROMPT_MARK))
+        .flat_map(|line| {
+            line.match_indices(corpus::ORDINAL_PREFIX)
+                .filter_map(|(at, prefix)| {
+                    let digits = &line[at + prefix.len()..];
+                    let end = digits
+                        .find(|c: char| !c.is_ascii_digit())
+                        .unwrap_or(digits.len());
+                    digits[..end].parse().ok()
+                })
         })
         .min()
 }
@@ -1517,5 +1527,31 @@ Inactive (200)
         assert!(!roster_settled(large, 1000));
         assert!(roster_settled("Inactive (11)\n• a\n• b", 11));
         assert!(!roster_settled("Inactive (7)\n• a\n• b", 11));
+    }
+
+    /// The small corpus's third `PageUp`, as the chat view paints it: the
+    /// paused viewport pins the prompt it reads under (`❯ ord2396`) over
+    /// rows that start at ord2400, and the next page brings ord2396's own row
+    /// into view. The pinned copy is not a transcript row, so the page moved.
+    #[test]
+    fn the_pinned_prompt_is_not_the_topmost_transcript_row() {
+        let reading_under = "                 huge corpus session  $7126.63
+\u{276f} ord2396 paint stream label window …  Alt+PageUp prev
+  entry tool worker
+
+  ord2400 spawn refine session row latency usage
+
+ ord2401 session cache row bench frame kernel token";
+        let next_page = "                 huge corpus session  $7126.63
+
+  ord2396 paint stream label window memory corpus profile
+
+ • Thought · ~340 tokens
+
+ ord2398 result latency prompt turn refine median turn harness.";
+        assert_eq!(
+            (topmost_ordinal(reading_under), topmost_ordinal(next_page)),
+            (Some(2400), Some(2396))
+        );
     }
 }
