@@ -120,7 +120,7 @@ Platform contracts (`platform`): the cross-crate transport, process-identity, so
   request's `lastRequest` cache split) that `get_session_stats`, the attach state, and the live
   `message_end`/`message_update` frames carry.
 
-- `notification`: the kernel `notify(...)` wire vocabulary (`KernelNotification`, `NotificationLevel`, the
+- `notification`: the kernel user ping's (`agent-send #:to 'user`) wire vocabulary (`KernelNotification`, `NotificationLevel`, the
   `kernel_notification` session event) shared by pa-core's hub, the daemon worker, and the TUI.
 - `context_breakdown`: the TUI context window's `get_context_breakdown` reply — the request-view category estimate (pa-core measures it), prompt-cache totals, compaction history, session cost, and per-subagent rows (the daemon folds them). Response-only and additive: every field defaults, so older and newer replies both parse.
 

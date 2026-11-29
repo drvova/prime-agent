@@ -2442,7 +2442,7 @@ async fn background_cells_ride_their_own_event() {
     );
 }
 
-/// Kernel `notify(...)` pings and `model.set_effort(...)` calls ride their own `agent repl
+/// Kernel user pings (`agent-send #:to 'user`) and `model.set_effort(...)` calls ride their own `agent repl
 /// notify` event at session end (counts only, never a message or a level).
 #[tokio::test]
 async fn repl_notifications_and_effort_switches_ride_their_own_event() {

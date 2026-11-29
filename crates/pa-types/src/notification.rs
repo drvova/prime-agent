@@ -1,4 +1,4 @@
-//! The kernel `notify(...)` ping's wire vocabulary: the `kernel_notification` session event an
+//! The kernel user ping (`agent-send #:to 'user`)'s wire vocabulary: the `kernel_notification` session event an
 //! attached surface renders as a notice row (and, where its settings allow, a terminal attention
 //! signal). The hub that publishes it lives in pa-core.
 

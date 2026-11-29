@@ -1,5 +1,6 @@
-;; The job functions the job-* verbs replaced (and `event-wait`, which
-;; `job-wait #:kind "message"` replaced), kept callable for one release
+;; The job functions the job-* verbs replaced (and `event-wait` and
+;; `wait-until`, which `job-wait #:kind "message"` and `job-wait #:until`
+;; replaced), kept callable for one release
 ;; as deprecated aliases (`deprecated/aliases.txt` lists each with its
 ;; replacement). Each keeps its own call form, contract and reply, and
 ;; prints its notice through `%deprecated` the first time a kernel calls it.
@@ -76,3 +77,11 @@
 (define (event-wait #:timeout-ms [timeout-ms #f] #:sender [sender #f] #:sender-role [sender-role #f])
   (%deprecated "event-wait")
   (job-wait #:kind "message" #:timeout-ms timeout-ms #:sender sender #:sender-role sender-role))
+
+;; `#:timeout` was in seconds; `job-wait #:until` bounds the wait in ms.
+(define (wait-until check #:timeout [timeout 60] #:every [every 1] #:label [label #f])
+  (%deprecated "wait-until")
+  (job-wait #:until check
+            #:timeout-ms (if (number? timeout) (* timeout 1000) timeout)
+            #:every every
+            #:label label))

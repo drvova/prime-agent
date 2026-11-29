@@ -156,12 +156,76 @@
 ;; message, #:sender and #:sender-role narrowing whose counts: {outcome,
 ;; messageId, senderName, senderRole, preview, blockedVia} with outcome
 ;; "message", "timeout", "cycle", or "no_sender".
+;;
+;; #:until takes no handle either: it waits inside the turn until `check`
+;; holds, {status, value, checks, waited-ms}. `check` is a procedure of no
+;; arguments (it holds when it returns anything but #f, and that is the
+;; value) or a shell command (it holds when it exits 0; the value is its
+;; last result, so a timeout still carries what it printed). It is checked
+;; at once, then every #:every seconds until #:timeout-ms (default 60000, at
+;; most 3600000) have passed; status is "met" or "timed_out". The wait
+;; prints a line when it starts, every 30 seconds, and when it ends
+;; (#:label names what it waits for), and the cell's yield window does not
+;; run while it waits (`%cell` "hold"); a stopped cell stops it at once.
 (define (job-wait [handle #f] [seconds #f]
                   #:kind [kind #f]
                   #:timeout-ms [timeout-ms #f]
                   #:sender [sender #f]
-                  #:sender-role [sender-role #f])
+                  #:sender-role [sender-role #f]
+                  #:until [check #f]
+                  #:every [every #f]
+                  #:label [label #f])
   (cond
+    [check
+     (when (or handle seconds kind sender sender-role)
+       (%raise "job-wait: #:until waits on its own condition: it takes no handle, seconds, #:kind, #:sender or #:sender-role; bound it with #:timeout-ms"))
+     (unless (or (procedure? check) (string? check))
+       (%raise "job-wait: #:until is a procedure of no arguments or a shell command string"))
+     (let ([timeout-ms (or timeout-ms 60000)]
+           [every (or every 1)])
+       (unless (and (number? timeout-ms) (> timeout-ms 0) (<= timeout-ms 3600000))
+         (%raise "job-wait: #:timeout-ms is more than 0 and at most 3600000 with #:until"))
+       (unless (and (number? every) (>= every 0.05))
+         (%raise "job-wait: #:every is at least 0.05 seconds"))
+       (let* ([test (if (string? check)
+                        (lambda ()
+                          (let ([run (bash check)])
+                            (cons (equal? (hash-ref run 'exit-code) 0) run)))
+                        (lambda () (let ([value (check)]) (cons value value))))]
+              [what (cond [(string? label) label] [(string? check) check] [else "the condition"])]
+              [timeout (let ([seconds (/ timeout-ms 1000)])
+                         (if (integer? seconds) (exact seconds) (exact->inexact seconds)))]
+              [start (current-inexact-milliseconds)]
+              [end (+ start timeout-ms)]
+              [seconds (lambda ()
+                         (number->string
+                          (exact (round (/ (- (current-inexact-milliseconds) start) 1000)))))])
+         (displayln (string-append "waiting up to " (number->string timeout) " s for " what))
+         ;; The last check may start at the timeout: a command's own wait is 10 s.
+         (%cell "hold" (+ timeout 15))
+         (let loop ([checks 1] [said start])
+           (let* ([checked (test)]
+                  [met (car checked)]
+                  [now (current-inexact-milliseconds)])
+             (cond
+               [(or met (>= now end))
+                (let ([status (if met "met" "timed_out")])
+                  (%cell "release" status)
+                  (displayln (string-append what (if met ": met after " ": timed out after ")
+                                            (seconds) " s"))
+                  (hash 'status status
+                        'value (cdr checked)
+                        'checks checks
+                        'waited-ms (exact (round (- now start)))))]
+               [else
+                (let ([said (if (>= (- now said) 30000)
+                                (begin (displayln (string-append "still waiting for " what ": "
+                                                                 (seconds) " s"))
+                                       now)
+                                said)])
+                  (time/sleep-ms (exact (round (min (* every 1000) (- end now)))))
+                  (loop (+ checks 1) said))])))))]
+    [(or every label) (%raise "job-wait: #:every and #:label are for #:until")]
     [(equal? kind "message")
      (when (or handle seconds)
        (%raise "job-wait: #:kind \"message\" takes no handle or seconds; bound it with #:timeout-ms"))
@@ -170,7 +234,7 @@
                            'sender sender
                            'sender_role sender-role))]
     [(or timeout-ms sender sender-role)
-     (%raise "job-wait: #:timeout-ms, #:sender and #:sender-role are for #:kind \"message\"")]
+     (%raise "job-wait: #:timeout-ms, #:sender and #:sender-role are for #:kind \"message\" (#:timeout-ms also for #:until)")]
     [(not handle) (%raise "job-wait: pass the job's handle, or #:kind \"message\"")]
     [else
      (unless (or (not seconds) (and (number? seconds) (>= seconds 0)))

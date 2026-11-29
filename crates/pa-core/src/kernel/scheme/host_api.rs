@@ -205,7 +205,7 @@ mod tests {
                 r#"(agent-send "half done" #:to "worker" #:progress #t)"#,
                 r#"(agent-send "half done" #:to "parent" #:all #t #:progress #t)"#,
                 "(end-turn)",
-                "(rlm-reload)",
+                r#"(session-info "reload")"#,
             ],
         )
         .await;
@@ -434,6 +434,48 @@ mod tests {
                     json!({"type": "agent_observe.list"}),
                     json!({"type": "agent_observe.get", "target": "worker"}),
                     json!({"type": "agent_observe.recent", "target": "worker", "limit": 3, "max_chars": 800}),
+                ]
+            )
+        );
+    }
+
+    /// `#:to 'user` pings the user through `notify.send` and answers whether one saw it, while
+    /// the string `"user"` stays a family member's name; `#:level` is refused for any other
+    /// target before the host hears of the call.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_message_to_the_user_symbol_is_a_notice_and_the_name_user_a_member() {
+        let receipt = json!({"id": "am_1", "deliveryStatus": "delivered", "receiverRole": "child"});
+        let (handlers, received) = answering(&[
+            ("notify.send", json!({"delivered": true})),
+            ("agent_message.send", receipt.clone()),
+        ]);
+        let kernel = kernel_over(handlers).await;
+        let returned = values(
+            kernel.as_ref(),
+            &[
+                r#"(agent-send "tests pass" #:to 'user #:level "success")"#,
+                r#"(agent-send "looked?" #:to 'user)"#,
+                r#"(agent-send "status?" #:to "user")"#,
+                r#"(agent-send "done" #:to "parent" #:level "info")"#,
+            ],
+        )
+        .await;
+        assert_eq!(
+            (returned, received.lock().unwrap().clone()),
+            (
+                vec![
+                    Ok(json!(true)),
+                    Ok(json!(true)),
+                    Ok(receipt),
+                    Err(
+                        "Error: Generic: agent-send: #:level applies with #:to 'user only"
+                            .to_string()
+                    ),
+                ],
+                vec![
+                    json!({"type": "notify.send", "message": "tests pass", "level": "success"}),
+                    json!({"type": "notify.send", "message": "looked?", "level": "info"}),
+                    json!({"type": "agent_message.send", "message": "status?", "receiver_name": "user"}),
                 ]
             )
         );
@@ -702,7 +744,7 @@ mod tests {
                 r#"(todo (list "write the tests" (hash 'text "ship" 'status "in_progress" 'note "after review")))"#,
                 r#"(todo (hash 'id "1" 'status "done" 'note "green") #:merge #t)"#,
                 "(todo)",
-                r#"(notify "tests pass" #:level "success")"#,
+                r#"(agent-send "tests pass" #:to 'user #:level "success")"#,
             ],
         )
         .await;

@@ -1189,17 +1189,17 @@ async fn a_question_answered_after_the_window_returns_in_its_own_call() {
     );
 }
 
-/// `wait-until` checks until its condition holds and returns its value, in
+/// `job-wait #:until` checks until its condition holds and returns its value, in
 /// the cell's own call however long past the window that takes.
 #[tokio::test(flavor = "multi_thread")]
-async fn wait_until_returns_when_its_condition_holds_inside_the_call() {
+async fn job_wait_until_returns_when_its_condition_holds_inside_the_call() {
     let dir = tempfile::tempdir().unwrap();
     let (kernel, facts) = windowed_kernel(HostRequestHandlers::new(), dir.path()).await;
     let result = run(
         kernel.as_ref(),
         "(define checked 0)
-         (let ([waited (wait-until (lambda () (set! checked (+ checked 1)) (and (>= checked 4) checked))
-                                   #:every 0.1)])
+         (let ([waited (job-wait #:until (lambda () (set! checked (+ checked 1)) (and (>= checked 4) checked))
+                                 #:every 0.1)])
            (list (hash-ref waited 'status) (hash-ref waited 'value) (hash-ref waited 'checks)))",
     )
     .await;
@@ -1224,14 +1224,14 @@ async fn wait_until_returns_when_its_condition_holds_inside_the_call() {
 /// A condition that never holds ends the wait at its timeout, with a result
 /// that says so.
 #[tokio::test(flavor = "multi_thread")]
-async fn wait_until_times_out_with_a_result_that_says_so() {
+async fn job_wait_until_times_out_with_a_result_that_says_so() {
     let kernel = SchemeKernelProvisioner::new(HostRequestHandlers::new(), "/")
         .ensure(None, None)
         .await
         .unwrap();
     let result = run(
         kernel.as_ref(),
-        r#"(let ([waited (wait-until (lambda () #f) #:timeout 0.3 #:every 0.1 #:label "the flag file")])
+        r#"(let ([waited (job-wait #:until (lambda () #f) #:timeout-ms 300 #:every 0.1 #:label "the flag file")])
              (list (hash-ref waited 'status) (hash-ref waited 'value)))"#,
     )
     .await;
@@ -1246,17 +1246,38 @@ async fn wait_until_times_out_with_a_result_that_says_so() {
     );
 }
 
+/// `#:until` waits on its own condition, so a handle or a message wait's
+/// keyword beside it is refused before anything is checked.
+#[tokio::test(flavor = "multi_thread")]
+async fn job_wait_until_refuses_a_handle_or_a_message_keyword() {
+    let kernel = SchemeKernelProvisioner::new(HostRequestHandlers::new(), "/")
+        .ensure(None, None)
+        .await
+        .unwrap();
+    let refusal = "Error: Generic: job-wait: #:until waits on its own condition: it takes no handle, seconds, #:kind, #:sender or #:sender-role; bound it with #:timeout-ms";
+    let mut refused = Vec::new();
+    for cell in [
+        r#"(job-wait "cell-1" #:until (lambda () #t))"#,
+        r#"(job-wait #:kind "message" #:until (lambda () #t))"#,
+        r#"(job-wait #:until (lambda () #t) #:sender "beta")"#,
+    ] {
+        let result = run(kernel.as_ref(), cell).await;
+        refused.push((result.stdout, result.error.map(|error| error.evalue)));
+    }
+    assert_eq!(refused, vec![(String::new(), Some(refusal.to_string())); 3]);
+}
+
 /// A shell command is a condition too: it holds once it exits 0, here once
 /// a background command has written its file.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
-async fn wait_until_takes_a_shell_command_that_holds_when_it_exits_0() {
+async fn job_wait_until_takes_a_shell_command_that_holds_when_it_exits_0() {
     let dir = tempfile::tempdir().unwrap();
     let (kernel, _facts) = windowed_kernel(HostRequestHandlers::new(), dir.path()).await;
     let result = run_to_its_end(
         kernel.as_ref(),
         r#"(bash "sleep 0.3 && echo ready > flag" #:background #t)
-           (let ([waited (wait-until "test -f flag" #:every 0.05)])
+           (let ([waited (job-wait #:until "test -f flag" #:every 0.05)])
              (list (hash-ref waited 'status) (hash-ref (hash-ref waited 'value) 'exit-code)))"#,
     )
     .await;
@@ -1265,7 +1286,7 @@ async fn wait_until_takes_a_shell_command_that_holds_when_it_exits_0() {
 
 /// A stopped cell stops its wait at once and frees the engine.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_stop_ends_wait_until_at_once() {
+async fn a_stop_ends_job_wait_until_at_once() {
     let started = Arc::new(tokio::sync::Notify::new());
     let kernel = SchemeKernelProvisioner::new(HostRequestHandlers::new(), "/")
         .ensure(None, None)
@@ -1282,7 +1303,7 @@ async fn a_stop_ends_wait_until_at_once() {
     let result = tokio::time::timeout(
         PATIENCE,
         kernel.execute(
-            "(wait-until (lambda () #f) #:timeout 3600 #:every 0.05)",
+            "(job-wait #:until (lambda () #f) #:timeout-ms 3600000 #:every 0.05)",
             KernelExecuteOptions {
                 signal: Some(signal),
                 timeout_ms: None,

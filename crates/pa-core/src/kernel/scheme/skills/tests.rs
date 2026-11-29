@@ -272,7 +272,11 @@ async fn a_reload_loads_new_and_changed_sources_after_its_cell_and_reports_what_
         "(define (added-here) \"new\")\n(vector-ref (vector) 3)",
     );
     let unloaded_until_reload = value(kernel, "(greet-word)").await;
-    let reloaded = value(kernel, "(hash-ref (rlm-reload) (quote skills))").await;
+    let reloaded = value(
+        kernel,
+        "(hash-ref (session-info \"reload\") (quote skills))",
+    )
+    .await;
     let after = value(kernel, "(list (greet-word) (torn-open) (added-here))").await;
     let still_failing = value(
         kernel,
@@ -355,7 +359,7 @@ fn the_notice_names_each_unavailable_skill_with_its_error_and_the_way_to_load_it
             message.details,
         ),
         (
-            "[scheme-skills-unavailable]\n\nThese skills' Scheme source failed to load into the Scheme kernel, so the functions they define are missing or incomplete:\n- websearch: skill.scm: FreeIdentifier: web-get\n- lint: scheme/10-rules.scm: Parse: unexpected EOF\n\nFix the source and call `(rlm-reload)` to load it again, or use another approach. `(session-info \"skills-unavailable\")` lists what is still failing; each skill's SKILL.md stays readable.".to_string(),
+            "[scheme-skills-unavailable]\n\nThese skills' Scheme source failed to load into the Scheme kernel, so the functions they define are missing or incomplete:\n- websearch: skill.scm: FreeIdentifier: web-get\n- lint: scheme/10-rules.scm: Parse: unexpected EOF\n\nFix the source and call `(session-info \"reload\")` to load it again, or use another approach. `(session-info \"skills-unavailable\")` lists what is still failing; each skill's SKILL.md stays readable.".to_string(),
             "scheme_skills_unavailable".to_string(),
             true,
             Some(json!({"skills": ["websearch", "lint"]})),

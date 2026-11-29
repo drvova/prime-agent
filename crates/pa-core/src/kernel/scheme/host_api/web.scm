@@ -49,9 +49,19 @@
 ;; be HTML text (starting with "<"), read as given; a URL is read as a
 ;; one-page crawl (robots.txt and the user's web.crawl identity apply), and
 ;; #:render #t or #:mode 'render / 'smart loads it in the browser, with
-;; #:cookies as for web-crawl ('session by default). #:render, #:mode and
-;; #:cookies apply with #:select only; #:max-chars, #:section, #:format and
-;; #:transform without it only.
+;; #:cookies as for web-crawl ('session by default). #:render and #:mode
+;; apply with #:select only; #:max-chars, #:section and #:transform without
+;; it only.
+;; With #:save path, the page is loaded in a local headless Chrome and saved
+;; at `path` instead (relative: under the session's working directory):
+;; {url, finalUrl, title, path, bytes}. #:format is then the file's format,
+;; "png" (the default, a screenshot) or "pdf" (the page printed), and a read
+;; format is refused, as a capture format is without #:save. #:full-page #t
+;; captures the whole page (png only); #:landscape #t and #:background #t
+;; print it so (pdf only); #:viewport (width height); #:wait (seconds after
+;; the load); #:init-script; #:timeout (seconds, default 30); #:cookies as
+;; for web-crawl. Those apply with #:save only, and the reading options are
+;; refused with it.
 (define (web-read source
                   #:max-chars [max-chars #f]
                   #:section [section #f]
@@ -61,30 +71,64 @@
                   #:select [select #f]
                   #:render [render #f]
                   #:mode [mode #f]
-                  #:cookies [cookies 'default])
-  (let ([text (cond
-                [(string? source) (trim source)]
-                [(and (hash? source) (string? (hash-try-get source 'url))) (trim (hash-ref source 'url))]
-                [select (error "web-read: the source must be a URL, carry one under 'url, or be HTML")]
-                [else (error "web-read: the source must be a URL or carry one under 'url")])]
-        [misplaced (if select
+                  #:cookies [cookies 'default]
+                  #:save [save #f]
+                  #:full-page [full-page #f]
+                  #:landscape [landscape #f]
+                  #:background [background #f]
+                  #:viewport [viewport #f]
+                  #:wait [wait #f]
+                  #:init-script [init-script #f])
+  (let* ([text (cond
+                 [(string? source) (trim source)]
+                 [(and (hash? source) (string? (hash-try-get source 'url))) (trim (hash-ref source 'url))]
+                 [select (error "web-read: the source must be a URL, carry one under 'url, or be HTML")]
+                 [else (error "web-read: the source must be a URL or carry one under 'url")])]
+         [kind (%capture-kind format)]
+         [capture-format (member kind (list "png" "pdf"))]
+         [capture-option (cond
+                           [full-page "#:full-page"]
+                           [landscape "#:landscape"]
+                           [background "#:background"]
+                           [viewport "#:viewport"]
+                           [wait "#:wait"]
+                           [init-script "#:init-script"]
+                           [else #f])]
+         [refusal (cond
+                    [save
+                     (let ([read-option (cond
+                                          [max-chars "#:max-chars"]
+                                          [section "#:section"]
+                                          [transform "#:transform"]
+                                          [select "#:select"]
+                                          [render "#:render"]
+                                          [mode "#:mode"]
+                                          [else #f])])
                        (cond
-                         [max-chars "#:max-chars"]
-                         [section "#:section"]
-                         [format "#:format"]
-                         [transform "#:transform"]
-                         [else #f])
-                       (cond
-                         [render "#:render"]
-                         [mode "#:mode"]
-                         [(not (eq? cookies 'default)) "#:cookies"]
-                         [else #f]))])
+                         [read-option (string-append read-option " does not apply with #:save")]
+                         [(and format (not capture-format))
+                          "#:format with #:save is \"png\" or \"pdf\"; the read formats apply without it"]
+                         [else #f]))]
+                    [capture-option (string-append capture-option " applies with #:save only")]
+                    [capture-format (string-append "#:format \"" kind "\" applies with #:save only")]
+                    [select
+                     (let ([misplaced (cond
+                                        [max-chars "#:max-chars"]
+                                        [section "#:section"]
+                                        [format "#:format"]
+                                        [transform "#:transform"]
+                                        [else #f])])
+                       (and misplaced (string-append misplaced " does not apply with #:select")))]
+                    [render "#:render applies with #:select only"]
+                    [mode "#:mode applies with #:select only"]
+                    [(not (eq? cookies 'default)) "#:cookies applies with #:select or #:save only"]
+                    [else #f])])
     (cond
-      [misplaced
-       (%raise (string-append "web-read: " misplaced
-                             (if select
-                                 " does not apply with #:select"
-                                 " applies with #:select only")))]
+      [refusal (%raise (string-append "web-read: " refusal))]
+      [save
+       (%capture "web-read" source save (or kind "png")
+                 full-page landscape background viewport wait init-script timeout
+                 (if (eq? cookies 'default) 'session cookies))]
       [select
        (%host-call "web.extract"
                    (%options (if (and (> (string-length text) 0) (equal? (string-ref text 0) #\<))
@@ -277,49 +321,38 @@
     [(and (hash? source) (string? (hash-try-get source 'url))) (trim (hash-ref source 'url))]
     [else (error (string-append who ": the source must be a URL or carry one under 'url"))]))
 
-;; Load `source` in a local headless Chrome and save it at `path`
-;; (relative: under the session's working directory) as #:format "png" (the
-;; default, a screenshot) or "pdf" (the page printed): {url, finalUrl, title,
-;; path, bytes}. #:full-page #t captures the whole page, not the viewport
-;; (png only); #:landscape #t and #:background #t (background colours and
-;; images) print it so (pdf only); #:viewport (width height); #:wait (seconds
-;; after the load); #:init-script; #:timeout (seconds, default 30). The
-;; user's web.crawl identity applies; #:cookies as for web-crawl.
-(define (web-capture source path
-                     #:format [format "png"]
-                     #:full-page [full-page #f]
-                     #:landscape [landscape #f]
-                     #:background [background #f]
-                     #:viewport [viewport #f]
-                     #:wait [wait #f]
-                     #:init-script [init-script #f]
-                     #:timeout [timeout #f]
-                     #:cookies [cookies 'session])
-  (let* ([kind (cond
-                 [(symbol? format) (symbol->string format)]
-                 [(string? format) format]
-                 [else #f])]
-         [misplaced (cond
-                      [(and (equal? kind "png") landscape) "#:landscape"]
-                      [(and (equal? kind "png") background) "#:background"]
-                      [(and (equal? kind "pdf") full-page) "#:full-page"]
-                      [else #f])])
+;; #:format as a capture's format name: a string, a symbol's name, or #f.
+(define (%capture-kind format)
+  (cond
+    [(symbol? format) (symbol->string format)]
+    [(string? format) format]
+    [else #f]))
+
+;; Load `source` in a local headless Chrome and save it at `path` as `kind`
+;; ("png" or "pdf"), its refusals worded for `who`: the capture
+;; `web-read #:save` makes (`web-read` documents the options).
+(define (%capture who source path kind full-page landscape background viewport wait init-script timeout cookies)
+  (let ([misplaced (cond
+                     [(and (equal? kind "png") landscape) "#:landscape"]
+                     [(and (equal? kind "png") background) "#:background"]
+                     [(and (equal? kind "pdf") full-page) "#:full-page"]
+                     [else #f])])
     (cond
       [(not (member kind (list "png" "pdf")))
-       (%raise "web-capture: #:format is \"png\" or \"pdf\"")]
+       (%raise (string-append who ": #:format is \"png\" or \"pdf\""))]
       [misplaced
-       (%raise (string-append "web-capture: " misplaced " does not apply to #:format \"" kind "\""))]
+       (%raise (string-append who ": " misplaced " does not apply to #:format \"" kind "\""))]
       [else
        (%host-call "web.capture"
-                   (%options (hash 'url (%capture-url "web-capture" source) 'path path 'kind kind)
+                   (%options (hash 'url (%capture-url who source) 'path path 'kind kind)
                              'fullPage full-page
                              'landscape landscape
                              'background background
                              'viewport viewport
                              'waitSeconds wait
                              'initScript init-script
-                             'timeoutSeconds (and timeout (%seconds "web-capture" timeout))
-                             'cookies (%cookies "web-capture" cookies)))])))
+                             'timeoutSeconds (and timeout (%seconds who timeout))
+                             'cookies (%cookies who cookies)))])))
 
 ;; Let spider's model-driven automation work `source` toward `goal` in a
 ;; local headless Chrome: {url, finalUrl, title, label, success, steps,
@@ -357,6 +390,20 @@
   (%deprecated "web-extract")
   (web-read source #:select selectors #:render render #:mode mode #:timeout timeout #:cookies cookies))
 
+(define (web-capture source path
+                     #:format [format "png"]
+                     #:full-page [full-page #f]
+                     #:landscape [landscape #f]
+                     #:background [background #f]
+                     #:viewport [viewport #f]
+                     #:wait [wait #f]
+                     #:init-script [init-script #f]
+                     #:timeout [timeout #f]
+                     #:cookies [cookies 'session])
+  (%deprecated "web-capture")
+  (%capture "web-capture" source path (%capture-kind format)
+            full-page landscape background viewport wait init-script timeout cookies))
+
 (define (web-screenshot source path
                         #:full-page [full-page #f]
                         #:viewport [viewport #f]
@@ -365,15 +412,15 @@
                         #:timeout [timeout #f]
                         #:cookies [cookies 'session])
   (%deprecated "web-screenshot")
-  (web-capture source
-               path
-               #:format "png"
-               #:full-page full-page
-               #:viewport viewport
-               #:wait wait
-               #:init-script init-script
-               #:timeout timeout
-               #:cookies cookies))
+  (web-read source
+            #:save path
+            #:format "png"
+            #:full-page full-page
+            #:viewport viewport
+            #:wait wait
+            #:init-script init-script
+            #:timeout timeout
+            #:cookies cookies))
 
 (define (web-pdf source path
                  #:landscape [landscape #f]
@@ -384,13 +431,13 @@
                  #:timeout [timeout #f]
                  #:cookies [cookies 'session])
   (%deprecated "web-pdf")
-  (web-capture source
-               path
-               #:format "pdf"
-               #:landscape landscape
-               #:background background
-               #:viewport viewport
-               #:wait wait
-               #:init-script init-script
-               #:timeout timeout
-               #:cookies cookies))
+  (web-read source
+            #:save path
+            #:format "pdf"
+            #:landscape landscape
+            #:background background
+            #:viewport viewport
+            #:wait wait
+            #:init-script init-script
+            #:timeout timeout
+            #:cookies cookies))
