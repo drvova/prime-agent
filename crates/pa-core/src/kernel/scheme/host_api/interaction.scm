@@ -1,4 +1,5 @@
-;; Talking to the user: questions, the todo list, and attention pings.
+;; Talking to the user: questions and the todo list (a ping is
+;; `agent-send #:to 'user`, in agents.scm).
 
 ;; Ask the user `question` and wait for the answer: {status, answer}.
 ;; `choices` (a list of at least two strings) makes it a choice question;
@@ -66,10 +67,12 @@
       (%host-call "todo.set"
                   (hash 'items (map (lambda (item) (if (string? item) (hash 'text item) item)) items))))]))
 
-;; Ping the user with `message` without waiting; whether a user was attached
-;; to see it. #:level is "info", "success", "warning", or "error".
+;; The user ping `agent-send #:to 'user` absorbed, kept callable for one
+;; release as a deprecated alias (`deprecated/aliases.txt`); the next release
+;; deletes it.
 (define (notify message #:level [level "info"])
-  (hash-ref (%host-call "notify.send" (hash 'message message 'level level)) 'delivered))
+  (%deprecated "notify")
+  (agent-send message #:to 'user #:level level))
 
 ;; The todo functions `todo` replaced, kept callable for one release as
 ;; deprecated aliases (`deprecated/aliases.txt`); the next release deletes

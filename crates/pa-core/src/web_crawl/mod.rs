@@ -195,7 +195,7 @@ pub(crate) struct ExtractOutcome {
     pub(crate) ok: bool,
 }
 
-/// What adoption telemetry learns of one `web-capture`.
+/// What adoption telemetry learns of one `web-read #:save` capture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct CaptureOutcome {
     /// A PDF rather than a screenshot.

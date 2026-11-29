@@ -524,7 +524,7 @@ result's `todoList` detail), so the transcript records each plan change; a settl
 shows likewise (the `question` display MIME, every one kept as the `questions` detail). A choice
 question also takes the user's own typed answer (`allowOther`; a host confirmation never does),
 and a timed question carries its deadline (`expiresAtMs`) for the surfaces' countdown.
-The kernel's `notify(...)` rides the same hub (`notify.send`: an
+The kernel's user ping, `agent-send #:to 'user`, rides the same hub (`notify.send`: an
 `InteractionEvent::Notified` published fire-and-forget, `delivered` answered at once from the
 surface's presence). The opt-in `model.set_effort` (`session_engine::effort_switch`) is gated on
 the global-only `replCanChangeEffort` setting and hands the validated level to the embedding's

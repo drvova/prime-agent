@@ -117,7 +117,7 @@ pub enum TurnUpdate {
     /// `question_closed`: the question settled (answered here or elsewhere, timed out,
     /// withdrawn).
     QuestionClosed { question_id: String },
-    /// `kernel_notification`: a kernel `notify(...)` ping.
+    /// `kernel_notification`: a kernel user ping (`agent-send #:to 'user`).
     Notification(pa_types::notification::KernelNotification),
     /// `session_action_update`: the queue projection changed. `starting`
     /// carries the picked-up prompt still preparing (TS #2063); the
