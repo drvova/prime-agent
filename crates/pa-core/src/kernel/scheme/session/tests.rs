@@ -155,3 +155,65 @@ async fn a_background_cell_is_live_work_until_its_notice_is_handed_over() {
         (0, (true, 1, true, None), Some(1), 0)
     );
 }
+
+/// A read of the kernel's activity never waits for a start in flight: a
+/// session's early start (`prewarm`) takes as long as its engine's build
+/// and the session's skills, and the dock's `list_kernel_bash` and the
+/// factory lane read the kernel on the attach's first frame. Held here by
+/// a skill source that does not return until it is let go, the start is
+/// still in flight while both reads answer as of a kernel not running yet;
+/// let go, the start finishes and the same read lists the kernel's
+/// commands.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_kernel_start_in_flight_never_holds_the_activity_reads() {
+    let (entered, start_entered) = std::sync::mpsc::channel::<()>();
+    let (let_go, held) = std::sync::mpsc::channel::<()>();
+    let held = Mutex::new(held);
+    let provisioner = SchemeKernelProvisioner::with_options(SchemeKernelOptions {
+        cwd: "/".into(),
+        skill_sources: Some(Arc::new(move || {
+            let _ = entered.send(());
+            let _ = held.lock().unwrap().recv();
+            Vec::new()
+        })),
+        ..SchemeKernelOptions::default()
+    });
+    provisioner.prewarm();
+    tokio::task::spawn_blocking(move || start_entered.recv_timeout(PATIENCE))
+        .await
+        .unwrap()
+        .expect("the start reached the session's skills");
+    let while_starting = tokio::time::timeout(PATIENCE, async {
+        (
+            provisioner
+                .bash_activity("list", None, 50)
+                .await
+                .map_err(|error| error.to_string()),
+            provisioner
+                .factory_activity(&json!({"action": "graph"}))
+                .await
+                .map_err(|error| error.to_string()),
+        )
+    })
+    .await
+    .expect("an activity read waited for the kernel's start");
+    let running_then = provisioner.has_running_kernel();
+    let_go.send(()).unwrap();
+    provisioner.ensure(None, None).await.unwrap();
+    let after = provisioner
+        .bash_activity("list", None, 50)
+        .await
+        .map_err(|error| error.to_string());
+    provisioner.kill().await;
+    assert_eq!(
+        (while_starting, running_then, after),
+        (
+            (
+                Err("Kernel is not running".to_string()),
+                Err("the Scheme kernel is not running: it has no factory runs".to_string()),
+            ),
+            false,
+            Ok(json!({"activities": []})),
+        )
+    );
+}
