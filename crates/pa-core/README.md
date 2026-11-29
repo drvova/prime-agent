@@ -467,8 +467,8 @@ Session resource reload and settings view (`session_engine::resource_reload`,
 `session_engine::settings_view`): `rlm.reload` (and the daemon's `/reload`) re-runs
 resource discovery with the session's creation inputs, rebuilds the system prompt's
 dynamic tail from the next call, keeps the current skill and template lists for
-`/skill:` and the command catalog, and installs new Python skills into the kernel
-venv for the client to bind (later kernel boots bind them too). `settings.session`
+`/skill:` and the command catalog, and answers the report the kernel loads new or
+changed skills' Scheme source from. `settings.session`
 answers the live model facts (context window, thinking level) and the armed limits
 field by field; `settings.host` is the embedding's half (RLM depth bound, autonomous
 status), with a no-daemon fallback. `model.info` carries the context window and
