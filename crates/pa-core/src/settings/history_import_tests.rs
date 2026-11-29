@@ -134,7 +134,10 @@ fn the_history_merges_into_an_existing_dir_once() {
     );
     let mut visited = Vec::new();
     let report = plan
-        .run(&mut |relative| visited.push(relative.to_path_buf()))
+        .run(&mut |relative| {
+            visited.push(relative.to_path_buf());
+            Ok(())
+        })
         .unwrap();
 
     assert_eq!(
@@ -210,6 +213,7 @@ fn an_interrupted_import_resumes_cleanly() {
         pending(home.path(), HistoryImportRun::Once).run(&mut |_| {
             seen += 1;
             assert!(seen < 3, "the import is cut off at its third file");
+            Ok(())
         })
     }));
     assert!(interrupted.is_err());
@@ -220,7 +224,7 @@ fn an_interrupted_import_resumes_cleanly() {
     );
 
     let report = pending(home.path(), HistoryImportRun::Once)
-        .run(&mut |_| {})
+        .run(&mut |_| Ok(()))
         .unwrap();
 
     assert_eq!(

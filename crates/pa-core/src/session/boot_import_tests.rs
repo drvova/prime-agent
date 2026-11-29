@@ -67,6 +67,7 @@ async fn hanging_copy_never_blocks_the_boot() {
                     // The copy hangs here until the test releases it.
                     let _ = release.recv();
                 }
+                Ok(())
             },
         );
         let _ = handle_tx.send(handle);

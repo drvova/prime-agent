@@ -85,7 +85,7 @@ pub(crate) fn run_import_sessions_command(args: &[String]) -> i32 {
         agent_dir.display()
     );
     let started = std::time::Instant::now();
-    let result = plan.run(&mut |_| {});
+    let result = plan.run(&mut |_| Ok(()));
     let elapsed = started.elapsed().as_millis() as u64;
     let (code, report, outcome) = match result {
         Ok(report) => {

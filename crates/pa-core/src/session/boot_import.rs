@@ -5,6 +5,11 @@
 //! ([`crate::session::store::import_session_trees`]), then the agent's
 //! other state files ([`crate::agent_state::import_agent_state`]).
 //!
+//! A daemon's stop ends it at the next file ([`BootImport::stop`]): a copy on
+//! the blocking pool outlives the task that awaits it, and the runtime's end
+//! waits on every blocking thread, so a copy that ran on would hold the
+//! stopped daemon's process open. Each import resumes on the next boot.
+//!
 //! It runs off every path a client waits on: a daemon spawns
 //! [`BootImport::run`] on its own task once it serves (the old daemon after
 //! its boot reap), and each copy runs on the blocking pool. Connected clients
@@ -19,6 +24,7 @@
 //! its first file while the file it names exists.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use pa_types::daemon::{DaemonOutbound, HistoryImportPhase};
@@ -54,6 +60,9 @@ enum HistoryImportOutcome {
     Idle,
     Completed(HistoryImportReport),
     Failed(String),
+    /// The daemon stopped it before a file ([`BootImport::stop`]); the next
+    /// boot resumes it.
+    Stopped,
 }
 
 /// Where a settled import's telemetry goes: the daemon's client, `None`
@@ -79,6 +88,8 @@ pub struct BootImportReporter {
 pub struct BootImport {
     /// The started frame while the history import copies.
     running: Mutex<Option<Arc<Value>>>,
+    /// Set by [`BootImport::stop`]: each import ends before its next file.
+    stopping: AtomicBool,
 }
 
 /// One `history_import` frame.
@@ -104,13 +115,14 @@ fn frame(
 /// settles with its outcome. The call itself never waits on the copy:
 /// `announce` receives the started frame before the first file is copied and
 /// the finished frame after the marker, and `before_file` runs before each
-/// file.
+/// file: an [`std::io::ErrorKind::Interrupted`] error from it stops the import
+/// there, unannounced ([`HistoryImportOutcome::Stopped`]).
 fn spawn_history_import(
     layout: StateLayout,
     home: PathBuf,
     agent_dir: PathBuf,
     announce: impl Fn(Value) + Send + 'static,
-    mut before_file: impl FnMut(&Path) + Send + 'static,
+    mut before_file: impl FnMut(&Path) -> std::io::Result<()> + Send + 'static,
 ) -> tokio::task::JoinHandle<HistoryImportOutcome> {
     tokio::task::spawn_blocking(move || {
         let plan =
@@ -147,6 +159,9 @@ fn spawn_history_import(
                 ));
                 HistoryImportOutcome::Completed(report)
             }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {
+                HistoryImportOutcome::Stopped
+            }
             Err(error) => {
                 announce(frame(
                     HistoryImportPhase::Finished,
@@ -175,6 +190,15 @@ impl BootImport {
 
     fn set_running(&self, frame: Option<Arc<Value>>) {
         *self.running.lock().unwrap_or_else(PoisonError::into_inner) = frame;
+    }
+
+    /// Stops the boot's imports at their next file, for a daemon that
+    /// stops: the file being copied finishes, no import starts another, and
+    /// the next boot resumes the rest (each import is idempotent and marks
+    /// only a pass it finished). Returns at once; [`BootImport::run`] then
+    /// settles within one file's copy.
+    pub fn stop(&self) {
+        self.stopping.store(true, Ordering::Relaxed);
     }
 
     /// Runs the boot's imports into `agent_dir`, in order, each settled
@@ -215,7 +239,8 @@ impl BootImport {
             .filter(|path| !path.is_empty())
             .map(PathBuf::from);
         let started = std::time::Instant::now();
-        let (import, announcer) = (Arc::clone(&self), Arc::clone(&reporter));
+        let (import, announcer, stopper) =
+            (Arc::clone(&self), Arc::clone(&reporter), Arc::clone(&self));
         let handle = spawn_history_import(
             layout,
             home,
@@ -230,10 +255,20 @@ impl BootImport {
                 #[cfg(debug_assertions)]
                 if let Some(hold) = hold.take() {
                     let deadline = std::time::Instant::now() + HOLD_LIMIT;
-                    while hold.exists() && std::time::Instant::now() < deadline {
+                    while hold.exists()
+                        && !stopper.stopping.load(Ordering::Relaxed)
+                        && std::time::Instant::now() < deadline
+                    {
                         std::thread::sleep(std::time::Duration::from_millis(10));
                     }
                 }
+                if stopper.stopping.load(Ordering::Relaxed) {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::Interrupted,
+                        "the daemon is stopping",
+                    ));
+                }
+                Ok(())
             },
         );
         let outcome = handle
@@ -244,10 +279,11 @@ impl BootImport {
         // Then the JSONL session files (the chats just copied among them)
         // into the transcript store's database.
         let started = std::time::Instant::now();
-        let dir = agent_dir.clone();
-        let imported =
-            tokio::task::spawn_blocking(move || crate::session::store::import_session_trees(&dir))
-                .await;
+        let (dir, import) = (agent_dir.clone(), Arc::clone(&self));
+        let imported = tokio::task::spawn_blocking(move || {
+            crate::session::store::import_session_trees(&dir, &import.stopping)
+        })
+        .await;
         match imported {
             Ok(Some(report)) => report_transcript_import(&reporter, &report, started.elapsed()),
             Ok(None) => {}
@@ -256,7 +292,7 @@ impl BootImport {
         // Then the agent's other state files: schedules, harness stores, the
         // reuse ledger, and the daemon's event bus and crash log.
         let imported = tokio::task::spawn_blocking(move || {
-            crate::agent_state::import_agent_state(&agent_dir, &daemon_files)
+            crate::agent_state::import_agent_state(&agent_dir, &daemon_files, &self.stopping)
         })
         .await;
         match imported {
@@ -300,6 +336,10 @@ fn report_history_import(
 ) {
     let (report, result) = match outcome {
         HistoryImportOutcome::Idle => return,
+        HistoryImportOutcome::Stopped => {
+            (reporter.log)("history import stopped with the daemon (resumes on the next boot)");
+            return;
+        }
         HistoryImportOutcome::Completed(report) => {
             (reporter.log)(&format!(
                 "history import: {} chat(s), {} file(s) copied, {} kept, config added: [{}]",

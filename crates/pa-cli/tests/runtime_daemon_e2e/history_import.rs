@@ -266,3 +266,37 @@ async fn the_boot_imports_the_official_chats_as_its_golden() {
     // runtime's list was read once as many arrived.
     golden.check("import", &(runtime, streamed));
 }
+
+/// A daemon's stop ends its boot import at the next file: with the copy held
+/// before its first file (the hold file still in place), `daemon.shutdown`
+/// is answered and the process exits, its runtime waiting on no copy, and no
+/// chat landed. The pa-perf nightly's `AgentsViewWarm run 0 daemon cleanup`
+/// was this: the transcript import of a large corpus ran on past the stop and
+/// held the process open.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_ends_a_held_boot_import() {
+    let bed = seeded();
+    let env = env(&bed);
+    let env: Vec<(&str, &str)> = env
+        .iter()
+        .map(|(key, value)| (*key, value.as_str()))
+        .collect();
+    let mut daemon = bed.runtime_daemon_with(&json!({ "responses": [] }), &env);
+    let (mut client, mut seen) = import_follower(&bed.runtime_socket()).await;
+    until(&mut client, &mut seen, |seen| {
+        seen.iter().any(|frame| frame["type"] == "history_import")
+    })
+    .await;
+    super::ok(client.call("daemon.shutdown", json!({})).await);
+    assert_eq!(
+        (
+            super::lifecycle::exit_code(&mut daemon),
+            ["alpha", "beta"].map(|id| {
+                bed.agent_dir()
+                    .join(format!("sessions/{id}.jsonl"))
+                    .exists()
+            }),
+        ),
+        (Some(0), [false, false])
+    );
+}

@@ -133,14 +133,19 @@ impl HistoryImportPlan {
     }
 
     /// Copy everything planned, then write the marker. `before_file` runs
-    /// before each history file with its relative path (a caller's progress
-    /// or pacing hook).
+    /// before each history file with its relative path (a caller's progress,
+    /// pacing or stop hook); an error from it stops the import there, before
+    /// that file.
     ///
     /// # Errors
     ///
-    /// The I/O error that stopped the import. Every file published before it
-    /// stays, the marker is not written, and the next run resumes.
-    pub fn run(self, before_file: &mut dyn FnMut(&Path)) -> std::io::Result<HistoryImportReport> {
+    /// The I/O error, or `before_file`'s error, that stopped the import.
+    /// Every file published before it stays, the marker is not written, and
+    /// the next run resumes.
+    pub fn run(
+        self,
+        before_file: &mut dyn FnMut(&Path) -> std::io::Result<()>,
+    ) -> std::io::Result<HistoryImportReport> {
         let mut report = HistoryImportReport::default();
         let (mut config_bytes, mut config_files) = (0_u64, 0_u64);
         for name in &self.config {
@@ -164,7 +169,7 @@ impl HistoryImportPlan {
         }
         let rewrites = PathRewrites::new(&self.source, &self.target);
         for relative in &self.files {
-            before_file(relative);
+            before_file(relative)?;
             let target = self.target.join(relative);
             if target.symlink_metadata().is_ok() {
                 report.kept.push(relative.to_string_lossy().into_owned());
