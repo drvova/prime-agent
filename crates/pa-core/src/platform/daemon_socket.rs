@@ -629,15 +629,19 @@ mod tests {
         bind_stale_socket(&socket).await;
         let crashed_lock = dir.path().join("daemon.sock.lock");
         std::fs::create_dir(&crashed_lock).unwrap();
-        let six_seconds_ago =
+        let stale_mtime =
             filetime::FileTime::from_system_time(std::time::SystemTime::now() - LOCK_STALE_AFTER);
-        filetime::set_file_mtime(&crashed_lock, six_seconds_ago).unwrap();
-        // A lock whose holder crashed (mtime past LOCK_STALE_AFTER) is reclaimed instead of
-        // waiting out the full retry budget.
-        tokio::time::timeout(Duration::from_secs(2), prepare_socket_path(&socket))
-            .await
-            .unwrap()
-            .unwrap();
+        filetime::set_file_mtime(&crashed_lock, stale_mtime).unwrap();
+        // Nobody removes the crashed holder's directory, so only its reclaim (mtime past
+        // LOCK_STALE_AFTER) lets the cleanup proceed; without it the retry budget runs out and
+        // the cleanup fails with "Timed out waiting for the daemon socket cleanup lock". The
+        // outcome is the verifier, not a wall clock: the cleanup itself includes a fixed 1 s
+        // grace wait, which CPU starvation stretches past any tight bound.
+        prepare_socket_path(&socket).await.unwrap();
         assert!(!socket.exists(), "stale socket file must be unlinked");
+        assert!(
+            !crashed_lock.exists(),
+            "the reclaimed cleanup lock must be released after use"
+        );
     }
 }
