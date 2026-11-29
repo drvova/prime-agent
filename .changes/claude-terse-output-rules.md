@@ -1,0 +1,1 @@
+- The system prompt now asks the agent to keep its own output short: one sentence before a cell, no re-reading a file to confirm an edit, and a final answer that leads with the result in about ten lines.
