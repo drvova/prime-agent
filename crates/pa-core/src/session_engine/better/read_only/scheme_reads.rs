@@ -6,9 +6,7 @@
 //!
 //! - `(fs-read "path" #:key value ...)`, `(fs-grep "pattern" #:key value ...)`,
 //!   `(fs-find #:key value ...)`, `(fs-symbol "name" #:key value ...)`, where each value is a
-//!   string, an integer, `#t`/`#f`, or a `(list ...)` of those; for one release, as the kernel's
-//!   functions do, the options may instead be one `(hash 'key value ...)` of the same names, but
-//!   not both;
+//!   string, an integer, `#t`/`#f`, or a `(list ...)` of those;
 //! - one of those inside `(displayln ...)`, `(display ...)`, or `(hash-ref ... 'text)`, the ways a
 //!   session prints a reader's result.
 //!
@@ -201,7 +199,7 @@ fn literal(datum: &Datum) -> Result<Value, String> {
         },
         Datum::Quoted(quoted) => match quoted.as_ref() {
             Datum::List(items) if items.is_empty() => Ok(Value::Array(Vec::new())),
-            _ => Err("a quoted value is accepted only as an option's name".to_string()),
+            _ => Err("a quoted value is accepted only as the empty list, `'()`".to_string()),
         },
         Datum::Symbol(name) => Err(format!(
             "`{name}` is a name, and only literal arguments are accepted"
@@ -236,42 +234,9 @@ fn call(form: &Datum) -> Result<FsCall, String> {
         (Some(option), None) => return Err(format!("{}: `{option}` is required", op.name())),
         (None, _) => (None, arguments),
     };
-    let is_hash = |datum: &Datum| matches!(datum, Datum::List(items) if items.first() == Some(&Datum::Symbol("hash".to_string())));
-    if rest.iter().any(is_hash) && rest.iter().any(|datum| matches!(datum, Datum::Keyword(_))) {
-        return Err(format!(
-            "{}: options are given both as a hash and as keywords: pass them all as keywords",
-            op.name()
-        ));
-    }
     let mut options = Map::new();
     match rest {
         [] => {}
-        [Datum::List(hash)] if hash.first() == Some(&Datum::Symbol("hash".to_string())) => {
-            let (pairs, unpaired) = hash[1..].as_chunks::<2>();
-            if !unpaired.is_empty() {
-                return Err(format!("{}: an option has no value", op.name()));
-            }
-            for [name, value] in pairs {
-                let name = match name {
-                    Datum::Quoted(name) => match name.as_ref() {
-                        Datum::Symbol(name) => name.clone(),
-                        _ => {
-                            return Err(format!(
-                                "{}: an option's name is a quoted symbol",
-                                op.name()
-                            ))
-                        }
-                    },
-                    _ => {
-                        return Err(format!(
-                            "{}: an option's name is a quoted symbol",
-                            op.name()
-                        ))
-                    }
-                };
-                options.insert(name, literal(value)?);
-            }
-        }
         keywords if matches!(keywords.first(), Some(Datum::Keyword(_))) => {
             let (pairs, unpaired) = keywords.as_chunks::<2>();
             if !unpaired.is_empty() {

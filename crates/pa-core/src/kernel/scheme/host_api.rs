@@ -559,8 +559,6 @@ mod tests {
         let heartbeats =
             json!({"heartbeats": [{"id": "hb-1", "label": "queue", "status": "active"}]});
         let checks = json!({"status": "pending", "checks": 2, "rounds": 1, "max_rounds": 3, "running": false, "last": null});
-        let evidence =
-            json!({"handle": "out:0123456789", "round": 1, "passed": 1, "failed": 1, "checks": []});
         let (handlers, received) = answering(&[
             ("settings.session", json!({"rlmDepth": 0})),
             (
@@ -587,7 +585,6 @@ mod tests {
                 json!({"rewrite": "the deeper prompt", "unchanged": false}),
             ),
             ("better.checks", checks.clone()),
-            ("better.evidence", evidence.clone()),
         ]);
         let kernel = kernel_over(handlers).await;
         let mut returned = values(
@@ -1019,6 +1016,42 @@ mod tests {
                     }),
                     json!({"type": "web.read", "url": "https://example.org/steel"}),
                 ],
+            )
+        );
+    }
+
+    /// `web-capture` refuses an option its format does not take, and `web-read`
+    /// the options of the reading it is not doing, before the host hears of the
+    /// call.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_option_the_format_or_reading_does_not_take_is_refused() {
+        let (handlers, received) =
+            answering(&[("web.capture", json!({})), ("web.extract", json!({}))]);
+        let kernel = kernel_over(handlers).await;
+        let returned = values(
+            kernel.as_ref(),
+            &[
+                r#"(web-capture "https://example.org/" "a.png" #:landscape #t)"#,
+                r#"(web-capture "https://example.org/" "a.pdf" #:format 'pdf #:full-page #t)"#,
+                r#"(web-capture "https://example.org/" "a.gif" #:format "gif")"#,
+                r#"(web-read "https://example.org/" #:render #t)"#,
+                r#"(web-read "https://example.org/" #:select (hash 'h "h1") #:max-chars 10)"#,
+            ],
+        )
+        .await;
+        assert_eq!(
+            (returned, received.lock().unwrap().clone()),
+            (
+                [
+                    r#"web-capture: #:landscape does not apply to #:format "png""#,
+                    r#"web-capture: #:full-page does not apply to #:format "pdf""#,
+                    r#"web-capture: #:format is "png" or "pdf""#,
+                    "web-read: #:render applies with #:select only",
+                    "web-read: #:max-chars does not apply with #:select",
+                ]
+                .map(|reason| Err(format!("Error: Generic: {reason}")))
+                .to_vec(),
+                Vec::<Value>::new(),
             )
         );
     }

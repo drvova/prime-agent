@@ -917,7 +917,7 @@ fn an_elevated_command_is_badged_on_its_title() {
     };
     let badged = format!("bash {}", if cfg!(windows) { "admin" } else { "root" });
     let elevated = "(bash \"netsh advfirewall reset\" #:elevated #t)";
-    // The options hash a saved session's cell (or a deprecated call) passes.
+    // The options hash a cell saved before the keyword options passes.
     let hashed = "(bash \"netsh advfirewall reset\" (hash 'elevated #t))";
     let settled = json!({
         "status": "ok",

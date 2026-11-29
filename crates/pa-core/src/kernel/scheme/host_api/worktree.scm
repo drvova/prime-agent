@@ -38,19 +38,3 @@
 (define (worktree-merge target #:strategy [strategy "patch"] #:dry-run [dry-run #f])
   (%worktree "worktree-merge"
              (hash 'target target 'strategy strategy 'dry_run (if dry-run #t #f))))
-
-;; Deprecated aliases (`deprecated/aliases.txt`): each prints its notice once
-;; and sends what it always sent. `(job-list #:kind "worktree")` lists this
-;; session's worktrees, `(job-status worktree #:diff #t)` gives one's patch
-;; and `(job-cancel worktree #:force)` deletes one.
-(define (worktree-list)
-  (%deprecated "worktree-list")
-  (%worktree "worktree-list" (hash)))
-
-(define (worktree-remove target #:force [force #f])
-  (%deprecated "worktree-remove")
-  (%worktree "worktree-remove" (hash 'target target 'force (if force #t #f))))
-
-(define (worktree-diff target)
-  (%deprecated "worktree-diff")
-  (%worktree "worktree-diff" (hash 'target target)))

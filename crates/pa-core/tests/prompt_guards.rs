@@ -230,11 +230,7 @@ fn kernel_functions() -> BTreeMap<String, Option<String>> {
                     written.push(parameter.clone());
                 } else if let Some(optional) = parameter.strip_prefix('[') {
                     let name = optional.split_whitespace().next().unwrap_or(optional);
-                    // The options hash `bash` and the `fs-*` tools still take for one
-                    // release (`contracts::LEGACY_OPTIONS`): never taught.
-                    if name != "legacy-options" {
-                        written.push(format!("[{name}]"));
-                    }
+                    written.push(format!("[{name}]"));
                 } else {
                     written.push(parameter.clone());
                 }

@@ -111,7 +111,7 @@ async fn a_timeout_kills_the_command_and_everything_it_started() {
     let started = Instant::now();
     let own = run(
         kernel.as_ref(),
-        "(let ([r (bash \"/bin/sleep 30 & echo $! > own.pid; wait\" (hash 'timeout-ms 300))])
+        "(let ([r (bash \"/bin/sleep 30 & echo $! > own.pid; wait\" #:timeout-ms 300)])
            (list (hash-ref r 'timed-out) (hash-ref r 'exit-code)))",
         None,
         None,
@@ -172,7 +172,7 @@ async fn an_abort_kills_a_running_command_and_the_kernel_stays_usable() {
     let signal = AbortSignal::new();
     let running = run(
         kernel.as_ref(),
-        "(bash \"/bin/sleep 30 & echo $! > started; wait\" (hash 'timeout-ms #f))",
+        "(bash \"/bin/sleep 30 & echo $! > started; wait\" #:timeout-ms #f)",
         Some(signal.clone()),
         None,
     );
@@ -215,50 +215,6 @@ async fn an_abort_kills_a_running_command_and_the_kernel_stays_usable() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn read_grep_glob_and_find_see_the_session_tree() {
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::create_dir(dir.path().join("src")).unwrap();
-    std::fs::write(
-        dir.path().join("src/alpha.rs"),
-        "fn alpha() {}\nlet needle = 1;\nfn omega() {}\n",
-    )
-    .unwrap();
-    std::fs::write(dir.path().join("src/beta.txt"), "needle in text\n").unwrap();
-    std::fs::write(dir.path().join("notes.md"), "no match here\n").unwrap();
-    let kernel = kernel_in(dir.path()).await;
-    let seen = run(
-        kernel.as_ref(),
-        "(define view (fs-read \"src/alpha.rs\" (hash 'start 2 'end 3)))
-         (list
-           (list (hash-ref view 'path) (hash-ref view 'total-lines)
-                 (map (lambda (row) (list (hash-ref row 'line) (hash-ref row 'text)))
-                      (hash-ref view 'lines)))
-           (map (lambda (found) (list (hash-ref found 'path) (hash-ref found 'line) (hash-ref found 'text)))
-                (hash-ref (fs-grep \"needle\" (hash 'glob \"*.rs\")) 'matches))
-           (map (lambda (entry) (hash-ref entry 'path)) (hash-ref (fs-find (hash 'glob \"**/*.txt\")) 'entries))
-           (map (lambda (entry) (list (hash-ref entry 'path) (hash-ref entry 'kind)))
-                (hash-ref (fs-find (hash 'name \"*.md\" 'kind 'file)) 'entries)))",
-        None,
-        None,
-    )
-    .await;
-    assert_eq!(
-        settled(seen),
-        (
-            ExecuteStatus::Ok,
-            Some(
-                "((\"src/alpha.rs\" 3 ((2 \"let needle = 1;\") (3 \"fn omega() {}\"))) \
-                 ((\"src/alpha.rs\" 2 \"let needle = 1;\")) \
-                 (\"src/beta.txt\") \
-                 ((\"notes.md\" \"file\")))"
-                    .to_string()
-            )
-        )
-    );
-}
-
-/// The keyword form of the reads above: the same results.
-#[tokio::test(flavor = "multi_thread")]
-async fn read_grep_glob_and_find_take_their_options_as_keywords() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir(dir.path().join("src")).unwrap();
     std::fs::write(

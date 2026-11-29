@@ -70,14 +70,3 @@
 ;; to see it. #:level is "info", "success", "warning", or "error".
 (define (notify message #:level [level "info"])
   (hash-ref (%host-call "notify.send" (hash 'message message 'level level)) 'delivered))
-
-;; The todo functions `todo` replaced, kept callable for one release as
-;; deprecated aliases (`deprecated/aliases.txt`); the next release deletes
-;; them.
-(define (todo-set items #:merge [merge #f])
-  (%deprecated "todo-set")
-  (todo items #:merge merge))
-
-(define (todo-get)
-  (%deprecated "todo-get")
-  (todo))

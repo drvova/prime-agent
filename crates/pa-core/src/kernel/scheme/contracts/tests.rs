@@ -210,16 +210,6 @@ async fn a_call_its_function_does_not_declare_is_refused_before_the_function_run
             CallRefusal::UnknownOption,
         ),
         (
-            r#"(bash "true" (hash 'timout-ms 5000))"#,
-            "bash: unknown option 'timout-ms. Did you mean 'timeout-ms? bash accepts 'timeout-ms 'wait-ms 'background 'persistent 'elevated",
-            CallRefusal::UnknownOption,
-        ),
-        (
-            "(fs-find (hash 'max-result 1))",
-            "fs-find: unknown option 'max-result. Did you mean 'max-results? fs-find accepts 'path 'glob 'name 'kind 'ignore-case 'max-depth 'hidden 'gitignore 'max-results",
-            CallRefusal::UnknownOption,
-        ),
-        (
             r#"(job-list "worker" #:kind "agents" #:recent #t #:limit 1 #:limit 2)"#,
             "job-list: option #:limit is given twice: pass it once",
             CallRefusal::RepeatedOption,
@@ -246,7 +236,7 @@ async fn a_call_its_function_does_not_declare_is_refused_before_the_function_run
         ),
         (
             r#"(bash "true" (hash) 5000)"#,
-            "bash: expected 1 to 2 arguments before any options, got 3: (bash command #:timeout-ms #:wait-ms #:background #:persistent #:elevated)",
+            "bash: expected 1 argument before any options, got 3: (bash command #:timeout-ms #:wait-ms #:background #:persistent #:elevated)",
             CallRefusal::Arity,
         ),
     ];
@@ -277,6 +267,50 @@ async fn a_call_its_function_does_not_declare_is_refused_before_the_function_run
                 .collect(),
             expected,
             Vec::<Value>::new(),
+        )
+    );
+}
+
+/// `bash` and the `fs-*` tools take their options as keywords only: a call
+/// that still passes them as one hash, the form they took before, is refused
+/// by the contract as an argument too many, with the keyword form to write,
+/// before the tool runs.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_options_hash_is_refused_as_an_argument_too_many() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.txt"), "one\n").unwrap();
+    let kernel = SchemeKernelProvisioner::new(HostRequestHandlers::new(), dir.path())
+        .ensure(None, None)
+        .await
+        .unwrap();
+    let cells = [
+        r#"(bash "echo ran > ran.txt" (hash 'timeout-ms 5000))"#,
+        r#"(fs-read "a.txt" (hash 'start 1))"#,
+        r#"(fs-grep "one" (hash 'glob "*.txt"))"#,
+        r#"(fs-find (hash 'glob "*.txt"))"#,
+        r#"(fs-symbol "one" (hash 'max-references 1))"#,
+        r#"(fs-edit "a.txt" (hash 'old "one" 'new "two") (hash 'on-stale "refuse"))"#,
+    ]
+    .map(str::to_string);
+    assert_eq!(
+        (
+            errors(kernel.as_ref(), &cells).await,
+            dir.path().join("ran.txt").exists(),
+            std::fs::read_to_string(dir.path().join("a.txt")).unwrap(),
+        ),
+        (
+            [
+                "bash: expected 1 argument before any options, got 2: (bash command #:timeout-ms #:wait-ms #:background #:persistent #:elevated)",
+                "fs-read: expected 1 argument before any options, got 2: (fs-read path #:start #:end)",
+                "fs-grep: expected 1 argument before any options, got 2: (fs-grep pattern #:path #:glob #:type #:case #:literal #:word #:multiline #:context #:before #:after #:hidden #:gitignore #:max-results #:max-per-file #:max-columns)",
+                "fs-find: expected 0 arguments before any options, got 1: (fs-find #:path #:glob #:name #:kind #:ignore-case #:max-depth #:hidden #:gitignore #:max-results)",
+                "fs-symbol: expected 1 argument before any options, got 2: (fs-symbol name #:max-references)",
+                "fs-edit: expected 2 arguments before any options, got 3: (fs-edit path edits #:view #:on-stale)",
+            ]
+            .map(|reason| Some(format!("Error: Generic: {reason}")))
+            .to_vec(),
+            false,
+            "one\n".to_string(),
         )
     );
 }

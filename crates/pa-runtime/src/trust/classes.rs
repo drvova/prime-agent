@@ -42,7 +42,6 @@ pub(crate) const HOST_REQUESTS: &[(&str, CallClass)] = &[
     ("bash.consumed", CallClass::KernelReport),
     ("bash.quiet", CallClass::KernelReport),
     ("better.checks", CallClass::Privileged),
-    ("better.evidence", CallClass::Privileged),
     ("better.run", CallClass::Privileged),
     ("call.refused", CallClass::KernelReport),
     ("cell.completed", CallClass::KernelReport),

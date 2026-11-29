@@ -22,9 +22,8 @@
 //!   `'command`, `'note`. Its result arrives with the `[bash-done]` notice or
 //!   through `job-wait`. Without notices the wait has no window.
 //!
-//!   Options, as keywords (or, for one release, one hash of the same names):
-//!   `#:wait-ms` (this call's window, in any session; `#f` for
-//!   none), `#:timeout-ms` (kill the command after this long, and wait for it
+//!   Options, as keywords: `#:wait-ms` (this call's window, in any session;
+//!   `#f` for none), `#:timeout-ms` (kill the command after this long, and wait for it
 //!   until then without a window; default none),
 //!   `#:background` (`#t`: do not wait, return the job: `'job`, `'pid`,
 //!   `'command`, `'running`, `'queued`, `'persistent`), `#:persistent` (`#t`:
@@ -33,8 +32,7 @@
 //!   user consents through the system's prompt, see `bash_elevated.rs`).
 //!
 //! A job is read, waited for, killed and listed with the job verbs
-//! (`jobs.rs`), which send the operations below; the deprecated `bash-wait`,
-//! `bash-output`, `bash-kill` and `bash-jobs` send them too:
+//! (`jobs.rs`), which send the operations below:
 //!
 //! - `bash-wait` (`(job-wait job [seconds])`) waits for a job, for `seconds`
 //!   or the session's window, and returns its result or a snapshot.
@@ -132,16 +130,15 @@ pub(super) const SCHEME: &str = r#"
       (begin (displayln (hash-ref result 'announce)) (hash-remove result 'announce))
       result))
 
-(define (bash command [legacy-options #f]
+(define (bash command
               #:timeout-ms [timeout-ms void] #:wait-ms [wait-ms void]
               #:background [background void] #:persistent [persistent void]
               #:elevated [elevated void])
   (%bash-settled
    (%native "bash"
-            (hash-insert (%tool-options "bash" "command" legacy-options
-                                   'timeout-ms timeout-ms 'wait-ms wait-ms
-                                   'background background 'persistent persistent
-                                   'elevated elevated)
+            (hash-insert (%tool-options 'timeout-ms timeout-ms 'wait-ms wait-ms
+                                        'background background 'persistent persistent
+                                        'elevated elevated)
                          'command command))))
 
 ;; Wait inside the turn until `check` holds: {status, value, checks,

@@ -153,25 +153,6 @@ const SESSION_INFO: &str = r##"
        (foldl (lambda (name info) (hash-insert info (string->symbol name) (part name)))
               (hash)
               (list "id" "cwd" "artifact-dir" "model" "settings" "usage" "skills-unavailable"))])))
-
-;; The functions `session-info` replaced, kept callable for one release as
-;; deprecated aliases (`deprecated/aliases.txt`); the next release deletes
-;; them.
-(define (cell-id)
-  (%deprecated "cell-id")
-  (session-info "cell"))
-
-(define (rlm-find-models [query ""] #:limit [limit 8])
-  (%deprecated "rlm-find-models")
-  (session-info "models" #:query query #:limit limit))
-
-(define (model-set-effort level)
-  (%deprecated "model-set-effort")
-  (session-info "effort" level))
-
-(define (rlm-rename new-name #:session-id [session-id #f])
-  (%deprecated "rlm-rename")
-  (session-info "name" new-name #:session-id session-id))
 "##;
 
 /// How long a stopped cell waits for the host to take back the question it

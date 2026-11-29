@@ -36,13 +36,6 @@
       ;; The wire type stays "rlm.run": hosts of every version answer it.
       [else (%host-call "rlm.run" (hash 'prompt prompt 'kwargs kwargs))])))
 
-;; The progress note `agent-send #:progress` absorbed, kept callable for one
-;; release as a deprecated alias (`deprecated/aliases.txt`); the next release
-;; deletes it.
-(define (rlm-progress-note message)
-  (%deprecated "rlm-progress-note")
-  (%host-call "rlm.progress.note" (hash 'message message)))
-
 ;; End the turn once this cell's batch settles. Raises where the host cannot.
 (define (end-turn)
   (%host-call "rlm.end_turn" (hash)))
@@ -158,21 +151,3 @@
                                 'roles (if (string? role) (list role) role))
                           'agent (and (or agent session) (hash-try-get reply 'agent)))))
        (hash 'total (hash-ref reply 'total) 'rows messages))]))
-
-;; The search `history-read #:search` absorbed, kept callable for one release
-;; as a deprecated alias (`deprecated/aliases.txt`); the next release deletes
-;; it.
-(define (history-search query #:limit [limit 10])
-  (%deprecated "history-search")
-  (history-read #:search query #:limit limit))
-
-;; The `better` functions it absorbed, kept callable for one release as
-;; deprecated aliases (`deprecated/aliases.txt`); the next release deletes
-;; them.
-(define (better-checks)
-  (%deprecated "better-checks")
-  (better #:status #t))
-
-(define (better-evidence handle)
-  (%deprecated "better-evidence")
-  (%host-call "better.evidence" (hash 'handle handle)))
