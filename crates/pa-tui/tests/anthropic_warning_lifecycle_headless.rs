@@ -2,7 +2,8 @@
 //! LIFECYCLE gate (operator directive 2026-09-29): the warning fired on
 //! every session open because its shown-flag lived on the TUI instance;
 //! the fix persists the shown-state with the session (the daemon's
-//! `anthropicWarningShown` served through `get_state`, marked through
+//! `anthropicWarningShown`, which the open reads from the attach snapshot's
+//! summary and a later switch from `get_state`, marked through
 //! `mark_anthropic_warning_shown`), so a genuinely new session warns once,
 //! a reattach or a resume of a marked session never re-renders it, the
 //! `warnings.anthropicExtraUsage` toggle stays first, and a FRESH auth
@@ -37,8 +38,8 @@ const DETECTION_WARNING: &str = "TEST anthropic subscription ban-risk warning";
 /// same `\u{26a0}` prefix.
 const LOGIN_WARNING_NEEDLE: &str = "Anthropic subscription auth is active";
 
-/// The session gate the scripted daemon serves: `None` answers `get_state`
-/// WITHOUT the field (an older daemon — the client must fail open), the
+/// The session gate the scripted daemon serves: `None` answers the attach's
+/// summary and `get_state` WITHOUT the field (an older daemon — the client must fail open), the
 /// booleans answer the hydrated gate.
 struct MockSession {
     active: &'static str,
@@ -75,7 +76,8 @@ impl MockSupervisor {
     }
 
     /// Serve one connection: attach the session, answer the loop's requests.
-    /// `get_state` serves the model's provider plus the lifecycle gate;
+    /// The attach and `get_state` serve the same summary (the model's provider
+    /// plus the lifecycle gate), as the runtime daemon does;
     /// `mark_anthropic_warning_shown` answers success and lands in the
     /// command log.
     fn serve(self) {
@@ -108,16 +110,7 @@ impl MockSupervisor {
                     // (the detection arm's provider gate) plus the
                     // lifecycle gate the fix reads. `None` models a daemon
                     // that never emits the field (the fail-open degrade).
-                    let mut data = json!({
-                        "activeSessionId": self.session.active,
-                        "sessionId": self.session.wire,
-                        "model": { "provider": "anthropic", "modelId": "claude-test" },
-                        "isStreaming": false,
-                        "isCompacting": false,
-                    });
-                    if let Some(shown) = self.session.warning_shown {
-                        data["anthropicWarningShown"] = json!(shown);
-                    }
+                    let data = summary(&self.session);
                     write_json(
                         writer,
                         &json!({
@@ -148,6 +141,30 @@ impl MockSupervisor {
     }
 }
 
+/// The session's summary, the attach snapshot's and `get_state`'s: the
+/// model's provider (the detection arm's provider gate) plus the lifecycle
+/// gate. `None` leaves the gate out (the fail-open degrade).
+fn summary(session: &MockSession) -> Value {
+    let mut data = json!({
+        "id": session.active,
+        "cwd": "/tmp",
+        "activeSessionId": session.active,
+        "sessionId": session.wire,
+        "model": model(),
+        "isStreaming": false,
+        "isCompacting": false,
+    });
+    if let Some(shown) = session.warning_shown {
+        data["anthropicWarningShown"] = json!(shown);
+    }
+    data
+}
+
+/// The session's model, as the runtime daemon's attach and state carry it.
+fn model() -> Value {
+    json!({ "id": "claude-test", "name": "Claude Test", "api": "anthropic-messages", "provider": "anthropic", "reasoning": false })
+}
+
 /// The slim attach result: one empty session.
 fn attach_data(id: &str, session: &MockSession) -> Value {
     json!({
@@ -160,13 +177,13 @@ fn attach_data(id: &str, session: &MockSession) -> Value {
             "activeSessionId": session.active,
             "snapshot": {
                 "activeSessionId": session.active,
-                "summary": { "id": session.active, "cwd": "/tmp" },
+                "summary": summary(session),
                 "state": {
                     "activeSessionId": session.active,
                     "cwd": "/tmp",
                     "sessionId": session.wire,
                     "sessionName": session.name,
-                    "model": null,
+                    "model": model(),
                     "isStreaming": false,
                     "isCompacting": false,
                     "sessionActions": { "queuedCount": 0, "steering": [], "followUps": [] },
@@ -478,6 +495,35 @@ fn a_new_session_warns_once_and_marks_the_gate() {
     );
 }
 
+/// The open reads the warning's provider and the session's marker from the
+/// attach snapshot alone: the warning draws and marks the gate, and the open
+/// sends no state read (`get_state`, a second full-transcript build on the
+/// daemon before the first frame).
+#[test]
+fn the_startup_warning_reads_the_attach_without_a_state_read() {
+    let (frames, commands) = run_plan(
+        warning_settings(),
+        MockSession::new("s1", Some(false)),
+        vec![wait_render(DETECTION_WARNING)],
+    );
+    let all = frames.join("\n");
+    assert!(
+        all.contains(DETECTION_WARNING),
+        "the attach's provider drew the warning:\n{all}"
+    );
+    assert_eq!(
+        commands
+            .iter()
+            .filter(|command| matches!(
+                command.as_str(),
+                "get_state" | "mark_anthropic_warning_shown"
+            ))
+            .collect::<Vec<_>>(),
+        ["mark_anthropic_warning_shown"],
+        "the open marked the gate and read no state: {commands:?}"
+    );
+}
+
 /// The reattach/resume read (a fresh TUI instance over a session whose
 /// gate the daemon reports OPEN): no warning renders, and the client never
 /// re-marks. This is the every-open re-warn the directive fixes.
@@ -574,7 +620,7 @@ fn a_fresh_login_rewarns_on_a_marked_session() {
     );
 }
 
-/// The degrade: a daemon whose `get_state` carries no
+/// The degrade: a daemon whose summary carries no
 /// `anthropicWarningShown` field (the pre-fix build) keeps the warning
 /// working — the gate fails OPEN, so an unreadable lifecycle state shows
 /// the warning rather than suppressing it.

@@ -130,7 +130,9 @@ pub(super) fn scripts(socket: &Path, scenario: Scenario, run: usize) -> anyhow::
         | Scenario::AtCompletion
         | Scenario::TranscriptPaging
         | Scenario::TranscriptTop
-        | Scenario::IdleCost => anyhow::bail!("{scenario:?} is a TUI scenario"),
+        | Scenario::IdleCost
+        | Scenario::ColdImport
+        | Scenario::ColdImportReady => anyhow::bail!("{scenario:?} is a TUI scenario"),
     }
 }
 
@@ -429,7 +431,9 @@ pub(super) fn measure(
         | Scenario::AtCompletion
         | Scenario::TranscriptPaging
         | Scenario::TranscriptTop
-        | Scenario::IdleCost => anyhow::bail!("{scenario:?} is a TUI scenario"),
+        | Scenario::IdleCost
+        | Scenario::ColdImport
+        | Scenario::ColdImportReady => anyhow::bail!("{scenario:?} is a TUI scenario"),
     }
 }
 

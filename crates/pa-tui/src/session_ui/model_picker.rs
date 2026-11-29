@@ -2,9 +2,10 @@
 //! the picker's open/key handling, and the model/thinking-level application
 //! paths.
 use super::{
-    key_event_to_id, streaming_tray_hint, AgentView, ChatEntry, CurrentModel, CycleDirection,
-    DaemonCommand, Duration, KeyEvent, Map, ModelPicker, ModelPickerAction, ModelPickerOptions,
-    Result, SessionUi, SetModelOutcome, StatusKind, UI_REQUEST_TIMEOUT_MS,
+    key_event_to_id, streaming_tray_hint, AgentView, AnthropicWarningMarker, ChatEntry,
+    CurrentModel, CycleDirection, DaemonCommand, Duration, KeyEvent, Map, ModelPicker,
+    ModelPickerAction, ModelPickerOptions, Result, SessionUi, SetModelOutcome, StatusKind,
+    UI_REQUEST_TIMEOUT_MS,
 };
 use crate::model_picker::ModelPickerOutcome;
 use serde_json::Value;
@@ -473,8 +474,12 @@ impl SessionUi {
                 self.model_recent_models.insert(0, key);
                 self.refresh_model_label(provider, model_id, view).await;
                 self.note(&format!("Model: {model_id}"), view);
-                self.maybe_warn_anthropic_subscription_auth_if_subscribed(Some(provider), view)
-                    .await;
+                self.maybe_warn_anthropic_subscription_auth_if_subscribed(
+                    Some(provider),
+                    AnthropicWarningMarker::Daemon,
+                    view,
+                )
+                .await;
                 SetModelOutcome::Switched
             }
             Err(error) => {

@@ -38,15 +38,40 @@ Writes the product's real layout under `DIR/`:
 
 ```
 DIR/
-  corpus.json                      # manifest: counts, needle markers, the file-set baseline
+  corpus.json                      # manifest: counts, needle markers, the file-set baseline, the agent database
   project/                         # the sessions' cwd + @-completion tree
+  agent-db/                        # the pristine pre-imported agent database (agent.db + its WAL)
   agent/                           # point PRIME_AGENT_CODING_AGENT_DIR here
     settings.json                  # onboarding pre-answered, traces off
-    sessions/<uuid>.jsonl          # current-format session files (flat)
+    sessions/<uuid>.jsonl          # current-format session files (flat; read-only once imported)
     sessions-archive/<uuid>.jsonl
     rlm-ledger/<hash16>.jsonl      # written through pa-core's RlmSpawnLedger
     session-artifacts/...          # kernel-state stubs, harness/, sub-<id>/ trees
 ```
+
+### The pre-imported agent database
+
+A real agent dir holds its history in `agent.db` after its first boot: the
+daemon's boot import (`pa_core::session::boot_import`) copies the session
+trees' JSONL transcripts and the agent-state files (schedules, harness
+stores) into the database once, in the background, and makes each original
+read-only. A corpus of bare JSONL files would make every measured launch
+pay that one-time migration again (about 286 MB on medium, 9.7 GB on large),
+so every corpus carries its database:
+
+- `pa-perf corpus` and `pa-perf run` build it once per corpus, right after
+  generation, with the product's own import functions in the boot import's
+  order (`import_session_trees`, then `import_agent_state`). They run in a
+  child `pa-perf` process (the hidden `import-agent-db` command) because
+  the transcript store is chosen once per process; its environment is clean,
+  as the bench daemon's is, so the database lands in the corpus's agent dir.
+  No byte of it is hand-written.
+- The database files then move to `DIR/agent-db/`, outside the agent dir,
+  and the manifest records them (`agent_db.snapshot`) with every corpus file
+  the import moved (`agent_db.imported`).
+- The database is built by pa-perf's own pa-core. A binary from another
+  revision opens it through its own migrations, as an upgraded install
+  would.
 
 Row payloads are serialized from the product's own types (pa-types message
 shapes in the `pa_types::session::FileEntry` rows and header that pa-core's
@@ -89,8 +114,11 @@ records (`parentSession`/`child` are canonical paths).
 
 - `--cache warm` runs the product's own `pa_core::session::window::WindowedSessionStore::open`
   over every openable session file, writing real `<id>.window-cache.json`
-  sidecars. On a real store warm window-cache sidecars are the common state
-  (the operator's live store: 71 of 111 sessions carry one).
+  sidecars. It runs in the import's process after the import, so each
+  sidecar certifies the database's transcript (a sidecar written over the
+  JSONL file would not match the imported one). On a real store warm
+  window-cache sidecars are the common state (the operator's live store:
+  71 of 111 sessions carry one).
 - The `<id>.info-cache.json` sidecar is written only at a session lease's
   release (no public writer), so generated corpora carry none —
   matching real stores (9 of 111). The `agents-view-warm` scenario measures
@@ -114,25 +142,36 @@ stops it with wire2's `daemon.shutdown`.
 
 Scenarios (timed from a triggering action to an observable needle — literal
 paints as byte needles, cell-diffed content through a vt100 screen model;
-the liveness deadline only fails broken runs):
+the liveness deadline only fails broken runs). The `agent.db` column is the
+state each launch starts from: `imported` is the pristine pre-imported
+database (the agent dir after its first boot, every imported original
+read-only), `none` is no database and the originals writable (the agent dir
+before its first boot):
 
-| scenario | corpus | trigger -> needle |
-|---|---|---|
-| `cold-start` | cold | exec -> the chat first paint (the splash paints before any daemon work — the product's own paint contract) |
-| `cold-ready` | cold | the same launch, exec -> the tray's context pill, the first attach-only content (daemon spawn + session create + attach included) |
-| `warm-start` | warm | exec -> first paint, daemon pre-started |
-| `warm-ready` | warm | the same launch, exec -> the attach pill |
-| `agents-view` | cold | left-arrow -> the settled first catalog page (`Inactive (N)` plus the `M older sessions not loaded` footer account for every session) in the screen model |
-| `agents-view-warm` | cold | the same daemon's second populate (its in-process scan cache warm) |
-| `open-session` | cold | `--resume <huge session>` -> the huge session's tail marker (the final user row; its reply is one line) |
-| `session-switch` | cold | enter on the uniquely-filtered switch-b row -> B's transcript marker (the final user row; its reply is one line) |
-| `at-completion` | cold | the `@` keystroke -> the first completion menu row |
-| `transcript-paging` | cold | `--resume <huge session>`, then 20 PageUps: each keystroke -> the first frame whose topmost block ordinal is above the previous frame's (one sample per page) |
-| `transcript-top` | cold | `--resume <huge session>`, then the `tui.viewport.top` key -> the first frame showing the session's first block (ordinal 0); the head is never in the attach tail, so this is a daemon page fetch |
-| `idle-cost` | cold | owned daemon + TUI, ready, then a 30 s idle window: CPU ms (utime+stime) of the daemon, its descendants, and the TUI, plus their context switches (medium only, Linux only) |
-| `first-eval` | cold | daemon wire, no TUI: the `create` command -> the first `eval` result event of the new session, on a daemon started just before (session build + the in-process Scheme engine + the cell; the daemon's spare engine may still be building) |
-| `warm-first-eval` | cold | the same measurement on a daemon that reports a built spare engine (`spareKernels` above zero in its `sessions.list` answer): what a session started on a running daemon waits for |
-| `subagent-first-eval` | cold | daemon wire: a parent cell's `rlm-spawn` -> the child's first `eval` cell end (both stamps are the kernels' own wall clocks; the child's task is delivered when the spawning cell returns) |
+| scenario | corpus | agent.db | trigger -> needle |
+|---|---|---|---|
+| `cold-start` | cold | imported | exec -> the chat first paint (the splash paints before any daemon work — the product's own paint contract) |
+| `cold-ready` | cold | imported | the same launch, exec -> the tray's context pill, the first attach-only content (daemon spawn + session create + attach included) |
+| `cold-import` | cold | none | exec -> the end of the boot import the TUI's fresh daemon runs in the background: every file the corpus's pre-import moved (`agent_db.imported`) is read-only again, which the import makes each original once its copy commits (a watcher thread stamps it, 5 ms resolution) |
+| `cold-import-ready` | cold | none | the same launch, exec -> the attach pill while that import runs (its first-paint column is the splash) |
+| `warm-start` | warm | imported | exec -> first paint, daemon pre-started |
+| `warm-ready` | warm | imported | the same launch, exec -> the attach pill |
+| `agents-view` | cold | imported | left-arrow -> the settled first catalog page (`Inactive (N)` plus the `M older sessions not loaded` footer account for every session) in the screen model |
+| `agents-view-warm` | cold | imported | the same daemon's second populate (its in-process scan cache warm) |
+| `open-session` | cold | imported | `--resume <huge session>` -> the huge session's tail marker (the final user row; its reply is one line) |
+| `session-switch` | cold | imported | enter on the uniquely-filtered switch-b row -> B's transcript marker (the final user row; its reply is one line) |
+| `at-completion` | cold | imported | the `@` keystroke -> the first completion menu row |
+| `transcript-paging` | cold | imported | `--resume <huge session>`, then 20 PageUps: each keystroke -> the first frame whose topmost block ordinal is above the previous frame's (one sample per page) |
+| `transcript-top` | cold | imported | `--resume <huge session>`, then the `tui.viewport.top` key -> the first frame showing the session's first block (ordinal 0); the head is never in the attach tail, so this is a daemon page fetch |
+| `idle-cost` | cold | imported | owned daemon + TUI, ready, then a 30 s idle window: CPU ms (utime+stime) of the daemon, its descendants, and the TUI, plus their context switches (medium only, Linux only) |
+| `first-eval` | cold | imported | daemon wire, no TUI: the `create` command -> the first `eval` result event of the new session, on a daemon started just before (session build + the in-process Scheme engine + the cell; the daemon's spare engine may still be building) |
+| `warm-first-eval` | cold | imported | the same measurement on a daemon that reports a built spare engine (`spareKernels` above zero in its `sessions.list` answer): what a session started on a running daemon waits for |
+| `subagent-first-eval` | cold | imported | daemon wire: a parent cell's `rlm-spawn` -> the child's first `eval` cell end (both stamps are the kernels' own wall clocks; the child's task is delivered when the spawning cell returns) |
+
+Before this harness kept the database, every launch deleted `agent.db` and
+so ran the whole boot import while it was measured; `cold-import` and
+`cold-import-ready` are that state, now measured on purpose and apart from
+the gated marks.
 
 The kernel scenarios drive the runtime daemon over wire2 (`session.create`, a publish on
 `agent/<id>/input`, the eval cell's events on `agent/<id>/stream`, `spareKernels` in
@@ -181,8 +220,12 @@ falls back to the stdio pty), 120x36, kitty probe answered identically every
 run, `PRIME_AGENT_CODING_AGENT_DIR` + `--daemon-socket` isolate it, and the
 env is rebuilt from scratch (no ambient credentials leak in). Between runs
 the harness restores the corpus to the manifest's file set (the product's
-new session files, sidecars, logs, and leases are deleted) so every run
-measures identical state. A discarded warm-up run precedes the samples.
+new session files, sidecars, logs, leases, and the database the last launch
+wrote are deleted), then puts back the agent database the scenario starts
+from: the pristine snapshot copied in from `agent-db/` with the imported
+originals read-only, or (cold-import) none with them writable. So every run
+measures identical state and no run leaks state into the next. A discarded
+warm-up run precedes the samples.
 
 Teardown signals only the harness's own child pids; the daemon stops by the
 shutdown protocol and the run FAILS if it keeps accepting — never a
@@ -202,8 +245,9 @@ worst-gap columns never gate; scenarios without a baseline entry print as
 `(no baseline)`. Noisy scenarios (>20% spread across 3 CI runs) are marked
 `report_only` in the baseline: their deltas always print, the gate never
 fails. `baseline.json` is committed from CI numbers, not laptop/sandbox
-ones. The kernel scenarios (`first-eval`, `warm-first-eval`, `subagent-first-eval`) have no
-baseline yet: they print `(no baseline)` until a CI run supplies one.
+ones. The kernel scenarios (`first-eval`, `warm-first-eval`, `subagent-first-eval`) and the
+cold-import pair (`cold-import`, `cold-import-ready`) have no baseline yet: they print
+`(no baseline)` and never gate until a CI run supplies one.
 
 ## Harness-eval metrics
 
