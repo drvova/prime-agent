@@ -990,7 +990,6 @@ async fn scheme_starts_a_run_that_finishes_between_cells_and_reads_it_back() {
         "job-wait",
         "job-cancel",
         "job-list",
-        "factory-check",
         "harness-query",
         "harness-put",
     ]

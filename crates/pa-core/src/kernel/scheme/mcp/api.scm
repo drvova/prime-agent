@@ -114,20 +114,25 @@
 (define (mcp-call server tool [arguments (hash)])
   (%mcp "mcp-call" "call_tool" (hash 'server server 'tool tool 'arguments arguments)))
 
-;; Start the user's interactive login to `server` and wait for it:
-;; {server, status, message}, status "logged_in" (usable now), "unavailable"
-;; (this run cannot show a login: ask the user to run /mcp login <server>),
-;; or "failed". No credential is returned.
-(define (mcp-login server)
-  (%mcp "mcp-login" "login" (hash 'server server)))
-
 ;; Close the connection to `server`, or every connection when none is named;
-;; the next call opens it again with the current configuration.
-(define (mcp-reload [server #f])
-  (%mcp "mcp-reload" "reload" (hash 'server server)))
+;; the next call opens it again with the current configuration. With
+;; #:login #t, start the user's interactive login to `server` (one must be
+;; named) and wait for it instead: {server, status, message}, status
+;; "logged_in" (usable now), "unavailable" (this run cannot show a login:
+;; ask the user to run /mcp login <server>), or "failed". No credential is
+;; returned.
+(define (mcp-reload [server #f] #:login [login #f])
+  (cond
+    [(and login (not server)) (%mcp-raise "mcp-reload: #:login needs the server to log in to")]
+    [login (%mcp "mcp-reload" "login" (hash 'server server))]
+    [else (%mcp "mcp-reload" "reload" (hash 'server server))]))
 
 ;; Deprecated aliases (`deprecated/aliases.txt`): each takes its old
-;; parameters, prints its notice once, and calls `mcp-list`.
+;; parameters, prints its notice once, and calls `mcp-list` or `mcp-reload`.
+
+(define (mcp-login server)
+  (%deprecated "mcp-login")
+  (mcp-reload server #:login #t))
 
 (define (mcp-tools [server #f] #:tool [tool #f] #:search [query #f] #:limit [limit #f])
   (%deprecated "mcp-tools")

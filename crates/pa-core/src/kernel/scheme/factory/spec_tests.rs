@@ -178,7 +178,7 @@ fn a_guard_value_nested_past_the_bound_is_rejected_and_a_shallow_one_is_valid() 
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn scheme_validates_canonicalizes_compiles_and_orders_a_spec() {
+async fn a_checked_run_validates_canonicalizes_compiles_and_orders_a_spec_and_runs_nothing() {
     let kernel = SchemeKernelProvisioner::new(HostRequestHandlers::new(), "/")
         .ensure(None, None)
         .await
@@ -187,15 +187,18 @@ async fn scheme_validates_canonicalizes_compiles_and_orders_a_spec() {
 (define dag (hash 'nodes (list (hash 'id "collect" 'subagent "researcher")
                                (hash 'id "review" 'subagent "reviewer" 'depends_on (list "collect")))))
 (define refused
-  (with-handler (lambda (raised) "refused") (factory-check (hash 'nodes (list)) #:as "canonical")))
+  (with-handler (lambda (raised) "refused") (factory-run (hash 'nodes (list)) #:check "canonical")))
+(define (refusal thunk) (with-handler (lambda (raised) (trim (error-object-message raised))) (thunk)))
 (display (value->jsexpr-string
-  (list (factory-check dag)
-        (factory-check (hash 'nodes (list (hash 'id "Bad"))))
-        (hash-ref (factory-check dag #:as "canonical") 'transitions)
-        (hash-ref (hash-ref (factory-check dag #:as "canonical") 'run) 'max_transitions)
-        (hash-ref (factory-check (hash 'nodes 3) #:as "compiled") 'errors)
-        (factory-check (list (hash 'id "b" 'depends_on (list "a")) (hash 'id "a")) #:as "order")
-        refused)))
+  (list (factory-run dag #:check "errors")
+        (factory-run (hash 'nodes (list (hash 'id "Bad"))) #:check #t)
+        (hash-ref (factory-run dag #:check "canonical") 'transitions)
+        (hash-ref (hash-ref (factory-run dag #:check "canonical") 'run) 'max_transitions)
+        (hash-ref (factory-run (hash 'nodes 3) #:check "compiled") 'errors)
+        (factory-run (list (hash 'id "b" 'depends_on (list "a")) (hash 'id "a")) #:check "order")
+        refused
+        (refusal (lambda () (factory-run "builder" #:check "errors")))
+        (refusal (lambda () (factory-run #:resume "run-1" #:check "errors"))))))
 "#;
     let result = kernel
         .execute(
@@ -227,6 +230,8 @@ async fn scheme_validates_canonicalizes_compiles_and_orders_a_spec() {
                 ["factory dag requires a nodes list"],
                 ["a", "b"],
                 "refused",
+                "factory-run: #:check takes a spec value (a machine or dag hash, or a node list), not a spec id",
+                "factory-run: #:check is a dry run of a spec value; it takes no #:resume or #:name",
             ]))
         )
     );

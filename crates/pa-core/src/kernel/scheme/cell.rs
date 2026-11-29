@@ -182,7 +182,7 @@ struct Cell {
 }
 
 /// A cell's waits inside its turn: for the user's answer (`ask`) or for a
-/// condition (`wait-until`). The yield window does not run while the cell
+/// condition (`job-wait #:until`). The yield window does not run while the cell
 /// waits, so a cell that waits ends inside its call instead of moving to the
 /// background while the user is still being asked.
 #[derive(Default)]

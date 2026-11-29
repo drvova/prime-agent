@@ -62,16 +62,6 @@
 (define (end-turn)
   (%host-call "rlm.end_turn" (hash)))
 
-;; Re-read the skills, prompt templates, and `AGENTS.md` context files like
-;; the user's /reload; call it after writing or changing a skill. The reply
-;; is the host's report {skillsAdded, skillsRemoved, skills, promptTemplates,
-;; contextFiles, systemPromptChanged, diagnostics}. The Scheme source of
-;; new or changed skills loads when this cell ends, so their functions are
-;; callable from the next cell. The system prompt's skill list follows from
-;; the next model call.
-(define (rlm-reload)
-  (%host-call "rlm.reload" (hash)))
-
 ;; One bounded judgment call by the session's model: it sees `question`,
 ;; `options` (2 to 16 distinct strings) and #:context, and the chosen option
 ;; comes back verbatim. The host prints one [decide] line per decision, and

@@ -23,10 +23,10 @@
 //! - `(mcp-call server tool [arguments])`: the tool's structured content
 //!   when it has any, else its text, else its content blocks. A result the
 //!   server flags as an error raises.
-//! - `(mcp-login server)`: `'server`, `'status` (`"logged_in"`,
-//!   `"unavailable"`, `"failed"`), `'message`.
 //! - `(mcp-reload [server])`: close one server's connection, or all of them;
-//!   the next call opens it again.
+//!   the next call opens it again. With `#:login #t` (a server named), the
+//!   user's interactive login instead: `'server`, `'status` (`"logged_in"`,
+//!   `"unavailable"`, `"failed"`), `'message`.
 //!
 //! Keys of a reply are the server's own (`'inputSchema`, not
 //! `'input-schema`), a JSON null is void, and whole numbers are exact

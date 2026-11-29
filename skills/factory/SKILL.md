@@ -26,7 +26,7 @@ kernel**: it lists every factory function with its result, then the guide.
 
 ## The opt-in gate
 
-The factory ships disabled. The guide, the dry run (`factory-check`) and the
+The factory ships disabled. The guide, the dry run (`factory-run spec #:check`) and the
 machine library answer while it is off
 (a machine can be authored before opting in), but the run functions and every
 factory harness write refuse with one message:

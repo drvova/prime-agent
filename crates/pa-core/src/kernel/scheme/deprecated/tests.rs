@@ -201,7 +201,7 @@ async fn the_notify_alias_sends_what_agent_send_to_the_user_sends() {
 /// The todo, refinement and `better` functions their getter-setter forms
 /// replaced send what those forms send (`better-evidence` its own request,
 /// which `output-read` on the round's handle stands for), and the factory's
-/// dry-run aliases answer what `factory-check` answers; each prints its
+/// dry-run aliases answer what `factory-run #:check` answers; each prints its
 /// notice the first time.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_getter_setter_alias_sends_what_its_replacement_sends() {
@@ -243,9 +243,9 @@ async fn a_getter_setter_alias_sends_what_its_replacement_sends() {
             r#"(begin (better-checks) (display ""))"#,
             r#"(begin (better #:status #t) (display ""))"#,
             r#"(begin (better-evidence "out:0123456789") (display ""))"#,
-            &format!("(display (equal? (factory-validate {dag}) (factory-check {dag})))"),
+            &format!(r#"(display (equal? (factory-validate {dag}) (factory-run {dag} #:check "errors")))"#),
             &format!(
-                r#"(display (equal? (factory-canonicalize {dag}) (factory-check {dag} #:as "canonical")))"#
+                r#"(display (equal? (factory-canonicalize {dag}) (factory-run {dag} #:check "canonical")))"#
             ),
         ],
     )
@@ -278,13 +278,13 @@ async fn a_getter_setter_alias_sends_what_its_replacement_sends() {
                 ),
                 Ok(format!(
                     "{}#true",
-                    notice("factory-validate", "(factory-check spec)")
+                    notice("factory-validate", r#"(factory-run spec #:check "errors")"#)
                 )),
                 Ok(format!(
                     "{}#true",
                     notice(
                         "factory-canonicalize",
-                        r#"(factory-check spec #:as "canonical")"#
+                        r#"(factory-run spec #:check "canonical")"#
                     )
                 )),
             ],
@@ -563,7 +563,7 @@ async fn the_progress_note_alias_sends_what_agent_send_progress_sends() {
 }
 
 /// `event-subscribe`, `event-unsubscribe` and `event-wait` send what the
-/// `event-define`, `event-remove` and `job-wait #:kind "message"` calls they
+/// `event-define` and `job-wait #:kind "message"` calls they
 /// stand for send and return what those return; each prints its notice the
 /// first time.
 #[tokio::test(flavor = "multi_thread")]
@@ -593,7 +593,7 @@ async fn a_subscription_or_message_wait_alias_sends_what_its_replacement_sends()
         kernel.as_ref(),
         &[
             r#"(display (equal? (event-subscribe "tick" "Check." #:filter (hash 'env "prod") #:delivery-mode "steer" #:label "ci") (event-define "tick" #:kind "subscription" #:prompt "Check." #:filter (hash 'env "prod") #:delivery-mode "steer" #:label "ci")))"#,
-            r#"(display (equal? (event-unsubscribe (hash 'id "sub-1")) (event-remove (hash 'id "sub-1") #:kind "subscription")))"#,
+            r#"(display (equal? (event-unsubscribe (hash 'id "sub-1")) (event-define (hash 'id "sub-1") #:kind "subscription" #:remove #t)))"#,
             r#"(display (equal? (event-wait #:timeout-ms 500 #:sender "beta" #:sender-role "sibling") (job-wait #:kind "message" #:timeout-ms 500 #:sender "beta" #:sender-role "sibling")))"#,
         ],
     )
@@ -613,7 +613,7 @@ async fn a_subscription_or_message_wait_alias_sends_what_its_replacement_sends()
                 ),
                 told(
                     "event-unsubscribe",
-                    r#"(event-remove id #:kind "subscription")"#
+                    r#"(event-define id #:kind "subscription" #:remove #t)"#
                 ),
                 told(
                     "event-wait",
@@ -623,6 +623,135 @@ async fn a_subscription_or_message_wait_alias_sends_what_its_replacement_sends()
             [1, 3, 5]
                 .map(|replacement| received[replacement].clone())
                 .to_vec(),
+        )
+    );
+}
+
+/// `mcp-login`, `factory-check` and `event-remove` send what the
+/// `mcp-reload #:login`, `factory-run #:check` and `event-define #:remove`
+/// calls they stand for send and return what those return; each prints its
+/// notice the first time only.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_login_check_or_removal_alias_sends_what_its_replacement_sends() {
+    let received = Arc::new(Mutex::new(Vec::new()));
+    let mut handlers = HostRequestHandlers::new();
+    for (request_type, reply) in [
+        (
+            "mcp.begin_login",
+            json!({"status": "unavailable", "message": "run /mcp login files"}),
+        ),
+        (
+            "event.remove_source",
+            json!({"removed": true, "subscriptionsRemoved": 1}),
+        ),
+    ] {
+        let received = Arc::clone(&received);
+        handlers.register(
+            request_type,
+            host_handler(move |payload: HostRequestPayload| {
+                received.lock().unwrap().push(payload.data);
+                let reply = reply.clone();
+                async move { Ok(reply) }
+            }),
+        );
+    }
+    let kernel = SchemeKernelProvisioner::new(handlers, "/")
+        .ensure(None, None)
+        .await
+        .unwrap();
+    let dag = r#"(hash 'nodes (list (hash 'id "b" 'subagent "w" 'depends_on (list "a")) (hash 'id "a" 'subagent "w")))"#;
+    let returned = printed(
+        kernel.as_ref(),
+        &[
+            r#"(display (equal? (mcp-login "files") (mcp-reload "files" #:login #t)))"#,
+            &format!(
+                r#"(display (equal? (factory-check {dag} #:as "canonical") (factory-run {dag} #:check "canonical")))"#
+            ),
+            r#"(display (equal? (event-remove "tick") (event-define "tick" #:remove #t)))"#,
+            &format!(
+                r#"(display (and (equal? (mcp-login "files") (mcp-reload "files" #:login #t)) (equal? (factory-check {dag}) (factory-run {dag} #:check "errors")) (equal? (event-remove "tick" #:kind "source") (event-define "tick" #:remove #t))))"#
+            ),
+        ],
+    )
+    .await;
+    let received = received.lock().unwrap().clone();
+    let told = |old: &str, new: &str| Ok(format!("{}#true", notice(old, new)));
+    assert_eq!(
+        (returned, received),
+        (
+            vec![
+                told("mcp-login", "(mcp-reload server #:login #t)"),
+                told(
+                    "factory-check",
+                    r#"(factory-run spec #:check "errors"|"canonical"|"compiled"|"order")"#
+                ),
+                told("event-remove", "(event-define name #:kind #:remove #t)"),
+                Ok("#true".to_string()),
+            ],
+            [
+                json!({"type": "mcp.begin_login", "server": "files"}),
+                json!({"type": "mcp.begin_login", "server": "files"}),
+                json!({"type": "event.remove_source", "name": "tick"}),
+                json!({"type": "event.remove_source", "name": "tick"}),
+                json!({"type": "mcp.begin_login", "server": "files"}),
+                json!({"type": "mcp.begin_login", "server": "files"}),
+                json!({"type": "event.remove_source", "name": "tick"}),
+                json!({"type": "event.remove_source", "name": "tick"}),
+            ]
+            .to_vec(),
+        )
+    );
+}
+
+/// `wait-until` waits as `job-wait #:until` does, its `#:timeout` seconds
+/// read as `#:timeout-ms`, and `rlm-reload` sends what `(session-info
+/// "reload")` sends and returns its report; each prints its notice the first
+/// time.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_condition_wait_or_reload_alias_does_what_its_replacement_does() {
+    let received = Arc::new(Mutex::new(Vec::new()));
+    let mut handlers = HostRequestHandlers::new();
+    let recorder = Arc::clone(&received);
+    handlers.register(
+        "rlm.reload",
+        host_handler(move |payload: HostRequestPayload| {
+            recorder.lock().unwrap().push(payload.data);
+            async { Ok(json!({"skillsAdded": ["lint"], "skills": 4})) }
+        }),
+    );
+    let kernel = SchemeKernelProvisioner::new(handlers, "/")
+        .ensure(None, None)
+        .await
+        .unwrap();
+    let waited =
+        "waiting up to 0.3 s for the flag\nthe flag: timed out after 0 s\n(timed_out #false)";
+    let returned = printed(
+        kernel.as_ref(),
+        &[
+            r#"(let ([w (wait-until (lambda () #f) #:timeout 0.3 #:every 0.1 #:label "the flag")]) (display (list (hash-ref w 'status) (hash-ref w 'value))))"#,
+            r#"(let ([w (job-wait #:until (lambda () #f) #:timeout-ms 300 #:every 0.1 #:label "the flag")]) (display (list (hash-ref w 'status) (hash-ref w 'value))))"#,
+            r#"(display (equal? (rlm-reload) (session-info "reload")))"#,
+        ],
+    )
+    .await;
+    assert_eq!(
+        (returned, received.lock().unwrap().clone()),
+        (
+            vec![
+                Ok(format!(
+                    "{}{waited}",
+                    notice(
+                        "wait-until",
+                        "(job-wait #:until check #:timeout-ms #:every #:label)"
+                    )
+                )),
+                Ok(waited.to_string()),
+                Ok(format!(
+                    "{}#true",
+                    notice("rlm-reload", r#"(session-info "reload")"#)
+                )),
+            ],
+            vec![json!({"type": "rlm.reload"}); 2],
         )
     );
 }

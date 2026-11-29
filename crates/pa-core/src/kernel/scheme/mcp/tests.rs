@@ -524,12 +524,13 @@ async fn a_login_reports_the_hosts_outcome_and_a_reload_reopens_the_server() {
         kernel.as_ref(),
         &[
             pid,
-            r#"(mcp-login "files")"#,
+            r#"(mcp-reload "files" #:login #t)"#,
             pid,
             r#"(begin (mcp-reload) "reloaded")"#,
             pid,
-            r#"(mcp-login "headless")"#,
-            r#"(mcp-login "denied")"#,
+            r#"(mcp-reload "headless" #:login #t)"#,
+            r#"(mcp-reload "denied" #:login #t)"#,
+            "(mcp-reload #:login #t)",
         ],
     )
     .await;
@@ -551,6 +552,9 @@ async fn a_login_reports_the_hosts_outcome_and_a_reload_reopens_the_server() {
                     "status": "failed",
                     "message": "the login did not complete; ask the user to run /mcp login denied in Prime Agent",
                 })),
+                Err(
+                    "Error: Generic: mcp-reload: #:login needs the server to log in to".to_string()
+                ),
             ],
             (true, true),
             true
