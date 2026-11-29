@@ -42,6 +42,7 @@ mod attach;
 mod bash;
 mod bus;
 mod children;
+mod composition;
 mod create;
 mod feeds;
 mod history_import;
@@ -97,6 +98,9 @@ pub(super) struct RuntimeHandlers<B: SessionBuilder> {
     /// The transcript the last attach or page read built, which the next
     /// page of the same transcript reads again.
     transcripts: Arc<attach::TranscriptCache>,
+    /// The sessions' compositions of their old summary, one for every read
+    /// that arrived before it began (`handlers/composition.rs`).
+    compositions: composition::Compositions<attach::Composed>,
     /// The daemon's own end (`daemon.shutdown`, `daemon.restart`,
     /// `daemon.commit_update_restart`, or the embedder's stop signal): once
     /// it is begun, every query and call is refused.
@@ -147,6 +151,7 @@ impl<B: SessionBuilder> RuntimeHandlers<B> {
             branch_summaries: tree::BranchSummaries::default(),
             side_runs: side_runs::SessionSideRuns::default(),
             transcripts: Arc::default(),
+            compositions: composition::Compositions::default(),
             stop,
             update,
             restore,

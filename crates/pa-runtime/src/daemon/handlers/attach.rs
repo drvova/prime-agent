@@ -51,6 +51,7 @@ use pa_core::settings::QueueModeSetting;
 use pa_types::daemon::{DaemonResumeCursor, TranscriptPage};
 use serde_json::{json, Map, Value};
 
+use super::composition::{Composition, Need};
 use super::{transcript_rows, RuntimeHandlers};
 use crate::session::SessionBuilder;
 
@@ -220,31 +221,61 @@ impl Transcript {
     /// the retained messages from `firstKeptEntryId`, then everything
     /// appended after; without a compaction, the plain message list.
     pub(super) fn context_messages(&self) -> Vec<Value> {
-        let Some(at) = self.branch.iter().rposition(|row| row.kind == "compaction") else {
-            return self
-                .branch
+        let (compaction, after) = self.context_rows();
+        let mut messages = Vec::new();
+        if let Some((compaction, kept)) = compaction {
+            let kept: Vec<Value> = kept
                 .iter()
                 .filter_map(|row| row.message().map(Cow::into_owned))
                 .collect();
+            messages.push(compaction.summary(Some(kept.len())));
+            messages.extend(kept);
+        }
+        messages.extend(
+            after
+                .iter()
+                .filter_map(|row| row.message().map(Cow::into_owned)),
+        );
+        messages
+    }
+
+    /// The newest timestamp among [`Self::context_messages`], read without
+    /// building them.
+    fn last_context_timestamp_ms(&self) -> Option<u64> {
+        let timestamp = |row: &BranchRow| {
+            row.message()
+                .and_then(|message| message["timestamp"].as_u64())
+        };
+        let (compaction, after) = self.context_rows();
+        after.iter().rev().find_map(timestamp).or_else(|| {
+            let (compaction, kept) = compaction?;
+            kept.iter()
+                .rev()
+                .find_map(timestamp)
+                .or_else(|| compaction.summary(None)["timestamp"].as_u64())
+        })
+    }
+
+    /// The branch's rows that make its conversation: the latest compaction
+    /// with the rows it retains (from `firstKeptEntryId`), then the rows
+    /// appended after it; without a compaction, the whole branch.
+    fn context_rows(&self) -> (Option<(&BranchRow, &[BranchRow])>, &[BranchRow]) {
+        let Some(at) = self.branch.iter().rposition(|row| row.kind == "compaction") else {
+            return (None, &self.branch);
         };
         let compaction = &self.branch[at];
         let first_kept = compaction.fields["firstKeptEntryId"]
             .as_str()
             .unwrap_or_default();
         // The durable cut can name bookkeeping, not just a message row.
-        let kept: Vec<Value> = self.branch[..at]
+        let kept_from = self.branch[..at]
             .iter()
-            .skip_while(|row| row.id != first_kept)
-            .filter_map(|row| row.message().map(Cow::into_owned))
-            .collect();
-        let mut messages = vec![compaction.summary(Some(kept.len()))];
-        messages.extend(kept);
-        messages.extend(
-            self.branch[at + 1..]
-                .iter()
-                .filter_map(|row| row.message().map(Cow::into_owned)),
-        );
-        messages
+            .position(|row| row.id == first_kept)
+            .unwrap_or(at);
+        (
+            Some((compaction, &self.branch[kept_from..at])),
+            &self.branch[at + 1..],
+        )
     }
 
     /// The newest user prompt's time on the branch (the attach's resume
@@ -390,10 +421,6 @@ fn message_text(message: &Value) -> String {
 }
 
 /// What the attach reads from an open session's engine, on its runtime.
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "independent readings of one engine, taken together under its lock"
-)]
 struct EngineState {
     model: pa_agent::types::Model,
     thinking_level: Value,
@@ -405,11 +432,18 @@ struct EngineState {
     session_dir: PathBuf,
     cwd: PathBuf,
     header: Option<pa_types::session::SessionHeader>,
+    warning_shown: bool,
+    tool_calls: u64,
+    /// What only the connection state reads ([`Need::Whole`]).
+    whole: Option<WholeEngineState>,
+}
+
+/// What the attach reads from an open session's engine for its connection
+/// state only.
+struct WholeEngineState {
     service_tier: Option<pa_types::ai::ServiceTier>,
     todos: pa_types::todo::TodoList,
     compactions: usize,
-    warning_shown: bool,
-    tool_calls: u64,
     auto_compaction: bool,
     goal: Value,
     context_usage: Option<pa_types::usage::ContextUsage>,
@@ -418,8 +452,28 @@ struct EngineState {
 /// The old summary and connection state of one open session.
 pub(super) struct Composed {
     pub(super) summary: Value,
-    state: Value,
+    /// The connection state, composed for a read that needs it
+    /// ([`Need::Whole`]).
+    state: Option<Value>,
     transcript: Arc<Transcript>,
+}
+
+impl Composition for Composed {
+    fn serves(&self, need: Need) -> bool {
+        match need {
+            Need::Summary => true,
+            Need::Whole => self.state.is_some(),
+        }
+    }
+}
+
+impl Composed {
+    /// The connection state of a [`Need::Whole`] composition.
+    fn state(&self) -> anyhow::Result<&Value> {
+        self.state
+            .as_ref()
+            .context("the session's connection state was not composed")
+    }
 }
 
 impl<B: SessionBuilder> RuntimeHandlers<B> {
@@ -427,8 +481,8 @@ impl<B: SessionBuilder> RuntimeHandlers<B> {
     pub(super) async fn shaped_snapshot(&self, args: &Value, shape: &str) -> anyhow::Result<Value> {
         match shape {
             "attach" => self.attach_snapshot(args).await,
-            "state" => Ok(self.compose(args).await?.summary),
-            "connection" => Ok(self.compose(args).await?.state),
+            "state" => Ok(self.compose(args, Need::Summary).await?.summary.clone()),
+            "connection" => Ok(self.compose(args, Need::Whole).await?.state()?.clone()),
             other => {
                 anyhow::bail!("session.snapshot has no shape {other:?} (attach, state, connection)")
             }
@@ -436,32 +490,53 @@ impl<B: SessionBuilder> RuntimeHandlers<B> {
     }
 
     /// Reads open session `args.session`'s engine and transcript into the
-    /// old summary and connection state.
-    async fn compose(&self, args: &Value) -> anyhow::Result<Composed> {
+    /// old summary and, for [`Need::Whole`], its connection state.
+    async fn compose(&self, args: &Value, need: Need) -> anyhow::Result<Arc<Composed>> {
         let id = self.open_session(args)?;
-        self.compose_session(&id).await
+        self.compose_session(&id, need).await
     }
 
     /// [`Self::compose`] of session `id`: an open session, or a subagent
     /// below one, whose summary also names its parent and its handle
-    /// (`runtimeKind: "subagent"`, the old child worker's).
+    /// (`runtimeKind: "subagent"`, the old child worker's). A read reuses
+    /// the composition of a read that began after it arrived
+    /// (`handlers/composition.rs`): the roster's composer and the attach of a
+    /// session being opened are served one.
     #[expect(
         clippy::too_many_lines,
         reason = "the summary and the state are composed key by key in the old wire's order"
     )]
-    pub(super) async fn compose_session(&self, id: &str) -> anyhow::Result<Composed> {
+    pub(super) async fn compose_session(
+        &self,
+        id: &str,
+        need: Need,
+    ) -> anyhow::Result<Arc<Composed>> {
         let id = id.to_string();
-        let lineage = self.runtime.subagents().lineage(&id);
-        let path = match (self.open.path(&id), &lineage) {
-            (Some(path), _) => path,
-            (None, Some(lineage)) => lineage
-                .session_file
-                .as_ref()
-                .map(PathBuf::from)
-                .with_context(|| format!("subagent {id} has no transcript"))?,
-            (None, None) => anyhow::bail!("session {id} is not open in the runtime daemon"),
+        let mut turn = self.compositions.turn(&id, need).await;
+        if let Some(composed) = turn.reused() {
+            return Ok(composed);
+        }
+        // Where the session's transcript is: answered again once the
+        // composition begins reading (a replacement moves it).
+        let locate = || -> anyhow::Result<(Option<crate::subagents::Lineage>, PathBuf)> {
+            let lineage = self.runtime.subagents().lineage(&id);
+            let path = match (self.open.path(&id), &lineage) {
+                (Some(path), _) => path,
+                (None, Some(lineage)) => lineage
+                    .session_file
+                    .as_ref()
+                    .map(PathBuf::from)
+                    .with_context(|| format!("subagent {id} has no transcript"))?,
+                (None, None) => anyhow::bail!("session {id} is not open in the runtime daemon"),
+            };
+            Ok((lineage, path))
         };
+        locate()?;
         let live = self.runtime.built_engine(&id).await?;
+        // Everything from here on is read after every read this composition
+        // serves arrived.
+        let whole = turn.begin() == Need::Whole;
+        let (lineage, path) = locate()?;
         let engine = std::sync::Arc::clone(&live.engine);
         let read = live
             .runtime
@@ -470,12 +545,24 @@ impl<B: SessionBuilder> RuntimeHandlers<B> {
                 let agent_state = agent.state().await;
                 let persistence = engine.session.shared_persistence();
                 let manager = persistence.lock().await;
-                let context = manager.active_context();
                 let warning_shown = manager.anthropic_warning_shown();
-                let context_usage = pa_core::session_engine::wire_events::settled_context_usage(
-                    &agent_state.messages,
-                    agent_state.model.context_window,
-                );
+                let state_only = whole.then(|| WholeEngineState {
+                    service_tier: manager.active_context().service_tier,
+                    todos: manager.active_todo_list().unwrap_or_default(),
+                    compactions: manager
+                        .get_all_entries()
+                        .iter()
+                        .filter(|entry| {
+                            matches!(entry, pa_types::session::FileEntry::Compaction { .. })
+                        })
+                        .count(),
+                    auto_compaction: engine.session.auto_compaction_enabled(),
+                    goal: Value::Null,
+                    context_usage: pa_core::session_engine::wire_events::settled_context_usage(
+                        &agent_state.messages,
+                        agent_state.model.context_window,
+                    ),
+                });
                 let state = EngineState {
                     thinking_level: serde_json::to_value(agent_state.thinking_level)
                         .unwrap_or(json!("off")),
@@ -489,22 +576,14 @@ impl<B: SessionBuilder> RuntimeHandlers<B> {
                     session_dir: manager.get_session_dir().to_path_buf(),
                     cwd: manager.get_cwd().to_path_buf(),
                     header: manager.get_header().cloned(),
-                    service_tier: context.service_tier,
-                    todos: manager.active_todo_list().unwrap_or_default(),
-                    compactions: manager
-                        .get_all_entries()
-                        .iter()
-                        .filter(|entry| {
-                            matches!(entry, pa_types::session::FileEntry::Compaction { .. })
-                        })
-                        .count(),
                     warning_shown,
                     tool_calls: crate::subagents::branch_tool_calls(&manager),
-                    auto_compaction: engine.session.auto_compaction_enabled(),
-                    goal: Value::Null,
-                    context_usage,
+                    whole: None,
                 };
                 drop(manager);
+                let Some(state_only) = state_only else {
+                    return state;
+                };
                 // The goal driver after the persistence guard: goal changes
                 // take the driver first.
                 let goal = serde_json::to_value(
@@ -515,28 +594,14 @@ impl<B: SessionBuilder> RuntimeHandlers<B> {
                         .state_with_creation_elapsed(),
                 )
                 .unwrap_or(Value::Null);
-                EngineState { goal, ..state }
+                EngineState {
+                    whole: Some(WholeEngineState { goal, ..state_only }),
+                    ..state
+                }
             })
             .await
             .context("the session's runtime ended during the read")?;
         let model = self.full_model(&read.model).await?;
-        // The modes the session's next turn takes from the settings, as a
-        // runtime daemon's session does at each turn's start.
-        let (steering_mode, follow_up_mode) = {
-            let (cwd, agent_dir) = (read.cwd.clone(), self.agent_dir.clone());
-            tokio::task::spawn_blocking(move || {
-                let settings = pa_core::settings::SettingsManager::create(&cwd, &agent_dir);
-                (settings.get_steering_mode(), settings.get_follow_up_mode())
-            })
-            .await
-            .context("the settings' thread panicked")?
-        };
-        let levels: Vec<&str> = pa_types::ai::get_supported_thinking_levels(&model)
-            .into_iter()
-            .map(pa_types::ai::ModelThinkingLevel::wire_name)
-            .collect();
-        let tier = pa_types::ai::clamp_service_tier(Some(&model), read.service_tier)
-            .unwrap_or(pa_types::ai::ServiceTier::Auto);
         let model_metadata = json!({
             "id": model.id,
             "name": model.name,
@@ -578,7 +643,6 @@ impl<B: SessionBuilder> RuntimeHandlers<B> {
             .await
             .context("the transcript's thread panicked")??
         };
-        let messages = transcript.context_messages();
         let created = read.header.as_ref().map(|header| header.timestamp.clone());
         // The transcript's time; before its first row is stored, the
         // session's creation (the old worker wrote its file's header at
@@ -591,10 +655,8 @@ impl<B: SessionBuilder> RuntimeHandlers<B> {
             .and_then(|since| i64::try_from(since.as_millis()).ok())
             .map(pa_core::session::manager::format_iso)
             .or_else(|| created.clone());
-        let last_activity_at = messages
-            .iter()
-            .filter_map(|message| message["timestamp"].as_u64())
-            .next_back()
+        let last_activity_at = transcript
+            .last_context_timestamp_ms()
             .and_then(|ms| i64::try_from(ms).ok())
             .map(pa_core::session::manager::format_iso)
             .or_else(|| modified.clone())
@@ -728,53 +790,79 @@ impl<B: SessionBuilder> RuntimeHandlers<B> {
         put("unfinishedActionCount", json!(0));
         put("anthropicWarningShown", json!(read.warning_shown));
         let summary = Value::Object(summary);
-        let mut state = json!({
-            "activeSessionId": id,
-            "cwd": cwd,
-            "model": model_metadata,
-            "thinkingLevel": read.thinking_level,
-            "serviceTier": tier,
-            "availableThinkingLevels": levels,
-            "isStreaming": read.streaming,
-            "isCompacting": compacting,
-            "isBashRunning": bash_running,
-            "retryAttempt": 0,
-            "steeringMode": queue_mode(steering_mode),
-            "followUpMode": queue_mode(follow_up_mode),
-            "sessionFile": session_file,
-            "sessionId": id,
-        });
-        if let Some(name) = &read.session_name {
-            state["sessionName"] = json!(name);
-        }
-        state["sessionDir"] = json!(read.session_dir.display().to_string());
-        state["leafId"] = json!(transcript.leaf);
-        state["autoCompactionEnabled"] = json!(read.auto_compaction);
-        state["messageCount"] = json!(message_count);
-        state["sessionActions"] = actions;
-        state["compactionCount"] = json!(read.compactions);
-        state["goal"] = read.goal;
-        state["todos"] = serde_json::to_value(&read.todos)?;
-        // The kernel question waiting for a reply, for a client that
-        // attaches while it waits.
-        if let Some(question) = self
-            .runtime
-            .subagents()
-            .interaction(&id)
-            .and_then(|interaction| interaction.open_question())
-        {
-            state["pendingQuestion"] = serde_json::to_value(question)?;
-        }
-        state["scopedModels"] = json!(self.open.scoped_models(&id));
-        state["activeToolNames"] = json!([]);
-        if let Some(usage) = read.context_usage {
-            state["contextUsage"] = serde_json::to_value(usage)?;
-        }
-        Ok(Composed {
+        // The connection state, for a read that needs it.
+        let state = match read.whole {
+            None => None,
+            Some(whole) => {
+                // The modes the session's next turn takes from the settings, as a
+                // runtime daemon's session does at each turn's start.
+                let (steering_mode, follow_up_mode) = {
+                    let (cwd, agent_dir) = (read.cwd.clone(), self.agent_dir.clone());
+                    tokio::task::spawn_blocking(move || {
+                        let settings = pa_core::settings::SettingsManager::create(&cwd, &agent_dir);
+                        (settings.get_steering_mode(), settings.get_follow_up_mode())
+                    })
+                    .await
+                    .context("the settings' thread panicked")?
+                };
+                let levels: Vec<&str> = pa_types::ai::get_supported_thinking_levels(&model)
+                    .into_iter()
+                    .map(pa_types::ai::ModelThinkingLevel::wire_name)
+                    .collect();
+                let tier = pa_types::ai::clamp_service_tier(Some(&model), whole.service_tier)
+                    .unwrap_or(pa_types::ai::ServiceTier::Auto);
+                let mut state = json!({
+                    "activeSessionId": id,
+                    "cwd": cwd,
+                    "model": model_metadata,
+                    "thinkingLevel": read.thinking_level,
+                    "serviceTier": tier,
+                    "availableThinkingLevels": levels,
+                    "isStreaming": read.streaming,
+                    "isCompacting": compacting,
+                    "isBashRunning": bash_running,
+                    "retryAttempt": 0,
+                    "steeringMode": queue_mode(steering_mode),
+                    "followUpMode": queue_mode(follow_up_mode),
+                    "sessionFile": session_file,
+                    "sessionId": id,
+                });
+                if let Some(name) = &read.session_name {
+                    state["sessionName"] = json!(name);
+                }
+                state["sessionDir"] = json!(read.session_dir.display().to_string());
+                state["leafId"] = json!(transcript.leaf);
+                state["autoCompactionEnabled"] = json!(whole.auto_compaction);
+                state["messageCount"] = json!(message_count);
+                state["sessionActions"] = actions;
+                state["compactionCount"] = json!(whole.compactions);
+                state["goal"] = whole.goal;
+                state["todos"] = serde_json::to_value(&whole.todos)?;
+                // The kernel question waiting for a reply, for a client that
+                // attaches while it waits.
+                if let Some(question) = self
+                    .runtime
+                    .subagents()
+                    .interaction(&id)
+                    .and_then(|interaction| interaction.open_question())
+                {
+                    state["pendingQuestion"] = serde_json::to_value(question)?;
+                }
+                state["scopedModels"] = json!(self.open.scoped_models(&id));
+                state["activeToolNames"] = json!([]);
+                if let Some(usage) = whole.context_usage {
+                    state["contextUsage"] = serde_json::to_value(usage)?;
+                }
+                Some(state)
+            }
+        };
+        let composed = Arc::new(Composed {
             summary,
             state,
             transcript,
-        })
+        });
+        turn.serve(&composed);
+        Ok(composed)
     }
 
     /// `session.snapshot {shape: "attach"}`: the old attach result.
@@ -824,7 +912,7 @@ impl<B: SessionBuilder> RuntimeHandlers<B> {
             .filter(|cursor| !cursor.is_null())
             .and_then(|cursor| serde_json::from_value(cursor.clone()).ok());
         let id = self.open_session(args)?;
-        let composed = self.compose(args).await?;
+        let composed = self.compose(args, Need::Whole).await?;
         let ((generation, sequence), _) = self
             .runtime
             .stream_view(&id)
@@ -862,7 +950,7 @@ impl<B: SessionBuilder> RuntimeHandlers<B> {
         let mut snapshot = json!({
             "activeSessionId": id,
             "summary": composed.summary,
-            "state": composed.state,
+            "state": composed.state()?,
             "messages": messages,
             "lastEventSequence": sequence,
             "lastEventCursor": cursor,
