@@ -1,4 +1,4 @@
-//! The terminal attention signal. A kernel `notify(...)` ping raises one: an OSC 9 desktop
+//! The terminal attention signal. A kernel user ping (`agent-send #:to 'user`) raises one: an OSC 9 desktop
 //! notification where the user turned terminal indicators on (`showTerminalProgress`, the
 //! OSC 9 family the progress bar already speaks), else the terminal bell, which every terminal
 //! maps to its own attention behavior (a tab badge, a dock bounce, a sound). A run that ends, or

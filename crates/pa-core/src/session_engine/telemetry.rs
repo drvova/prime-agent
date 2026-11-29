@@ -1108,7 +1108,7 @@ impl SessionCounters {
         });
     }
 
-    /// One kernel `notify(...)` ping and whether a user was attached to see it (never the text).
+    /// One kernel user ping (`agent-send #:to 'user`) and whether a user was attached to see it (never the text).
     pub(crate) fn note_notification(&self, delivered: bool) {
         self.with(|values| {
             values.capabilities.add("notify_count", 1);

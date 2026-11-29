@@ -52,8 +52,8 @@ card's `? question → answer` rows record each settled question from the tool r
 `questions` detail; answers, digit and typed answers, declines, and clicks count into
 `tui todos and questions`), fed
 by `todo_update`/`question_open`/`question_closed` and the attach snapshot; the client declares
-the `user_questions` capability and answers through `answer_question`. A kernel `notify(...)`
-ping (`kernel_notification`) renders as one notice row with its level's mark and asks the
+the `user_questions` capability and answers through `answer_question`. A kernel user
+ping (`agent-send #:to 'user`; `kernel_notification`) renders as one notice row with its level's mark and asks the
 terminal for attention on the next frame's write (`terminal_attention`: OSC 9 where the user
 turned terminal indicators on with `showTerminalProgress`, else the bell).
 

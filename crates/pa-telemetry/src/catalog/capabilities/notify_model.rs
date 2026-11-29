@@ -3,7 +3,7 @@
 
 use super::super::{count, required, uuid, EventRule};
 
-/// Kernel `notify(...)` and `model.set_effort(...)` adoption for one session (v2), emitted at
+/// Kernel user pings (`agent-send #:to 'user`) and `model.set_effort(...)` adoption for one session (v2), emitted at
 /// session end beside `agent session ended` (which sits near the backend's 128-key cap) only when
 /// the session pinged or switched effort: pings, pings nobody was attached to see, and effort
 /// switches applied and refused. Counts only: never a message or a level.

@@ -50,7 +50,7 @@ fn responses() -> Value {
         "asked first",
         cell(
             "Asking second.",
-            "(begin (todo (list \"ship\")) (notify \"ready\") \
+            "(begin (todo (list \"ship\")) (agent-send \"ready\" #:to 'user) \
              (hash-ref (ask \"Proceed?\" (list \"yes\" \"no\")) 'answer))"
         ),
         "asked second",
