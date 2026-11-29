@@ -98,7 +98,13 @@ const SESSION_INFO: &str = r##"
 ;; allowed it. "name" only sets: with `new-name` it renames this session,
 ;; or the direct child #:session-id gives (a session id, a spawn handle, or a
 ;; subagent row; never the child's name), and returns the name the host
-;; settled on. Names are unique among siblings.
+;; settled on. Names are unique among siblings. "reload" only acts: it
+;; re-reads the skills, prompt templates, and `AGENTS.md` context files like
+;; the user's /reload and returns the host's report {skillsAdded,
+;; skillsRemoved, skills, promptTemplates, contextFiles, systemPromptChanged,
+;; diagnostics}. The Scheme source of new or changed
+;; skills loads when this cell ends, so their functions are callable from the
+;; next cell; the system prompt's skill list follows from the next model call.
 (define (session-info [section #f]
                       [value #f]
                       #:refresh [refresh #f]
@@ -135,10 +141,11 @@ const SESSION_INFO: &str = r##"
                                               (and session-id
                                                    (%child-selector "session-info" session-id))))
                         'name)]
+             [(equal? name "reload") (%host-call "rlm.reload" (hash))]
              [else
               (error (string-append "session-info: unknown section " (to-string name)
                                     "; expected one of id, cwd, artifact-dir, model, settings,"
-                                    " usage, skills-unavailable, cell, models, effort, name"))]))])
+                                    " usage, skills-unavailable, cell, models, effort, name, reload"))]))])
     (cond
       [(and (equal? section "name") (not value))
        (error "session-info: the name section takes the new name")]
@@ -172,6 +179,10 @@ const SESSION_INFO: &str = r##"
 (define (rlm-rename new-name #:session-id [session-id #f])
   (%deprecated "rlm-rename")
   (session-info "name" new-name #:session-id session-id))
+
+(define (rlm-reload)
+  (%deprecated "rlm-reload")
+  (session-info "reload"))
 "##;
 
 /// How long a stopped cell waits for the host to take back the question it
@@ -354,7 +365,7 @@ pub struct SchemeKernelOptions {
     pub cell_window: CellWindow,
     /// Hears each cell that moves to the background, and how it ends.
     pub on_background_cell: Option<BackgroundCellObserver>,
-    /// Hears each `wait-until` wait a cell makes, and how it ends.
+    /// Hears each `job-wait #:until` wait a cell makes, and how it ends.
     pub on_cell_wait: Option<CellWaitObserver>,
     /// Hears each `api-help` call a cell makes, searches included.
     pub on_reference_lookup: Option<ReferenceLookupObserver>,

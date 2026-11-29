@@ -64,3 +64,5 @@ refine-record (harness-put "refinement" id-or-#f "" #:trigger #:changes #:eviden
 event-subscribe (event-define source #:kind "subscription" #:prompt #:filter #:delivery-mode #:label)
 event-unsubscribe (event-remove id #:kind "subscription")
 event-wait (job-wait #:kind "message" #:timeout-ms #:sender #:sender-role)
+wait-until (job-wait #:until check #:timeout-ms #:every #:label)
+rlm-reload (session-info "reload")
