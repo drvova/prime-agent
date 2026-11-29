@@ -16,7 +16,7 @@ settings.json). While it is disabled, `factory-run`, the job functions on a
 run (`job-status`, `job-wait`, `job-cancel`), plus every factory harness
 write, refuse with one clean error:
 "the factory is disabled; run /factory on to enable it". This guide
-(`(api-help "factory")`), the dry run (`factory-check`) and the machine
+(`(api-help "factory")`), the dry run (`factory-run spec #:check`) and the machine
 library answer while disabled, so a machine can be authored before opting
 in.
 
@@ -36,9 +36,9 @@ numbers and booleans. `(factory-run id)` looks for it in two places:
   validates and stores one, and `(factory-run "<its name>")` runs it without
   creating a harness entry.
 
-Check a spec before storing it: `(factory-check spec)` returns the list of
-problems (empty when valid), and `(factory-check spec #:as "canonical")`
-returns the machine form the executor runs, every default applied.
+Check a spec before storing it: `(factory-run spec #:check "errors")` returns the
+list of problems (empty when valid), and `(factory-run spec #:check
+"canonical")` returns the machine form the executor runs, every default applied.
 
 This review/fix loop is the shipped pr-manager shape:
 
@@ -100,7 +100,7 @@ This review/fix loop is the shipped pr-manager shape:
             'when (hash 'output "verdict" 'path "approved" 'op "eq" 'value #t))
       (hash 'from "fixing" 'to "reviewing"))))
 
-(factory-check pr-manager)   ; => '()
+(factory-run pr-manager #:check "errors")   ; => '()
 (harness-put "factory" "pr-manager"
   "Drive a PR through review/fix cycles, then keep a resident watcher on it."
   #:machine pr-manager)
@@ -227,7 +227,7 @@ Sugar, not a second semantics: each node becomes a state entered once, a
 node with no effective dependencies becomes an entry state, and the full
 dependency set (`depends_on` plus every `inputs[].from` source) compiles to
 ONE join transition, so a fan-in node waits for every parent.
-`(factory-check dag #:as "compiled")` shows the machine a dag compiles to. The shipped
+`(factory-run dag #:check "compiled")` shows the machine a dag compiles to. The shipped
 review-sweep shape:
 
 ```scheme

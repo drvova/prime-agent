@@ -67,7 +67,7 @@ pub enum BackgroundCellFact {
 /// Receives each [`BackgroundCellFact`] the kernel reports.
 pub type BackgroundCellObserver = Arc<dyn Fn(BackgroundCellFact) + Send + Sync>;
 
-/// One `wait-until` wait inside a cell, for adoption counts (never a
+/// One `job-wait #:until` wait inside a cell, for adoption counts (never a
 /// condition, a value, or a duration).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CellWaitFact {

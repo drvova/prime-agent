@@ -10,7 +10,7 @@
 //! `websearch-search`).
 //!
 //! Sources load when the kernel starts and again after a cell that called
-//! `(rlm-reload)`: a reload evaluates the files that are new or changed
+//! `(session-info "reload")`: a reload evaluates the files that are new or changed
 //! since they were last evaluated. A file that fails to read, parse or
 //! evaluate makes its skill unavailable: the skill's remaining files are
 //! skipped, the other skills still load, and the failure is reported per
@@ -92,7 +92,7 @@ pub fn notice_content(errors: &UnavailableSchemeSkills) -> String {
     }
     lines.push(String::new());
     lines.push(
-        "Fix the source and call `(rlm-reload)` to load it again, or use another approach. `(session-info \"skills-unavailable\")` lists what is still failing; each skill's SKILL.md stays readable.".to_string(),
+        "Fix the source and call `(session-info \"reload\")` to load it again, or use another approach. `(session-info \"skills-unavailable\")` lists what is still failing; each skill's SKILL.md stays readable.".to_string(),
     );
     lines.join("\n")
 }
@@ -254,7 +254,7 @@ impl SkillLoader {
     }
 
     /// Load the sources again when a reload asked for it since the last
-    /// call: after the cell that called `(rlm-reload)`.
+    /// call: after the cell that called `(session-info "reload")`.
     pub(super) fn load_if_reloaded(&self, engine: &mut Engine) {
         if self.reload_requested.swap(false, Ordering::SeqCst) {
             self.load(engine);

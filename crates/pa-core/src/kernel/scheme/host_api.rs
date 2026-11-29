@@ -205,7 +205,7 @@ mod tests {
                 r#"(agent-send "half done" #:to "worker" #:progress #t)"#,
                 r#"(agent-send "half done" #:to "parent" #:all #t #:progress #t)"#,
                 "(end-turn)",
-                "(rlm-reload)",
+                r#"(session-info "reload")"#,
             ],
         )
         .await;
@@ -642,11 +642,11 @@ mod tests {
                 r#"(checkpoint #:restore "cp-1")"#,
                 r#"(event-define "ci" #f #:kind "schedule" #:prompt "check CI" #:timer (hash 'every 1800))"#,
                 r#"(event-list #:kind "schedule" #:include-inactive #t)"#,
-                r#"(event-remove "job-1" #:kind "schedule")"#,
+                r#"(event-define "job-1" #:kind "schedule" #:remove #t)"#,
                 r#"(event-list #:kind "heartbeat")"#,
                 r#"(event-define "fresh" #f #:kind "heartbeat" #:prompt "review the queue" #:timer (hash 'every "30m") #:delivery-mode "follow_up" #:status "pause")"#,
                 r#"(event-define "queue" #f #:kind "heartbeat" #:prompt "review it again")"#,
-                r#"(event-remove "queue" #:kind "heartbeat")"#,
+                r#"(event-define "queue" #:kind "heartbeat" #:remove #t)"#,
                 r#"(better "fix the parser" #:cwd "sub")"#,
                 "(better #:status #t)",
             ],

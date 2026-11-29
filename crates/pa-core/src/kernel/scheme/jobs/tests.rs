@@ -122,7 +122,7 @@ async fn a_handle_names_its_kind_and_another_kinds_option_is_refused() {
                 Err("Error: Generic:  job-list: a target is for the agents roster, not every kind's list".to_string()),
                 Err(r#"Error: Generic: job-status: the agents roster is read with (job-list #:kind "agents")"#.to_string()),
                 Ok("\"me\"".to_string()),
-                Err(r#"Error: Generic: job-wait: #:timeout-ms, #:sender and #:sender-role are for #:kind "message""#.to_string()),
+                Err(r#"Error: Generic: job-wait: #:timeout-ms, #:sender and #:sender-role are for #:kind "message" (#:timeout-ms also for #:until)"#.to_string()),
                 Err(r#"Error: Generic: job-wait: #:kind "message" takes no handle or seconds; bound it with #:timeout-ms"#.to_string()),
             ],
             vec![
