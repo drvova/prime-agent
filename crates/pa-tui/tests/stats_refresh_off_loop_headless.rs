@@ -6,8 +6,9 @@
 
 mod support;
 
+use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use pa_tui::interactive::{HeadlessPlan, HeadlessStep, InteractiveOptions};
 use serde_json::json;
@@ -19,30 +20,39 @@ use support::{
 
 /// How long the attached turn runs before `turn_end`/`agent_end` arrive.
 const TURN_MS: u64 = 300;
-/// When the plan presses its key: well after the turn settled and the stats request went out.
-const KEY_AT_MS: u64 = 900;
-/// How long the daemon sits on `get_session_stats`: far past the key's paint budget.
-const STATS_REPLY_DELAY: Duration = Duration::from_secs(2);
-/// The key's paint budget.
-const PAINT_BUDGET: Duration = Duration::from_millis(200);
+/// Hang guard for the plan's condition waits only: far above any real wait. Neither bound times
+/// the property; a loop that awaited the refresh inline fails on what the frames show, not on
+/// a bound.
+const HANG_GUARD_MS: u64 = 30_000;
+/// The tray's context label once the refresh's reply lands (the attach snapshot has no usage).
+const USAGE_LABEL: &str = "1.2k/200k";
 
 #[test]
 fn a_key_after_the_turn_paints_while_the_stats_request_hangs() {
-    let stats_asked_at: Arc<Mutex<Option<Instant>>> = Arc::default();
-    let asked = Arc::clone(&stats_asked_at);
-    let (stamp_tx, stamp_rx) = std::sync::mpsc::channel();
+    // The key's frame stamp goes to the mock, which answers `get_session_stats` only once it holds
+    // it: the key paints while the daemon provably sits on the refresh, with no wall-clock race.
+    // A loop that awaited the refresh inline could not stamp the key until its request gave up,
+    // and then the late reply has no request to land on, so the usage never renders.
+    let (stamp_tx, stamp_rx) = mpsc::channel();
+    let stamp_rx = Arc::new(Mutex::new(Some(stamp_rx)));
+    let held_reply = Arc::clone(&stamp_rx);
+    let (released_tx, released_rx) = mpsc::channel();
     let plan = HeadlessPlan {
         steps: vec![
-            HeadlessStep::WaitMs(KEY_AT_MS),
+            // Released by the settled turn, in the loop iteration that spawned the refresh.
+            HeadlessStep::WaitIdle {
+                timeout_ms: HANG_GUARD_MS,
+            },
             HeadlessStep::Type("q".to_string()),
             HeadlessStep::Timestamp(stamp_tx),
+            HeadlessStep::WaitRender {
+                needle: USAGE_LABEL.to_string(),
+                timeout_ms: HANG_GUARD_MS,
+            },
         ],
         width: 100,
         height: 30,
     };
-    // The plan's clock starts after this instant, so `started + KEY_AT_MS` is no later than the
-    // moment the key is sent: the measured latency is an upper bound on the real one.
-    let started = Instant::now();
     let outcome = run_headless(
         plan,
         |socket| InteractiveOptions {
@@ -77,18 +87,24 @@ fn a_key_after_the_turn_paints_while_the_stats_request_hangs() {
                                 }
                             });
                         }
-                        // The daemon answers the stats request only long after the key: a
-                        // loop that awaits it inline paints the key late.
+                        // The turn-end refresh is answered only after the key painted; any later
+                        // stats request (the exit's resume hint) is answered at once.
                         "get_session_stats" => {
-                            asked
-                                .lock()
-                                .expect("stats clock")
-                                .get_or_insert(Instant::now());
-                            let mut late = writer.try_clone().expect("clone reply socket");
+                            let held = held_reply.lock().expect("stats hold").take();
                             let id = request.id.to_string();
+                            let Some(stamp_rx) = held else {
+                                write_json(writer, &session_stats_response(&id));
+                                return true;
+                            };
+                            let mut late = writer.try_clone().expect("clone reply socket");
+                            let released = released_tx.clone();
                             std::thread::spawn(move || {
-                                std::thread::sleep(STATS_REPLY_DELAY);
+                                // The sender is dropped when the plan ends, so this never hangs.
+                                let Ok(stamp) = stamp_rx.recv() else {
+                                    return;
+                                };
                                 write_json(&mut late, &session_stats_response(&id));
+                                let _ = released.send(stamp);
                             });
                         }
                         _ => return false,
@@ -98,26 +114,26 @@ fn a_key_after_the_turn_paints_while_the_stats_request_hangs() {
             }
         },
     );
-    let (painted_at, _renders) = stamp_rx.recv().expect("the key's frame was stamped");
-    let asked_at = stats_asked_at
-        .lock()
-        .expect("stats clock")
-        .expect("the settled turn asked for the session stats");
-    let key_sent_by = started + Duration::from_millis(KEY_AT_MS);
     assert!(
-        asked_at < key_sent_by,
-        "the stats request is in flight before the key is pressed"
+        stamp_rx.lock().expect("stats hold").is_none(),
+        "the settled turn asked for the session stats"
     );
-    let latency = painted_at.saturating_duration_since(key_sent_by);
+    released_rx
+        .recv()
+        .expect("the key's frame was stamped while the stats reply was held");
+    let typed_at = outcome
+        .frames
+        .iter()
+        .position(|frame| frame.lines().any(|line| line.contains('q')))
+        .expect("the typed key reached a frame");
     assert!(
-        latency < PAINT_BUDGET,
-        "the key painted {latency:?} after it was pressed (budget {PAINT_BUDGET:?})"
+        !outcome.frames[typed_at].contains(USAGE_LABEL),
+        "the key's frame painted before the refresh's reply landed"
     );
     assert!(
-        outcome
-            .frames
-            .last()
-            .is_some_and(|frame| frame.lines().any(|line| line.contains('q'))),
-        "the typed key reached the frame"
+        outcome.frames.last().is_some_and(
+            |frame| frame.contains(USAGE_LABEL) && frame.lines().any(|line| line.contains('q'))
+        ),
+        "the refresh's reply landed in the tray after the key, which stays typed"
     );
 }
