@@ -596,6 +596,40 @@ pub fn unlock_file(file: &std::fs::File) -> io::Result<()> {
     file.unlock()
 }
 
+/// An OS file lock held on its open file, released by an explicit unlock
+/// when the guard drops (and by the kernel if the process dies). Closing the
+/// file alone is not a release: a child another thread is spawning holds a
+/// copy of the handle until its exec, and the lock would stay held (a later
+/// try-lock seeing contention) until then.
+#[derive(Debug)]
+pub(crate) struct HeldFileLock(std::fs::File);
+
+impl HeldFileLock {
+    /// Locks `file` exclusively, waiting for the current holder ([`lock_exclusive`]).
+    pub(crate) fn exclusive(file: std::fs::File) -> io::Result<Self> {
+        lock_exclusive(&file)?;
+        Ok(Self(file))
+    }
+
+    /// Locks `file` exclusively without waiting ([`try_lock_exclusive`]):
+    /// contention is [`io::ErrorKind::WouldBlock`].
+    pub(crate) fn try_exclusive(file: std::fs::File) -> io::Result<Self> {
+        try_lock_exclusive(&file)?;
+        Ok(Self(file))
+    }
+
+    /// The locked file.
+    pub(crate) fn file(&self) -> &std::fs::File {
+        &self.0
+    }
+}
+
+impl Drop for HeldFileLock {
+    fn drop(&mut self) {
+        let _ = unlock_file(&self.0);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
