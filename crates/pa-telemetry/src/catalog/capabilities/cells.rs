@@ -42,7 +42,7 @@ pub(in crate::catalog) const AGENT_KERNEL_CALL_REFUSALS: EventRule = EventRule {
     ],
 };
 
-/// `wait-until` waits inside the turn (v2), emitted at session end beside `agent session ended`
+/// `job-wait #:until` (formerly `wait-until`) waits inside the turn (v2), emitted at session end beside `agent session ended`
 /// (which sits near the backend's 128-key cap) only when a cell waited: waits started, and how
 /// many ended with their condition met or at their timeout (the rest were stopped with their
 /// cell). Counts only: never a condition, a command, a label, a value, or a duration.

@@ -627,6 +627,59 @@ async fn a_subscription_or_message_wait_alias_sends_what_its_replacement_sends()
     );
 }
 
+/// `wait-until` waits as `job-wait #:until` does, its `#:timeout` seconds
+/// read as `#:timeout-ms`, and `rlm-reload` sends what `(session-info
+/// "reload")` sends and returns its report; each prints its notice the first
+/// time.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_condition_wait_or_reload_alias_does_what_its_replacement_does() {
+    let received = Arc::new(Mutex::new(Vec::new()));
+    let mut handlers = HostRequestHandlers::new();
+    let recorder = Arc::clone(&received);
+    handlers.register(
+        "rlm.reload",
+        host_handler(move |payload: HostRequestPayload| {
+            recorder.lock().unwrap().push(payload.data);
+            async { Ok(json!({"skillsAdded": ["lint"], "skills": 4})) }
+        }),
+    );
+    let kernel = SchemeKernelProvisioner::new(handlers, "/")
+        .ensure(None, None)
+        .await
+        .unwrap();
+    let waited =
+        "waiting up to 0.3 s for the flag\nthe flag: timed out after 0 s\n(timed_out #false)";
+    let returned = printed(
+        kernel.as_ref(),
+        &[
+            r#"(let ([w (wait-until (lambda () #f) #:timeout 0.3 #:every 0.1 #:label "the flag")]) (display (list (hash-ref w 'status) (hash-ref w 'value))))"#,
+            r#"(let ([w (job-wait #:until (lambda () #f) #:timeout-ms 300 #:every 0.1 #:label "the flag")]) (display (list (hash-ref w 'status) (hash-ref w 'value))))"#,
+            r#"(display (equal? (rlm-reload) (session-info "reload")))"#,
+        ],
+    )
+    .await;
+    assert_eq!(
+        (returned, received.lock().unwrap().clone()),
+        (
+            vec![
+                Ok(format!(
+                    "{}{waited}",
+                    notice(
+                        "wait-until",
+                        "(job-wait #:until check #:timeout-ms #:every #:label)"
+                    )
+                )),
+                Ok(waited.to_string()),
+                Ok(format!(
+                    "{}#true",
+                    notice("rlm-reload", r#"(session-info "reload")"#)
+                )),
+            ],
+            vec![json!({"type": "rlm.reload"}); 2],
+        )
+    );
+}
+
 /// `bash` and the `fs-*` tools still take their options as one hash: the
 /// first such call of each function in a kernel prints the deprecation
 /// notice naming its keyword form, later calls and keyword calls print

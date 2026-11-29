@@ -205,7 +205,7 @@ mod tests {
                 r#"(agent-send "half done" #:to "worker" #:progress #t)"#,
                 r#"(agent-send "half done" #:to "parent" #:all #t #:progress #t)"#,
                 "(end-turn)",
-                "(rlm-reload)",
+                r#"(session-info "reload")"#,
             ],
         )
         .await;

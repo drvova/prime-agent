@@ -34,7 +34,7 @@ The harness often sends messages to the agent. These are user messages starting 
 
 A background cell, a `bash` job, a child, a factory run, a rizin session and a worktree are each a job, and the `job-*` functions take any job's handle: its id, or any hash that names it. `(job-list #:kind "agents")` is the family roster.
 
-`wait-until` waits inside the turn for something that sends no notice when it is ready (a program that detached, a file, a window); its time does not count toward the cell's yield window.
+`(job-wait #:until check)` waits inside the turn for something that sends no notice when it is ready (a program that detached, a file, a window); its time does not count toward the cell's yield window.
 
 ## Subagents
 
@@ -123,4 +123,4 @@ Views of what this session runs with (its facts, the running cell, the models a 
 
 ## Skills
 
-A skill is a directory with a `SKILL.md`: instructions read from disk when a task matches its description. A skill may also carry Scheme source (`skill.scm`, `scheme/*.scm`) that the kernel loads at start and after `(rlm-reload)`; its functions are named after the skill and described in its `SKILL.md`. Skills are listed in the dynamic tail of this prompt. This kernel cannot call a skill's Python package.
+A skill is a directory with a `SKILL.md`: instructions read from disk when a task matches its description. A skill may also carry Scheme source (`skill.scm`, `scheme/*.scm`) that the kernel loads at start and after `(session-info "reload")`; its functions are named after the skill and described in its `SKILL.md`. Skills are listed in the dynamic tail of this prompt. This kernel cannot call a skill's Python package.

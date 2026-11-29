@@ -884,7 +884,7 @@ impl SessionCounters {
         );
     }
 
-    /// One `wait-until` wait, by how far it got (counts only: never a condition or a duration).
+    /// One `job-wait #:until` wait, by how far it got (counts only: never a condition or a duration).
     pub(crate) fn note_cell_wait(&self, fact: crate::kernel::shared::CellWaitFact) {
         use crate::kernel::shared::CellWaitFact;
         self.note_capability(
