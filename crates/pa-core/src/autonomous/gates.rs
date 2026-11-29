@@ -927,6 +927,12 @@ mod tests {
         script(&main_tc, "textconv", "cat \"$1\"");
         std::fs::create_dir(&hooks).unwrap();
         script(&hooks.join("post-index-change"), "hook", ":");
+        // The index-write hook runs only when `git diff` finds the copy's index
+        // stat-dirty and refreshes it. A user's `core.checkStat=minimal` compares
+        // mtime seconds and size alone, so a copy made within the same second
+        // looks clean and no hook runs; `default` also compares the inode, which
+        // `cp -R` always changes. Repository config outranks the user's.
+        in_main(&["config", "core.checkStat", "default"]);
         in_main(&["config", "diff.submodule", "diff"]);
         in_main(&["config", "diff.evil.textconv", at(&main_tc)]);
         in_main(&["config", "core.fsmonitor", at(&fsm)]);
