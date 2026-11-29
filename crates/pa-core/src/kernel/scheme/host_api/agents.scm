@@ -7,13 +7,21 @@
 ;; receipt. Everyone: {receipts}, one per member. #:progress #t with #:to
 ;; "parent" reports brief progress instead (at most 512 characters, about one
 ;; note per 10 seconds): {accepted #t}, or {accepted #f, retry_after_ms} when
-;; the note was throttled; the parent sees it without a reply.
-(define (agent-send message #:to [to #f] #:all [all #f] #:progress [progress #f])
+;; the note was throttled; the parent sees it without a reply. #:to 'user
+;; (the symbol, which no name can be) pings the user instead, through the
+;; interaction hub's `notify.send`: they see a notice row and their terminal
+;; asks for attention; #:level ("info", the default, "success", "warning" or
+;; "error") applies to it only. Whether a user was attached to see it.
+(define (agent-send message #:to [to #f] #:all [all #f] #:progress [progress #f] #:level [level #f])
   (cond
     [(and progress (or all (not (equal? to "parent"))))
      (%raise "agent-send: #:progress reports to the parent; pass #:to \"parent\" and no #:all")]
     [progress (%host-call "rlm.progress.note" (hash 'message message))]
     [(and to all) (error "agent-send: pass #:to or #:all, not both")]
+    [(and level (not (eq? to 'user)))
+     (%raise "agent-send: #:level applies with #:to 'user only")]
+    [(eq? to 'user)
+     (hash-ref (%host-call "notify.send" (hash 'message message 'level (or level "info"))) 'delivered)]
     [all
      (let ([reply (%host-call "agent_message.send" (hash 'target "all" 'message message))])
        (when (list? (hash-try-get reply 'receipts))

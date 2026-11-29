@@ -60,9 +60,9 @@ async fn recording() -> (Box<dyn KernelExecutor>, Arc<Mutex<Vec<Value>>>) {
     (kernel, received)
 }
 
-/// `web-pdf`, `web-screenshot` and `web-extract` send exactly what the
-/// `web-capture` and `web-read #:select` calls they stand for send, and each
-/// prints its notice the first time only.
+/// `web-pdf`, `web-screenshot`, `web-capture` and `web-extract` send exactly
+/// what the `web-read #:save` and `web-read #:select` calls they stand for
+/// send, and each prints its notice the first time only.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_alias_sends_what_its_replacement_sends_and_tells_its_notice_once() {
     let (kernel, received) = recording().await;
@@ -71,9 +71,12 @@ async fn an_alias_sends_what_its_replacement_sends_and_tells_its_notice_once() {
         &[
             r#"(web-pdf "https://example.org/" "a.pdf" #:background #t #:timeout 5)"#,
             r#"(web-pdf "https://example.org/" "a.pdf" #:background #t #:timeout 5)"#,
-            r#"(web-capture "https://example.org/" "a.pdf" #:format "pdf" #:background #t #:timeout 5)"#,
+            r#"(web-read "https://example.org/" #:save "a.pdf" #:format "pdf" #:background #t #:timeout 5)"#,
             r#"(web-screenshot "https://example.org/" "a.png" #:full-page #t)"#,
-            r#"(web-capture "https://example.org/" "a.png" #:full-page #t)"#,
+            r#"(web-read "https://example.org/" #:save "a.png" #:full-page #t)"#,
+            r#"(web-capture "https://example.org/" "a.png" #:viewport (list 800 600) #:cookies #f)"#,
+            r#"(web-capture "https://example.org/" "a.png" #:viewport (list 800 600) #:cookies #f)"#,
+            r#"(web-read "https://example.org/" #:save "a.png" #:format 'png #:viewport (list 800 600) #:cookies #f)"#,
             r#"(web-extract "<h1>x</h1>" (hash 'heading "h1") #:cookies #f)"#,
             r#"(web-read "<h1>x</h1>" #:select (hash 'heading "h1") #:cookies #f)"#,
         ],
@@ -85,38 +88,48 @@ async fn an_alias_sends_what_its_replacement_sends_and_tells_its_notice_once() {
         (returned, received.clone()),
         (
             vec![
-                told("web-pdf", r#"(web-capture source path #:format "pdf")"#),
+                told("web-pdf", r#"(web-read source #:save path #:format "pdf")"#),
                 Ok(String::new()),
                 Ok(String::new()),
                 told(
                     "web-screenshot",
-                    r#"(web-capture source path #:format "png")"#
+                    r#"(web-read source #:save path #:format "png")"#
                 ),
+                Ok(String::new()),
+                told("web-capture", "(web-read source #:save path #:format)"),
+                Ok(String::new()),
                 Ok(String::new()),
                 told("web-extract", "(web-read source #:select selectors)"),
                 Ok(String::new()),
             ],
-            [2, 2, 2, 4, 4, 6, 6]
+            [2, 2, 2, 4, 4, 7, 7, 7, 9, 9]
                 .map(|replacement| received[replacement].clone())
                 .to_vec(),
         )
     );
 }
 
-/// `web-capture` refuses an option its format does not take, and `web-read`
-/// the options of the reading it is not doing, before the host hears of the
-/// call.
+/// `web-read #:save` refuses a reading option, a reading format and an
+/// option its file format does not take, `web-read` without it the capture's
+/// options and formats, and `web-capture` keeps its own refusals, each
+/// before the host hears of the call.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_option_the_format_or_reading_does_not_take_is_refused() {
     let (kernel, received) = recording().await;
     let returned = printed(
         kernel.as_ref(),
         &[
-            r#"(web-capture "https://example.org/" "a.png" #:landscape #t)"#,
-            r#"(web-capture "https://example.org/" "a.pdf" #:format 'pdf #:full-page #t)"#,
-            r#"(web-capture "https://example.org/" "a.gif" #:format "gif")"#,
+            r#"(web-read "https://example.org/" #:save "a.png" #:landscape #t)"#,
+            r#"(web-read "https://example.org/" #:save "a.pdf" #:format 'pdf #:full-page #t)"#,
+            r#"(web-read "https://example.org/" #:save "a.png" #:format 'text)"#,
+            r#"(web-read "https://example.org/" #:save "a.png" #:section "intro")"#,
+            r#"(web-read "https://example.org/" #:save "a.png" #:select (hash 'h "h1"))"#,
+            r#"(web-read "https://example.org/" #:format "pdf")"#,
+            r#"(web-read "https://example.org/" #:full-page #t)"#,
+            r#"(web-read "https://example.org/" #:cookies #f)"#,
             r#"(web-read "https://example.org/" #:render #t)"#,
             r#"(web-read "https://example.org/" #:select (hash 'h "h1") #:max-chars 10)"#,
+            r#"(web-capture "https://example.org/" "a.gif" #:format "gif")"#,
         ],
     )
     .await;
@@ -124,15 +137,63 @@ async fn an_option_the_format_or_reading_does_not_take_is_refused() {
         (returned, received.lock().unwrap().clone()),
         (
             [
-                r#"web-capture: #:landscape does not apply to #:format "png""#,
-                r#"web-capture: #:full-page does not apply to #:format "pdf""#,
-                r#"web-capture: #:format is "png" or "pdf""#,
+                r#"web-read: #:landscape does not apply to #:format "png""#,
+                r#"web-read: #:full-page does not apply to #:format "pdf""#,
+                r#"web-read: #:format with #:save is "png" or "pdf"; the read formats apply without it"#,
+                "web-read: #:section does not apply with #:save",
+                "web-read: #:select does not apply with #:save",
+                r#"web-read: #:format "pdf" applies with #:save only"#,
+                "web-read: #:full-page applies with #:save only",
+                "web-read: #:cookies applies with #:select or #:save only",
                 "web-read: #:render applies with #:select only",
                 "web-read: #:max-chars does not apply with #:select",
+                r#"web-capture: #:format is "png" or "pdf""#,
             ]
             .map(|reason| Err(format!("Error: Generic: {reason}")))
             .to_vec(),
             Vec::<Value>::new(),
+        )
+    );
+}
+
+/// `notify` sends the ping `agent-send #:to 'user` sends and returns whether
+/// a user saw it, and prints its notice the first time.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_notify_alias_sends_what_agent_send_to_the_user_sends() {
+    let received = Arc::new(Mutex::new(Vec::new()));
+    let mut handlers = HostRequestHandlers::new();
+    let recorder = Arc::clone(&received);
+    handlers.register(
+        "notify.send",
+        host_handler(move |payload: HostRequestPayload| {
+            recorder.lock().unwrap().push(payload.data);
+            async { Ok(json!({"delivered": true})) }
+        }),
+    );
+    let kernel = SchemeKernelProvisioner::new(handlers, "/")
+        .ensure(None, None)
+        .await
+        .unwrap();
+    let returned = printed(
+        kernel.as_ref(),
+        &[
+            r#"(display (equal? (notify "done" #:level "warning") (agent-send "done" #:to 'user #:level "warning")))"#,
+            r#"(display (notify "done" #:level "warning"))"#,
+        ],
+    )
+    .await;
+    let received = received.lock().unwrap().clone();
+    assert_eq!(
+        (returned, received),
+        (
+            vec![
+                Ok(format!(
+                    "{}#true",
+                    notice("notify", "(agent-send message #:to 'user #:level)")
+                )),
+                Ok("#true".to_string()),
+            ],
+            vec![json!({"type": "notify.send", "message": "done", "level": "warning"}); 3],
         )
     );
 }

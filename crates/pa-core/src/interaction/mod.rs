@@ -1,5 +1,5 @@
 //! Session todos, user questions, and notifications: the host side of the kernel's `todo.*`,
-//! `ask(...)`, and `notify(...)`.
+//! `ask(...)`, and the user ping (`agent-send #:to 'user`).
 //!
 //! The [`InteractionHub`] owns one session's todo list (persisted as `session_todo_list` custom
 //! entries, newest on the branch wins, so it survives a kernel restart and a session reload) and
@@ -41,7 +41,7 @@ pub enum InteractionEvent {
         question_id: String,
         status: QuestionStatus,
     },
-    /// A kernel `notify(...)` ping: shown, never waited on.
+    /// A kernel user ping (`agent-send #:to 'user`): shown, never waited on.
     Notified(pa_types::notification::KernelNotification),
 }
 
