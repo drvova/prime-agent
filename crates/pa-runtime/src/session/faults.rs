@@ -20,7 +20,8 @@
 //!   ([`SessionCrash::reason`]) and is not run again; the crash is appended
 //!   to the crash log (the `crashes` table), stored as `agent/<id>/crashed`,
 //!   and the session's commands' programs it left running are stopped (its
-//!   orphan journal).
+//!   orphan journal). A task the crash cut off reports its `done` only after
+//!   that: a client that heard it has heard the crash.
 //! - **Self-heal.** The session is rebuilt from its transcript in a new
 //!   lifetime after 250 ms, doubling per crash in a row to 30 s; a lifetime
 //!   that lived 30 s starts the count again. Before the engine adopts the
