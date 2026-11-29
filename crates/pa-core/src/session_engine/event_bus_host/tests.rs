@@ -63,19 +63,22 @@ async fn each_event_function_sends_its_typed_request() {
             r#"(event-publish "deploy.finished" (hash 'env "prod"))"#,
             r#"(event-define "deploy.finished" #:kind "subscription" #:prompt "check it" #:filter (hash 'env "prod") #:delivery-mode "steer" #:label "prod")"#,
             r#"(event-define "deploy.finished" #:kind "subscription" #:prompt "any")"#,
-            r#"(event-remove (hash 'id "sub-1") #:kind "subscription")"#,
-            r#"(event-remove "deploy.finished")"#,
+            r#"(event-define (hash 'id "sub-1") #:kind "subscription" #:remove #t)"#,
+            r#"(event-define "deploy.finished" #:remove #t)"#,
             r"(event-list)",
+            r#"(event-define "deploy.finished" #:prompt "again" #:remove #t)"#,
         ],
     )
     .await;
     assert_eq!(
         (
-            printed.iter().filter(|cell| cell.is_ok()).count(),
+            printed[..7].iter().filter(|cell| cell.is_ok()).count(),
+            printed[7].clone(),
             recording.0.lock().unwrap().clone()
         ),
         (
             7,
+            Err("Error: Generic: event-define: #:remove takes only the name and #:kind; it is refused with a defining argument".to_string()),
             vec![
                 EventBusRequest::DefineSource {
                     name: "deploy.finished".to_string(),

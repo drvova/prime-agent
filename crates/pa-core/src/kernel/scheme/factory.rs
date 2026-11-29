@@ -21,7 +21,7 @@
 //!   the run API. A run is read, waited for and stopped with the job verbs
 //!   (`jobs.rs`), which send this module's `status`, `graph`, `watch`, `stop`,
 //!   `runs` and `has-run` operations.
-//! - `(factory-check spec #:as form)`: the dry run (`validate`,
+//! - `(factory-run spec #:check form)`: the dry run (`validate`,
 //!   `canonicalize`, `compile-dag`, `topological-order`).
 //! - The machine library is the harness store's: `(harness-query #:view
 //!   "machines")`, `(harness-put "factory" name "" #:import path)` and
