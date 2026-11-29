@@ -14,6 +14,18 @@ pub(crate) enum TakeoverMoment {
     Reload,
 }
 
+/// Where [`SessionUi::maybe_warn_anthropic_subscription_auth_if_subscribed`] reads the session's
+/// persisted once-per-lifecycle marker from.
+#[derive(Clone, Copy)]
+pub(crate) enum AnthropicWarningMarker {
+    /// The attach snapshot the open just folded (`summary.anthropicWarningShown`, the same
+    /// summary `get_state` serves): the startup check, which sends no state read.
+    Attach,
+    /// A fresh `get_state` read: a model switch or a credential change, where another view of
+    /// the session may have drawn and marked the warning since the attach.
+    Daemon,
+}
+
 impl SessionUi {
     /// One `goal_update` session event: store the state, announce as a status
     /// row when the dedupe rules say so, and sync the tray goal label.
@@ -180,13 +192,14 @@ impl SessionUi {
     /// Operator directive 2026-09-29 (the TS delta this arm carries): the
     /// warning fires once per SESSION LIFECYCLE, not once per TUI
     /// instance — the per-instance flag stays as this view's own dedup,
-    /// but the real gate is the session's persisted marker read from the
-    /// daemon ([`Self::anthropic_warning_already_shown`]): a reattach or
+    /// but the real gate is the session's persisted marker, read where
+    /// `marker` says ([`AnthropicWarningMarker`]: the attach snapshot at
+    /// startup, else [`Self::anthropic_warning_already_shown`]): a reattach or
     /// a resume of a session that already drew the warning skips it, a
     /// genuinely new session draws it once (and marks it shown). The
     /// check runs LAST — after the settings toggle, the provider, and
     /// the credential shape resolved an actual pending warning — so the
-    /// extra `get_state` round trip never happens for sessions that
+    /// extra `get_state` round trip of a later switch never happens for sessions that
     /// would not warn anyway, and it fails OPEN (an absent field from an
     /// older daemon, or an unreadable state, draws the warning rather
     /// than suppressing it).
@@ -241,6 +254,7 @@ impl SessionUi {
     pub(crate) async fn maybe_warn_anthropic_subscription_auth_if_subscribed(
         &mut self,
         provider: Option<&str>,
+        marker: AnthropicWarningMarker,
         view: &mut AgentView,
     ) {
         if self.anthropic_subscription_warning_shown {
@@ -257,7 +271,11 @@ impl SessionUi {
             return;
         };
         if let Some(warning) = auth.0.anthropic_subscription_warning().await {
-            if self.anthropic_warning_already_shown().await {
+            let already_shown = match marker {
+                AnthropicWarningMarker::Attach => self.attached_anthropic_warning_shown,
+                AnthropicWarningMarker::Daemon => self.anthropic_warning_already_shown().await,
+            };
+            if already_shown {
                 // This session already drew the warning somewhere (this
                 // view attaches to, or resumes, a session that warned
                 // before): hold the view-local gate too, so a later

@@ -820,15 +820,17 @@ async fn run_interactive_surface(
         });
         session.dirty = true;
     }
-    // The ban-risk warning on an Anthropic subscription credential at startup.
-    if let Some(provider) = session.current_model_provider().await {
-        session
-            .maybe_warn_anthropic_subscription_auth_if_subscribed(
-                Some(provider.as_str()),
-                &mut view,
-            )
-            .await;
-    }
+    // The ban-risk warning on an Anthropic subscription credential at startup: the provider and
+    // the session's marker come from the attach snapshot the rebuild just folded, so the open
+    // sends no state read.
+    let provider = view.chrome.model_provider.clone();
+    session
+        .maybe_warn_anthropic_subscription_auth_if_subscribed(
+            provider.as_deref(),
+            crate::session_ui::AnthropicWarningMarker::Attach,
+            &mut view,
+        )
+        .await;
     // The once-per-installation telemetry disclosure (TS
     // agent-session-services): rendered as an info row here — the alt
     // screen hides any pre-TUI stderr print, so the row is the only
