@@ -272,7 +272,7 @@ async fn a_compaction_and_a_retry_stop_when_aborted() {
     // `supervisor_e2e` compaction test held it to the same golden; this copy
     // outlived it).
     let golden: Value = serde_json::from_str(include_str!(
-        "../fixtures/old_daemon/compaction-live-ts.json"
+        "../fixtures/daemon_goldens/compaction-live-ts.json"
     ))
     .unwrap();
     assert_eq!(

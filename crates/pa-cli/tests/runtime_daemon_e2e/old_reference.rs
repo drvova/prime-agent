@@ -1,7 +1,7 @@
 //! The old daemon's answers, frozen (phase 10): every test here that
 //! compares the runtime daemon with the old daemon (the `pa-daemon`
 //! supervisor, deleted in phase 10's track C) reads what the old daemon
-//! answered from a committed golden, `tests/fixtures/old_daemon/<test>.json`.
+//! answered from a committed golden, `tests/fixtures/daemon_goldens/<test>.json`.
 //! The supervisor is gone, so the goldens cannot be blessed again: they are
 //! the old daemon's frozen reference.
 //!
@@ -41,7 +41,7 @@ impl OldReference {
             (checkout.display().to_string(), "{checkout}"),
         ];
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/old_daemon")
+            .join("tests/fixtures/daemon_goldens")
             .join(format!("{name}.json"));
         let mut text = std::fs::read_to_string(&path)
             .unwrap_or_else(|error| panic!("the old daemon's golden {}: {error}", path.display()));
