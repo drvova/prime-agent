@@ -463,7 +463,6 @@ impl Subagents {
             (TaskState::Queued | TaskState::Running, _) => return,
         };
         settle_child(&child, cut, event.event.trust).await;
-        child.publish_update().await;
     }
 }
 
@@ -1007,6 +1006,12 @@ impl Child {
     async fn row(&self) -> Value {
         let unsettled = child_is_unsettled(self).await;
         let state = self.state.lock().await;
+        self.row_of(&state, unsettled)
+    }
+
+    /// Its roster row from its `state`, held by the caller, and whether it
+    /// has live work (`unsettled`, [`child_is_unsettled`]).
+    fn row_of(&self, state: &ChildState, unsettled: bool) -> Value {
         let mut row = json!({
             "id": self.rlm_child_id,
             "activeSessionId": self.node.session_id,
@@ -1038,7 +1043,12 @@ impl Child {
     /// sink: once per status, with `parentId` when the parent is a subagent
     /// itself.
     async fn publish_update(&self) {
-        let mut row = self.row().await;
+        let row = self.row().await;
+        self.publish_row(row);
+    }
+
+    /// Publishes `row`, its roster row, as [`Self::publish_update`] does.
+    fn publish_row(&self, mut row: Value) {
         let status = match row["status"].as_str() {
             Some("running") => "running",
             Some("done") => "done",
@@ -1322,6 +1332,12 @@ async fn settle_child(child: &Arc<Child>, cut: Option<RunCut>, trust: Trust) {
         }
         (true, _) | (false, None) => None,
     };
+    // Whether the child's turn still streams, for its published row (read
+    // before its state is held, as `child_is_unsettled` reads it).
+    let streaming = match &engine {
+        Some(engine) => engine.session.agent().state().await.is_streaming,
+        None => false,
+    };
     // Whether the parent was given a notice: it takes it as a delivered row.
     let notified = {
         let mut state = child.state.lock().await;
@@ -1391,6 +1407,17 @@ async fn settle_child(child: &Arc<Child>, cut: Option<RunCut>, trust: Trust) {
         {
             retask(child, &mut state, trust);
         }
+        // The settled row goes out on the parent's stream while this lock is
+        // held, as the notice queues: a collect reads `settled` under it, so
+        // the parent's cell never returns a settled child ahead of its
+        // `rlm_child_update`.
+        let unsettled = !state.settled
+            || streaming
+            || child.node.pending_receipts.load(Ordering::SeqCst) > 0
+            || engine
+                .as_ref()
+                .is_some_and(|engine| engine.session.agent().has_queued_messages());
+        child.publish_row(child.row_of(&state, unsettled));
         notified
     };
     if let Some(parent) = parent {

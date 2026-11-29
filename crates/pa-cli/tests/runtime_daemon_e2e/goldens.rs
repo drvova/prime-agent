@@ -31,7 +31,11 @@
 //!   faux provider's chunking, so a run compares as its last update and its
 //!   summary as one delta; and `meta.id` and `meta.sequence` (the numbers a
 //!   superseded update consumed follow the same timer) are compared by their
-//!   form, in the list's first line. `attach_paging`'s recording ran where
+//!   form, in the list's first line. A queue view (`session_action_update`)
+//!   that a turn boundary's taken rows change goes out on whichever report
+//!   reads the change first, the rows' settle or a lane report, so the
+//!   views among a boundary's frames compare after its rows, in their
+//!   order. `attach_paging`'s recording ran where
 //!   Amazon Bedrock was signed in (its machine's AWS credentials, which a
 //!   replay's bed scrubs): its reopened session, whose saved faux model
 //!   does not restore, fell back to a Bedrock model and said so
@@ -588,6 +592,51 @@ fn runs_collapsed(frames: &[Value]) -> Vec<Value> {
     out
 }
 
+/// `frames` with the queue views sent across a turn boundary that takes
+/// waiting rows (a `turn_end`, then the `turn_start` and the taken user or
+/// custom rows' `message_start`/`message_end`) after those rows, in their
+/// order. The agent takes the rows between its frames, and the view that
+/// no longer lists them goes out on the next report that reads it: the
+/// rows' settle, or a lane report that lands first (a wake's steer the
+/// running turn takes, its task's leaving), which can come at any frame of
+/// the boundary.
+fn boundary_views_settled(frames: &[Value]) -> Vec<Value> {
+    let mut out = Vec::with_capacity(frames.len());
+    let mut at = 0;
+    while let Some(frame) = frames.get(at) {
+        at += 1;
+        out.push(frame.clone());
+        if frame["event"]["type"] != "turn_end" {
+            continue;
+        }
+        let (mut boundary, mut views) = (Vec::new(), Vec::new());
+        let mut next = at;
+        while let Some(frame) = frames.get(next) {
+            match signature(frame).as_str() {
+                "session_action_update" => views.push(frame.clone()),
+                "turn_start" if boundary.is_empty() => boundary.push(frame.clone()),
+                "message_start user"
+                | "message_end user"
+                | "message_start custom"
+                | "message_end custom"
+                    if !boundary.is_empty() =>
+                {
+                    boundary.push(frame.clone());
+                }
+                _ => break,
+            }
+            next += 1;
+        }
+        // A `turn_start` and at least one taken row's frames.
+        if boundary.len() > 1 {
+            out.extend(boundary);
+            out.extend(views);
+            at = next;
+        }
+    }
+    out
+}
+
 /// How a side numbers and names its frames: whether the numbers rise, where
 /// they start, and its first frame's id, masked (how many frames a reply's
 /// updates take follows the flush timer).
@@ -875,7 +924,8 @@ fn aligned_diffs(path: &str, left: &[Value], right: &[Value], out: &mut Vec<Stri
 
 /// The differences between the recorded stream frames and the replayed
 /// ones, under the mask: a run of updates as its last ([`runs_collapsed`]),
-/// then [`aligned_frames`].
+/// a turn boundary's queue views after its taken rows
+/// ([`boundary_views_settled`]), then [`aligned_frames`].
 fn differences(golden: &[Value], runtime: &[Value]) -> Vec<String> {
     let summary = format!(
         "meta: golden {} | runtime {}",
@@ -884,8 +934,8 @@ fn differences(golden: &[Value], runtime: &[Value]) -> Vec<String> {
     );
     let mut out = vec![summary];
     out.extend(aligned_frames(
-        &runs_collapsed(golden),
-        &runs_collapsed(runtime),
+        &boundary_views_settled(&runs_collapsed(golden)),
+        &boundary_views_settled(&runs_collapsed(runtime)),
         signature,
         |frame| &frame["event"],
     ));
