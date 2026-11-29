@@ -23,7 +23,9 @@
 use pa_agent::types::{Message, StopReason};
 use serde_json::Value;
 
-use super::super::messages::OUTPUT_LIMIT_CONTINUATION_CUSTOM_TYPE;
+use super::super::messages::{
+    OUTPUT_LIMIT_CONTINUATION_CUSTOM_TYPE, STALLED_REPLY_RECOVERY_CUSTOM_TYPE,
+};
 use super::{loop_guard_stopped, MetricsMeter, RunMetrics, SpawnVisibility};
 
 /// The open run's first and last entry timestamps (epoch ms, 0 while none
@@ -69,6 +71,9 @@ pub fn transcript_run_metrics(content: &str) -> Vec<RunMetrics> {
                 let custom_type = entry.get("customType").and_then(Value::as_str);
                 if open.is_some() && custom_type == Some(OUTPUT_LIMIT_CONTINUATION_CUSTOM_TYPE) {
                     meter.output_limit_continuation();
+                }
+                if open.is_some() && custom_type == Some(STALLED_REPLY_RECOVERY_CUSTOM_TYPE) {
+                    meter.stalled_reply_recovery();
                 }
                 let unreducible = custom_type
                     == Some(super::super::messages::COMPACTION_OUTCOME_CUSTOM_TYPE)

@@ -110,6 +110,7 @@ fn a_scripted_run_folds_into_its_metrics() {
             bash_waits_yielded: 2,
             subagent_spawns: Some(1),
             output_limit_continuations: 0,
+            stalled_reply_recoveries: 0,
             compactions: vec![CompactionPoint {
                 context_fraction: Some(5_730.0 / 1_000_000.0),
             }],
@@ -190,6 +191,7 @@ fn a_session_file_yields_the_metrics_of_each_run() {
                 bash_waits_yielded: 0,
                 subagent_spawns: None,
                 output_limit_continuations: 0,
+                stalled_reply_recoveries: 0,
                 compactions: vec![CompactionPoint {
                     context_fraction: Some(6_040.0 / 1_000_000.0),
                 }],
@@ -215,6 +217,7 @@ fn a_session_file_yields_the_metrics_of_each_run() {
                 bash_waits_yielded: 0,
                 subagent_spawns: None,
                 output_limit_continuations: 1,
+                stalled_reply_recoveries: 0,
                 compactions: Vec::new(),
                 end_reason: TurnEndReason::Empty,
                 wall_ms: 5_000,
@@ -246,4 +249,23 @@ fn an_unreducible_compaction_stop_ends_its_run() {
         ends,
         [TurnEndReason::ContextUnreducible, TurnEndReason::Stop]
     );
+}
+
+/// A stalled reply's recovery row counts toward the run it continues, as the
+/// live feed counts it (`SessionTelemetry::note_stalled_reply_recovery`).
+#[test]
+fn a_stalled_reply_recovery_row_counts_toward_its_run() {
+    let usage = r#""usage":{"input":200,"output":10,"cacheRead":0,"cacheWrite":0,"totalTokens":210,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}}"#;
+    let transcript = [
+        r#"{"type":"message","id":"1","timestamp":"2026-11-01T10:00:00.000Z","message":{"role":"user","content":"go","timestamp":0}}"#.to_string(),
+        format!(r#"{{"type":"message","id":"2","timestamp":"2026-11-01T10:00:01.000Z","message":{{"role":"assistant","content":[{{"type":"text","text":"Let me fix it now."}}],"api":"a","provider":"p","model":"m",{usage},"stopReason":"stop","timestamp":0}}}}"#),
+        r#"{"type":"custom_message","id":"3","timestamp":"2026-11-01T10:00:02.000Z","customType":"stalled_reply_recovery","content":"[turn-recovery] guide","display":false,"details":{"stall":"announced_action"}}"#.to_string(),
+        format!(r#"{{"type":"message","id":"4","timestamp":"2026-11-01T10:00:03.000Z","message":{{"role":"assistant","content":[{{"type":"text","text":"Fixed."}}],"api":"a","provider":"p","model":"m",{usage},"stopReason":"stop","timestamp":0}}}}"#),
+    ]
+    .join("\n");
+    let recoveries: Vec<_> = transcript_run_metrics(&transcript)
+        .into_iter()
+        .map(|run| run.stalled_reply_recoveries)
+        .collect();
+    assert_eq!(recoveries, [1]);
 }
