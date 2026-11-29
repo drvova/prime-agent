@@ -30,14 +30,18 @@ const OFFLINE: &[(&str, &str)] = &[("PI_OFFLINE", "1")];
 const LEARNING_WAIT: Duration = Duration::from_secs(30);
 
 /// The replies: the turn before the side runs, the question's answer, the
-/// rewrite, and one that never streams, which the aborted question asks for
-/// (or, aborted before its request, its restart).
+/// rewrite, and two that never stream, one for each aborted run. Whether an
+/// aborted run reaches its request before its abort lands is timing (the
+/// abort is the command right after the start), so each run that may ask
+/// gets a held reply: a dry queue would end the run as an `error` instead of
+/// `cancelled`.
 fn responses() -> Value {
     json!([
         "Hello back.",
         "The side answer is 42.",
         "<depth>\n(1) a greeting\n</depth>\n<unresolved>\nnone\n</unresolved>\n\
          <rewrite>\nSay hello to the user warmly.\n</rewrite>",
+        { "text": "never streamed", "delayMs": 600_000 },
         { "text": "never streamed", "delayMs": 600_000 },
     ])
 }

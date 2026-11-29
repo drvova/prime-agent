@@ -483,8 +483,14 @@ async fn run_attempt(
                 }
             }
         }
-        if signal.is_aborted() && !aborted {
+        // Every poll aborts again: an abort reaches only the run the agent
+        // holds, and the attempt's prompt may not have started its run yet,
+        // so a single abort landing before it would be lost and the run
+        // would stream to its end.
+        if signal.is_aborted() {
             aborted = true;
+        }
+        if aborted {
             side_agent.abort();
         }
         if attempt.is_finished() {
@@ -804,6 +810,44 @@ mod tests {
         assert_eq!(result.status, SideQuestionStatus::Cancelled);
         assert_eq!(result.answer, "partial answer");
         assert_eq!(result.error_message, None);
+    }
+
+    /// An abort that lands before the attempt's run is admitted still ends
+    /// the run once it starts: with one abort sent to an agent holding no
+    /// run yet, the stalled turn streamed on and the run never ended.
+    #[tokio::test]
+    async fn an_abort_before_the_run_is_admitted_ends_the_run() {
+        let provider = Arc::new(ScriptedProvider::new(test_model()));
+        provider.push_stalled_turn("never finished");
+        let agent = parent_agent(&provider);
+        let controller = AbortController::new();
+        controller.abort();
+        let (_updates, update_rx) = std::sync::mpsc::channel::<String>();
+        let update_rx = std::sync::Mutex::new(update_rx);
+        let sink: SideQuestionSink = Arc::new(|_| true);
+        let mut answer = String::new();
+        // Holding the admission keeps the attempt's prompt from starting its
+        // run while the attempt's first poll sees the abort.
+        let admission = agent.reserve_idle().await;
+        let signal = controller.signal();
+        let mut attempt = std::pin::pin!(run_attempt(
+            &agent,
+            "the question".to_string(),
+            /*prompted*/ false,
+            2,
+            &signal,
+            &sink,
+            &update_rx,
+            &mut answer,
+        ));
+        assert!(futures::poll!(attempt.as_mut()).is_pending());
+        drop(admission);
+        // A hang guard far above the run's few polls, so the lost abort
+        // fails the test instead of hanging it.
+        let outcome = tokio::time::timeout(std::time::Duration::from_secs(30), attempt)
+            .await
+            .expect("the aborted attempt ends");
+        assert!(matches!(outcome, AttemptOutcome::Aborted));
     }
 
     #[tokio::test]
