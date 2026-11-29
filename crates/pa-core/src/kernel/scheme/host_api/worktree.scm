@@ -8,14 +8,6 @@
 ;; takes one, its name works too (the job verbs take a name with #:kind
 ;; "worktree"). Every call ends with its cell.
 
-;; The reply of a function the kernel runs itself: its value, or its error
-;; raised.
-(define (%kernel-reply reply-json)
-  (let ([reply (string->jsexpr reply-json)])
-    (if (hash-contains? reply 'error)
-        (error (hash-ref reply 'error))
-        (%exact-integers (hash-ref reply 'value)))))
-
 (define (%worktree operation payload)
   (%kernel-reply (%worktree-call operation (value->jsexpr-string payload))))
 

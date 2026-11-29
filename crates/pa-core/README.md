@@ -206,7 +206,7 @@ made and not removed, which `dispose_kernel` names in the session-end notice. Ad
 ride the `agent worktrees` event. Non-goals: git operations on the host, and any name, path,
 or diff in telemetry.
 
-Parallel hypotheses (`kernel::hypotheses`): the kernel's `rlm.hypotheses` makes one `worktree`
+Parallel hypotheses (`kernel::hypotheses`): the kernel's `rlm-spawn #:approaches` makes one `worktree`
 and spawns one child per approach, runs the acceptance check in each checkout, ranks the
 approaches (passing first, then the smaller diff), and removes every worktree but the winner's; it
 refuses at the RLM depth bound before making any, and each child's boot goes through session-boot

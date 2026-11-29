@@ -23,6 +23,7 @@ use steel::steel_vm::register_fn::RegisterFn;
 const SOURCES: [(&str, &str); 11] = [
     ("bridge", include_str!("host_api/bridge.scm")),
     ("factory bridge", super::factory::BRIDGE),
+    ("hypothesis", include_str!("host_api/hypothesis.scm")),
     ("rlm", include_str!("host_api/rlm.scm")),
     ("agents", include_str!("host_api/agents.scm")),
     ("session", include_str!("host_api/session.scm")),
@@ -30,7 +31,6 @@ const SOURCES: [(&str, &str); 11] = [
     ("web", include_str!("host_api/web.scm")),
     ("worktree", include_str!("host_api/worktree.scm")),
     ("harness", include_str!("host_api/harness.scm")),
-    ("hypothesis", include_str!("host_api/hypothesis.scm")),
     ("events", include_str!("host_api/events.scm")),
 ];
 

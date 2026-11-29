@@ -15,6 +15,14 @@
             (hash->list value))]
     [else value]))
 
+;; The reply of a function the kernel runs itself: its value, or its error
+;; raised.
+(define (%kernel-reply reply-json)
+  (let ([reply (string->jsexpr reply-json)])
+    (if (hash-contains? reply 'error)
+        (error (hash-ref reply 'error))
+        (%exact-integers (hash-ref reply 'value)))))
+
 ;; Send `payload` as the host request `type` and return its reply. The type
 ;; rides in the payload too (some handlers read it there), set last so a
 ;; payload key cannot reroute the request.
