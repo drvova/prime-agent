@@ -7,16 +7,16 @@
 //! supervisor) answers them on the same transcript, record the same label
 //! and summary rows, and export the same entries.
 //!
-//! The old daemon's side is frozen: its answers are read from a golden
-//! ([`super::old_reference`]).
+//! The old daemon's answers, recorded before it was deleted, are the
+//! reference: a golden holds them ([`super::daemon_golden`]).
 
 use std::path::{Path, PathBuf};
 
 use base64::Engine as _;
 use serde_json::{json, Value};
 
+use super::daemon_golden::DaemonGolden;
 use super::info::runtime_answers;
-use super::old_reference::OldReference;
 use super::{ok, Bed, Client};
 
 /// The seeded rows' ids: two questions and their answers.
@@ -244,7 +244,7 @@ fn exported(path: &Path) -> (Vec<Value>, bool) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_tree_moves_answer_and_record_as_the_old_daemons_do() {
+async fn the_tree_moves_answer_and_record_as_their_golden() {
     let bed = Bed::new();
     models(&bed.agent_dir(), summary_provider());
     // The old daemon's session, which the agent dir held beside the runtime
@@ -261,9 +261,8 @@ async fn the_tree_moves_answer_and_record_as_the_old_daemons_do() {
     );
     let export = bed.dir.path().join("export.html");
 
-    let reference = OldReference::open("tree_moves", &bed);
-    let (old, old_export): (Vec<Value>, (Vec<Value>, bool)) = reference.take("answers");
-    let old_rows: Vec<Value> = reference.take("tree_rows");
+    let golden = DaemonGolden::open("tree_moves", &bed);
+    let old: Vec<Value> = golden.take::<(Vec<Value>, Value)>("answers").0;
 
     let _daemon = bed.runtime_daemon_with(&json!({ "responses": ["hi"] }), LOCAL);
     let (mut client, _) = Client::connect(&bed.runtime_socket()).await;
@@ -308,7 +307,6 @@ async fn the_tree_moves_answer_and_record_as_the_old_daemons_do() {
             true,
         )
     );
-    assert_eq!(answers, old);
-    assert_eq!(tree_rows(&runtime_path), old_rows);
-    assert_eq!(exported(&export), old_export);
+    golden.check("answers", &(answers, exported(&export)));
+    golden.check("tree_rows", &tree_rows(&runtime_path));
 }

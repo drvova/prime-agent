@@ -60,7 +60,8 @@
 )]
 #[path = "bash_elevated/protocol.rs"]
 mod protocol;
-#[cfg(all(test, target_os = "linux"))]
+// The tests run the debug-only elevation runner seam (`RUNNER_VARIABLE`).
+#[cfg(all(test, target_os = "linux", debug_assertions))]
 #[path = "bash_elevated/tests.rs"]
 mod tests;
 #[cfg(windows)]

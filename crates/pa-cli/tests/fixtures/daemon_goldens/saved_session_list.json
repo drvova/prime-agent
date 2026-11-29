@@ -2,45 +2,41 @@
   "lists": [
     [
       {
-        "id": "l1",
         "type": "session_list_item",
+        "id": "l1",
         "command": "list_saved_sessions",
         "session": {
-          "path": "{old-daemon-bed}/agent/sessions/child.jsonl",
+          "path": "{bed-dir}/agent/sessions/child.jsonl",
           "id": "child",
           "cwd": "/work/a",
+          "parentSessionPath": "{bed-dir}/agent/sessions/alpha.jsonl",
           "rlmDepth": 1,
           "created": "2026-09-23T00:00:00.000Z",
           "modified": "2026-09-23T02:20:00.000Z",
           "messageCount": 1,
-          "firstMessage": "check the tests",
-          "state": null,
-          "parentSessionPath": "{old-daemon-bed}/agent/sessions/alpha.jsonl"
+          "firstMessage": "check the tests"
         }
       },
       {
-        "id": "l1",
         "type": "session_list_progress",
+        "id": "l1",
         "command": "list_saved_sessions",
         "loaded": 2,
         "total": 2
       },
       {
-        "id": "l1",
         "type": "session_list_progress",
+        "id": "l1",
         "command": "list_saved_sessions",
         "loaded": 2,
         "total": 2
       },
       {
-        "id": "l1",
         "type": "response",
-        "command": "list_saved_sessions",
-        "success": true,
         "data": {
           "sessions": [
             {
-              "path": "{old-daemon-bed}/agent/sessions/child.jsonl",
+              "path": "{bed-dir}/agent/sessions/child.jsonl",
               "id": "child",
               "cwd": "/work/a",
               "rlmDepth": 1,
@@ -49,21 +45,23 @@
               "messageCount": 1,
               "firstMessage": "check the tests",
               "state": null,
-              "parentSessionPath": "{old-daemon-bed}/agent/sessions/alpha.jsonl"
+              "parentSessionPath": "{bed-dir}/agent/sessions/alpha.jsonl"
             }
           ],
           "remaining": 2,
-          "nextCursor": "snapshot:53debd3d-3991-480d-803e-3ff86d7b24f8:2"
-        }
+          "nextCursor": "snapshot:<id>:2"
+        },
+        "command": "list_saved_sessions",
+        "success": true
       }
     ],
     [
       {
-        "id": "l2",
         "type": "session_list_item",
+        "id": "l2",
         "command": "list_saved_sessions",
         "session": {
-          "path": "{old-daemon-bed}/agent/sessions/beta.jsonl",
+          "path": "{bed-dir}/agent/sessions/beta.jsonl",
           "id": "beta",
           "cwd": "/work/b",
           "rlmDepth": 0,
@@ -71,11 +69,6 @@
           "modified": "2026-09-22T23:33:21.000Z",
           "messageCount": 2,
           "firstMessage": "beta question",
-          "state": null,
-          "model": {
-            "provider": "faux",
-            "modelId": "faux-1"
-          },
           "usage": {
             "inputTokens": 100,
             "outputTokens": 10,
@@ -106,37 +99,37 @@
                 "cost": 0.0
               }
             }
+          },
+          "model": {
+            "provider": "faux",
+            "modelId": "faux-1"
           }
         }
       },
       {
-        "id": "l2",
         "type": "session_list_progress",
+        "id": "l2",
         "command": "list_saved_sessions",
         "loaded": 1,
         "total": 2
       },
       {
-        "id": "l2",
         "type": "session_list_item",
+        "id": "l2",
         "command": "list_saved_sessions",
         "session": {
-          "path": "{old-daemon-bed}/agent/sessions/alpha.jsonl",
+          "path": "{bed-dir}/agent/sessions/alpha.jsonl",
           "id": "alpha",
           "cwd": "/work/a",
+          "name": "alpha work",
+          "state": {
+            "status": "archived"
+          },
           "rlmDepth": 0,
           "created": "2026-09-23T00:00:00.000Z",
           "modified": "2026-09-22T20:46:43.000Z",
           "messageCount": 4,
           "firstMessage": "plan the alpha release",
-          "state": {
-            "status": "archived"
-          },
-          "name": "alpha work",
-          "model": {
-            "provider": "faux",
-            "modelId": "faux-1"
-          },
           "usage": {
             "inputTokens": 200,
             "outputTokens": 20,
@@ -168,32 +161,33 @@
               }
             }
           },
+          "model": {
+            "provider": "faux",
+            "modelId": "faux-1"
+          },
           "thinkingLevel": "high"
         }
       },
       {
-        "id": "l2",
         "type": "session_list_progress",
+        "id": "l2",
         "command": "list_saved_sessions",
         "loaded": 2,
         "total": 2
       },
       {
-        "id": "l2",
         "type": "session_list_progress",
+        "id": "l2",
         "command": "list_saved_sessions",
         "loaded": 2,
         "total": 2
       },
       {
-        "id": "l2",
         "type": "response",
-        "command": "list_saved_sessions",
-        "success": true,
         "data": {
           "sessions": [
             {
-              "path": "{old-daemon-bed}/agent/sessions/beta.jsonl",
+              "path": "{bed-dir}/agent/sessions/beta.jsonl",
               "id": "beta",
               "cwd": "/work/b",
               "rlmDepth": 0,
@@ -239,7 +233,7 @@
               }
             },
             {
-              "path": "{old-daemon-bed}/agent/sessions/alpha.jsonl",
+              "path": "{bed-dir}/agent/sessions/alpha.jsonl",
               "id": "alpha",
               "cwd": "/work/a",
               "rlmDepth": 0,
@@ -290,55 +284,52 @@
             }
           ],
           "remaining": 0
-        }
+        },
+        "command": "list_saved_sessions",
+        "success": true
       }
     ],
     [
       {
-        "id": "l3",
         "type": "session_list_item",
+        "id": "l3",
         "command": "list_saved_sessions",
         "session": {
-          "path": "{old-daemon-bed}/agent/sessions/child.jsonl",
+          "path": "{bed-dir}/agent/sessions/child.jsonl",
           "id": "child",
           "cwd": "/work/a",
+          "parentSessionPath": "{bed-dir}/agent/sessions/alpha.jsonl",
           "rlmDepth": 1,
           "created": "2026-09-23T00:00:00.000Z",
           "modified": "2026-09-23T02:20:00.000Z",
           "messageCount": 1,
-          "firstMessage": "check the tests",
-          "state": null,
-          "parentSessionPath": "{old-daemon-bed}/agent/sessions/alpha.jsonl"
+          "firstMessage": "check the tests"
         }
       },
       {
-        "id": "l3",
         "type": "session_list_progress",
+        "id": "l3",
         "command": "list_saved_sessions",
         "loaded": 2,
         "total": 4
       },
       {
-        "id": "l3",
         "type": "session_list_item",
+        "id": "l3",
         "command": "list_saved_sessions",
         "session": {
-          "path": "{old-daemon-bed}/agent/sessions/alpha.jsonl",
+          "path": "{bed-dir}/agent/sessions/alpha.jsonl",
           "id": "alpha",
           "cwd": "/work/a",
+          "name": "alpha work",
+          "state": {
+            "status": "archived"
+          },
           "rlmDepth": 0,
           "created": "2026-09-23T00:00:00.000Z",
           "modified": "2026-09-22T20:46:43.000Z",
           "messageCount": 4,
           "firstMessage": "plan the alpha release",
-          "state": {
-            "status": "archived"
-          },
-          "name": "alpha work",
-          "model": {
-            "provider": "faux",
-            "modelId": "faux-1"
-          },
           "usage": {
             "inputTokens": 200,
             "outputTokens": 20,
@@ -370,32 +361,33 @@
               }
             }
           },
+          "model": {
+            "provider": "faux",
+            "modelId": "faux-1"
+          },
           "thinkingLevel": "high"
         }
       },
       {
-        "id": "l3",
         "type": "session_list_progress",
+        "id": "l3",
         "command": "list_saved_sessions",
         "loaded": 4,
         "total": 4
       },
       {
-        "id": "l3",
         "type": "session_list_progress",
+        "id": "l3",
         "command": "list_saved_sessions",
         "loaded": 4,
         "total": 4
       },
       {
-        "id": "l3",
         "type": "response",
-        "command": "list_saved_sessions",
-        "success": true,
         "data": {
           "sessions": [
             {
-              "path": "{old-daemon-bed}/agent/sessions/child.jsonl",
+              "path": "{bed-dir}/agent/sessions/child.jsonl",
               "id": "child",
               "cwd": "/work/a",
               "rlmDepth": 1,
@@ -404,10 +396,10 @@
               "messageCount": 1,
               "firstMessage": "check the tests",
               "state": null,
-              "parentSessionPath": "{old-daemon-bed}/agent/sessions/alpha.jsonl"
+              "parentSessionPath": "{bed-dir}/agent/sessions/alpha.jsonl"
             },
             {
-              "path": "{old-daemon-bed}/agent/sessions/alpha.jsonl",
+              "path": "{bed-dir}/agent/sessions/alpha.jsonl",
               "id": "alpha",
               "cwd": "/work/a",
               "rlmDepth": 0,
@@ -458,16 +450,17 @@
             }
           ],
           "remaining": 0
-        }
+        },
+        "command": "list_saved_sessions",
+        "success": true
       }
     ],
     [
       {
-        "id": "l4",
         "type": "response",
+        "error": "The \"paths[0]\" property must be of type string, got undefined",
         "command": "list_saved_sessions",
-        "success": false,
-        "error": "The \"paths[0]\" property must be of type string, got undefined"
+        "success": false
       }
     ]
   ]

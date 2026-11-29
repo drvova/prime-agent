@@ -6,7 +6,8 @@
 //! on a session over the same models, leave the same settings document and
 //! record the same model, level and tier rows; a change of the active tier
 //! is the old `service_tier_changed` event on the session's stream. The old
-//! daemon's answers, settings and rows are frozen ([`super::old_reference`]).
+//! daemon's answers, settings and rows, recorded before it was deleted, are
+//! the reference: a golden holds them ([`super::daemon_golden`]).
 
 use std::path::Path;
 
@@ -14,7 +15,7 @@ use pa_types::daemon::{DaemonCommand, DaemonOutbound};
 use pa_types::wire2::{ClientFrame, ServerFrame, Since};
 use serde_json::{json, Value};
 
-use super::old_reference::OldReference;
+use super::daemon_golden::DaemonGolden;
 use super::{ok, Bed, Client};
 
 /// Two signed-in providers: `battery` (a model that does not think and keeps
@@ -110,12 +111,10 @@ fn take_settings(agent_dir: &Path) -> Value {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_setting_switches_answer_and_write_as_the_old_daemons_do() {
+async fn the_setting_switches_answer_and_write_as_their_golden() {
     let bed = Bed::new();
     models(&bed.agent_dir());
-    let reference = OldReference::open("setting_switches", &bed);
-    let (old, _): (Vec<Value>, String) = reference.take("answers");
-    let old_settings: Value = reference.take("settings");
+    let golden = DaemonGolden::open("setting_switches", &bed);
 
     let _daemon = bed.runtime_daemon(&json!({ "responses": ["hi"] }));
     let (mut client, _) = Client::connect(&bed.runtime_socket()).await;
@@ -147,7 +146,7 @@ async fn the_setting_switches_answer_and_write_as_the_old_daemons_do() {
             &pa_tui::wire2_response_frame(&kind, outcome).unwrap(),
         ));
     }
-    assert_eq!(answers, old);
+    golden.check("answers", &answers);
     // The active tier moved with the model, and only then: priority on
     // gpt-5.5 (the first cycle), back to default on mock-1 (the second).
     let tiers = |events: &[ServerFrame]| {
@@ -172,24 +171,18 @@ async fn the_setting_switches_answer_and_write_as_the_old_daemons_do() {
     super::run_turn(&mut client, &id, "hello").await;
     // Both sessions record their start (model, level, tier); the runtime's
     // started on the faux model, and `session.set_model` then moved it to
-    // the one the old daemon's started on. From there the rows are the old
-    // daemon's.
+    // the one the old daemon's started on (its first row there, the
+    // golden's). From there the rows are the old daemon's.
     let rows = switch_rows(&mut client, &id).await;
-    let old_rows: Vec<Value> = reference.take("rows");
     let faux = json!({ "type": "model_change", "provider": "faux", "modelId": "faux-1" });
-    assert_eq!(
-        (&rows[..4], &rows[4..]),
-        (
-            &[
-                faux,
-                old_rows[1].clone(),
-                old_rows[2].clone(),
-                old_rows[0].clone()
-            ][..],
-            &old_rows[3..]
-        )
-    );
-    assert_eq!(take_settings(&bed.agent_dir()), old_settings);
+    assert_eq!(rows[0], faux);
+    let started: Vec<Value> = [&rows[3], &rows[1], &rows[2]]
+        .into_iter()
+        .chain(&rows[4..])
+        .cloned()
+        .collect();
+    golden.check("rows", &started);
+    golden.check("settings", &take_settings(&bed.agent_dir()));
 }
 
 /// A loopback `openai-completions` provider that refuses every request and

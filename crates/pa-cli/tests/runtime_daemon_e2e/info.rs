@@ -6,15 +6,16 @@
 //! commands on a session over the same agent dir; a reload reads a prompt
 //! template written after the session opened on both, and the warning's
 //! marker row is written once on both. The old daemon's answers and its
-//! rows are frozen ([`super::old_reference`]).
+//! rows, recorded before it was deleted, are the reference: a golden holds
+//! them ([`super::daemon_golden`]).
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use pa_types::daemon::DaemonCommand;
 use pa_types::wire2::{ClientFrame, Since};
 use serde_json::{json, Value};
 
-use super::old_reference::OldReference;
+use super::daemon_golden::DaemonGolden;
 use super::switches::{models, read_as_the_tui_does};
 use super::{ok, Bed, Client};
 
@@ -148,45 +149,12 @@ async fn marker_rows(client: &mut Client, id: &str) -> Vec<Value> {
         .collect()
 }
 
-/// The spend page's `daily` rows are the 30 days ending on the day the reads
-/// run, so their dates follow the test's clock, not the daemon: the frozen
-/// answers' window ended on the day they were recorded. Each answer's window
-/// is checked to be 30 dates in order, then each date becomes its place in
-/// the window, so the rows' totals are still compared one for one.
-fn mask_daily_dates(answers: &mut [Value]) {
-    for answer in answers {
-        let Some(daily) = answer
-            .pointer_mut("/data/daily")
-            .and_then(Value::as_array_mut)
-        else {
-            continue;
-        };
-        let dates: Vec<String> = daily
-            .iter()
-            .map(|day| {
-                day["date"]
-                    .as_str()
-                    .expect("a daily row's date")
-                    .to_string()
-            })
-            .collect();
-        assert!(
-            dates.len() == 30 && dates.windows(2).all(|pair| pair[0] < pair[1]),
-            "the spend page's window is 30 days in order: {dates:?}"
-        );
-        for (place, day) in daily.iter_mut().enumerate() {
-            day["date"] = json!(format!("{{day {place}}}"));
-        }
-    }
-}
-
 #[tokio::test(flavor = "multi_thread")]
-async fn the_session_info_reads_answer_as_the_old_daemons_do() {
+async fn the_session_info_reads_answer_as_their_golden() {
     let bed = Bed::new();
     models(&bed.agent_dir());
     resources(&bed.agent_dir(), bed.dir.path());
-    let reference = OldReference::open("session_info", &bed);
-    let (mut old, _, _): (Vec<Value>, String, PathBuf) = reference.take("answers");
+    let golden = DaemonGolden::open("session_info", &bed);
 
     let _daemon = bed.runtime_daemon_with(&json!({ "responses": ["hi"] }), OFFLINE);
     let (mut client, _) = Client::connect(&bed.runtime_socket()).await;
@@ -208,9 +176,9 @@ async fn the_session_info_reads_answer_as_the_old_daemons_do() {
         (late_command(&answers[0]), late_command(&answers[8])),
         (false, true)
     );
-    mask_daily_dates(&mut answers);
-    mask_daily_dates(&mut old);
-    assert_eq!(answers, old);
+    let window = answers[3]["data"]["daily"].as_array().map(Vec::len);
+    assert_eq!(window, Some(30), "the spend page's window is 30 days");
+    golden.check("answers", &answers);
     // The marker row is in the stored transcript, as it is in the old
     // daemon's.
     client.subscribe(&format!("agent/{id}/#"), Since::Now).await;
@@ -218,11 +186,7 @@ async fn the_session_info_reads_answer_as_the_old_daemons_do() {
     let marker = json!({ "type": "custom",
         "customType": pa_core::session::ANTHROPIC_WARNING_SHOWN_CUSTOM_TYPE,
         "data": { "shown": true } });
-    assert_eq!(
-        (
-            marker_rows(&mut client, &id).await,
-            reference.take::<Vec<Value>>("marker_rows"),
-        ),
-        (vec![marker.clone()], vec![marker])
-    );
+    let rows = marker_rows(&mut client, &id).await;
+    assert_eq!(rows, vec![marker]);
+    golden.check("marker_rows", &rows);
 }

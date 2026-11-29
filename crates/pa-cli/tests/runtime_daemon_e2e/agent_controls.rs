@@ -16,8 +16,8 @@
 //!
 //! Each daemon runs on a bed of its own.
 //!
-//! The old daemon's side is frozen: its answers are read from a golden
-//! ([`super::old_reference`]).
+//! The old daemon's answers, recorded before it was deleted, are the
+//! reference: a golden holds them ([`super::daemon_golden`]).
 
 use std::path::Path;
 
@@ -25,8 +25,8 @@ use pa_types::daemon::DaemonCommand;
 use pa_types::wire2::{ClientFrame, Outcome};
 use serde_json::{json, Value};
 
+use super::daemon_golden::DaemonGolden;
 use super::kernel_activity::runtime_answer;
-use super::old_reference::OldReference;
 use super::switches::read_as_the_tui_does;
 use super::turns::{cell, Attached};
 use super::Bed;
@@ -167,9 +167,9 @@ async fn runtime_unscoped_status(bed: &Bed) -> Value {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_agent_message_ingest_answers_as_the_old_daemons_does() {
-    let old_bed = Bed::new();
-    let old: Vec<Value> = OldReference::open("agent_message_ingest", &old_bed).take("answers");
+async fn the_agent_message_ingest_answers_as_its_golden() {
+    let golden = DaemonGolden::open("agent_message_ingest", &Bed::new());
+    let old: Vec<Value> = golden.take("answers");
     let mut runtime = vec![runtime_unscoped_status(&Bed::new()).await];
     runtime.extend(runtime_ingest(&Bed::new()).await);
 
@@ -202,7 +202,7 @@ async fn the_agent_message_ingest_answers_as_the_old_daemons_does() {
         ],
         "{old:#?}"
     );
-    assert_eq!(runtime, old);
+    golden.check("answers", &runtime);
 }
 
 /// The depth scenario's parent: one turn spawns `kid`, which holds in its
@@ -301,9 +301,9 @@ async fn runtime_depth(bed: &Bed) -> Depth {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_depth_bound_and_the_subagent_delete_answer_as_the_old_daemons_do() {
-    let old_bed = Bed::new();
-    let old: Depth = OldReference::open("depth_bound", &old_bed).take("depth");
+async fn the_depth_bound_and_the_subagent_delete_answer_as_their_golden() {
+    let golden = DaemonGolden::open("depth_bound", &Bed::new());
+    let old: Depth = golden.take("depth");
     let runtime = runtime_depth(&Bed::new()).await;
 
     let answered = |command: &str, data: Value| json!({ "type": "response", "command": command, "success": true, "data": data });
@@ -344,5 +344,5 @@ async fn the_depth_bound_and_the_subagent_delete_answer_as_the_old_daemons_do() 
         "{:#?}",
         old.answers
     );
-    assert_eq!((runtime.answers, runtime.global), (old.answers, old.global));
+    golden.check("depth", &runtime);
 }

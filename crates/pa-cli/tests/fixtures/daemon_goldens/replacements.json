@@ -54,25 +54,25 @@
       "type": "response",
       "errorInfo": {
         "code": "session_import_file_not_found",
-        "filePath": "{old-daemon-bed}/imports/none.jsonl"
+        "filePath": "{bed-dir}/imports/none.jsonl"
       },
       "command": "import_jsonl",
       "success": false,
-      "error": "File not found: {old-daemon-bed}/imports/none.jsonl"
+      "error": "File not found: {bed-dir}/imports/none.jsonl"
     },
     {
       "type": "response",
       "errorInfo": {
         "code": "missing_session_cwd",
         "issue": {
-          "sessionFile": "{old-daemon-bed}/agent/sessions/import.jsonl",
-          "sessionCwd": "{old-daemon-bed}/gone",
-          "fallbackCwd": "{old-daemon-bed}"
+          "sessionFile": "{bed-dir}/agent/sessions/import.jsonl",
+          "sessionCwd": "{bed-dir}/gone",
+          "fallbackCwd": "{bed-dir}"
         }
       },
       "command": "import_jsonl",
       "success": false,
-      "error": "Stored session working directory does not exist: {old-daemon-bed}/gone\nSession file: {old-daemon-bed}/agent/sessions/import.jsonl\nCurrent working directory: {old-daemon-bed}"
+      "error": "Stored session working directory does not exist: {bed-dir}/gone\nSession file: {bed-dir}/agent/sessions/import.jsonl\nCurrent working directory: {bed-dir}"
     },
     {
       "type": "response",

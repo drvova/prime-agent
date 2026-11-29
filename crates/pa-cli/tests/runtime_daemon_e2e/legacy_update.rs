@@ -12,8 +12,8 @@
 //! started from, the queued follow-up, the continuation of the cut-off turn
 //! first, then the follow-up.
 //!
-//! The old daemon's side is frozen: its answers are read from a golden
-//! ([`super::old_reference`]).
+//! The old daemon's answers, recorded before it was deleted, are the
+//! reference: a golden holds them ([`super::daemon_golden`]).
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 use pa_core::session::revival::UPDATE_RESTART_CONTINUATION_PROMPT;
 use serde_json::{json, Value};
 
-use super::old_reference::OldReference;
+use super::daemon_golden::DaemonGolden;
 use super::turns::Attached;
 use super::update::{compat_request, message_texts};
 use super::{Bed, Client, FRAME_WAIT};
@@ -212,8 +212,9 @@ async fn stop_successor(bed: &Bed) {
 /// The supervisor's restore of a TS checkpoint, replayed on the runtime
 /// daemon: the same status record and the same restored turns.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_ts_checkpoint_restores_on_the_runtime_daemon_as_on_the_old_daemon() {
-    let old: Restored = OldReference::open("ts_checkpoint_restore", &Bed::new()).take("restore");
+async fn a_ts_checkpoint_restores_on_the_runtime_daemon_as_its_golden() {
+    let golden = DaemonGolden::open("ts_checkpoint_restore", &Bed::new());
+    let old: Restored = golden.take("restore");
     let runtime = legacy_restore(&Bed::new()).await;
     assert_eq!(
         old,
@@ -236,5 +237,5 @@ async fn a_ts_checkpoint_restores_on_the_runtime_daemon_as_on_the_old_daemon() {
         },
         "the old daemon's own expectations"
     );
-    assert_eq!(runtime, old);
+    golden.check("restore", &runtime);
 }

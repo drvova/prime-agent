@@ -20,8 +20,8 @@
 //! its first file while a file exists (`PA_DAEMON_HISTORY_IMPORT_HOLD`), so
 //! the mid-import client connects while the import provably runs.
 //!
-//! The old daemon's side is frozen: its answers are read from a golden
-//! ([`super::old_reference`]).
+//! The old daemon's answers, recorded before it was deleted, are the
+//! reference: a golden holds them ([`super::daemon_golden`]).
 
 use std::path::Path;
 
@@ -29,7 +29,7 @@ use pa_core::session::boot_import::{HISTORY_IMPORT_HOLD_ENV, HISTORY_IMPORT_VARI
 use pa_types::wire2::ServerFrame;
 use serde_json::{json, Value};
 
-use super::old_reference::OldReference;
+use super::daemon_golden::DaemonGolden;
 use super::saved_list::{read_as_the_tui_does, runtime_list, transcript};
 use super::{Bed, Client};
 
@@ -227,9 +227,9 @@ async fn runtime_import(bed: &Bed, streamed: usize) -> Imported {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_boot_imports_the_official_chats_as_on_the_old_daemon() {
-    let (old, streamed): (Imported, usize) =
-        OldReference::open("history_import", &Bed::new()).take("import");
+async fn the_boot_imports_the_official_chats_as_its_golden() {
+    let golden = DaemonGolden::open("history_import", &Bed::new());
+    let (old, streamed): (Imported, usize) = golden.take("import");
     let runtime = runtime_import(&seeded(), streamed).await;
     let started = json!({ "type": "history_import", "phase": "started", "sessions": 2 });
     let finished =
@@ -262,5 +262,7 @@ async fn the_boot_imports_the_official_chats_as_on_the_old_daemon() {
         ),
         "the old daemon: {old:#?}"
     );
-    assert_eq!(runtime, old);
+    // The frames the catalog's list streamed are the golden's count: the
+    // runtime's list was read once as many arrived.
+    golden.check("import", &(runtime, streamed));
 }
