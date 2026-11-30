@@ -254,17 +254,60 @@ impl BoundedBuffer {
         let tail: Vec<u8> = self.tail.iter().copied().collect();
         if self.dropped == 0 {
             // Decoded as one run so a character split at the head's end survives.
-            return String::from_utf8_lossy(&[self.head.as_slice(), &tail].concat()).into_owned();
+            return collapse_progress_frames(&String::from_utf8_lossy(
+                &[self.head.as_slice(), &tail].concat(),
+            ));
         }
         let head = String::from_utf8_lossy(&self.head);
         let tail = String::from_utf8_lossy(&tail);
-        format!("{head}\n... [{} bytes dropped] ...\n{tail}", self.dropped)
+        collapse_progress_frames(&format!(
+            "{head}\n... [{} bytes dropped] ...\n{tail}",
+            self.dropped
+        ))
     }
 
     /// Bytes held (what was dropped does not count).
     fn size(&self) -> usize {
         self.head.len() + self.tail.len()
     }
+}
+
+/// `text` as a terminal shows it once it has printed it: in each line, the carriage returns a
+/// progress bar or spinner writes between its frames (`\r` without a newline) move back to the
+/// line's start, and each frame overwrites the one before it from there, so only what the last
+/// frames leave stands. A line that ends in `\r\n` keeps it. Output with no such carriage return
+/// comes back unchanged. The spill store keeps the output as printed.
+fn collapse_progress_frames(text: &str) -> String {
+    let interior_return = |line: &str| line.strip_suffix('\r').unwrap_or(line).contains('\r');
+    if !text.split('\n').any(interior_return) {
+        return text.to_string();
+    }
+    let mut shown = String::with_capacity(text.len());
+    for (index, line) in text.split('\n').enumerate() {
+        if index > 0 {
+            shown.push('\n');
+        }
+        if !interior_return(line) {
+            shown.push_str(line);
+            continue;
+        }
+        let (body, line_end) = match line.strip_suffix('\r') {
+            Some(body) => (body, "\r"),
+            None => (line, ""),
+        };
+        let mut screen: Vec<char> = Vec::new();
+        for frame in body.split('\r') {
+            for (column, character) in frame.chars().enumerate() {
+                match screen.get_mut(column) {
+                    Some(cell) => *cell = character,
+                    None => screen.push(character),
+                }
+            }
+        }
+        shown.extend(screen);
+        shown.push_str(line_end);
+    }
+    shown
 }
 
 /// What has been read from a command's output pipe.
@@ -1056,7 +1099,10 @@ pub(super) fn settle(session: &Session, job: &Job, exit_code: i32, fenced: Optio
             .map(|(copy, store)| format!("{HANDLE_PREFIX}{}", store.spill(copy).id));
         Finished {
             exit_code,
-            output: fenced.unwrap_or_else(|| capture.buffer.text()),
+            output: fenced.map_or_else(
+                || capture.buffer.text(),
+                |fenced| collapse_progress_frames(&fenced),
+            ),
             truncated,
             duration: job.started.elapsed(),
             handle,

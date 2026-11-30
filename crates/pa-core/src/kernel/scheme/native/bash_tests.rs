@@ -436,6 +436,21 @@ async fn a_programs_standard_error_and_exit_code_are_in_its_result(shell) {
 }
 
 on_each_shell! {
+/// A progress bar's frames reach the result as the terminal would show them: its last frame, with
+/// a longer earlier frame's tail under a shorter later one; lines without one are unchanged.
+async fn a_progress_bars_frames_collapse_to_what_the_terminal_shows(shell) {
+    let dir = tempfile::tempdir().unwrap();
+    let (_provisioner, kernel) = kernel_in(shell, HostRequestHandlers::new(), dir.path()).await;
+    let returned = value(
+        kernel.as_ref(),
+        "(hash-ref (bash \"printf 'fetch  10%%\\rfetch  55%%\\rfetch 100%%\\ndone\\r\\nab12\\rxy\\n'\") 'output)",
+    )
+    .await;
+    assert_eq!(returned, "\"fetch 100%\\ndone\\r\\nxy12\\n\"");
+}
+}
+
+on_each_shell! {
 /// Killing a kernel, and dropping one, each end every job it has: a
 /// background job with its children and a command that yielded.
 async fn a_killed_or_dropped_kernel_leaves_no_job_running(shell) {
