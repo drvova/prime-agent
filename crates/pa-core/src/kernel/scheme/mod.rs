@@ -60,6 +60,7 @@ use crate::tools::tool_definition::AbortSignal;
 
 mod mcp;
 mod native;
+mod reader;
 mod rizin;
 mod session;
 pub mod skills;
