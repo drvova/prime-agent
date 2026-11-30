@@ -15,9 +15,11 @@ use super::{CellDiff, Outcome};
 pub struct Report {
     pub(crate) cells: usize,
     pub(crate) matched: usize,
+    /// Accepted divergences that gave their pinned Chez result.
+    pub(crate) accepted: usize,
     pub(crate) differed: usize,
     pub(crate) unsupported: usize,
-    /// `matched / cells`; 0 for no cells.
+    /// `(matched + accepted) / cells`; 0 for no cells.
     pub(crate) match_rate: f64,
     /// The builtins the cells that did not match call, by how many of those
     /// cells call each, most first.
@@ -38,11 +40,15 @@ impl Report {
     pub(super) fn of(per_cell: Vec<CellDiff>) -> Self {
         let mut usage: BTreeMap<&str, usize> = BTreeMap::new();
         let mut differing: BTreeMap<&str, usize> = BTreeMap::new();
-        let (mut matched, mut differed, mut unsupported) = (0, 0, 0);
+        let (mut matched, mut accepted, mut differed, mut unsupported) = (0, 0, 0, 0);
         for cell in &per_cell {
             let same = match &cell.outcome {
                 Outcome::Match => {
                     matched += 1;
+                    true
+                }
+                Outcome::Accepted => {
+                    accepted += 1;
                     true
                 }
                 Outcome::Differ(_) => {
@@ -77,12 +83,13 @@ impl Report {
         Self {
             cells,
             matched,
+            accepted,
             differed,
             unsupported,
             match_rate: if cells == 0 {
                 0.0
             } else {
-                matched as f64 / cells as f64
+                (matched + accepted) as f64 / cells as f64
             },
             top_differing: ranked(differing),
             usage: ranked(usage),
@@ -90,7 +97,8 @@ impl Report {
         }
     }
 
-    /// The share of cells whose result, output and error matched.
+    /// The share of cells whose result, output and error matched (an
+    /// accepted divergence's, its pinned Chez result).
     #[must_use]
     pub fn match_rate(&self) -> f64 {
         self.match_rate
@@ -101,9 +109,10 @@ impl Report {
     #[must_use]
     pub fn summary(&self, limit: usize) -> String {
         let mut text = format!(
-            "cells: {} matched: {} ({:.1}%) differed: {} chez-unsupported: {}\n",
+            "cells: {} matched: {} accepted: {} ({:.1}%) differed: {} chez-unsupported: {}\n",
             self.cells,
             self.matched,
+            self.accepted,
             self.match_rate * 100.0,
             self.differed,
             self.unsupported,

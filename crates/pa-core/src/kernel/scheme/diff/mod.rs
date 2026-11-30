@@ -24,6 +24,12 @@
 //! match rate, the builtins the differing cells call, and how often each of
 //! Steel's builtins (the open globals, `confinement/open_globals.txt`) is
 //! called in call position.
+//!
+//! Some cells are meant to differ: where the kernel on Chez deliberately
+//! behaves otherwise than Steel (a redefined function is seen by its earlier
+//! callers), an [`Accepted`] divergence names the cell, says why, and pins
+//! the result Chez must give instead. Such a cell counts as matched only
+//! when Chez gives exactly that.
 
 mod canonical;
 mod report;
@@ -77,11 +83,24 @@ pub(crate) enum Field {
     Error,
 }
 
+/// A cell whose Chez result intentionally differs from Steel's, and the
+/// result Chez must give instead.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Accepted {
+    pub(crate) sequence: String,
+    pub(crate) index: usize,
+    /// Why the kernel on Chez differs here.
+    pub(crate) reason: String,
+    pub(crate) chez: CellRun,
+}
+
 /// How one cell compared.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case", tag = "kind", content = "detail")]
 pub(crate) enum Outcome {
     Match,
+    /// An accepted divergence: Chez gave the result pinned for it.
+    Accepted,
     /// The fields that differ.
     Differ(Vec<Field>),
     /// The Chez front end cannot run the cell at all, and why.
@@ -109,6 +128,18 @@ pub(crate) struct CellDiff {
 /// An engine could not be started for a sequence, or a temporary working
 /// directory could not be made.
 pub fn run(sequences: &[Sequence]) -> anyhow::Result<Report> {
+    run_accepting(sequences, &[])
+}
+
+/// [`run`], with the cells `accepted` names held to their pinned Chez
+/// results instead of Steel's.
+///
+/// # Errors
+/// As [`run`].
+pub(crate) fn run_accepting(
+    sequences: &[Sequence],
+    accepted: &[Accepted],
+) -> anyhow::Result<Report> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
@@ -116,7 +147,7 @@ pub fn run(sequences: &[Sequence]) -> anyhow::Result<Report> {
         std::env::temp_dir().join(format!("pa-kernel-diff-{}", uuid::Uuid::new_v4().simple()));
     let compared = runtime.block_on(async {
         futures::stream::iter(sequences.iter().enumerate())
-            .map(|(at, sequence)| compare(sequence, root.join(at.to_string())))
+            .map(|(at, sequence)| compare(sequence, root.join(at.to_string()), accepted))
             .buffered(PARALLEL_SEQUENCES)
             .collect::<Vec<_>>()
             .await
@@ -132,7 +163,11 @@ pub fn run(sequences: &[Sequence]) -> anyhow::Result<Report> {
 
 /// One sequence on both engines: Steel's session in the fresh working
 /// directory `dir`. (Chez needs none: its sandbox reaches no files.)
-async fn compare(sequence: &Sequence, dir: PathBuf) -> anyhow::Result<Vec<CellDiff>> {
+async fn compare(
+    sequence: &Sequence,
+    dir: PathBuf,
+    accepted: &[Accepted],
+) -> anyhow::Result<Vec<CellDiff>> {
     std::fs::create_dir_all(&dir)?;
     let steel = steel::run(&sequence.cells, &dir).await?;
     let cells = sequence.cells.clone();
@@ -147,7 +182,21 @@ async fn compare(sequence: &Sequence, dir: PathBuf) -> anyhow::Result<Vec<CellDi
         .map(|(index, ((code, steel), chez))| {
             let builtins = usage::builtins_called(code, &mut defined);
             let (outcome, chez) = match chez {
-                Ok(chez) => (Outcome::from_runs(&steel, &chez), Some(chez)),
+                Ok(chez) => {
+                    let divergence = accepted.iter().find(|divergence| {
+                        divergence.sequence == sequence.name && divergence.index == index
+                    });
+                    let outcome = match divergence {
+                        Some(divergence) => match Outcome::from_runs(&divergence.chez, &chez) {
+                            Outcome::Match => Outcome::Accepted,
+                            differ @ (Outcome::Accepted
+                            | Outcome::Differ(_)
+                            | Outcome::ChezUnsupported(_)) => differ,
+                        },
+                        None => Outcome::from_runs(&steel, &chez),
+                    };
+                    (outcome, Some(chez))
+                }
                 Err(reason) => (Outcome::ChezUnsupported(reason), None),
             };
             CellDiff {

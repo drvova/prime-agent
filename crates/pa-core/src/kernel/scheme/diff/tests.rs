@@ -4,12 +4,14 @@ use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
 
-use super::{canonical, run, usage, CellRun, Sequence};
+use super::{canonical, run_accepting, usage, Accepted, CellRun, Sequence};
 
-/// The share of the corpus's cells Chez must match. Phase 1 only measures
-/// it; the compatibility runtime (Phase 2) raises this floor as it lands,
-/// and the kernel moves to Chez (Phase 3) only once it is 1.
-const CHEZ_MATCH_RATE_FLOOR: f64 = 0.0;
+/// The share of the corpus's cells Chez must match (an accepted divergence
+/// counting when Chez gives its pinned result): the cells matched when it
+/// was last raised, over the corpus's cells. A ratchet: each step of the
+/// compatibility runtime (Phase 2) raises it to what it reached, and the
+/// kernel moves to Chez (Phase 3) only once it is 1.
+const CHEZ_MATCH_RATE_FLOOR: f64 = 289.0 / 631.0;
 
 /// Set to `1` to write Steel's results on the corpus as the new pinned
 /// snapshot instead of comparing them with it.
@@ -19,6 +21,10 @@ const BLESS_ENV: &str = "PA_KERNEL_DIFF_BLESS";
 /// prompt examples, a normal and an error case for each builtin the
 /// reference documents, and the known divergences between the engines.
 const SEQUENCES: &str = include_str!("corpus/sequences.jsonl");
+
+/// The cells on which the kernel on Chez is meant to differ from Steel, each
+/// with its reason and the result Chez must give instead.
+const ACCEPTED: &str = include_str!("corpus/accepted.jsonl");
 
 /// Where Steel's pinned results on the corpus are, one cell per line.
 fn snapshot_path() -> std::path::PathBuf {
@@ -43,7 +49,11 @@ fn the_corpus_pins_steels_results_and_measures_chez_against_them() {
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
-    let report = run(&sequences).unwrap();
+    let accepted: Vec<Accepted> = ACCEPTED
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let report = run_accepting(&sequences, &accepted).unwrap();
     let steel: Vec<Pinned> = report
         .per_cell
         .iter()
