@@ -5,8 +5,8 @@
 //! mounted — the session open (create, attach, the dock folds, every
 //! daemon readiness behind them) runs in the background, so the echo
 //! never waits on it (TS `init()`: `ui.start()` is live before
-//! `rebindCurrentSession()` awaits). The mock runtime stalls the
-//! `attach` response far past the echo deadline, so an open-gated input
+//! `rebindCurrentSession()` awaits). The mock runtime holds the
+//! `attach` response until the echo has painted, so an open-gated input
 //! path cannot fake a pass.
 //!
 //! The typed-ahead contract rides the same run: text typed during the
@@ -39,14 +39,9 @@ use pa_tui::interactive::{
 /// binary is re-executed as the product-under-test.
 const CHILD_SOCKET_ENV: &str = "PA_INPUT_LIVE_CHILD_SOCKET";
 
-/// How long the mock runtime holds the `attach` response: far past the
-/// echo deadline below, so the open is provably still in flight while the
-/// keystrokes are expected to echo.
-const OPEN_STALL_MS: u64 = 2_500;
-
-/// The echo deadline: the keystroke echo must land while the attach is
-/// still stalled, well inside the stall window.
-const ECHO_DEADLINE_MS: u64 = 1_500;
+/// The bound on every wait below: a hang guard only, never a measure. The
+/// echo's oracle is the held attach, not a clock.
+const HANG_GUARD: Duration = Duration::from_secs(60);
 
 /// The pty window the child renders into (a 0x0 pty renders nothing; the
 /// grid the echo oracle reads matches the window the child lays out).
@@ -76,8 +71,9 @@ fn input_live_open_child_mode() {
 static HARNESS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// A keystroke echoes into the rendered surface while the session open is
-/// still in flight (the attach is stalled for `OPEN_STALL_MS`), and the
-/// typed-ahead text plus the queued Enter submit once the open lands.
+/// still in flight (the mock holds the attach unanswered until the test
+/// releases it), and the typed-ahead text plus the queued Enter submit once
+/// the open lands.
 #[test]
 fn typing_echoes_while_the_session_open_is_stalled() {
     if !session_runner() {
@@ -98,35 +94,40 @@ fn typing_echoes_while_the_session_open_is_stalled() {
     // surface is mounted and in raw mode by then.
     harness.wait_from_start("prime agent", "the startup chrome painted");
 
-    // Type while the open is still stalled. The echo must land inside the
-    // echo deadline — far inside the attach's stall window.
+    // The open is in flight: the mock holds its attach unanswered.
+    harness
+        .attach_held
+        .recv_timeout(HANG_GUARD)
+        .expect("the session open reached its attach");
+
+    // Type while the open is held. The red-first oracle is the held attach
+    // itself: once the echo has painted, the attach must still be
+    // unanswered. An open-gated input path cannot fake this — its first
+    // echo frame can only follow the attach's answer, which the test has
+    // not released.
     harness.type_text("zzq");
-    let echo_at = harness.wait_from_start("zzq", "the keystroke echoed while the open was stalled");
+    harness.wait_from_start("zzq", "the keystroke echoed while the open was held");
+    assert!(
+        !harness
+            .attach_answered
+            .load(std::sync::atomic::Ordering::SeqCst),
+        "the keystroke echoed only after the attach was answered: the input path was open-gated"
+    );
 
     // The queued submit: the typed-ahead text plus Enter ride the opening
     // phase's queue and dispatch once the session lands.
     harness.type_text("\r");
 
-    // Let the stalled attach land and the fold run.
-    let content_at = harness.wait_from_start(
+    // Let the held attach land and the fold run.
+    harness.release_open();
+    harness.wait_from_start(
         "openprobe settled answer",
         "the attach's content frame painted",
     );
 
-    // The red-first oracle, ordering-based (load-robust where a wall
-    // clock is not): the keystroke echo must have painted while the
-    // attach was still stalled, so it became visible strictly BEFORE the
-    // attach's content frame in the byte stream. An open-gated input path
-    // cannot fake this — its first echo frame can only follow the
-    // stalled open, the same event that paints the content frame.
-    assert!(
-        echo_at < content_at,
-        "the keystroke echo (byte {echo_at}) painted only after the          attach's content frame (byte {content_at}): the input path was          open-gated"
-    );
-
     // The typed-ahead submit was delivered: the mock runtime saw the
     // prompt carrying the typed text.
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + HANG_GUARD;
     let submitted = loop {
         if let Some(found) = find_prompt_with(&commands, "zzq") {
             break found;
@@ -166,6 +167,13 @@ struct InputLiveHarness {
     /// only then, so a child that dies before connecting cannot hang the
     /// teardown on the still-accepting listener.
     connected: Arc<std::sync::atomic::AtomicBool>,
+    /// Told when the mock holds the open's `attach`.
+    attach_held: std::sync::mpsc::Receiver<()>,
+    /// Set once the mock answered the `attach`.
+    attach_answered: Arc<std::sync::atomic::AtomicBool>,
+    /// The held `attach` is answered once this is dropped (`Drop` drops it
+    /// first, so the serve thread never stays held on the gate).
+    release: Option<std::sync::mpsc::Sender<()>>,
     master: PtyReader,
     /// The socket's temp dir, declared last so it drops after the child is
     /// reaped and removes the dir on every exit path.
@@ -177,11 +185,19 @@ impl InputLiveHarness {
         let dir = tempfile::TempDir::new().expect("temp dir");
         let socket = dir.path().join("tui.sock");
         let connected = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let attach_answered = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (held, attach_held) = std::sync::mpsc::channel();
+        let (release, gate) = std::sync::mpsc::channel();
         let mock = MockRuntime::bind(&socket);
         let server = {
             let connected = Arc::clone(&connected);
+            let open = HeldOpen {
+                held,
+                gate,
+                answered: Arc::clone(&attach_answered),
+            };
             Some(std::thread::spawn(move || {
-                serve(&mock, &commands, &connected);
+                serve(&mock, &commands, &connected, &open);
             }))
         };
         let pty = openpty(
@@ -199,6 +215,9 @@ impl InputLiveHarness {
             child,
             server,
             connected,
+            attach_held,
+            attach_answered,
+            release: Some(release),
             master: PtyReader::new(pty.master),
             _socket_dir: dir,
         }
@@ -210,11 +229,14 @@ impl InputLiveHarness {
         self.master.write_typed(text);
     }
 
-    /// Wait for a needle in the rendered grid; returns the raw byte
-    /// offset at which it first became visible (the ordering oracle).
-    fn wait_from_start(&mut self, needle: &str, what: &str) -> usize {
-        self.master
-            .wait_for(needle, what, ECHO_DEADLINE_MS * 3 + OPEN_STALL_MS * 2)
+    /// Wait for a needle in the rendered grid.
+    fn wait_from_start(&mut self, needle: &str, what: &str) {
+        self.master.wait_for(needle, what, HANG_GUARD);
+    }
+
+    /// Let the mock answer the held `attach`.
+    fn release_open(&mut self) {
+        self.release = None;
     }
 }
 
@@ -225,7 +247,10 @@ impl Drop for InputLiveHarness {
         // outlives the test that spawned it. The child's death ends the
         // mock's read loop (the serve thread joins only when its accept
         // landed; a child that died pre-connect leaves the listener
-        // thread to the process exit instead of hanging the drop).
+        // thread to the process exit instead of hanging the drop). The held
+        // attach is released first, so the serve thread is never left on
+        // its gate.
+        self.release = None;
         let _ = self.child.kill();
         let _ = self.child.wait();
         if self.connected.load(std::sync::atomic::Ordering::SeqCst) {
@@ -405,17 +430,12 @@ impl PtyReader {
     }
 
     /// Drain the master until the needle appears in the RENDERED grid,
-    /// bounded by the given window; returns the raw byte offset at which
-    /// the needle first became visible (the ordering oracle's evidence).
-    fn wait_for(&mut self, needle: &str, what: &str, window_ms: u64) -> usize {
-        let deadline = Instant::now() + Duration::from_millis(window_ms);
-        let mut seen_at = None;
+    /// bounded by the given hang guard.
+    fn wait_for(&mut self, needle: &str, what: &str, guard: Duration) {
+        let deadline = Instant::now() + guard;
         loop {
-            if seen_at.is_none() && self.rendered().contains(needle) {
-                seen_at = Some(self.output.len());
-            }
-            if let Some(at) = seen_at {
-                return at;
+            if self.rendered().contains(needle) {
+                return;
             }
             let mut buffer = [0u8; 8192];
             match self.file.read(&mut buffer) {
@@ -514,13 +534,22 @@ fn child_options(socket: PathBuf) -> InteractiveOptions {
     }
 }
 
-/// The runtime stand-in: `session.create` answers immediately, `session.attach` stalls past the
-/// echo deadline, everything else answers generically. Every received request is recorded for the
-/// typed-ahead submit assertion.
+/// The mock's hold on the open: its `attach` waits on `gate` until the test
+/// releases it.
+struct HeldOpen {
+    held: std::sync::mpsc::Sender<()>,
+    gate: std::sync::mpsc::Receiver<()>,
+    answered: Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// The runtime stand-in: `session.create` answers immediately, `session.attach` is held until the
+/// test releases it, everything else answers generically. Every received request is recorded for
+/// the typed-ahead submit assertion.
 fn serve(
     mock: &MockRuntime,
     commands: &Arc<Mutex<Vec<String>>>,
     connected: &std::sync::atomic::AtomicBool,
+    open: &HeldOpen,
 ) {
     let (stream, _) = mock.listener().accept().expect("accept");
     connected.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -533,9 +562,13 @@ fn serve(
         match request.name {
             "session.create" => Answer::Result(mock_runtime::created()),
             "session.attach" => {
-                // The stall: the open is provably in flight while the
-                // keystrokes are expected to echo.
-                std::thread::sleep(Duration::from_millis(OPEN_STALL_MS));
+                // The hold: the open is provably in flight while the
+                // keystrokes are expected to echo. The gate opens when the
+                // test drops its sender (`recv` then fails), on every path.
+                let _ = open.held.send(());
+                let _ = open.gate.recv();
+                open.answered
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
                 Answer::Result(attach_data())
             }
             _ => Answer::Default,
