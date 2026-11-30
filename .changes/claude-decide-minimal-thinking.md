@@ -1,0 +1,1 @@
+- `rlm-decide` asks the model at minimal thinking, so a session at high effort no longer spends a decision's whole output budget on reasoning and fails to name an option.

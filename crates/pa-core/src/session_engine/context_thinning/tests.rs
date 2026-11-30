@@ -217,6 +217,53 @@ fn at_a_crossing_every_round_but_the_newest_thins() {
     );
 }
 
+/// At a crossing a protected read that a later result read again thins with
+/// the aged rounds; a read no later result repeated stays whole.
+#[test]
+fn at_a_crossing_a_read_a_later_cell_repeated_thins() {
+    // 20 rounds of 4k chars in a 20k-token window: the second crossing comes
+    // after 18 rounds and thins rounds 0..10. Round 12 reads `a.rs`, which
+    // round 15 reads again before that crossing; round 13 reads `b.rs` once.
+    let read = |index: usize, path: &str| {
+        let [call, AgentMessage::Standard(Message::ToolResult(mut result))] = round(index, 4_000)
+        else {
+            unreachable!("a round is a call and its result");
+        };
+        result.details = Some(json!({ "fileReads": [path] }));
+        [call, AgentMessage::Standard(Message::ToolResult(result))]
+    };
+    let mut messages = vec![user("fix the failing build")];
+    for index in 0..20 {
+        match index {
+            12 | 15 => messages.extend(read(index, "/w/src/a.rs")),
+            13 => messages.extend(read(index, "/w/src/b.rs")),
+            _ => messages.extend(round(index, 4_000)),
+        }
+    }
+
+    let view = thin_context(messages.clone(), 20_000, &on(), &ThinnedRecall::ToolResult);
+
+    let mut expected = messages.clone();
+    let mut chars_saved = 0;
+    for index in (0..10).chain([12]) {
+        let at = 2 + 2 * index;
+        let original = result_text(&messages[at]);
+        let thinned = thinned_text(&original, &format!("call-{index}"));
+        chars_saved += (original.chars().count() - thinned.chars().count()) as u64;
+        expected[at] = with_text(&messages[at], thinned);
+    }
+    assert_eq!(
+        view,
+        ThinnedView {
+            messages: expected,
+            stats: ThinningStats {
+                thinned_results: 11,
+                chars_saved,
+            },
+        }
+    );
+}
+
 /// The prompt cache's view of a long thinning session: request by request,
 /// the 0-based indexes of the requests that changed bytes the request
 /// before them had sent. They are exactly the crossings, where the view

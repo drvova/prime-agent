@@ -1,0 +1,1 @@
+- A turn whose last reply announces a step it never took ("Let me run the tests now.") or writes its tool call as text is continued with a hidden note saying what went wrong, at most twice per prompt, instead of ending as if it were the answer.

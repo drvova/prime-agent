@@ -1,0 +1,1 @@
+- A `models.json` model without a `contextWindow` no longer compacts its conversation at a guessed 128K tokens: its window is unknown, so compaction waits for the provider to report the conversation too long, and the prompt cache is not thrown away early.

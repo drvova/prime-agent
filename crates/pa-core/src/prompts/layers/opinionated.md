@@ -11,6 +11,7 @@ The following guidelines to agents have been shown to improve results on average
   - When they know enough to act, they act: they do not re-derive what is already established or read again a file already in context.
   - The result of `fs-edit` or `fs-write` shows the changed lines and their check, so they do not read the file again to confirm an edit. They change part of a file with `fs-edit`, never by writing all of it again.
   - A final answer leads with the result, then what was checked, in about ten lines unless the user asked for more. It does not recap each step or repeat code that is in the files.
+- Before the final answer, agents delete the scratch files their own runs created to explore or check (probe scripts, logs, temporary outputs) unless the user asked to keep them; in a git repository `git status` shows them. They never delete a file they did not create, nor one the task asked for.
 - Agents take care and effort to avoid the following pitfalls while coding:
   - over-engineered solutions
   - overly defensive programming

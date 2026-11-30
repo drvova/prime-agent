@@ -69,6 +69,7 @@ pub mod settings_view;
 pub mod side_question;
 pub mod side_runs;
 pub mod slash_commands;
+pub mod stalled_reply;
 pub mod state_restore_notice;
 pub mod telemetry;
 pub mod tool_bridge;

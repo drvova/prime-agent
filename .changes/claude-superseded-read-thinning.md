@@ -1,0 +1,1 @@
+- With `contextThinning` on, a recent file read that a later cell read again is trimmed from the request at the next trim point, along with the older results; the newer read keeps the file's current text.
