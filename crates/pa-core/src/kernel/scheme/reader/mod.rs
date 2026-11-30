@@ -28,7 +28,10 @@ mod tests;
 
 use std::fmt;
 
-pub(crate) use datum::{Datum, DatumKind, Prefix, ReadAs, Span, SyntaxWord};
+pub(crate) use datum::{Datum, DatumKind, ReadAs, Span, SyntaxWord};
+// Read by the Chez front end only (`kernel::scheme::chez`).
+#[cfg(feature = "chez")]
+pub(crate) use datum::Prefix;
 pub(crate) use parser::read;
 
 /// Why a source could not be read, and where.
