@@ -124,19 +124,24 @@ impl SharedState {
     }
 }
 
-struct Shared {
+pub(crate) struct Shared {
     state: Mutex<SharedState>,
     /// The stream loop guard the facade armed on this stream, if any. It screens each event on
     /// the producer side before it is queued (its own lock, so the consumer never waits on it).
     loop_guard: Mutex<Option<crate::loop_guard::ArmedLoopGuard>>,
+    /// The stall watch the facade armed on this stream, if any: each event it sees is progress.
+    stall_watch: Mutex<Option<Arc<crate::stall_watch::StallWatch>>>,
 }
 
 impl Shared {
-    fn push(&self, event: AssistantMessageEvent) {
+    pub(crate) fn push(&self, event: AssistantMessageEvent) {
         let event = match self.loop_guard.lock().unwrap().as_mut() {
             Some(guard) => guard.screen(event),
             None => event,
         };
+        if let Some(watch) = self.stall_watch.lock().unwrap().as_ref() {
+            watch.observe(&event);
+        }
         let mut state = self.state.lock().unwrap();
         if state.done {
             return;
@@ -151,6 +156,11 @@ impl Shared {
         if let Some(waker) = state.waker.take() {
             waker.wake();
         }
+    }
+
+    /// Whether the stream has terminated.
+    pub(crate) fn is_done(&self) -> bool {
+        self.state.lock().unwrap().done
     }
 
     fn end(&self, result: Option<AssistantMessage>) {
@@ -182,7 +192,7 @@ impl AssistantMessageEventWriter {
     }
 
     pub fn is_done(&self) -> bool {
-        self.shared.state.lock().unwrap().done
+        self.shared.is_done()
     }
 }
 
@@ -199,6 +209,7 @@ impl AssistantMessageEventStream {
         let shared = Arc::new(Shared {
             state: Mutex::new(SharedState::default()),
             loop_guard: Mutex::new(None),
+            stall_watch: Mutex::new(None),
         });
         (
             AssistantMessageEventWriter {
@@ -276,6 +287,24 @@ impl AssistantMessageEventStream {
     /// may already be queued by then, which only delays a trip, never misjudges one.
     pub(crate) fn arm_loop_guard(&self, guard: crate::loop_guard::ArmedLoopGuard) {
         *self.shared.loop_guard.lock().unwrap() = Some(guard);
+    }
+
+    /// Arm the stall watch on this stream: from here on every event the provider pushes is
+    /// progress, and a gap longer than the watch allows cuts the stream
+    /// ([`crate::stall_watch`]). `fallback` is the reply's identity should the provider push
+    /// nothing at all. Must run inside a Tokio runtime.
+    pub(crate) fn arm_stall_watch(
+        &self,
+        watch: crate::stall_watch::StallWatch,
+        fallback: AssistantMessage,
+    ) {
+        let watch = Arc::new(watch);
+        *self.shared.stall_watch.lock().unwrap() = Some(Arc::clone(&watch));
+        tokio::spawn(crate::stall_watch::run(
+            watch,
+            Arc::downgrade(&self.shared),
+            fallback,
+        ));
     }
 
     fn try_result(&self) -> Option<AssistantMessage> {

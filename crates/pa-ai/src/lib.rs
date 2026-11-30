@@ -24,6 +24,7 @@ mod base_url;
 mod event_stream;
 mod loop_guard;
 mod providers;
+mod stall_watch;
 mod stream;
 
 pub use event_stream::{AssistantMessageEventExt, AssistantMessageEventStream};

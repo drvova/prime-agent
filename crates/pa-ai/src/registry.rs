@@ -35,6 +35,14 @@ pub trait Provider: Send + Sync {
         crate::loop_guard::default_level(&model.id)
     }
 
+    /// How long one of this provider's streams may go without an event before the stall watch
+    /// cuts it as a dropped stream ([`crate::stall_watch`]); `None` leaves its streams unwatched.
+    /// Every network provider is watched at the default; a provider that replays scripted
+    /// fixtures returns `None`, since a fixture that waits is waiting on purpose.
+    fn stall_timeout(&self) -> Option<std::time::Duration> {
+        Some(crate::stall_watch::STALL_TIMEOUT)
+    }
+
     /// Whether this provider's requests wait for a provider permit
     /// ([`crate::admission`]). Every network provider is paced; a provider
     /// that replays scripted fixtures returns `false`, since it has no limits to learn.
