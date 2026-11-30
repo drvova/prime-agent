@@ -1,0 +1,1 @@
+- The agent now sees, after each `eval` result, how long the turn has run, its model requests and tool calls so far and how full its context is (`spendLine.enabled: false` turns it off; the transcript and what you see are unchanged), and `spendLine.maxCallsPerTurn` can cap the tool calls one turn makes.

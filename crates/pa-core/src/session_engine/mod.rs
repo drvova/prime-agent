@@ -82,6 +82,7 @@ pub use compaction_arms::CompactionAbortArm;
 mod loop_guard;
 mod nested_context;
 mod prompt_retry;
+mod spend_line;
 mod window_learning;
 mod wiring;
 

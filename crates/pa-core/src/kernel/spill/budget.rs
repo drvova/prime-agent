@@ -54,6 +54,11 @@ impl OutputBudget {
             .store(window_tokens, Ordering::Relaxed);
     }
 
+    /// The window of the model the last request went to (0 before the first, or unknown).
+    pub(crate) fn window_tokens(&self) -> u64 {
+        self.fill.window_tokens.load(Ordering::Relaxed)
+    }
+
     /// The per-stream cap the next cell runs with.
     pub(crate) fn max_output_chars(&self) -> usize {
         output_cap_chars(

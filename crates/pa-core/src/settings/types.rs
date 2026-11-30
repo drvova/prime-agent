@@ -140,6 +140,19 @@ pub struct ContextThinningSettings {
     pub min_chars: Option<u64>,
 }
 
+/// `spendLine`: the line each `eval` result gains with the turn's elapsed time, model
+/// requests, tool calls and context fill (`session_engine::spend_line`); unset fields take its
+/// defaults.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpendLineSettings {
+    /// On when unset.
+    pub enabled: Option<bool>,
+    /// Tool calls one turn may make before the turn ends at the result that reaches it; unset
+    /// for no budget.
+    pub max_calls_per_turn: Option<u64>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BranchSummarySettings {
@@ -434,6 +447,7 @@ pub struct Settings {
     pub theme: Option<String>,
     pub compaction: Option<CompactionSettings>,
     pub context_thinning: Option<ContextThinningSettings>,
+    pub spend_line: Option<SpendLineSettings>,
     pub auto_refine: Option<AutoRefineSettings>,
     /// Master switch for harness creation and context loading; unset preserves enabled behavior.
     pub harness_refinements: Option<bool>,
