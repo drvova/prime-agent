@@ -95,6 +95,8 @@ receive
 ; Control.
 apply
 procedure?
+; How many arguments a procedure takes: Steel's arity errors name it (prelude/errors.ss).
+procedure-arity-mask
 call/cc
 call-with-current-continuation
 dynamic-wind

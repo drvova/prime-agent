@@ -185,6 +185,7 @@ fn run_chez(cells: &[String]) -> anyhow::Result<Vec<Result<CellRun, String>>> {
             ran.map(CellRun::from).map_err(|reason| match reason {
                 Untranslatable::TooDeep => "the source nests too deep".to_string(),
                 Untranslatable::Read(error) => error.to_string(),
+                Untranslatable::Refused(error) => error,
             })
         })
         .collect())

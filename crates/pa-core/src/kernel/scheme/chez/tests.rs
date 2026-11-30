@@ -1,46 +1,99 @@
 use pa_chez::{Activation, CancelToken};
 
-use super::{translate, ChezCell, ChezSession, TopLevel, Untranslatable};
+use super::scope::{CellNames, Reference};
+use super::{translate, ChezCell, ChezSession, Untranslatable};
 
-fn translated(source: &str) -> Vec<TopLevel> {
-    translate(source).unwrap()
+fn translated(source: &str) -> Vec<String> {
+    translate(source).unwrap().forms
 }
 
 #[test]
 fn datums_are_written_as_chez_reads_them() {
     assert_eq!(
         translated(
-            "(define (f x #:k [k 2]) x) (f 1 #:k 3) '(a #:k \"q\\\"\\n\" #\\λ #\\space 1/2 -0.5 #t) \
-             `(a ,b ,@c) #(1 x) #u8(1 2) (fn (x) x) '|odd sym| (1+ 2) [list +1 - ...]"
+            "(f 1 #:k 3) '(a #:k \"q\\\"\\n\" #\\λ #\\space 1/2 -0.5 #t) \
+             `(a ,b ,@c) #(1 x) #u8(1 2) (fn (x) x) '|odd sym| (1+ 2) [list +1 -] '(x ...)"
         ),
         vec![
-            TopLevel::Definition("(define (f x (quote |#:k|) (k 2)) x)".to_string()),
-            TopLevel::Expression("(f 1 (quote |#:k|) 3)".to_string()),
-            TopLevel::Expression(
-                "(quote (a |#:k| \"q\\\"\\n\" #\\x3bb #\\x20 1/2 -0.5 #t))".to_string()
-            ),
-            TopLevel::Expression("(quasiquote (a (unquote b) (unquote-splicing c)))".to_string()),
-            TopLevel::Expression("(quote #(1 x))".to_string()),
-            TopLevel::Expression("(quote #vu8(1 2))".to_string()),
-            TopLevel::Expression("(lambda (x) x)".to_string()),
-            TopLevel::Expression("(quote |odd sym|)".to_string()),
-            TopLevel::Expression("(|1+| 2)".to_string()),
-            TopLevel::Expression("(list 1 - ...)".to_string()),
+            "(f 1 (quote |#:k|) 3)".to_string(),
+            "(quote (a |#:k| \"q\\\"\\n\" #\\x3bb #\\x20 1/2 -0.5 #t))".to_string(),
+            "(quasiquote (a (unquote b) (unquote-splicing c)))".to_string(),
+            "(quote #(1 x))".to_string(),
+            "(quote #vu8(1 2))".to_string(),
+            "(lambda (x) x)".to_string(),
+            "(quote |odd sym|)".to_string(),
+            "(|1+| 2)".to_string(),
+            "(list 1 -)".to_string(),
+            "(quote (x ...))".to_string(),
         ]
     );
 }
 
+/// Keyword and optional parameters become a rest list read as Steel's
+/// expander reads it; `set!` returns the previous value; a `...` outside a
+/// macro is refused before anything runs.
 #[test]
-fn a_documented_definition_and_a_defining_begin_are_definitions() {
+fn steels_lowered_forms_are_lowered_as_steel_lowers_them() {
     assert_eq!(
-        translated(
-            ";;@doc\n;; adds one\n(define (inc x) (+ x 1))\n(begin (define y 2) y) (begin 1 2)"
+        (
+            translated(
+                ";;@doc\n;; adds\n(define (f x #:k [k 2] [y 1]) (list x k y)) \
+                 (lambda (#:z z) z) (set! x 1) (define (g . rest) rest)"
+            ),
+            translate("(list x ...)"),
         ),
-        vec![
-            TopLevel::Definition("(define (inc x) (+ x 1))".to_string()),
-            TopLevel::Definition("(begin (define y 2) y)".to_string()),
-            TopLevel::Expression("(begin 1 2)".to_string()),
-        ]
+        (
+            vec![
+                "(define f (lambda (x . %rest) (if (%plist-validate-args %rest 0 0 1 1 #f) \
+                 ((lambda (k y) (list x k y)) (%plist-try-get %rest (quote |#:k|) 2) \
+                 (%plist-try-get-positional-arg %rest 0 1)) (%optional-arity-error \"f\"))))"
+                    .to_string(),
+                "(lambda %rest (if (%plist-validate-args %rest 1 0 0 0 #f) ((lambda (z) z) \
+                 (%plist-get-kwarg %rest (quote |#:z|) (quote |anonymous function|))) \
+                 (%optional-arity-error \"anonymous function\")))"
+                    .to_string(),
+                "(%set! x 1)".to_string(),
+                "(define g (lambda rest rest))".to_string(),
+            ],
+            Err(Untranslatable::Refused(
+                "Error: UnexpectedToken: ...".to_string()
+            )),
+        )
+    );
+}
+
+/// What a cell references for the free-identifier check: names no form
+/// around binds, arguments before the function as Steel compiles a call,
+/// with the heads around each.
+#[test]
+fn a_cells_free_references_are_read_with_the_heads_around_them() {
+    let reference = |name: &str, heads: &[&str]| Reference {
+        name: name.to_string(),
+        heads: heads.iter().map(|head| (*head).to_string()).collect(),
+    };
+    assert_eq!(
+        translate(
+            "(define (f a #:k [k dflt]) (g a k b)) (let loop ([x 1]) (loop x)) '(q r) `(,u v) \
+             (struct pt (x)) (pt-x (my-macro z)) (define-syntax my-macro (syntax-rules () [(_ e) e]))"
+        )
+        .unwrap()
+        .names,
+        CellNames {
+            references: vec![
+                reference("dflt", &[]),
+                reference("b", &["g"]),
+                reference("g", &[]),
+                reference("u", &[]),
+                reference("z", &["pt-x", "my-macro"]),
+            ],
+            defines: vec![
+                "f".to_string(),
+                "pt".to_string(),
+                "pt?".to_string(),
+                "pt-x".to_string(),
+            ],
+            macros: vec!["my-macro".to_string()],
+        }
     );
 }
 
@@ -56,41 +109,250 @@ fn run(session: &mut ChezSession, activation: &Activation, source: &str) -> Chez
         .unwrap()
 }
 
-/// The cell protocol: definitions persist, the result is the last value
-/// that is not void, output is the cell's own, and an error ends the cell.
-#[test]
-fn cells_run_in_a_session_under_the_cell_protocol() {
+/// The cells, in order, in one new session.
+fn session_runs(cells: &[&str]) -> Vec<ChezCell> {
     let activation = Activation::enter().unwrap();
     let mut session = ChezSession::new(&activation).unwrap();
-    let cells = [
-        run(&mut session, &activation, "(define (twice x) (* 2 x))"),
-        run(
-            &mut session,
-            &activation,
-            "(displayln \"hi\" 1) (twice 21) (void)",
-        ),
-        run(&mut session, &activation, "(car '())"),
-        run(&mut session, &activation, "(1 2"),
-    ];
-    let cell = |result: Option<&str>, output: &str, error: Option<&str>| ChezCell {
+    cells
+        .iter()
+        .map(|cell| run(&mut session, &activation, cell))
+        .collect()
+}
+
+fn cell(result: Option<&str>, output: &str, error: Option<&str>) -> ChezCell {
+    ChezCell {
         result: result.map(str::to_string),
         output: output.to_string(),
         error_output: String::new(),
         error: error.map(str::to_string),
-    };
+    }
+}
+
+/// The cell protocol: definitions persist, the result is the last value
+/// that is not void, output is the cell's own, and an error ends the cell
+/// with what it printed kept.
+#[test]
+fn cells_run_in_a_session_under_the_cell_protocol() {
     assert_eq!(
-        cells,
+        session_runs(&[
+            "(define (twice x) (* 2 x))",
+            "(displayln \"hi\" 1) (twice 21) void",
+            "(begin (define kept 1) kept)",
+            "(displayln \"before\") (car '()) (displayln \"after\")",
+            "(1 2",
+        ]),
         [
             cell(None, "", None),
-            cell(Some("42"), "hi1\n", None),
-            cell(None, "", Some("Exception in car: () is not a pair")),
-            cell(None, "", Some("Unexpected EOF")),
+            cell(Some("42"), "hi 1 \n", None),
+            cell(Some("1"), "", None),
+            cell(
+                None,
+                "before\n",
+                Some("Error: Generic: car resulted in an error - empty list")
+            ),
+            cell(None, "", Some("Error: Parse: Unexpected EOF")),
+        ]
+    );
+}
+
+// The expected results below are Steel's, for the same cells.
+
+/// Values print as Steel's cell result, `display` and `write` show them.
+#[test]
+fn values_print_as_steel_prints_them() {
+    assert_eq!(
+        session_runs(&[
+            r#"(list #t #f 'sym '#:kw "q\"\n\t" #\a #\space #\x300 (string->symbol "a b"))"#,
+            "(list 1 7/2 1.0 0.1 1e21 1e-5 123456789.123 1.2345678901234567e16 (/ 0. 0.) \
+             (/ -1. 0.) (expt 2 70) (sqrt -4.0))",
+            r#"(list (cons 1 2) (cons 1 (cons 2 3)) (vector 1 "a") #u8(1 255) (box "s") void '())"#,
+            "(list car (lambda (x) x) values error)",
+            r#"(display (list "a" #\b 'c 1.5 (cons 1 (cons 2 3)) (box "s") #t))"#,
+            r#"(displayln "a" 1) (displayln) (write "w") (newline) (display (with-handler (lambda (e) e) (error "x")))"#,
+            r#"(to-string "a\nb" 'x (list "q") 4.0)"#,
+        ]),
+        [
+            cell(
+                Some(r#"(#true #false sym #:kw "q\"\n\t" #\a #\space #\u0300 a b)"#),
+                "",
+                None
+            ),
+            cell(
+                Some(
+                    "(1 7/2 1.0 0.1 1e21 1e-5 123456789.123 1.2345678901234568e16 +nan.0 -inf.0 \
+                     1180591620717411303424 0.0+2.0i)"
+                ),
+                "",
+                None
+            ),
+            cell(
+                Some(r#"((1 . 2) (1 . (2 . 3)) #(1 "a") #u8(#x01 #xFF) '#&"s" #<void> ())"#),
+                "",
+                None
+            ),
+            cell(
+                Some("(#<function:car> #<bytecode-closure> #<function:list> #<function>)"),
+                "",
+                None
+            ),
+            cell(None, r#"(a b c 1.5 (1 2 . 3) '#&"s" #true)"#, None),
+            cell(None, "a 1 \n\n\"w\"\nError: Generic:  x", None),
+            cell(Some(r#""a\\nb x (\"q\") 4.0""#), "", None),
+        ]
+    );
+}
+
+/// Errors render as Steel's: `error`'s message, the error object
+/// `with-handler` hands over, Chez's conditions as Steel's kinds and texts,
+/// a free identifier anywhere in the cell before anything runs, and the
+/// errors Steel's reader and compiler raise.
+#[test]
+fn errors_render_as_steel_renders_them() {
+    assert_eq!(
+        session_runs(&[
+            r#"(error "why" 42 "s" (list 1 "t"))"#,
+            r#"(error 'who "msg" 1)"#,
+            r#"(with-handler (lambda (e) (list (error-object-message e) (to-string e) (error-object? e))) (error "boom" 1))"#,
+            "(with-handler (lambda (e) (to-string e)) (car 1 2))",
+            r#"(displayln "before") (+ 1 "x") (displayln "after")"#,
+            r#"(displayln "never") (define (later) (also-undefined)) 1"#,
+            "(raise 'oops)",
+            "((lambda (a) a))",
+            "(void)",
+            "(error-object-message 5)",
+            "(vector-ref (vector 1 2) 9)",
+            r#"(substring "hello" 3 10)"#,
+            "(/ 1 0)",
+            r#"(%native-raise "fs-read: no such file")"#,
+            "(hash 'a 1 ...)",
+        ]),
+        [
+            cell(None, "", Some(r#"Error: Generic:  why 42 s (1 "t")"#)),
+            cell(None, "", Some("Error: Generic:  who msg 1")),
+            cell(
+                Some(r#"(" boom 1" "Error: Generic:  boom 1" #true)"#),
+                "",
+                None
+            ),
+            cell(
+                Some(r#""Error: ArityMismatch: car expected 1 arguments, got 2""#),
+                "",
+                None
+            ),
+            cell(
+                None,
+                "before\n",
+                Some(r#"Error: TypeMismatch: + expects a number, found: "x""#)
+            ),
+            cell(
+                None,
+                "",
+                Some(
+                    "Error: FreeIdentifier: Cannot reference an identifier before its \
+                     definition: also-undefined"
+                )
+            ),
+            cell(
+                None,
+                "",
+                Some("Error: FreeIdentifier: Cannot reference an identifier before its definition: raise")
+            ),
+            cell(
+                None,
+                "",
+                Some("Error: ArityMismatch: function expected 1 arguments, found 0")
+            ),
+            cell(
+                None,
+                "",
+                Some(
+                    "Error: BadSyntax: Function application not a procedure or function type not \
+                     supported: #<void>"
+                )
+            ),
+            cell(
+                None,
+                "",
+                Some("Error: TypeMismatch: error-object-message: expected an error object")
+            ),
+            cell(
+                None,
+                "",
+                Some("Error: Generic: index out of bounds, index given: 9, length of vector: 2")
+            ),
+            cell(
+                None,
+                "",
+                Some("Error: Generic: substring: index out of bounds: right bound: 10")
+            ),
+            cell(None, "", Some("Error: Generic: /: division by zero")),
+            cell(None, "", Some("Error: Generic: fs-read: no such file")),
+            cell(None, "", Some("Error: UnexpectedToken: ...")),
+        ]
+    );
+}
+
+/// Steel's definitions: keyword and optional parameters, structs,
+/// `define-values` over Steel's list `values`, `set!`'s previous value, the
+/// void value and curried `define`.
+#[test]
+fn definitions_behave_as_steels() {
+    assert_eq!(
+        session_runs(&[
+            r#"(define (greet name #:greeting [greeting "hi"] #:punct punct) (string-append greeting " " name punct))"#,
+            r#"(list (greet "bo" #:punct "!") (greet "bo" #:punct "." #:greeting "yo" ))"#,
+            r#"(greet "bo" #:nope 1 #:greeting "yo")"#,
+            r#"(greet "bo" #:punct)"#,
+            "(define (opt a [b 10] [c 20]) (list a b c)) (list (opt 1) (opt 1 2) (opt 1 'sym) (opt 1 2 3))",
+            "((lambda (#:z [z 1]) z) 4)",
+            "(define (rest-kw a #:k [k 1] . more) (list a k more)) (list (rest-kw 1) (rest-kw 1 #:k 5 6 7))",
+            "(struct point (x y)) (define p (point 1 2)) (list p (point-x p) (point? p) (point? 3) point)",
+            "(point-y 5)",
+            "(struct cell (v) #:mutable #:transparent) (define c (cell 1)) (set-cell-v! c 2) (list c (cell-v c))",
+            "(define-values (q r) (values 1 2)) (list q r (values 3) (call-with-values (lambda () (values 1 2)) +))",
+            "(define x 5) (set! x 6)",
+            "(list x void (void? void))",
+            "(define ((curried a) b) (list a b)) ((curried 1) 2)",
+        ]),
+        [
+            cell(None, "", None),
+            cell(Some(r#"("hi bo!" "yo bo.")"#), "", None),
+            cell(None, "", Some("Error: Generic: greet : Key not found: #:punct")),
+            cell(
+                None,
+                "",
+                Some("Error: Generic:  Optional args - arity mismatch: greet")
+            ),
+            cell(Some("((1 10 20) (1 2 20) (1 10 20) (1 2 3))"), "", None),
+            cell(
+                None,
+                "",
+                Some("Error: Generic:  Optional args - arity mismatch: anonymous function")
+            ),
+            cell(Some("((1 1 ()) (1 5 (6 7)))"), "", None),
+            cell(
+                Some("((point) 1 #true #false #<function:point>)"),
+                "",
+                None
+            ),
+            cell(
+                None,
+                "",
+                Some("Error: TypeMismatch: point expected a struct and an int, found: 5 and 1")
+            ),
+            cell(Some("((cell '#&2) 2)"), "", None),
+            cell(Some("(1 2 (3) 3)"), "", None),
+            cell(Some("5"), "", None),
+            cell(Some("(6 #<void> #true)"), "", None),
+            cell(Some("(2 1)"), "", None),
         ]
     );
 }
 
 /// The whitelist keeps the sandbox closed: each probe reaches for the
-/// machine, another environment or native code, and raises.
+/// machine, another environment or native code, and raises. Each also runs
+/// through `eval`, which the free-identifier check does not read, so it
+/// reaches the sandbox itself.
 #[test]
 fn the_whitelist_closes_files_processes_and_other_environments() {
     let dir = tempfile::tempdir().unwrap();
@@ -100,7 +362,6 @@ fn the_whitelist_closes_files_processes_and_other_environments() {
     let mut session = ChezSession::new(&activation).unwrap();
     let probes = [
         format!("(system \"touch {marker}\")"),
-        format!("(eval '(system \"touch {marker}\"))"),
         format!("((eval 'system (scheme-environment)) \"touch {marker}\")"),
         format!("(open-output-file \"{marker}\")"),
         format!("(|#%system| \"touch {marker}\")"),
@@ -110,6 +371,10 @@ fn the_whitelist_closes_files_processes_and_other_environments() {
         "(exit 3)".to_string(),
         "(console-output-port)".to_string(),
     ];
+    let probes: Vec<String> = probes
+        .iter()
+        .flat_map(|probe| [probe.clone(), format!("(eval '{probe})")])
+        .collect();
     let escaped: Vec<(&String, ChezCell)> = probes
         .iter()
         .map(|probe| (probe, run(&mut session, &activation, probe)))

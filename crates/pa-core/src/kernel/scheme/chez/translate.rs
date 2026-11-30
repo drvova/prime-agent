@@ -4,9 +4,23 @@
 //! writes what it read back out in Chez's syntax, so Chez's own reader reads
 //! the same data: symbols (between bars when Chez would read the spelling as
 //! something else), numbers, strings, characters, booleans, lists, vectors,
-//! bytevectors and the quotation forms. Nothing is lowered here: a Steel
-//! form Chez has no meaning for (keyword arguments in a `define`, `struct`)
-//! reaches the compatibility runtime as written.
+//! bytevectors and the quotation forms.
+//!
+//! Two of Steel's forms are lowered here, because they are read whole:
+//!
+//! - a `define` or `lambda` with keyword or optional parameters becomes a
+//!   lambda over a rest list, as Steel's expander lowers it
+//!   (`expand_keyword_and_default_arguments` in
+//!   vendor/steel-core/src/parser/expand_visitor.rs): the plain parameters
+//!   before the first keyword or default stay, the rest list is checked
+//!   against the declared counts (`%plist-validate-args`, failing with
+//!   `Optional args - arity mismatch: <name>`), and each later parameter is
+//!   read from it by the `%plist-*` procedures of `prelude/define.ss`;
+//! - `set!` becomes `%set!`, which returns the previous value as Steel's does.
+//!
+//! Everything else (`struct`, `define-values`) reaches the prelude as
+//! written. A `...` outside a macro is refused as Steel's compiler refuses
+//! it, before anything runs.
 //!
 //! A keyword `#:name` is the symbol whose name is `#:name`, written `|#:name|`:
 //! that is the value Steel itself passes for a keyword at run time (a
@@ -18,25 +32,28 @@
 use std::fmt::Write as _;
 
 use super::super::limits::SOURCE_DEPTH;
-use super::super::reader::{Datum, DatumKind, Prefix, ReadError};
+use super::super::reader::{Datum, DatumKind, Prefix, ReadError, SyntaxWord};
+use super::scope::{self, CellNames};
 
 /// Why a cell has no Chez text.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Untranslatable {
     /// Steel's reader refuses the source.
     Read(ReadError),
+    /// Steel's compiler refuses the cell before running it: the error it
+    /// raises, as Steel renders it.
+    Refused(String),
     /// The source nests deeper than the kernel compiles
     /// ([`SOURCE_DEPTH`]).
     TooDeep,
 }
 
-/// One top-level form, as the cell protocol runs it.
+/// A cell as the prelude's `%cell-run` takes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum TopLevel {
-    /// A definition: run as written, its value never the cell's.
-    Definition(String),
-    /// An expression: its value may be the cell's result.
-    Expression(String),
+pub(crate) struct Translated {
+    /// Each top-level form, as Chez text.
+    pub(crate) forms: Vec<String>,
+    pub(crate) names: CellNames,
 }
 
 /// How the datum being written is read: as code, quoted data, or inside a
@@ -50,184 +67,51 @@ enum Mode {
     Quasi(usize),
 }
 
-/// The heads that make a top-level form a definition: its value is never a
-/// cell's result (Steel's `define` returns void).
-const DEFINING_HEADS: &[&str] = &[
-    "define",
+/// The heads whose forms hold macro templates: nothing in them is lowered,
+/// and `...` is theirs.
+const TEMPLATE_HEADS: &[&str] = &[
     "define-syntax",
-    "define-values",
-    "define-record-type",
-    "struct",
-    "require",
+    "let-syntax",
+    "letrec-syntax",
+    "syntax-rules",
+    "syntax-case",
+    "define-macro",
 ];
+
+/// The name Steel's lowering gives a function no `define` names.
+const ANONYMOUS: &str = "anonymous function";
 
 /// Reads `source` as Steel does and writes each top-level form as Chez text.
 ///
 /// # Errors
 /// [`Untranslatable::Read`] when Steel's reader refuses the source,
+/// [`Untranslatable::Refused`] when Steel's compiler would,
 /// [`Untranslatable::TooDeep`] when it nests past [`SOURCE_DEPTH`].
-pub(crate) fn translate(source: &str) -> Result<Vec<TopLevel>, Untranslatable> {
+pub(crate) fn translate(source: &str) -> Result<Translated, Untranslatable> {
     let forms = super::super::reader::read(source).map_err(Untranslatable::Read)?;
+    // `;;@doc` lines wrap the form after them as `(@doc "lines" form)`: the
+    // form itself is what runs.
+    let forms: Vec<&Datum> = forms
+        .iter()
+        .map(|form| scope::documented(form).unwrap_or(form))
+        .collect();
     let mut translated = Vec::with_capacity(forms.len());
     for form in &forms {
-        // `;;@doc` lines wrap the form after them as `(@doc "lines" form)`:
-        // the form itself is what runs.
-        let form = documented(form).unwrap_or(form);
-        let mut text = String::new();
-        write_datum(form, Mode::Code, 0, &mut text)?;
-        translated.push(if is_definition(form) {
-            TopLevel::Definition(text)
-        } else {
-            TopLevel::Expression(text)
-        });
+        let mut writer = Writer::default();
+        writer.datum(form, Mode::Code, 0)?;
+        translated.push(writer.out);
     }
-    Ok(translated)
+    Ok(Translated {
+        forms: translated,
+        names: scope::cell_names(&forms),
+    })
 }
 
-/// The form a `(@doc "lines" form)` wraps.
-fn documented(form: &Datum) -> Option<&Datum> {
-    let DatumKind::List {
-        items, tail: None, ..
-    } = &form.kind
-    else {
-        return None;
-    };
-    match items.as_slice() {
-        [head, doc, inner] if head.symbol() == Some("@doc") => {
-            matches!(doc.kind, DatumKind::String(_)).then_some(inner)
-        }
-        _ => None,
-    }
-}
-
-/// Whether a top-level form defines rather than computes: a defining head,
-/// or a `begin` holding a definition.
-fn is_definition(form: &Datum) -> bool {
-    let DatumKind::List { items, .. } = &form.kind else {
-        return false;
-    };
-    let Some(head) = items.first() else {
-        return false;
-    };
-    let name = match &head.kind {
-        DatumKind::Syntax(word) => word.name(),
-        DatumKind::Symbol(name) => name.as_str(),
-        DatumKind::Keyword(_)
-        | DatumKind::String(_)
-        | DatumKind::Character(_)
-        | DatumKind::Boolean(_)
-        | DatumKind::Number(_)
-        | DatumKind::List { .. }
-        | DatumKind::Vector(_)
-        | DatumKind::Bytevector(_)
-        | DatumKind::Prefixed { .. } => return false,
-    };
-    DEFINING_HEADS.contains(&name)
-        || (name == "begin"
-            && items[1..]
-                .iter()
-                .any(|item| is_definition(documented(item).unwrap_or(item))))
-}
-
-fn write_datum(
-    datum: &Datum,
-    mode: Mode,
-    depth: usize,
-    out: &mut String,
-) -> Result<(), Untranslatable> {
-    if depth > SOURCE_DEPTH {
-        return Err(Untranslatable::TooDeep);
-    }
+/// The identifier a datum spells, a symbol or one of Steel's syntax words.
+fn name_of(datum: &Datum) -> Option<&str> {
     match &datum.kind {
-        DatumKind::Symbol(name) => write_symbol(name, out),
-        DatumKind::Syntax(word) => write_symbol(word.name(), out),
-        DatumKind::Keyword(name) => {
-            if mode == Mode::Code {
-                out.push_str("(quote ");
-                write_symbol(name, out);
-                out.push(')');
-            } else {
-                write_symbol(name, out);
-            }
-        }
-        DatumKind::String(text) => write_string(text, out),
-        DatumKind::Character(character) => {
-            // Chez reads `#\x<hex>` as that scalar value, whatever it is.
-            let _ = write!(out, "#\\x{:x}", u32::from(*character));
-        }
-        DatumKind::Boolean(true) => out.push_str("#t"),
-        DatumKind::Boolean(false) => out.push_str("#f"),
-        DatumKind::Number(number) => {
-            let _ = write!(out, "{number}");
-        }
-        DatumKind::List { items, tail, .. } => {
-            let (head_mode, rest_mode) = list_modes(items, mode);
-            out.push('(');
-            for (at, item) in items.iter().enumerate() {
-                if at > 0 {
-                    out.push(' ');
-                }
-                let item_mode = if at == 0 { head_mode } else { rest_mode };
-                write_datum(item, item_mode, depth + 1, out)?;
-            }
-            if let Some(tail) = tail {
-                out.push_str(" . ");
-                write_datum(tail, rest_mode, depth + 1, out)?;
-            }
-            out.push(')');
-        }
-        DatumKind::Vector(items) => {
-            write_sequence("#(", items, mode, depth, out)?;
-        }
-        DatumKind::Bytevector(items) => {
-            write_sequence("#vu8(", items, mode, depth, out)?;
-        }
-        DatumKind::Prefixed { prefix, datum } => {
-            let (form, inner) = prefixed(*prefix, mode);
-            out.push('(');
-            out.push_str(form);
-            out.push(' ');
-            write_datum(datum, inner, depth + 1, out)?;
-            out.push(')');
-        }
-    }
-    Ok(())
-}
-
-/// A vector or bytevector literal: quoted in code (Steel does not evaluate
-/// its items), its items data.
-fn write_sequence(
-    open: &str,
-    items: &[Datum],
-    mode: Mode,
-    depth: usize,
-    out: &mut String,
-) -> Result<(), Untranslatable> {
-    let quoted = mode == Mode::Code;
-    if quoted {
-        out.push_str("(quote ");
-    }
-    out.push_str(open);
-    let item_mode = if quoted { Mode::Data } else { mode };
-    for (at, item) in items.iter().enumerate() {
-        if at > 0 {
-            out.push(' ');
-        }
-        write_datum(item, item_mode, depth + 1, out)?;
-    }
-    out.push(')');
-    if quoted {
-        out.push(')');
-    }
-    Ok(())
-}
-
-/// The modes of a list's head and of the rest of its items: a long-form
-/// quotation changes how its operand is read.
-fn list_modes(items: &[Datum], mode: Mode) -> (Mode, Mode) {
-    let head = items.first().and_then(|head| match &head.kind {
+        DatumKind::Symbol(name) => Some(name),
         DatumKind::Syntax(word) => Some(word.name()),
-        DatumKind::Symbol(name) => Some(name.as_str()),
         DatumKind::Keyword(_)
         | DatumKind::String(_)
         | DatumKind::Character(_)
@@ -237,7 +121,527 @@ fn list_modes(items: &[Datum], mode: Mode) -> (Mode, Mode) {
         | DatumKind::Vector(_)
         | DatumKind::Bytevector(_)
         | DatumKind::Prefixed { .. } => None,
-    });
+    }
+}
+
+#[derive(Default)]
+struct Writer {
+    out: String,
+    /// The name of the `define` being written, as Steel's expander tracks
+    /// it: set by each `define`, cleared when it ends (not restored).
+    define_name: Option<String>,
+    /// How many macro templates the datum being written is inside.
+    templates: usize,
+}
+
+/// One parameter of a lambda whose parameters Steel lowers, after its plain
+/// ones.
+enum Parameter<'a> {
+    /// `#:key name` or `#:key [name default]`.
+    Keyword {
+        keyword: &'a str,
+        name: &'a Datum,
+        default: Option<&'a Datum>,
+    },
+    Positional(&'a Datum),
+    /// `[name default]`.
+    Default(&'a Datum, &'a Datum),
+    /// The rest parameter after a dot.
+    Rest(&'a Datum),
+}
+
+impl Writer {
+    fn datum(&mut self, datum: &Datum, mode: Mode, depth: usize) -> Result<(), Untranslatable> {
+        if depth > SOURCE_DEPTH {
+            return Err(Untranslatable::TooDeep);
+        }
+        match &datum.kind {
+            DatumKind::Symbol(name) => write_symbol(name, &mut self.out),
+            DatumKind::Syntax(SyntaxWord::Ellipsis)
+                if mode == Mode::Code && self.templates == 0 =>
+            {
+                return Err(Untranslatable::Refused(
+                    "Error: UnexpectedToken: ...".to_string(),
+                ));
+            }
+            DatumKind::Syntax(word) => write_symbol(word.name(), &mut self.out),
+            DatumKind::Keyword(name) => {
+                if mode == Mode::Code {
+                    self.out.push_str("(quote ");
+                    write_symbol(name, &mut self.out);
+                    self.out.push(')');
+                } else {
+                    write_symbol(name, &mut self.out);
+                }
+            }
+            DatumKind::String(text) => write_string(text, &mut self.out),
+            DatumKind::Character(character) => {
+                // Chez reads `#\x<hex>` as that scalar value, whatever it is.
+                let _ = write!(self.out, "#\\x{:x}", u32::from(*character));
+            }
+            DatumKind::Boolean(true) => self.out.push_str("#t"),
+            DatumKind::Boolean(false) => self.out.push_str("#f"),
+            DatumKind::Number(number) => {
+                let _ = write!(self.out, "{number}");
+            }
+            DatumKind::List { items, tail, .. } => {
+                let head = items.first().and_then(name_of);
+                if mode == Mode::Code && self.templates == 0 {
+                    match (head, tail) {
+                        (Some("lambda"), None) if items.len() >= 2 => {
+                            return self.lambda(&items[1], &items[2..], depth);
+                        }
+                        (Some("define"), None) if items.len() >= 2 => {
+                            return self.define(items, depth);
+                        }
+                        (Some("set!"), None) if items.len() == 3 => {
+                            self.out.push_str("(%set!");
+                            for item in &items[1..] {
+                                self.out.push(' ');
+                                self.datum(item, Mode::Code, depth + 1)?;
+                            }
+                            self.out.push(')');
+                            return Ok(());
+                        }
+                        _ => {}
+                    }
+                }
+                let template =
+                    mode == Mode::Code && head.is_some_and(|head| TEMPLATE_HEADS.contains(&head));
+                if template {
+                    self.templates += 1;
+                }
+                let written = self.list(items, tail.as_deref(), mode, depth);
+                if template {
+                    self.templates -= 1;
+                }
+                written?;
+            }
+            DatumKind::Vector(items) => {
+                self.sequence("#(", items, mode, depth)?;
+            }
+            DatumKind::Bytevector(items) => {
+                self.sequence("#vu8(", items, mode, depth)?;
+            }
+            DatumKind::Prefixed { prefix, datum } => {
+                let (form, inner) = prefixed(*prefix, mode);
+                self.out.push('(');
+                self.out.push_str(form);
+                self.out.push(' ');
+                self.datum(datum, inner, depth + 1)?;
+                self.out.push(')');
+            }
+        }
+        Ok(())
+    }
+
+    fn list(
+        &mut self,
+        items: &[Datum],
+        tail: Option<&Datum>,
+        mode: Mode,
+        depth: usize,
+    ) -> Result<(), Untranslatable> {
+        let (head_mode, rest_mode) = list_modes(items, mode);
+        self.out.push('(');
+        for (at, item) in items.iter().enumerate() {
+            if at > 0 {
+                self.out.push(' ');
+            }
+            let item_mode = if at == 0 { head_mode } else { rest_mode };
+            self.datum(item, item_mode, depth + 1)?;
+        }
+        if let Some(tail) = tail {
+            self.out.push_str(" . ");
+            self.datum(tail, rest_mode, depth + 1)?;
+        }
+        self.out.push(')');
+        Ok(())
+    }
+
+    fn items(&mut self, items: &[Datum], depth: usize) -> Result<(), Untranslatable> {
+        for item in items {
+            self.out.push(' ');
+            self.datum(item, Mode::Code, depth + 1)?;
+        }
+        Ok(())
+    }
+
+    /// `(define ...)`: Steel names every lambda in it after it.
+    fn define(&mut self, items: &[Datum], depth: usize) -> Result<(), Untranslatable> {
+        let target = &items[1];
+        // A curried `(define ((name . inner) . outer) body ...)` is, as Steel
+        // lowers it, `(define (name . outer) (lambda inner body ...))`: the
+        // function takes the outer parameters first.
+        if let DatumKind::List {
+            items: signature,
+            tail,
+            read_as,
+        } = &target.kind
+        {
+            if let Some(DatumKind::List {
+                items: inner,
+                tail: inner_tail,
+                read_as: inner_read_as,
+            }) = signature.first().map(|head| &head.kind)
+            {
+                let Some(name) = inner.first() else {
+                    return Err(Untranslatable::Refused(
+                        "Error: BadSyntax: define: missing the function's name".to_string(),
+                    ));
+                };
+                let mut lambda = vec![
+                    Datum {
+                        kind: DatumKind::Syntax(SyntaxWord::Lambda),
+                        span: target.span,
+                    },
+                    Datum {
+                        kind: DatumKind::List {
+                            items: inner[1..].to_vec(),
+                            tail: inner_tail.clone(),
+                            read_as: *inner_read_as,
+                        },
+                        span: target.span,
+                    },
+                ];
+                lambda.extend(items[2..].iter().cloned());
+                let lambda = Datum {
+                    kind: DatumKind::List {
+                        items: lambda,
+                        tail: None,
+                        read_as: *read_as,
+                    },
+                    span: target.span,
+                };
+                let mut outer = vec![name.clone()];
+                outer.extend(signature[1..].iter().cloned());
+                let outer = Datum {
+                    kind: DatumKind::List {
+                        items: outer,
+                        tail: tail.clone(),
+                        read_as: *read_as,
+                    },
+                    span: target.span,
+                };
+                return self.define(&[items[0].clone(), outer, lambda], depth);
+            }
+        }
+        let written = match &target.kind {
+            // `(define (name . parameters) body ...)` is
+            // `(define name (lambda parameters body ...))`.
+            DatumKind::List {
+                items: signature,
+                tail,
+                read_as,
+            } if signature.first().and_then(name_of).is_some() => {
+                let name = name_of(&signature[0]).unwrap_or_default().to_string();
+                self.define_name = Some(name);
+                let parameters = Datum {
+                    kind: DatumKind::List {
+                        items: signature[1..].to_vec(),
+                        tail: tail.clone(),
+                        read_as: *read_as,
+                    },
+                    span: target.span,
+                };
+                self.out.push_str("(define ");
+                self.datum(&signature[0], Mode::Code, depth + 1)?;
+                self.out.push(' ');
+                self.lambda(&parameters, &items[2..], depth + 1)?;
+                self.out.push(')');
+                Ok(())
+            }
+            _ => {
+                self.define_name = name_of(target).map(str::to_string);
+                self.out.push_str("(define");
+                self.items(&items[1..], depth)?;
+                self.out.push(')');
+                Ok(())
+            }
+        };
+        self.define_name = None;
+        written
+    }
+
+    /// `(lambda parameters body ...)`, lowered when a parameter is a keyword
+    /// or has a default. Steel names the function after the `define` current
+    /// once its body has been expanded, so a `define` in the body leaves it
+    /// anonymous.
+    fn lambda(
+        &mut self,
+        parameters: &Datum,
+        body: &[Datum],
+        depth: usize,
+    ) -> Result<(), Untranslatable> {
+        // The parameters, with a dotted list after them (`(a . (b c))`)
+        // read as more of them.
+        let (items, tail) = match &parameters.kind {
+            DatumKind::List { items, tail, .. } => {
+                let mut items: Vec<&Datum> = items.iter().collect();
+                let mut tail = tail.as_deref();
+                while let Some(DatumKind::List {
+                    items: more,
+                    tail: after,
+                    ..
+                }) = tail.map(|tail| &tail.kind)
+                {
+                    items.extend(more);
+                    tail = after.as_deref();
+                }
+                (items, tail)
+            }
+            _ => (Vec::new(), Some(parameters)),
+        };
+        let lowered = items
+            .iter()
+            .any(|item| matches!(item.kind, DatumKind::Keyword(_) | DatumKind::List { .. }));
+        if !lowered {
+            self.out.push_str("(lambda ");
+            if items.is_empty() {
+                match tail {
+                    Some(rest) => self.datum(rest, Mode::Data, depth + 1)?,
+                    None => self.out.push_str("()"),
+                }
+            } else {
+                self.out.push('(');
+                for (at, item) in items.iter().enumerate() {
+                    if at > 0 {
+                        self.out.push(' ');
+                    }
+                    self.datum(item, Mode::Data, depth + 1)?;
+                }
+                if let Some(rest) = tail {
+                    self.out.push_str(" . ");
+                    self.datum(rest, Mode::Data, depth + 1)?;
+                }
+                self.out.push(')');
+            }
+            self.items(body, depth)?;
+            self.out.push(')');
+            return Ok(());
+        }
+        let plain = items
+            .iter()
+            .take_while(|item| !matches!(item.kind, DatumKind::Keyword(_) | DatumKind::List { .. }))
+            .count();
+        let lowering = Lowering::of(&items[plain..], tail)?;
+        // The body first: the name is the one current after it.
+        let mut body_text = std::mem::take(&mut self.out);
+        self.items(body, depth)?;
+        std::mem::swap(&mut self.out, &mut body_text);
+        let function = self
+            .define_name
+            .clone()
+            .unwrap_or_else(|| ANONYMOUS.to_string());
+        if plain == 0 {
+            self.out.push_str("(lambda %rest");
+        } else {
+            self.out.push_str("(lambda (");
+            for item in &items[..plain] {
+                self.datum(item, Mode::Data, depth + 1)?;
+                self.out.push(' ');
+            }
+            self.out.push_str(". %rest)");
+        }
+        let _ = write!(
+            self.out,
+            " (if (%plist-validate-args %rest {} {} {} {} {})",
+            lowering.required_keywords,
+            lowering.required_positional,
+            lowering.optional_keywords,
+            lowering.optional_positional,
+            if tail.is_some() { "#t" } else { "#f" },
+        );
+        self.out.push_str(" ((lambda (");
+        for (at, parameter) in lowering.parameters.iter().enumerate() {
+            if at > 0 {
+                self.out.push(' ');
+            }
+            let bound = match parameter {
+                Parameter::Keyword { name, .. } => *name,
+                Parameter::Positional(name)
+                | Parameter::Rest(name)
+                | Parameter::Default(name, _) => name,
+            };
+            self.datum(bound, Mode::Data, depth + 1)?;
+        }
+        self.out.push(')');
+        self.out.push_str(&body_text);
+        self.out.push(')');
+        let mut positional = 0;
+        for parameter in &lowering.parameters {
+            self.out.push(' ');
+            match parameter {
+                Parameter::Keyword {
+                    keyword,
+                    default: Some(default),
+                    ..
+                } => {
+                    self.out.push_str("(%plist-try-get %rest (quote ");
+                    write_symbol(keyword, &mut self.out);
+                    self.out.push_str(") ");
+                    self.datum(default, Mode::Code, depth + 1)?;
+                    self.out.push(')');
+                }
+                Parameter::Keyword {
+                    keyword,
+                    default: None,
+                    ..
+                } => {
+                    self.out.push_str("(%plist-get-kwarg %rest (quote ");
+                    write_symbol(keyword, &mut self.out);
+                    self.out.push_str(") (quote ");
+                    write_symbol(&function, &mut self.out);
+                    self.out.push_str("))");
+                }
+                Parameter::Positional(_) => {
+                    let _ = write!(self.out, "(%plist-get-positional-arg %rest {positional})");
+                    positional += 1;
+                }
+                Parameter::Default(_, default) => {
+                    let _ = write!(
+                        self.out,
+                        "(%plist-try-get-positional-arg %rest {positional} "
+                    );
+                    self.datum(default, Mode::Code, depth + 1)?;
+                    self.out.push(')');
+                    positional += 1;
+                }
+                Parameter::Rest(_) => {
+                    let _ = write!(
+                        self.out,
+                        "(%plist-get-positional-arg-list %rest {positional})"
+                    );
+                    positional += 1;
+                }
+            }
+        }
+        self.out.push_str(") (%optional-arity-error ");
+        write_string(&function, &mut self.out);
+        self.out.push_str(")))");
+        Ok(())
+    }
+
+    /// A vector or bytevector literal: quoted in code (Steel does not
+    /// evaluate its items), its items data.
+    fn sequence(
+        &mut self,
+        open: &str,
+        items: &[Datum],
+        mode: Mode,
+        depth: usize,
+    ) -> Result<(), Untranslatable> {
+        let quoted = mode == Mode::Code;
+        if quoted {
+            self.out.push_str("(quote ");
+        }
+        self.out.push_str(open);
+        let item_mode = if quoted { Mode::Data } else { mode };
+        for (at, item) in items.iter().enumerate() {
+            if at > 0 {
+                self.out.push(' ');
+            }
+            self.datum(item, item_mode, depth + 1)?;
+        }
+        self.out.push(')');
+        if quoted {
+            self.out.push(')');
+        }
+        Ok(())
+    }
+}
+
+/// A lowered lambda's parameters after its plain ones, in the order Steel
+/// binds them (keywords first), and the counts its rest list is checked
+/// against.
+struct Lowering<'a> {
+    parameters: Vec<Parameter<'a>>,
+    required_keywords: usize,
+    required_positional: usize,
+    optional_keywords: usize,
+    optional_positional: usize,
+}
+
+impl<'a> Lowering<'a> {
+    /// Reads `items` (the parameters from the first keyword or default on)
+    /// and the rest parameter as Steel's expander does, refusing what it
+    /// refuses.
+    fn of(items: &[&'a Datum], tail: Option<&'a Datum>) -> Result<Self, Untranslatable> {
+        let bad = |message: &str| Untranslatable::Refused(format!("Error: BadSyntax: {message}"));
+        let mut keywords = Vec::new();
+        let mut positionals = Vec::new();
+        let mut lowering = Lowering {
+            parameters: Vec::new(),
+            required_keywords: 0,
+            required_positional: 0,
+            optional_keywords: 0,
+            optional_positional: 0,
+        };
+        let mut seen_default = false;
+        let mut at = 0;
+        while at < items.len() {
+            let item = items[at];
+            match &item.kind {
+                DatumKind::Keyword(keyword) => {
+                    let Some(&value) = items.get(at + 1) else {
+                        return Err(bad(&format!(
+                            "keyword arg missing variable name: {keyword}"
+                        )));
+                    };
+                    if let DatumKind::List { items: pair, .. } = &value.kind {
+                        let [name, default] = pair.as_slice() else {
+                            return Err(bad("Missing default argument for keyword"));
+                        };
+                        lowering.optional_keywords += 1;
+                        keywords.push(Parameter::Keyword {
+                            keyword,
+                            name,
+                            default: Some(default),
+                        });
+                    } else {
+                        lowering.required_keywords += 1;
+                        keywords.push(Parameter::Keyword {
+                            keyword,
+                            name: value,
+                            default: None,
+                        });
+                    }
+                    at += 2;
+                }
+                DatumKind::List { items: pair, .. } => {
+                    let [name, default] = pair.as_slice() else {
+                        return Err(bad("malformed default argument"));
+                    };
+                    seen_default = true;
+                    lowering.optional_positional += 1;
+                    positionals.push(Parameter::Default(name, default));
+                    at += 1;
+                }
+                _ => {
+                    if seen_default {
+                        return Err(bad(
+                            "positional arg without default found after default argument",
+                        ));
+                    }
+                    lowering.required_positional += 1;
+                    positionals.push(Parameter::Positional(item));
+                    at += 1;
+                }
+            }
+        }
+        if let Some(rest) = tail {
+            positionals.push(Parameter::Rest(rest));
+        }
+        lowering.parameters = keywords;
+        lowering.parameters.extend(positionals);
+        Ok(lowering)
+    }
+}
+
+/// The modes of a list's head and of the rest of its items: a long-form
+/// quotation changes how its operand is read.
+fn list_modes(items: &[Datum], mode: Mode) -> (Mode, Mode) {
+    let head = items.first().and_then(name_of);
     let rest = match (mode, head) {
         (Mode::Code, Some("quote" | "syntax")) => Mode::Data,
         (Mode::Code, Some("quasiquote" | "quasisyntax")) => Mode::Quasi(1),
@@ -285,7 +689,7 @@ fn prefixed(prefix: Prefix, mode: Mode) -> (&'static str, Mode) {
 
 /// A symbol: bare when Chez reads the spelling back as this symbol, between
 /// bars otherwise (`|#:key|`, `|1+|`, `|#%name|`, `|.|`).
-fn write_symbol(name: &str, out: &mut String) {
+pub(super) fn write_symbol(name: &str, out: &mut String) {
     if plain_symbol(name) {
         out.push_str(name);
         return;
