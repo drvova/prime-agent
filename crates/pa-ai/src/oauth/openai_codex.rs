@@ -71,13 +71,24 @@ pub async fn login_openai_codex(
     ui: &dyn CodexLoginUi,
     originator: &str,
 ) -> Result<OAuthCredentials, String> {
+    login_with_callback(http, ui, originator, CodexCallbackServer::start).await
+}
+
+/// The login on the callback server `start_callback` starts for the login's `state`: the
+/// registered redirect port in the product, a free port of a test's own.
+async fn login_with_callback(
+    http: &dyn CodexHttp,
+    ui: &dyn CodexLoginUi,
+    originator: &str,
+    start_callback: impl AsyncFnOnce(&str) -> CodexCallbackServer,
+) -> Result<OAuthCredentials, String> {
     if ui.is_cancelled() {
         return Err(LOGIN_CANCELLED.to_string());
     }
     let (verifier, challenge) = generate_pkce();
     let state = create_state();
     let url = authorization_url(&challenge, &state, originator);
-    let callback = CodexCallbackServer::start(&state).await;
+    let callback = start_callback(&state).await;
     ui.on_auth(&url, AUTH_INSTRUCTIONS);
 
     let code = wait_for_code(&callback, ui, &state).await?;
@@ -513,7 +524,6 @@ mod tests {
     }
 
     struct ScriptedUi {
-        auth_url: Mutex<Option<String>>,
         manual: Option<ScriptedAnswer>,
         prompt: ScriptedAnswer,
         cancelled: Arc<AtomicBool>,
@@ -523,34 +533,16 @@ mod tests {
     impl ScriptedUi {
         fn new(manual: Option<ScriptedAnswer>, prompt: ScriptedAnswer) -> Self {
             ScriptedUi {
-                auth_url: Mutex::new(None),
                 manual,
                 prompt,
                 cancelled: Arc::new(AtomicBool::new(false)),
                 cancel_on_auth: false,
             }
         }
-
-        /// Waits for the flow's `onAuth`, bounded by a deadline that
-        /// fails the test.
-        async fn captured_url(&self) -> String {
-            let deadline = std::time::Instant::now() + Duration::from_secs(5);
-            loop {
-                if let Some(url) = self.auth_url.lock().unwrap().clone() {
-                    return url;
-                }
-                assert!(
-                    std::time::Instant::now() < deadline,
-                    "the flow never presented its url"
-                );
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        }
     }
 
     impl CodexLoginUi for ScriptedUi {
-        fn on_auth(&self, url: &str, _instructions: &str) {
-            *self.auth_url.lock().unwrap() = Some(url.to_string());
+        fn on_auth(&self, _url: &str, _instructions: &str) {
             if self.cancel_on_auth {
                 self.cancelled.store(true, Ordering::Relaxed);
             }
@@ -932,49 +924,43 @@ mod tests {
         assert!(http.seen_bodies(TOKEN_URL).is_empty());
     }
 
+    /// The browser redirect settles a login whose paste never answers. The flow's callback server
+    /// listens on a free port of this test's own, never the registered one another test binary
+    /// running beside this one may hold, and the redirect is sent once that listener is bound.
     #[tokio::test]
     async fn the_browser_callback_wins_the_race() {
-        let _registered_port = REDIRECT_PORT.lock().await;
-        // Skip when another process holds the registered port; the
-        // bind-failure path is covered above.
-        let Ok(probe) = std::net::TcpListener::bind(("127.0.0.1", 1455)) else {
-            return;
-        };
-        drop(probe);
         let http = Arc::new(token_http(&account_jwt(Some("acct-live"))));
         let ui = Arc::new(ScriptedUi::new(
             Some(ScriptedAnswer::Pending),
             ScriptedAnswer::Pending,
         ));
-        let flow_ui = Arc::clone(&ui);
+        let (listening_tx, listening) = tokio::sync::oneshot::channel();
         let flow = {
             let flow_http = Arc::clone(&http);
+            let flow_ui = Arc::clone(&ui);
             tokio::spawn(async move {
-                login_openai_codex(flow_http.as_ref(), flow_ui.as_ref(), DEFAULT_ORIGINATOR).await
+                login_with_callback(
+                    flow_http.as_ref(),
+                    flow_ui.as_ref(),
+                    DEFAULT_ORIGINATOR,
+                    async move |state: &str| {
+                        let server = CodexCallbackServer::bind("127.0.0.1", 0, state)
+                            .await
+                            .expect("a free loopback port binds");
+                        let port = server.port().expect("a bound server carries its port");
+                        let _ = listening_tx.send((port, state.to_string()));
+                        server
+                    },
+                )
+                .await
             })
         };
-        let url = ui.captured_url().await;
-        let state = url::Url::parse(&url)
-            .unwrap()
-            .query_pairs()
-            .find(|(key, _)| key == "state")
-            .map(|(_, value)| value.to_string())
-            .expect("the authorization url carries the state");
-        // A refused connect here is a port stolen after the probe: wait for the listener itself,
-        // bounded by a deadline that fails the test.
-        let deadline = std::time::Instant::now() + Duration::from_secs(1);
-        let mut stream = loop {
-            match tokio::net::TcpStream::connect(("127.0.0.1", 1455)).await {
-                Ok(stream) => break stream,
-                Err(error) => {
-                    assert!(
-                        std::time::Instant::now() < deadline,
-                        "the flow's callback server never listened: {error}"
-                    );
-                    tokio::time::sleep(Duration::from_millis(5)).await;
-                }
-            }
-        };
+        let (port, state) = listening
+            .await
+            .expect("the flow starts its callback server");
+        let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .expect("the bound callback server accepts the redirect");
         stream
             .write_all(
                 format!("GET /auth/callback?code=live-code&state={state} HTTP/1.1\r\nHost: localhost\r\n\r\n")
