@@ -1,12 +1,13 @@
 //! The headless mocks' wire2 bridge greets a client as the runtime daemon does: its `welcome` is
 //! the first frame the client reads, whenever the scenario writes its `daemon_hello`. The TUI's
 //! handshake refuses a reply that comes before the welcome, and a refused first connection used
-//! up the one connection a scenario serves, so its retries found the socket closed.
+//! up the one connection a scenario serves, so its retries found the socket closed. A client that
+//! hangs up before its reply ends the scenario's requests, never its writes.
 #![cfg(unix)]
 
 mod support;
 
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
@@ -85,4 +86,53 @@ fn the_welcome_comes_first_whenever_the_scenario_says_hello() {
             }),
         ]
     );
+}
+
+/// A reply the scenario writes after the client hung up goes nowhere: the TUI's exit bounds its
+/// detach and stats reads and leaves without their replies, so a scenario a loaded machine held
+/// off answers a client that is gone. The scenario reads the end of its requests first, then
+/// writes the late reply, which must not fail its serve loop with a broken pipe.
+#[test]
+fn a_reply_after_the_client_hung_up_goes_nowhere() {
+    let dir = tempfile::TempDir::new().expect("temp dir");
+    let socket = dir.path().join("hangup.sock");
+    let listener = UnixListener::bind(&socket).expect("bind the mock socket");
+    let mut client = UnixStream::connect(&socket).expect("connect the client");
+    let (scenario, _) = listener.accept().expect("accept the client");
+    let request = pa_tui::wire2_request_frames(
+        "stats".to_string(),
+        pa_types::daemon::DaemonCommand::GetSessionStats {
+            id: None,
+            active_session_id: "s1".to_string(),
+            rest: serde_json::Map::default(),
+        },
+    )
+    .expect("the stats read has a wire2 form");
+    let hello =
+        json!({ "type": "hello", "version": pa_types::wire2::WIRE2_VERSION, "client": "test" });
+    for frame in std::iter::once(hello).chain(
+        request
+            .iter()
+            .map(|frame| serde_json::to_value(frame).expect("a client frame serializes")),
+    ) {
+        let bytes = encode_private_frame(&frame, &[], DEFAULT_PRIVATE_FRAME_LIMITS)
+            .expect("encode a client frame");
+        client.write_all(&bytes).expect("write a client frame");
+    }
+    let mut writer = scenario.try_clone().expect("clone the scenario stream");
+    let mut reader = BufReader::new(scenario);
+    let mut line = String::new();
+    reader
+        .read_line(&mut line)
+        .expect("read the forwarded request");
+    let forwarded: Value = serde_json::from_str(&line).expect("a forwarded request");
+    assert_eq!(forwarded["command"]["type"], json!("get_session_stats"));
+    drop(client);
+    line.clear();
+    assert_eq!(
+        reader.read_line(&mut line).expect("read the requests' end"),
+        0,
+        "the client's hang-up ends the scenario's requests"
+    );
+    write_json(&mut writer, &support::session_stats_response("stats"));
 }

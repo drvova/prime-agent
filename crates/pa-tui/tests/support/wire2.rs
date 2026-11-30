@@ -23,7 +23,10 @@
 //!   `runtime/roster`, and the rest of `wire2_compat`'s topic table) to the subscription that
 //!   follows its topic; one nothing follows is dropped, as the runtime's live topics drop it.
 //!   `session_binding` has no wire2 form (a wire2 session keeps its id) and is dropped.
-//! - **End.** Either side's end ends the other's.
+//! - **End.** The scenario's end ends the client's connection. The client's end ends the
+//!   scenario's requests (its reads see the end) while what the scenario still writes is read and
+//!   dropped: the TUI's exit bounds its detach and stats reads and leaves without their replies,
+//!   and a reply written after that goes nowhere, as a daemon's to a client that hung up.
 
 use std::collections::{HashMap, HashSet};
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -160,17 +163,24 @@ impl Bridge {
         let inbound = Arc::clone(&bridge);
         std::thread::spawn(move || {
             inbound.pump_client(client_reader);
-            inbound.end();
+            inbound.client_ended();
         });
         std::thread::spawn(move || {
             bridge.pump_scenario(scenario_reader);
-            bridge.end();
+            bridge.scenario_ended();
         });
         Ok(())
     }
 
-    /// Either side ended: so does the other.
-    fn end(&self) {
+    /// The client hung up: the scenario reads the end of its requests, and the scenario pump
+    /// keeps draining what it still writes until it hangs up too.
+    fn client_ended(&self) {
+        let _ = lock(&self.client).shutdown(Shutdown::Both);
+        let _ = lock(&self.scenario).shutdown(Shutdown::Write);
+    }
+
+    /// The scenario hung up: so does the client's connection.
+    fn scenario_ended(&self) {
         let _ = lock(&self.client).shutdown(Shutdown::Both);
         let _ = lock(&self.scenario).shutdown(Shutdown::Both);
     }

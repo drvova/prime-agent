@@ -1847,7 +1847,15 @@ async fn run_interactive_surface(
                 }
             } => {
                 quiet_tick_deadline = None;
-                session.materialize_editor_autocomplete(&mut view);
+                // The window closes only on quiet the loop observed: an input already queued is
+                // the rest of the same burst, however late this select ran. A loop the scheduler
+                // held past the deadline finds this arm ready beside keys still on the channel,
+                // or (headless, one step per iteration) still at the head of `pending`, and must
+                // not open a dropdown whose Enter then completes the typed command instead of
+                // submitting it. The queued keys apply first and restart the window.
+                if ui_rx.is_empty() && !burst_continues(pending.front()) {
+                    session.materialize_editor_autocomplete(&mut view);
+                }
                 session.selection_auto_scroll_tick(&mut view);
                 session.continue_transcript_search(&mut view);
             }

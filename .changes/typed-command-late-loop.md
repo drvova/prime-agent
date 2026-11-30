@@ -1,0 +1,1 @@
+- Fixed a slash command typed with its Enter on a busy machine completing into its arguments instead of running.
