@@ -1029,3 +1029,69 @@ async fn a_stalled_reply_is_continued_behind_its_guidance_up_to_the_cap() {
     assert_eq!(message, text_reply("Next, I'll rerun the tests."));
     assert_eq!(events.lock().unwrap().clone(), Vec::new());
 }
+
+/// A stream that dropped inside a reply's text is continued twice in a row, and the third drop in
+/// a row is retried under the policy; a drop that cut a tool call is retried at once.
+#[tokio::test]
+async fn a_text_stream_drop_is_continued_up_to_the_cap_and_a_tool_call_drop_is_retried() {
+    let text_drop = || AssistantMessage {
+        content: vec![AssistantContent::Text(TextContent {
+            text: "The first half".to_string(),
+            text_signature: None,
+        })],
+        ..stream_drop_message()
+    };
+    let call_drop = || AssistantMessage {
+        content: vec![
+            AssistantContent::Text(TextContent {
+                text: "Running it.".to_string(),
+                text_signature: None,
+            }),
+            AssistantContent::ToolCall(pa_agent::types::ToolCall {
+                id: "c1".to_string(),
+                name: "eval".to_string(),
+                arguments: serde_json::json!({ "code": "(bash \"ma" }),
+                thought_signature: None,
+            }),
+        ],
+        ..stream_drop_message()
+    };
+    let mut seen = Vec::new();
+    for replies in [
+        vec![text_drop(), text_drop(), text_drop(), ok_message()],
+        vec![call_drop(), ok_message()],
+    ] {
+        let replies = Mutex::new(replies);
+        let attempts = Mutex::new(Vec::new());
+        let message = run_turn_with_auto_retry(
+            &fast_policy(),
+            0,
+            None,
+            |attempt| {
+                attempts.lock().unwrap().push(attempt);
+                let reply = replies.lock().unwrap().remove(0);
+                async move { Ok(reply) }
+            },
+            |_| async { Ok(()) },
+            |_| async { true },
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(message, ok_message());
+        seen.push(attempts.into_inner().unwrap());
+    }
+    assert_eq!(
+        seen,
+        vec![
+            vec![
+                TurnAttempt::First,
+                TurnAttempt::ContinueAfterStreamDrop,
+                TurnAttempt::ContinueAfterStreamDrop,
+                TurnAttempt::Retry,
+            ],
+            vec![TurnAttempt::First, TurnAttempt::Retry],
+        ]
+    );
+}

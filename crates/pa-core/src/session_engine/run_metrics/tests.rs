@@ -111,6 +111,7 @@ fn a_scripted_run_folds_into_its_metrics() {
             subagent_spawns: Some(1),
             output_limit_continuations: 0,
             stalled_reply_recoveries: 0,
+            stream_drop_continuations: 0,
             compactions: vec![CompactionPoint {
                 context_fraction: Some(5_730.0 / 1_000_000.0),
             }],
@@ -192,6 +193,7 @@ fn a_session_file_yields_the_metrics_of_each_run() {
                 subagent_spawns: None,
                 output_limit_continuations: 0,
                 stalled_reply_recoveries: 0,
+                stream_drop_continuations: 0,
                 compactions: vec![CompactionPoint {
                     context_fraction: Some(6_040.0 / 1_000_000.0),
                 }],
@@ -218,6 +220,7 @@ fn a_session_file_yields_the_metrics_of_each_run() {
                 subagent_spawns: None,
                 output_limit_continuations: 1,
                 stalled_reply_recoveries: 0,
+                stream_drop_continuations: 0,
                 compactions: Vec::new(),
                 end_reason: TurnEndReason::Empty,
                 wall_ms: 5_000,

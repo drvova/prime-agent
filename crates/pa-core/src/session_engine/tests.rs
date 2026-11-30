@@ -1560,3 +1560,90 @@ async fn a_reply_cut_off_at_the_output_limit_continues_with_a_guiding_message() 
         )
     );
 }
+
+/// A reply whose stream dropped inside its text is not generated again: the next request carries
+/// the cut text as a settled reply (its unfinished thinking and its failure gone) and one guiding
+/// user-role message, and the run's answer is the continuation's.
+#[tokio::test]
+async fn a_reply_cut_by_a_dropped_stream_continues_from_its_text() {
+    use pa_agent::scripted::{ScriptStep, ScriptedTurn};
+    use pa_agent::stream::AssistantMessageEvent;
+    use pa_agent::types::{AssistantContent, Message, StopReason, TextContent};
+    let provider = Arc::new(ScriptedProvider::new(test_model()));
+    let mut dropped = cut_off_reply("The first half of the ans");
+    dropped.content.insert(
+        0,
+        AssistantContent::Thinking(pa_agent::types::ThinkingContent {
+            thinking: "the answer has two halves".to_string(),
+            thinking_signature: None,
+            redacted: None,
+        }),
+    );
+    dropped.stop_reason = StopReason::Error;
+    dropped.error_message = Some(
+        "Provider dropped the response stream (stream_drop): the stream ended inside a text block before the stop signal"
+            .to_string(),
+    );
+    dropped.diagnostics = Some(vec![pa_agent::types::AssistantMessageDiagnostic {
+        kind: "provider_stream_failure".to_string(),
+        timestamp: 1,
+        error: None,
+        details: Some(serde_json::json!({ "kind": "stream_drop" })),
+    }]);
+    let mut partial = dropped.clone();
+    partial.content.clear();
+    provider.push_turn(ScriptedTurn::Events(vec![
+        ScriptStep::Event(Box::new(AssistantMessageEvent::Start { partial })),
+        ScriptStep::Event(Box::new(AssistantMessageEvent::Error {
+            reason: StopReason::Error,
+            error: dropped,
+        })),
+    ]));
+    provider.push_text_turn("wer, and the second half.");
+    let (session, _tmp) = digest_session(Arc::clone(&provider)).await;
+    let events = std::sync::Mutex::new(Vec::new());
+    session
+        .prompt_with_auto_retry(
+            "explain",
+            Vec::new(),
+            &crate::session_engine::provider_retry::DEFAULT_PROVIDER_RETRY_POLICY,
+            1000,
+            |event| {
+                events.lock().unwrap().push(event);
+                std::future::ready(Ok(()))
+            },
+        )
+        .await
+        .unwrap();
+
+    let calls = provider.calls();
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    let first = &calls[0].messages;
+    let (kept, added) = calls[1].messages.split_at(first.len());
+    assert_eq!(kept, &first[..]);
+    let mut added = added.to_vec();
+    if let Some(Message::User(guide)) = added.last_mut() {
+        guide.timestamp = 0;
+    }
+    let settled = pa_agent::types::AssistantMessage {
+        stop_reason: StopReason::Stop,
+        ..cut_off_reply("The first half of the ans")
+    };
+    assert_eq!(
+        added,
+        vec![
+            Message::Assistant(settled),
+            Message::User(pa_agent::types::UserMessage {
+                content: pa_agent::types::UserContent::Parts(vec![
+                    pa_agent::types::UserPart::Text(TextContent {
+                        text: crate::session_engine::messages::STREAM_DROP_CONTINUATION_TEXT
+                            .to_string(),
+                        text_signature: None,
+                    })
+                ]),
+                timestamp: 0,
+            }),
+        ]
+    );
+    assert_eq!(events.into_inner().unwrap(), Vec::new(), "no retry episode");
+}
