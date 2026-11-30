@@ -24,12 +24,17 @@ pub(crate) fn editor_command() -> Option<String> {
 /// The temp file is removed on every path past a successful create: we
 /// created it, we remove it.
 pub(crate) async fn edit(command: &str, text: &str) -> Result<Option<String>> {
-    let millis = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or_default(|since| since.as_millis());
     // The name shows in the user's editor buffer; the TS `pi-editor-*`
-    // form is scrubbed per the branding rule (a deliberate deviation).
-    let path = std::env::temp_dir().join(format!("prime-agent-editor-{millis}.md"));
+    // form is scrubbed per the branding rule (a deliberate deviation). The
+    // pid and the per-process draft number make the name the draft's own: a
+    // millisecond stamp alone collided with another instance's draft opened
+    // in the same millisecond, and the exclusive create below then failed.
+    static DRAFTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let draft = DRAFTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let path = std::env::temp_dir().join(format!(
+        "prime-agent-editor-{}-{draft}.md",
+        std::process::id()
+    ));
     // O_EXCL (`create_new`): the draft never follows or truncates a
     // pre-planted path or symlink, and 0600 keeps the prompt draft
     // owner-only in the shared temp dir. A pre-existing path fails the create
@@ -84,4 +89,37 @@ pub(crate) async fn edit(command: &str, text: &str) -> Result<Option<String>> {
     };
     let _ = std::fs::remove_file(&path);
     outcome
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    /// Drafts opened at once each get their own temp file: a millisecond stamp gave drafts
+    /// started in the same millisecond one name, and every one after the first failed its
+    /// exclusive create with `File exists`.
+    #[tokio::test]
+    async fn drafts_opened_at_once_each_get_their_own_file() {
+        const DRAFTS: usize = 16;
+        let dir = tempfile::TempDir::new().expect("temp dir");
+        let editor = dir.path().join("editor.sh");
+        std::fs::write(&editor, "#!/bin/sh\nprintf 'saved\\n' > \"$1\"\n").expect("editor script");
+        std::fs::set_permissions(&editor, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod editor script");
+        let command = editor.to_str().expect("utf-8 editor path").to_string();
+        let mut drafts = tokio::task::JoinSet::new();
+        for draft in 0..DRAFTS {
+            let command = command.clone();
+            drafts.spawn(async move { super::edit(&command, &format!("draft {draft}")).await });
+        }
+        let mut saved = Vec::new();
+        while let Some(outcome) = drafts.join_next().await {
+            saved.push(
+                outcome
+                    .expect("the draft task")
+                    .map_err(|error| format!("{error:#}")),
+            );
+        }
+        assert_eq!(saved, vec![Ok(Some("saved".to_string())); DRAFTS]);
+    }
 }
