@@ -1048,18 +1048,25 @@ mod tests {
     }
 
     /// Background discovery never holds a request: with the probe stuck on an endpoint that
-    /// accepts and never answers, a request on another endpoint still completes.
+    /// accepts and never answers, a request on another endpoint completes while the probe still
+    /// holds that connection.
     #[tokio::test]
     async fn a_hanging_probe_never_delays_a_request() {
+        // A hang guard only, never a measure: the property is the probe's connection still
+        // being held when the reply lands.
+        const HANG_GUARD: Duration = Duration::from_secs(60);
         let hanging = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let hanging_port = hanging.local_addr().unwrap().port();
         let (accepted_tx, accepted_rx) = tokio::sync::oneshot::channel();
+        let (let_go_tx, mut let_go_rx) = tokio::sync::oneshot::channel();
         tokio::spawn(async move {
-            let (socket, _) = hanging.accept().await.unwrap();
+            let (mut socket, _) = hanging.accept().await.unwrap();
             let _ = accepted_tx.send(());
-            // Hold the socket open without answering.
-            std::future::pending::<()>().await;
-            drop(socket);
+            // Hold the socket open without answering, until the probe lets go of it (its
+            // request read ends: the probe gave up and closed the connection).
+            let mut request = Vec::new();
+            let _ = socket.read_to_end(&mut request).await;
+            let _ = let_go_tx.send(());
         });
         crate::providers::responses_websocket::discover_endpoints(
             vec![crate::providers::responses_websocket::DiscoveryTarget {
@@ -1070,12 +1077,13 @@ mod tests {
             }],
             crate::utils::prewarm::NetworkMode::Online,
         );
-        accepted_rx
+        tokio::time::timeout(HANG_GUARD, accepted_rx)
             .await
-            .expect("the probe reached the hanging endpoint");
+            .expect("the probe reached the hanging endpoint (hang guard)")
+            .expect("the hanging endpoint accepted");
         let endpoint = spawn_endpoint(vec![], vec![response_events("resp_1", "Hello")]).await;
         let reply = tokio::time::timeout(
-            Duration::from_secs(2),
+            HANG_GUARD,
             run(
                 &model(&endpoint.base_url),
                 &first_turn(),
@@ -1083,7 +1091,17 @@ mod tests {
             ),
         )
         .await
-        .expect("the request completes while the probe hangs");
-        assert_eq!(text(&reply), Some("Hello".to_string()));
+        .expect("the request never completed (hang guard)");
+        assert_eq!(
+            (
+                text(&reply),
+                matches!(
+                    let_go_rx.try_recv(),
+                    Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+                )
+            ),
+            (Some("Hello".to_string()), true),
+            "the request completed only after the probe let go of the hanging endpoint"
+        );
     }
 }

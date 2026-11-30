@@ -131,25 +131,59 @@ async fn the_next_session_starts_with_the_stored_card_and_learned_commands() {
 }
 
 /// A stored card the disk never delivers (a hung mount) never holds the
-/// session start: the load gives up at its budget and the session has no card.
+/// session start: the load gives up at its budget, while the read is still
+/// held, and the session has no card.
 #[cfg(unix)]
-#[tokio::test]
-async fn a_hanging_store_never_holds_the_session_start() {
+#[test]
+fn a_hanging_store_never_holds_the_session_start() {
+    use std::os::unix::fs::OpenOptionsExt as _;
+    // A hang guard only, never a measure: the load's own budget is 50 ms.
+    const HANG_GUARD: Duration = Duration::from_secs(60);
+
     let agent = tempfile::tempdir().expect("agent dir");
     let store = agent.path().join("card.json");
+    // Opening a FIFO for reading blocks until a writer opens it: the store's
+    // read is held there until this test opens one.
     nix::unistd::mkfifo(&store, nix::sys::stat::Mode::S_IRWXU).expect("fifo");
     let card = card_over(agent.path(), &store);
-    let started = std::time::Instant::now();
-    tokio::time::timeout(Duration::from_secs(5), card.load(super::LOAD_BUDGET))
-        .await
-        .expect("the load returned at its budget");
-    assert_eq!(
-        (
-            started.elapsed() < Duration::from_secs(2),
-            card.render(None)
-        ),
-        (true, None)
-    );
-    // Release the blocked reader so the test's blocking thread ends.
-    let _ = std::fs::OpenOptions::new().write(true).open(&store);
+
+    // On its own thread and runtime, so a load that waited on the read fails
+    // this test instead of hanging it (that thread is left to the process
+    // exit). The runtime lives until the test lets it go, so the blocking
+    // read it started is not dropped unstarted.
+    let (loaded, on_loaded) = std::sync::mpsc::channel();
+    let (release, on_release) = std::sync::mpsc::channel::<()>();
+    let loading = card.clone();
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        runtime.block_on(loading.load(super::LOAD_BUDGET));
+        let _ = loaded.send(());
+        let _ = on_release.recv();
+    });
+    on_loaded
+        .recv_timeout(HANG_GUARD)
+        .expect("the session start waited on the hung store");
+
+    // The read was held all along: it reaches the FIFO (a writer may open it
+    // without blocking only while a reader waits there), and nothing opened a
+    // writer before the load returned. Closing this writer ends the read at
+    // EOF, before the load's runtime goes.
+    let deadline = std::time::Instant::now() + HANG_GUARD;
+    while std::fs::OpenOptions::new()
+        .write(true)
+        .custom_flags(nix::libc::O_NONBLOCK)
+        .open(&store)
+        .is_err()
+    {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the load never read the store"
+        );
+        std::thread::yield_now();
+    }
+    drop(release);
+    assert_eq!(card.render(None), None);
 }
