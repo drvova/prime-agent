@@ -17,11 +17,13 @@ deny:
 # Windows cfg-hygiene gate: cross-target check +
 # clippy at -D warnings for every crate and test, the local mirror of the
 # ci.yml windows-cross job (.github/workflows/ci.yml). Fails loudly when the
-# target is missing instead of silently skipping the gate.
+# target is missing instead of silently skipping the gate. Both Windows gates
+# type-check only, so pa-chez skips its Chez Scheme build there and links
+# nothing (PA_CHEZ_CHECK_ONLY, crates/pa-chez/README.md).
 windows-cross:
 	@rustup target list --installed | grep -q x86_64-pc-windows-gnu || { echo "x86_64-pc-windows-gnu target not installed (rustup target add x86_64-pc-windows-gnu)"; exit 1; }
-	cargo check --workspace --target x86_64-pc-windows-gnu --all-targets
-	cargo clippy --workspace --target x86_64-pc-windows-gnu --all-targets -- -D warnings
+	PA_CHEZ_CHECK_ONLY=1 cargo check --workspace --target x86_64-pc-windows-gnu --all-targets
+	PA_CHEZ_CHECK_ONLY=1 cargo clippy --workspace --target x86_64-pc-windows-gnu --all-targets -- -D warnings
 
 # Windows MSVC cross-check: the release target's own triple (release.yml's
 # build-windows job builds x86_64-pc-windows-msvc natively on windows-2022;
@@ -34,7 +36,7 @@ windows-cross:
 windows-msvc-cross:
 	@rustup target list --installed | grep -q x86_64-pc-windows-msvc || { echo "x86_64-pc-windows-msvc target not installed (rustup target add x86_64-pc-windows-msvc)"; exit 1; }
 	@command -v cargo-xwin >/dev/null 2>&1 || { echo "cargo-xwin not installed (cargo install cargo-xwin --locked; it provisions the MSVC CRT + expects clang-cl/llvm-lib on PATH)"; exit 1; }
-	cargo xwin check --workspace --target x86_64-pc-windows-msvc --all-targets
+	PA_CHEZ_CHECK_ONLY=1 cargo xwin check --workspace --target x86_64-pc-windows-msvc --all-targets
 
 # Lints every workflow file (.github/workflows/ is the one home for
 # workflow files).

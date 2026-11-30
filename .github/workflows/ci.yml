@@ -259,6 +259,11 @@ jobs:
           # Red gates cache too: an iterating PR keeps its dependency set
           # warm instead of paying a cold rebuild per fix push.
           cache-on-failure: true
+      # pa-chez's build script builds Chez Scheme into this cache when the
+      # entry is missing (about 5 minutes); the push wave saves it below.
+      - name: Restore the Chez Scheme build (pa-chez)
+        id: chez
+        uses: ./.github/actions/restore-chez-build
       # --locked everywhere: the lockfile is committed, so a PR that changes
       # Cargo.toml without its lockfile in the same push fails here instead
       # of in a teammate's local build.
@@ -270,6 +275,12 @@ jobs:
         run: cargo check --workspace --all-targets --locked
       - name: Clippy (workspace, all targets, deny warnings)
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Save the Chez Scheme build (pa-chez)
+        if: github.event_name == 'push' && steps.chez.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ steps.chez.outputs.path }}
+          key: ${{ steps.chez.outputs.key }}
 
   # The test suite, sharded per the SHARD_COUNT knob above: each shard runs
   # the test binaries whose stable crc32 hash lands in its slice
@@ -318,6 +329,10 @@ jobs:
           # ref, and PR-ref entries are the eviction pressure on the
           # release-build caches.
           save-if: ${{ github.event_name == 'push' }}
+      # pa-chez's tests link Chez Scheme; the check job's push wave saves
+      # the build this restores.
+      - name: Restore the Chez Scheme build (pa-chez)
+        uses: ./.github/actions/restore-chez-build
       # The wave's selection, resolved once per leg before anything builds:
       # the narrowed selection's unit list decides whether the bins build
       # below has any work to do (an empty selection runs no units and needs
@@ -529,8 +544,14 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
           key: windows-cross
+      # A type-check lane: pa-chez does not cross-build Chez Scheme here and
+      # links nothing (PA_CHEZ_CHECK_ONLY, crates/pa-chez/README.md).
       - run: cargo check --locked --workspace --target x86_64-pc-windows-gnu --all-targets
+        env:
+          PA_CHEZ_CHECK_ONLY: "1"
       - run: cargo clippy --locked --workspace --target x86_64-pc-windows-gnu --all-targets -- -D warnings
+        env:
+          PA_CHEZ_CHECK_ONLY: "1"
 
   deny:
     name: deny (cargo-deny advisories + licenses)

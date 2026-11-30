@@ -1,0 +1,42 @@
+name: Restore the Chez Scheme build
+description: >-
+  Point pa-chez's build script at a Chez Scheme build cache (PA_CHEZ_CACHE_DIR) and restore it
+  from the Actions cache, keyed by the Chez version, the Rust target and the vendored tree, so a
+  job does not rebuild Chez (about 5 minutes) when nothing it is built from changed.
+inputs:
+  target:
+    description: The Rust target pa-chez is built for.
+    default: x86_64-unknown-linux-gnu
+outputs:
+  cache-hit:
+    description: Whether the cache held this key.
+    value: ${{ steps.restore.outputs.cache-hit }}
+  key:
+    description: The cache key, for a later save step.
+    value: ${{ steps.key.outputs.key }}
+  path:
+    description: The cache directory.
+    value: ${{ steps.key.outputs.path }}
+runs:
+  using: composite
+  steps:
+    - name: Name the Chez Scheme build cache
+      id: key
+      shell: bash
+      env:
+        TARGET: ${{ inputs.target }}
+        SOURCES: ${{ hashFiles('vendor/chez-scheme/MANIFEST.sha256', 'crates/pa-chez/build.rs') }}
+      run: |
+        set -euo pipefail
+        path="${RUNNER_TEMP}/pa-chez-cache"
+        echo "PA_CHEZ_CACHE_DIR=${path}" >> "${GITHUB_ENV}"
+        echo "path=${path}" >> "${GITHUB_OUTPUT}"
+        # The Chez version is in the key so a bump never restores the old build's entry
+        # (build.rs names its entries by version, target and manifest digest as well).
+        echo "key=pa-chez-chez-10.4.1-${TARGET}-${SOURCES}" >> "${GITHUB_OUTPUT}"
+    - name: Restore the Chez Scheme build cache
+      id: restore
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: ${{ steps.key.outputs.path }}
+        key: ${{ steps.key.outputs.key }}
