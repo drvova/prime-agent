@@ -1,7 +1,8 @@
 //! The session-event stream on the runtime daemon (phase 8b-2): a session's
 //! `agent/<id>/stream` carries the old daemon's `session_event` payloads,
 //! each numbered with the session's own `meta.sequence`, which
-//! `session.snapshot` reports as `lastEventSequence`.
+//! `session.snapshot` reports as `lastEventSequence`; the attach window and
+//! the pages beside it are the session engine's rows.
 
 use serde_json::{json, Value};
 
@@ -300,5 +301,85 @@ async fn a_model_call_that_fails_to_start_streams_its_error_row() {
         vec![(json!("error"), true)],
         "one settled failed reply naming the failure: {:?}",
         session.payloads("stream")
+    );
+}
+
+/// The user and assistant texts of `messages` (wire messages), in order.
+fn message_texts(messages: &Value) -> Vec<(String, String)> {
+    messages
+        .as_array()
+        .expect("messages")
+        .iter()
+        .filter(|message| message["role"] == "user" || message["role"] == "assistant")
+        .map(|message| {
+            let text = match &message["content"] {
+                Value::String(text) => text.clone(),
+                Value::Array(blocks) => blocks
+                    .iter()
+                    .find_map(|block| block["text"].as_str())
+                    .unwrap_or_default()
+                    .to_string(),
+                _ => String::new(),
+            };
+            (
+                message["role"].as_str().unwrap_or_default().to_string(),
+                text,
+            )
+        })
+        .collect()
+}
+
+/// An open session's attach window and its transcript pages are its engine's
+/// rows, never a read of the stored transcript: with the stored copy changed
+/// behind the session (the file store, so the test can change it), both still
+/// serve the rows the session holds.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_open_session_attaches_and_pages_from_its_engine_not_the_stored_transcript() {
+    let bed = Bed::new();
+    let cwd = bed.dir.path().join("work");
+    std::fs::create_dir_all(&cwd).unwrap();
+    std::fs::write(
+        bed.agent_dir().join("settings.json"),
+        json!({ "transcriptStore": "file" }).to_string(),
+    )
+    .unwrap();
+    let _daemon = bed.runtime_daemon(&json!({ "responses": ["first answer"] }));
+    let mut session = Attached::open(&bed, &cwd).await;
+    let prompt = session.publish("say something", None).await;
+    session.done(&prompt["task"]).await;
+    let state = session
+        .query_with("session.snapshot", json!({ "shape": "state" }))
+        .await;
+    let file = std::path::PathBuf::from(state["sessionFile"].as_str().expect("a session file"));
+    let stored = std::fs::read_to_string(&file).unwrap();
+    assert!(
+        stored.contains("say something"),
+        "the stored turn: {stored}"
+    );
+    std::fs::write(&file, stored.replace("say something", "said elsewhere")).unwrap();
+
+    let capabilities = json!(["attach_snapshot", "event_sequence", "windowed_snapshot"]);
+    let attach = session
+        .query_with(
+            "session.snapshot",
+            json!({ "shape": "attach", "capabilities": capabilities }),
+        )
+        .await;
+    let page = session
+        .query_with(
+            "transcript.page",
+            json!({ "shape": "messages", "page": { "from": "end", "limit": 10 } }),
+        )
+        .await;
+    let held = vec![
+        ("user".to_string(), "say something".to_string()),
+        ("assistant".to_string(), "first answer".to_string()),
+    ];
+    assert_eq!(
+        (
+            message_texts(&attach["snapshot"]["messages"]),
+            message_texts(&page["messages"])
+        ),
+        (held.clone(), held)
     );
 }

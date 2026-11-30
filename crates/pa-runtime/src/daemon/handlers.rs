@@ -95,8 +95,9 @@ pub(super) struct RuntimeHandlers<B: SessionBuilder> {
     branch_summaries: tree::BranchSummaries,
     /// The side runs (`/btw`, `/better`) of the open sessions.
     side_runs: side_runs::SessionSideRuns,
-    /// The transcript the last attach or page read built, which the next
-    /// page of the same transcript reads again.
+    /// The stored transcript the last page of a saved session read, which
+    /// the next page of the same transcript reads again (an open session's
+    /// pages are its engine's).
     transcripts: Arc<attach::TranscriptCache>,
     /// The sessions' compositions of their old summary, one for every read
     /// that arrived before it began (`handlers/composition.rs`).
@@ -614,14 +615,19 @@ impl<B: SessionBuilder> Handlers for RuntimeHandlers<B> {
 /// repairing anything; an open session's transcript before its first row is
 /// written has none.
 fn transcript_rows(path: &Path, open: bool) -> anyhow::Result<Vec<Value>> {
+    transcript_entries(path, open)?
+        .iter()
+        .map(|entry: &FileEntry| serde_json::to_value(entry).map_err(anyhow::Error::from))
+        .collect()
+}
+
+/// [`transcript_rows`] as the entries they serialize.
+fn transcript_entries(path: &Path, open: bool) -> anyhow::Result<Vec<FileEntry>> {
     if !store().exists(path) {
         anyhow::ensure!(open, "no session at {}", path.display());
         return Ok(Vec::new());
     }
-    load_entries_from_file(path, false)
-        .iter()
-        .map(|entry: &FileEntry| serde_json::to_value(entry).map_err(anyhow::Error::from))
-        .collect()
+    Ok(load_entries_from_file(path, false))
 }
 
 /// The session's last fault, as its transcript kept it (the fault rows its

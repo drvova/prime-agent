@@ -28,7 +28,8 @@
 //!   prompt's cancel, the settled wait, the model and level, and the
 //!   subagent roster: [`acp_calls`].
 //! - The old daemon's session-event payloads on the stream, numbered
-//!   (phase 8b-2), and the queue view on it (phase 8b-3): [`stream`].
+//!   (phase 8b-2), the queue view on it (phase 8b-3), and an open session's
+//!   attach and pages served from its engine: [`stream`].
 //! - pa-tui's five inbound goldens replayed through `wire2_compat`
 //!   (phase 8b-3), their replies (8c-1) and the agents view's feeds (8c-2):
 //!   [`goldens`].

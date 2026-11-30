@@ -29,8 +29,12 @@
 //!   An anchor or a `historyLeafId` off the active branch is the old
 //!   refusal, "History branch changed".
 //!
-//! The rows come from the transcript as stored and the active branch from
-//! the session's leaf, so a read never waits on a running turn. What the old
+//! An open session's rows are the ones its engine's session manager holds,
+//! which are the transcript as stored (it opened them from the store and
+//! writes each row there as it appends it), so the stored copy is not read
+//! and parsed again; a saved session's are read from the store. The active
+//! branch runs from the session's leaf, and a read never waits on a running
+//! turn. What the old
 //! summary took from its worker process is the daemon's here: `workerPid` is
 //! the daemon's pid (sessions run in it) and `workerState` is `ready`; a
 //! worker instance id, a model fallback notice and a roster-delta counter
@@ -49,11 +53,12 @@ use pa_core::session::display_transcript::{
 use pa_core::session::store::{store, TranscriptGeneration};
 use pa_core::settings::QueueModeSetting;
 use pa_types::daemon::{DaemonResumeCursor, TranscriptPage};
+use pa_types::session::FileEntry;
 use serde_json::{json, Map, Value};
 
 use super::composition::{Composition, Need};
-use super::{transcript_rows, RuntimeHandlers};
-use crate::session::SessionBuilder;
+use super::{transcript_entries, RuntimeHandlers};
+use crate::session::{LiveEngine, SessionBuilder};
 
 /// The display rows a windowed attach carries (the old worker's
 /// `ATTACH_TAIL_MESSAGE_BUDGET`).
@@ -72,6 +77,24 @@ struct BranchRow {
 }
 
 impl BranchRow {
+    /// The stored row `entry` (not a header) as a branch row.
+    fn of(entry: &FileEntry) -> anyhow::Result<Self> {
+        let mut fields = serde_json::to_value(entry)?;
+        let member = |key: &str| fields[key].as_str().unwrap_or_default().to_string();
+        let (kind, id, timestamp) = (member("type"), member("id"), member("timestamp"));
+        if let Some(object) = fields.as_object_mut() {
+            for key in ["type", "id", "parentId", "timestamp"] {
+                object.remove(key);
+            }
+        }
+        Ok(BranchRow {
+            kind,
+            id,
+            timestamp,
+            fields,
+        })
+    }
+
     /// The row's wire message, when it carries one (a `custom_message` row
     /// as `role: "custom"`).
     fn message(&self) -> Option<Cow<'_, Value>> {
@@ -110,9 +133,10 @@ fn iso_ms(iso: &str) -> u64 {
 }
 
 /// The last transcript a read built, kept while the store's generation of it
-/// and the leaf it was read through stand. A window's pages read the same
-/// transcript one after another, and each would otherwise read and parse it
-/// whole (the old worker served them from the transcript it kept in memory).
+/// and the leaf it was read through stand. A saved session's pages read the
+/// same transcript one after another, and each would otherwise read and
+/// parse it whole; an open session's are its engine's
+/// ([`Transcript::of_open`]).
 #[derive(Default)]
 pub(super) struct TranscriptCache(Mutex<Option<CachedTranscript>>);
 
@@ -158,13 +182,167 @@ impl TranscriptCache {
     }
 }
 
-/// What the attach reads of the session's transcript: its rows as stored
-/// and the active branch through `leaf`.
+/// What an open session's engine holds of its transcript, taken at once on
+/// its runtime: the session's leaf and, when its session manager holds the
+/// transcript at `path` as stored (a persisted manager of that file), its
+/// entries.
+struct HeldTranscript {
+    leaf: Option<String>,
+    entries: Option<Vec<FileEntry>>,
+}
+
+impl HeldTranscript {
+    /// Takes what `live`'s session manager holds of the transcript at
+    /// `path`, under its lock (a clone: the rows are built off the
+    /// session's runtime).
+    async fn take(live: &LiveEngine, path: &Path) -> anyhow::Result<Self> {
+        let (engine, path) = (Arc::clone(&live.engine), path.to_path_buf());
+        live.runtime
+            .spawn(async move {
+                let persistence = engine.session.shared_persistence();
+                let manager = persistence.lock().await;
+                HeldTranscript {
+                    leaf: manager.get_leaf_id().map(str::to_string),
+                    entries: (manager.is_persisted()
+                        && manager.get_session_file() == Some(path.as_path()))
+                    .then(|| manager.get_all_entries().to_vec()),
+                }
+            })
+            .await
+            .context("the session's runtime ended during the read")
+    }
+}
+
+/// What the attach reads of the session's transcript: what its rows as
+/// stored count, and the active branch through `leaf`.
 pub(super) struct Transcript {
-    rows: Vec<Value>,
-    /// The active branch's rows, root first.
+    /// The transcript's `message` rows (the old store's `message_count`).
+    message_count: usize,
+    /// The text of its first user message that has one (the old summary's
+    /// `firstMessage`).
+    first_message: Option<String>,
+    /// The newest timestamp among [`Self::context_messages`].
+    last_context_ms: Option<u64>,
+    /// The active branch's rows, root first; none for a transcript built for
+    /// a summary ([`Need::Summary`]), which reads only what it counts.
     branch: Vec<BranchRow>,
     leaf: Option<String>,
+}
+
+/// The stored row kinds a [`Transcript`] tells apart before it builds a
+/// row: the header, the conversation messages and the compactions.
+#[derive(Clone, Copy)]
+enum StoredKind {
+    Session,
+    Message,
+    Compaction,
+}
+
+/// Whether `entry` is stored as a row of `kind` (its `type`): its variant's,
+/// or an unmodelled row's own `type`, as the stored row serializes.
+fn stored_as(entry: &FileEntry, kind: StoredKind) -> bool {
+    match entry {
+        FileEntry::Header { .. } => matches!(kind, StoredKind::Session),
+        FileEntry::Message { .. } => matches!(kind, StoredKind::Message),
+        FileEntry::Compaction { .. } => matches!(kind, StoredKind::Compaction),
+        FileEntry::Unknown { rest } => {
+            let name = match kind {
+                StoredKind::Session => "session",
+                StoredKind::Message => "message",
+                StoredKind::Compaction => "compaction",
+            };
+            rest.get("type").and_then(Value::as_str) == Some(name)
+        }
+        FileEntry::ToolStarted { .. }
+        | FileEntry::ToolProgress { .. }
+        | FileEntry::ThinkingLevelChange { .. }
+        | FileEntry::ServiceTierChange { .. }
+        | FileEntry::ModelChange { .. }
+        | FileEntry::BranchSummary { .. }
+        | FileEntry::Custom { .. }
+        | FileEntry::ChildUsageAttributed { .. }
+        | FileEntry::Label { .. }
+        | FileEntry::SessionInfo { .. }
+        | FileEntry::SessionState { .. }
+        | FileEntry::GitState { .. }
+        | FileEntry::CustomMessage { .. } => false,
+    }
+}
+
+/// Where `branch`'s conversation lies: the latest compaction's index with
+/// the rows it retains (from its `firstKeptEntryId`, else none), then the
+/// rows appended after it; without a compaction, the whole branch. The cut
+/// can name bookkeeping, not just a message row.
+fn context_split<T>(
+    branch: &[T],
+    is_compaction: impl Fn(&T) -> bool,
+    id: impl Fn(&T) -> &str,
+    first_kept: impl Fn(&T) -> &str,
+) -> (
+    Option<(usize, std::ops::Range<usize>)>,
+    std::ops::Range<usize>,
+) {
+    let Some(at) = branch.iter().rposition(&is_compaction) else {
+        return (None, 0..branch.len());
+    };
+    let first_kept = first_kept(&branch[at]);
+    let kept_from = branch[..at]
+        .iter()
+        .position(|row| id(row) == first_kept)
+        .unwrap_or(at);
+    (Some((at, kept_from..at)), at + 1..branch.len())
+}
+
+/// The newest timestamp among the conversation messages of the branch
+/// `walked` (root first; the attach's `context_messages`), building only the
+/// rows it reads, from the newest back.
+fn last_context_timestamp_ms(walked: &[&FileEntry]) -> anyhow::Result<Option<u64>> {
+    let timestamp = |entry: &FileEntry| -> anyhow::Result<Option<u64>> {
+        Ok(BranchRow::of(entry)?
+            .message()
+            .and_then(|message| message["timestamp"].as_u64()))
+    };
+    let (compaction, after) = context_split(
+        walked,
+        |entry| stored_as(entry, StoredKind::Compaction),
+        |entry| entry.id().unwrap_or_default(),
+        |entry| match entry {
+            FileEntry::Compaction { payload, .. } => payload.first_kept_entry_id.as_str(),
+            FileEntry::Unknown { rest } => rest
+                .get("firstKeptEntryId")
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
+            FileEntry::Header { .. }
+            | FileEntry::Message { .. }
+            | FileEntry::ToolStarted { .. }
+            | FileEntry::ToolProgress { .. }
+            | FileEntry::ThinkingLevelChange { .. }
+            | FileEntry::ServiceTierChange { .. }
+            | FileEntry::ModelChange { .. }
+            | FileEntry::BranchSummary { .. }
+            | FileEntry::Custom { .. }
+            | FileEntry::ChildUsageAttributed { .. }
+            | FileEntry::Label { .. }
+            | FileEntry::SessionInfo { .. }
+            | FileEntry::SessionState { .. }
+            | FileEntry::GitState { .. }
+            | FileEntry::CustomMessage { .. } => "",
+        },
+    );
+    for entry in walked[after].iter().rev() {
+        if let Some(ms) = timestamp(entry)? {
+            return Ok(Some(ms));
+        }
+    }
+    let Some((at, kept)) = compaction else {
+        return Ok(None);
+    };
+    for entry in walked[kept].iter().rev() {
+        if let Some(ms) = timestamp(entry)? {
+            return Ok(Some(ms));
+        }
+    }
+    Ok(BranchRow::of(walked[at])?.summary(None)["timestamp"].as_u64())
 }
 
 impl Transcript {
@@ -175,45 +353,88 @@ impl Transcript {
         open: bool,
         leaf: Option<String>,
     ) -> anyhow::Result<Self> {
-        let rows = transcript_rows(path, open)?;
+        Self::of_entries(&transcript_entries(path, open)?, leaf, Need::Whole)
+    }
+
+    /// The transcript an open session's engine holds of `path`, read off it
+    /// as [`HeldTranscript`] took it: the rows the store holds are the
+    /// entries the engine's session manager holds (it opened them from the
+    /// store and writes every row it appends there as it appends it), so the
+    /// stored copy is not read and parsed again. A transcript the store
+    /// does not hold yet has no rows, as its read has none; one the manager
+    /// does not hold as stored (another file, or none) is read.
+    fn of_open(
+        cache: &TranscriptCache,
+        path: &Path,
+        held: HeldTranscript,
+        need: Need,
+    ) -> anyhow::Result<Arc<Self>> {
+        match held.entries {
+            Some(entries) if store().exists(path) => {
+                Self::of_entries(&entries, held.leaf, need).map(Arc::new)
+            }
+            _ => cache.read(path, true, held.leaf),
+        }
+    }
+
+    /// The transcript of the stored rows `entries` (the header first), its
+    /// branch run back from `leaf`: only the rows it reads are built as their
+    /// stored form (for [`Need::Summary`], the few its times read).
+    fn of_entries(entries: &[FileEntry], leaf: Option<String>, need: Need) -> anyhow::Result<Self> {
         let leaf = leaf.or_else(|| {
-            rows.last()
-                .filter(|row| row["type"] != "session")
-                .and_then(|row| row["id"].as_str())
+            entries
+                .last()
+                .filter(|entry| !stored_as(entry, StoredKind::Session))
+                .and_then(FileEntry::id)
                 .map(str::to_string)
         });
-        let by_id: std::collections::HashMap<&str, &Value> = rows
+        let by_id: std::collections::HashMap<&str, &FileEntry> = entries
             .iter()
-            .filter_map(|row| Some((row["id"].as_str()?, row)))
+            .filter_map(|entry| Some((entry.id()?, entry)))
             .collect();
-        let mut branch = Vec::new();
+        let mut walked = Vec::new();
         let mut next = leaf.as_deref().and_then(|id| by_id.get(id).copied());
-        while let Some(row) = next {
-            if row["type"] == "session" {
+        while let Some(entry) = next {
+            if stored_as(entry, StoredKind::Session) {
                 break;
             }
-            let mut fields = row.clone();
-            if let Some(object) = fields.as_object_mut() {
-                for key in ["type", "id", "parentId", "timestamp"] {
-                    object.remove(key);
-                }
-            }
-            branch.push(BranchRow {
-                kind: row["type"].as_str().unwrap_or_default().to_string(),
-                id: row["id"].as_str().unwrap_or_default().to_string(),
-                timestamp: row["timestamp"].as_str().unwrap_or_default().to_string(),
-                fields,
-            });
+            walked.push(entry);
             // A cycle in a damaged transcript ends the walk.
-            if branch.len() > rows.len() {
+            if walked.len() > entries.len() {
                 break;
             }
-            next = row["parentId"]
-                .as_str()
-                .and_then(|id| by_id.get(id).copied());
+            next = entry.parent_id().and_then(|id| by_id.get(id).copied());
         }
-        branch.reverse();
-        Ok(Transcript { rows, branch, leaf })
+        walked.reverse();
+        let last_context_ms = last_context_timestamp_ms(&walked)?;
+        let branch = match need {
+            Need::Whole => walked
+                .into_iter()
+                .map(BranchRow::of)
+                .collect::<anyhow::Result<_>>()?,
+            Need::Summary => Vec::new(),
+        };
+        let messages = entries
+            .iter()
+            .filter(|entry| stored_as(entry, StoredKind::Message));
+        // Read in order up to the first user message with text (the first
+        // row after the header, in nearly every session).
+        let mut first_message = None;
+        for entry in messages.clone() {
+            let row = serde_json::to_value(entry)?;
+            let text = message_text(&row["message"]);
+            if row["message"]["role"] == "user" && !text.is_empty() {
+                first_message = Some(text);
+                break;
+            }
+        }
+        Ok(Transcript {
+            message_count: messages.count(),
+            first_message,
+            last_context_ms,
+            branch,
+            leaf,
+        })
     }
 
     /// The branch's conversation, compacted view first (the old store's
@@ -239,42 +460,19 @@ impl Transcript {
         messages
     }
 
-    /// The newest timestamp among [`Self::context_messages`], read without
-    /// building them.
-    fn last_context_timestamp_ms(&self) -> Option<u64> {
-        let timestamp = |row: &BranchRow| {
-            row.message()
-                .and_then(|message| message["timestamp"].as_u64())
-        };
-        let (compaction, after) = self.context_rows();
-        after.iter().rev().find_map(timestamp).or_else(|| {
-            let (compaction, kept) = compaction?;
-            kept.iter()
-                .rev()
-                .find_map(timestamp)
-                .or_else(|| compaction.summary(None)["timestamp"].as_u64())
-        })
-    }
-
     /// The branch's rows that make its conversation: the latest compaction
     /// with the rows it retains (from `firstKeptEntryId`), then the rows
     /// appended after it; without a compaction, the whole branch.
     fn context_rows(&self) -> (Option<(&BranchRow, &[BranchRow])>, &[BranchRow]) {
-        let Some(at) = self.branch.iter().rposition(|row| row.kind == "compaction") else {
-            return (None, &self.branch);
-        };
-        let compaction = &self.branch[at];
-        let first_kept = compaction.fields["firstKeptEntryId"]
-            .as_str()
-            .unwrap_or_default();
-        // The durable cut can name bookkeeping, not just a message row.
-        let kept_from = self.branch[..at]
-            .iter()
-            .position(|row| row.id == first_kept)
-            .unwrap_or(at);
+        let (compaction, after) = context_split(
+            &self.branch,
+            |row| row.kind == "compaction",
+            |row| row.id.as_str(),
+            |row| row.fields["firstKeptEntryId"].as_str().unwrap_or_default(),
+        );
         (
-            Some((compaction, &self.branch[kept_from..at])),
-            &self.branch[at + 1..],
+            compaction.map(|(at, kept)| (&self.branch[at], &self.branch[kept])),
+            &self.branch[after],
         )
     }
 
@@ -287,14 +485,6 @@ impl Transcript {
             .filter(|row| row.kind == "message")
             .find_map(|row| row.fields.get("message").filter(|m| m["role"] == "user"))
             .and_then(prompt_timestamp_ms)
-    }
-
-    /// The transcript's `message` rows (the old store's `message_count`).
-    fn message_count(&self) -> usize {
-        self.rows
-            .iter()
-            .filter(|row| row["type"] == "message")
-            .count()
     }
 }
 
@@ -426,7 +616,6 @@ struct EngineState {
     thinking_level: Value,
     streaming: bool,
     running_tools: bool,
-    leaf: Option<String>,
     session_file: Option<PathBuf>,
     session_name: Option<String>,
     session_dir: PathBuf,
@@ -535,7 +724,8 @@ impl<B: SessionBuilder> RuntimeHandlers<B> {
         let live = self.runtime.built_engine(&id).await?;
         // Everything from here on is read after every read this composition
         // serves arrived.
-        let whole = turn.begin() == Need::Whole;
+        let need = turn.begin();
+        let whole = need == Need::Whole;
         let (lineage, path) = locate()?;
         let engine = std::sync::Arc::clone(&live.engine);
         let read = live
@@ -570,7 +760,6 @@ impl<B: SessionBuilder> RuntimeHandlers<B> {
                     running_tools: agent_state.is_streaming
                         && !agent_state.pending_tool_calls.is_empty(),
                     model: agent_state.model,
-                    leaf: manager.get_leaf_id().map(str::to_string),
                     session_file: manager.get_session_file().map(std::path::Path::to_path_buf),
                     session_name: manager.get_session_name(),
                     session_dir: manager.get_session_dir().to_path_buf(),
@@ -628,16 +817,19 @@ impl<B: SessionBuilder> RuntimeHandlers<B> {
             .any(|child| child["status"] == "running");
         let queued = actions["queuedCount"].as_u64().unwrap_or_default();
         let attached = self.attached.clients_of(&id);
-        // The usage is the catalog's own-usage fold of the transcript (the
-        // old worker's summary read the same fold), with its billing split.
+        // The transcript is the engine's, taken as the read of the stored
+        // copy it stands for was (last, so that the rows are no older than
+        // they were). The usage is the catalog's own-usage fold of the
+        // transcript (the old worker's summary read the same fold), with its
+        // billing split.
+        let held = HeldTranscript::take(&live, &path).await?;
         let (transcript, usage) = {
-            let (path, leaf) = (path.clone(), read.leaf.clone());
+            let path = path.clone();
             let transcripts = Arc::clone(&self.transcripts);
             tokio::task::spawn_blocking(move || {
                 let usage =
                     pa_core::session::catalog::read_session_info(&path).and_then(|info| info.usage);
-                transcripts
-                    .read(&path, true, leaf)
+                Transcript::of_open(&transcripts, &path, held, need)
                     .map(|transcript| (transcript, usage))
             })
             .await
@@ -656,18 +848,13 @@ impl<B: SessionBuilder> RuntimeHandlers<B> {
             .map(pa_core::session::manager::format_iso)
             .or_else(|| created.clone());
         let last_activity_at = transcript
-            .last_context_timestamp_ms()
+            .last_context_ms
             .and_then(|ms| i64::try_from(ms).ok())
             .map(pa_core::session::manager::format_iso)
             .or_else(|| modified.clone())
             .or_else(|| created.clone());
-        let first_message = transcript
-            .rows
-            .iter()
-            .filter(|row| row["type"] == "message" && row["message"]["role"] == "user")
-            .map(|row| message_text(&row["message"]))
-            .find(|text| !text.is_empty());
-        let message_count = transcript.message_count();
+        let first_message = transcript.first_message.clone();
+        let message_count = transcript.message_count;
         let session_file = read.session_file.as_ref().map_or_else(
             || path.display().to_string(),
             |file| file.display().to_string(),
@@ -997,24 +1184,20 @@ impl<B: SessionBuilder> RuntimeHandlers<B> {
                     .context("`page` is not a transcript page")?,
             ),
         };
-        let leaf = if open {
+        // An open session's from its engine; a saved one's as stored.
+        let held = if open {
             let live = self.runtime.built_engine(&id).await?;
-            let engine = std::sync::Arc::clone(&live.engine);
-            live.runtime
-                .spawn(async move {
-                    let persistence = engine.session.shared_persistence();
-                    let manager = persistence.lock().await;
-                    manager.get_leaf_id().map(str::to_string)
-                })
-                .await
-                .context("the session's runtime ended during the read")?
+            Some(HeldTranscript::take(&live, &path).await?)
         } else {
             None
         };
         let transcripts = Arc::clone(&self.transcripts);
-        let transcript = tokio::task::spawn_blocking(move || transcripts.read(&path, open, leaf))
-            .await
-            .context("the transcript's thread panicked")??;
+        let transcript = tokio::task::spawn_blocking(move || match held {
+            Some(held) => Transcript::of_open(&transcripts, &path, held, Need::Whole),
+            None => transcripts.read(&path, open, None),
+        })
+        .await
+        .context("the transcript's thread panicked")??;
         let elide = string_list(args, "capabilities")
             .is_some_and(|named| named.iter().any(|name| name == "elide_snapshot_images"));
         let Some(request) = page_args else {
@@ -1057,9 +1240,59 @@ mod tests {
     use std::borrow::Cow;
 
     use pa_types::daemon::TranscriptPage;
-    use serde_json::json;
+    use pa_types::session::FileEntry;
+    use serde_json::{json, Value};
 
-    use super::page;
+    use super::{page, Need, Transcript};
+
+    /// The transcript of stored rows: its branch runs back from the last row
+    /// to the header through rows of every kind (one this version does not
+    /// model too), and its counts read every row, off the branch too.
+    #[test]
+    fn a_transcript_walks_its_branch_and_counts_every_row() {
+        let row = |row: Value| serde_json::from_value::<FileEntry>(row).expect("a row");
+        let user = |id: &str, parent: Option<&str>, text: &str, at: u64| {
+            row(json!({ "type": "message", "id": id, "parentId": parent,
+                "timestamp": "2026-01-01T00:00:00.000Z",
+                "message": { "role": "user", "content": text, "timestamp": at } }))
+        };
+        let entries = [
+            row(json!({ "type": "session", "id": "s", "version": 3,
+                "timestamp": "2026-01-01T00:00:00.000Z", "cwd": "/" })),
+            user("u1", None, "", 1),
+            user("u2", Some("u1"), "first words", 2),
+            user("off", Some("u1"), "another branch", 9),
+            row(json!({ "type": "future_row", "id": "x", "parentId": "u2" })),
+            user("u3", Some("x"), "latest", 3),
+        ];
+        let transcript = Transcript::of_entries(&entries, None, Need::Whole).expect("a transcript");
+        let branch: Vec<(&str, &str)> = transcript
+            .branch
+            .iter()
+            .map(|row| (row.kind.as_str(), row.id.as_str()))
+            .collect();
+        assert_eq!(
+            (
+                branch,
+                transcript.message_count,
+                transcript.first_message.as_deref(),
+                transcript.last_context_ms,
+                transcript.leaf.as_deref()
+            ),
+            (
+                vec![
+                    ("message", "u1"),
+                    ("message", "u2"),
+                    ("future_row", "x"),
+                    ("message", "u3")
+                ],
+                4,
+                Some("first words"),
+                Some(3),
+                Some("u3")
+            )
+        );
+    }
 
     /// A page never splits a tool call from its result: an end page whose cut
     /// falls on a result starts at its call, and a start page that would end

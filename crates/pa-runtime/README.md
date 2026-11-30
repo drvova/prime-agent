@@ -384,7 +384,10 @@ SQLite implementations over `pa-log`.
   every read that arrived before the composition began reading (`daemon/handlers/composition.rs`):
   the roster's composer and the attach of a session being opened are served one; a read arriving
   once it reads composes again, so no read is answered with state older than itself, and a read
-  of the summary only (the roster's, `{shape: "state"}`) skips the connection state. One row differs from the old daemon's by
+  of the summary only (the roster's, `{shape: "state"}`) skips the connection state. An open
+  session's shaped reads take its rows from its engine's session manager, which holds the
+  transcript as stored, instead of reading and parsing the stored copy again; a saved session's
+  pages read the store. One row differs from the old daemon's by
   design: the harness digest (`[harness-digest]`, pa-core `session_engine::harness_digest`) is
   stored as the engine writes it, at a session's open when its context is not empty (a stale
   digest appended without events) and with the first turn's prompt otherwise, as the TS
