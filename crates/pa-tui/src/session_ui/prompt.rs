@@ -948,6 +948,7 @@ impl SessionUi {
                 {
                     self.turn_active = true;
                     self.start_loader(view);
+                    self.run_opened_by_ack = true;
                     self.dirty = true;
                 }
                 // TS `onSubmit`'s finally: the current submit's admitted prompt

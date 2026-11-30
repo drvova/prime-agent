@@ -465,8 +465,14 @@ impl SessionUi {
                 // The loader's clock and the summary row's tallies belong to the run, not to
                 // one model response: `agent_start` opens a run, and the `turn_start` before
                 // each later response (one per tool round) keeps counting. A `turn_start` with
-                // no run open (a client that missed the run's `agent_start`) opens one.
-                let opens_run = matches!(boundary, TurnUpdate::RunStarted) || !self.turn_active;
+                // no run open (a client that missed the run's `agent_start`) opens one. The
+                // `agent_start` of a run its submit's ack already opened is that run's, however
+                // late it arrives: the clock keeps the ack's start.
+                let opens_run = if matches!(boundary, TurnUpdate::RunStarted) {
+                    !(std::mem::take(&mut self.run_opened_by_ack) && self.turn_active)
+                } else {
+                    !self.turn_active
+                };
                 self.turn_active = true;
                 self.turn_error_shown = false;
                 // A new turn opens no retry episode yet: an aborted attempt's episode never saw
@@ -933,6 +939,7 @@ impl SessionUi {
             self.signal_waiting(crate::terminal_attention::Waiting::TurnEnded, view);
         }
         self.turn_active = false;
+        self.run_opened_by_ack = false;
         view.working = None;
         // An interrupt that lands on a running tool ends the run with no aborted assistant
         // message: the row the model turn would have carried is written here, once.
