@@ -11,10 +11,20 @@ use serde::Deserialize;
 
 pub const MODEL_PROMPTS_TOML: &str = include_str!("layers/model_prompts.toml");
 
-const MODEL_PROMPT_FILES: &[(&str, &str)] = &[(
-    "bash-over-subprocess.md",
-    include_str!("layers/bash-over-subprocess.md"),
-)];
+const MODEL_PROMPT_FILES: &[(&str, &str)] = &[
+    (
+        "bash-over-subprocess.md",
+        include_str!("layers/bash-over-subprocess.md"),
+    ),
+    (
+        "tool-use-enforcement.md",
+        include_str!("layers/tool-use-enforcement.md"),
+    ),
+    (
+        "execution-discipline.md",
+        include_str!("layers/execution-discipline.md"),
+    ),
+];
 
 const USER_MODEL_PROMPTS_TOML: &str = "model-prompts.toml";
 
@@ -471,20 +481,57 @@ files = ["shared.md", "user-only.md"]
     }
 
     #[test]
-    fn shipped_glm_bash_rule_applies_to_glm_models_only() {
+    fn the_shipped_rules_reach_each_family_by_its_catalog_ids() {
         let empty = tempfile::tempdir().unwrap();
-        let resolution =
-            load_model_prompts(Some("prime-inference/internal/glm-5.3-fast"), empty.path());
-        assert!(resolution.errors.is_empty(), "{:#?}", resolution.errors);
-        let expected = MODEL_PROMPT_FILES
+        let file = |wanted: &str| {
+            MODEL_PROMPT_FILES
+                .iter()
+                .find(|(name, _)| *name == wanted)
+                .map(|(_, content)| (*content).trim())
+                .expect("the shipped file table names every shipped file")
+        };
+        let joined = |names: &[&str]| {
+            Some(
+                names
+                    .iter()
+                    .map(|name| file(name))
+                    .collect::<Vec<_>>()
+                    .join("\n\n"),
+            )
+        };
+        let enforced = joined(&["tool-use-enforcement.md", "execution-discipline.md"]);
+        let disciplined = joined(&["execution-discipline.md"]);
+        let cases = [
+            (
+                "prime-inference/internal/glm-5.3-fast",
+                joined(&[
+                    "bash-over-subprocess.md",
+                    "tool-use-enforcement.md",
+                    "execution-discipline.md",
+                ]),
+            ),
+            ("accounts/fireworks/models/glm-5p3", enforced.clone()),
+            ("deepseek-ai/DeepSeek-V4-Flash-0731", enforced.clone()),
+            ("alibaba/qwen-3-14b", enforced.clone()),
+            ("muse-spark-1.1", enforced),
+            ("moonshotai/kimi-k3", disciplined.clone()),
+            ("minimax/minimax-m3", disciplined),
+            ("anthropic/claude-sonnet-4", None),
+            // A provider segment alone never selects a family's rules.
+            ("deepseek-ai/janus-pro", None),
+        ];
+        let resolved: Vec<_> = cases
             .iter()
-            .find(|(name, _)| *name == "bash-over-subprocess.md")
-            .map(|(_, content)| (*content).trim())
-            .expect("the shipped file table names bash-over-subprocess.md");
-        assert_eq!(resolution.extras.as_deref(), Some(expected));
-
-        let other = load_model_prompts(Some("anthropic/claude-sonnet-4"), empty.path());
-        assert_eq!(other, ModelPromptResolution::default());
+            .map(|(selector, _)| load_model_prompts(Some(selector), empty.path()))
+            .collect();
+        let expected: Vec<_> = cases
+            .into_iter()
+            .map(|(_, extras)| ModelPromptResolution {
+                extras,
+                errors: Vec::new(),
+            })
+            .collect();
+        assert_eq!(resolved, expected);
     }
 
     #[test]

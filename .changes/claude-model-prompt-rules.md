@@ -1,0 +1,1 @@
+- GLM, DeepSeek, Qwen, Muse, Kimi, MiniMax, MiMo and Mistral models get short system-prompt rules against their known failures: ending a reply on a promise instead of the call, writing a tool call as text, stating system facts from memory, and claiming a task done before every requirement was checked.

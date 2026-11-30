@@ -976,3 +976,56 @@ async fn an_auth_rejection_whose_recovery_ends_the_turn_never_retries() {
         }]
     );
 }
+
+#[tokio::test]
+async fn a_stalled_reply_is_continued_behind_its_guidance_up_to_the_cap() {
+    let text_reply = |text: &str| AssistantMessage {
+        content: vec![AssistantContent::Text(TextContent {
+            text: text.to_string(),
+            text_signature: None,
+        })],
+        ..ok_message()
+    };
+    let replies = Arc::new(Mutex::new(vec![
+        text_reply("Found it. Let me fix the parser now."),
+        text_reply("<tool_call>{\"name\": \"eval\"}</tool_call>"),
+        text_reply("Next, I'll rerun the tests."),
+    ]));
+    let attempts = Arc::new(Mutex::new(Vec::new()));
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let events_for_emit = Arc::clone(&events);
+    let message = run_turn_with_auto_retry(
+        &fast_policy(),
+        0,
+        None,
+        |attempt| {
+            attempts.lock().unwrap().push(attempt);
+            let reply = replies.lock().unwrap().remove(0);
+            async move { Ok(reply) }
+        },
+        move |event| {
+            let events = Arc::clone(&events_for_emit);
+            async move {
+                events.lock().unwrap().push(event);
+                Ok(())
+            }
+        },
+        |_| async { true },
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    // Two stalls are continued, each with its own guidance; the third ends
+    // the turn on its reply, as a reply with no recovery would.
+    assert_eq!(
+        attempts.lock().unwrap().clone(),
+        vec![
+            TurnAttempt::First,
+            TurnAttempt::ContinueAfterStalledReply(StalledReply::AnnouncedAction),
+            TurnAttempt::ContinueAfterStalledReply(StalledReply::TextToolCall),
+        ]
+    );
+    assert_eq!(message, text_reply("Next, I'll rerun the tests."));
+    assert_eq!(events.lock().unwrap().clone(), Vec::new());
+}

@@ -84,19 +84,31 @@ struct OriginState {
     threshold: IdleThreshold,
 }
 
+/// A table of the origins prewarmed or sent provider requests to. The
+/// process keeps one ([`ORIGINS`]); a test builds its own, so one test's
+/// aged origin is never another's re-warm.
+#[derive(Debug)]
+struct OriginTable(Mutex<Option<HashMap<String, OriginState>>>);
+
 /// The origins this process prewarmed or sent provider requests to.
-static ORIGINS: Mutex<Option<HashMap<String, OriginState>>> = Mutex::new(None);
+static ORIGINS: OriginTable = OriginTable::new();
 
 /// The prewarm request's own bound: a slow host must not hold a pool slot.
 const PREWARM_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
-fn with_origins<T>(apply: impl FnOnce(&mut HashMap<String, OriginState>) -> T) -> T {
-    apply(
-        ORIGINS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get_or_insert_with(HashMap::new),
-    )
+impl OriginTable {
+    const fn new() -> Self {
+        Self(Mutex::new(None))
+    }
+
+    fn with<T>(&self, apply: impl FnOnce(&mut HashMap<String, OriginState>) -> T) -> T {
+        apply(
+            self.0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get_or_insert_with(HashMap::new),
+        )
+    }
 }
 
 /// The pooled origin a request over `api` to `base_url` connects to, when
@@ -150,49 +162,55 @@ pub async fn prewarm_connection(
     base_url: String,
     mode: NetworkMode,
 ) -> PrewarmOutcome {
-    match mode {
-        NetworkMode::Offline => return PrewarmOutcome::Offline,
-        NetworkMode::Online => {}
-    }
-    let Some(origin) = pooled_origin(&api, &base_url) else {
-        return PrewarmOutcome::Unsupported;
-    };
-    let first = with_origins(|origins| {
-        let state = origins
-            .entry(origin.clone())
-            .or_insert_with(|| OriginState {
-                base_url: base_url.clone(),
-                last_active: Instant::now(),
-                in_flight: 0,
-                warming: false,
-                prewarmed: false,
-                threshold: IdleThreshold::new(),
-            });
-        let first = !state.prewarmed;
-        state.prewarmed = true;
-        state.warming |= first;
-        first
-    });
-    if !first {
-        return PrewarmOutcome::AlreadyWarmed;
-    }
-    let result = warm(&base_url).await;
-    with_origins(|origins| {
-        if let Some(state) = origins.get_mut(&origin) {
-            state.warming = false;
-            state.last_active = Instant::now();
-            if let Ok(latency_ms) = result {
-                // The first prewarm always opens a fresh connection: its time is the
-                // reconnect baseline later warm-ups are judged against.
-                state.threshold.note_reopened(latency_ms);
-            }
+    ORIGINS.prewarm(api, base_url, mode).await
+}
+
+impl OriginTable {
+    async fn prewarm(&self, api: String, base_url: String, mode: NetworkMode) -> PrewarmOutcome {
+        match mode {
+            NetworkMode::Offline => return PrewarmOutcome::Offline,
+            NetworkMode::Online => {}
         }
-    });
-    match result {
-        Ok(_) => PrewarmOutcome::Warmed,
-        Err(error) => {
-            tracing::debug!(%origin, error = %error, "provider connection prewarm failed");
-            PrewarmOutcome::Failed(error.to_string())
+        let Some(origin) = pooled_origin(&api, &base_url) else {
+            return PrewarmOutcome::Unsupported;
+        };
+        let first = self.with(|origins| {
+            let state = origins
+                .entry(origin.clone())
+                .or_insert_with(|| OriginState {
+                    base_url: base_url.clone(),
+                    last_active: Instant::now(),
+                    in_flight: 0,
+                    warming: false,
+                    prewarmed: false,
+                    threshold: IdleThreshold::new(),
+                });
+            let first = !state.prewarmed;
+            state.prewarmed = true;
+            state.warming |= first;
+            first
+        });
+        if !first {
+            return PrewarmOutcome::AlreadyWarmed;
+        }
+        let result = warm(&base_url).await;
+        self.with(|origins| {
+            if let Some(state) = origins.get_mut(&origin) {
+                state.warming = false;
+                state.last_active = Instant::now();
+                if let Ok(latency_ms) = result {
+                    // The first prewarm always opens a fresh connection: its time is the
+                    // reconnect baseline later warm-ups are judged against.
+                    state.threshold.note_reopened(latency_ms);
+                }
+            }
+        });
+        match result {
+            Ok(_) => PrewarmOutcome::Warmed,
+            Err(error) => {
+                tracing::debug!(%origin, error = %error, "provider connection prewarm failed");
+                PrewarmOutcome::Failed(error.to_string())
+            }
         }
     }
 }
@@ -202,15 +220,22 @@ pub async fn prewarm_connection(
 /// when the guard drops.
 #[derive(Debug)]
 pub(crate) struct OriginActivity {
+    table: &'static OriginTable,
     origin: Option<String>,
 }
 
 impl OriginActivity {
     /// Mark a request over `api` to `base_url` as started.
     pub(crate) fn start(api: &str, base_url: &str) -> Self {
+        ORIGINS.start_activity(api, base_url)
+    }
+}
+
+impl OriginTable {
+    fn start_activity(&'static self, api: &str, base_url: &str) -> OriginActivity {
         let origin = pooled_origin(api, base_url);
         if let Some(origin) = &origin {
-            with_origins(|origins| {
+            self.with(|origins| {
                 let state = origins
                     .entry(origin.clone())
                     .or_insert_with(|| OriginState {
@@ -225,14 +250,17 @@ impl OriginActivity {
                 state.in_flight += 1;
             });
         }
-        Self { origin }
+        OriginActivity {
+            table: self,
+            origin,
+        }
     }
 }
 
 impl Drop for OriginActivity {
     fn drop(&mut self) {
         if let Some(origin) = &self.origin {
-            with_origins(|origins| {
+            self.table.with(|origins| {
                 if let Some(state) = origins.get_mut(origin) {
                     state.in_flight = state.in_flight.saturating_sub(1);
                     state.last_active = Instant::now();
@@ -279,61 +307,67 @@ pub fn take_rewarm_stats() -> RewarmStats {
 /// (none: nothing is started).
 #[must_use]
 pub fn rewarm_idle_origins(mode: NetworkMode) -> usize {
-    match mode {
-        NetworkMode::Offline => return 0,
-        NetworkMode::Online => {}
-    }
-    let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-        return 0;
-    };
-    let now = Instant::now();
-    let due: Vec<(String, String, u64)> = with_origins(|origins| {
-        origins
-            .iter_mut()
-            .filter(|(_, state)| state.in_flight == 0 && !state.warming)
-            .filter_map(|(origin, state)| {
-                let idle_ms =
-                    u64::try_from(now.saturating_duration_since(state.last_active).as_millis())
-                        .unwrap_or(u64::MAX);
-                match state.threshold.decide(idle_ms) {
-                    RewarmDecision::Fresh => None,
-                    RewarmDecision::Probe | RewarmDecision::Rewarm => {
-                        state.warming = true;
-                        Some((origin.clone(), state.base_url.clone(), idle_ms))
+    ORIGINS.rewarm_idle(mode)
+}
+
+impl OriginTable {
+    fn rewarm_idle(&'static self, mode: NetworkMode) -> usize {
+        match mode {
+            NetworkMode::Offline => return 0,
+            NetworkMode::Online => {}
+        }
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return 0;
+        };
+        let now = Instant::now();
+        let due: Vec<(String, String, u64)> = self.with(|origins| {
+            origins
+                .iter_mut()
+                .filter(|(_, state)| state.in_flight == 0 && !state.warming)
+                .filter_map(|(origin, state)| {
+                    let idle_ms =
+                        u64::try_from(now.saturating_duration_since(state.last_active).as_millis())
+                            .unwrap_or(u64::MAX);
+                    match state.threshold.decide(idle_ms) {
+                        RewarmDecision::Fresh => None,
+                        RewarmDecision::Probe | RewarmDecision::Rewarm => {
+                            state.warming = true;
+                            Some((origin.clone(), state.base_url.clone(), idle_ms))
+                        }
                     }
-                }
-            })
-            .collect()
-    });
-    let started = due.len();
-    for (origin, base_url, idle_ms) in due {
-        runtime.spawn(async move {
-            let result = warm(&base_url).await;
-            let found = with_origins(|origins| {
-                let state = origins.get_mut(&origin)?;
-                state.warming = false;
-                state.last_active = Instant::now();
-                let latency_ms = result.as_ref().ok().copied()?;
-                Some((state.threshold.learn(idle_ms, latency_ms), latency_ms))
-            });
-            let mut stats = STATS
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            stats.rewarm_count += 1;
-            match found {
-                Some((ConnectionFound::Reopened, latency_ms)) => {
-                    stats.reopened_count += 1;
-                    stats.reopened_ms = stats.reopened_ms.saturating_add(latency_ms);
-                }
-                Some((ConnectionFound::Open | ConnectionFound::Unknown, _)) | None => {}
-            }
-            drop(stats);
-            if let Err(error) = result {
-                tracing::debug!(%origin, error = %error, "provider connection re-warm failed");
-            }
+                })
+                .collect()
         });
+        let started = due.len();
+        for (origin, base_url, idle_ms) in due {
+            runtime.spawn(async move {
+                let result = warm(&base_url).await;
+                let found = self.with(|origins| {
+                    let state = origins.get_mut(&origin)?;
+                    state.warming = false;
+                    state.last_active = Instant::now();
+                    let latency_ms = result.as_ref().ok().copied()?;
+                    Some((state.threshold.learn(idle_ms, latency_ms), latency_ms))
+                });
+                let mut stats = STATS
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                stats.rewarm_count += 1;
+                match found {
+                    Some((ConnectionFound::Reopened, latency_ms)) => {
+                        stats.reopened_count += 1;
+                        stats.reopened_ms = stats.reopened_ms.saturating_add(latency_ms);
+                    }
+                    Some((ConnectionFound::Open | ConnectionFound::Unknown, _)) | None => {}
+                }
+                drop(stats);
+                if let Err(error) = result {
+                    tracing::debug!(%origin, error = %error, "provider connection re-warm failed");
+                }
+            });
+        }
+        started
     }
-    started
 }
 
 #[cfg(test)]
@@ -454,18 +488,21 @@ mod tests {
         );
     }
 
-    /// Age `base_url`'s origin as if its last use was `idle` ago.
-    fn age_origin(base_url: &str, idle: std::time::Duration) {
+    /// A test's own origin table, so no test sees, ages or re-warms
+    /// another's origins (the process's table is shared by every test in
+    /// the binary).
+    fn own_table() -> &'static OriginTable {
+        Box::leak(Box::new(OriginTable::new()))
+    }
+
+    /// Age `base_url`'s origin in `table` as if its last use was `idle` ago.
+    fn age_origin(table: &OriginTable, base_url: &str, idle: std::time::Duration) {
         let origin = pooled_origin("openai-completions", base_url).unwrap();
-        with_origins(|origins| {
+        table.with(|origins| {
             let state = origins.get_mut(&origin).unwrap();
             state.last_active = Instant::now().checked_sub(idle).unwrap();
         });
     }
-
-    /// The tests that age origins and re-warm every idle one run one at a
-    /// time, so one never re-warms another's origin.
-    static REWARM_SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     #[tokio::test]
     async fn the_first_request_reuses_the_prewarmed_connection() {
@@ -534,21 +571,22 @@ mod tests {
 
     #[tokio::test]
     async fn a_turn_after_an_idle_gap_reconnects_before_the_first_request() {
-        let _serial = REWARM_SERIAL.lock().await;
+        let table = own_table();
         let (base_url, connections, requests, notify) =
             counting_host(HostKeepAlive::CloseAfterReply).await;
         assert_eq!(
-            prewarm_connection(
-                "openai-completions".to_string(),
-                base_url.clone(),
-                NetworkMode::Online
-            )
-            .await,
+            table
+                .prewarm(
+                    "openai-completions".to_string(),
+                    base_url.clone(),
+                    NetworkMode::Online
+                )
+                .await,
             PrewarmOutcome::Warmed
         );
         // The provider closed the warm connection; the turn starts 85 s on.
-        age_origin(&base_url, std::time::Duration::from_secs(85));
-        let started = rewarm_idle_origins(NetworkMode::Online);
+        age_origin(table, &base_url, std::time::Duration::from_secs(85));
+        let started = table.rewarm_idle(NetworkMode::Online);
         reach(&requests, &notify, 2).await;
         // The reconnect happened at the turn start, ahead of the request.
         assert_eq!((started, connections.load(Ordering::SeqCst)), (1, 2));
@@ -556,18 +594,18 @@ mod tests {
 
     #[tokio::test]
     async fn a_hanging_provider_never_holds_the_turn_start() {
-        let _serial = REWARM_SERIAL.lock().await;
+        let table = own_table();
         let (base_url, connections, _, notify) = counting_host(HostKeepAlive::Hang).await;
         // A request used the origin (no prewarm), then it sat idle.
-        drop(OriginActivity::start("openai-completions", &base_url));
-        age_origin(&base_url, std::time::Duration::from_secs(85));
+        drop(table.start_activity("openai-completions", &base_url));
+        age_origin(table, &base_url, std::time::Duration::from_secs(85));
         let clock = Instant::now();
-        let first = rewarm_idle_origins(NetworkMode::Online);
+        let first = table.rewarm_idle(NetworkMode::Online);
         let returned_in = clock.elapsed();
         // The warm-up is in flight against a host that never answers...
         reach(&connections, &notify, 1).await;
         // ...and a second turn start neither waits for it nor doubles it.
-        let second = rewarm_idle_origins(NetworkMode::Online);
+        let second = table.rewarm_idle(NetworkMode::Online);
         assert_eq!((first, second), (1, 0));
         assert!(
             returned_in < std::time::Duration::from_millis(50),
@@ -577,14 +615,14 @@ mod tests {
 
     #[tokio::test]
     async fn an_origin_in_use_or_offline_is_never_rewarmed() {
-        let _serial = REWARM_SERIAL.lock().await;
+        let table = own_table();
         let (base_url, connections, _, _) = counting_host(HostKeepAlive::Keep).await;
-        let in_flight = OriginActivity::start("openai-completions", &base_url);
-        age_origin(&base_url, std::time::Duration::from_secs(85));
-        let busy = rewarm_idle_origins(NetworkMode::Online);
+        let in_flight = table.start_activity("openai-completions", &base_url);
+        age_origin(table, &base_url, std::time::Duration::from_secs(85));
+        let busy = table.rewarm_idle(NetworkMode::Online);
         drop(in_flight);
-        age_origin(&base_url, std::time::Duration::from_secs(85));
-        let offline = rewarm_idle_origins(NetworkMode::Offline);
+        age_origin(table, &base_url, std::time::Duration::from_secs(85));
+        let offline = table.rewarm_idle(NetworkMode::Offline);
         assert_eq!(
             (busy, offline, connections.load(Ordering::SeqCst)),
             (0, 0, 0)

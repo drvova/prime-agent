@@ -1556,13 +1556,30 @@ impl SessionTelemetry {
     ///
     /// Panics if the telemetry state mutex is poisoned.
     pub fn note_output_limit_continuation(&self) {
+        self.note_guided_continuation(MetricsMeter::output_limit_continuation);
+    }
+
+    /// The run's final reply stalled and the run continues behind the
+    /// stall's guiding row (`session_engine::stalled_reply`): the recovery
+    /// counts toward the active run, which the continued attempt keeps.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the telemetry state mutex is poisoned.
+    pub fn note_stalled_reply_recovery(&self) {
+        self.note_guided_continuation(MetricsMeter::stalled_reply_recovery);
+    }
+
+    /// A run continued behind a guiding row: `count` tallies it on the
+    /// active run, and the continued attempt's `AgentStart` keeps the run.
+    fn note_guided_continuation(&self, count: fn(&mut MetricsMeter)) {
         let mut state = self.state.lock().expect("telemetry state poisoned");
         if !state.recording {
             sever_off_period_run(&mut state);
             return;
         }
         if state.active_run.is_some() {
-            state.meter.output_limit_continuation();
+            count(&mut state.meter);
         }
         if let Some(run) = state.active_run.as_mut() {
             run.retry_pending = true;
@@ -2419,6 +2436,10 @@ fn finalize_run_locked(client: &TelemetryClient, execution_mode: &str, state: &m
     properties.set(
         "output_limit_continuation_count",
         Value::from(metrics.output_limit_continuations),
+    );
+    properties.set(
+        "stalled_reply_recovery_count",
+        Value::from(metrics.stalled_reply_recoveries),
     );
     properties.set("eval_cell_duration_ms", Value::from(metrics.eval_cell_ms));
     if let Some(spawns) = metrics.subagent_spawns {
