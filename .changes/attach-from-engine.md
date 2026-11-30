@@ -1,0 +1,1 @@
+- Opening a session paints its first frame sooner, and scrolling an open session's history fetches older pages sooner: the daemon serves them from the session it already holds in memory instead of reading the whole transcript again.

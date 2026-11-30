@@ -907,9 +907,12 @@ impl KernelProvisioner for SchemeKernelProvisioner {
                 scope.at_end(Box::new(move || {
                     let ending = ending.upgrade();
                     let leaving = ending.as_ref().is_some_and(|ending| {
-                        let leaving = ending.cells.end();
+                        // The commands first: a cell stopped before them
+                        // would kill the command it waits for, and that
+                        // command's end would unlist it as ended rather
+                        // than lost with its kernel.
                         ending.jobs.kill_all();
-                        leaving
+                        ending.cells.end()
                     });
                     // No rizin, and nothing it debugs, outlives the session.
                     if let Some(disassembling) = disassembling.upgrade() {
@@ -944,8 +947,10 @@ impl KernelProvisioner for SchemeKernelProvisioner {
             let _starting = state.starting.lock().await;
             let stopped = state.session.lock().await.take();
             if let Some(session) = stopped {
-                session.cells.kill();
+                // The commands before the cell, so they stay listed as
+                // lost with this kernel (see the session's end above).
                 session.jobs.kill_all();
+                session.cells.kill();
                 // The runs lived in this kernel: their loops end with it.
                 session.factory.shutdown();
             }
