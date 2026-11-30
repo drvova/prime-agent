@@ -41,9 +41,6 @@ use serde_json::{json, Value};
 
 const WIDTH: u16 = 160;
 
-/// The slow cell's own floor: a run that waits on it takes at least this long.
-const SLOW_CELL_SECS: u64 = 2;
-
 /// A faux script: one `eval` tool call per cell, each its own model response, then the reply.
 fn script(cells: &[&str]) -> Value {
     let mut responses = cells
@@ -59,10 +56,16 @@ fn script(cells: &[&str]) -> Value {
 
 /// Run `cells` through a fresh chat (the prompt `go`, then `steps_while_slow`) and return the
 /// summary rows the chat drew, beside the rows the session's saved runs call for: per run (a
-/// user row and what follows it), the tool calls its model responses made, the tokens and cache
-/// share summed over those responses' usage, and an elapsed time the measured window allows
-/// (any whole second from the slow cell's floor, for the run that waited on it, to the window
-/// from the submit to the row).
+/// user row and what follows it), exactly the tool calls its model responses made and the
+/// tokens and cache share summed over those responses' usage, and an elapsed time the measured
+/// window allows (any whole second up to the window from the submit to the row).
+///
+/// The elapsed time has no floor: the chat stamps a run's start and end as it receives them
+/// (`agent_start` re-anchors the clock the submit's ack started), and on a loaded machine the
+/// start can reach it seconds late while the end does not, so even the run that waits out the
+/// slow cell can read less than that cell's own time. The window is sound: both stamps fall
+/// between the submit and the summary marks. A run whose clock started over would also have its
+/// tallies started over (one reset does both), so the exact tallies catch it.
 async fn summary_rows(
     cells: &[&str],
     steps_while_slow: Vec<HeadlessStep>,
@@ -127,8 +130,8 @@ async fn summary_rows(
         .collect::<Vec<String>>();
 
     // The runs as the session saved them, each opened by its user row: the tool calls its
-    // model responses made, whether one ran the slow cell, and the usage the row sums.
-    let mut runs: Vec<(usize, bool, [u64; 4])> = Vec::new();
+    // model responses made and the usage the row sums.
+    let mut runs: Vec<(usize, [u64; 4])> = Vec::new();
     for entry in support::session_texts(&session_dir)
         .into_iter()
         .flat_map(|(_, text)| {
@@ -140,20 +143,15 @@ async fn summary_rows(
     {
         let message = &entry["message"];
         match message["role"].as_str() {
-            Some("user") => runs.push((0, false, [0; 4])),
+            Some("user") => runs.push((0, [0; 4])),
             Some("assistant") => {
-                let (tool_calls, slow, usage) = runs.last_mut().expect("a run opens at its prompt");
-                for call in message["content"]
+                let (tool_calls, usage) = runs.last_mut().expect("a run opens at its prompt");
+                *tool_calls += message["content"]
                     .as_array()
                     .expect("the response's content")
                     .iter()
                     .filter(|block| block["type"] == "toolCall")
-                {
-                    *tool_calls += 1;
-                    *slow |= call["arguments"]["code"]
-                        .as_str()
-                        .is_some_and(|code| code.contains("sleep"));
-                }
+                    .count();
                 for (sum, field) in
                     usage
                         .iter_mut()
@@ -169,14 +167,13 @@ async fn summary_rows(
         .iter()
         .zip(drawn.iter().map(Some).chain(std::iter::repeat(None)))
         .map(
-            |(&(tool_calls, slow, [total, input, cache_read, cache_write]), drawn)| {
+            |(&(tool_calls, [total, input, cache_read, cache_write]), drawn)| {
                 let prompt = input + cache_read + cache_write;
                 let cache_hit = (prompt > 0)
                     .then(|| cache_read as f64 / prompt as f64 * 100.0)
                     .filter(|hit| hit.round() >= 1.0);
                 let s = if tool_calls == 1 { "" } else { "s" };
-                let floor = if slow { SLOW_CELL_SECS } else { 0 };
-                let candidates = (floor..=window.max(floor))
+                let candidates = (0..=window)
                     .map(|secs| {
                         pa_tui::chat::RunSummaryRow {
                             text: format!(
