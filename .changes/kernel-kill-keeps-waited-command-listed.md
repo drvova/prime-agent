@@ -1,0 +1,1 @@
+- Fixed a command a cell was waiting for going unannounced when its kernel was killed: the session's next kernel now always reports it as lost.

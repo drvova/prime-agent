@@ -167,8 +167,9 @@ impl SchemeKernelProvisioner {
             .ok()
             .and_then(|mut session| session.take());
         if let Some(session) = session {
-            session.cells.kill();
+            // The commands before the cell, as `kill` stops them.
             session.jobs.kill_all();
+            session.cells.kill();
             session.factory.shutdown();
         }
         self.state.rizin.shutdown();
