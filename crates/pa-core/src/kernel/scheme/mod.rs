@@ -24,10 +24,12 @@
 mod api_help;
 mod attach;
 mod cell;
+#[cfg(feature = "chez")]
 mod chez;
 mod confinement;
 mod contracts;
 mod deprecated;
+#[cfg(feature = "chez")]
 pub mod diff;
 mod factory;
 mod host_api;

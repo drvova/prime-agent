@@ -37,6 +37,8 @@ path = "../pa-types"
 
 [dependencies.pa-core]
 path = "../pa-core"
+# kernel-cells runs the Steel-against-Chez harness.
+features = ["chez"]
 
 
 # The library's rows/entries ride the product's own serializers (pa-types
