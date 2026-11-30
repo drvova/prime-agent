@@ -1,0 +1,1 @@
+- A reply cut off because the provider's stream dropped mid-text now continues from the text already received instead of being generated again from the start (twice in a row at most; a drop inside a tool call is still re-sent).

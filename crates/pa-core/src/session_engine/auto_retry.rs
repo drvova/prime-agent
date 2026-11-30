@@ -6,7 +6,7 @@
 use std::future::Future;
 
 use pa_agent::abort::AbortSignal;
-use pa_agent::types::{AssistantMessage, StopReason};
+use pa_agent::types::{AssistantContent, AssistantMessage, StopReason};
 
 use crate::models::QuotaFallback;
 
@@ -15,7 +15,7 @@ use super::provider_retry::{
     is_context_overflow_failure, is_permanent_provider_failure_kind, is_unsupported_tool_failure,
     jittered_delay_ms, provider_retry_delay, provider_stream_failure_kind,
     provider_stream_failure_retry_after_ms, provider_stream_failure_status, retry_jitter_rand01,
-    ProviderRetryDelay, ProviderRetryPolicy, OUTPUT_LIMIT_KIND,
+    ProviderRetryDelay, ProviderRetryPolicy, OUTPUT_LIMIT_KIND, STREAM_DROP_KIND,
 };
 use super::stalled_reply::{StalledReply, MAX_STALLED_REPLY_RECOVERIES};
 
@@ -32,6 +32,13 @@ pub const MAX_TOTAL_PROVIDER_RETRIES: u32 = 8;
 /// carry on in smaller pieces, and a model that is cut off a third time in
 /// a row is not making progress that way either.
 pub const MAX_CONSECUTIVE_OUTPUT_LIMIT_CUTS: u32 = 3;
+
+/// Replies cut by a dropped stream in a row that the driver continues: a
+/// reply whose partial text the provider's stream dropped, with no tool call,
+/// keeps that text and is continued behind a guiding row instead of being
+/// generated again (Oh My Pi continues such a reply the same way). A third
+/// drop in a row is re-sent like any other failure.
+pub const MAX_CONSECUTIVE_STREAM_DROP_CONTINUATIONS: u32 = 2;
 
 /// What the retry driver asks of one attempt of the turn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,6 +57,11 @@ pub enum TurnAttempt {
     /// in the loop context and the run continues behind the stall's hidden
     /// guiding row ([`StalledReply::guidance`]).
     ContinueAfterStalledReply(StalledReply),
+    /// The previous reply's stream dropped inside its text
+    /// ([`STREAM_DROP_KIND`], no tool call): its text stays in the loop
+    /// context as a settled reply and the run continues behind the guiding
+    /// row ([`super::AgentSession::continue_after_stream_drop`]).
+    ContinueAfterStreamDrop,
 }
 
 /// One retry-loop event, in the TS wire vocabulary.
@@ -124,6 +136,13 @@ pub(super) async fn end_turn_on_auth_rejection(
 /// that one fails the turn like a permanent failure. Any other outcome ends
 /// the run of cuts.
 ///
+/// A reply whose stream dropped inside its text, with no tool call
+/// ([`STREAM_DROP_KIND`]), is continued too
+/// ([`TurnAttempt::ContinueAfterStreamDrop`]), with no retry event, up to
+/// [`MAX_CONSECUTIVE_STREAM_DROP_CONTINUATIONS`] drops in a row; the next
+/// drop, and any drop that cut a tool call or carried no text, is retried
+/// under the policy like any other failure.
+///
 /// A reply that settles but stalled ([`StalledReply::of`]: it announced a
 /// step it never took, or wrote its tool call as text) is no retry either:
 /// the next attempt continues the run behind the stall's guiding row
@@ -172,6 +191,7 @@ where
     let mut next = TurnAttempt::First;
     let mut output_limit_cuts = 0u32;
     let mut stalled_replies = 0u32;
+    let mut stream_drops = 0u32;
     loop {
         let message = attempt(next).await?;
         next = TurnAttempt::Retry;
@@ -216,6 +236,21 @@ where
             return Ok(message);
         }
         output_limit_cuts = 0;
+        let continuable_drop = provider_stream_failure_kind(&message).as_deref()
+            == Some(STREAM_DROP_KIND)
+            && !message
+                .content
+                .iter()
+                .any(|block| matches!(block, AssistantContent::ToolCall(_)))
+            && message.content.iter().any(
+                |block| matches!(block, AssistantContent::Text(text) if !text.text.trim().is_empty()),
+            );
+        if continuable_drop && stream_drops < MAX_CONSECUTIVE_STREAM_DROP_CONTINUATIONS {
+            stream_drops += 1;
+            next = TurnAttempt::ContinueAfterStreamDrop;
+            continue;
+        }
+        stream_drops = 0;
         // Non-retryable failures never enter the retry bookkeeping: a
         // permanent failure only closes the active retry.
         let non_retryable = is_agent_lifecycle_failure(&message)

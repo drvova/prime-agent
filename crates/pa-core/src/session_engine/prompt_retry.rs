@@ -9,12 +9,13 @@
 
 use std::future::Future;
 
-use pa_agent::types::{AgentMessage, ImageContent, Message, StopReason};
+use pa_agent::types::{AgentMessage, AssistantContent, ImageContent, Message, StopReason};
 
 use super::auto_retry::{run_turn_with_auto_retry, AutoRetryEvent, TurnAttempt};
 use super::messages::{
     OUTPUT_LIMIT_CONTINUATION_CUSTOM_TYPE, OUTPUT_LIMIT_CONTINUATION_TEXT,
-    STALLED_REPLY_RECOVERY_CUSTOM_TYPE,
+    STALLED_REPLY_RECOVERY_CUSTOM_TYPE, STREAM_DROP_CONTINUATION_CUSTOM_TYPE,
+    STREAM_DROP_CONTINUATION_TEXT,
 };
 use super::provider_retry::{settle_final_reply, ProviderRetryPolicy};
 use super::{
@@ -58,6 +59,40 @@ impl AgentSession {
         .await
     }
 
+    /// Continue a run whose final reply's stream dropped inside its text
+    /// ([`TurnAttempt::ContinueAfterStreamDrop`]). The provider request skips
+    /// a failed reply, so the cut reply is settled in the loop context first:
+    /// its text kept, its unfinished thinking dropped, its failure cleared.
+    /// The guiding row ([`STREAM_DROP_CONTINUATION_TEXT`]) follows it. The
+    /// transcript keeps the failed row as streamed.
+    ///
+    /// # Errors
+    ///
+    /// The agent's refusal to start the run (one is already active), or the
+    /// run's failure.
+    pub async fn continue_after_stream_drop(&self) -> anyhow::Result<()> {
+        if let Some(telemetry) = &self.skill_telemetry {
+            telemetry.note_stream_drop_continuation();
+        }
+        self.agent
+            .mutate_messages(|messages| {
+                if let Some(AgentMessage::Standard(Message::Assistant(cut))) = messages.last_mut() {
+                    cut.content
+                        .retain(|block| matches!(block, AssistantContent::Text(_)));
+                    cut.stop_reason = StopReason::Stop;
+                    cut.error_message = None;
+                    cut.diagnostics = None;
+                }
+            })
+            .await;
+        self.continue_behind_guiding_row(
+            STREAM_DROP_CONTINUATION_CUSTOM_TYPE,
+            STREAM_DROP_CONTINUATION_TEXT,
+            None,
+        )
+        .await
+    }
+
     /// Continue the run behind a hidden guiding row of `custom_type` saying
     /// `text` (with `details`): the reply before it stays in the loop
     /// context, the transcript keeps the row and the next request carries it.
@@ -87,7 +122,8 @@ impl AgentSession {
     /// its final reply settles. A provider failure retries per `policy`, and
     /// a reply with no visible answer is a retryable failure that gets one
     /// retry, a reply cut off at the output limit is continued
-    /// ([`Self::continue_after_output_limit`]), and a reply that stalled
+    /// ([`Self::continue_after_output_limit`]), as is a reply whose stream
+    /// dropped inside its text ([`Self::continue_after_stream_drop`]), and a reply that stalled
     /// (`super::stalled_reply`) is continued behind its guidance. A retry drops the failed
     /// reply from the loop context and continues the run, so the prompt is
     /// admitted once and finished tool work never re-runs.
@@ -148,6 +184,9 @@ impl AgentSession {
                         match attempt {
                             TurnAttempt::ContinueAfterOutputLimit => {
                                 self.continue_after_output_limit().await?;
+                            }
+                            TurnAttempt::ContinueAfterStreamDrop => {
+                                self.continue_after_stream_drop().await?;
                             }
                             TurnAttempt::ContinueAfterStalledReply(stall) => {
                                 if let Some(telemetry) = &self.skill_telemetry {
