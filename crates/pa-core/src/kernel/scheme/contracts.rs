@@ -9,8 +9,8 @@
 //! an arity error that names neither.
 //!
 //! [`load`] is how the kernel's Scheme sources (and skills' sources) reach an
-//! engine: it runs the source, then reads the same text with Steel's parser
-//! and puts each public `(define (name ...) ...)` behind a check built from
+//! engine: it runs the source, then reads the same text as Steel's parser
+//! reads it ([`super::reader`]) and puts each public `(define (name ...) ...)` behind a check built from
 //! its own parameter list. The accepted keywords are therefore the ones the
 //! definition binds; no second list exists to drift from it. A refused call
 //! reaches neither the function's defaults nor its body:
@@ -41,15 +41,14 @@ use std::fmt::Write;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use serde_json::json;
-use steel::parser::ast::ExprKind;
-use steel::parser::parser::Parser;
-use steel::parser::tokens::TokenType;
 use steel::rerrs::{ErrorKind, SteelErr};
 use steel::rvals::SteelVal;
 use steel::steel_vm::engine::Engine;
 
 use crate::kernel::call_refusals::CallRefusal;
 use crate::kernel::shared::{HostHandlerFn, HostRequestHandlers, HostRequestPayload};
+
+use super::reader::{self, Datum, DatumKind, ReadAs, ReadError, SyntaxWord};
 
 #[cfg(test)]
 mod tests;
@@ -302,6 +301,7 @@ pub(super) fn register(
 const LEGACY_OPTIONS: &str = "legacy-options";
 
 /// What one function's definition declares.
+#[derive(Debug, Clone, PartialEq)]
 struct Contract {
     function: String,
     /// Each with its `#:`.
@@ -318,9 +318,169 @@ struct Contract {
 const SOURCES_KEPT: usize = 512;
 
 /// The contracts of the sources read so far, by their text: the kernel's own
-/// sources are parsed once in the process, not once per session.
+/// sources are read once in the process, not once per session.
 static DECLARED: LazyLock<Mutex<HashMap<String, Arc<Vec<Contract>>>>> =
     LazyLock::new(Mutex::default);
+
+/// The contracts of the public functions `source` defines at the top level,
+/// by name, the last definition of a name winning (it is the one the engine
+/// holds).
+///
+/// A definition is a form Steel's parser reads as one: `(define (name
+/// parameter ...) body ...)` or `(define name (lambda (parameter ...)
+/// body ...))`, in any spelling of `define` and `lambda`, read as code
+/// ([`ReadAs::Code`]) and not wrapped by a `;;@doc` comment. A form Steel
+/// could not lower (which the engine has refused already) declares nothing.
+fn declared(source: &str) -> Result<Vec<Contract>, ReadError> {
+    let mut contracts: BTreeMap<String, Contract> = BTreeMap::new();
+    for form in reader::read(source)? {
+        let DatumKind::List {
+            items,
+            tail: None,
+            read_as: ReadAs::Code,
+        } = &form.kind
+        else {
+            continue;
+        };
+        let (Some(head), Some(target)) = (items.first(), items.get(1)) else {
+            continue;
+        };
+        if !names(head, &[SyntaxWord::Define], &["define"]) {
+            continue;
+        }
+        let (name, parameters, rest) = match &target.kind {
+            // `(define (name parameter ...) body ...)`: the parameters are
+            // the outermost list's and the name is the innermost head, as
+            // Steel reads a curried definition.
+            DatumKind::List {
+                items: signature,
+                tail,
+                ..
+            } => {
+                if items.len() < 3 {
+                    continue;
+                }
+                let mut name = signature.first();
+                while let Some(DatumKind::List { items: inner, .. }) = name.map(|name| &name.kind) {
+                    if inner.first().and_then(Datum::symbol) == Some("datum->syntax") {
+                        break;
+                    }
+                    name = inner.first();
+                }
+                let parameters: Vec<&Datum> =
+                    signature.iter().skip(1).chain(tail.as_deref()).collect();
+                (name, parameters, tail.is_some())
+            }
+            // `(define name (lambda (parameter ...) body ...))`.
+            DatumKind::Symbol(_)
+            | DatumKind::Syntax(_)
+            | DatumKind::Keyword(_)
+            | DatumKind::String(_)
+            | DatumKind::Character(_)
+            | DatumKind::Boolean(_)
+            | DatumKind::Number(_) => {
+                let [_, _, function] = items.as_slice() else {
+                    continue;
+                };
+                let DatumKind::List {
+                    items: lambda,
+                    tail: None,
+                    read_as: ReadAs::Code,
+                } = &function.kind
+                else {
+                    continue;
+                };
+                if lambda.len() < 3
+                    || !names(&lambda[0], &[SyntaxWord::Lambda], &["lambda", "fn", "λ"])
+                {
+                    continue;
+                }
+                match &lambda[1].kind {
+                    DatumKind::List { items, tail, .. } => (
+                        Some(target),
+                        items.iter().chain(tail.as_deref()).collect(),
+                        tail.is_some(),
+                    ),
+                    DatumKind::Symbol(_)
+                    | DatumKind::Syntax(_)
+                    | DatumKind::Keyword(_)
+                    | DatumKind::String(_)
+                    | DatumKind::Character(_)
+                    | DatumKind::Boolean(_)
+                    | DatumKind::Number(_) => (Some(target), vec![&lambda[1]], true),
+                    DatumKind::Vector(_)
+                    | DatumKind::Bytevector(_)
+                    | DatumKind::Prefixed { .. } => {
+                        continue;
+                    }
+                }
+            }
+            DatumKind::Vector(_) | DatumKind::Bytevector(_) | DatumKind::Prefixed { .. } => {
+                continue;
+            }
+        };
+        let Some(name) = name.and_then(Datum::symbol) else {
+            continue;
+        };
+        if name.starts_with('%') {
+            continue;
+        }
+        let mut contract = Contract {
+            function: name.to_string(),
+            keywords: Vec::new(),
+            required: 0,
+            optional: 0,
+            variadic: false,
+            usage: format!("({name}"),
+        };
+        let mut parameters = parameters.into_iter().peekable();
+        while let Some(parameter) = parameters.next() {
+            if let DatumKind::Keyword(keyword) = &parameter.kind {
+                // The keyword's binding and default follow it.
+                parameters.next();
+                contract.keywords.push(keyword.clone());
+                let _ = write!(contract.usage, " {keyword}");
+            } else if rest && parameters.peek().is_none() {
+                contract.variadic = true;
+                let _ = write!(contract.usage, " . {parameter}");
+            } else if let (true, DatumKind::List { items, .. }) =
+                (parameter.stays_list(), &parameter.kind)
+            {
+                // `[name default]`.
+                contract.optional += 1;
+                let _ = match items.first() {
+                    Some(binding) if binding.to_string() == LEGACY_OPTIONS => Ok(()),
+                    Some(binding) => write!(contract.usage, " [{binding}]"),
+                    None => write!(contract.usage, " []"),
+                };
+            } else {
+                contract.required += 1;
+                let _ = write!(contract.usage, " {parameter}");
+            }
+        }
+        contract.usage.push(')');
+        contracts.insert(name.to_string(), contract);
+    }
+    Ok(contracts.into_values().collect())
+}
+
+/// Whether `datum` is a word Steel reads as one of `syntax`, or an
+/// identifier spelled as one of `spellings`, which Steel lowers the same.
+fn names(datum: &Datum, syntax: &[SyntaxWord], spellings: &[&str]) -> bool {
+    match &datum.kind {
+        DatumKind::Syntax(word) => syntax.contains(word),
+        DatumKind::Symbol(name) => spellings.contains(&name.as_str()),
+        DatumKind::Keyword(_)
+        | DatumKind::String(_)
+        | DatumKind::Character(_)
+        | DatumKind::Boolean(_)
+        | DatumKind::Number(_)
+        | DatumKind::List { .. }
+        | DatumKind::Vector(_)
+        | DatumKind::Bytevector(_)
+        | DatumKind::Prefixed { .. } => false,
+    }
+}
 
 /// Run `source` in `engine`, then put each public function it defines at the
 /// top level (`(define (name ...) ...)`, names not starting with `%`) behind
@@ -339,57 +499,13 @@ pub(super) fn load(engine: &mut Engine, source: &str) -> Result<(), SteelErr> {
     let contracts = if let Some(known) = known {
         known
     } else {
-        // The last definition of a name is the one the engine holds.
-        let mut contracts: BTreeMap<String, Contract> = BTreeMap::new();
-        for form in Parser::parse(source)? {
-            let ExprKind::Define(define) = form else {
-                continue;
-            };
-            let (Some(name), ExprKind::LambdaFunction(function)) =
-                (define.name.atom_identifier(), &define.body)
-            else {
-                continue;
-            };
-            let name = name.resolve();
-            if name.starts_with('%') {
-                continue;
-            }
-            let mut contract = Contract {
-                function: name.to_string(),
-                keywords: Vec::new(),
-                required: 0,
-                optional: 0,
-                variadic: false,
-                usage: format!("({name}"),
-            };
-            let mut parameters = function.args.iter().peekable();
-            while let Some(parameter) = parameters.next() {
-                if let Some(TokenType::Keyword(keyword)) =
-                    parameter.atom_syntax_object().map(|syntax| &syntax.ty)
-                {
-                    // The keyword's binding and default follow it.
-                    parameters.next();
-                    contract.keywords.push(keyword.resolve().to_string());
-                    let _ = write!(contract.usage, " {keyword}");
-                } else if function.rest && parameters.peek().is_none() {
-                    contract.variadic = true;
-                    let _ = write!(contract.usage, " . {parameter}");
-                } else if let ExprKind::List(default) = parameter {
-                    contract.optional += 1;
-                    let _ = match default.first() {
-                        Some(binding) if binding.to_string() == LEGACY_OPTIONS => Ok(()),
-                        Some(binding) => write!(contract.usage, " [{binding}]"),
-                        None => write!(contract.usage, " []"),
-                    };
-                } else {
-                    contract.required += 1;
-                    let _ = write!(contract.usage, " {parameter}");
-                }
-            }
-            contract.usage.push(')');
-            contracts.insert(name.to_string(), contract);
-        }
-        let contracts = Arc::new(contracts.into_values().collect::<Vec<_>>());
+        let contracts = Arc::new(declared(source).map_err(|error| {
+            let (line, column) = error.span.line_column(source);
+            SteelErr::new(
+                ErrorKind::Parse,
+                format!("{error} (line {line}, column {column})"),
+            )
+        })?);
         let mut declared = DECLARED.lock().unwrap_or_else(PoisonError::into_inner);
         if declared.len() < SOURCES_KEPT {
             declared.insert(source.to_string(), Arc::clone(&contracts));
