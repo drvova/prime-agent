@@ -25,6 +25,7 @@ use serde_json::Value;
 
 use super::super::messages::{
     OUTPUT_LIMIT_CONTINUATION_CUSTOM_TYPE, STALLED_REPLY_RECOVERY_CUSTOM_TYPE,
+    STREAM_DROP_CONTINUATION_CUSTOM_TYPE,
 };
 use super::{loop_guard_stopped, MetricsMeter, RunMetrics, SpawnVisibility};
 
@@ -74,6 +75,9 @@ pub fn transcript_run_metrics(content: &str) -> Vec<RunMetrics> {
                 }
                 if open.is_some() && custom_type == Some(STALLED_REPLY_RECOVERY_CUSTOM_TYPE) {
                     meter.stalled_reply_recovery();
+                }
+                if open.is_some() && custom_type == Some(STREAM_DROP_CONTINUATION_CUSTOM_TYPE) {
+                    meter.stream_drop_continuation();
                 }
                 let unreducible = custom_type
                     == Some(super::super::messages::COMPACTION_OUTCOME_CUSTOM_TYPE)

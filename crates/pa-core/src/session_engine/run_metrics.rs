@@ -167,6 +167,9 @@ pub struct RunMetrics {
     /// Stalled final replies the run continued behind a guiding row
     /// (`session_engine::stalled_reply`).
     pub stalled_reply_recoveries: u64,
+    /// Replies cut by a dropped stream that the run continued behind a
+    /// guiding row (`AgentSession::continue_after_stream_drop`).
+    pub stream_drop_continuations: u64,
     pub compactions: Vec<CompactionPoint>,
     pub end_reason: TurnEndReason,
     /// Live: `agent_start` to `agent_end`. Offline: the run's first message
@@ -202,6 +205,7 @@ struct RunTally {
     subagent_spawns: u64,
     output_limit_continuations: u64,
     stalled_reply_recoveries: u64,
+    stream_drop_continuations: u64,
     compactions: Vec<CompactionPoint>,
     end_reason: Option<TurnEndReason>,
 }
@@ -364,6 +368,11 @@ impl MetricsMeter {
         self.run.stalled_reply_recoveries += 1;
     }
 
+    /// One reply cut by a dropped stream, continued behind a guiding row.
+    pub fn stream_drop_continuation(&mut self) {
+        self.run.stream_drop_continuations += 1;
+    }
+
     /// Close the open run: its metrics, and fresh tallies for the next one.
     pub fn finish_run(&mut self, wall_ms: u64) -> RunMetrics {
         let run = std::mem::take(&mut self.run);
@@ -392,6 +401,7 @@ impl MetricsMeter {
             },
             output_limit_continuations: run.output_limit_continuations,
             stalled_reply_recoveries: run.stalled_reply_recoveries,
+            stream_drop_continuations: run.stream_drop_continuations,
             compactions: run.compactions,
             end_reason: run.end_reason.unwrap_or(TurnEndReason::Unknown),
             wall_ms,
