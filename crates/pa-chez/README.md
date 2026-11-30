@@ -1,0 +1,101 @@
+# pa-chez
+
+Chez Scheme 10.4.1 embedded in-process: the one crate that owns the unsafe FFI to it. Stock,
+unmodified Chez (`vendor/chez-scheme`, see its `UPSTREAM.md`) is built by `build.rs`, linked
+statically, and booted from boot files embedded in the binary. A leaf crate: no workspace
+dependencies, and nothing in the workspace uses it yet (the `eval` kernel moves onto it in a
+later phase).
+
+## Scope
+
+- **Boot.** `boot()` boots the process's one Chez instance once, lazily, from any thread
+  (60–80 ms, about 20 MB), so it can run off the critical path. The heap is built on a
+  dedicated thread that never runs Scheme again: the thread that builds it becomes Chez's base
+  thread, whose thread-local state (parameters, engine state) every later thread starts from. Chez installs handlers for `SIGINT`, `SIGQUIT`, `SIGILL`, `SIGFPE`, `SIGBUS`,
+  `SIGSEGV` and ignores `SIGPIPE` as it boots; boot saves the process's handlers first and
+  puts them back after, so Rust's stack-overflow handler stays in force.
+  `set_fatal_exit_hook` registers a hook Chez's fatal path (out of memory, an internal fault)
+  calls on the faulting thread before the process aborts, so an embedder can attribute the
+  death to the session that thread ran.
+- **Threads.** `Activation` activates the current thread for Scheme and deactivates it on drop
+  (also when unwinding); activations nest. Chez collects only when every active thread is at
+  its rendezvous, so a thread holds an activation only while it runs Scheme. A thread context
+  Chez created is destroyed when its thread exits.
+- **Sandboxes.** `Sandbox::new` builds a session's environment: a mutable copy of
+  `scheme-environment` restricted to a whitelist, plus host functions. Cells run with the
+  sandbox as their interaction environment, so `eval`, `interpret`, `compile` and
+  `top-level-value` resolve in it; `#%name`, `($primitive name)`, `import`, `library`,
+  `foreign-procedure`, `load-shared-object`, `$system-environment`, file and process
+  primitives are refused unless whitelisted (`tests/escape.rs`). Dropping a sandbox clears
+  every binding it can assign, because Chez never reclaims an environment
+  (`tests/reclaim.rs`).
+- **Cells.** `Sandbox::run_cell` reads and evaluates a source string's forms in order on the
+  current (activated) thread and returns a `CellReport`: the outcome (the written last
+  value, Chez's condition text, `Cancelled`, or `HeapCapExceeded`) and what the cell wrote to
+  its own output and error ports. Its input port is empty. The cell runs in engine slices of
+  10,000 ticks; between slices it checks its `CancelToken` and the heap cap, so a stop lands
+  within about 0.1 ms (`tests/cancel.rs`).
+- **Host functions.** `HostFunction::new(name, Fn(&str) -> Result<String, String>)` is bound
+  into the sandboxes given it as a one-argument procedure: string in, string out, an `Err`
+  raised in the cell as an error condition with the text as its message, a panic caught and
+  raised the same way. The call is a collect-safe foreign call (the thread is deactivated
+  during it), so a host function that blocks stalls no other thread (`tests/host_gc.rs`).
+- **Heap cap.** `set_heap_cap(HeapCap::Bytes(n))` sets a process-wide soft cap: once the heap
+  stays above it after a full collection, the cells running stop with `HeapCapExceeded` and
+  the next cell runs normally (`tests/heap_cap.rs`).
+- **Build.** `build.rs` copies `vendor/chez-scheme` into `OUT_DIR` and runs upstream's build
+  (`configure --threads --disable-x11 --disable-curses -m=<machine>`, then `make`; about 5
+  minutes on 4 cores), stages `libkernel.a`, zlib, LZ4, `scheme.h` and the boot files, and
+  compiles `src/shim.c` (wrappers for `scheme.h`'s macros and the signal save/restore) with
+  the `cc` crate.
+
+## Build configuration
+
+- `PA_CHEZ_CACHE_DIR`: a directory of finished Chez builds, one per Chez version, target, and
+  digest of `vendor/chez-scheme/MANIFEST.sha256` and the configure arguments. A present entry
+  is copied instead of building; a missing one is built and stored (atomically, so concurrent
+  builds are safe). CI points it at a directory it caches by those keys.
+- `PA_CHEZ_CHECK_ONLY=1`: for type-check-only lanes on a host that cannot build Chez for the
+  target. Nothing is built and the crate names a library that does not exist
+  (`chez_not_built_check_only`), so `cargo check` and `cargo clippy` pass and any link fails.
+  A build script cannot tell `cargo check` from `cargo build` (cargo runs it once for both),
+  so the opt-out is explicit; it can never produce a binary without Chez.
+
+Targets and their build routes:
+
+| Rust target | Chez machine | Route | Status |
+| --- | --- | --- | --- |
+| `x86_64-unknown-linux-gnu` | `ta6le` | `configure` + `make` | verified |
+| `aarch64-unknown-linux-gnu` | `tarm64le` | `configure` + `make` | unverified |
+| `aarch64-apple-darwin` | `tarm64osx` | `configure` + `make` (native), `--cross CFLAGS+=-arch arm64` (cross) | unverified |
+| `x86_64-apple-darwin` | `ta6osx` | `configure` + `make` (native), `--cross CFLAGS+=-arch x86_64` (cross) | unverified |
+| `x86_64-pc-windows-gnu` | `ta6nt` | `configure --cross --toolprefix=x86_64-w64-mingw32-` + `make` | unverified |
+| `x86_64-pc-windows-msvc` | `ta6nt` | `build.bat ta6nt /exe /MD /only /as-is` | unverified |
+
+## Non-goals
+
+- No reader: cells are plain Chez source text read by Chez's reader. The Steel-compatible
+  reader, printing and error shapes, keyword arguments and the kernel's functions belong to
+  the kernel's later phases (pa-core).
+- No session, kernel or wire knowledge; no policy about which names a sandbox gets (the
+  embedder passes the whitelist).
+- No per-session memory accounting: Chez counts allocation for the whole process, so the cap
+  is process-wide and stops every cell running when it is exceeded. A single allocation is
+  not interruptible (`(make-vector 200000000)` is made before any check runs): callers bound
+  allocation sizes themselves.
+- No interrupting a host function: a cancelled cell stops once its host call returns.
+- No Windows console-control handling: on Windows, Chez's boot registers a console control
+  handler (`SetConsoleCtrlHandler`) that takes Ctrl-C/Ctrl-Break for Scheme's main thread,
+  and its address is private to Chez, so boot cannot remove it. An embedder that handles
+  Ctrl-C itself registers its handler after boot (handlers registered later run first).
+
+## Public API
+
+- `boot()`, `BootError`, `set_fatal_exit_hook(fn())`
+- `Activation` (`enter`)
+- `Sandbox` (`new`, `run_cell`), `SandboxError`, `CellReport`, `CellOutcome`
+- `CancelToken` (`new`, `cancel`, `is_cancelled`)
+- `HostFunction` (`new`, `name`), `HostResult`
+- `HeapCap`, `set_heap_cap`
+
+Every unsafe call is in this crate; the public API is safe. Internals are private modules.
