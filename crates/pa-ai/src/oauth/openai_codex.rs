@@ -605,14 +605,14 @@ mod tests {
             .map_or_default(|(_, value)| value.to_string())
     }
 
-    /// Stage the registered redirect port busy on the flow's own host (`PI_OAUTH_CALLBACK_HOST`):
-    /// an active listener blocks the same-address bind (both sockets set `SO_REUSEADDR`, neither
-    /// sets `SO_REUSEPORT`), so the flow's callback server is dead. `None`: the port cannot be
-    /// staged this run.
-    fn stage_busy_registered_port() -> Option<std::net::TcpListener> {
+    /// Stage `port` busy on the flow's own host (`PI_OAUTH_CALLBACK_HOST`): an active listener
+    /// blocks the same-address bind (both sockets set `SO_REUSEADDR`, neither sets
+    /// `SO_REUSEPORT`), so a flow's callback server on that port is dead. `None`: the port
+    /// cannot be staged this run.
+    fn stage_busy_port(port: u16) -> Option<std::net::TcpListener> {
         let host = pa_types::session_scope::var(crate::oauth::callback::CALLBACK_HOST_ENV)
             .unwrap_or_else(|_| "127.0.0.1".to_string());
-        std::net::TcpListener::bind((host, 1455)).ok()
+        std::net::TcpListener::bind((host, port)).ok()
     }
 
     #[tokio::test]
@@ -835,7 +835,7 @@ mod tests {
     #[tokio::test]
     async fn a_dead_callback_falls_to_the_prompt_without_a_paste_surface() {
         let _registered_port = REDIRECT_PORT.lock().await;
-        let Some(held) = stage_busy_registered_port() else {
+        let Some(held) = stage_busy_port(1455) else {
             return;
         };
         let http = token_http(&account_jwt(Some("acct-1")));
@@ -855,24 +855,29 @@ mod tests {
         drop(held);
     }
 
-    /// Pins the staging premise: a staged listener blocks the flow's bind and the released port
-    /// hosts it again, so any staging that stops blocking reds here.
+    /// Pins the staging premise: a staged listener kills the flow's callback server on its port
+    /// and the released port hosts it again, so any staging that stops blocking reds here. The
+    /// port is a free one of this test's own: the registered one is shared by every test binary
+    /// on the machine, which may hold or take it between the release and the rebind.
     #[tokio::test]
-    async fn the_staged_registered_port_blocks_the_flow_bind() {
-        let _registered_port = REDIRECT_PORT.lock().await;
-        let Some(held) = stage_busy_registered_port() else {
-            return;
-        };
-        let blocked = CodexCallbackServer::bind("127.0.0.1", 1455, "the-state").await;
-        assert!(
-            blocked.is_err(),
-            "the staged port must block the flow's callback bind"
+    async fn a_staged_port_blocks_the_flow_bind() {
+        let held = stage_busy_port(0).expect("a free port of the callback host stages");
+        let port = held
+            .local_addr()
+            .expect("a staged port has an address")
+            .port();
+        let blocked = CodexCallbackServer::start_on_port(port, "the-state").await;
+        assert_eq!(
+            blocked.port(),
+            None,
+            "the staged port must leave the flow's callback server dead"
         );
         drop(held);
-        let live = CodexCallbackServer::bind("127.0.0.1", 1455, "the-state").await;
-        assert!(
-            live.is_ok(),
-            "the released port hosts the flow's callback bind again"
+        let live = CodexCallbackServer::start_on_port(port, "the-state").await;
+        assert_eq!(
+            live.port(),
+            Some(port),
+            "the released port hosts the flow's callback server again"
         );
     }
 
@@ -881,7 +886,7 @@ mod tests {
     #[tokio::test]
     async fn a_pending_paste_never_holds_a_cancelled_flow() {
         let _registered_port = REDIRECT_PORT.lock().await;
-        let Some(held) = stage_busy_registered_port() else {
+        let Some(held) = stage_busy_port(1455) else {
             return;
         };
         let http = token_http(&account_jwt(Some("acct-1")));
