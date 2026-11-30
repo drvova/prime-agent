@@ -252,14 +252,53 @@ pub fn ignore_sigint_for_suspend() -> anyhow::Result<()> {
 /// Returns an error when restoring the default `SIGINT` disposition fails.
 #[cfg(unix)]
 pub fn restore_default_sigint() -> anyhow::Result<()> {
-    // SAFETY: swaps only the SIGINT disposition back to SIG_DFL.
-    if unsafe { libc::signal(libc::SIGINT, libc::SIG_DFL) } == libc::SIG_ERR {
-        anyhow::bail!(
-            "restoring the default SIGINT after suspend failed: {}",
-            std::io::Error::last_os_error()
+    // A SIGINT sent inside the shielded window can still be pending: the kernel hands a
+    // process-directed signal to one thread, and that thread may not have run yet (a loaded
+    // machine, or a process just continued from a stop) while this one already resumes. The
+    // disposition is read at delivery, so it would meet the default restored below and kill the
+    // process. Setting `SIG_IGN` discards a pending signal (POSIX); it is set only when one is
+    // pending, so a child spawned meanwhile inherits an ignored SIGINT only then. `sigpending`
+    // reports only the signals the calling thread blocks, so this thread blocks SIGINT for the
+    // look and the swaps; another thread that takes the signal meanwhile runs the shield's
+    // handler.
+    // SAFETY: the sets are zeroed, then filled by `sigemptyset`/`sigaddset`/`sigpending`; the
+    // mask change is undone below on this same thread.
+    let (pending, previous_mask) = unsafe {
+        let mut sigint: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&raw mut sigint);
+        libc::sigaddset(&raw mut sigint, libc::SIGINT);
+        let mut previous: libc::sigset_t = std::mem::zeroed();
+        libc::pthread_sigmask(libc::SIG_BLOCK, &raw const sigint, &raw mut previous);
+        let mut pending: libc::sigset_t = std::mem::zeroed();
+        let found = libc::sigpending(&raw mut pending) == 0
+            && libc::sigismember(&raw const pending, libc::SIGINT) == 1;
+        (found, previous)
+    };
+    // SAFETY: swaps only the SIGINT disposition to SIG_IGN, which discards the pending one.
+    let restored =
+        if pending && unsafe { libc::signal(libc::SIGINT, libc::SIG_IGN) } == libc::SIG_ERR {
+            Err(anyhow::anyhow!(
+                "discarding the SIGINT pending after suspend failed: {}",
+                std::io::Error::last_os_error()
+            ))
+        // SAFETY: swaps only the SIGINT disposition back to SIG_DFL.
+        } else if unsafe { libc::signal(libc::SIGINT, libc::SIG_DFL) } == libc::SIG_ERR {
+            Err(anyhow::anyhow!(
+                "restoring the default SIGINT after suspend failed: {}",
+                std::io::Error::last_os_error()
+            ))
+        } else {
+            Ok(())
+        };
+    // SAFETY: puts back the mask this thread had before the block above.
+    unsafe {
+        libc::pthread_sigmask(
+            libc::SIG_SETMASK,
+            &raw const previous_mask,
+            std::ptr::null_mut(),
         );
     }
-    Ok(())
+    restored
 }
 
 /// Suspend-to-background is a POSIX process-group surface.
@@ -752,8 +791,18 @@ mod suspend_shield_tests {
         }
     }
 
+    /// SIGINT's disposition is process-wide: the tests that change it take turns.
+    static DISPOSITION_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn disposition_lock() -> std::sync::MutexGuard<'static, ()> {
+        DISPOSITION_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     #[test]
     fn shield_installs_a_handler_and_restore_returns_the_default() {
+        let _turn = disposition_lock();
         // Some other lib test leaves SIGINT ignored; record and restore the starting disposition.
         let before = sigint_disposition();
         ignore_sigint_for_suspend().expect("shield");
@@ -779,6 +828,56 @@ mod suspend_shield_tests {
                 },
             );
         }
+    }
+
+    /// A SIGINT the shield took but no thread has handled yet (it pends here on a thread that
+    /// blocks it, as it does on one the scheduler has not run) is discarded by the restore: left
+    /// pending, it meets the default at delivery and kills the process (the external editor's
+    /// own `kill -INT 0` did that to the TUI under load).
+    #[test]
+    fn restore_discards_a_sigint_the_shield_took_but_had_not_delivered() {
+        let _turn = disposition_lock();
+        let before = sigint_disposition();
+        ignore_sigint_for_suspend().expect("shield");
+        // SAFETY: blocks SIGINT on this test thread only and sends it to this thread, where it
+        // pends; the mask is put back below only once nothing pends.
+        let previous_mask = unsafe {
+            let mut sigint: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&raw mut sigint);
+            libc::sigaddset(&raw mut sigint, libc::SIGINT);
+            let mut previous: libc::sigset_t = std::mem::zeroed();
+            libc::pthread_sigmask(libc::SIG_BLOCK, &raw const sigint, &raw mut previous);
+            libc::pthread_kill(libc::pthread_self(), libc::SIGINT);
+            previous
+        };
+        restore_default_sigint().expect("restore");
+        // SAFETY: reads this thread's pending set into the zeroed set.
+        let still_pending = unsafe {
+            let mut pending: libc::sigset_t = std::mem::zeroed();
+            libc::sigpending(&raw mut pending);
+            libc::sigismember(&raw const pending, libc::SIGINT) == 1
+        };
+        let restored = (sigint_disposition(), still_pending);
+        // Unblocking a SIGINT still pending under the default would kill the test binary; a
+        // blocked one is dropped with this thread.
+        if !still_pending {
+            // SAFETY: puts back this thread's mask and the disposition the test started with.
+            unsafe {
+                libc::pthread_sigmask(
+                    libc::SIG_SETMASK,
+                    &raw const previous_mask,
+                    std::ptr::null_mut(),
+                );
+                if before == "ignored" {
+                    libc::signal(libc::SIGINT, libc::SIG_IGN);
+                }
+            }
+        }
+        assert_eq!(
+            restored,
+            ("default", false),
+            "the restore set the default and discarded the SIGINT pending from the shielded window"
+        );
     }
 }
 

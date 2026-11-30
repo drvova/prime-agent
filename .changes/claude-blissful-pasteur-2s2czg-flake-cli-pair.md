@@ -1,0 +1,1 @@
+- Fixed the chat sometimes quitting after Ctrl+G returned from the external editor (or after a resumed Ctrl+Z) when a Ctrl+C sent during the handoff had not been handled yet.
