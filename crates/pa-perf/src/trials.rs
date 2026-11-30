@@ -348,7 +348,8 @@ pub fn summarize(trials: &[Trial], prices: &Prices, options: Bootstrap) -> Summa
             | TurnEndReason::Aborted
             | TurnEndReason::Unknown
             | TurnEndReason::LoopGuard
-            | TurnEndReason::ContextUnreducible => false,
+            | TurnEndReason::ContextUnreducible
+            | TurnEndReason::TurnBudget => false,
         })
         .count();
     Summary {
