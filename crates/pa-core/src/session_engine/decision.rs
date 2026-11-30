@@ -6,8 +6,9 @@
 //! A decision is one short standalone request: a fixed instruction, the question, the
 //! numbered options and the caller's `context`; no tools and no conversation, so it neither
 //! grows the transcript nor touches the main loop's cached prefix. It runs on the session's
-//! provider stream function with the session's model and thinking level (never another model),
-//! which admits every request through provider admission (`pa_ai::admission`) like any turn.
+//! provider stream function with the session's model (never another model) at minimal
+//! thinking, which admits every request through provider admission (`pa_ai::admission`) like
+//! any turn.
 //! Each call is billed as a `model_usage` row (source `decide`), and one cell may ask at most
 //! [`DECISIONS_PER_CELL`]; the reply carries the compact `[decide] question → choice` row the
 //! kernel prints into the cell's output, the only transcript growth a decision causes.
@@ -20,7 +21,9 @@ use std::time::Duration;
 use anyhow::{anyhow, bail, Context as _};
 use pa_agent::agent::Agent;
 use pa_agent::stream::{LlmContext, StreamFn, StreamRequestOptions};
-use pa_agent::types::{AssistantContent, Message, StopReason, UserContent, UserMessage};
+use pa_agent::types::{
+    AssistantContent, Message, StopReason, ThinkingLevel, UserContent, UserMessage,
+};
 use serde_json::{json, Value};
 
 use super::model_usage::ModelUsage;
@@ -133,9 +136,23 @@ impl Decider {
             })],
             tools: Vec::new(),
         };
+        // A decision picks one of a few options under a small output cap: at the session's own
+        // effort a reasoning model can spend the whole cap thinking and name no option, so it
+        // asks at minimal effort (off when the session's is off), which each provider clamps to
+        // the model's lowest supported level. Minimal, not off: a model that must think rejects
+        // a request with thinking turned off.
+        let reasoning = match state.thinking_level {
+            ThinkingLevel::Off => ThinkingLevel::Off,
+            ThinkingLevel::Minimal
+            | ThinkingLevel::Low
+            | ThinkingLevel::Medium
+            | ThinkingLevel::High
+            | ThinkingLevel::Xhigh
+            | ThinkingLevel::Max => ThinkingLevel::Minimal,
+        };
         let options = StreamRequestOptions {
             max_tokens: Some(DECIDE_MAX_OUTPUT_TOKENS),
-            reasoning: state.thinking_level,
+            reasoning,
             session_id: agent.session_id().map(str::to_string),
             // Like the goal judge: never take the session's Codex socket or its continuation.
             transport: Some(pa_agent::types::Transport::Sse),

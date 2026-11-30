@@ -164,6 +164,9 @@ pub struct RunMetrics {
     /// Replies cut off at the output limit that the run continued behind a
     /// guiding row (`AgentSession::continue_after_output_limit`).
     pub output_limit_continuations: u64,
+    /// Stalled final replies the run continued behind a guiding row
+    /// (`session_engine::stalled_reply`).
+    pub stalled_reply_recoveries: u64,
     pub compactions: Vec<CompactionPoint>,
     pub end_reason: TurnEndReason,
     /// Live: `agent_start` to `agent_end`. Offline: the run's first message
@@ -198,6 +201,7 @@ struct RunTally {
     bash_waits_yielded: u64,
     subagent_spawns: u64,
     output_limit_continuations: u64,
+    stalled_reply_recoveries: u64,
     compactions: Vec<CompactionPoint>,
     end_reason: Option<TurnEndReason>,
 }
@@ -355,6 +359,11 @@ impl MetricsMeter {
         self.run.output_limit_continuations += 1;
     }
 
+    /// One stalled final reply, continued behind a guiding row.
+    pub fn stalled_reply_recovery(&mut self) {
+        self.run.stalled_reply_recoveries += 1;
+    }
+
     /// Close the open run: its metrics, and fresh tallies for the next one.
     pub fn finish_run(&mut self, wall_ms: u64) -> RunMetrics {
         let run = std::mem::take(&mut self.run);
@@ -382,6 +391,7 @@ impl MetricsMeter {
                 SpawnVisibility::NotRecorded => None,
             },
             output_limit_continuations: run.output_limit_continuations,
+            stalled_reply_recoveries: run.stalled_reply_recoveries,
             compactions: run.compactions,
             end_reason: run.end_reason.unwrap_or(TurnEndReason::Unknown),
             wall_ms,

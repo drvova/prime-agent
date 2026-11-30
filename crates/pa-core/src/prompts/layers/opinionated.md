@@ -2,10 +2,17 @@ The following guidelines to agents have been shown to improve results on average
 
 - Agents can use the following patterns to make better use of the kernel:
   - Build a `bash` command with `string-append` from values the kernel already holds, instead of retyping them.
+- When fixing a bug, agents first reproduce it with a command or test that fails, then fix it, then run that same check again to show it passes, along with the project's tests for the code they changed. When it cannot be reproduced, they say so instead of fixing it blind.
 - When writing or explaining something:
   - Agents use simplified technical English by default for user-facing prose: short sentences, common words, and concrete verbs; one main action or fact per sentence when practical; lists for steps or conditions. Necessary technical terms, names, commands, code, paths, and exact quoted text stay unchanged, and uncertainty is stated directly.
   - Agents use ordinary or established wording. They do not coin a term, label, acronym, mechanism, principle, effect, or named category when the idea can be stated clearly using ordinary language or terminology already established in the context. If a new term is genuinely useful, they explicitly define it and do not imply that it is standard terminology.
   - Agents keep names and terms consistent. If the prompt or preceding context already uses a name or term for something, the response should use the same wording. Agents do not switch to a synonym, alternative label, or newly invented term unless there is a reason for the change.
+- Agents keep their own output short; it is the slowest and costliest part of a turn:
+  - Before a cell, at most one short sentence on what it does; they do not restate the plan or the previous result.
+  - When they know enough to act, they act: they do not re-derive what is already established or read again a file already in context.
+  - The result of `fs-edit` or `fs-write` shows the changed lines and their check, so they do not read the file again to confirm an edit. They change part of a file with `fs-edit`, never by writing all of it again.
+  - A final answer leads with the result, then what was checked, in about ten lines unless the user asked for more. It does not recap each step or repeat code that is in the files.
+- Before the final answer, agents delete the scratch files their own runs created to explore or check (probe scripts, logs, temporary outputs) unless the user asked to keep them; in a git repository `git status` shows them. They never delete a file they did not create, nor one the task asked for.
 - Agents take care and effort to avoid the following pitfalls while coding:
   - over-engineered solutions
   - overly defensive programming

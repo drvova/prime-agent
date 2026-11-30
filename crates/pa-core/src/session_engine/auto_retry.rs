@@ -17,6 +17,7 @@ use super::provider_retry::{
     provider_stream_failure_retry_after_ms, provider_stream_failure_status, retry_jitter_rand01,
     ProviderRetryDelay, ProviderRetryPolicy, OUTPUT_LIMIT_KIND,
 };
+use super::stalled_reply::{StalledReply, MAX_STALLED_REPLY_RECOVERIES};
 
 /// The whole-episode retry ceiling (SANCTIONED DIVERGENCE, operator
 /// ruling 2026-09-23): a turn gives up after 8 retries on its provider
@@ -45,6 +46,10 @@ pub enum TurnAttempt {
     /// continues behind the guiding row
     /// ([`super::AgentSession::continue_after_output_limit`]).
     ContinueAfterOutputLimit,
+    /// The previous reply ended the turn stalled ([`StalledReply`]): it stays
+    /// in the loop context and the run continues behind the stall's hidden
+    /// guiding row ([`StalledReply::guidance`]).
+    ContinueAfterStalledReply(StalledReply),
 }
 
 /// One retry-loop event, in the TS wire vocabulary.
@@ -119,6 +124,14 @@ pub(super) async fn end_turn_on_auth_rejection(
 /// that one fails the turn like a permanent failure. Any other outcome ends
 /// the run of cuts.
 ///
+/// A reply that settles but stalled ([`StalledReply::of`]: it announced a
+/// step it never took, or wrote its tool call as text) is no retry either:
+/// the next attempt continues the run behind the stall's guiding row
+/// ([`TurnAttempt::ContinueAfterStalledReply`]), with no retry event, until
+/// [`MAX_STALLED_REPLY_RECOVERIES`] stalls of the prompt were continued; the
+/// next one ends the turn on that reply. Every attempt answers a user's
+/// prompt, which owes the user the work it asked for.
+///
 /// A server-requested wait above the policy cap (a quota reset) fails the
 /// turn at once with the provider's raw error: nothing waits it out. When
 /// `quota_fallback` arms the provider's declared fallback, the turn instead
@@ -158,10 +171,19 @@ where
     let mut fallback_retried = false;
     let mut next = TurnAttempt::First;
     let mut output_limit_cuts = 0u32;
+    let mut stalled_replies = 0u32;
     loop {
         let message = attempt(next).await?;
         next = TurnAttempt::Retry;
         if message.stop_reason != StopReason::Error {
+            if let Some(stall) = StalledReply::of(&message) {
+                if stalled_replies < MAX_STALLED_REPLY_RECOVERIES {
+                    stalled_replies += 1;
+                    output_limit_cuts = 0;
+                    next = TurnAttempt::ContinueAfterStalledReply(stall);
+                    continue;
+                }
+            }
             if retries_performed > 0 {
                 emit(AutoRetryEvent::End {
                     success: true,

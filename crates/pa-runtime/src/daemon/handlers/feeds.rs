@@ -69,6 +69,7 @@ use pa_types::event_log::{NewEvent, Topic, Trust};
 use serde_json::{json, Map, Value};
 use tokio::task::JoinHandle;
 
+use super::composition::Need;
 use super::RuntimeHandlers;
 use crate::bus::Heard;
 use crate::lock;
@@ -401,7 +402,11 @@ fn seeded_entry(summary: Value, seeded_cwd: Option<bool>) -> Value {
 impl<B: SessionBuilder> RuntimeHandlers<B> {
     /// Session `id`'s roster entry (see the module documentation).
     async fn roster_entry(&self, id: &str) -> anyhow::Result<Value> {
-        let mut summary = self.compose_session(id).await?.summary;
+        let mut summary = self
+            .compose_session(id, Need::Summary)
+            .await?
+            .summary
+            .clone();
         if let Some(summary) = summary.as_object_mut() {
             summary.remove("sessionActions");
         }

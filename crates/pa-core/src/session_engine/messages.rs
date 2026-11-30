@@ -74,6 +74,13 @@ pub const OUTPUT_LIMIT_CONTINUATION_CUSTOM_TYPE: &str = "output_limit_continuati
 /// (pa-agent `execute_tool_calls`). Admitted by
 /// `AgentSession::continue_after_output_limit`.
 pub const OUTPUT_LIMIT_CONTINUATION_TEXT: &str = "[output-limit] Your reply was cut off at the output limit. Continue from where it stopped; do not repeat or recap what you already wrote. If the remaining work is large, split it into smaller eval cells, or write long text to a file in parts.";
+/// The custom type of the row that continues a run whose final reply stalled
+/// (`session_engine::stalled_reply`): it announced a step it never took, or
+/// wrote its tool call as text. Like the output-limit continuation it is
+/// model context (a user-role turn) hidden in the chat; its text is the
+/// stall's guidance and its `details.stall` the stall's kind. Admitted by the
+/// retry driver's `TurnAttempt::ContinueAfterStalledReply`.
+pub const STALLED_REPLY_RECOVERY_CUSTOM_TYPE: &str = "stalled_reply_recovery";
 /// The queue-strip label the factory progress notice's queued row carries.
 pub const FACTORY_PROGRESS_PREVIEW_LABEL: &str = "Factory progress";
 /// The queue-strip preview label for a parked heartbeat fire; the queued row reads

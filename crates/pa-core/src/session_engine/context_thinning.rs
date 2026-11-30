@@ -24,7 +24,14 @@
 //!   would rewrite an already-sent result when that row arrives.
 //! - **Protected results.** The newest `keep_recent_rounds` rounds (at least
 //!   the newest, whose results the next response reacts to) are never
-//!   thinned at a crossing.
+//!   thinned at a crossing, except a superseded read.
+//! - **Superseded reads.** At a crossing, an `eval` result in a protected
+//!   round other than the newest thins too when every file it read
+//!   (`details.fileReads`) was read again by a later result before the
+//!   crossing, and it edited nothing and did not fail: the later read holds
+//!   the current text. Oh My Pi prunes such reads too
+//!   (`compaction.supersedeReads`); deciding only at a crossing, from the
+//!   history before it, keeps the view append-only between crossings.
 //! - **Recall.** A persistent session pages the thinned result's whole text
 //!   out to its spill store ([`ThinnedRecall::Spill`]): the pointer is the
 //!   spill's content handle, read back with `ctx.page`/`ctx.grep`, so nothing
@@ -195,6 +202,12 @@ pub fn thin_context(
     let mut round_savings: Vec<u64> = Vec::new();
     let mut boundary = 0usize;
     let mut view_chars = 0u64;
+    // The results a crossing may thin as superseded reads, and for each read
+    // path the ordinal of the latest result that read it.
+    let mut reads: Vec<ReadResult<'_>> = Vec::new();
+    let mut last_read: HashMap<&str, usize> = HashMap::new();
+    let mut results_seen = 0usize;
+    let mut superseded: HashSet<&str> = HashSet::new();
     for message in messages.iter().map(Some).chain([None]) {
         if matches!(
             message,
@@ -205,6 +218,21 @@ pub fn thin_context(
             if next > boundary {
                 view_chars -= round_savings[boundary..next].iter().sum::<u64>();
                 boundary = next;
+                let newest = round_savings.len().saturating_sub(1);
+                for read in &reads {
+                    let read_again = read
+                        .paths
+                        .iter()
+                        .all(|path| last_read.get(path).is_some_and(|at| *at > read.ordinal));
+                    if read.round >= boundary
+                        && read.round < newest
+                        && read_again
+                        && superseded.insert(read.call_id)
+                    {
+                        view_chars -= read.saving;
+                        round_savings[read.round] -= read.saving;
+                    }
+                }
             }
         }
         let Some(message) = message else {
@@ -239,10 +267,37 @@ pub fn thin_context(
                         ToolResultContent::Image(_) => 0,
                     })
                     .sum::<u64>();
-                if text > floor {
-                    round_savings[round] += text
-                        .saturating_sub((HEAD_CHARS + TAIL_CHARS) as u64 + THINNED_MARKER_CHARS);
+                let saving = if text > floor {
+                    text.saturating_sub((HEAD_CHARS + TAIL_CHARS) as u64 + THINNED_MARKER_CHARS)
+                } else {
+                    0
+                };
+                round_savings[round] += saving;
+                let details = result.details.as_ref();
+                let paths: Vec<&str> = details
+                    .and_then(|details| details.get("fileReads"))
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .collect();
+                for path in &paths {
+                    last_read.insert(*path, results_seen);
                 }
+                let edited = details
+                    .and_then(|details| details.get("diffs"))
+                    .and_then(Value::as_array)
+                    .is_some_and(|diffs| !diffs.is_empty());
+                if saving > 0 && !paths.is_empty() && !edited && !result.is_error {
+                    reads.push(ReadResult {
+                        call_id: result.tool_call_id.as_str(),
+                        round,
+                        ordinal: results_seen,
+                        paths,
+                        saving,
+                    });
+                }
+                results_seen += 1;
             }
             AgentMessage::Standard(Message::User(_)) | AgentMessage::Custom(_) => {}
         }
@@ -258,9 +313,10 @@ pub fn thin_context(
             _ => None,
         })
         .filter(|result| {
-            round_of_call
-                .get(result.tool_call_id.as_str())
-                .is_some_and(|round| *round < boundary)
+            superseded.contains(result.tool_call_id.as_str())
+                || round_of_call
+                    .get(result.tool_call_id.as_str())
+                    .is_some_and(|round| *round < boundary)
         })
         .map(|result| result.tool_call_id.clone())
         .collect();
@@ -346,6 +402,17 @@ pub fn thin_context(
         })
         .collect();
     ThinnedView { messages, stats }
+}
+
+/// A result that only read files, which a crossing may thin as superseded.
+struct ReadResult<'a> {
+    call_id: &'a str,
+    round: usize,
+    /// Its position among the history's tool results.
+    ordinal: usize,
+    paths: Vec<&'a str>,
+    /// The estimated characters thinning it saves.
+    saving: u64,
 }
 
 /// The chars/4 token estimate of the unthinned history (the compaction
