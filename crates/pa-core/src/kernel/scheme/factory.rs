@@ -8,9 +8,9 @@
 //! through the session's supervisor, keeping each run alive between cells on
 //! a task of its own; `library` is the `MACHINE.md` machine library.
 //!
-//! The factory is opt-in: while the `factory.enabled` setting is off (the
-//! default; the user turns it on with `/factory on`), running, inspecting
-//! and steering refuse with one message. The guide, validation and the
+//! The factory is on by default: while the `factory.enabled` setting is off
+//! (the user turns it off with `/factory off`), running, inspecting and
+//! steering refuse with one message. The guide, validation and the
 //! library stay available.
 //!
 //! Scheme reaches all of it through one primitive,

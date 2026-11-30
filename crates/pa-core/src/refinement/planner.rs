@@ -300,7 +300,7 @@ pub struct ApplyOptions {
     /// Target-scope state captured before planning; edits whose entry changed
     /// since the baseline are rejected.
     pub baseline_state: Option<HarnessState>,
-    /// The resolved `factory.enabled` opt-in (default off). While it is off,
+    /// The resolved `factory.enabled` setting (default on). While it is off,
     /// factory create/update edits refuse with the one disabled message, the
     /// same gate the kernel-side factory writers raise
     /// (`rlm.factory.require_factory_enabled`).

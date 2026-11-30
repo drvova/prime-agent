@@ -1,5 +1,5 @@
-//! Where a session's factory reads from: the agent directory (the opt-in
-//! setting and the personal machine library), the harness stores holding
+//! Where a session's factory reads from: the agent directory (the
+//! `factory.enabled` setting and the personal machine library), the harness stores holding
 //! factory and subagent entries, and the shared machine library.
 
 use std::path::PathBuf;
@@ -15,7 +15,7 @@ use crate::refinement::{
 #[derive(Debug, Clone, Default)]
 pub struct FactoryEnvironment {
     /// The session's agent directory. Without one the factory reads as
-    /// disabled: the opt-in fails closed.
+    /// disabled: the gate fails closed.
     pub agent_dir: Option<PathBuf>,
     /// The session's local harness state directory, where unprefixed
     /// factory and subagent ids resolve. `None` for a session without
@@ -43,8 +43,8 @@ impl FactoryEnvironment {
         }
     }
 
-    /// Refuse while the `factory.enabled` setting is off (the default; the
-    /// user turns it on with `/factory on`).
+    /// Refuse while the `factory.enabled` setting is off (the user turned it
+    /// off with `/factory off`; it is on by default).
     ///
     /// # Errors
     ///

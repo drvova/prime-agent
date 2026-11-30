@@ -390,7 +390,7 @@ below. A change that weakens one of them needs the same scrutiny as a change to 
 - One set of kernel activity rules (`pa_core::session_engine::kernel_activity`,
   `pa_core::kernel::persistent_shells`): the kernel shell commands' and the factory lane's
   checks with their refusal texts and reply shapes, the unscoped graph's `{runs: []}` while no
-  kernel runs and its stored `factorySpecs`, the factory lane's opt-in gate, and the persistent
+  kernel runs and its stored `factorySpecs`, the factory lane's gate (on by default), and the persistent
   shells' records with the rule that a shell is signalled only while its recorded leader
   identity proves it. The runtime daemon's `session.kernel_bash`, `session.kernel_bash_tail`, `session.kill_kernel_bash`,
   `session.factory_activity`, `persistent_shells`, `persistent_shells.tail` and

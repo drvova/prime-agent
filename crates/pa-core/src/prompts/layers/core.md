@@ -105,7 +105,7 @@ Reverse engineering of binaries the user owns or is authorized to examine, throu
 
 ## Factory
 
-State-machine workflows of child agents; disabled until the user runs `/factory on`. `(api-help "factory")` prints the guide.
+State-machine workflows of child agents; on unless the user ran `/factory off`. `(api-help "factory")` prints the guide.
 
 {{names:factory}}
 

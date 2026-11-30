@@ -307,9 +307,8 @@ pub struct AgentTracesSettings {
     pub enabled: Option<bool>,
 }
 
-/// `factory` (the agent factory's opt-in gate): `factory.enabled` is
-/// unset/false by default, and the `/factory on` client command persists
-/// it. Both the daemon's `factory_activity` lane advertisement and the
+/// `factory` (the agent factory's gate): `factory.enabled` unset means
+/// on, and the `/factory on|off` client command persists it. Both the daemon's `factory_activity` lane advertisement and the
 /// kernel's factory gate read the same shared settings key.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -547,10 +546,10 @@ pub struct Settings {
     /// The stream loop guard (unset means on, at each model family's default sensitivity).
     pub loop_guard: Option<LoopGuardSettings>,
     /// Lets the kernel's `checkpoint.restore` put the workspace back to a checkpoint the
-    /// session took, after the user confirms (unset means off). Global settings only.
+    /// session took, after the user confirms (unset means on). Global settings only.
     pub repl_can_restore_checkpoints: Option<bool>,
     /// Lets the kernel's `model.set_effort(...)` change the session's thinking level (unset
-    /// means off: it changes cost). Read from the global scope only.
+    /// means on; `false` turns it off, since it changes cost). Read from the global scope only.
     pub repl_can_change_effort: Option<bool>,
     /// `web`: the web functions' identity settings. Read from the global
     /// scope only.

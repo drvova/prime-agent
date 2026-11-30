@@ -56,10 +56,10 @@ async fn set_effort(handlers: &HostRequestHandlers, data: Value) -> anyhow::Resu
     handler(HostRequestPayload { data }).await
 }
 
-/// Off by default (and when only a project's settings try to turn it on): the switch fails
-/// saying how to enable it, changes nothing, and counts as refused.
+/// Off when the global settings turn it off (a project's settings cannot turn it back on): the
+/// switch fails saying how to enable it, changes nothing, and counts as refused.
 #[tokio::test]
-async fn the_switch_is_refused_until_the_user_enables_it() {
+async fn the_switch_is_refused_when_the_user_turns_it_off() {
     let root = tempfile::tempdir().unwrap();
     let project = root.path().join(".prime").join("agent");
     std::fs::create_dir_all(&project).unwrap();
@@ -74,7 +74,7 @@ async fn the_switch_is_refused_until_the_user_enables_it() {
     register_effort_handler(
         &mut handlers,
         &requests,
-        gate(root.path(), None),
+        gate(root.path(), Some(false)),
         Some({
             let outcomes = Arc::clone(&outcomes);
             Arc::new(move |applied| outcomes.lock().unwrap().push(applied))
