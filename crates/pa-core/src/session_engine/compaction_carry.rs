@@ -154,7 +154,8 @@ pub struct LiveWork {
 /// has `context_window` tokens; the compaction trigger's retention floor
 /// counts them, as they ride every post-compaction context.
 pub(crate) fn carried_user_budget_tokens(context_window: u64) -> u64 {
-    MAX_CARRIED_USER_TOKENS.min(context_window / CARRIED_USER_WINDOW_DIVISOR)
+    MAX_CARRIED_USER_TOKENS
+        .min(super::compaction::sizing_window(context_window) / CARRIED_USER_WINDOW_DIVISOR)
 }
 
 impl CarriedState {

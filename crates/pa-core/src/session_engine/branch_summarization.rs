@@ -326,11 +326,7 @@ pub fn estimate_branch_summary_request_tokens(
     custom_instructions: Option<&str>,
     replace_instructions: bool,
 ) -> u64 {
-    let window = if context_window > 0 {
-        context_window
-    } else {
-        128_000
-    };
+    let window = super::compaction::sizing_window(context_window);
     let token_budget = window.saturating_sub(reserve_tokens);
     let (request, _) = build_branch_summary_request(
         entries,
@@ -407,11 +403,7 @@ pub async fn generate_branch_summary(
         None => (model.clone(), api_key.clone(), None),
     };
     let model = &routed_model;
-    let context_window = if model.context_window > 0 {
-        model.context_window
-    } else {
-        128_000
-    };
+    let context_window = super::compaction::sizing_window(model.context_window);
     let token_budget = context_window.saturating_sub(reserve_tokens);
     let enabled = match auxiliary {
         Some(context) => {

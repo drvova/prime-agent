@@ -589,12 +589,8 @@ pub fn refinement_request(
 ) -> anyhow::Result<(u64, String)> {
     let system_reserve =
         refinement_input_token_bound(system_prompt) + REFINEMENT_CONTEXT_OVERHEAD_TOKENS;
-    let input_budget = model.context_window.saturating_sub(
-        model
-            .max_tokens
-            .min(output_reserve)
-            .min(model.context_window / 2),
-    );
+    let window = crate::session_engine::compaction::sizing_window(model.context_window);
+    let input_budget = window.saturating_sub(model.max_tokens.min(output_reserve).min(window / 2));
     let mut user_prompt = build_prompt(conversation_text);
     if system_reserve + refinement_input_token_bound(&user_prompt) > input_budget
         && !conversation_text.is_empty()
@@ -625,11 +621,9 @@ pub fn refinement_request(
         }
         user_prompt = prompt_for_length(low);
     }
-    let max_tokens = model.max_tokens.min(
-        model
-            .context_window
-            .saturating_sub(system_reserve + refinement_input_token_bound(&user_prompt)),
-    );
+    let max_tokens = model
+        .max_tokens
+        .min(window.saturating_sub(system_reserve + refinement_input_token_bound(&user_prompt)));
     if max_tokens == 0 {
         anyhow::bail!("Refinement prompt leaves no room for output in the model's context window; retry with a smaller request.");
     }

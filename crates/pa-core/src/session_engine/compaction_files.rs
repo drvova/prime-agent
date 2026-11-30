@@ -46,7 +46,8 @@ const FILE_WINDOW_DIVISOR: u64 = 40;
 /// [`MAX_FILE_TOKENS`] each); the compaction trigger's retention floor
 /// counts them, as they ride every post-compaction context.
 pub(crate) fn recent_files_budget_tokens(context_window: u64) -> u64 {
-    MAX_FILE_TOKENS.min(context_window / FILE_WINDOW_DIVISOR) * MAX_FILES as u64
+    MAX_FILE_TOKENS.min(super::compaction::sizing_window(context_window) / FILE_WINDOW_DIVISOR)
+        * MAX_FILES as u64
 }
 
 /// Read again the files the session's eval cells read or edited last before
