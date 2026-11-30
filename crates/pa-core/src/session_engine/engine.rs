@@ -1350,16 +1350,20 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
     let semantic_recorder = config.semantic_edges.take().map(|identity| {
         std::sync::Arc::new(super::semantic_edges::SemanticEdgeRecorder::open(identity))
     });
-    let agent_stream_fn = match &semantic_recorder {
-        Some(recorder) => {
-            super::semantic_edges::wrap_stream_fn(std::sync::Arc::clone(recorder), timing_stream_fn)
-        }
-        None => timing_stream_fn,
-    };
-    // The thinning transform's model-window probe binds its agent late (the
-    // transform is built into the agent); weak, so the seam pins nothing.
-    let thinning_agent: std::sync::Arc<std::sync::OnceLock<std::sync::Weak<Agent>>> =
+    // The seams below bind the agent late (they are built into it); weak, so they pin nothing.
+    let agent_slot: std::sync::Arc<std::sync::OnceLock<std::sync::Weak<Agent>>> =
         std::sync::Arc::default();
+    let agent_stream_fn = super::window_learning::learn_windows(
+        match &semantic_recorder {
+            Some(recorder) => super::semantic_edges::wrap_stream_fn(
+                std::sync::Arc::clone(recorder),
+                timing_stream_fn,
+            ),
+            None => timing_stream_fn,
+        },
+        crate::models::learned_window::LearnedWindows::for_agent_dir(&config.agent_dir),
+        std::sync::Arc::clone(&agent_slot),
+    );
     // The request view thins aged tool results under context pressure (the
     // stored transcript stays whole). One transform serves the loop and the
     // goal judge, so a judge fork sends the view the loop's cache entry holds.
@@ -1369,7 +1373,7 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
             // The window of the model the request goes to: a run's routed
             // override, else the session model (in-memory reads; the slot
             // binds once the agent exists).
-            let slot = std::sync::Arc::clone(&thinning_agent);
+            let slot = std::sync::Arc::clone(&agent_slot);
             std::sync::Arc::new(move || {
                 let slot = std::sync::Arc::clone(&slot);
                 Box::pin(async move {
@@ -1510,7 +1514,7 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
     });
 
     let agent = Arc::new(agent);
-    let _ = thinning_agent.set(Arc::downgrade(&agent));
+    let _ = agent_slot.set(Arc::downgrade(&agent));
     if let Some(nested) = &nested_context {
         nested.bind(&agent);
     }

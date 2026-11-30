@@ -24,6 +24,7 @@ pub(crate) mod catalog_chain;
 pub(crate) mod catalog_view;
 pub(crate) mod custom;
 pub mod image_model_routing;
+pub(crate) mod learned_window;
 pub(crate) mod prime_inference;
 pub(crate) mod registry;
 pub(crate) mod resolver;
