@@ -317,8 +317,10 @@ async fn a_runaway_stream_is_cut_early_through_the_stream_entry() {
 }
 
 /// The detector is O(n) amortized: 4x the bytes costs about 4x the work (a quadratic scan would
-/// cost 16x). Work is the bytes the detectors read, compared or moved (`detector::WORK`), so the
-/// bound holds however the thread is scheduled.
+/// cost 16x). Work is the bytes the detectors read, compared or moved (`detector::WORK`), the
+/// precise bound, which no scheduling moves. The thread's CPU time is the backstop for code the
+/// count does not see: what the thread ran, not how long it waited for a core, so a preempted run
+/// reads the same.
 #[test]
 fn the_detector_stays_linear_over_a_megabyte_stream() {
     /// Varied prose: words drawn from a large pool by an LCG, so no paragraph repeats another.
@@ -342,25 +344,72 @@ fn the_detector_stays_linear_over_a_megabyte_stream() {
         }
         text
     }
-    fn work(level: LoopGuardLevel, text: &str) -> usize {
-        let mut guard = StreamLoopGuard::new(level).unwrap();
-        let before = detector::WORK.with(std::cell::Cell::get);
-        for chunk in text.as_bytes().chunks(16) {
-            assert_eq!(
-                guard.observe(&text_delta(std::str::from_utf8(chunk).unwrap())),
-                None
-            );
-        }
-        detector::WORK.with(std::cell::Cell::get) - before
+    /// The calling thread's CPU time: the scheduler's run time for it, in nanoseconds, read
+    /// from procfs without a dependency or `unsafe` (forbidden workspace-wide).
+    #[cfg(target_os = "linux")]
+    #[allow(
+        clippy::unnecessary_wraps,
+        reason = "the signature is shared with the stub for platforms without the clock"
+    )]
+    fn thread_cpu_time() -> Option<std::time::Duration> {
+        let stat = std::fs::read_to_string("/proc/thread-self/schedstat")
+            .expect("the kernel reports the thread's run time");
+        let nanos = stat
+            .split_whitespace()
+            .next()
+            .and_then(|field| field.parse().ok())
+            .expect("schedstat starts with the run time in nanoseconds");
+        Some(std::time::Duration::from_nanos(nanos))
     }
-    let quarter = benign_stream(256 * 1024);
-    let full = benign_stream(1024 * 1024);
+    /// No thread CPU clock is reachable here without a dependency or `unsafe`, so only the work
+    /// bound runs.
+    #[cfg(not(target_os = "linux"))]
+    fn thread_cpu_time() -> Option<std::time::Duration> {
+        None
+    }
+    /// One run of `events` through a fresh guard: its work and the thread CPU time it took.
+    fn run(
+        level: LoopGuardLevel,
+        events: &[AssistantMessageEvent],
+    ) -> (usize, Option<std::time::Duration>) {
+        let mut guard = StreamLoopGuard::new(level).unwrap();
+        let work = detector::WORK.with(std::cell::Cell::get);
+        let cpu = thread_cpu_time();
+        for event in events {
+            assert_eq!(guard.observe(event), None);
+        }
+        let spent = thread_cpu_time()
+            .zip(cpu)
+            .map(|(after, before)| after.saturating_sub(before));
+        (detector::WORK.with(std::cell::Cell::get) - work, spent)
+    }
+    let deltas = |bytes: usize| -> Vec<AssistantMessageEvent> {
+        benign_stream(bytes)
+            .as_bytes()
+            .chunks(16)
+            .map(|chunk| text_delta(std::str::from_utf8(chunk).unwrap()))
+            .collect()
+    };
+    let (quarter, full) = (deltas(256 * 1024), deltas(1024 * 1024));
     for level in [LoopGuardLevel::Exact, LoopGuardLevel::Semantic] {
-        let (small, large) = (work(level, &quarter), work(level, &full));
-        eprintln!("loop guard measurement ({level:?}): 256 KiB in {small} steps, 1 MiB in {large}");
+        // The work is the same every run; the CPU time is the least of five.
+        let measure = |events: &[AssistantMessageEvent]| {
+            let runs: Vec<_> = (0..5).map(|_| run(level, events)).collect();
+            (runs[0].0, runs.iter().filter_map(|run| run.1).min())
+        };
+        let ((small, small_cpu), (large, large_cpu)) = (measure(&quarter), measure(&full));
+        eprintln!(
+            "loop guard measurement ({level:?}): 256 KiB in {small} steps ({small_cpu:?} CPU), 1 MiB in {large} ({large_cpu:?})"
+        );
         assert!(
             large * 4 < small * 18,
             "4x the stream must cost about 4x the work, not 16x, at {level:?}: {small} -> {large}"
         );
+        if let Some((small_cpu, large_cpu)) = small_cpu.zip(large_cpu) {
+            assert!(
+                large_cpu < small_cpu * 8,
+                "4x the stream must cost well under 16x the CPU time at {level:?}: {small_cpu:?} -> {large_cpu:?}"
+            );
+        }
     }
 }
