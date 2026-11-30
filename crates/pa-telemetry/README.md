@@ -29,7 +29,7 @@ pseudonymous installation identity for Prime Agent product analytics.
   pa-core's generic capability counter emits as they stand: a rule's counted properties in rule
   order, then its derived ones.
 - The `agent run completed` harness properties (pa-core `run_metrics`): `end_reason` (the
-  `stop_reason` words plus `empty` and `loop_guard`), `eval_cell_count`,
+  `stop_reason` words plus `empty`, `loop_guard`, `context_unreducible` and `turn_budget`), `eval_cell_count`,
   `eval_cell_duration_ms`, `output_limit_continuation_count`, `stalled_reply_recovery_count`, `stream_drop_continuation_count`, `subagent_spawn_count`, `cache_read_break_count`, `cache_hit_percent`
   and `compaction_context_percent_min`/`_max`, beside the existing token split
   (`input_tokens` is the uncached input).

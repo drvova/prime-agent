@@ -407,7 +407,7 @@ async fn the_engine_sends_the_thinned_view_and_keeps_the_transcript_whole() {
     std::fs::create_dir_all(tmp.path().join("agent")).unwrap();
     std::fs::write(
         tmp.path().join("agent").join("settings.json"),
-        r#"{"contextThinning": {"enabled": true}}"#,
+        r#"{"contextThinning": {"enabled": true}, "spendLine": {"enabled": false}}"#,
     )
     .unwrap();
     let provider = Arc::new(pa_agent::scripted::ScriptedProvider::new(model.clone()));

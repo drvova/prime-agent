@@ -51,6 +51,10 @@ pub const CACHE_BREAK_TOLERANCE_TOKENS: u64 = 1024;
 /// guard (`session_engine::loop_guard`) marks the result whose turn it ended.
 pub(crate) const LOOP_GUARD_STOP_DETAIL: &str = "loopGuardStop";
 
+/// The tool result details key (`true`) with which the spend line's turn budget
+/// (`session_engine::spend_line`) marks the result whose turn it ended.
+pub(crate) const TURN_BUDGET_STOP_DETAIL: &str = "turnBudgetStop";
+
 /// Whether a tool result's `details` say the loop guard ended the turn
 /// there ([`LOOP_GUARD_STOP_DETAIL`]).
 fn loop_guard_stopped(details: &Value) -> bool {
@@ -86,6 +90,9 @@ pub enum TurnEndReason {
     /// run (`super::compaction_refill`).
     #[serde(rename = "context_unreducible")]
     ContextUnreducible,
+    /// The spend line's turn budget ended the turn at the result that reached it.
+    #[serde(rename = "turn_budget")]
+    TurnBudget,
 }
 
 impl TurnEndReason {
@@ -102,6 +109,7 @@ impl TurnEndReason {
             TurnEndReason::Empty => "empty",
             TurnEndReason::LoopGuard => "loop_guard",
             TurnEndReason::ContextUnreducible => "context_unreducible",
+            TurnEndReason::TurnBudget => "turn_budget",
         }
     }
 }
@@ -315,6 +323,13 @@ impl MetricsMeter {
         run.tool_errors += u64::from(is_error);
         if loop_guard_stopped(details) {
             run.end_reason = Some(TurnEndReason::LoopGuard);
+        }
+        if details
+            .get(TURN_BUDGET_STOP_DETAIL)
+            .and_then(Value::as_bool)
+            == Some(true)
+        {
+            run.end_reason = Some(TurnEndReason::TurnBudget);
         }
         if pa_types::ai::kernel_tool_language(tool_name).is_some() {
             run.eval_cells += 1;

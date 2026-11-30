@@ -254,6 +254,7 @@ const TURN_END_REASONS: &[&str] = &[
     "empty",
     "loop_guard",
     "context_unreducible",
+    "turn_budget",
 ];
 
 pub const PROVIDER_CATEGORIES: &[&str] = &[

@@ -302,6 +302,7 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
     let thinning_settings = super::context_thinning::ThinningSettings::resolve(
         settings.settings().context_thinning.as_ref(),
     );
+    let spend_line = super::spend_line::SpendLine::resolve(settings.settings().spend_line.as_ref());
     let auto_refine_gates =
         super::refine::AutoRefineGates::from_settings(settings.settings().auto_refine.as_ref());
     // Request timing: the settings half of the flag is read once here
@@ -695,6 +696,8 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
     // The cell output cap follows the context the session has left: the
     // thinning transform publishes each request's fill, the executor reads it.
     let output_budget = crate::kernel::spill::OutputBudget::default();
+    // The spend line reads the same fill the request path publishes.
+    let spend_budget = output_budget.clone();
     // Telemetry counts spills and reads (never a handle, a pattern, or text).
     if let (Some(store), true) = (&spill_store, config.telemetry.is_some()) {
         let counters = std::sync::Arc::clone(&session_counters);
@@ -1363,38 +1366,41 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
     // The request view thins aged tool results under context pressure (the
     // stored transcript stays whole). One transform serves the loop and the
     // goal judge, so a judge fork sends the view the loop's cache entry holds.
-    let thinning = super::context_thinning::thinning_transform(
-        thinning_settings,
-        {
-            // The window of the model the request goes to: a run's routed
-            // override, else the session model (in-memory reads; the slot
-            // binds once the agent exists).
-            let slot = std::sync::Arc::clone(&thinning_agent);
-            std::sync::Arc::new(move || {
-                let slot = std::sync::Arc::clone(&slot);
-                Box::pin(async move {
-                    let Some(agent) = slot.get().and_then(std::sync::Weak::upgrade) else {
-                        return model_context_window;
-                    };
-                    match agent.model_override() {
-                        Some(routed) => routed.model.context_window,
-                        None => agent.state().await.model.context_window,
-                    }
+    let thinning = spend_line.view(
+        super::context_thinning::thinning_transform(
+            thinning_settings,
+            {
+                // The window of the model the request goes to: a run's routed
+                // override, else the session model (in-memory reads; the slot
+                // binds once the agent exists).
+                let slot = std::sync::Arc::clone(&thinning_agent);
+                std::sync::Arc::new(move || {
+                    let slot = std::sync::Arc::clone(&slot);
+                    Box::pin(async move {
+                        let Some(agent) = slot.get().and_then(std::sync::Weak::upgrade) else {
+                            return model_context_window;
+                        };
+                        match agent.model_override() {
+                            Some(routed) => routed.model.context_window,
+                            None => agent.state().await.model.context_window,
+                        }
+                    })
                 })
-            })
-        },
-        // A persistent session pages thinned results out to its spill store,
-        // so the pointer is a handle `ctx.*` reads even after compaction.
-        match spill_store.clone() {
-            Some(store) => super::context_thinning::ThinnedRecall::Spill(store),
-            None => super::context_thinning::ThinnedRecall::ToolResult,
-        },
-        output_budget,
-        config.telemetry.is_some().then(|| {
-            let counters = std::sync::Arc::clone(&session_counters);
-            std::sync::Arc::new(move |stats: &_| counters.note_context_thinning(stats))
-                as super::context_thinning::ThinningObserver
-        }),
+            },
+            // A persistent session pages thinned results out to its spill store,
+            // so the pointer is a handle `ctx.*` reads even after compaction.
+            match spill_store.clone() {
+                Some(store) => super::context_thinning::ThinnedRecall::Spill(store),
+                None => super::context_thinning::ThinnedRecall::ToolResult,
+            },
+            output_budget,
+            config.telemetry.is_some().then(|| {
+                let counters = std::sync::Arc::clone(&session_counters);
+                std::sync::Arc::new(move |stats: &_| counters.note_context_thinning(stats))
+                    as super::context_thinning::ThinningObserver
+            }),
+        ),
+        spend_budget,
     );
     // The goal judge forks the session's requests outside the cache seam;
     // it takes the same cache hints so its system blocks match the loop's.
@@ -1500,10 +1506,10 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
             }))
         },
         should_stop_before_turn: config.queued_steering_probe.clone(),
-        after_tool_call: match &nested_context {
+        after_tool_call: spend_line.budget_hook(match &nested_context {
             Some(nested) => Some(nested.after_tool_call(repeat_call_guard)),
             None => repeat_call_guard,
-        },
+        }),
         steering_mode: config.steering_mode,
         follow_up_mode: config.follow_up_mode,
         ..Default::default()

@@ -80,6 +80,8 @@ fn piped_lines(
 }
 
 /// The text of each cell result in the model's latest request, in order.
+/// The cells' results as the last request carried them, without the spend line the request view
+/// ends each with (`session_engine::spend_line`; it is not part of what the cell returned).
 fn cell_results(provider: &ScriptedProvider) -> Vec<String> {
     provider.calls().last().map_or_default(|call| {
         call.messages
@@ -90,6 +92,11 @@ fn cell_results(provider: &ScriptedProvider) -> Vec<String> {
                         .content
                         .iter()
                         .map(|block| match block {
+                            pa_agent::types::ToolResultContent::Text(text)
+                                if text.text.starts_with("[spend] ") =>
+                            {
+                                ""
+                            }
                             pa_agent::types::ToolResultContent::Text(text) => text.text.as_str(),
                             pa_agent::types::ToolResultContent::Image(_) => "",
                         })
