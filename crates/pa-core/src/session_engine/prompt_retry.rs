@@ -4,14 +4,18 @@
 //! drives its own streaming attempt through the same driver and the same
 //! reply settle ([`super::provider_retry::settle_final_reply`]). Both hosts
 //! continue a reply cut off at the output limit through
-//! [`AgentSession::continue_after_output_limit`].
+//! [`AgentSession::continue_after_output_limit`], and a stalled reply
+//! (`super::stalled_reply`) behind its guiding row.
 
 use std::future::Future;
 
 use pa_agent::types::{AgentMessage, ImageContent, Message, StopReason};
 
 use super::auto_retry::{run_turn_with_auto_retry, AutoRetryEvent, TurnAttempt};
-use super::messages::{OUTPUT_LIMIT_CONTINUATION_CUSTOM_TYPE, OUTPUT_LIMIT_CONTINUATION_TEXT};
+use super::messages::{
+    OUTPUT_LIMIT_CONTINUATION_CUSTOM_TYPE, OUTPUT_LIMIT_CONTINUATION_TEXT,
+    STALLED_REPLY_RECOVERY_CUSTOM_TYPE,
+};
 use super::provider_retry::{settle_final_reply, ProviderRetryPolicy};
 use super::{
     session_message_to_loop, AgentSession, PromptOptions, PromptOutcome, SessionAgentMessage,
@@ -46,19 +50,34 @@ impl AgentSession {
         if let Some(telemetry) = &self.skill_telemetry {
             telemetry.note_output_limit_continuation();
         }
+        self.continue_behind_guiding_row(
+            OUTPUT_LIMIT_CONTINUATION_CUSTOM_TYPE,
+            OUTPUT_LIMIT_CONTINUATION_TEXT,
+            None,
+        )
+        .await
+    }
+
+    /// Continue the run behind a hidden guiding row of `custom_type` saying
+    /// `text` (with `details`): the reply before it stays in the loop
+    /// context, the transcript keeps the row and the next request carries it.
+    async fn continue_behind_guiding_row(
+        &self,
+        custom_type: &str,
+        text: &str,
+        details: Option<serde_json::Value>,
+    ) -> anyhow::Result<()> {
         let row = session_message_to_loop(&SessionAgentMessage::Custom(
             pa_types::session::CustomMessage {
-                custom_type: OUTPUT_LIMIT_CONTINUATION_CUSTOM_TYPE.to_string(),
-                content: pa_types::ai::UserContent::Text(
-                    OUTPUT_LIMIT_CONTINUATION_TEXT.to_string(),
-                ),
+                custom_type: custom_type.to_string(),
+                content: pa_types::ai::UserContent::Text(text.to_string()),
                 display: false,
-                details: None,
+                details,
                 timestamp: super::refine::now_millis(),
                 rest: serde_json::Map::default(),
             },
         ))
-        .ok_or_else(|| anyhow::anyhow!("output-limit continuation row conversion failed"))?;
+        .ok_or_else(|| anyhow::anyhow!("{custom_type} row conversion failed"))?;
         self.agent
             .prompt(pa_agent::agent::AgentPromptInput::Messages(vec![row]))
             .await
@@ -67,8 +86,9 @@ impl AgentSession {
     /// Admit `text` (with `images`) as a user prompt and drive its run until
     /// its final reply settles. A provider failure retries per `policy`, and
     /// a reply with no visible answer is a retryable failure that gets one
-    /// retry, and a reply cut off at the output limit is continued
-    /// ([`Self::continue_after_output_limit`]). A retry drops the failed
+    /// retry, a reply cut off at the output limit is continued
+    /// ([`Self::continue_after_output_limit`]), and a reply that stalled
+    /// (`super::stalled_reply`) is continued behind its guidance. A retry drops the failed
     /// reply from the loop context and continues the run, so the prompt is
     /// admitted once and finished tool work never re-runs.
     /// `emit` observes the retry events.
@@ -128,6 +148,17 @@ impl AgentSession {
                         match attempt {
                             TurnAttempt::ContinueAfterOutputLimit => {
                                 self.continue_after_output_limit().await?;
+                            }
+                            TurnAttempt::ContinueAfterStalledReply(stall) => {
+                                if let Some(telemetry) = &self.skill_telemetry {
+                                    telemetry.note_stalled_reply_recovery();
+                                }
+                                self.continue_behind_guiding_row(
+                                    STALLED_REPLY_RECOVERY_CUSTOM_TYPE,
+                                    stall.guidance(),
+                                    Some(serde_json::json!({ "stall": stall.as_str() })),
+                                )
+                                .await?;
                             }
                             TurnAttempt::First | TurnAttempt::Retry => {
                                 self.drop_trailing_assistant(TrailingAssistantFilter::Any)
