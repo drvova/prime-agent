@@ -38,6 +38,7 @@ const PRELUDE: &[(&str, &str)] = &[
     ("errors.ss", include_str!("prelude/errors.ss")),
     ("define.ss", include_str!("prelude/define.ss")),
     ("hash.ss", include_str!("prelude/hash.ss")),
+    ("json.ss", include_str!("prelude/json.ss")),
     ("names.ss", include_str!("prelude/names.ss")),
 ];
 
