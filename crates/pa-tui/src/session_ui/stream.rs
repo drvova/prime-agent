@@ -106,6 +106,7 @@ impl SessionUi {
             tool_label: None,
         });
         view.working_since = Some(since);
+        self.run_opened_by_ack = false;
         view.working_heard = Some(std::time::Instant::now());
         self.working_tokens.reset();
     }

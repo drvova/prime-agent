@@ -528,6 +528,10 @@ pub(crate) struct SessionUi {
     /// message: the rebuilt loader anchors its elapsed clock here (operator ruling 2026-09-28: the
     /// waiting/executing timer never resets on a view transition).
     loader_anchor_ms: Option<u64>,
+    /// The open run's clock was started by its submit's ack, before its `agent_start` arrived:
+    /// that `agent_start` belongs to the run already timed and must not restart its clock.
+    /// Cleared by every other loader start and by the run's end.
+    run_opened_by_ack: bool,
     /// An in-flight side-conversation bash run: its pane-mounted identity plus
     /// whether it seeds follow-up side questions (the `!` variant, not `!!`).
     side_bash: Option<SideBashRun>,

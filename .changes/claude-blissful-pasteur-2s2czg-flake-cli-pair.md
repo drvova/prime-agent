@@ -1,1 +1,1 @@
-- Fixed the chat sometimes quitting after Ctrl+G returned from the external editor (or after a resumed Ctrl+Z) when a Ctrl+C sent during the handoff had not been handled yet.
+- Fixed the chat sometimes quitting after Ctrl+G returned from the external editor (or after a resumed Ctrl+Z) when a Ctrl+C sent during the handoff had not been handled yet, and the run summary under-reporting "Worked for" by the time the run's start took to reach the chat.

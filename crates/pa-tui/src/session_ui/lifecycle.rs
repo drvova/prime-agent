@@ -256,6 +256,7 @@ impl SessionUi {
             user_bash_counter: 0,
             resync_bash: None,
             loader_anchor_ms: None,
+            run_opened_by_ack: false,
             side_bash: None,
             side_bash_discarded: None,
             side_bash_counter: 0,
