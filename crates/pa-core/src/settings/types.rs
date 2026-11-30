@@ -131,6 +131,9 @@ pub struct ContextThinningSettings {
     pub enabled: Option<bool>,
     /// Estimated context share (percent of the window) past which aged results thin.
     pub threshold_percent: Option<f64>,
+    /// Estimated tokens past which aged results thin when that comes before the percentage
+    /// (a large window); 0 leaves the percentage alone.
+    pub ceiling_tokens: Option<u64>,
     /// Newest tool rounds always kept whole.
     pub keep_recent_rounds: Option<u64>,
     /// Results at or under this many characters are never thinned.

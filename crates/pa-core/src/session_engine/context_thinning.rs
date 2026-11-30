@@ -64,6 +64,12 @@ mod tests;
 /// compaction (95%) is deferred, late enough that short sessions never see a
 /// thinned result.
 pub const DEFAULT_THRESHOLD_PERCENT: f64 = 65.0;
+/// Default estimated tokens past which aged results thin, when that comes before the
+/// percentage: on a large window the percentage alone waits for hundreds of thousands of tokens
+/// (650,000 of a million), every round re-reading each bulky result in full until then. Nodecode
+/// keeps the same fixed line, 160,000 (`context.soft_ceiling_tokens`). A window under about
+/// 246,000 tokens reaches the percentage first and is unaffected.
+pub const DEFAULT_CEILING_TOKENS: u64 = 160_000;
 /// Default number of newest tool rounds that always replay whole.
 pub const DEFAULT_KEEP_RECENT_ROUNDS: usize = 8;
 /// Default size (characters) at or under which a result never thins.
@@ -87,6 +93,9 @@ const IMAGE_CHARS: u64 = 4_800;
 pub struct ThinningSettings {
     pub enabled: bool,
     pub threshold_percent: f64,
+    /// Estimated tokens past which aged results thin when that is under the percentage; 0 for
+    /// none.
+    pub ceiling_tokens: u64,
     pub keep_recent_rounds: usize,
     pub min_chars: usize,
 }
@@ -96,6 +105,7 @@ impl Default for ThinningSettings {
         Self {
             enabled: false,
             threshold_percent: DEFAULT_THRESHOLD_PERCENT,
+            ceiling_tokens: DEFAULT_CEILING_TOKENS,
             keep_recent_rounds: DEFAULT_KEEP_RECENT_ROUNDS,
             min_chars: DEFAULT_MIN_CHARS,
         }
@@ -103,6 +113,17 @@ impl Default for ThinningSettings {
 }
 
 impl ThinningSettings {
+    /// The estimated tokens past which a request's view thins for a model with `context_window`
+    /// tokens: the percentage of the window, or the ceiling when that comes first.
+    fn threshold_tokens(&self, context_window: u64) -> f64 {
+        let share = context_window as f64 * self.threshold_percent / 100.0;
+        if self.ceiling_tokens == 0 {
+            share
+        } else {
+            share.min(self.ceiling_tokens as f64)
+        }
+    }
+
     /// Resolve the settings document's `contextThinning` block; an unset or
     /// out-of-range field takes its default.
     #[must_use]
@@ -117,6 +138,7 @@ impl ThinningSettings {
                 .threshold_percent
                 .filter(|percent| percent.is_finite() && *percent >= 0.0)
                 .unwrap_or(defaults.threshold_percent),
+            ceiling_tokens: raw.ceiling_tokens.unwrap_or(defaults.ceiling_tokens),
             keep_recent_rounds: raw
                 .keep_recent_rounds
                 .map_or(defaults.keep_recent_rounds, |rounds| rounds as usize),
@@ -180,8 +202,9 @@ pub fn thin_context(
     if !settings.enabled || context_window == 0 {
         return unchanged(messages);
     }
+    let threshold_tokens = settings.threshold_tokens(context_window);
     let estimated_tokens = estimate_tokens(&messages);
-    if (estimated_tokens as f64) < context_window as f64 * settings.threshold_percent / 100.0 {
+    if (estimated_tokens as f64) < threshold_tokens {
         return unchanged(messages);
     }
 
@@ -194,7 +217,7 @@ pub fn thin_context(
     // history up to each request, so it gives every earlier request the
     // boundary it was sent with: the bytes already sent never change
     // between crossings, and the view stays a pure function of the history.
-    let threshold_chars = context_window as f64 * settings.threshold_percent / 100.0 * 4.0;
+    let threshold_chars = threshold_tokens * 4.0;
     let keep = settings.keep_recent_rounds.max(1);
     let floor = settings.min_chars.max(HEAD_CHARS + TAIL_CHARS) as u64;
     let mut round_of_call: HashMap<&str, usize> = HashMap::new();

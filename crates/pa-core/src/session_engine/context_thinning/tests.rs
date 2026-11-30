@@ -264,6 +264,41 @@ fn at_a_crossing_a_read_a_later_cell_repeated_thins() {
     );
 }
 
+/// On a large window the ceiling, not the percentage, decides: a view of about 200,000 estimated
+/// tokens in a million-token window is far under 65% but past the default ceiling, so it thins;
+/// with the ceiling off it does not.
+#[test]
+fn on_a_large_window_the_ceiling_thins_before_the_percentage() {
+    let messages = history(50, 16_000);
+    let thinned = thin_context(
+        messages.clone(),
+        1_000_000,
+        &on(),
+        &ThinnedRecall::ToolResult,
+    );
+    let no_ceiling = thin_context(
+        messages.clone(),
+        1_000_000,
+        &ThinningSettings {
+            ceiling_tokens: 0,
+            ..on()
+        },
+        &ThinnedRecall::ToolResult,
+    );
+    // About 4,000 tokens a round: the view reaches 160,000 tokens after 40 rounds, which thins
+    // all but the newest 8, and the 10 rounds after it stay under the ceiling.
+    assert_eq!(
+        (thinned.stats.thinned_results, no_ceiling),
+        (
+            32,
+            ThinnedView {
+                messages,
+                stats: ThinningStats::default(),
+            }
+        )
+    );
+}
+
 /// The prompt cache's view of a long thinning session: request by request,
 /// the 0-based indexes of the requests that changed bytes the request
 /// before them had sent. They are exactly the crossings, where the view
