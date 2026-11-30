@@ -33,6 +33,7 @@ mod host_api;
 mod interleavings;
 mod jobs;
 mod limits;
+pub(crate) mod literal_reads;
 
 use std::future::Future;
 use std::path::PathBuf;

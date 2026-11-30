@@ -1,6 +1,9 @@
-//! The helper's `eval` gate. A cell is read as data and never evaluated: it is accepted only
-//! when every top-level form is one call of a file reader with literal arguments, and each
-//! accepted call then runs through the kernel's own readers ([`FileReads`]).
+//! Cells that provably only read files. A cell is read as data and never evaluated: it is
+//! accepted only when every top-level form is one call of a file reader with literal arguments,
+//! and each accepted call can then run through the kernel's own readers ([`FileReads`]) without a
+//! kernel. The `/better` helper's `eval` gate runs such cells, and a revived session runs one
+//! again when the lifetime that ran it ended before its result was saved
+//! (`crate::session::revival::ReadOnlyRerun`).
 //!
 //! Accepted forms, one or more per cell:
 //!
@@ -18,17 +21,10 @@
 
 use serde_json::{Map, Value};
 
-use super::{capped, ReadContext};
-use crate::kernel::scheme::FileReads;
+use super::FileReads;
 
 #[cfg(test)]
 mod tests;
-
-pub(super) const EVAL_ACCEPTS: &str = "eval in this read-only helper accepts only file reads \
-     with literal arguments, one call per form, e.g. `(displayln (hash-ref (fs-read \
-     \"src/lib.rs\" #:start 1 #:end 80) 'text))`, `(fs-grep \"fn parse\" #:path \"src\" \
-     #:glob \"*.rs\")`, `(fs-find #:glob \"**/*.toml\")`, `(fs-find #:name \"Makefile\")`, \
-     `(fs-symbol \"parse\")`.";
 
 /// One piece of a cell, as read.
 #[derive(Debug, Clone, PartialEq)]
@@ -63,12 +59,22 @@ impl FsOp {
         }
     }
 
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Read => "fs-read",
             Self::Grep => "fs-grep",
             Self::Find => "fs-find",
             Self::Symbol => "fs-symbol",
+        }
+    }
+
+    /// Whether the call only reads the workspace's files: `fs-symbol` builds
+    /// the project's symbol index, which the kernel counts among its
+    /// side-effecting calls (`NativeFamily::SymbolIndex`).
+    pub(crate) fn only_reads(self) -> bool {
+        match self {
+            Self::Read | Self::Grep | Self::Find => true,
+            Self::Symbol => false,
         }
     }
 
@@ -321,44 +327,22 @@ pub(crate) fn parse_eval_cell(code: &str) -> Result<Vec<FsCall>, String> {
 
 impl FsCall {
     /// A short label for progress (`fs-read src/lib.rs`).
-    fn label(&self) -> String {
+    pub(crate) fn label(&self) -> String {
         let target = ["path", "pattern", "name"]
             .iter()
             .find_map(|option| self.options.get(*option).and_then(Value::as_str))
             .unwrap_or(".");
         format!("{} {target}", self.op.name())
     }
-}
 
-/// Run one `eval` cell: every accepted call in order, each against the budget.
-pub(super) async fn run_eval_cell(code: &str, context: &ReadContext) -> String {
-    let calls = match parse_eval_cell(code) {
-        Ok(calls) => calls,
-        Err(reason) => return format!("Refused: {reason}. {EVAL_ACCEPTS}"),
-    };
-    let reads = std::sync::Arc::new(FileReads::new(
-        context.cwd.clone(),
-        tokio::runtime::Handle::current(),
-    ));
-    let mut sections = Vec::new();
-    for call in calls {
-        if !context.budget.take() {
-            sections.push(context.budget_spent());
-            break;
-        }
-        (context.progress)(&call.label());
-        let reads = std::sync::Arc::clone(&reads);
-        // The readers block on their replies.
-        let text = tokio::task::spawn_blocking(move || {
-            let name = call.op.name();
-            match reads.run(name, &Value::Object(call.options)) {
-                Ok(reply) => reply["text"].as_str().unwrap_or_default().to_string(),
-                Err(error) => format!("{name} failed: {error:#}"),
-            }
-        })
-        .await
-        .unwrap_or_else(|error| format!("the read failed: {error}"));
-        sections.push(text);
+    /// Run the call through `reads` and give back the text it read. Blocks until the reply: call
+    /// it off the async threads.
+    ///
+    /// # Errors
+    ///
+    /// The reader's failure, or the policy `reads` holds refused the call.
+    pub(crate) fn run(self, reads: &FileReads) -> anyhow::Result<String> {
+        let reply = reads.run(self.op.name(), &Value::Object(self.options))?;
+        Ok(reply["text"].as_str().unwrap_or_default().to_string())
     }
-    capped(sections.join("\n\n"))
 }

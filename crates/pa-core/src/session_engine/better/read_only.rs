@@ -11,7 +11,8 @@
 //! - `eval` accepts only calls of `fs-read`/`fs-grep`/`fs-find`/`fs-symbol` with
 //!   literal arguments (`(displayln (hash-ref (fs-read "src/lib.rs" #:start 1 #:end 80)
 //!   'text))`, one per form). The host reads the cell as data (nothing evaluates it) and runs
-//!   each call through the readers the kernel's own functions use ([`scheme_reads`]). Anything
+//!   each call through the readers the kernel's own functions use
+//!   ([`crate::kernel::scheme::literal_reads`]). Anything
 //!   else is refused with what is accepted.
 //! - `bash` accepts only one read-only `git` command (`log`, `show`, `diff`, `status`,
 //!   `ls-files`, `grep`, `rev-parse`), parsed without a shell: no pipes, redirects,
@@ -32,7 +33,9 @@ use pa_agent::types::{AgentTool, AgentToolResult, AgentToolUpdateCallback};
 use pa_agent::BoxFut;
 use serde_json::Value;
 
-mod scheme_reads;
+use crate::kernel::call_policy::Admission;
+use crate::kernel::scheme::literal_reads;
+use crate::kernel::scheme::FileReads;
 
 /// Progress the helper reports while it reads (a short label per read).
 pub type ReadProgress = Arc<dyn Fn(&str) + Send + Sync>;
@@ -69,6 +72,12 @@ const GIT_REFUSED_FLAGS: [&str; 6] = [
 pub(crate) const EDIT_REFUSED: &str = "Refused: the /better helper is read-only. It cannot edit, \
      write, or delete files, or evaluate code. Read what you need with eval's file readers, \
      then reply with your <rewrite> block.";
+
+const EVAL_ACCEPTS: &str = "eval in this read-only helper accepts only file reads \
+     with literal arguments, one call per form, e.g. `(displayln (hash-ref (fs-read \
+     \"src/lib.rs\" #:start 1 #:end 80) 'text))`, `(fs-grep \"fn parse\" #:path \"src\" \
+     #:glob \"*.rs\")`, `(fs-find #:glob \"**/*.toml\")`, `(fs-find #:name \"Makefile\")`, \
+     `(fs-symbol \"parse\")`.";
 
 const BASH_ACCEPTS: &str = "bash in this read-only helper runs only one read-only git command \
      (`git log`, `show`, `diff`, `status`, `ls-files`, `grep`, `rev-parse`) without pipes, \
@@ -199,7 +208,7 @@ impl AgentTool for ReadOnlyTool {
                 Executor::Refused => EDIT_REFUSED.to_string(),
                 Executor::FsCalls => {
                     let code = params.get("code").and_then(Value::as_str).unwrap_or("");
-                    scheme_reads::run_eval_cell(code, &self.context).await
+                    run_eval_cell(code, &self.context).await
                 }
                 Executor::Git => {
                     let command = params.get("command").and_then(Value::as_str).unwrap_or("");
@@ -209,6 +218,38 @@ impl AgentTool for ReadOnlyTool {
             Ok(AgentToolResult::text(text))
         })
     }
+}
+
+/// Run one `eval` cell: every accepted call in order, each against the budget.
+async fn run_eval_cell(code: &str, context: &ReadContext) -> String {
+    let calls = match literal_reads::parse_eval_cell(code) {
+        Ok(calls) => calls,
+        Err(reason) => return format!("Refused: {reason}. {EVAL_ACCEPTS}"),
+    };
+    let reads = Arc::new(FileReads::new(
+        context.cwd.clone(),
+        tokio::runtime::Handle::current(),
+        &Admission::default(),
+    ));
+    let mut sections = Vec::new();
+    for call in calls {
+        if !context.budget.take() {
+            sections.push(context.budget_spent());
+            break;
+        }
+        (context.progress)(&call.label());
+        let reads = Arc::clone(&reads);
+        // The readers block on their replies.
+        let text = tokio::task::spawn_blocking(move || {
+            let name = call.op.name();
+            call.run(&reads)
+                .unwrap_or_else(|error| format!("{name} failed: {error:#}"))
+        })
+        .await
+        .unwrap_or_else(|error| format!("the read failed: {error}"));
+        sections.push(text);
+    }
+    capped(sections.join("\n\n"))
 }
 
 /// Cut `text` to [`RESULT_MAX_CHARS`] with a note.

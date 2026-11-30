@@ -66,8 +66,16 @@ impl TaskTrust {
 
 /// A session's call policy by the trust of the task it runs.
 pub(crate) struct TrustGate {
-    trust: TaskTrust,
+    trust: GateTrust,
     dir: WorkingDir,
+}
+
+/// The trust a gate admits calls by.
+enum GateTrust {
+    /// The running task's.
+    Task(TaskTrust),
+    /// Always untrusted, whatever runs: for work no task's trust covers.
+    Untrusted,
 }
 
 impl TrustGate {
@@ -75,7 +83,17 @@ impl TrustGate {
     /// `trust`.
     pub(crate) fn new(trust: TaskTrust, cwd: &Path) -> Self {
         TrustGate {
-            trust,
+            trust: GateTrust::Task(trust),
+            dir: WorkingDir::new(cwd),
+        }
+    }
+
+    /// The gate of a session working in `cwd` that admits only what an
+    /// untrusted task may do: a revived session's re-run of an interrupted
+    /// call, which no longer knows the trust of the task that made it.
+    pub(crate) fn untrusted(cwd: &Path) -> Self {
+        TrustGate {
+            trust: GateTrust::Untrusted,
             dir: WorkingDir::new(cwd),
         }
     }
@@ -132,7 +150,11 @@ fn normalized(path: &Path) -> PathBuf {
 
 impl CallPolicy for TrustGate {
     fn admit(&self, call: CallKind<'_>) -> Result<(), CallRefused> {
-        match self.trust.current() {
+        let trust = match &self.trust {
+            GateTrust::Task(task) => task.current(),
+            GateTrust::Untrusted => Trust::Untrusted,
+        };
+        match trust {
             Trust::Owner => return Ok(()),
             Trust::Untrusted => {}
         }
