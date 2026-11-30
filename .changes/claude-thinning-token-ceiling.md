@@ -1,0 +1,1 @@
+- With `contextThinning` on, a model with a large context window now starts trimming old tool results at 160,000 estimated tokens (`contextThinning.ceilingTokens`; 0 turns the ceiling off) instead of waiting for 65% of the window, 650,000 tokens on a million-token model.
