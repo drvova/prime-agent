@@ -28,7 +28,7 @@ mod tests;
 
 use std::fmt;
 
-pub(crate) use datum::{Datum, DatumKind, ReadAs, Span, SyntaxWord};
+pub(crate) use datum::{Datum, DatumKind, Prefix, ReadAs, Span, SyntaxWord};
 pub(crate) use parser::read;
 
 /// Why a source could not be read, and where.

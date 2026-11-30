@@ -3412,6 +3412,7 @@ dependencies = [
  "nix 0.29.0",
  "pa-agent",
  "pa-ai",
+ "pa-chez",
  "pa-log",
  "pa-models",
  "pa-shell",

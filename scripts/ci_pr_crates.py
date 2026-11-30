@@ -86,7 +86,7 @@ WORKSPACE_DEPS = {
     "pa-sources": {"pa-types"},
     "pa-chez": set(),
     "pa-core": {"pa-agent", "pa-ai", "pa-models", "pa-types", "pa-telemetry",
-                "pa-shell", "pa-log", "pa-sources"},
+                "pa-shell", "pa-log", "pa-sources", "pa-chez"},
     "pa-tui": {"pa-types", "pa-core"},
     "pa-cli": {"pa-types", "pa-telemetry", "pa-ai", "pa-models",
                "pa-agent", "pa-core", "pa-runtime", "pa-tui"},

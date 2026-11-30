@@ -24,9 +24,11 @@
 mod api_help;
 mod attach;
 mod cell;
+mod chez;
 mod confinement;
 mod contracts;
 mod deprecated;
+pub mod diff;
 mod factory;
 mod host_api;
 #[cfg(test)]

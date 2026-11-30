@@ -82,6 +82,7 @@ pa-agent = { path = "crates/pa-agent" }
 pa-shell = { path = "crates/pa-shell" }
 pa-log = { path = "crates/pa-log" }
 pa-sources = { path = "crates/pa-sources" }
+pa-chez = { path = "crates/pa-chez" }
 thiserror = "2"
 futures = "0.3"
 toml = "0.9"

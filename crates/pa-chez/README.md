@@ -3,8 +3,8 @@
 Chez Scheme 10.4.1 embedded in-process: the one crate that owns the unsafe FFI to it. Stock,
 unmodified Chez (`vendor/chez-scheme`, see its `UPSTREAM.md`) is built by `build.rs`, linked
 statically, and booted from boot files embedded in the binary. A leaf crate: no workspace
-dependencies, and nothing in the workspace uses it yet (the `eval` kernel moves onto it in a
-later phase).
+dependencies. pa-core's kernel front end (`kernel::scheme::chez`) and its differential harness
+(`kernel::scheme::diff`) use it; the `eval` kernel itself moves onto it in a later phase.
 
 ## Scope
 
