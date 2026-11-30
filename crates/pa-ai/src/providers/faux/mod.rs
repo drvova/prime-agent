@@ -894,6 +894,11 @@ pub fn register_faux_provider(options: RegisterFauxProviderOptions) -> FauxProvi
             LoopGuardLevel::Off
         }
 
+        /// A scripted reply that waits is waiting on purpose (a hanging-provider fixture).
+        fn stall_timeout(&self) -> Option<std::time::Duration> {
+            None
+        }
+
         /// Scripted replies have no provider limits to learn or respect.
         fn paced(&self) -> bool {
             false

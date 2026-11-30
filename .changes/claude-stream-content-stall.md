@@ -1,0 +1,1 @@
+- A provider stream that stays open but sends nothing for five minutes (only keep-alive pings) is now cut and retried, instead of holding the turn until you abort it.

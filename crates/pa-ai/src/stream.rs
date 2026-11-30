@@ -9,6 +9,7 @@ use crate::event_stream::{create_assistant_message_event_stream, AssistantMessag
 use crate::loop_guard::{ArmedLoopGuard, StreamLoopGuard};
 use crate::providers::simple_options::default_request_max_tokens;
 use crate::registry::{ensure_builtins, get_api_provider};
+use crate::stall_watch::StallWatch;
 use crate::types::{
     AssistantMessage, AssistantMessageEvent, Context, ErrorStopReason, Model, SimpleStreamOptions,
     StopReason, StreamOptions, Usage,
@@ -204,25 +205,60 @@ fn declare_session_identity(options: Option<&mut StreamOptions>) {
     headers.insert(SESSION_ID_HEADER.to_string(), session_id);
 }
 
-/// Arm the stream loop guard for one request: resolve its level (the request's, else the
-/// provider's default for the model), and give the provider a child of the request's abort token, so a trip cuts the
-/// provider request without marking the caller's own signal aborted. `None` when the level
-/// watches nothing.
-fn arm_loop_guard(
-    provider: &dyn crate::registry::Provider,
-    model: &Model,
-    options: &mut StreamOptions,
-) -> Option<ArmedLoopGuard> {
-    let level = options
-        .loop_guard
-        .unwrap_or_else(|| provider.default_loop_guard(model));
-    let guard = StreamLoopGuard::new(level)?;
-    let cancel = options
-        .signal
-        .as_ref()
-        .map_or_else(CancellationToken::new, CancellationToken::child_token);
-    options.signal = Some(cancel.clone());
-    Some(ArmedLoopGuard::new(guard, cancel, model))
+/// The watches one request's stream is armed with: its loop guard and its stall watch.
+struct StreamWatches {
+    loop_guard: Option<ArmedLoopGuard>,
+    stall: Option<StallWatch>,
+}
+
+impl StreamWatches {
+    /// Arm the watches for one request: the loop guard at its level (the request's, else the
+    /// provider's default for the model) and the stall watch at the provider's timeout. Both cut
+    /// the provider request through a child of the request's abort token, given to the provider,
+    /// so a cut never marks the caller's own signal aborted.
+    fn arm(
+        provider: &dyn crate::registry::Provider,
+        model: &Model,
+        options: &mut StreamOptions,
+    ) -> Self {
+        let level = options
+            .loop_guard
+            .unwrap_or_else(|| provider.default_loop_guard(model));
+        let guard = StreamLoopGuard::new(level);
+        let stall_timeout = provider.stall_timeout();
+        if guard.is_none() && stall_timeout.is_none() {
+            return Self {
+                loop_guard: None,
+                stall: None,
+            };
+        }
+        let cancel = options
+            .signal
+            .as_ref()
+            .map_or_else(CancellationToken::new, CancellationToken::child_token);
+        options.signal = Some(cancel.clone());
+        Self {
+            loop_guard: guard.map(|guard| ArmedLoopGuard::new(guard, cancel.clone(), model)),
+            stall: stall_timeout.map(|timeout| StallWatch::new(timeout, cancel, model)),
+        }
+    }
+
+    /// Attach the armed watches to the provider's `stream` for `model`.
+    fn attach(self, stream: &AssistantMessageEventStream, model: &Model) {
+        if let Some(guard) = self.loop_guard {
+            stream.arm_loop_guard(guard);
+        }
+        if let Some(watch) = self.stall {
+            stream.arm_stall_watch(
+                watch,
+                crate::event_stream::initial_assistant_message(
+                    &model.api,
+                    &model.provider,
+                    &model.id,
+                ),
+            );
+        }
+    }
 }
 
 /// Start streaming a completion for `model` using provider-native options.
@@ -245,18 +281,18 @@ pub fn stream(
     clamp_output_budget(model, context, options.as_mut());
     declare_session_identity(options.as_mut());
     crate::providers::responses_websocket::note_dispatch(&model.api, options.as_ref());
-    // A request without options carries no abort token to cut, so it streams unguarded.
-    let guard = options
+    // A request without options carries no abort token to cut, so it streams unwatched.
+    let watches = options
         .as_mut()
-        .and_then(|options| arm_loop_guard(provider.as_ref(), model, options));
+        .map(|options| StreamWatches::arm(provider.as_ref(), model, options));
     let stream = crate::admission::admitted_stream(
         provider,
         model,
         context,
         crate::admission::CallOptions::Native(options),
     );
-    if let Some(guard) = guard {
-        stream.arm_loop_guard(guard);
+    if let Some(watches) = watches {
+        watches.attach(&stream, model);
     }
     Ok(stream)
 }
@@ -300,16 +336,14 @@ pub fn stream_simple(
     clamp_output_budget(model, context, Some(&mut simple.base));
     declare_session_identity(Some(&mut simple.base));
     crate::providers::responses_websocket::note_dispatch(&model.api, Some(&simple.base));
-    let guard = arm_loop_guard(provider.as_ref(), model, &mut simple.base);
+    let watches = StreamWatches::arm(provider.as_ref(), model, &mut simple.base);
     let stream = crate::admission::admitted_stream(
         provider,
         model,
         context,
         crate::admission::CallOptions::Simple(simple),
     );
-    if let Some(guard) = guard {
-        stream.arm_loop_guard(guard);
-    }
+    watches.attach(&stream, model);
     Ok(stream)
 }
 
