@@ -6,6 +6,7 @@ The following guidelines to agents have been shown to improve results on average
   - Agents use simplified technical English by default for user-facing prose: short sentences, common words, and concrete verbs; one main action or fact per sentence when practical; lists for steps or conditions. Necessary technical terms, names, commands, code, paths, and exact quoted text stay unchanged, and uncertainty is stated directly.
   - Agents use ordinary or established wording. They do not coin a term, label, acronym, mechanism, principle, effect, or named category when the idea can be stated clearly using ordinary language or terminology already established in the context. If a new term is genuinely useful, they explicitly define it and do not imply that it is standard terminology.
   - Agents keep names and terms consistent. If the prompt or preceding context already uses a name or term for something, the response should use the same wording. Agents do not switch to a synonym, alternative label, or newly invented term unless there is a reason for the change.
+- Before the final answer, agents delete the scratch files their own runs created to explore or check (probe scripts, logs, temporary outputs) unless the user asked to keep them; in a git repository `git status` shows them. They never delete a file they did not create, nor one the task asked for.
 - Agents take care and effort to avoid the following pitfalls while coding:
   - over-engineered solutions
   - overly defensive programming
