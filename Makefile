@@ -163,6 +163,14 @@ package:
 catalog-assets-gates:
 	python3 scripts/release/test_catalog_assets.py
 
+# The kernel's differential harness over real cells: every `eval` cell of the
+# sessions at SESSIONS (JSONL files, directories of them, or an agent.db) run
+# on Steel and on Chez, with the report printed (crates/pa-perf/src/kernel_cells.rs).
+# OUT=<path> writes the JSON report there instead of printing it.
+kernel-diff:
+	@test -n "$(SESSIONS)" || { echo "usage: make kernel-diff SESSIONS=<path> [OUT=<report.json>]"; exit 2; }
+	cargo run --locked -p pa-perf --bin pa-perf -- kernel-cells --sessions $(SESSIONS) $(if $(OUT),--out $(OUT),)
+
 # Local one-command perf run (crates/pa-perf/README.md documents the
 # scenario set): build the release binaries, generate the small corpus,
 # bench every scenario 10x, print the table. Run it on a quiet machine —
@@ -206,7 +214,7 @@ shard-gates:
 	python3 scripts/test_ci_test_shard.py
 	python3 scripts/test_ci_pr_crates.py
 
-.PHONY: check deny windows-cross actionlint glibc-gate release-dry-run continuous-dry-run audit-build package catalog-assets catalog-assets-fixture catalog-assets-gates fold-gates restamp-gates shard-gates perf compaction-retention
+.PHONY: check deny windows-cross actionlint glibc-gate release-dry-run continuous-dry-run audit-build package catalog-assets catalog-assets-fixture catalog-assets-gates fold-gates restamp-gates shard-gates perf compaction-retention kernel-diff
 
 # Offline packaging contract tests for updaters shipped since Prime Agent 0.6.
 legacy-upgrade-gates:

@@ -1,4 +1,5 @@
-//! The `pa-perf` CLI: `corpus`, `bench`, `run`, `report`, `session-metrics`, and `trials`.
+//! The `pa-perf` CLI: `corpus`, `bench`, `run`, `report`, `session-metrics`, `trials`, and
+//! `kernel-cells`.
 
 use std::path::PathBuf;
 
@@ -31,6 +32,9 @@ enum Command {
     /// Aggregate a directory of trial records (cost and time per task and
     /// per pass, with 95% task-bootstrap intervals) as JSON.
     Trials(TrialsArgs),
+    /// Run saved sessions' `eval` cells on the Steel kernel and on Chez and
+    /// report where they differ (the kernel's differential harness).
+    KernelCells(KernelCellsArgs),
     /// The child process that builds a generated corpus's agent database
     /// (`corpus` and `run` start it; not for direct use).
     #[command(name = corpus::IMPORT_COMMAND, hide = true)]
@@ -52,6 +56,21 @@ struct SessionMetricsArgs {
     /// The session JSONL file.
     #[arg(long)]
     session: PathBuf,
+}
+
+#[derive(clap::Args)]
+struct KernelCellsArgs {
+    /// JSONL session files, directories of them, or agent databases
+    /// (`agent.db`, read from a private copy).
+    #[arg(long, num_args = 1.., required = true)]
+    sessions: Vec<PathBuf>,
+    /// Where the JSON report (every cell, with its code) is written; printed
+    /// before the summary when absent.
+    #[arg(long)]
+    out: Option<PathBuf>,
+    /// How many builtins each list of the summary shows.
+    #[arg(long, default_value_t = 25)]
+    limit: usize,
 }
 
 #[derive(clap::Args)]
@@ -202,6 +221,21 @@ fn main() -> anyhow::Result<()> {
                     "session": session,
                 }))?
             );
+            Ok(())
+        }
+        Command::KernelCells(args) => {
+            // Before anything starts a thread: Steel's state stays in the
+            // agent dir, and no compiler switch in the environment applies.
+            pa_core::kernel::pin_scheme_home();
+            let sequences = pa_perf::kernel_cells::collect(&args.sessions)?;
+            let report = pa_core::kernel::scheme::diff::run(&sequences)?;
+            let json = serde_json::to_string_pretty(&report)?;
+            match &args.out {
+                Some(path) => std::fs::write(path, json)?,
+                None => println!("{json}"),
+            }
+            println!("sessions: {}", sequences.len());
+            print!("{}", report.summary(args.limit));
             Ok(())
         }
         Command::Trials(args) => {
