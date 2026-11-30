@@ -25,7 +25,7 @@ struct Fixture {
     provider: Arc<ScriptedProvider>,
     host: Arc<DecisionHost>,
     facts: Arc<Mutex<Vec<DecideFact>>>,
-    _agent: Arc<Agent>,
+    agent: Arc<Agent>,
     _dir: tempfile::TempDir,
 }
 
@@ -65,7 +65,7 @@ fn fixture(stream_fn: Option<StreamFn>, timeout: Duration) -> Fixture {
         provider,
         host,
         facts,
-        _agent: agent,
+        agent,
         _dir: dir,
     }
 }
@@ -176,6 +176,41 @@ async fn a_decision_is_one_standalone_request() {
             ],
             0,
         )]
+    );
+}
+
+/// A decision asks at minimal thinking, whatever the session's own: at a high level a reasoning
+/// model can spend the whole output cap thinking and name no option.
+#[tokio::test]
+async fn a_decision_asks_at_minimal_thinking() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let answering = Arc::new(ScriptedProvider::new(test_model()));
+    answering.push_text_turn("1");
+    let answer = answering.stream_fn();
+    let recording: StreamFn = {
+        let seen = Arc::clone(&seen);
+        Arc::new(move |model, context, options: StreamRequestOptions| {
+            seen.lock().unwrap().push(options.reasoning);
+            answer(model, context, options)
+        })
+    };
+    let fixture = fixture(Some(recording), DECIDE_TIMEOUT);
+    let reasoning_model = pa_agent::types::Model {
+        reasoning: true,
+        ..test_model()
+    };
+    fixture
+        .agent
+        .set_model_and_thinking_level(reasoning_model, pa_agent::types::ThinkingLevel::High)
+        .await;
+    fixture
+        .host
+        .answer(&request("the suite still fails; next?", "cell-1"))
+        .await
+        .unwrap();
+    assert_eq!(
+        seen.lock().unwrap().clone(),
+        vec![pa_agent::types::ThinkingLevel::Minimal]
     );
 }
 
