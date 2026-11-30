@@ -56,16 +56,20 @@ pub enum StateFile {
     EventBus,
     /// The daemon's `session-crashes.jsonl`.
     CrashLog,
+    /// The agent dir's `learned-context-windows.json`
+    /// (`models::learned_window`).
+    LearnedContextWindows,
 }
 
 impl StateFile {
     /// Every kind.
-    const ALL: [StateFile; 5] = [
+    const ALL: [StateFile; 6] = [
         StateFile::ScheduledJobs,
         StateFile::HarnessState,
         StateFile::ReuseLedger,
         StateFile::EventBus,
         StateFile::CrashLog,
+        StateFile::LearnedContextWindows,
     ];
 
     /// What its partitions' scopes start with.
@@ -76,6 +80,7 @@ impl StateFile {
             StateFile::ReuseLedger => "reuse:",
             StateFile::EventBus => "event-bus:",
             StateFile::CrashLog => "crashes:",
+            StateFile::LearnedContextWindows => "context-windows:",
         }
     }
 

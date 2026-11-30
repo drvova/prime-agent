@@ -83,6 +83,7 @@ mod loop_guard;
 mod nested_context;
 mod prompt_retry;
 mod spend_line;
+mod window_learning;
 mod wiring;
 
 use std::sync::Arc;

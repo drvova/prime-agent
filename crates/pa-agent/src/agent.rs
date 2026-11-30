@@ -903,6 +903,13 @@ impl Agent {
         self.inner.shared.lock().await.state.model = model;
     }
 
+    /// Change the current model in place, under one state-lock acquisition: `update` sees the
+    /// model the agent holds now, so a concurrent `set_model` is never overwritten with a stale
+    /// copy.
+    pub async fn update_model(&self, update: impl FnOnce(&mut Model) + Send) {
+        update(&mut self.inner.shared.lock().await.state.model);
+    }
+
     pub async fn set_thinking_level(&self, level: ThinkingLevel) {
         self.inner.shared.lock().await.state.thinking_level = level;
     }
