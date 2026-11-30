@@ -68,9 +68,15 @@ impl CodexCallbackServer {
     /// Bind the registered redirect port; a bind failure leaves the
     /// dead server.
     pub async fn start(state: &str) -> Self {
+        Self::start_on_port(CALLBACK_PORT, state).await
+    }
+
+    /// [`Self::start`] on `port` of the callback host: the registered port in the product, a
+    /// port of a test's own; a bind failure leaves the dead server.
+    pub(crate) async fn start_on_port(port: u16, state: &str) -> Self {
         let host = pa_types::session_scope::var(CALLBACK_HOST_ENV)
             .unwrap_or_else(|_| "127.0.0.1".to_string());
-        Self::bind(&host, CALLBACK_PORT, state)
+        Self::bind(&host, port, state)
             .await
             .unwrap_or_else(|_| CodexCallbackServer::dead())
     }
