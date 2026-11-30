@@ -15,6 +15,8 @@
 //! then its hashes and builtins) grows in the prelude; the kernel's own
 //! functions are not bound yet.
 
+#[cfg(test)]
+mod hash_tests;
 mod scope;
 #[cfg(test)]
 mod tests;
@@ -35,6 +37,7 @@ const PRELUDE: &[(&str, &str)] = &[
     ("print.ss", include_str!("prelude/print.ss")),
     ("errors.ss", include_str!("prelude/errors.ss")),
     ("define.ss", include_str!("prelude/define.ss")),
+    ("hash.ss", include_str!("prelude/hash.ss")),
     ("names.ss", include_str!("prelude/names.ss")),
 ];
 
