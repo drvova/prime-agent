@@ -395,19 +395,19 @@ mod tests {
         );
     }
 
-    /// The restore gate reads the global settings only.
+    /// The restore gate reads the global settings only: on until they turn it off.
     #[test]
     fn the_restore_gate_follows_the_global_setting() {
         let root = tempfile::tempdir().unwrap();
         let agent_dir = root.path().join("agent");
         std::fs::create_dir_all(&agent_dir).unwrap();
         let (checkpoints, _) = project(root.path(), "project", "one");
-        assert!(!checkpoints.restore_enabled());
+        assert!(checkpoints.restore_enabled());
         std::fs::write(
             agent_dir.join("settings.json"),
-            r#"{ "replCanRestoreCheckpoints": true }"#,
+            r#"{ "replCanRestoreCheckpoints": false }"#,
         )
         .unwrap();
-        assert!(checkpoints.restore_enabled());
+        assert!(!checkpoints.restore_enabled());
     }
 }

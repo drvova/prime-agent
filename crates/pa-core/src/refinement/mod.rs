@@ -144,25 +144,27 @@ pub const FACTORY_SETTINGS_FILE_NAME: &str = "settings.json";
 /// alike.
 pub const FACTORY_DISABLED_MESSAGE: &str = "the factory is disabled; run /factory on to enable it";
 
-/// The `factory.enabled` opt-in setting (default off), read leniently from
-/// the agent dir's settings.json exactly like the kernel-side
-/// `rlm.factory.factory_enabled()`: a missing file or key, a wrong-typed
-/// value, or a corrupt document all read as the fail-closed disabled
-/// default, so an unreadable setting refuses the factory instead of
-/// silently enabling it.
+/// The `factory.enabled` setting (default on), read from the agent dir's
+/// settings.json: a missing file or key reads as on, an explicit `false`
+/// as off. A file that cannot be read, a corrupt document or a wrong-typed
+/// value read as off, so a setting that cannot be understood refuses the
+/// factory instead of overriding what the user may have meant.
 #[must_use]
 pub fn factory_enabled(agent_dir: &Path) -> bool {
-    let Ok(raw) = std::fs::read_to_string(agent_dir.join(FACTORY_SETTINGS_FILE_NAME)) else {
-        return false;
+    let raw = match std::fs::read_to_string(agent_dir.join(FACTORY_SETTINGS_FILE_NAME)) {
+        Ok(raw) => raw,
+        Err(error) => return error.kind() == std::io::ErrorKind::NotFound,
     };
     let Ok(document) = serde_json::from_str::<serde_json::Value>(&raw) else {
         return false;
     };
-    document
+    match document
         .get("factory")
         .and_then(|factory| factory.get("enabled"))
-        .and_then(serde_json::Value::as_bool)
-        .unwrap_or(false)
+    {
+        None => true,
+        Some(enabled) => enabled.as_bool().unwrap_or(false),
+    }
 }
 
 /// Load harness state (from the agent database once it holds the store,
@@ -627,10 +629,10 @@ mod tests {
     }
 
     #[test]
-    fn factory_opt_in_reads_leniently_and_fails_closed() {
+    fn factory_setting_defaults_on_and_fails_closed() {
         let tmp = tempfile::tempdir().unwrap();
-        // No settings file: the opt-in default is disabled.
-        assert!(!factory_enabled(tmp.path()));
+        // No settings file: the default is enabled.
+        assert!(factory_enabled(tmp.path()));
         // The enabled shape the settings surface writes.
         std::fs::write(
             tmp.path().join(FACTORY_SETTINGS_FILE_NAME),
@@ -645,20 +647,20 @@ mod tests {
         )
         .unwrap();
         assert!(!factory_enabled(tmp.path()));
-        // A wrong-typed value reads as unset, which means disabled.
+        // A wrong-typed value reads as disabled.
         std::fs::write(
             tmp.path().join(FACTORY_SETTINGS_FILE_NAME),
             r#"{"factory": {"enabled": "yes"}, "factory.enabled": true}"#,
         )
         .unwrap();
         assert!(!factory_enabled(tmp.path()));
-        // A missing key is unset.
+        // A missing key is unset, which means enabled.
         std::fs::write(
             tmp.path().join(FACTORY_SETTINGS_FILE_NAME),
             r#"{"compaction": {}}"#,
         )
         .unwrap();
-        assert!(!factory_enabled(tmp.path()));
+        assert!(factory_enabled(tmp.path()));
         // A corrupt document reads as the disabled default, never a crash.
         std::fs::write(tmp.path().join(FACTORY_SETTINGS_FILE_NAME), "{ not json").unwrap();
         assert!(!factory_enabled(tmp.path()));

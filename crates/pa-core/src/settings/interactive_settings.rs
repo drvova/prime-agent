@@ -431,9 +431,9 @@ impl SettingsManager {
         self.save_global_scope(&["chatDetail"])
     }
 
-    /// `factory.enabled` (the agent factory's opt-in gate): unset reads
-    /// as disabled — the factory stays off until the user runs
-    /// `/factory on`. The read is GLOBAL SCOPE ONLY, exactly the agent-dir
+    /// `factory.enabled` (the agent factory's gate): unset reads as
+    /// enabled — the factory runs until the user turns it off with
+    /// `/factory off`. The read is GLOBAL SCOPE ONLY, exactly the agent-dir
     /// document `set_factory_enabled` writes and the kernel's factory gate
     /// reads, so no project-scope override can flip the gate out from
     /// under the kernel (a project `.prime/agent/settings.json` with
@@ -445,17 +445,17 @@ impl SettingsManager {
             .factory
             .as_ref()
             .and_then(|factory| factory.enabled)
-            .unwrap_or(false)
+            .unwrap_or(true)
     }
 
     /// `replCanChangeEffort`: whether the kernel's `model.set_effort(...)` may change the
-    /// session's thinking level. Global scope only (a project's settings cannot opt a session
-    /// into spending more); unset means off.
+    /// session's thinking level. Global scope only (a project's settings cannot change what a
+    /// session may spend); unset means on.
     #[must_use]
     pub fn get_repl_can_change_effort(&self) -> bool {
         self.global_settings()
             .repl_can_change_effort
-            .unwrap_or(false)
+            .unwrap_or(true)
     }
 
     /// `web.crawl`: the identity `web-crawl` crawls with. Global scope only, so
@@ -470,17 +470,18 @@ impl SettingsManager {
             .unwrap_or_default()
     }
 
-    /// `replCanRestoreCheckpoints` (the kernel's destructive `checkpoint.restore` gate): unset
-    /// reads as off. GLOBAL SCOPE ONLY, so a project's `.prime/agent/settings.json` can never
-    /// let the model rewrite the workspace.
+    /// `replCanRestoreCheckpoints` (the kernel's destructive `checkpoint.restore` gate, which
+    /// still restores only after the user confirms): unset reads as on. GLOBAL SCOPE ONLY, so a
+    /// project's `.prime/agent/settings.json` can never change whether the model may rewrite the
+    /// workspace.
     #[must_use]
     pub fn get_repl_can_restore_checkpoints(&self) -> bool {
         self.global_settings()
             .repl_can_restore_checkpoints
-            .unwrap_or(false)
+            .unwrap_or(true)
     }
 
-    /// `factory.enabled` setter: persists the opt-in gate to the global
+    /// `factory.enabled` setter: persists the gate to the global
     /// scope (the same shared settings key the daemon's lane advertisement
     /// and the kernel's factory gate read).
     ///

@@ -184,7 +184,7 @@ Kernel workspace checkpoints (`session_engine::checkpoint_host`): the
 over the embedding's `WorkspaceCheckpointController` (the runtime daemon's root sessions'
 `KernelCheckpoints` over their shadow-git store, `pa-runtime` `session/checkpoints.rs`). Restore
 is gated by the global-only
-`replCanRestoreCheckpoints` setting (default off), limited to the session's
+`replCanRestoreCheckpoints` setting (default on; `false` turns it off), limited to the session's
 own checkpoints, and confirmed by the user through the interaction hub's
 question flow; nobody to ask means refuse. Without a controller every
 request answers why. Adoption counts ride the `agent repl checkpoint`
@@ -389,7 +389,7 @@ handles survive resume and daemon restart; past 64 MiB per session the oldest sp
 and answer "evicted". The `ctx.page`/`ctx.grep`/`ctx.tail`/`ctx.info` host requests
 (`kernel::spill::host`) the kernel's `rlm.ctx` client reaches read a handle back in slices capped
 at 16k characters, so a read never spills again; a handle without text answers its state. The request view's context
-thinning (`session_engine::context_thinning`; off unless `contextThinning.enabled`, and then it
+thinning (`session_engine::context_thinning`; on unless `contextThinning.enabled` is `false`, and it
 rewrites already-sent results only when the view reaches its threshold: `thresholdPercent` of the window, or `ceilingTokens` (160,000 by default; 0 for none) when that comes first) pages each thinned result out the same way
 (`ThinnedRecall::Spill`; the handle is a content hash, so the view stays a pure function of the
 history), and `OutputBudget` scales a cell's output cap to the context left (an eighth of the
@@ -526,8 +526,8 @@ question also takes the user's own typed answer (`allowOther`; a host confirmati
 and a timed question carries its deadline (`expiresAtMs`) for the surfaces' countdown.
 The kernel's user ping, `agent-send #:to 'user`, rides the same hub (`notify.send`: an
 `InteractionEvent::Notified` published fire-and-forget, `delivered` answered at once from the
-surface's presence). The opt-in `model.set_effort` (`session_engine::effort_switch`) is gated on
-the global-only `replCanChangeEffort` setting and hands the validated level to the embedding's
+surface's presence). The `model.set_effort` switch (`session_engine::effort_switch`) is gated on
+the global-only `replCanChangeEffort` setting (on unless set `false`) and hands the validated level to the embedding's
 `model.apply_effort` handler when one is registered (the daemon worker), else sets the agent's
 level and records the session row. Adoption counts ride `agent repl notify`.
 

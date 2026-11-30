@@ -454,9 +454,8 @@ impl SessionUi {
                     view,
                 );
             }
-            // `/factory [on|off|status]`: the factory's opt-in gate (the
-            // operator's directive: the factory is disabled until the
-            // user turns it on). The toggle persists `factory.enabled` —
+            // `/factory [on|off|status]`: the factory's gate (on unless
+            // the user turns it off). The toggle persists `factory.enabled` —
             // the shared settings key the daemon's `factory_activity`
             // advertisement and the kernel's factory gate read — so the
             // factory surfaces on the next client start (the running

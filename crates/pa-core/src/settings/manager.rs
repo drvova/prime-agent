@@ -1191,7 +1191,7 @@ mod tests {
     /// document the kernel's factory gate and `set_factory_enabled` use):
     /// a project-scope override can never flip the gate out from under the
     /// kernel — a project `.prime/agent/settings.json` with `enabled: true`
-    /// leaves the factory disabled while the global setting says nothing
+    /// leaves the factory disabled while the global setting turns it off
     /// (Macroscope review finding: the merged read could diverge the
     /// daemon's lane advertisement and the client's `/factory status`
     /// from what the kernel would do).
@@ -1208,10 +1208,15 @@ mod tests {
         )
         .unwrap();
 
+        std::fs::write(
+            agent_dir.join("settings.json"),
+            r#"{ "factory": { "enabled": false } }"#,
+        )
+        .unwrap();
         let mut manager = SettingsManager::create(&cwd, &agent_dir);
         assert!(
             !manager.get_factory_enabled(),
-            "a project-scope override never enables the gate"
+            "a project-scope override never enables the gate the global document turned off"
         );
 
         manager
@@ -1231,8 +1236,8 @@ mod tests {
         assert!(!manager.get_factory_enabled());
     }
 
-    /// `replCanRestoreCheckpoints` is off unless the GLOBAL document turns it on: a project's
-    /// settings can never let the model rewrite its workspace.
+    /// `replCanRestoreCheckpoints` is on unless the GLOBAL document turns it off: a project's
+    /// settings can never change whether the model may rewrite its workspace.
     #[test]
     fn repl_checkpoint_restore_reads_the_global_scope_only() {
         let dir = tempfile::tempdir().unwrap();
@@ -1241,19 +1246,19 @@ mod tests {
         std::fs::create_dir_all(cwd.join(".prime/agent")).unwrap();
         std::fs::create_dir_all(&agent_dir).unwrap();
         let project = cwd.join(".prime/agent/settings.json");
-        std::fs::write(&project, r#"{ "replCanRestoreCheckpoints": true }"#).unwrap();
+        std::fs::write(&project, r#"{ "replCanRestoreCheckpoints": false }"#).unwrap();
         let read = || SettingsManager::create(&cwd, &agent_dir).get_repl_can_restore_checkpoints();
         assert!(
-            !read(),
-            "a project-scope override never enables the restore"
+            read(),
+            "on by default; a project-scope override never disables the restore"
         );
         std::fs::write(
             agent_dir.join("settings.json"),
-            r#"{ "replCanRestoreCheckpoints": true }"#,
+            r#"{ "replCanRestoreCheckpoints": false }"#,
         )
         .unwrap();
-        std::fs::write(&project, r#"{ "replCanRestoreCheckpoints": false }"#).unwrap();
-        assert!(read(), "the global document decides");
+        std::fs::write(&project, r#"{ "replCanRestoreCheckpoints": true }"#).unwrap();
+        assert!(!read(), "the global document decides");
     }
 
     #[test]

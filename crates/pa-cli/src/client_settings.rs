@@ -504,12 +504,12 @@ mod tests {
         settings.set_update_channel("nightly").expect("channel");
         assert_eq!(settings.update_channel().as_deref(), Some("nightly"));
 
-        // The factory's opt-in gate (`/factory on|off|status`): unset reads
-        // as disabled (the default off), and the write persists the exact
+        // The factory's gate (`/factory on|off|status`): unset reads as
+        // enabled (the default on), and the write persists the exact
         // nested-camelCase key the kernel's gate and the daemon's lane
         // advertisement read -- over the same document, leaving the other
         // keys alone.
-        assert!(!settings.factory_enabled());
+        assert!(settings.factory_enabled());
         settings.set_factory_enabled(true).expect("factory enabled");
         assert!(settings.factory_enabled());
         let content =
