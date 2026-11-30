@@ -1091,15 +1091,19 @@ pub(crate) fn branch_tool_calls(manager: &pa_core::session::manager::SessionMana
     manager
         .get_branch(None)
         .into_iter()
-        .filter_map(|entry| serde_json::to_value(entry).ok())
-        .filter(|row| row["type"] == "message" && row["message"]["role"] == "assistant")
-        .map(|row| {
-            row["message"]["content"].as_array().map_or(0, |blocks| {
-                blocks
-                    .iter()
-                    .filter(|block| block["type"] == "toolCall")
-                    .count()
-            })
+        .map(|entry| {
+            let pa_types::session::FileEntry::Message {
+                message: pa_types::session::AgentMessage::Assistant(message),
+                ..
+            } = entry
+            else {
+                return 0;
+            };
+            message
+                .content
+                .iter()
+                .filter(|block| matches!(block, pa_types::ai::AssistantContentBlock::ToolCall(_)))
+                .count()
         })
         .map(|count| u64::try_from(count).unwrap_or(u64::MAX))
         .sum()
