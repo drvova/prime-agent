@@ -278,8 +278,12 @@ mod tests {
     use tokio::sync::mpsc;
 
     /// A mock daemon that attaches, answers the `spend` half, and never answers the `quotas`
-    /// half: the hung provider endpoint, seen from the client.
-    fn hanging_quota_daemon(listener: tokio::net::UnixListener) -> tokio::task::JoinHandle<()> {
+    /// half: the hung provider endpoint, seen from the client. Each held `quotas` request is
+    /// told on `quota_held`.
+    fn hanging_quota_daemon(
+        listener: tokio::net::UnixListener,
+        quota_held: mpsc::UnboundedSender<()>,
+    ) -> tokio::task::JoinHandle<()> {
         tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
             let (read, mut write) = stream.into_split();
@@ -289,7 +293,11 @@ mod tests {
                 let request: Value = serde_json::from_str(&line).unwrap();
                 let kind = request["command"]["type"].as_str().unwrap();
                 let data = match (kind, request["command"]["section"].as_str()) {
-                    ("get_usage", Some("quotas")) => continue,
+                    ("get_usage", Some("quotas")) => {
+                        // A test that does not watch the hold has dropped the receiver.
+                        let _ = quota_held.send(());
+                        continue;
+                    }
                     ("get_usage", _) => json!({
                         "today": {}, "last7Days": {}, "last30Days": {}, "allTime": {},
                         "daily": [], "models": [], "rateLimits": [], "sessions": 0,
@@ -333,10 +341,16 @@ mod tests {
     /// hangs, the first frame paints the loading row, and the spend half still lands beside it.
     #[tokio::test]
     async fn a_hanging_quota_fetch_never_delays_the_pages_first_frame() {
-        tokio::time::timeout(Duration::from_secs(10), async {
+        // Hang guards only, never a measure. The dispatch's stays under the client's own request
+        // bound, so a dispatch that awaited the hung half fails here by name instead of landing
+        // later as the card's error.
+        const DISPATCH_GUARD: Duration = Duration::from_millis(USAGE_REQUEST_TIMEOUT_MS / 2);
+        tokio::time::timeout(Duration::from_secs(60), async {
             let dir = tempfile::tempdir().unwrap();
             let socket = dir.path().join("usage.sock");
-            let server = hanging_quota_daemon(tokio::net::UnixListener::bind(&socket).unwrap());
+            let (quota_held, mut quota_asked) = mpsc::unbounded_channel();
+            let server =
+                hanging_quota_daemon(tokio::net::UnixListener::bind(&socket).unwrap(), quota_held);
             let mut options =
                 crate::interactive::tests::options(crate::interactive::ModelSelection::default());
             options.socket_path = socket.clone();
@@ -375,15 +389,15 @@ mod tests {
             ));
 
             // The dispatch is the paint path's hand-off: it must return while the quota
-            // request still hangs (an awaited fetch would wedge here until the bound).
+            // request still hangs.
             let dispatched = tokio::time::timeout(
-                Duration::from_millis(500),
+                DISPATCH_GUARD,
                 session.handle_slash("/usage", SubmitBehavior::Steer, &mut view),
             )
             .await;
             assert!(
                 matches!(dispatched, Ok(Ok(()))),
-                "the /usage dispatch returned with the quota half still pending"
+                "the /usage dispatch waited on the hung quota half: {dispatched:?}"
             );
             let first = frame_text(&mut view);
             assert!(
@@ -401,11 +415,22 @@ mod tests {
                         .contains(&"    No billed model calls in local sessions yet.".to_string()),
                 "{filled:#?}"
             );
+
+            // All of that happened under the hold: the daemon holds the quota request
+            // unanswered, and its half has not landed (nor timed out on the client).
+            quota_asked
+                .recv()
+                .await
+                .expect("the quota request reached the daemon");
+            assert!(
+                matches!(usage_rx.try_recv(), Err(mpsc::error::TryRecvError::Empty)),
+                "the quota half landed: the page painted only after the hold ended"
+            );
             drop(session);
             server.abort();
         })
         .await
-        .expect("the usage page opens and fills within ten seconds");
+        .expect("the usage page never opened and filled (hang guard)");
     }
 
     /// The tray chip: a rate-limited final assistant frame arms it through the live event path,
@@ -415,7 +440,10 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(10), async {
             let dir = tempfile::tempdir().unwrap();
             let socket = dir.path().join("chip.sock");
-            let server = hanging_quota_daemon(tokio::net::UnixListener::bind(&socket).unwrap());
+            let server = hanging_quota_daemon(
+                tokio::net::UnixListener::bind(&socket).unwrap(),
+                mpsc::unbounded_channel().0,
+            );
             let mut options =
                 crate::interactive::tests::options(crate::interactive::ModelSelection::default());
             options.socket_path = socket.clone();

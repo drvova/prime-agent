@@ -138,6 +138,26 @@ fn classify_from(exe: Option<&Path>, own_exe: Option<&Path>) -> HolderFlavor {
             return HolderFlavor::ThisBuild;
         }
     }
+    // A cargo build tree under any name (`CARGO_TARGET_DIR` and
+    // `build.target-dir` pick the folder freely), recognized by what cargo
+    // itself writes: the profile directory holding the binary carries
+    // `.cargo-lock`, and the target directory above it (above the triple
+    // directory too, for a `--target` build) carries `CACHEDIR.TAG`. The
+    // binary sits in the profile directory itself, one level down
+    // (`deps/`, `examples/`), or four (a test binary's
+    // `build/<package>/<hash>/out/`). An install never carries that pair
+    // near its binary.
+    let is_cargo_profile_dir = |dir: &Path| {
+        dir.join(".cargo-lock").is_file()
+            && dir
+                .ancestors()
+                .skip(1)
+                .take(2)
+                .any(|root| root.join("CACHEDIR.TAG").is_file())
+    };
+    if exe.ancestors().skip(1).take(5).any(is_cargo_profile_dir) {
+        return HolderFlavor::ThisBuild;
+    }
     let name = exe
         .file_name()
         .map_or_default(|name| name.to_string_lossy().to_lowercase());
@@ -726,5 +746,51 @@ Session: ts01ab";
         // The own-exe equality wins even under the prime-agent substring.
         let dev = Path::new("/w/repo/target/debug/prime-agent");
         assert_eq!(classify_from(Some(dev), Some(dev)), HolderFlavor::ThisBuild);
+    }
+
+    /// A cargo build tree is this build whatever its folder is named: the
+    /// markers cargo writes claim it, while an install's binary (no
+    /// markers beside it) keeps its wording.
+    #[test]
+    fn a_cargo_build_tree_is_this_build_under_any_target_dir_name() {
+        let root = tempfile::TempDir::new().expect("temp dir");
+        let own = Path::new("/opt/pa/prime-agent");
+        let cargo_tree = |target: &Path, profile: &Path| {
+            std::fs::create_dir_all(profile.join("deps")).expect("profile dir");
+            std::fs::write(
+                target.join("CACHEDIR.TAG"),
+                "Signature: 8a477f597d28d172789f06886806bc55\n",
+            )
+            .expect("cache tag");
+            std::fs::write(profile.join(".cargo-lock"), "").expect("cargo lock");
+        };
+        let custom = root.path().join("target-ht");
+        cargo_tree(&custom, &custom.join("debug"));
+        let standard = root.path().join("repo/target");
+        cargo_tree(&standard, &standard.join("debug"));
+        let cross = root.path().join("cross-out");
+        cargo_tree(&cross, &cross.join("x86_64-unknown-linux-gnu/release"));
+        let installed = root.path().join("share/prime-agent-legacy/releases/9.9.9");
+        std::fs::create_dir_all(&installed).expect("install dir");
+        let classified = [
+            custom.join("debug/build/pa-cli/0123abcd/out/continue_guard_e2e-0123abcd"),
+            custom.join("debug/prime-agent"),
+            standard.join("debug/deps/continue_guard_e2e-0123abcd"),
+            cross.join("x86_64-unknown-linux-gnu/release/prime-agent"),
+            installed.join("prime-agent"),
+            root.path().join("target-bare/debug/prime-agent"),
+        ]
+        .map(|exe| classify_from(Some(&exe), Some(own)));
+        assert_eq!(
+            classified,
+            [
+                HolderFlavor::ThisBuild,
+                HolderFlavor::ThisBuild,
+                HolderFlavor::ThisBuild,
+                HolderFlavor::ThisBuild,
+                HolderFlavor::TypeScriptProduct,
+                HolderFlavor::TypeScriptProduct,
+            ]
+        );
     }
 }

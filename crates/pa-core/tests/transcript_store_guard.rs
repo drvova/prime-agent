@@ -118,6 +118,16 @@ const ALLOWED: &[(&str, &str, &str)] = &[
         "pa_types::platform::replace_file(",
         "the `/export` output file the user named, replaced whole",
     ),
+    (
+        "pa-core/src/session/hold_refusal.rs",
+        "dir.join(\".cargo-lock\").is_file()",
+        "the lease holder's cargo build marker beside its executable, not a transcript",
+    ),
+    (
+        "pa-core/src/session/hold_refusal.rs",
+        "root.join(\"CACHEDIR.TAG\").is_file()",
+        "the lease holder's cargo target-dir marker above its executable, not a transcript",
+    ),
 ];
 
 fn crates_dir() -> PathBuf {

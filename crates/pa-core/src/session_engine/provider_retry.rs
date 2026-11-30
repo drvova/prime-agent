@@ -159,6 +159,13 @@ pub const INCOMPLETE_REPLY_KIND: &str = "incomplete_reply";
 /// ([`super::auto_retry::MAX_CONSECUTIVE_OUTPUT_LIMIT_CUTS`]).
 pub const OUTPUT_LIMIT_KIND: &str = "output_limit";
 
+/// The `provider_stream_failure` kind of a response stream the provider ended
+/// mid-block without its stop signal (pa-ai's `stream_drop`). A reply whose
+/// partial text it cut, with no tool call, is continued behind a guiding row
+/// ([`super::auto_retry::MAX_CONSECUTIVE_STREAM_DROP_CONTINUATIONS`]); any
+/// other drop is re-sent.
+pub const STREAM_DROP_KIND: &str = "stream_drop";
+
 /// The `provider_stream_failure` kind of a stream the loop guard cut because
 /// the model started repeating itself (pa-ai's `repetition_loop`). It gets
 /// one retry, which carries a nudge (`session_engine::loop_guard`).

@@ -1570,6 +1570,18 @@ impl SessionTelemetry {
         self.note_guided_continuation(MetricsMeter::stalled_reply_recovery);
     }
 
+    /// The run's final reply was cut by a dropped stream and the run
+    /// continues behind the guiding row
+    /// (`AgentSession::continue_after_stream_drop`): the continuation counts
+    /// toward the active run, which the continued attempt keeps.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the telemetry state mutex is poisoned.
+    pub fn note_stream_drop_continuation(&self) {
+        self.note_guided_continuation(MetricsMeter::stream_drop_continuation);
+    }
+
     /// A run continued behind a guiding row: `count` tallies it on the
     /// active run, and the continued attempt's `AgentStart` keeps the run.
     fn note_guided_continuation(&self, count: fn(&mut MetricsMeter)) {
@@ -2440,6 +2452,10 @@ fn finalize_run_locked(client: &TelemetryClient, execution_mode: &str, state: &m
     properties.set(
         "stalled_reply_recovery_count",
         Value::from(metrics.stalled_reply_recoveries),
+    );
+    properties.set(
+        "stream_drop_continuation_count",
+        Value::from(metrics.stream_drop_continuations),
     );
     properties.set("eval_cell_duration_ms", Value::from(metrics.eval_cell_ms));
     if let Some(spawns) = metrics.subagent_spawns {

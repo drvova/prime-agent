@@ -441,33 +441,60 @@ fn an_unwritable_target_disables_the_capture_silently() {
     );
 }
 
+/// A record hands its body off and returns while the writer is held before it takes the job:
+/// nothing waits for the write, and the dispatch path touches no file. Released, the writer
+/// persists the whole body.
 #[test]
 fn a_record_hands_off_without_waiting_for_the_write() {
-    let _writer_lock = super::WRITER_TEST_LOCK.blocking_lock();
+    // A hang guard only, never a measure: the handoff is one clone of the body.
+    const HANG_GUARD: std::time::Duration = std::time::Duration::from_secs(60);
+
     let dir = tempfile::tempdir().unwrap();
     let dir_path = dir.path().join("request-payloads");
     let capture = RequestPayloadCapture::at(&dir_path, 64);
     let big = "x".repeat(8 * 1024 * 1024);
     let payload = json!({"messages": [{"role": "user", "content": big}]});
-    let started = std::time::Instant::now();
-    capture.record(&payload, &agent_model(), Some("sess-timing"), 1);
-    let handed_off = started.elapsed();
-    // The clone on the dispatch path is bounded by memory, not by the
-    // disk: handing this body off costs milliseconds.
-    assert!(
-        handed_off < std::time::Duration::from_secs(2),
-        "the handoff is memory-bounded: {handed_off:?}"
+    let request_bytes = serde_json::to_vec(&payload).unwrap().len() as u64;
+    let estimate = payload_bytes(&payload);
+    // The writer's queue, held: nobody takes from it until the test runs the writer below.
+    let (writer, jobs) = CaptureWriter::channel();
+    // On its own thread, so a handoff that waited for the write fails this test instead of
+    // hanging it.
+    let (handed_off, on_handoff) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        writer.handoff(&capture, &payload, &agent_model(), Some("sess-timing"), 1);
+        let _ = handed_off.send(writer);
+    });
+    let writer = on_handoff
+        .recv_timeout(HANG_GUARD)
+        .expect("the record waited for the write");
+    // The handoff returned with the job still queued, untaken: the write had not begun.
+    assert_eq!(
+        (
+            writer.queued.load(Ordering::Relaxed),
+            writer.retained.load(Ordering::Relaxed),
+            payload_files(&dir_path),
+        ),
+        (1, estimate, Vec::<String>::new()),
+        "the handoff returned only after the writer took the job"
     );
-    assert!(
-        payload_files(&dir_path).is_empty(),
-        "the write happens on the writer thread, after record returns"
-    );
-    wait_for_payload_files(&dir_path, 1);
+
+    // Release the writer: it drains the queue and ends once the handle is gone.
+    let (queued, retained) = (Arc::clone(&writer.queued), Arc::clone(&writer.retained));
+    drop(writer);
+    let (drained, on_drained) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        drain_writer(&queued, &retained, &jobs);
+        let _ = drained.send(());
+    });
+    on_drained
+        .recv_timeout(HANG_GUARD)
+        .expect("the released writer drained its queue");
     let names = payload_files(&dir_path);
     let envelope = payload_envelope(&dir_path, &names[0]);
     assert_eq!(
         envelope.get("requestBytes"),
-        Some(&json!(serde_json::to_vec(&payload).unwrap().len() as u64)),
+        Some(&json!(request_bytes)),
         "the writer persisted the whole body: {envelope:?}"
     );
 }
