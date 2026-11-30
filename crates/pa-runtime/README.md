@@ -716,7 +716,9 @@ SQLite implementations over `pa-log`.
   `restart_backoff_ms(failures)` (250 ms doubling to 30 s; a 30 s lifetime resets the count),
   keeps the fault in the transcript (display-only `session_fault` rows, which
   `session.snapshot` reads back as `lastCrash` with its state), answers each call the crash cut
-  off once as of unknown outcome (`pa_core::session::revival::interrupted_call_results`), builds
+  off once (`pa_core::session::revival::interrupted_call_results`: an `eval` call that only
+  reads files is run again, its reads admitted only as an untrusted task's would be,
+  `TrustGate::untrusted`; any other as of unknown outcome), builds
   a fresh engine (which tells the model once that its kernel definitions are gone) and stores
   `agent/<id>/recovered`. Each fault is also mirrored onto the session's stream, unnumbered, as
   the old supervisor sent it: `session_crashed`, then for a run the crash cut off (its

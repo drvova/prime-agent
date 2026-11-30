@@ -40,6 +40,7 @@ use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 
 use pa_core::agent_state::EventRequester;
+use pa_core::session::revival::ReadOnlyRerun;
 use pa_core::session_engine::agent_messaging::{
     register_agent_message_host_handlers, register_agent_observe_host_handlers,
 };
@@ -793,7 +794,7 @@ fn serve<B: SessionBuilder>(
                 // its own (the crashed one's scope has ended).
                 let scope = lifetime.scope();
                 let _entered = session_scope::enter(Some(Arc::clone(&scope)));
-                keep_fault(&lifetime.spec, &crashed, &given_up);
+                keep_fault(&lifetime.spec, &crashed, &given_up, /*rerun*/ None);
                 scope.end();
             }
             publish_fault(
@@ -880,7 +881,14 @@ impl<B: SessionBuilder> Lifetime<B> {
                 failures: rebuild.failures,
                 queued_input_suspended: false,
             };
-            keep_fault(&self.spec, &rebuild, &recovered);
+            // The interrupted task's trust is not known here, so a read is
+            // run again only where an untrusted task's would be admitted.
+            let rerun = ReadOnlyRerun::new(
+                self.spec.cwd.clone(),
+                runtime.handle().clone(),
+                Arc::new(TrustGate::untrusted(&self.spec.cwd)),
+            );
+            keep_fault(&self.spec, &rebuild, &recovered, Some(&rerun));
             recovered
         });
         let mut hosted = self.build(runtime);

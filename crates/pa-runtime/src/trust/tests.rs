@@ -35,3 +35,35 @@ fn every_registered_host_request_has_exactly_one_class() {
         (Vec::new(), Vec::new(), BTreeSet::new())
     );
 }
+
+/// An untrusted gate admits a read under the session's directory and
+/// refuses one outside it even while no task runs, where a task's gate
+/// admits both (no running task is the owner).
+#[test]
+fn an_untrusted_gate_admits_only_an_untrusted_tasks_reads() {
+    use pa_core::kernel::{CallKind, CallPolicy as _};
+    use serde_json::json;
+
+    let dir = tempfile::tempdir().expect("temp dir");
+    let inside = json!({ "path": dir.path().join("notes.txt") });
+    let outside = json!({ "path": "/etc/hosts" });
+    let admits = |gate: &super::TrustGate| {
+        [&inside, &outside].map(|payload| {
+            gate.admit(CallKind::HostRequest {
+                kind: "fs.read",
+                payload,
+            })
+            .is_ok()
+        })
+    };
+    assert_eq!(
+        [
+            admits(&super::TrustGate::untrusted(dir.path())),
+            admits(&super::TrustGate::new(
+                super::TaskTrust::default(),
+                dir.path()
+            )),
+        ],
+        [[true, false], [true, true]]
+    );
+}

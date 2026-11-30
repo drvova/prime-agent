@@ -38,7 +38,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::ThreadId;
 
 use pa_core::session::crash::{Caught, PanicSink, SessionCrash};
-use pa_core::session::revival::{interrupted_call_results, LifetimeEnd};
+use pa_core::session::revival::{interrupted_call_results, LifetimeEnd, ReadOnlyRerun};
 use pa_types::daemon::{SessionCrashInfo, SessionFaultEvent, SESSION_FAULT_CUSTOM_TYPE};
 use pa_types::event_log::{NewEvent, Trust};
 use pa_types::session::FileEntry;
@@ -238,8 +238,14 @@ pub(crate) fn publish_fault(
 /// it, written before the next engine adopts it: the fault's display-only
 /// rows (the crash, then `then`: its recovery or its give-up), once per
 /// crash; and, when the session is rebuilt, a result for each call the crash
-/// cut off. A session without a saved transcript keeps nothing.
-pub(crate) fn keep_fault(spec: &SessionSpec, rebuild: &Rebuild, then: &SessionFaultEvent) {
+/// cut off, a call that only read files run again by `rerun` (none: no call
+/// is). A session without a saved transcript keeps nothing.
+pub(crate) fn keep_fault(
+    spec: &SessionSpec,
+    rebuild: &Rebuild,
+    then: &SessionFaultEvent,
+    rerun: Option<&ReadOnlyRerun>,
+) {
     let Some(path) = spec.transcript.as_deref() else {
         return;
     };
@@ -303,6 +309,7 @@ pub(crate) fn keep_fault(spec: &SessionSpec, rebuild: &Rebuild, then: &SessionFa
             .map(|row| (row["type"].as_str().unwrap_or_default(), row)),
         LifetimeEnd::of_crash_kind(Some(&crash.kind)),
         u64::try_from(rebuild.reaped_programs).unwrap_or(u64::MAX),
+        rerun,
     );
     for result in results {
         let saved = serde_json::from_value(result)

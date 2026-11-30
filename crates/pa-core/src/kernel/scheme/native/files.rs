@@ -178,19 +178,25 @@ fn payload(
 }
 
 /// The file tools that only read, for a caller outside a kernel cell (the
-/// `/better` helper's gate): no session handler answers them, so what they
-/// read never counts as the session's reads.
+/// `/better` helper's gate, a revived session's re-run of a cell that only
+/// read): no session handler answers them, so what they read never counts as
+/// the session's reads.
 pub(crate) struct FileReads(Files);
 
 impl FileReads {
-    /// The readers of the project in `cwd`, answering on `runtime`.
-    pub(crate) fn new(cwd: PathBuf, runtime: tokio::runtime::Handle) -> Self {
+    /// The readers of the project in `cwd`, answering on `runtime`, each
+    /// request asked of `admission` first as a cell's would be.
+    pub(crate) fn new(
+        cwd: PathBuf,
+        runtime: tokio::runtime::Handle,
+        admission: &crate::kernel::call_policy::Admission,
+    ) -> Self {
         Self(Files::new(
             cwd,
             HostRequestHandlers::new(),
             runtime,
             /*agent_dir*/ None,
-            &crate::kernel::call_policy::Admission::default(),
+            admission,
         ))
     }
 

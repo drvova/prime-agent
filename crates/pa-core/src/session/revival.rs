@@ -18,8 +18,12 @@
 //!   same session's turn settles it as failed instead of taking the daemon
 //!   down a third time.
 //! - **The calls it left without a result** ([`interrupted_call_results`]):
-//!   nothing runs such a call again. The next lifetime answers it once,
-//!   before the engine adopts the transcript, with a result that says its
+//!   the next lifetime answers each once, before the engine adopts the
+//!   transcript. An `eval` call whose code provably only reads files (every
+//!   form a literal `fs-read`, `fs-grep` or `fs-find` call, read as data and
+//!   never evaluated: `crate::kernel::scheme::literal_reads`) is run again
+//!   ([`ReadOnlyRerun`]) and answered with what it read, since reading twice
+//!   changes nothing. Any other call is not run again: its result says its
 //!   outcome is unknown and lists what is known: what the kernel functions
 //!   its code names can have done outside the kernel, and the programs
 //!   stopped with the session. A missing result never proves a call did
@@ -28,9 +32,16 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io::BufRead as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 use serde_json::{json, Value};
+
+use crate::kernel::call_policy::Admission;
+use crate::kernel::scheme::literal_reads::parse_eval_cell;
+use crate::kernel::scheme::FileReads;
+use crate::kernel::{CallKind, CallPolicy, CallRefused};
 
 /// The prompt a turn cut off by a deliberate daemon stop continues with in
 /// the next daemon (TS `UPDATE_RESTART_CONTINUATION_PROMPT`, verbatim, spec
@@ -41,7 +52,7 @@ pub const UPDATE_RESTART_CONTINUATION_PROMPT: &str = "Prime Agent restarted afte
 pub const TURN_INTERRUPTED_CUSTOM_TYPE: &str = "turn_interrupted";
 
 /// The notice a continued turn opens with.
-pub const TURN_INTERRUPTED_NOTICE: &str = "[turn-interrupted]\n\nThe daemon hosting this session restarted while your previous turn was running. Everything above was saved; a reply that was in flight was lost, and a tool call that was running was not run again: its result says what is known of it (check what it changed before you repeat it). Continue the interrupted turn from where it stopped.";
+pub const TURN_INTERRUPTED_NOTICE: &str = "[turn-interrupted]\n\nThe daemon hosting this session restarted while your previous turn was running. Everything above was saved; a reply that was in flight was lost, and a tool call that was running was answered after the restart: one that only read files was run again, any other was not and its result says what is known of it (check what it changed before you repeat it). Continue the interrupted turn from where it stopped.";
 
 /// How far the transcript shows an interrupted turn got.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -200,22 +211,101 @@ enum Effect {
 struct Interrupted {
     id: String,
     name: String,
+    code: String,
     effects: BTreeSet<Effect>,
+}
+
+/// Runs an interrupted `eval` call again when its code provably only reads
+/// files, so the revived turn gets what the call read instead of a result of
+/// unknown outcome. The cell is read as data, never evaluated, and accepted
+/// only when every form is a literal `fs-read`, `fs-grep` or `fs-find` call
+/// (`crate::kernel::scheme::literal_reads`); its reads run through the
+/// kernel's own readers without a kernel, so no definition of the ended
+/// lifetime is needed. Each read is asked of the session's call policy first,
+/// and a cell any of whose reads the policy refuses is not run again (its
+/// result stays of unknown outcome). The reads block: run them on the
+/// session's own thread, never on the runtime's.
+pub struct ReadOnlyRerun {
+    reads: FileReads,
+    refused: Arc<Refusals>,
+}
+
+/// The session's call policy, noting whether it refused a read.
+struct Refusals {
+    policy: Arc<dyn CallPolicy>,
+    refused: AtomicBool,
+}
+
+impl CallPolicy for Refusals {
+    fn admit(&self, call: CallKind<'_>) -> Result<(), CallRefused> {
+        let admitted = self.policy.admit(call);
+        if admitted.is_err() {
+            self.refused.store(true, Ordering::SeqCst);
+        }
+        admitted
+    }
+}
+
+impl ReadOnlyRerun {
+    /// The re-runs of a session working in `cwd`, its reads answered on
+    /// `runtime` and asked of `policy`.
+    #[must_use]
+    pub fn new(cwd: PathBuf, runtime: tokio::runtime::Handle, policy: Arc<dyn CallPolicy>) -> Self {
+        let refused = Arc::new(Refusals {
+            policy,
+            refused: AtomicBool::new(false),
+        });
+        Self {
+            reads: FileReads::new(
+                cwd,
+                runtime,
+                &Admission(Some(Arc::clone(&refused) as Arc<dyn CallPolicy>)),
+            ),
+            refused,
+        }
+    }
+
+    /// What `code` read, run again, each call's text in order: `Ok`, or
+    /// `Err` ending in the error of the read that failed, where the cell
+    /// would have stopped (nothing after it runs); `None` when `code` is not
+    /// proven read-only or the policy refused one of its reads.
+    fn rerun(&self, code: &str) -> Option<Result<String, String>> {
+        let calls = parse_eval_cell(code).ok()?;
+        if calls.iter().any(|call| !call.op.only_reads()) {
+            return None;
+        }
+        self.refused.refused.store(false, Ordering::SeqCst);
+        let mut sections = Vec::with_capacity(calls.len());
+        for call in calls {
+            let name = call.op.name();
+            match call.run(&self.reads) {
+                Ok(text) => sections.push(text),
+                Err(_) if self.refused.refused.load(Ordering::SeqCst) => return None,
+                Err(error) => {
+                    sections.push(format!("{name} failed: {error:#}"));
+                    return Some(Err(sections.join("\n\n")));
+                }
+            }
+        }
+        Some(Ok(sections.join("\n\n")))
+    }
 }
 
 /// The results to save for each tool call of the branch's last assistant
 /// turn that has none: one `toolResult` message each, in call order, and how
-/// many calls were answered, by class (`outcome_unknown` for every call, and
-/// each effect class a call's code names: `program`, `file`, `subagent`,
-/// `network`). `branch` is the active branch's rows, oldest first, each as
-/// its row type and its fields (a stored row's object). `end` is how the
-/// previous lifetime ended and `reaped_programs` how many programs its
-/// commands left running were stopped after it ended.
+/// many calls were answered, by class (`rerun` for an `eval` call `rerun` ran
+/// again; `outcome_unknown` for every other call, and each effect class its
+/// code names: `program`, `file`, `subagent`, `network`). `branch` is the
+/// active branch's rows, oldest first, each as its row type and its fields (a
+/// stored row's object). `end` is how the previous lifetime ended and
+/// `reaped_programs` how many programs its commands left running were stopped
+/// after it ended; `rerun` runs read-only calls again (none: no call is).
 #[must_use]
 pub fn interrupted_call_results<'a>(
     branch: impl IntoIterator<Item = (&'a str, &'a Value)>,
     end: LifetimeEnd,
     reaped_programs: u64,
+    rerun: Option<&ReadOnlyRerun>,
 ) -> (Vec<Value>, BTreeMap<&'static str, u64>) {
     let mut counts = BTreeMap::new();
     let branch: Vec<(&str, &Value)> = branch.into_iter().collect();
@@ -252,12 +342,12 @@ pub fn interrupted_call_results<'a>(
         .filter(|block| block["type"] == "toolCall")
         .filter_map(|block| {
             let id = block["id"].as_str()?;
+            let code = block["arguments"]["code"].as_str().unwrap_or_default();
             (!answered.contains(id)).then(|| Interrupted {
                 id: id.to_string(),
                 name: block["name"].as_str().unwrap_or_default().to_string(),
-                effects: block["arguments"]["code"]
-                    .as_str()
-                    .unwrap_or_default()
+                code: code.to_string(),
+                effects: code
                     .split(|c: char| !(c.is_alphanumeric() || "-!?*/<>=+%_".contains(c)))
                     .filter_map(|name| match name {
                         "bash" => Some(Effect::Program),
@@ -285,6 +375,28 @@ pub fn interrupted_call_results<'a>(
     let mut results = Vec::with_capacity(interrupted.len());
     for call in interrupted {
         let name = &call.name;
+        let read = rerun
+            .filter(|_| pa_types::ai::is_kernel_tool_name(name))
+            .and_then(|rerun| rerun.rerun(&call.code));
+        if let Some(read) = read {
+            let (read, failed) = match read {
+                Ok(read) => (read, false),
+                Err(read) => (read, true),
+            };
+            results.push(json!({
+                "role": "toolResult",
+                "toolCallId": call.id,
+                "toolName": name,
+                "content": [{ "type": "text", "text": format!(
+                    "[rerun] {cause} while this `{name}` call ran and its result was lost. Its code only reads files, so it was run again after the restart, outside the kernel (whose definitions are gone); what it read:\n\n{read}"
+                ) }],
+                "details": { "outcome": "rerun" },
+                "isError": failed,
+                "timestamp": timestamp,
+            }));
+            *counts.entry("rerun").or_insert(0) += 1;
+            continue;
+        }
         let mut known = Vec::new();
         for effect in &call.effects {
             let (class, line) = match effect {
@@ -447,6 +559,7 @@ mod tests {
                     .map(|row| (row["type"].as_str().unwrap_or_default(), row)),
                 LifetimeEnd::DaemonRestart,
                 2,
+                /*rerun*/ None,
             );
             let saved: Vec<Value> = results
                 .iter()
@@ -477,6 +590,92 @@ mod tests {
                 }),
                 json!({ "saved": [], "counts": {} }),
             ]
+        );
+    }
+
+    /// Refuses every read of a path that names `secret`.
+    struct NoSecrets;
+
+    impl CallPolicy for NoSecrets {
+        fn admit(&self, call: CallKind<'_>) -> Result<(), CallRefused> {
+            match call {
+                CallKind::HostRequest { kind, payload }
+                    if payload.to_string().contains("secret") =>
+                {
+                    Err(CallRefused {
+                        call: kind.to_string(),
+                    })
+                }
+                CallKind::HostRequest { .. } | CallKind::Native { .. } => Ok(()),
+            }
+        }
+    }
+
+    /// A call whose code only reads files is run again and answered with
+    /// what it read; one that also runs a command, one that builds the symbol
+    /// index and one whose read the policy refuses stay of unknown outcome.
+    #[test]
+    fn an_interrupted_call_that_only_reads_files_is_run_again() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        std::fs::write(dir.path().join("notes.txt"), "alpha\nbeta\n").expect("write notes");
+        std::fs::write(dir.path().join("secret.txt"), "hidden\n").expect("write secret");
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let rerun = ReadOnlyRerun::new(
+            dir.path().to_path_buf(),
+            runtime.handle().clone(),
+            Arc::new(NoSecrets),
+        );
+        let turn = [
+            json!({ "type": "message", "message": { "role": "user", "content": "go" } }),
+            json!({ "type": "message", "message": {
+                "role": "assistant",
+                "stopReason": "toolUse",
+                "content": [
+                    call("read", "(displayln (hash-ref (fs-read \"notes.txt\") 'text))\n(fs-grep \"beta\")"),
+                    call("missing", "(fs-read \"gone.txt\") (fs-read \"notes.txt\")"),
+                    call("command", "(fs-read \"notes.txt\") (bash \"make\")"),
+                    call("symbol", "(fs-symbol \"parse\")"),
+                    call("refused", "(fs-read \"notes.txt\") (fs-read \"secret.txt\")"),
+                ],
+            } }),
+        ];
+        let (results, counts) = interrupted_call_results(
+            turn.iter()
+                .map(|row| (row["type"].as_str().unwrap_or_default(), row)),
+            LifetimeEnd::DaemonRestart,
+            0,
+            Some(&rerun),
+        );
+        let saved: Vec<Value> = results
+            .iter()
+            .map(|message| {
+                let text = message["content"][0]["text"].as_str().unwrap_or_default();
+                json!([
+                    message["toolCallId"],
+                    message["details"]["outcome"],
+                    message["isError"],
+                    text.split_once("what it read:\n\n")
+                        .map_or("", |(_, read)| read),
+                ])
+            })
+            .collect();
+        assert_eq!(
+            json!({ "saved": saved, "counts": counts }),
+            json!({
+                "saved": [
+                    [
+                        "read",
+                        "rerun",
+                        false,
+                        "notes.txt (lines 1-2 of 2)\n1:hsh|alpha\n2:osr|beta\n\nnotes.txt\n2:beta\n[1 match in 1 file (2 searched)]",
+                    ],
+                    ["missing", "rerun", true, "fs-read failed: gone.txt does not exist"],
+                    ["command", "unknown", true, ""],
+                    ["symbol", "unknown", true, ""],
+                    ["refused", "unknown", true, ""],
+                ],
+                "counts": { "outcome_unknown": 3, "program": 1, "rerun": 2 },
+            })
         );
     }
 }

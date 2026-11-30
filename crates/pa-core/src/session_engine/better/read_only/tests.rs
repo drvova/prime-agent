@@ -136,8 +136,7 @@ async fn reads_past_the_budget_are_refused_with_how_to_answer() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("a.txt"), "a\n").unwrap();
     let context = context(dir.path(), 1);
-    let text =
-        scheme_reads::run_eval_cell("(fs-read \"a.txt\")\n(fs-read \"a.txt\")", &context).await;
+    let text = run_eval_cell("(fs-read \"a.txt\")\n(fs-read \"a.txt\")", &context).await;
     let sections: Vec<&str> = text.split("\n\n").collect();
     assert_eq!(sections.len(), 2, "{text}");
     assert!(sections[0].contains("|a"), "{text}");
