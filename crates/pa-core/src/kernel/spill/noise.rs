@@ -369,30 +369,67 @@ mod tests {
     }
 
     /// A stored set the disk never delivers (a hung mount) never holds the
-    /// session start: the load gives up at its budget with an empty snapshot,
-    /// and what the session then learns is not saved over the store it could
-    /// not read.
+    /// session start: the load gives up at its budget, while the read is
+    /// still held, with an empty snapshot, and what the session then learns
+    /// is not saved over the store it could not read.
     #[cfg(unix)]
-    #[tokio::test]
-    async fn a_hanging_store_never_holds_the_session_start() {
+    #[test]
+    fn a_hanging_store_never_holds_the_session_start() {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        // A hang guard only, never a measure: the load's own budget is 50 ms.
+        const HANG_GUARD: Duration = Duration::from_secs(60);
+
         let agent = tempfile::tempdir().expect("agent dir");
         let mut learner = NoiseLearner::for_project(agent.path(), Path::new("/work/app"));
         let path = learner.project.path.clone();
         std::fs::create_dir_all(path.parent().expect("dir")).expect("dir");
+        // Opening a FIFO for reading blocks until a writer opens it: the
+        // store's read is held there until this test opens one.
         nix::unistd::mkfifo(&path, nix::sys::stat::Mode::S_IRWXU).expect("fifo");
-        tokio::time::timeout(Duration::from_secs(5), learner.load(LOAD_BUDGET))
-            .await
-            .expect("the load returned at its budget");
+
+        // On its own thread and runtime, so a load that waited on the read
+        // fails this test instead of hanging it (that thread is left to the
+        // process exit). The runtime lives until the test lets it go, so the
+        // blocking read it started is not dropped unstarted.
+        let (loaded, on_loaded) = std::sync::mpsc::channel();
+        let (release, on_release) = std::sync::mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("runtime");
+            runtime.block_on(learner.load(LOAD_BUDGET));
+            let _ = loaded.send(learner);
+            let _ = on_release.recv();
+        });
+        let learner = on_loaded
+            .recv_timeout(HANG_GUARD)
+            .expect("the session start waited on the hung store");
         learner.observe("cargo", "run-0", &run(0, false));
-        assert_eq!(
-            (
-                learner.snapshot("cargo"),
-                learner.project.read.initialized(),
-                Arc::strong_count(&learner.project),
-            ),
-            (NoiseSet::default(), false, 1)
+        let at_start = (
+            learner.snapshot("cargo"),
+            learner.project.read.initialized(),
+            Arc::strong_count(&learner.project),
         );
-        // Release the blocked reader so its thread ends.
-        let _ = std::fs::OpenOptions::new().write(true).open(&path);
+
+        // The read was held all along: it reaches the FIFO (a writer may open
+        // it without blocking only while a reader waits there), and nothing
+        // opened a writer before the load returned. Closing this writer ends
+        // the read at EOF, before the load's runtime goes.
+        let deadline = std::time::Instant::now() + HANG_GUARD;
+        while std::fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(nix::libc::O_NONBLOCK)
+            .open(&path)
+            .is_err()
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the load never read the store"
+            );
+            std::thread::yield_now();
+        }
+        drop(release);
+        assert_eq!(at_start, (NoiseSet::default(), false, 1));
     }
 }

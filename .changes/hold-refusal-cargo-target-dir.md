@@ -1,0 +1,1 @@
+- A session held by a Prime Agent dev build in a custom cargo target directory (`CARGO_TARGET_DIR`) now gets the "another Rust build" refusal with its attach command, instead of the TypeScript or unnamed-process wording.

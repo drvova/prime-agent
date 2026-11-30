@@ -229,9 +229,18 @@ async fn an_own_edit_is_seen() {
 /// the read is shown whole and nothing is recorded.
 #[tokio::test(start_paused = true)]
 async fn a_hanging_probe_shows_the_read_whole() {
+    // A hang guard only, on the paused clock: idle, the clock jumps to the next timer, so the
+    // probe's own deadline fires first, and a read that waited on the probe fails here at once.
+    const HANG_GUARD: std::time::Duration = std::time::Duration::from_secs(60);
     let fixture = fixture();
     let seen = SeenFiles::new(Some(fixture.store.clone()), WINDOW_TURNS, None);
-    seen.bind(Arc::new(|| Box::pin(std::future::pending::<ContextMark>())));
+    // Each read asks the probe, which never answers: the hold is in place for every read.
+    let probed = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let asked = Arc::clone(&probed);
+    seen.bind(Arc::new(move || {
+        asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Box::pin(std::future::pending::<ContextMark>())
+    }));
     std::fs::write(fixture.path("a.py"), numbered(3)).unwrap();
     let (plain, _) = read(&ReadRequest {
         target: Target {
@@ -244,8 +253,19 @@ async fn a_hanging_probe_shows_the_read_whole() {
     .unwrap();
     for _ in 0..2 {
         let mut reply = plain.clone();
-        seen.shape_read(&fixture.path("a.py"), &mut reply).await;
+        tokio::time::timeout(
+            HANG_GUARD,
+            seen.shape_read(&fixture.path("a.py"), &mut reply),
+        )
+        .await
+        .expect("the hung probe held the read");
         assert_eq!(reply, plain);
     }
-    assert!(lock(&seen.files).is_empty());
+    assert_eq!(
+        (
+            lock(&seen.files).is_empty(),
+            probed.load(std::sync::atomic::Ordering::SeqCst)
+        ),
+        (true, 2)
+    );
 }

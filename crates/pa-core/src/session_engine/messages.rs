@@ -74,6 +74,14 @@ pub const OUTPUT_LIMIT_CONTINUATION_CUSTOM_TYPE: &str = "output_limit_continuati
 /// (pa-agent `execute_tool_calls`). Admitted by
 /// `AgentSession::continue_after_output_limit`.
 pub const OUTPUT_LIMIT_CONTINUATION_TEXT: &str = "[output-limit] Your reply was cut off at the output limit. Continue from where it stopped; do not repeat or recap what you already wrote. If the remaining work is large, split it into smaller eval cells, or write long text to a file in parts.";
+/// The custom type of the row that continues a reply whose response stream
+/// dropped inside its text (`session_engine::provider_retry::STREAM_DROP_KIND`).
+/// Model context (a user-role turn) hidden in the chat, like the output-limit
+/// continuation. Admitted by `AgentSession::continue_after_stream_drop`.
+pub const STREAM_DROP_CONTINUATION_CUSTOM_TYPE: &str = "stream_drop_continuation";
+/// What the model is told after its reply's stream dropped: the cut text
+/// stays in the context as its reply, so it can pick up where it stopped.
+pub const STREAM_DROP_CONTINUATION_TEXT: &str = "[stream-drop] The connection dropped while your reply was streaming, so it was cut off. Continue from exactly where it stopped; do not repeat or recap what you already wrote.";
 /// The custom type of the row that continues a run whose final reply stalled
 /// (`session_engine::stalled_reply`): it announced a step it never took, or
 /// wrote its tool call as text. Like the output-limit continuation it is

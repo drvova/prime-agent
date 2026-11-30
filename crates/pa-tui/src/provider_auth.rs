@@ -1616,19 +1616,45 @@ mod tests {
         }
     }
 
+    /// Each wait below is a hang guard only, far above a hand-off's microseconds.
+    const HANG_GUARD: std::time::Duration = std::time::Duration::from_secs(30);
+
+    /// Run a report's hand-off on its own thread, inside the test's runtime, and wait for it to
+    /// return, then for the spawned report to reach the sink that never replies. A hand-off that
+    /// waited on the hung delivery fails here, naming the path it held, instead of wedging the
+    /// test (the stuck thread is left to the process exit).
+    async fn hand_off(
+        telemetry: &HangingTelemetry,
+        path: &'static str,
+        hand_off: impl FnOnce() + Send + 'static,
+    ) {
+        let runtime = tokio::runtime::Handle::current();
+        let (returned, on_return) = tokio::sync::oneshot::channel();
+        std::thread::spawn(move || {
+            let _runtime = runtime.enter();
+            hand_off();
+            // A hand-off that returns only after the guard finds the test gone.
+            let _ = returned.send(());
+        });
+        tokio::time::timeout(HANG_GUARD, on_return)
+            .await
+            .unwrap_or_else(|_| panic!("the report held {path}"))
+            .expect("the hand-off thread returned");
+        tokio::time::timeout(HANG_GUARD, telemetry.reported.notified())
+            .await
+            .expect("the spawned report started");
+    }
+
     /// The shortcut overview's report is fire-and-forget: with a sink that never replies, the
     /// key path's hand-off returns at once and the report still starts.
     #[tokio::test]
     async fn a_hanging_shortcut_overlay_report_never_holds_the_key_path() {
         let telemetry = std::sync::Arc::new(HangingTelemetry::default());
         let hook: std::sync::Arc<dyn crate::interactive::InteractionTelemetry> = telemetry.clone();
-        crate::shortcut_overlay::report_opened(Some(&hook));
-        tokio::time::timeout(
-            std::time::Duration::from_secs(5),
-            telemetry.reported.notified(),
-        )
-        .await
-        .expect("the spawned report started");
+        hand_off(&telemetry, "the key path", move || {
+            crate::shortcut_overlay::report_opened(Some(&hook));
+        })
+        .await;
         assert_eq!(
             *telemetry.reports.lock().unwrap(),
             vec![["", "", "shortcut_overlay", ""]]
@@ -1641,13 +1667,10 @@ mod tests {
     async fn a_hanging_takeover_report_never_holds_the_startup_path() {
         let telemetry = std::sync::Arc::new(HangingTelemetry::default());
         let hook: std::sync::Arc<dyn crate::interactive::InteractionTelemetry> = telemetry.clone();
-        crate::keybinding_notice::report_takeovers(Some(&hook), 2);
-        tokio::time::timeout(
-            std::time::Duration::from_secs(5),
-            telemetry.reported.notified(),
-        )
-        .await
-        .expect("the spawned report started");
+        hand_off(&telemetry, "the startup path", move || {
+            crate::keybinding_notice::report_takeovers(Some(&hook), 2);
+        })
+        .await;
         assert_eq!(
             (
                 telemetry.reports.lock().unwrap().clone(),
@@ -1663,16 +1686,13 @@ mod tests {
     async fn a_hanging_mouse_selection_report_never_holds_the_mouse_path() {
         let telemetry = std::sync::Arc::new(HangingTelemetry::default());
         let hook: std::sync::Arc<dyn crate::interactive::InteractionTelemetry> = telemetry.clone();
-        crate::selection_gesture::report_selection(
-            Some(&hook),
-            crate::selection_gesture::SelectionKind::Word,
-        );
-        tokio::time::timeout(
-            std::time::Duration::from_secs(5),
-            telemetry.reported.notified(),
-        )
-        .await
-        .expect("the spawned report started");
+        hand_off(&telemetry, "the mouse path", move || {
+            crate::selection_gesture::report_selection(
+                Some(&hook),
+                crate::selection_gesture::SelectionKind::Word,
+            );
+        })
+        .await;
         assert_eq!(
             *telemetry.reports.lock().unwrap(),
             vec![["word", "", "mouse_selection", ""]]
@@ -1685,13 +1705,10 @@ mod tests {
     async fn a_hanging_changes_report_never_holds_the_key_path() {
         let telemetry = std::sync::Arc::new(HangingTelemetry::default());
         let hook: std::sync::Arc<dyn crate::interactive::InteractionTelemetry> = telemetry.clone();
-        crate::session_changes::report_used(Some(&hook), "attach", 3, 1);
-        tokio::time::timeout(
-            std::time::Duration::from_secs(5),
-            telemetry.reported.notified(),
-        )
-        .await
-        .expect("the spawned report started");
+        hand_off(&telemetry, "the key path", move || {
+            crate::session_changes::report_used(Some(&hook), "attach", 3, 1);
+        })
+        .await;
         assert_eq!(
             *telemetry.reports.lock().unwrap(),
             vec![["attach", "session_changes", "", ""]]
@@ -1704,21 +1721,18 @@ mod tests {
     async fn a_hanging_search_report_never_holds_the_key_path() {
         let telemetry = std::sync::Arc::new(HangingTelemetry::default());
         let hook: std::sync::Arc<dyn crate::interactive::InteractionTelemetry> = telemetry.clone();
-        crate::view::search::report_closed(
-            Some(&hook),
-            crate::view::search::SearchSummary {
-                outcome: crate::view::search::SearchOutcome::Jumped,
-                steps: 2,
-                revealed: true,
-                history: crate::view::search::HistoryScope::LoadedOnly,
-            },
-        );
-        tokio::time::timeout(
-            std::time::Duration::from_secs(5),
-            telemetry.reported.notified(),
-        )
-        .await
-        .expect("the spawned report started");
+        hand_off(&telemetry, "the key path", move || {
+            crate::view::search::report_closed(
+                Some(&hook),
+                crate::view::search::SearchSummary {
+                    outcome: crate::view::search::SearchOutcome::Jumped,
+                    steps: 2,
+                    revealed: true,
+                    history: crate::view::search::HistoryScope::LoadedOnly,
+                },
+            );
+        })
+        .await;
         assert_eq!(
             *telemetry.reports.lock().unwrap(),
             vec![["jumped", "transcript_search", "loaded_only", "revealed"]]
@@ -1731,13 +1745,10 @@ mod tests {
     async fn a_hanging_navigation_report_never_holds_the_key_path() {
         let telemetry = std::sync::Arc::new(HangingTelemetry::default());
         let hook: std::sync::Arc<dyn crate::interactive::InteractionTelemetry> = telemetry.clone();
-        crate::view::navigation::report_used(Some(&hook), "previous_prompt");
-        tokio::time::timeout(
-            std::time::Duration::from_secs(5),
-            telemetry.reported.notified(),
-        )
-        .await
-        .expect("the spawned report started");
+        hand_off(&telemetry, "the key path", move || {
+            crate::view::navigation::report_used(Some(&hook), "previous_prompt");
+        })
+        .await;
         assert_eq!(
             *telemetry.reports.lock().unwrap(),
             vec![["previous_prompt", "transcript_navigation", "", ""]]
@@ -1750,13 +1761,10 @@ mod tests {
     async fn a_hanging_recent_model_report_never_holds_the_key_path() {
         let telemetry = std::sync::Arc::new(HangingTelemetry::default());
         let hook: std::sync::Arc<dyn crate::interactive::InteractionTelemetry> = telemetry.clone();
-        crate::session_ui::report_recent_model_used(Some(&hook), "cycle");
-        tokio::time::timeout(
-            std::time::Duration::from_secs(5),
-            telemetry.reported.notified(),
-        )
-        .await
-        .expect("the spawned report started");
+        hand_off(&telemetry, "the key path", move || {
+            crate::session_ui::report_recent_model_used(Some(&hook), "cycle");
+        })
+        .await;
         assert_eq!(
             *telemetry.reports.lock().unwrap(),
             vec![["cycle", "model_recent", "", ""]]
@@ -1770,17 +1778,14 @@ mod tests {
     async fn a_hanging_signal_report_never_holds_the_event_path() {
         let telemetry = std::sync::Arc::new(HangingTelemetry::default());
         let hook: std::sync::Arc<dyn crate::interactive::InteractionTelemetry> = telemetry.clone();
-        crate::terminal_attention::report_signal(
-            Some(&hook),
-            crate::terminal_attention::Waiting::Question,
-            crate::terminal_attention::TurnEndSignal::Notification,
-        );
-        tokio::time::timeout(
-            std::time::Duration::from_secs(5),
-            telemetry.reported.notified(),
-        )
-        .await
-        .expect("the spawned report started");
+        hand_off(&telemetry, "the event path", move || {
+            crate::terminal_attention::report_signal(
+                Some(&hook),
+                crate::terminal_attention::Waiting::Question,
+                crate::terminal_attention::TurnEndSignal::Notification,
+            );
+        })
+        .await;
         assert_eq!(
             *telemetry.reports.lock().unwrap(),
             vec![["question", "notification", "unfocused_signal", ""]]
@@ -1793,21 +1798,18 @@ mod tests {
     async fn a_hanging_credential_report_never_holds_the_login_path() {
         let telemetry = std::sync::Arc::new(HangingTelemetry::default());
         let hook: std::sync::Arc<dyn crate::interactive::InteractionTelemetry> = telemetry.clone();
-        track_credential_added(
-            Some(&hook),
-            &openai(),
-            &LoginTarget::AddNamed {
-                label: "work".to_string(),
-            },
-            CredentialSurface::Login,
-            &ProviderAuthOutcome::Status("saved".to_string()),
-        );
-        tokio::time::timeout(
-            std::time::Duration::from_secs(5),
-            telemetry.reported.notified(),
-        )
-        .await
-        .expect("the spawned report started");
+        hand_off(&telemetry, "the login path", move || {
+            track_credential_added(
+                Some(&hook),
+                &openai(),
+                &LoginTarget::AddNamed {
+                    label: "work".to_string(),
+                },
+                CredentialSurface::Login,
+                &ProviderAuthOutcome::Status("saved".to_string()),
+            );
+        })
+        .await;
         assert_eq!(
             *telemetry.reports.lock().unwrap(),
             vec![["api_key", "named", "login", "saved"]]
@@ -1820,13 +1822,10 @@ mod tests {
     async fn a_hanging_crash_notice_report_never_holds_the_paint_path() {
         let telemetry = std::sync::Arc::new(HangingTelemetry::default());
         let hook: std::sync::Arc<dyn crate::interactive::InteractionTelemetry> = telemetry.clone();
-        crate::crash_notice::report_shown(Some(&hook), "session_crashed");
-        tokio::time::timeout(
-            std::time::Duration::from_secs(5),
-            telemetry.reported.notified(),
-        )
-        .await
-        .expect("the spawned report started");
+        hand_off(&telemetry, "the paint path", move || {
+            crate::crash_notice::report_shown(Some(&hook), "session_crashed");
+        })
+        .await;
         assert_eq!(
             *telemetry.reports.lock().unwrap(),
             vec![["session_crashed", "crash_notice", "", ""]]

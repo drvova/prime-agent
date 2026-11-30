@@ -172,24 +172,40 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_hanging_command_holds_up_no_other_lookup_and_results_stay_with_their_session() {
+        // A hang guard only, never a measure: every lookup here is one short
+        // shell run.
+        const HANG_GUARD: std::time::Duration = std::time::Duration::from_secs(60);
+
         let dir = tempfile::tempdir().unwrap();
         let gate = dir.path().join("gate");
         nix::unistd::mkfifo(&gate, nix::sys::stat::Mode::S_IRWXU).unwrap();
         let hanging = format!("!cat {}", gate.display());
-        let blocked = std::thread::spawn(move || resolve_config_value(&hanging));
+        let (blocked_sender, blocked) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = blocked_sender.send(resolve_config_value(&hanging));
+        });
         // The command is running once its `cat` holds the pipe's read end:
         // only then does opening the write end without blocking succeed.
+        // Held until the end, and closed on every path (a failing assertion
+        // too), so the `cat` always ends.
+        let deadline = std::time::Instant::now() + HANG_GUARD;
         let mut release = loop {
             use std::os::unix::fs::OpenOptionsExt as _;
-            match std::fs::OpenOptions::new()
+            if let Ok(pipe) = std::fs::OpenOptions::new()
                 .write(true)
                 .custom_flags(nix::libc::O_NONBLOCK)
                 .open(&gate)
             {
-                Ok(pipe) => break pipe,
-                Err(_) => std::thread::yield_now(),
+                break pipe;
             }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the hanging command never started"
+            );
+            std::thread::yield_now();
         };
+        // On their own threads, so a lookup the hanging command held up fails
+        // this test instead of hanging it.
         let in_session = |name: &'static str| {
             let scope = pa_types::session_scope::SessionScope::new(
                 name.to_string(),
@@ -200,18 +216,25 @@ mod tests {
                 )]),
                 std::collections::BTreeSet::new(),
             );
+            let (sender, receiver) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
                 let _scope = pa_types::session_scope::enter(Some(scope));
-                resolve_config_value("!echo $PA_COMMAND_CACHE_TEST")
-            })
-            .join()
-            .unwrap()
+                let _ = sender.send(resolve_config_value("!echo $PA_COMMAND_CACHE_TEST"));
+            });
+            receiver
+                .recv_timeout(HANG_GUARD)
+                .expect("the hanging command held up another session's lookup")
         };
         let while_blocked = (in_session("first"), in_session("second"));
         std::io::Write::write_all(&mut release, b"released\n").unwrap();
         drop(release);
         assert_eq!(
-            (while_blocked, blocked.join().unwrap()),
+            (
+                while_blocked,
+                blocked
+                    .recv_timeout(HANG_GUARD)
+                    .expect("the released command answered")
+            ),
             (
                 (Some("of-first".to_string()), Some("of-second".to_string())),
                 Some("released".to_string())
