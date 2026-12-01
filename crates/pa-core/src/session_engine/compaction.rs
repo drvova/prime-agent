@@ -50,6 +50,30 @@ pub struct CompactionSettings {
     /// `input + requested output > contextWindow`.
     pub reserve_tokens: u64,
     pub keep_recent_tokens: u64,
+    /// What replaces the compacted turns (`compaction.strategy`).
+    pub strategy: CompactionStrategy,
+}
+
+/// What stands in for the turns a compaction removes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CompactionStrategy {
+    /// A model-written summary.
+    #[default]
+    Summary,
+    /// A stub built from the removed rows, with no model call
+    /// (`super::compaction_stub`); a `/compact` that names instructions still summarizes.
+    Stub,
+}
+
+impl CompactionStrategy {
+    /// The telemetry name of the strategy.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CompactionStrategy::Summary => "summary",
+            CompactionStrategy::Stub => "stub",
+        }
+    }
 }
 
 impl Default for CompactionSettings {
@@ -59,6 +83,7 @@ impl Default for CompactionSettings {
             threshold_percent: DEFAULT_THRESHOLD_PERCENT,
             reserve_tokens: DEFAULT_RESERVE_TOKENS,
             keep_recent_tokens: DEFAULT_KEEP_RECENT_TOKENS,
+            strategy: CompactionStrategy::Summary,
         }
     }
 }
@@ -669,6 +694,7 @@ mod tests {
             enabled: true,
             reserve_tokens: 127_500,
             keep_recent_tokens: 10,
+            strategy: CompactionStrategy::Summary,
         };
         let messages = vec![
             user_message("f14 auto seed turn", 1),
@@ -687,6 +713,7 @@ mod tests {
             enabled: false,
             reserve_tokens: 127_500,
             keep_recent_tokens: 10,
+            strategy: CompactionStrategy::Summary,
         };
         assert!(!threshold_compaction_due(&messages, 128_000, 0, &disabled));
         assert!(!threshold_compaction_due(&messages, 0, 0, &settings));
@@ -755,6 +782,7 @@ mod tests {
             enabled: true,
             reserve_tokens: 1,
             keep_recent_tokens: 10,
+            strategy: CompactionStrategy::Summary,
         };
         assert_eq!(compaction_threshold(131_072, 32_768, &settings), 94_208);
         // An output budget that cannot fit any context disables the
@@ -778,6 +806,7 @@ mod tests {
             enabled: true,
             reserve_tokens: 127_500,
             keep_recent_tokens: 10,
+            strategy: CompactionStrategy::Summary,
         };
         let messages = vec![
             compaction_summary(10),

@@ -80,6 +80,7 @@ mod retention;
 mod second_compaction;
 mod skip_guards;
 mod split_turn;
+mod stub_strategy;
 
 async fn execute_compaction(
     session: &mut SessionManager,
@@ -100,5 +101,6 @@ async fn execute_compaction(
         entry: prepared.entry,
         duration_ms: started_at.elapsed().as_millis() as u64,
         kernel_state: None,
+        strategy: prepared.strategy,
     })))
 }

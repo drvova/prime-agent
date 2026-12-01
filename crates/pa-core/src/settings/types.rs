@@ -119,6 +119,19 @@ pub struct CompactionSettings {
     pub reserve_tokens: Option<u64>,
     pub keep_recent_tokens: Option<u64>,
     pub agent_callable: Option<bool>,
+    /// What replaces the compacted turns; unset means `summary`.
+    pub strategy: Option<CompactionStrategySetting>,
+}
+
+/// `compaction.strategy`: what stands in for the turns a compaction removes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CompactionStrategySetting {
+    /// A model-written summary (the default).
+    Summary,
+    /// A stub built from the removed rows, with no model call
+    /// (`session_engine::compaction_stub`).
+    Stub,
 }
 
 /// `contextThinning`: the request-view thinning of aged tool results
