@@ -1,7 +1,7 @@
 //! Stopping a running cell from another thread.
 //!
-//! Chez has no way to interrupt another thread, so a cell runs in engine slices and checks the
-//! token of the cell running on its own thread between slices (`pa_chez_cancel_requested`).
+//! Chez has no way to interrupt another thread, so a cell runs in timer slices and checks the
+//! token of the cell running on its own thread at the end of each (`pa_chez_cancel_requested`).
 
 use std::cell::Cell;
 use std::ffi::c_int;

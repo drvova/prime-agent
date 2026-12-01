@@ -11,7 +11,7 @@ dependencies. pa-core's kernel front end (`kernel::scheme::chez`) and its differ
 - **Boot.** `boot()` boots the process's one Chez instance once, lazily, from any thread
   (60–80 ms, about 20 MB), so it can run off the critical path. The heap is built on a
   dedicated thread that never runs Scheme again: the thread that builds it becomes Chez's base
-  thread, whose thread-local state (parameters, engine state) every later thread starts from. Chez installs handlers for `SIGINT`, `SIGQUIT`, `SIGILL`, `SIGFPE`, `SIGBUS`,
+  thread, whose thread-local state (parameters, the timer handler) every later thread starts from. Chez installs handlers for `SIGINT`, `SIGQUIT`, `SIGILL`, `SIGFPE`, `SIGBUS`,
   `SIGSEGV` and ignores `SIGPIPE` as it boots; boot saves the process's handlers first and
   puts them back after, so Rust's stack-overflow handler stays in force.
   `set_fatal_exit_hook` registers a hook Chez's fatal path (out of memory, an internal fault)
@@ -32,9 +32,11 @@ dependencies. pa-core's kernel front end (`kernel::scheme::chez`) and its differ
 - **Cells.** `Sandbox::run_cell` reads and evaluates a source string's forms in order on the
   current (activated) thread and returns a `CellReport`: the outcome (the written last
   value, Chez's condition text, `Cancelled`, or `HeapCapExceeded`) and what the cell wrote to
-  its own output and error ports. Its input port is empty. The cell runs in engine slices of
-  10,000 ticks; between slices it checks its `CancelToken` and the heap cap, so a stop lands
-  within about 0.1 ms (`tests/cancel.rs`).
+  its own output and error ports. Its input port is empty. The cell runs in timer slices of
+  10,000 ticks; at the end of each it checks its `CancelToken` and the heap cap, so a stop lands
+  within about 0.1 ms (`tests/cancel.rs`), even in a `dynamic-wind` thunk that never returns:
+  a cell does not run in a Chez engine, which leaves and re-enters the cell's `dynamic-wind`s at
+  every slice, outside its timer. A stopped cell's `after` thunks do not run.
 - **Host functions.** `HostFunction::new(name, Fn(&str) -> Result<String, String>)` is bound
   into the sandboxes given it as a one-argument procedure: string in, string out, an `Err`
   raised in the cell as an error condition with the text as its message, a panic caught and

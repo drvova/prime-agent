@@ -17,13 +17,17 @@
   ;; Copies the waiting reply into a bytevector of its length and clears the slot.
   (define host-reply-take (foreign-procedure "pa_chez_host_reply_take" (u8*) void))
 
-  ;; Engine fuel per slice: between slices the cell checks its cancellation flag and the heap
-  ;; cap, so a stop lands within one slice (well under a millisecond of work).
+  ;; Timer ticks per slice: at the end of each the running cell checks its cancellation flag
+  ;; and the heap cap, so a stop lands within one slice (well under a millisecond of work).
   (define slice-ticks 10000)
 
   ;; Set by the collect-request handler: the heap stayed over the cap after a full
   ;; collection. Running cells stop at their next slice boundary.
   (define over-cap? #f)
+
+  ;; The running cell's way out on this thread: a procedure taking the cell's (status . text)
+  ;; that leaves the cell at once and never returns, or #f between cells.
+  (define cell-exit (make-thread-parameter #f))
 
   (define (heap-over-cap?)
     (let ([cap (heap-cap)])
@@ -93,7 +97,7 @@
             (write (car vals) p)
             (loop (cdr vals) #f))))))
 
-  ;; The cell itself, run inside the engine: read and evaluate each form of src in env, then
+  ;; The cell itself, run by `run-cell`: read and evaluate each form of src in env, then
   ;; write the last form's values. The user's code runs with env as its interaction
   ;; environment (eval, interpret and top-level-value then see the sandbox) and with the cell's
   ;; own ports. Returns (0 . text) or (1 . condition-text).
@@ -113,6 +117,18 @@
 
   ;; Runs one cell. Returns #(status text out err), status 0 value, 1 raised, 2 cancelled,
   ;; 3 heap cap; the texts are UTF-8 bytevectors.
+  ;;
+  ;; The cell runs on this thread's own continuation, with a timer interrupt every slice that
+  ;; checks for a stop and otherwise lets it go on. It is not run in a Chez engine: an engine
+  ;; leaves its computation at every slice through a continuation, which runs the `after`
+  ;; thunks of the cell's `dynamic-wind`s (and its `before` thunks on resuming) outside the
+  ;; engine, with no timer: a thunk that never returns would keep a stopped cell forever, and
+  ;; every thunk would run once per slice. A cell leaves through `cell-exit` (also when it
+  ;; finishes): the winders, the exception handlers and the parameters the cell's run sets
+  ;; are put back as they were before it, and none of the cell's own `after` thunks run, so a
+  ;; stop lands within one slice whatever the cell was doing. Going through the current
+  ;; cell's exit also means a continuation an earlier cell kept, and calls again, ends in this
+  ;; cell's run, never in the earlier one's long-returned foreign call.
   (define (run-cell env src)
     (let ([out (open-output-string)] [err (open-output-string)])
       (define (finish status text)
@@ -120,16 +136,42 @@
                 (string->utf8 text)
                 (string->utf8 (get-output-string out))
                 (string->utf8 (get-output-string err))))
-      (guard (c [#t (finish 1 (condition-text c))])
+      (let ([winders (#%$current-winders)]
+            [handlers (#%$current-handler-stack)]
+            [interaction (interaction-environment)]
+            [output (current-output-port)]
+            [errors (current-error-port)]
+            [input (current-input-port)]
+            [graph (print-graph)]
+            [timer (timer-interrupt-handler)])
         (let ([result
-               (let drive ([eng (make-engine (lambda () (cell-body env src out err)))])
-                 (eng slice-ticks
-                      (lambda (ticks r) r)
-                      (lambda (next)
-                        (cond
-                          [(cancel-requested?) (cons 2 "")]
-                          [over-cap? (cons 3 "")]
-                          [else (drive next)]))))])
+               (call/cc
+                 (lambda (leave)
+                   (cell-exit
+                     (lambda (result)
+                       (set-timer 0)
+                       (#%$current-winders winders)
+                       (leave result)))
+                   (timer-interrupt-handler
+                     (lambda ()
+                       (cond
+                         [(cancel-requested?) ((cell-exit) (cons 2 ""))]
+                         [over-cap? ((cell-exit) (cons 3 ""))]
+                         [else (set-timer slice-ticks)])))
+                   (set-timer slice-ticks)
+                   ;; The exit is read once the body is done: a continuation of this cell
+                   ;; called in a later one leaves through the later one's.
+                   (let ([done (guard (c [#t (cons 1 (condition-text c))])
+                                 (cell-body env src out err))])
+                     ((cell-exit) done))))])
+          (cell-exit #f)
+          (timer-interrupt-handler timer)
+          (#%$current-handler-stack handlers)
+          (interaction-environment interaction)
+          (current-output-port output)
+          (current-error-port errors)
+          (current-input-port input)
+          (print-graph graph)
           (if (fx= (car result) 3)
               (let ([before (bytes-allocated)])
                 (collect (collect-maximum-generation))

@@ -79,8 +79,8 @@ pub(crate) fn runtime() -> Result<&'static Runtime, BootError> {
     BOOT.get_or_init(|| {
         // Boot on a thread of its own that never runs Scheme again. The thread that builds the
         // heap becomes Chez's base thread, and every thread activated later starts from a
-        // copy of its thread-local state (parameters, the engine state): a cell running on it
-        // would leak that state into threads activated meanwhile ("cannot nest engines").
+        // copy of its thread-local state (parameters, the timer handler): a cell running on it
+        // would leak that state into threads activated meanwhile.
         std::thread::Builder::new()
             .name("pa-chez-boot".to_owned())
             .spawn(boot_once)

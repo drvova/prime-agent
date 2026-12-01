@@ -15,7 +15,7 @@
 //! a run takes the token in the slot, and the run's end leaves a fresh one,
 //! so an interrupt raised for a cell before its run started still stops it,
 //! and one raised after it left stops nothing. A cell stops at its next
-//! engine slice; a primitive that blocks watches the cell's signal, as on
+//! timer slice; a primitive that blocks watches the cell's signal, as on
 //! Steel.
 //!
 //! Building a sandbox with the prelude and `kernel.ss` takes about half a

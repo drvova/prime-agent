@@ -19,7 +19,7 @@
 ; - native code: `foreign-*`, `load-shared-object`, `$`-names, `#%` (the reader form);
 ; - other environments: `scheme-environment`, `environment`, `library`, `import`;
 ; - threads, blocking and the scheduler: `fork-thread`, mutexes, conditions, `sleep`, engines
-;   (a cell already runs in one; Chez does not nest them), `set-timer`, the interrupt handlers;
+;   (their timer is the one a cell is stopped by), `set-timer`, the interrupt handlers;
 ; - the collector and system parameters: `collect`, `collect-*`, heap and debug parameters,
 ;   `inspect`, `debug`, `trace`, `break`, `new-cafe`, `waiter-*`.
 ; `eval` is in: a cell runs with the cells' environment as the interaction environment, and

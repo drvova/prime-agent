@@ -379,7 +379,7 @@ const SLEEP_SLICE: Duration = Duration::from_millis(10);
 
 /// `%host-sleep`: waits the milliseconds `time/sleep-ms` passes (a decimal count), in slices,
 /// and answers `stopped` as soon as the running cell is stopped (the cell then ends at its
-/// next engine slice), else nothing.
+/// next timer slice), else nothing.
 fn sleep(running: &Mutex<Option<CancelToken>>, milliseconds: &str) -> HostResult {
     let milliseconds: u64 = milliseconds
         .parse()

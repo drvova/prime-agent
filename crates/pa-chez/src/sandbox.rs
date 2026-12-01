@@ -122,9 +122,11 @@ impl Sandbox {
     }
 
     /// Runs `source` in the sandbox on the current thread: reads and evaluates its forms in
-    /// order and returns how that ended with what the cell printed. The cell runs in engine
+    /// order and returns how that ended with what the cell printed. The cell runs in timer
     /// slices and stops at the first slice boundary after `cancel` is cancelled or the heap
-    /// cap is exceeded. Output ports are the cell's own; `(current-input-port)` is empty.
+    /// cap is exceeded, whatever it runs then (a `dynamic-wind` thunk included: a stopped
+    /// cell's `after` thunks do not run). Output ports are the cell's own;
+    /// `(current-input-port)` is empty.
     ///
     /// # Panics
     /// When the runtime's reply is malformed, which is a bug in this crate.
