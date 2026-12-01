@@ -844,6 +844,7 @@ fn reconstructs_the_queue_from_session_actions() {
             starting: None,
             rlm_child_status: crate::queued::QueueLaneIndices::default(),
             injected_prompts: crate::queued::QueueLaneIndices::default(),
+            held_by_turn: crate::queued::QueueLaneIndices::default(),
         },
         "an attach re-syncs the queue strip from the snapshot"
     );
@@ -998,6 +999,7 @@ fn decodes_session_action_update_as_the_queue_projection() {
             starting: None,
             rlm_child_status: crate::queued::QueueLaneIndices::default(),
             injected_prompts: crate::queued::QueueLaneIndices::default(),
+            held_by_turn: crate::queued::QueueLaneIndices::default(),
         }
     );
 }
@@ -1025,6 +1027,7 @@ fn decodes_the_child_status_provenance_from_the_live_queue_update() {
                 follow_up: Vec::new(),
             },
             injected_prompts: crate::queued::QueueLaneIndices::default(),
+            held_by_turn: crate::queued::QueueLaneIndices::default(),
         }
     );
 }
@@ -1058,6 +1061,7 @@ fn decodes_the_injected_provenance_from_the_live_queue_update() {
                 steering: Vec::new(),
                 follow_up: vec![0],
             },
+            held_by_turn: crate::queued::QueueLaneIndices::default(),
         }
     );
 }
@@ -1085,6 +1089,7 @@ fn decodes_the_preparing_turn_label_as_the_starting_row() {
             starting: Some("queued before compaction".to_string()),
             rlm_child_status: crate::queued::QueueLaneIndices::default(),
             injected_prompts: crate::queued::QueueLaneIndices::default(),
+            held_by_turn: crate::queued::QueueLaneIndices::default(),
         })
     );
     let committed = json!({
@@ -1108,6 +1113,7 @@ fn decodes_the_preparing_turn_label_as_the_starting_row() {
             starting: None,
             rlm_child_status: crate::queued::QueueLaneIndices::default(),
             injected_prompts: crate::queued::QueueLaneIndices::default(),
+            held_by_turn: crate::queued::QueueLaneIndices::default(),
         })
     );
     let other_kind = json!({
@@ -1131,6 +1137,7 @@ fn decodes_the_preparing_turn_label_as_the_starting_row() {
             starting: None,
             rlm_child_status: crate::queued::QueueLaneIndices::default(),
             injected_prompts: crate::queued::QueueLaneIndices::default(),
+            held_by_turn: crate::queued::QueueLaneIndices::default(),
         })
     );
 }

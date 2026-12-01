@@ -8,9 +8,13 @@
 //!   `followUps`. A task that joined an idle lane runs at once and is never
 //!   listed, as the old daemon's direct prompt was not; a task with no
 //!   prompt (the one that runs delivered rows) is not a row of its own.
-//!   After them come the rows waiting on the agent (a child's status notice,
-//!   an agent message), one per batch, in their lane; `rlmChildStatus` marks
-//!   the child status notices by index. `queuedCount` counts every row.
+//!   After them come the rows waiting on the agent (a steer the running turn
+//!   took, a child's status notice, an agent message), one per batch, in
+//!   their lane; `rlmChildStatus` marks the child status notices by index,
+//!   and `heldByTurn` every row waiting on the agent: the running turn holds
+//!   it, so no queue edit reaches it (`runtime/queue_edit.rs` rejects one)
+//!   and a client must not offer it for editing. `queuedCount` counts every
+//!   row.
 //! - **The active action.** As a task leaves the lane to run, it is the
 //!   active `turn` in phase `preparing`, labelled with its row (a task with
 //!   no prompt with the first waiting row; one that was never listed has no
@@ -290,6 +294,14 @@ fn render(view: &QueueView, agent: Option<&Agent>) -> Value {
             .collect::<Vec<_>>()
     };
     let notices = (notices(&rows.steering), notices(&rows.follow_ups));
+    let held = |lane: &[QueueRow]| {
+        lane.iter()
+            .enumerate()
+            .filter(|(_, row)| matches!(row.at, RowAt::Waiting))
+            .map(|(index, _)| index)
+            .collect::<Vec<_>>()
+    };
+    let held = (held(&rows.steering), held(&rows.follow_ups));
     let mut actions = json!({
         "queuedCount": rows.steering.len() + rows.follow_ups.len(),
         "steering": texts(&rows.steering),
@@ -304,6 +316,16 @@ fn render(view: &QueueView, agent: Option<&Agent>) -> Value {
             marks.insert("followUp".to_string(), json!(notices.1));
         }
         actions["rlmChildStatus"] = Value::Object(marks);
+    }
+    if !held.0.is_empty() || !held.1.is_empty() {
+        let mut marks = serde_json::Map::new();
+        if !held.0.is_empty() {
+            marks.insert("steering".to_string(), json!(held.0));
+        }
+        if !held.1.is_empty() {
+            marks.insert("followUp".to_string(), json!(held.1));
+        }
+        actions["heldByTurn"] = Value::Object(marks);
     }
     if let Some(active) = &view.active {
         actions["active"] = json!({

@@ -399,6 +399,9 @@ pub fn reconstruct(attach: &AttachData) -> Reconstructed {
         injected_prompts: actions
             .as_ref()
             .map_or_default(|actions| queue_lane_indices(actions, "injectedPrompts")),
+        held_by_turn: actions
+            .as_ref()
+            .map_or_default(|actions| queue_lane_indices(actions, "heldByTurn")),
     };
 
     let service_tier = state
@@ -490,7 +493,8 @@ fn starting_from_actions(actions: &Value) -> Option<String> {
 /// One typed-provenance rider of a `sessionActions` wire value
 /// (Rust-native, no TS counterpart): `rlmChildStatus` marks the parked
 /// child-status notices, `injectedPrompts` the engine-minted
-/// continuations; a projection without marks omits the rider.
+/// continuations, `heldByTurn` the rows the running turn already holds; a
+/// projection without marks omits the rider.
 fn queue_lane_indices(actions: &Value, rider: &str) -> crate::queued::QueueLaneIndices {
     let indices = |lane: &str| {
         actions

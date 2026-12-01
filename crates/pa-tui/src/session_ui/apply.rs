@@ -902,6 +902,7 @@ impl SessionUi {
                 starting,
                 rlm_child_status,
                 injected_prompts,
+                held_by_turn,
             } => {
                 view.queued = crate::queued::QueuedMessages {
                     steering,
@@ -909,6 +910,7 @@ impl SessionUi {
                     starting,
                     rlm_child_status,
                     injected_prompts,
+                    held_by_turn,
                 };
                 // A queue change under an active browse reconciles the selection: the cursor
                 // survives only when the addressed item is unchanged; a stale selection drops.
