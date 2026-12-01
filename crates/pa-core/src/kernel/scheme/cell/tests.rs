@@ -1224,14 +1224,16 @@ async fn a_question_answered_after_the_window_returns_in_its_own_call(engine) {
 
 on_each_engine! {
 /// `job-wait #:until` checks until its condition holds and returns its value, in
-/// the cell's own call however long past the window that takes.
+/// the cell's own call however long past the window that takes. What it
+/// prints names the check that held, never the time it took: checks of
+/// 150 ms each take the wait past a second here.
 async fn job_wait_until_returns_when_its_condition_holds_inside_the_call(engine) {
     let dir = tempfile::tempdir().unwrap();
     let (kernel, facts) = windowed_kernel(engine, HostRequestHandlers::new(), dir.path()).await;
     let result = run(
         kernel.as_ref(),
         "(define checked 0)
-         (let ([waited (job-wait #:until (lambda () (set! checked (+ checked 1)) (and (>= checked 4) checked))
+         (let ([waited (job-wait #:until (lambda () (set! checked (+ checked 1)) (time/sleep-ms 150) (and (>= checked 4) checked))
                                  #:every 0.1)])
            (list (hash-ref waited 'status) (hash-ref waited 'value) (hash-ref waited 'checks)))",
     )
@@ -1247,7 +1249,7 @@ async fn job_wait_until_returns_when_its_condition_holds_inside_the_call(engine)
         (
             ExecuteStatus::Ok,
             Some("(\"met\" 4 4)".to_string()),
-            "waiting up to 60 s for the condition\nthe condition: met after 0 s\n".to_string(),
+            "waiting up to 60 s for the condition\nthe condition: met at check 4\n".to_string(),
             None,
             Vec::<&str>::new()
         )
@@ -1257,7 +1259,8 @@ async fn job_wait_until_returns_when_its_condition_holds_inside_the_call(engine)
 
 on_each_engine! {
 /// A condition that never holds ends the wait at its timeout, with a result
-/// that says so.
+/// that says so. What it prints is the timeout, never the time it took: a
+/// check of 250 ms takes the wait past half a second here.
 async fn job_wait_until_times_out_with_a_result_that_says_so(engine) {
     let kernel = SchemeKernelProvisioner::new_on(engine, HostRequestHandlers::new(), "/")
         .ensure(None, None)
@@ -1265,7 +1268,7 @@ async fn job_wait_until_times_out_with_a_result_that_says_so(engine) {
         .unwrap();
     let result = run(
         kernel.as_ref(),
-        r#"(let ([waited (job-wait #:until (lambda () #f) #:timeout-ms 300 #:every 0.1 #:label "the flag file")])
+        r#"(let ([waited (job-wait #:until (lambda () (time/sleep-ms 250) #f) #:timeout-ms 300 #:every 0.1 #:label "the flag file")])
              (list (hash-ref waited 'status) (hash-ref waited 'value)))"#,
     )
     .await;
@@ -1274,7 +1277,7 @@ async fn job_wait_until_times_out_with_a_result_that_says_so(engine) {
         (
             ExecuteStatus::Ok,
             Some("(\"timed_out\" #false)".to_string()),
-            "waiting up to 0.3 s for the flag file\nthe flag file: timed out after 0 s\n"
+            "waiting up to 0.3 s for the flag file\nthe flag file: timed out after 0.3 s\n"
                 .to_string()
         )
     );

@@ -211,8 +211,12 @@
                [(or met (>= now end))
                 (let ([status (if met "met" "timed_out")])
                   (%cell "release" status)
-                  (displayln (string-append what (if met ": met after " ": timed out after ")
-                                            (seconds) " s"))
+                  ;; What the wait was, never the clock's reading: a timed-out wait
+                  ;; ran to its bound, a met one to its check.
+                  (displayln (string-append what
+                                            (if met
+                                                (string-append ": met at check " (number->string checks))
+                                                (string-append ": timed out after " (number->string timeout) " s"))))
                   (hash 'status status
                         'value (cdr checked)
                         'checks checks

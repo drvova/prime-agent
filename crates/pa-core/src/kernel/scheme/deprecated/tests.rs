@@ -735,7 +735,7 @@ async fn a_condition_wait_or_reload_alias_does_what_its_replacement_does(engine)
         .await
         .unwrap();
     let waited =
-        "waiting up to 0.3 s for the flag\nthe flag: timed out after 0 s\n(timed_out #false)";
+        "waiting up to 0.3 s for the flag\nthe flag: timed out after 0.3 s\n(timed_out #false)";
     let returned = printed(
         kernel.as_ref(),
         &[
