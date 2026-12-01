@@ -237,6 +237,8 @@ impl SessionUi {
             values.skill_commands = settings.enable_skill_commands();
             values.builtin_skills = settings.enable_builtin_skills();
             values.harness_refinements = settings.harness_refinements();
+            values.auto_refine_every_turn = settings.auto_refine_every_turn();
+            values.compaction_strategy = settings.compaction_strategy();
             values.web_search_provider = settings.web_search_provider();
             values.hardware_cursor = settings.show_hardware_cursor();
             values.emoji_shortcodes = settings.emoji_shortcodes();
@@ -392,6 +394,19 @@ impl SessionUi {
                     |settings, enabled| settings.set_harness_refinements(enabled),
                     value,
                 )?;
+            }
+            "auto-refine-every-turn" => {
+                self.persist_bool_setting(
+                    |settings, enabled| settings.set_auto_refine_every_turn(enabled),
+                    value,
+                )?;
+            }
+            "compaction-strategy" => {
+                if let Some(settings) = &self.client_settings {
+                    if let Err(error) = settings.set_compaction_strategy(value) {
+                        return Err(format!("{error:#}"));
+                    }
+                }
             }
             "web-search-provider" => {
                 if let Some(settings) = &self.client_settings {

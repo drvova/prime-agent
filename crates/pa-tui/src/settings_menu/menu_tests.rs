@@ -53,7 +53,8 @@ fn tabs_partition_the_settings_rows() {
                     "follow-up-mode",
                     "quiet-startup",
                     "warnings",
-                    "autocompact-threshold"
+                    "autocompact-threshold",
+                    "compaction-strategy"
                 ]
             ),
             (
@@ -90,6 +91,7 @@ fn tabs_partition_the_settings_rows() {
                     "idle-eviction-minutes",
                     "tree-filter-mode",
                     "harness-refinements",
+                    "auto-refine-every-turn",
                     "web-search-provider",
                 ]
             ),

@@ -39,6 +39,30 @@ pub trait ClientSettings: Send + Sync {
         anyhow::bail!("Harness refinement settings are unavailable")
     }
 
+    /// `compaction.strategy` (`summary` or `stub`; default `summary`).
+    fn compaction_strategy(&self) -> String {
+        "summary".to_string()
+    }
+    /// Persists `compaction.strategy` to the global scope.
+    ///
+    /// # Errors
+    /// Returns an error for an unknown strategy or if the settings store fails or is unavailable.
+    fn set_compaction_strategy(&self, _strategy: &str) -> Result<()> {
+        anyhow::bail!("Compaction settings are unavailable")
+    }
+
+    /// `autoRefine.everyTurn`: a harness review after every settled turn (default off).
+    fn auto_refine_every_turn(&self) -> bool {
+        false
+    }
+    /// Persists `autoRefine.everyTurn` to the global scope.
+    ///
+    /// # Errors
+    /// Returns an error if the settings store fails or is unavailable.
+    fn set_auto_refine_every_turn(&self, _enabled: bool) -> Result<()> {
+        anyhow::bail!("Auto-refine settings are unavailable")
+    }
+
     /// `webSearchProvider` (`auto` or an engine id; default `auto`): the
     /// provider web search uses in new sessions.
     fn web_search_provider(&self) -> String {
