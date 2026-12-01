@@ -25,6 +25,13 @@
 //! A top-level `(require "module")` is refused as Steel's compiler refuses
 //! a module it cannot find: none of Steel's modules exists on Chez.
 //!
+//! Steel evaluates a call's arguments left to right; Chez in no set order.
+//! Where the front end knows a list is a call (its head names no syntax the
+//! session has, and it stands where an expression does) and two or more of
+//! its arguments do work, those are bound in order by `let*` first
+//! ([`translate_in`]). Where it does not know (under a form whose shape it
+//! does not read), the call is written as it is.
+//!
 //! Everything else (`struct`, `define-values`) reaches the prelude as
 //! written. A `...` outside a macro is refused as Steel's compiler refuses
 //! it, before anything runs.
@@ -88,13 +95,25 @@ const TEMPLATE_HEADS: &[&str] = &[
 /// The name Steel's lowering gives a function no `define` names.
 const ANONYMOUS: &str = "anonymous function";
 
+/// [`translate_in`] with no syntax known: every list is written as it is.
+#[cfg(test)]
+pub(crate) fn translate(source: &str) -> Result<Translated, Untranslatable> {
+    translate_in(source, None)
+}
+
 /// Reads `source` as Steel does and writes each top-level form as Chez text.
+/// With `syntax` telling which heads name syntax (a macro or a special
+/// form) in the session, a call's arguments are sequenced as Steel
+/// evaluates them; without it every list is written as it is.
 ///
 /// # Errors
 /// [`Untranslatable::Read`] when Steel's reader refuses the source,
 /// [`Untranslatable::Refused`] when Steel's compiler would,
 /// [`Untranslatable::TooDeep`] when it nests past [`SOURCE_DEPTH`].
-pub(crate) fn translate(source: &str) -> Result<Translated, Untranslatable> {
+pub(crate) fn translate_in(
+    source: &str,
+    syntax: Option<&dyn Fn(&str) -> bool>,
+) -> Result<Translated, Untranslatable> {
     let forms = super::super::reader::read(source).map_err(Untranslatable::Read)?;
     // `;;@doc` lines wrap the form after them as `(@doc "lines" form)`: the
     // form itself is what runs.
@@ -106,6 +125,7 @@ pub(crate) fn translate(source: &str) -> Result<Translated, Untranslatable> {
     for form in &forms {
         let mut writer = Writer {
             place: Place::Definition,
+            syntax,
             ..Writer::default()
         };
         if let Some(module) = required_module(form) {
@@ -158,19 +178,39 @@ fn name_of(datum: &Datum) -> Option<&str> {
     }
 }
 
-/// Where a form stands, for the `define`s in it.
+/// Where a form stands, for the `define`s and calls in it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 enum Place {
     /// Where Chez takes a definition: the top level, a body.
     Definition,
     /// An item of a `begin` that stands where an expression does.
     Begin,
-    #[default]
+    /// Where an expression does.
     Expression,
+    /// A `let` form's bindings.
+    Bindings,
+    /// One binding, or a `cond` or `case` clause: its items from `from` on
+    /// are expressions.
+    Clause { from: usize },
+    /// Inside a form whose shape the front end does not read.
+    #[default]
+    Unknown,
+}
+
+impl Place {
+    /// Whether a list standing here is evaluated as an expression.
+    fn evaluated(self) -> bool {
+        match self {
+            Place::Definition | Place::Begin | Place::Expression => true,
+            Place::Bindings | Place::Clause { .. } | Place::Unknown => false,
+        }
+    }
 }
 
 #[derive(Default)]
-struct Writer {
+struct Writer<'a> {
+    /// Which heads name syntax in the session; `None` sequences no call.
+    syntax: Option<&'a dyn Fn(&str) -> bool>,
     /// Where the datum written next stands: set by the form around it, and
     /// taken by [`Self::datum`].
     place: Place,
@@ -198,7 +238,7 @@ enum Parameter<'a> {
     Rest(&'a Datum),
 }
 
-impl Writer {
+impl Writer<'_> {
     fn datum(&mut self, datum: &Datum, mode: Mode, depth: usize) -> Result<(), Untranslatable> {
         if depth > SOURCE_DEPTH {
             return Err(Untranslatable::TooDeep);
@@ -264,7 +304,7 @@ impl Writer {
                 if template {
                     self.templates += 1;
                 }
-                let written = self.list(items, tail.as_deref(), mode, depth);
+                let written = self.list(items, tail.as_deref(), mode, place, depth);
                 if template {
                     self.templates -= 1;
                 }
@@ -293,17 +333,21 @@ impl Writer {
         items: &[Datum],
         tail: Option<&Datum>,
         mode: Mode,
+        place: Place,
         depth: usize,
     ) -> Result<(), Untranslatable> {
+        let code = mode == Mode::Code && self.templates == 0;
+        if code && tail.is_none() && place.evaluated() && self.is_call(items) {
+            return self.call(items, depth);
+        }
         let (head_mode, rest_mode) = list_modes(items, mode);
-        let body = body_start(items, mode);
         self.out.push('(');
         for (at, item) in items.iter().enumerate() {
             if at > 0 {
                 self.out.push(' ');
             }
-            if at >= body {
-                self.place = Place::Definition;
+            if code {
+                self.place = item_place(items, at, place);
             }
             let item_mode = if at == 0 { head_mode } else { rest_mode };
             self.datum(item, item_mode, depth + 1)?;
@@ -313,6 +357,48 @@ impl Writer {
             self.datum(tail, rest_mode, depth + 1)?;
         }
         self.out.push(')');
+        Ok(())
+    }
+
+    /// Whether `items` is a call whose arguments need sequencing: its head
+    /// a symbol naming no syntax, two or more of its arguments doing work.
+    fn is_call(&self, items: &[Datum]) -> bool {
+        let Some(syntax) = self.syntax else {
+            return false;
+        };
+        let Some(DatumKind::Symbol(head)) = items.first().map(|head| &head.kind) else {
+            return false;
+        };
+        !syntax(head) && items[1..].iter().filter(|item| works(item)).count() >= 2
+    }
+
+    /// `(f a ...)` with its arguments evaluated left to right: each up to
+    /// the last that does work (a constant aside) bound in order by `let*`,
+    /// then the call on the bound names.
+    fn call(&mut self, items: &[Datum], depth: usize) -> Result<(), Untranslatable> {
+        let last = items.iter().rposition(works).unwrap_or(0);
+        let bound = |at: usize, item: &Datum| at <= last && !constant(item);
+        self.out.push_str("(let* (");
+        for (at, item) in items.iter().enumerate().skip(1) {
+            if bound(at, item) {
+                let _ = write!(self.out, "[%argument-{at} ");
+                self.place = Place::Expression;
+                self.datum(item, Mode::Code, depth + 1)?;
+                self.out.push(']');
+            }
+        }
+        self.out.push_str(") (");
+        self.datum(&items[0], Mode::Code, depth + 1)?;
+        for (at, item) in items.iter().enumerate().skip(1) {
+            if bound(at, item) {
+                let _ = write!(self.out, " %argument-{at}");
+            } else {
+                self.out.push(' ');
+                self.place = Place::Expression;
+                self.datum(item, Mode::Code, depth + 1)?;
+            }
+        }
+        self.out.push_str("))");
         Ok(())
     }
 
@@ -347,7 +433,11 @@ impl Writer {
         for item in &items[1..] {
             self.place = match place {
                 Place::Definition => Place::Definition,
-                Place::Begin | Place::Expression => Place::Begin,
+                Place::Begin
+                | Place::Expression
+                | Place::Bindings
+                | Place::Clause { .. }
+                | Place::Unknown => Place::Begin,
             };
             self.out.push(' ');
             self.datum(item, Mode::Code, depth + 1)?;
@@ -758,20 +848,68 @@ fn list_modes(items: &[Datum], mode: Mode) -> (Mode, Mode) {
     (mode, rest)
 }
 
-/// Where the body of a `let` form starts among its items (after the
-/// bindings, and a named `let`'s name); past the end for any other list.
-fn body_start(items: &[Datum], mode: Mode) -> usize {
-    match (
-        mode,
-        items.first().and_then(name_of),
+/// Where the item at `at` of the code list `items`, standing at `place`,
+/// stands: the parts of the forms whose shape the front end reads (`if`,
+/// `when`, `unless`, `and`, `or`, the `let` forms, `cond`, `case`), and
+/// [`Place::Unknown`] under any other form or an unknown place. (A call's
+/// arguments, a body's forms and a `begin`'s items are placed where they are
+/// written.)
+fn item_place(items: &[Datum], at: usize, place: Place) -> Place {
+    match place {
+        Place::Bindings => return Place::Clause { from: 1 },
+        Place::Clause { from } if at >= from => return Place::Expression,
+        Place::Clause { .. } | Place::Unknown => return Place::Unknown,
+        Place::Definition | Place::Begin | Place::Expression => {}
+    }
+    if at == 0 {
+        return Place::Unknown;
+    }
+    let named = matches!(
         items.get(1).map(|second| &second.kind),
-    ) {
-        (Mode::Code, Some("let" | "let*" | "letrec" | "letrec*"), Some(DatumKind::Symbol(_))) => 3,
-        (Mode::Code, Some("let" | "let*" | "letrec" | "letrec*"), _) => 2,
-        _ => items.len(),
+        Some(DatumKind::Symbol(_))
+    );
+    match items.first().and_then(name_of) {
+        Some("let" | "let*" | "letrec" | "letrec*") => {
+            let bindings = if named { 2 } else { 1 };
+            match at.cmp(&bindings) {
+                std::cmp::Ordering::Less => Place::Unknown,
+                std::cmp::Ordering::Equal => Place::Bindings,
+                std::cmp::Ordering::Greater => Place::Definition,
+            }
+        }
+        Some("if" | "when" | "unless" | "and" | "or") => Place::Expression,
+        Some("cond") => Place::Clause { from: 0 },
+        Some("case") if at == 1 => Place::Expression,
+        Some("case") => Place::Clause { from: 1 },
+        _ => Place::Unknown,
     }
 }
 
+/// Whether a call's argument does work when evaluated: anything but a
+/// constant, a symbol, a quotation or a lambda.
+fn works(item: &Datum) -> bool {
+    match &item.kind {
+        DatumKind::List { items, .. } => !matches!(
+            items.first().map(|head| &head.kind),
+            Some(DatumKind::Syntax(SyntaxWord::Quote | SyntaxWord::Lambda))
+        ),
+        DatumKind::Prefixed { prefix, .. } => !matches!(prefix, Prefix::Quote),
+        DatumKind::Symbol(_)
+        | DatumKind::Syntax(_)
+        | DatumKind::Keyword(_)
+        | DatumKind::String(_)
+        | DatumKind::Character(_)
+        | DatumKind::Boolean(_)
+        | DatumKind::Number(_)
+        | DatumKind::Vector(_)
+        | DatumKind::Bytevector(_) => false,
+    }
+}
+
+/// Whether a call's argument is the same value wherever it is evaluated.
+fn constant(item: &Datum) -> bool {
+    !works(item) && !matches!(item.kind, DatumKind::Symbol(_) | DatumKind::Syntax(_))
+}
 /// The Chez form an abbreviation stands for, and how its operand is read.
 fn prefixed(prefix: Prefix, mode: Mode) -> (&'static str, Mode) {
     let unquoted = |mode: Mode| match mode {

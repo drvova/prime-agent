@@ -440,3 +440,27 @@ fn a_sleeping_cell_stops_when_it_is_stopped() {
         (cell(None, "", Some("the cell was stopped")), true)
     );
 }
+
+/// A call's arguments are evaluated left to right, as Steel evaluates them,
+/// wherever the call stands: at the top level, in a body, in another call's
+/// arguments, in a binding or a clause. A form's own order is its own.
+#[test]
+fn a_calls_arguments_are_evaluated_left_to_right() {
+    let printed: Vec<String> = session_runs(&[
+        "(list (display 1) (display 2) (display 3))",
+        "(define (f . xs) xs) (f (display 1) 'q (display 2) (begin (display 3) 3))",
+        "(hash 'a (display 1) 'b (display 2))",
+        "(define (g) (list (display 1) (list (display 2) (display 3)) (display 4))) (g)",
+        "(let ([x (list (display 1) (display 2))]) (cond [#t (list (display 3) (display 4))]))",
+        "(let loop ([i 0]) (when (< i 2) (list (display i) (display (+ i 5))) (loop (+ i 1))))",
+        "(case 1 [(1) (vector (display 1) (display 2))])",
+        "(when #t (display 1) (display 2))",
+    ])
+    .into_iter()
+    .map(|cell| cell.error.unwrap_or(cell.output))
+    .collect();
+    assert_eq!(
+        printed,
+        ["123", "123", "12", "1234", "1234", "0516", "12", "12"].map(str::to_string)
+    );
+}
