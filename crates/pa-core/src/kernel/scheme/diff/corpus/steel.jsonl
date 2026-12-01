@@ -1003,3 +1003,30 @@
 {"sequence":"int/reduce/1","index":8,"steel":{"result":null,"output":"","error_output":"","error":"Error: ArityMismatch: into_hashmap expected 0 arguments, found 1"}}
 {"sequence":"int/reduce/1","index":9,"steel":{"result":"\"{\\\"x\\\":1}\"","output":"","error_output":"","error":null}}
 {"sequence":"int/reduce/1","index":10,"steel":{"result":"#true","output":"","error_output":"","error":null}}
+{"sequence":"kernel/argument-order/1","index":0,"steel":{"result":"(#<void> #<void> #<void>)","output":"123","error_output":"","error":null}}
+{"sequence":"kernel/argument-order/1","index":1,"steel":{"result":"(#<void> q 2)","output":"ab","error_output":"","error":null}}
+{"sequence":"kernel/argument-order/1","index":2,"steel":{"result":"#<hashmap {\n    'a: 1,\n    'b: 2,\n}>","output":"12","error_output":"","error":null}}
+{"sequence":"kernel/argument-order/1","index":3,"steel":{"result":"#(#<void> #<void>)","output":"1234","error_output":"","error":null}}
+{"sequence":"kernel/argument-order/1","index":4,"steel":{"result":"\"ab\"","output":"xy","error_output":"","error":null}}
+{"sequence":"kernel/argument-order/1","index":5,"steel":{"result":"(1 10)","output":"","error_output":"","error":null}}
+{"sequence":"kernel/argument-order/1","index":6,"steel":{"result":null,"output":"","error_output":"","error":"Error: Generic: car resulted in an error - empty list"}}
+{"sequence":"kernel/expression-define/1","index":0,"steel":{"result":null,"output":"1","error_output":"","error":null}}
+{"sequence":"kernel/expression-define/1","index":1,"steel":{"result":"1","output":"","error_output":"","error":null}}
+{"sequence":"kernel/expression-define/1","index":2,"steel":{"result":"(2 3)","output":"","error_output":"","error":null}}
+{"sequence":"kernel/expression-define/1","index":3,"steel":{"result":"2","output":"","error_output":"","error":null}}
+{"sequence":"kernel/expression-define/1","index":4,"steel":{"result":"4","output":"","error_output":"","error":null}}
+{"sequence":"kernel/eval-string/1","index":0,"steel":{"result":"3","output":"","error_output":"","error":null}}
+{"sequence":"kernel/eval-string/1","index":1,"steel":{"result":null,"output":"","error_output":"","error":"Error: FreeIdentifier: Cannot reference an identifier before its definition: es"}}
+{"sequence":"kernel/eval-string/1","index":2,"steel":{"result":null,"output":"","error_output":"","error":"Error: Parse: Unexpected EOF"}}
+{"sequence":"kernel/eval-string/1","index":3,"steel":{"result":null,"output":"","error_output":"","error":"Error: FreeIdentifier: Cannot reference an identifier before its definition: undefined-thing"}}
+{"sequence":"kernel/eval-string/1","index":4,"steel":{"result":"(1 2)","output":"7","error_output":"","error":null}}
+{"sequence":"kernel/read-bytes/1","index":0,"steel":{"result":"#u8(#x01 #x02)","output":"","error_output":"","error":null}}
+{"sequence":"kernel/read-bytes/1","index":1,"steel":{"result":"#u8(#x01 #x02 #x03)","output":"","error_output":"","error":null}}
+{"sequence":"kernel/read-bytes/1","index":2,"steel":{"result":"(eof)","output":"","error_output":"","error":null}}
+{"sequence":"kernel/read-bytes/1","index":3,"steel":{"result":"#u8(#x09)","output":"","error_output":"","error":null}}
+{"sequence":"kernel/read-bytes/1","index":4,"steel":{"result":"(a (b) 1)","output":"","error_output":"","error":null}}
+{"sequence":"kernel/read-bytes/1","index":5,"steel":{"result":"3","output":"","error_output":"","error":null}}
+{"sequence":"kernel/closed/1","index":0,"steel":{"result":null,"output":"","error_output":"","error":"Error: Generic: this Steel builtin is closed in a session's kernel: read and write files with fs-read, fs-write and fs-edit, find them with fs-find and fs-grep, and run commands with bash"}}
+{"sequence":"kernel/closed/1","index":1,"steel":{"result":null,"output":"","error_output":"","error":"Error: Generic: this Steel builtin is closed in a session's kernel: read and write files with fs-read, fs-write and fs-edit, find them with fs-find and fs-grep, and run commands with bash"}}
+{"sequence":"kernel/closed/1","index":2,"steel":{"result":null,"output":"","error_output":"","error":"Error: Generic: function not serializable"}}
+{"sequence":"kernel/closed/1","index":3,"steel":{"result":"#true","output":"","error_output":"","error":null}}

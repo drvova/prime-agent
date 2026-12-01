@@ -9,9 +9,10 @@ use super::{canonical, run_accepting, usage, Accepted, CellRun, Sequence};
 /// The share of the corpus's cells Chez must match (an accepted divergence
 /// counting when Chez gives its pinned result): the cells matched when it
 /// was last raised, over the corpus's cells. A ratchet: each step of the
-/// compatibility runtime (Phase 2) raises it to what it reached, and the
-/// kernel moves to Chez (Phase 3) only once it is 1.
-const CHEZ_MATCH_RATE_FLOOR: f64 = 759.0 / 1005.0;
+/// compatibility runtime (Phase 2) raised it to what it reached; with the
+/// kernel's own functions on Chez (Phase 3) it is every cell (1032 of
+/// 1032).
+const CHEZ_MATCH_RATE_FLOOR: f64 = 1.0;
 
 /// Set to `1` to write Steel's results on the corpus as the new pinned
 /// snapshot instead of comparing them with it.
