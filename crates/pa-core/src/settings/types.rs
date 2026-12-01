@@ -193,6 +193,9 @@ pub struct AutoRefineSettings {
     /// Review after every settled turn, without the cooldown: a reflection per turn, at the
     /// cost of one review call per turn (off when unset).
     pub every_turn: Option<bool>,
+    /// Send the review and the refinement on the session's cached prompt instead of a request
+    /// of their own (on when unset; `session_engine::refine_prefix`).
+    pub shared_prefix: Option<bool>,
 }
 
 /// Retired quota-wait settings (`retry.provider.waitForUsage`), kept so

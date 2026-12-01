@@ -48,6 +48,7 @@ pub mod model_usage;
 pub mod provider_adapter;
 pub mod provider_retry;
 pub mod refine;
+mod refine_prefix;
 mod refinement_gate;
 pub mod request_timing;
 pub mod resource_reload;
@@ -227,6 +228,9 @@ pub struct AgentSession {
     /// a side question on an unwired session fails with the model-selection
     /// error (no fallback to the agent's id-carrying fn).
     side_question_stream_fn: std::sync::Mutex<Option<pa_agent::stream::StreamFn>>,
+    /// The auto-refine rounds' fork of the session's cached prefix (`autoRefine.sharedPrefix`);
+    /// `None` until the engine wires it, and the rounds keep their standalone request.
+    refine_prefix: Option<Arc<refine_prefix::SharedPrefixRefiner>>,
     /// The session's agent dir (the settings root): the refine flow
     /// resolves the `factory.enabled` setting from its settings.json on
     /// every run, immediately before the plan applies, mirroring the
@@ -312,6 +316,7 @@ impl AgentSession {
             compaction_summary_sink: std::sync::Mutex::new(None),
             semantic_edges: std::sync::Mutex::new(None),
             side_question_stream_fn: std::sync::Mutex::new(None),
+            refine_prefix: None,
             agent_dir: None,
             compaction_flight: Arc::new(tokio::sync::Mutex::new(())),
             refinements_in_flight: Arc::new(std::sync::atomic::AtomicUsize::new(0)),

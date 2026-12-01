@@ -1,0 +1,1 @@
+- Automatic refine reviews and the refinements they approve now run on the session's cached prompt, so the conversation is read from the provider's prompt cache instead of being sent again; set `"autoRefine": {"sharedPrefix": false}` to give each call its own request.
