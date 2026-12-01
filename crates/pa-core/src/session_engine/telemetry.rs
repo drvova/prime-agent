@@ -327,6 +327,9 @@ struct ActiveRun {
     error_category_counts: std::collections::BTreeMap<&'static str, u64>,
     /// Summed compaction durations inside the run.
     compaction_duration_ms: u64,
+    /// Compactions inside the run that stood a stub in for the removed turns
+    /// (`compaction.strategy: "stub"`).
+    stub_compaction_count: u64,
     /// Per-tool aggregates, keyed by the fixed tool category (built-in
     /// tools by name, every MCP and custom tool folded into `mcp` /
     /// `custom`: no raw tool names leave the machine).
@@ -1433,12 +1436,17 @@ impl SessionTelemetry {
     /// exists, exactly like the TS subscriber — compactions outside a run
     /// never inflate session totals. The duration (measured centrally by
     /// the compaction executor) sums into the run's
-    /// `compaction_duration_ms`.
+    /// `compaction_duration_ms`; a stub compaction counts into its
+    /// `stub_compaction_count`.
     ///
     /// # Panics
     ///
     /// Panics if the telemetry state mutex is poisoned.
-    pub fn note_compaction(&self, duration_ms: Option<u64>) {
+    pub fn note_compaction(
+        &self,
+        duration_ms: Option<u64>,
+        strategy: super::compaction::CompactionStrategy,
+    ) {
         let mut state = self.state.lock().expect("telemetry state poisoned");
         if !state.recording {
             sever_off_period_run(&mut state);
@@ -1447,6 +1455,10 @@ impl SessionTelemetry {
         if let Some(run) = state.active_run.as_mut() {
             run.compaction_count += 1;
             run.compaction_duration_ms += duration_ms.unwrap_or(0);
+            match strategy {
+                super::compaction::CompactionStrategy::Stub => run.stub_compaction_count += 1,
+                super::compaction::CompactionStrategy::Summary => {}
+            }
         }
         if state.active_run.is_some() {
             state.meter.compaction();
@@ -2130,6 +2142,7 @@ fn handle_event(
                 model_error_count: 0,
                 error_category_counts: std::collections::BTreeMap::new(),
                 compaction_duration_ms: 0,
+                stub_compaction_count: 0,
                 tool_summary: HashMap::new(),
                 loop_guard: LoopGuardCounts::default(),
                 cache_prefix_breaks: 0,
@@ -2365,6 +2378,10 @@ fn finalize_run_locked(client: &TelemetryClient, execution_mode: &str, state: &m
     properties.set("cache_write_tokens", Value::from(run.usage.cache_write));
     properties.set("total_tokens", Value::from(run.usage.total_tokens));
     properties.set("compaction_count", Value::from(run.compaction_count));
+    properties.set(
+        "stub_compaction_count",
+        Value::from(run.stub_compaction_count),
+    );
     properties.set("retry_count", Value::from(run.retry_count));
     properties.set("loop_guard_trip_count", Value::from(run.loop_guard.trips));
     properties.set(

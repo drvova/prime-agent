@@ -610,6 +610,8 @@ const AGENT_RUN_COMPLETED: EventRule = EventRule {
         ("cache_write_tokens", optional(tokens())),
         ("total_tokens", optional(tokens())),
         ("compaction_count", optional(count())),
+        // Compactions that stood a stub in for the removed turns, with no model call.
+        ("stub_compaction_count", optional(count())),
         ("retry_count", optional(count())),
         // The stream loop guard: model calls cut for repeating themselves,
         // retries after such a cut, and repeated-tool-call nudges.

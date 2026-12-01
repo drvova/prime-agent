@@ -100,7 +100,7 @@ impl TurnBoundary {
                 // Adoption telemetry: every completed compaction counts
                 // into the active run.
                 if let Some(telemetry) = engine.telemetry.as_ref() {
-                    telemetry.note_compaction(Some(run.duration_ms));
+                    telemetry.note_compaction(Some(run.duration_ms), run.strategy);
                 }
                 // Every successful compaction schedules the compact-trigger
                 // auto-refine for the next checkpoint (or the disposal drain).
@@ -154,7 +154,7 @@ impl TurnBoundary {
                     match engine.session.compact(None, model, api_key, None).await {
                         Ok(CompactOutcome::Ran(run)) => {
                             if let Some(telemetry) = engine.telemetry.as_ref() {
-                                telemetry.note_compaction(Some(run.duration_ms));
+                                telemetry.note_compaction(Some(run.duration_ms), run.strategy);
                             }
                             self.compact_auto_refine_pending = true;
                             self.emit_ipython_state_row(&run);
@@ -288,7 +288,7 @@ impl TurnBoundary {
                 self.compact_auto_refine_pending = true;
                 self.emit_ipython_state_row(&run);
                 if let Some(telemetry) = engine.telemetry.as_ref() {
-                    telemetry.note_compaction(Some(run.duration_ms));
+                    telemetry.note_compaction(Some(run.duration_ms), run.strategy);
                 }
                 // The end event carries `willRetry: true` (the turn
                 // re-issues).

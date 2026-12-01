@@ -441,6 +441,7 @@ impl AgentSession {
                         entry: prepared.entry,
                         duration_ms: started_at.elapsed().as_millis() as u64,
                         kernel_state: None,
+                        strategy: prepared.strategy,
                     },
                 )));
             }

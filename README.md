@@ -218,6 +218,14 @@ For per-model early compaction, use the existing provider-scoped
 Use the actual model ID for your provider. This sets that model's effective context
 window; it does not change every model's global compaction percentage.
 
+`compaction.strategy` picks what stands in for the turns a compaction removes:
+`"summary"` (the default) asks a model for a summary; `"stub"` (experimental) makes no
+model call and writes a fixed stub from the removed rows instead: each prompt's first
+line, each cell's first `;` comment line with its tool call id, and each final reply's
+first line, with the previous compaction's text at its head. The removed rows stay in
+the transcript, and the agent reads them back with `history-read`. A `/compact` that
+names instructions still asks for a summary.
+
 ### Prompt cache settings
 
 On providers with explicit cache markers (Anthropic, and Claude on Bedrock), the
