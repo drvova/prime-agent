@@ -1237,6 +1237,20 @@ const AGENT_PROFILE_STATE: EventRule = EventRule {
     ],
 };
 
+/// One interactive run used the tray's pickers (v2), emitted at the run's exit when it did: the
+/// model and effort pickers a click on the tray's model id or thinking level opened, and the
+/// thinking levels applied that the model's catalog entry does not list. Standalone because
+/// `tui exit` sits at the backend's 128-key cap. Counts only.
+const TUI_TOOLBAR_PICKERS_USED: EventRule = EventRule {
+    name: "tui toolbar pickers used",
+    since: 2,
+    properties: &[
+        ("model_picker_open_count", required(count())),
+        ("effort_picker_open_count", required(count())),
+        ("unlisted_effort_count", required(count())),
+    ],
+};
+
 /// One interactive run showed inline transcript images (v2), emitted at the run's exit when
 /// any image was shown: the distinct images drawn per protocol, the protocol the terminal
 /// resolved to, and how many times an image was opened full-screen with a click. Standalone because `tui exit` sits at the backend's 128-key cap. Counts only,
@@ -1962,6 +1976,7 @@ pub fn catalog() -> Vec<&'static EventRule> {
         &TUI_CONTEXT_WINDOW_CLOSED,
         &TUI_MODEL_PICKER_CLOSED,
         &TUI_INLINE_IMAGES_RENDERED,
+        &TUI_TOOLBAR_PICKERS_USED,
         &TUI_TODOS_AND_QUESTIONS,
         &AGENT_SESSIONS_IMPORTED,
         &transcript_store::AGENT_TRANSCRIPTS_IMPORTED,

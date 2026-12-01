@@ -355,7 +355,9 @@ impl AgentView {
                 Some(
                     click::ClickAction::OpenDockGroup(_)
                     | click::ClickAction::OpenAgentsView
-                    | click::ClickAction::OpenContextView,
+                    | click::ClickAction::OpenContextView
+                    | click::ClickAction::OpenModelPicker
+                    | click::ClickAction::OpenEffortPicker,
                 ) => {
                     if let Some(region) = self.dock_region_at(row, col) {
                         if let Some(line) = frame.get_mut(row) {

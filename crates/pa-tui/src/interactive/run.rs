@@ -1279,6 +1279,7 @@ async fn run_interactive_surface(
                     // non-wheel reports are consumed inside.
                     UiInput::Mouse(event) => {
                         session.handle_mouse(event, &mut view);
+                        session.open_toolbar_picker(&mut view).await;
                     }
                     UiInput::Focus(focused) => session.terminal_focused = focused,
                     // The headless plan's pause step or the end of a terminal write: the queued
@@ -2097,6 +2098,7 @@ async fn run_interactive_surface(
             viewer_opened: session.image_viewer_opens,
         };
         let todo_question_counts = session.todo_question_counts;
+        let toolbar_picker_counts = session.toolbar_picker_counts;
         let exit_event = async move {
             let () = telemetry
                 .client_exit(exit_reason, turn_active_at_exit)
@@ -2106,6 +2108,9 @@ async fn run_interactive_surface(
             }
             if todo_question_counts.any() {
                 let () = telemetry.todos_and_questions(todo_question_counts).await;
+            }
+            if toolbar_picker_counts.any() {
+                let () = telemetry.toolbar_pickers_used(toolbar_picker_counts).await;
             }
         };
         if session.open_agents_view {

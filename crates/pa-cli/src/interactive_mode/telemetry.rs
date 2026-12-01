@@ -626,6 +626,34 @@ impl pa_tui::interactive::InteractionTelemetry for CliInteractionTelemetry {
         })
     }
 
+    fn toolbar_pickers_used(
+        &self,
+        counts: pa_tui::interactive::ToolbarPickerCounts,
+    ) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        // Standalone like `tui inline images rendered`: `tui exit` sits at the backend's 128-key
+        // cap. Counts only.
+        Box::pin(async move {
+            let Some(client) = self.client() else {
+                return;
+            };
+            let mut properties = pa_telemetry::base_properties("interactive");
+            properties.set(
+                "model_picker_open_count",
+                serde_json::Value::from(counts.model_picker_opens),
+            );
+            properties.set(
+                "effort_picker_open_count",
+                serde_json::Value::from(counts.effort_picker_opens),
+            );
+            properties.set(
+                "unlisted_effort_count",
+                serde_json::Value::from(counts.unlisted_efforts),
+            );
+            client.track("tui toolbar pickers used", properties);
+            let _ = client.shutdown().await;
+        })
+    }
+
     fn todos_and_questions(
         &self,
         counts: pa_tui::interactive::TodoQuestionCounts,

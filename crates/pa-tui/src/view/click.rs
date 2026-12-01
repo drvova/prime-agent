@@ -35,6 +35,10 @@ pub(crate) enum ClickAction {
     OpenAgentsView,
     /// The tray's context gauge and label: open the context window.
     OpenContextView,
+    /// The tray's model id: open the model picker.
+    OpenModelPicker,
+    /// The tray's thinking level (its glyph and `:level` suffix): open the effort picker.
+    OpenEffortPicker,
     /// An inline image's cells: open the image full-screen (its store key).
     OpenImage(u64),
 }
@@ -274,6 +278,8 @@ impl AgentView {
                     | ClickAction::OpenDockGroup(_)
                     | ClickAction::OpenAgentsView
                     | ClickAction::OpenContextView
+                    | ClickAction::OpenModelPicker
+                    | ClickAction::OpenEffortPicker
             )
         )
         .then_some((row, col));
@@ -613,8 +619,8 @@ mod tests {
     }
 
     /// The tray's context gauge and its `tokens/window %` label open the context window; the
-    /// model label beside them and the manage hint keep their own targets, and the hover arms
-    /// over the gauge.
+    /// model label beside them (the model picker's) and the manage hint keep their own targets,
+    /// and the hover arms over the gauge.
     #[test]
     fn the_tray_gauge_and_context_label_open_the_context_window() {
         let mut view = view();
@@ -645,8 +651,8 @@ mod tests {
         }
         assert_eq!(
             view.click_target_at(row, cols.end + 3),
-            None,
-            "the model label is inert"
+            Some(ClickAction::OpenModelPicker),
+            "the model label beside the context label opens the model picker"
         );
         assert_eq!(
             view.click_target_at(row, 0),

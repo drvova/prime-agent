@@ -410,6 +410,14 @@ pub trait InteractionTelemetry: Send + Sync {
         &self,
         counts: InlineImageCounts,
     ) -> Pin<Box<dyn Future<Output = ()> + Send + '_>>;
+    /// The run used the tray's pickers (`tui toolbar pickers used`, emitted at the run's exit
+    /// when it did): counts only. A sink that reports nothing keeps the default.
+    fn toolbar_pickers_used(
+        &self,
+        _counts: ToolbarPickerCounts,
+    ) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        Box::pin(std::future::ready(()))
+    }
     /// The run used the todo tray or the question panel (`tui todos and questions`, emitted at
     /// the run's exit when any count is nonzero) — counts only, never item text, a question, or
     /// an answer.
@@ -711,6 +719,25 @@ pub struct InteractiveOutcome {
 
 /// Inputs consumed by the UI loop. Terminal keys arrive one event at a time; headless steps
 /// arrive as whole submissions.
+/// One run's tray-picker adoption counts (`tui toolbar pickers used`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ToolbarPickerCounts {
+    /// Model pickers a click on the tray's model id opened.
+    pub model_picker_opens: u64,
+    /// Effort pickers a click on the tray's thinking level opened.
+    pub effort_picker_opens: u64,
+    /// Thinking levels applied that the model's catalog entry does not list.
+    pub unlisted_efforts: u64,
+}
+
+impl ToolbarPickerCounts {
+    /// Whether the run used any of them.
+    #[must_use]
+    pub fn any(&self) -> bool {
+        self.model_picker_opens + self.effort_picker_opens + self.unlisted_efforts > 0
+    }
+}
+
 /// One run's inline-image adoption counts (`tui inline images rendered`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InlineImageCounts {
