@@ -453,6 +453,8 @@ pub struct KernelStart {
     pub succeeded: bool,
     /// From the first `ensure` that found no kernel to the engine being ready.
     pub took: std::time::Duration,
+    /// The engine it started.
+    pub engine: SchemeEngine,
 }
 
 /// Hears each start of a session's kernel (the session's start counters).
@@ -800,6 +802,7 @@ impl KernelProvisioner for SchemeKernelProvisioner {
                 on_started(KernelStart {
                     succeeded: started.is_ok(),
                     took: starting.elapsed(),
+                    engine: state.environment.engine,
                 });
             }
             let session = started?;

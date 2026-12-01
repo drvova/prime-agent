@@ -339,7 +339,8 @@ not know, and `"chez"` in a build without the `chez` feature, load and run on St
 one-time notice in the process's log (compatibility over refusal). Each engine keeps its own spare
 pool to the same goal: the runtime daemon keeps spares of the selected engine built from boot
 (`keep_spare_scheme_kernels`, the settings read on the blocking pool), a session's start prewarms
-its own engine's spare, and `spare_scheme_kernels` counts both pools.
+its own engine's spare, and `spare_scheme_kernels` counts both pools. The engine a session's kernel
+booted on rides `agent kernel backend` beside `agent session ended` (which sits at its key cap).
 
 Edit checks (`kernel::edit_checks`): the kernel runs the touched file's cheapest check after
 `fs.edit` and the `edit` skill (`rlm.edit_check`: fatal-rule `ruff` or `py_compile`, `cargo check

@@ -561,12 +561,15 @@ async fn session_counters_ride_session_ended() {
     telemetry.note_skill_used();
     telemetry.note_child_usage_attributed(50_208, 2_929, 0, 0, 0.008_995_7);
     counters.note_mcp_connector_use();
-    counters.note_kernel_bootstrap(true, true, 1_200);
-    counters.note_kernel_bootstrap(false, false, 300);
+    counters.note_kernel_bootstrap(true, true, 1_200, "steel");
+    counters.note_kernel_bootstrap(false, false, 300, "chez");
     telemetry.note_feature_outcome("goal", "completed", Some("create"));
     telemetry.note_feature_outcome("not-a-feature", "completed", None);
     telemetry.end().await.unwrap();
-    assert_eq!(fixture.mock.event_names(), ["agent session ended"]);
+    assert_eq!(
+        fixture.mock.event_names(),
+        ["agent session ended", "agent kernel backend"]
+    );
     let ended = &event_properties(&fixture.mock, "agent session ended").await[0];
     assert_eq!(ended["skill_use_count"], serde_json::json!(2));
     assert_eq!(ended["rlm_child_usage_count"], serde_json::json!(1));
@@ -578,6 +581,11 @@ async fn session_counters_ride_session_ended() {
     assert_eq!(ended["kernel_bootstrap_cold_count"], serde_json::json!(1));
     assert_eq!(ended["kernel_bootstrap_failed_count"], serde_json::json!(1));
     assert_eq!(ended["kernel_bootstrap_max_ms"], serde_json::json!(1_200));
+    // The engine of the last boot rides its own event.
+    assert_eq!(
+        event_properties(&fixture.mock, "agent kernel backend").await[0]["kernel_backend"],
+        serde_json::json!("chez")
+    );
     assert_eq!(ended["feature_goal_completed_count"], serde_json::json!(1));
     assert!(
         ended.get("web_search_count").is_none(),
@@ -1462,7 +1470,7 @@ async fn off_period_session_counters_never_count() {
     // the pre-install MCP/kernel window records nothing either.
     telemetry.note_skill_used();
     counters.note_mcp_connector_use();
-    counters.note_kernel_bootstrap(true, true, 1_200);
+    counters.note_kernel_bootstrap(true, true, 1_200, "steel");
     telemetry.note_feature_outcome("goal", "completed", Some("create"));
     telemetry.note_child_usage_attributed(50_208, 2_929, 0, 0, 0.008_995_7);
 

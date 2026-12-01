@@ -1066,6 +1066,7 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
                     /*cold*/ true,
                     start.succeeded,
                     start.took.as_millis() as u64,
+                    start.engine.name(),
                 );
             }) as crate::kernel::scheme::KernelStartObserver
         }),
