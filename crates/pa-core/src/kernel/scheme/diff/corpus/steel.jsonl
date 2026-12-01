@@ -943,3 +943,63 @@
 {"sequence":"2c/tier2/8","index":0,"steel":{"result":"#false","output":"","error_output":"","error":null}}
 {"sequence":"2c/tier2/8","index":1,"steel":{"result":null,"output":"","error_output":"","error":"Error: ArityMismatch: make_mutable_box expects exactly 1 arguments, found: 2"}}
 {"sequence":"2c/tier2/8","index":2,"steel":{"result":null,"output":"","error_output":"","error":"Error: BadSyntax: Function application not a procedure or function type not supported: 1"}}
+{"sequence":"int/equal/1","index":0,"steel":{"result":"#true","output":"","error_output":"","error":null}}
+{"sequence":"int/equal/1","index":1,"steel":{"result":"#true","output":"","error_output":"","error":null}}
+{"sequence":"int/equal/1","index":2,"steel":{"result":"#true","output":"","error_output":"","error":null}}
+{"sequence":"int/equal/1","index":3,"steel":{"result":"#true","output":"","error_output":"","error":null}}
+{"sequence":"int/equal/1","index":4,"steel":{"result":"#false","output":"","error_output":"","error":null}}
+{"sequence":"int/equal/1","index":5,"steel":{"result":"#true","output":"","error_output":"","error":null}}
+{"sequence":"int/equal/1","index":6,"steel":{"result":"(#true #false)","output":"","error_output":"","error":null}}
+{"sequence":"int/equal/1","index":7,"steel":{"result":"#true","output":"","error_output":"","error":null}}
+{"sequence":"int/equal/1","index":8,"steel":{"result":"#true","output":"","error_output":"","error":null}}
+{"sequence":"int/equal/1","index":9,"steel":{"result":"#true","output":"","error_output":"","error":null}}
+{"sequence":"int/equal/1","index":10,"steel":{"result":"(#true #false #false)","output":"","error_output":"","error":null}}
+{"sequence":"int/member/1","index":0,"steel":{"result":"(#(1) 2)","output":"","error_output":"","error":null}}
+{"sequence":"int/member/1","index":1,"steel":{"result":"(#(1))","output":"","error_output":"","error":null}}
+{"sequence":"int/member/1","index":2,"steel":{"result":"((Some 1) . 2)","output":"","error_output":"","error":null}}
+{"sequence":"int/member/1","index":3,"steel":{"result":"(#<hashmap {\n    'k: 1,\n}> found)","output":"","error_output":"","error":null}}
+{"sequence":"int/member/1","index":4,"steel":{"result":"#true","output":"","error_output":"","error":null}}
+{"sequence":"int/member/1","index":5,"steel":{"result":"(#<hashmap {\n    'a: #(1),\n}>)","output":"","error_output":"","error":null}}
+{"sequence":"int/member/1","index":6,"steel":{"result":"(#(1) . immutable)","output":"","error_output":"","error":null}}
+{"sequence":"int/keys/1","index":0,"steel":{"result":"v","output":"","error_output":"","error":null}}
+{"sequence":"int/keys/1","index":1,"steel":{"result":null,"output":"","error_output":"","error":"Error: Generic: key not found in hash map: #(1 2) - map: Gc({#(1 2): 'v})"}}
+{"sequence":"int/keys/1","index":2,"steel":{"result":"s","output":"","error_output":"","error":null}}
+{"sequence":"int/keys/1","index":3,"steel":{"result":"#true","output":"","error_output":"","error":null}}
+{"sequence":"int/keys/1","index":4,"steel":{"result":"#true","output":"","error_output":"","error":null}}
+{"sequence":"int/keys/1","index":5,"steel":{"result":"#true","output":"","error_output":"","error":null}}
+{"sequence":"int/keys/1","index":6,"steel":{"result":"1","output":"","error_output":"","error":null}}
+{"sequence":"int/keys/1","index":7,"steel":{"result":"#true","output":"","error_output":"","error":null}}
+{"sequence":"int/keys/1","index":8,"steel":{"result":"#true","output":"","error_output":"","error":null}}
+{"sequence":"int/print/1","index":0,"steel":{"result":"#<hashmap {\n    'a: #(1 2),\n    'b: '#(1 2),\n}>","output":"","error_output":"","error":null}}
+{"sequence":"int/print/1","index":1,"steel":{"result":"#<hashmap {\n    'v: #(1 2),\n}>","output":"","error_output":"","error":null}}
+{"sequence":"int/print/1","index":2,"steel":{"result":"#<hashmap {\n    'e: '#(),\n    'm: '(#(c)),\n    'n: '(1 #(2 b)),\n}>","output":"","error_output":"","error":null}}
+{"sequence":"int/print/1","index":3,"steel":{"result":"#<hashmap {\n    'i: (Some #(1)),\n    'j: (Some (1 a)),\n    'k: (Some x),\n}>","output":"","error_output":"","error":null}}
+{"sequence":"int/print/1","index":4,"steel":{"result":"#<hashmap {\n    'r: (R x #(1)),\n}>","output":"","error_output":"","error":null}}
+{"sequence":"int/print/1","index":5,"steel":{"result":"#<hashmap {\n    'k: #<hashset Gc({'#(1)})>,\n}>","output":"","error_output":"","error":null}}
+{"sequence":"int/print/1","index":6,"steel":{"result":null,"output":"#hash((s . (Some #(3))) (v . #(1 2)))","error_output":"","error":null}}
+{"sequence":"int/print/1","index":7,"steel":{"result":null,"output":"","error_output":"","error":"Error: Generic: key not found in hash map: #(1 b) - map: Gc({'a: '#(1)})"}}
+{"sequence":"int/print/1","index":8,"steel":{"result":"((a . #(1)))","output":"","error_output":"","error":null}}
+{"sequence":"int/print/1","index":9,"steel":{"result":"#<hashmap {\n    '#(1 a): 'k,\n}>","output":"","error_output":"","error":null}}
+{"sequence":"int/json/1","index":0,"steel":{"result":"\"[2,4,6]\"","output":"","error_output":"","error":null}}
+{"sequence":"int/json/1","index":1,"steel":{"result":"\"{\\\"a\\\":[2,3]}\"","output":"","error_output":"","error":null}}
+{"sequence":"int/json/1","index":2,"steel":{"result":"\"[\\\"xy\\\",[1],{}]\"","output":"","error_output":"","error":null}}
+{"sequence":"int/json/1","index":3,"steel":{"result":null,"output":"","error_output":"","error":"Error: Generic: type not serializable"}}
+{"sequence":"int/json/1","index":4,"steel":{"result":"\"[1,2]\"","output":"","error_output":"","error":null}}
+{"sequence":"int/json/1","index":5,"steel":{"result":"\"{\\\"v\\\":[1,2]}\"","output":"","error_output":"","error":null}}
+{"sequence":"int/json/1","index":6,"steel":{"result":null,"output":"","error_output":"","error":"Error: Generic: the value holds a number that is not finite (an infinity or not-a-number), which JSON between the kernel and its host does not carry"}}
+{"sequence":"int/json/1","index":7,"steel":{"result":"#<hashmap {\n    'a: '(0.0 1.0 2.0),\n    'b: '(2.0 1.0),\n}>","output":"","error_output":"","error":null}}
+{"sequence":"int/json/1","index":8,"steel":{"result":"\"[0,2,4]\"","output":"","error_output":"","error":null}}
+{"sequence":"int/json/1","index":9,"steel":{"result":"\"{\\\"k\\\":[1,2]}\"","output":"","error_output":"","error":null}}
+{"sequence":"int/json/1","index":10,"steel":{"result":null,"output":"","error_output":"","error":"Error: Generic: type not serializable"}}
+{"sequence":"int/json/1","index":11,"steel":{"result":"\"[\\\"X\\\"]\"","output":"","error_output":"","error":null}}
+{"sequence":"int/reduce/1","index":0,"steel":{"result":"#<hashmap {\n    'a: 1,\n    'b: 2,\n    'c: 3,\n}>","output":"","error_output":"","error":null}}
+{"sequence":"int/reduce/1","index":1,"steel":{"result":null,"output":"","error_output":"","error":"Error: Generic: Hashmap iterator expects an iterable with two elements, found: ['a, 1, 2]"}}
+{"sequence":"int/reduce/1","index":2,"steel":{"result":null,"output":"","error_output":"","error":"Error: Generic: Hashmap iterator expects an iterable with two elements, found: Gc(['a, 1, 2])"}}
+{"sequence":"int/reduce/1","index":3,"steel":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: Unable to convert: 5 to pair that can be used to construct a hashmap"}}
+{"sequence":"int/reduce/1","index":4,"steel":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: Unable to convert: #(a 1) to pair that can be used to construct a hashmap"}}
+{"sequence":"int/reduce/1","index":5,"steel":{"result":"2","output":"","error_output":"","error":null}}
+{"sequence":"int/reduce/1","index":6,"steel":{"result":"#<hashmap {\n    'a: 2,\n}>","output":"","error_output":"","error":null}}
+{"sequence":"int/reduce/1","index":7,"steel":{"result":"(#<reducer> #<function>)","output":"","error_output":"","error":null}}
+{"sequence":"int/reduce/1","index":8,"steel":{"result":null,"output":"","error_output":"","error":"Error: ArityMismatch: into_hashmap expected 0 arguments, found 1"}}
+{"sequence":"int/reduce/1","index":9,"steel":{"result":"\"{\\\"x\\\":1}\"","output":"","error_output":"","error":null}}
+{"sequence":"int/reduce/1","index":10,"steel":{"result":"#true","output":"","error_output":"","error":null}}
