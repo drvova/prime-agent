@@ -178,11 +178,28 @@ jobs:
           # the new key builds cold; the marker moves only with reviewed
           # baseline changes (same protocol as the image digest below).
           key: ${{ matrix.target }}-glibc235
+      # pa-chez's build script builds Chez Scheme into this cache when the
+      # entry is missing (about 5 minutes). Only the x86_64 Linux binary
+      # links Chez (pa-cli's target-gated `chez` feature); the glibc235
+      # baseline keeps it apart from ci.yml's ubuntu-24.04 builds.
+      - name: Restore the Chez Scheme build (pa-chez)
+        id: chez
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        uses: ./.github/actions/restore-chez-build
+        with:
+          target: ${{ matrix.target }}
+          baseline: glibc235
       # Only the shipped binary links here: the job packages `prime-agent`
       # alone, so any other workspace [[bin]] would be a second thin-LTO link
       # with no consumer (~26% of the build step, measured).
       - name: Build (release, locked)
         run: cargo build --release --locked --target ${{ matrix.target }} -j 4 -p pa-cli --bin prime-agent
+      - name: Save the Chez Scheme build (pa-chez)
+        if: matrix.target == 'x86_64-unknown-linux-gnu' && github.event_name == 'push' && steps.chez.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ steps.chez.outputs.path }}
+          key: ${{ steps.chez.outputs.key }}
       - name: Split the shipped binary + split-debug decoder (Option C posture)
         run: |
           set -euo pipefail

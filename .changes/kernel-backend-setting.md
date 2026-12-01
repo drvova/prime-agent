@@ -1,1 +1,1 @@
-- Added the `kernelBackend` global setting, `"steel"` (the default) or `"chez"`, which chooses the engine the Scheme kernel runs on; a build without Chez runs on Steel and says so once.
+- Added the `kernelBackend` global setting, `"steel"` (the default) or `"chez"`, which chooses the engine the Scheme kernel runs on; Chez ships in the x86_64 Linux build, and elsewhere the setting runs on Steel and says so once.

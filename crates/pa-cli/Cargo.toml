@@ -20,6 +20,13 @@ anyhow = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 
+# The Chez Scheme kernel engine (`"kernelBackend": "chez"`), on the release target whose Chez
+# build a CI lane builds and tests: x86_64 Linux. pa-chez's other build routes (aarch64 Linux,
+# both macOS targets, Windows MSVC) have never run in CI, so the binaries for them ship without
+# it and the setting runs on Steel there, with a notice (crates/pa-chez/README.md).
+[target.'cfg(all(target_os = "linux", target_arch = "x86_64"))'.dependencies]
+pa-core = { path = "../pa-core", features = ["chez"] }
+
 [[bin]]
 name = "prime-agent"
 path = "src/main.rs"

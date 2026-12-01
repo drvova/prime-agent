@@ -65,14 +65,22 @@ dependencies. pa-core's kernel front end (`kernel::scheme::chez`) and its differ
 
 Targets and their build routes:
 
-| Rust target | Chez machine | Route | Status |
-| --- | --- | --- | --- |
-| `x86_64-unknown-linux-gnu` | `ta6le` | `configure` + `make` | verified |
-| `aarch64-unknown-linux-gnu` | `tarm64le` | `configure` + `make` | unverified |
-| `aarch64-apple-darwin` | `tarm64osx` | `configure` + `make` (native), `--cross CFLAGS+=-arch arm64` (cross) | unverified |
-| `x86_64-apple-darwin` | `ta6osx` | `configure` + `make` (native), `--cross CFLAGS+=-arch x86_64` (cross) | unverified |
-| `x86_64-pc-windows-gnu` | `ta6nt` | `configure --cross --toolprefix=x86_64-w64-mingw32-` + `make` | unverified |
-| `x86_64-pc-windows-msvc` | `ta6nt` | `build.bat ta6nt /exe /MD /only /as-is` | unverified |
+| Rust target | Chez machine | Route | Status | In the shipped binary |
+| --- | --- | --- | --- | --- |
+| `x86_64-unknown-linux-gnu` | `ta6le` | `configure` + `make` | verified | yes |
+| `aarch64-unknown-linux-gnu` | `tarm64le` | `configure` + `make` | unverified | no |
+| `aarch64-apple-darwin` | `tarm64osx` | `configure` + `make` (native), `--cross CFLAGS+=-arch arm64` (cross) | unverified | no |
+| `x86_64-apple-darwin` | `ta6osx` | `configure` + `make` (native), `--cross CFLAGS+=-arch x86_64` (cross) | unverified | no |
+| `x86_64-pc-windows-gnu` | `ta6nt` | `configure --cross --toolprefix=x86_64-w64-mingw32-` + `make` | unverified | no |
+| `x86_64-pc-windows-msvc` | `ta6nt` | `build.bat ta6nt /exe /MD /only /as-is` | unverified | no |
+
+Verified means a CI lane builds the route and runs this crate's tests and pa-core's Chez kernel
+tests on it. The `prime-agent` binary links Chez only where it is verified: pa-cli enables
+pa-core's `chez` feature by target (`crates/pa-cli/Cargo.toml`), and elsewhere the
+`kernelBackend` setting's `"chez"` runs on Steel with a notice. A route joins the shipped binary
+with the CI lane that verifies it: the release builds aarch64 Linux natively in the Ubuntu 22.04
+container, both macOS targets on an arm64 runner (x86_64 as a `--cross` build, which bootstraps
+from `boot/pb`), and Windows with MSVC, and none of those has built or run Chez yet.
 
 ## Licenses
 
