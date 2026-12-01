@@ -9,6 +9,7 @@
 
 mod boot;
 mod cancel;
+mod collection;
 mod ffi;
 mod heap;
 mod host;

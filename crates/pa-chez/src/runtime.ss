@@ -16,6 +16,17 @@
   (define host-call (foreign-procedure __collect_safe "pa_chez_host_call" (uptr u8* uptr) iptr))
   ;; Copies the waiting reply into a bytevector of its length and clears the slot.
   (define host-reply-take (foreign-procedure "pa_chez_host_reply_take" (u8*) void))
+  ;; The collection policy (src/collection.rs). Called only from the collect-request handler,
+  ;; while every other thread waits at the rendezvous; none blocks.
+  ;; The generation to collect at this trip, each into the next, or -1 to move everything young
+  ;; into the oldest generation; given the bytes in the young generations above 0 and the oldest.
+  (define collect-young (foreign-procedure "pa_chez_collect_young" (uptr uptr) iptr))
+  ;; Whether the oldest generation, holding this many bytes, is due a collection.
+  (define collect-major-due? (foreign-procedure "pa_chez_collect_major_due" (uptr) boolean))
+  ;; Records a collection of the oldest generation that left it holding this many bytes.
+  (define collect-major-done (foreign-procedure "pa_chez_collect_major_done" (uptr) void))
+  (define collect-trip (foreign-procedure "pa_chez_collect_trip_bytes" () uptr))
+  (define max-generation (foreign-procedure "pa_chez_collect_max_generation" () uptr))
 
   ;; Timer ticks per slice: at the end of each the running cell checks its cancellation flag
   ;; and the heap cap, so a stop lands within one slice (well under a millisecond of work).
@@ -174,19 +185,36 @@
           (print-graph graph)
           (if (fx= (car result) 3)
               (let ([before (bytes-allocated)])
-                (collect (collect-maximum-generation))
+                (collect-major)
                 (set! over-cap? (heap-over-cap?))
                 (finish 3 (format "heap cap of ~a bytes exceeded (~a bytes allocated)"
                                   (heap-cap) before)))
               (finish (car result) (cdr result)))))))
 
+  ;; A collection of every generation into the oldest, recorded with the policy.
+  (define (collect-major)
+    (let ([g (collect-maximum-generation)])
+      (collect g g)
+      (collect-major-done (bytes-allocated g))))
+
   ;; Runs in whichever thread takes the collection, with the other threads paused, so it only
-  ;; records the verdict; the running cells stop themselves.
+  ;; records the heap cap's verdict; the running cells stop themselves. What it collects is
+  ;; the policy's (src/collection.rs): young generations at each trip, everything young into
+  ;; the oldest generation once the young ones are large, and the oldest generation only once
+  ;; it has grown, or when the heap is over the cap.
+  (collect-maximum-generation (max-generation))
+  (collect-trip-bytes (collect-trip))
   (collect-request-handler
     (lambda ()
-      (collect)
-      (set! over-cap?
-        (and (heap-over-cap?)
-             (begin (collect (collect-maximum-generation)) (heap-over-cap?))))))
+      (let* ([old (collect-maximum-generation)]
+             [young (let loop ([g 1] [n 0])
+                      (if (fx= g old) n (loop (fx+ g 1) (+ n (bytes-allocated g)))))]
+             [g (collect-young young (bytes-allocated old))])
+        (if (fx< g 0)
+            (collect (fx- old 1) old old)
+            (collect g 1 (fx+ g 1)))
+        (when (or (collect-major-due? (bytes-allocated old)) (heap-over-cap?))
+          (collect-major))
+        (set! over-cap? (heap-over-cap?)))))
 
   (vector make-sandbox run-cell clear-sandbox))

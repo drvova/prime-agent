@@ -42,6 +42,16 @@ dependencies. pa-core's kernel front end (`kernel::scheme::chez`) and its differ
   raised in the cell as an error condition with the text as its message, a panic caught and
   raised the same way. The call is a collect-safe foreign call (the thread is deactivated
   during it), so a host function that blocks stalls no other thread (`tests/host_gc.rs`).
+- **Collections.** Every session shares the one heap, and Chez's collector stops every active
+  thread while it runs, so the runtime's collect-request handler keeps each pause about the
+  size of recent allocation, not of the heap (`src/collection.rs`): collections trip every
+  32 MiB; the young generations age on Chez's own schedule; once they hold 64 MiB everything
+  young moves to the oldest generation in one collection, so a large live set is traced once on
+  its way there; and the oldest generation is collected only once it has grown past what it
+  held after its last collection plus what moved in live since (at least 64 MiB), or past four
+  times what it held then. A session that keeps hundreds of megabytes live therefore pauses
+  the others only while that data is new (`tests/collection.rs`); a collection of the oldest
+  generation still traces all of it, and comes about once per doubling of the old data.
 - **Heap cap.** `set_heap_cap(HeapCap::Bytes(n))` sets a process-wide soft cap: once the heap
   stays above it after a full collection, the cells running stop with `HeapCapExceeded` and
   the next cell runs normally (`tests/heap_cap.rs`).

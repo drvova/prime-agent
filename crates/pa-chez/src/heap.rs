@@ -2,8 +2,8 @@
 //! the process run out of memory.
 //!
 //! Chez counts allocation for the whole process, not per thread or per sandbox, so the cap is
-//! process-wide. Each time Chez's allocation trips a collection (every 8 MiB allocated by
-//! default), the runtime collects; when the heap is still over the cap after a full
+//! process-wide. Each time Chez's allocation trips a collection (every 32 MiB allocated, see
+//! `collection.rs`), the runtime collects; when the heap is still over the cap after a full
 //! collection, every cell running at that moment stops at its next slice boundary with
 //! [`CellOutcome::HeapCapExceeded`](crate::CellOutcome::HeapCapExceeded). The stopped cells'
 //! data is then garbage, so the next cell runs normally. A single allocation is not

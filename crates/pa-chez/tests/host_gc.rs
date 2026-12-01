@@ -40,14 +40,14 @@ fn a_blocked_host_call_does_not_stall_another_threads_collections() {
         let mut names = BASE.to_vec();
         names.push("collections");
         let mut sandbox = Sandbox::new(&activation, &names, &[]).expect("build the sandbox");
-        // About 400 MB allocated in short-lived vectors: dozens of collections, each of which
+        // About 800 MB allocated in short-lived vectors: dozens of collections, each of which
         // needs every active thread at the rendezvous.
         let report = run(
             &mut sandbox,
             &activation,
             "(let ([before (collections)] [last #f])
                  (let loop ([i 0])
-                   (when (< i 400000) (set! last (make-vector 120 i)) (loop (+ i 1))))
+                   (when (< i 800000) (set! last (make-vector 120 i)) (loop (+ i 1))))
                  (> (collections) (+ before 10)))",
         );
         allocated_tx.send(report).expect("the test is waiting");
