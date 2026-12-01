@@ -76,7 +76,8 @@ fn main() {
     if stage.exists() {
         fs::remove_dir_all(&stage).expect("remove the previous staged Chez build");
     }
-    if let Some(cache_root) = env::var_os("PA_CHEZ_CACHE_DIR") {
+    // An empty value is unset: a cache root of "" would put the cache in the crate directory.
+    if let Some(cache_root) = env::var_os("PA_CHEZ_CACHE_DIR").filter(|root| !root.is_empty()) {
         let entry = PathBuf::from(cache_root).join(&key);
         if !entry.is_dir() {
             let built = build_chez(&vendor, &out_dir, &plan);
