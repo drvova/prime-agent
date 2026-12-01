@@ -93,7 +93,8 @@ fn cell_results(provider: &ScriptedProvider) -> Vec<String> {
                         .iter()
                         .map(|block| match block {
                             pa_agent::types::ToolResultContent::Text(text)
-                                if text.text.starts_with("[spend] ") =>
+                                if text.text.starts_with("[spend] ")
+                                    || text.text.starts_with("[result ") =>
                             {
                                 ""
                             }

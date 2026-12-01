@@ -279,6 +279,11 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
     if let Some(traces) = traces {
         session_manager.on_persist(Box::new(move |path| traces.persisted(path)));
     }
+    // The model's own edits of its request view, folded from the branch the session opens on.
+    let context_edits = super::context_edits::ContextEdits::load(
+        settings.settings().context_edits.as_ref(),
+        session_manager.get_branch(None),
+    );
     let wiring = super::runtime_wiring::wire_session_runtime(
         session_manager,
         &config.agent_dir,
@@ -609,6 +614,17 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
             let counters = std::sync::Arc::clone(&session_counters);
             std::sync::Arc::new(move |applied| counters.note_effort_switch(applied))
                 as super::effort_switch::EffortObserver
+        }),
+    );
+    // `context_edit.*`: the model's edits of its request view; telemetry counts what each call
+    // changed (never a handle or a note).
+    context_edits.register(
+        &mut handlers,
+        &turn_boundary,
+        config.telemetry.is_some().then(|| {
+            let counters = std::sync::Arc::clone(&session_counters);
+            std::sync::Arc::new(move |fact| counters.note_context_edit(fact))
+                as super::context_edits::ContextEditObserver
         }),
     );
     let _ = turn_boundary
@@ -1371,7 +1387,7 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
     // stored transcript stays whole). One transform serves the loop and the
     // goal judge, so a judge fork sends the view the loop's cache entry holds.
     let thinning = spend_line.view(
-        super::context_thinning::thinning_transform(
+        context_edits.view(super::context_thinning::thinning_transform(
             thinning_settings,
             {
                 // The window of the model the request goes to: a run's routed
@@ -1403,7 +1419,7 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
                 std::sync::Arc::new(move |stats: &_| counters.note_context_thinning(stats))
                     as super::context_thinning::ThinningObserver
             }),
-        ),
+        )),
         spend_budget,
     );
     // The goal judge forks the session's requests outside the cache seam;
