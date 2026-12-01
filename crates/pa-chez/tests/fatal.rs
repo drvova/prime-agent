@@ -34,8 +34,11 @@ fn fatal_exit_child() {
             let activation = Activation::enter().expect("boot Chez");
             let mut sandbox = Sandbox::new(&activation, &["make-bytevector", "expt"], &[])
                 .expect("build the sandbox");
-            // 64 TiB: no allocator grants it, so Chez's allocator gives up.
-            run(&mut sandbox, &activation, "(make-bytevector (expt 2 46))");
+            // 64 PiB: past every platform's address space (x86_64 and arm64 user space
+            // is 128 or 256 TiB), so no allocator grants it and Chez's allocator gives
+            // up. 64 TiB was not enough: macOS reserved it and the child was killed while
+            // Chez went on with it.
+            run(&mut sandbox, &activation, "(make-bytevector (expt 2 56))");
         })
         .expect("spawn the doomed thread");
     doomed.join().expect("the process ends before this returns");
