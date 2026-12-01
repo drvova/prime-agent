@@ -128,11 +128,18 @@
 (define (%generic text) (%make-steel-error 'Generic text))
 
 ;; Rules for templates any who raises.
+;; An unbound name the free-identifier check let through is one a session's `define` declared
+;; but whose value never arrived (it raised): Steel's compiler knows the global, and its VM
+;; finds no value in the slot at run time.
 (%condition-rule! #f "variable ~:s is not bound"
   (lambda (irritants)
-    (%make-steel-error 'FreeIdentifier
-                       (string-append "Cannot reference an identifier before its definition: "
-                                      (symbol->string (car irritants))))))
+    ;; The sandbox's top-level variable is named by a gensym that prints as the name.
+    (let ([name (symbol->string (car irritants))])
+      (if (hashtable-contains? %session-defined (string->symbol name))
+          (%make-steel-error 'Generic (string-append "free identifier: " name))
+          (%make-steel-error 'FreeIdentifier
+                             (string-append "Cannot reference an identifier before its definition: "
+                                            name))))))
 
 (%condition-rule! #f "attempt to apply non-procedure ~s"
   (lambda (irritants)

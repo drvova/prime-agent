@@ -18,6 +18,9 @@
 //!   read from it by the `%plist-*` procedures of `prelude/define.ss`;
 //! - `set!` becomes `%set!`, which returns the previous value as Steel's does.
 //!
+//! A top-level `(require "module")` is refused as Steel's compiler refuses
+//! a module it cannot find: none of Steel's modules exists on Chez.
+//!
 //! Everything else (`struct`, `define-values`) reaches the prelude as
 //! written. A `...` outside a macro is refused as Steel's compiler refuses
 //! it, before anything runs.
@@ -97,6 +100,13 @@ pub(crate) fn translate(source: &str) -> Result<Translated, Untranslatable> {
         .collect();
     let mut translated = Vec::with_capacity(forms.len());
     for form in &forms {
+        if let Some(module) = required_module(form) {
+            // Steel's compiler resolves a module before the cell runs; no
+            // module of Steel's exists on Chez.
+            return Err(Untranslatable::Refused(format!(
+                "Error: Generic: Unable to find builtin module: {module:?}"
+            )));
+        }
         let mut writer = Writer::default();
         writer.datum(form, Mode::Code, 0)?;
         translated.push(writer.out);
@@ -105,6 +115,23 @@ pub(crate) fn translate(source: &str) -> Result<Translated, Untranslatable> {
         forms: translated,
         names: scope::cell_names(&forms),
     })
+}
+
+/// The module a top-level `(require "module")` names.
+fn required_module(form: &Datum) -> Option<&str> {
+    let DatumKind::List {
+        items, tail: None, ..
+    } = &form.kind
+    else {
+        return None;
+    };
+    match items.as_slice() {
+        [head, module] if name_of(head) == Some("require") => match &module.kind {
+            DatumKind::String(module) => Some(module),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// The identifier a datum spells, a symbol or one of Steel's syntax words.
