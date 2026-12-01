@@ -1,0 +1,7 @@
+[[telemetry]]
+event = "agent auto refine"
+properties = [
+  "auto_refine_compact_review_count",
+  "auto_refine_turn_review_count",
+  "auto_refine_every_turn_review_count",
+]

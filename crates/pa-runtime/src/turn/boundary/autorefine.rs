@@ -1,7 +1,9 @@
-//! The compact-trigger auto-refine machine: the review gates, the durable-row
-//! surface, the requested-refinement streaming, and the disposal drain.
+//! The auto-refine machine (compaction and turn-interval triggers): the review
+//! gates, the durable-row surface, the requested-refinement streaming, and the
+//! disposal drain.
 
 use super::{json, Model, PathBuf, SessionAgentMessage, SessionEngine, TurnBoundary};
+use pa_core::session_engine::refine::AutoRefineTrigger;
 
 /// Wall-clock milliseconds (the review-cooldown stamps).
 #[expect(
@@ -156,11 +158,14 @@ impl TurnBoundary {
         self.wait_for_refinement_reports().await;
     }
 
-    /// The compact-trigger auto-refine consumption: gates first — the refine
-    /// surface, the settings, the review cooldown — then the review, and only
-    /// an approving review runs the refinement. The checkpoint preserves the
-    /// trigger through the cooldown; disposal clears it; each attempt stamps
-    /// the cooldown and resets the counter.
+    /// The auto-refine consumption: at a checkpoint, `autoRefine.turnInterval`
+    /// settled turns since the last review arm a turn review (every settled turn
+    /// under `autoRefine.everyTurn`) when nothing is armed yet; then gates first —
+    /// the refine surface, the settings (`compact` gates a compaction's review),
+    /// the review cooldown (which `everyTurn` skips for a turn review) — then the
+    /// review, and only an approving review runs the refinement. The checkpoint
+    /// preserves a trigger through the cooldown; disposal clears it; each attempt
+    /// stamps the cooldown and resets the counter.
     pub(super) fn consume_compact_auto_refine(
         &mut self,
         engine: &SessionEngine,
@@ -169,9 +174,22 @@ impl TurnBoundary {
         global_harness_dir: PathBuf,
         surface: RefineSurface,
     ) {
-        if !self.compact_auto_refine_pending {
-            return;
+        let gates = engine.session.auto_refine_gates();
+        let interval = if gates.every_turn {
+            1
+        } else {
+            gates.turn_interval
+        };
+        if self.auto_refine_pending.is_none()
+            && surface == RefineSurface::Checkpoint
+            && gates.enabled
+            && u64::from(self.assistant_turns_since_review) >= interval
+        {
+            self.auto_refine_pending = Some(AutoRefineTrigger::Turns);
         }
+        let Some(trigger) = self.auto_refine_pending else {
+            return;
+        };
         if self.refinement_reports.iter().any(|job| !job.is_finished()) {
             // Coalesce triggers while a review or requested refinement is still
             // running. The next boundary can service the retained trigger.
@@ -180,36 +198,45 @@ impl TurnBoundary {
         // Sessions without the refine surface drop the trigger
         // outright.
         if !engine.session.auto_refine_allowed() {
-            self.compact_auto_refine_pending = false;
+            self.auto_refine_pending = None;
             return;
         }
-        let gates = engine.session.auto_refine_gates();
-        if !gates.enabled || !gates.compact {
-            self.compact_auto_refine_pending = false;
+        let gated_off = match trigger {
+            AutoRefineTrigger::Compaction => !gates.compact,
+            AutoRefineTrigger::Turns => false,
+        };
+        if !gates.enabled || gated_off {
+            self.auto_refine_pending = None;
             return;
         }
-        let under_cooldown = self
-            .last_auto_refine_review_at
-            .is_some_and(|last| now_millis().saturating_sub(last) < gates.cooldown_ms);
+        let every_turn = gates.every_turn && trigger == AutoRefineTrigger::Turns;
+        let under_cooldown = !every_turn
+            && self
+                .last_auto_refine_review_at
+                .is_some_and(|last| now_millis().saturating_sub(last) < gates.cooldown_ms);
         if under_cooldown && surface == RefineSurface::Checkpoint {
-            // Preserve the compact trigger for a later boundary while
-            // the cooldown is active.
+            // Preserve the trigger for a later boundary while the cooldown
+            // is active.
             return;
         }
-        self.compact_auto_refine_pending = false;
+        self.auto_refine_pending = None;
         if under_cooldown {
             // The disposal drain clears a cooled-down trigger without a
             // review.
             return;
         }
         let turns = self.assistant_turns_since_review;
-        let pending = engine.session.start_auto_refine_after_compaction(
+        let pending = engine.session.start_auto_refine(
             model.clone(),
             api_key,
             global_harness_dir,
+            trigger,
             turns,
             0,
         );
+        if let Some(telemetry) = engine.telemetry.as_ref() {
+            telemetry.note_auto_refine_review(trigger, every_turn);
+        }
         // Stamp admission, not completion: a held review cannot start duplicates
         // at every user turn while its provider call remains in flight.
         self.last_auto_refine_review_at = Some(now_millis());

@@ -1,0 +1,1 @@
+- Automatic harness refinement now also reviews every `autoRefine.turnInterval` settled turns (25 by default), not only after a compaction, and `"autoRefine": {"everyTurn": true}` reviews after every turn (off by default: one extra model call per turn).

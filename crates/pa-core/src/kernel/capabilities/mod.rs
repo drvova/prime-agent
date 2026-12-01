@@ -36,6 +36,7 @@ pub(crate) const MANIFESTS: &[(&str, &str)] = &[
     manifest!("mcp"),
     manifest!("model"),
     manifest!("notify"),
+    manifest!("refine"),
     manifest!("resource_reload"),
     manifest!("rizin"),
     manifest!("schedule"),
