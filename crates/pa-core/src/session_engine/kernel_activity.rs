@@ -156,9 +156,9 @@ impl FactoryLaneRequest {
     }
 }
 
-/// Whether the factory lane is on: the factory is opt-in (`factory.enabled` in the shared
-/// settings file, default off), so a disabled factory surfaces no lane and its sessions' rows
-/// count no stored specs. The read is fresh on every call.
+/// Whether the factory lane is on: `factory.enabled` in the shared settings file (default on),
+/// so a factory the user turned off surfaces no lane and its sessions' rows count no stored
+/// specs. The read is fresh on every call.
 #[must_use]
 pub fn factory_lane_enabled(agent_dir: &Path) -> bool {
     crate::settings::SettingsManager::create(

@@ -1,11 +1,11 @@
-//! Headless e2e for the `/factory` command (the factory's opt-in gate):
-//! the status arm reports the disabled default, `on`/`off` persist the
+//! Headless e2e for the `/factory` command (the factory's gate):
+//! the status arm reports a disabled factory, `on`/`off` persist the
 //! gate through the settings seam (a stub seam: the write lands in
 //! memory; the persisted settings-file shape is covered by the pa-cli
 //! seam round-trip test), and a bad argument gets the usage error. The
 //! harness daemon advertises no `factory_activity` lane, so the dock
 //! mounts no factory group anywhere while it stays unadvertised (the
-//! opt-in contract's off surface). The lane-advertised battery below
+//! gate's off surface). The lane-advertised battery below
 //! drives the off guard end to end, and the page battery opens the
 //! dock's factory group into the live page and pins the picker keys'
 //! repaint contract (the input loop paints every dispatched input — the
@@ -163,7 +163,7 @@ impl MockSupervisor {
 }
 
 /// A minimal settings seam for the harness: the factory gate reads and
-/// writes through a recording cell (the opt-in default is disabled), and
+/// writes through a recording cell (the fake starts disabled), and
 /// every other getter returns its TS default with no-op writes.
 #[derive(Default)]
 struct RecordingSettings {
@@ -373,10 +373,10 @@ fn flat_text(frames: &[String]) -> String {
         .join(" ")
 }
 
-/// `/factory status` (and a bare `/factory`) report the disabled default,
+/// `/factory status` (and a bare `/factory`) report a disabled factory,
 /// and the dock never mounts a factory group while the daemon's hello
 /// advertises no `factory_activity` lane: no `⚙` segment renders anywhere
-/// (the opt-in contract's off surface).
+/// (the gate's off surface).
 #[test]
 fn factory_status_reports_the_disabled_default_without_a_factory_group() {
     let steps = vec![
@@ -390,7 +390,7 @@ fn factory_status_reports_the_disabled_default_without_a_factory_group() {
     let all = flat_text(&frames);
     assert!(
         all.contains(
-            "The factory is disabled (off by default). Run /factory on to enable it (takes effect on the next client start)."
+            "The factory is disabled. Run /factory on to enable it (takes effect on the next client start)."
         ),
         "the disabled status note rendered:\n{all}"
     );
@@ -437,7 +437,7 @@ fn factory_on_and_off_round_trip_the_gate_through_the_seam() {
     );
     assert!(
         all.contains(
-            "The factory is disabled (off by default). Run /factory on to enable it (takes effect on the next client start)."
+            "The factory is disabled. Run /factory on to enable it (takes effect on the next client start)."
         ),
         "the disabled status read back:\n{all}"
     );
@@ -529,7 +529,7 @@ fn factory_off_proceeds_once_no_runs_are_live() {
         "the off proceeded with only terminal runs:\n{all}"
     );
     assert!(
-        all.contains("The factory is disabled (off by default). Run /factory on to enable it (takes effect on the next client start)."),
+        all.contains("The factory is disabled. Run /factory on to enable it (takes effect on the next client start)."),
         "the disabled status read back:\n{all}"
     );
 }
@@ -650,7 +650,7 @@ fn factory_off_proceeds_when_the_kernel_is_not_running() {
         "the no-kernel count never blocked off:\n{all}"
     );
     assert!(
-        all.contains("The factory is disabled (off by default). Run /factory on to enable it (takes effect on the next client start)."),
+        all.contains("The factory is disabled. Run /factory on to enable it (takes effect on the next client start)."),
         "the disabled status read back:\n{all}"
     );
     assert!(

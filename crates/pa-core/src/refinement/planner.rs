@@ -877,7 +877,7 @@ mod tests {
 
     #[test]
     fn factory_edits_refuse_while_the_opt_in_is_disabled() {
-        // The opt-in gate on the apply path: while `factory.enabled` is
+        // The factory gate on the apply path: while `factory.enabled` is
         // off, a refinement cannot author or re-author factory entries —
         // the same refusal, byte for byte, the kernel-side factory
         // writers raise (`rlm.factory.require_factory_enabled`).

@@ -37,7 +37,7 @@ use super::{Bed, Client};
 /// The runtime daemon runs offline, as the old daemon did for its golden.
 const OFFLINE: &[(&str, &str)] = &[("PI_OFFLINE", "1")];
 
-/// Turns the factory lane on for the daemons `bed` starts (it is opt-in).
+/// Turns the factory lane on for the daemons `bed` starts (the user may have turned it off).
 fn factory_on(bed: &Bed) {
     std::fs::write(
         bed.agent_dir().join("settings.json"),

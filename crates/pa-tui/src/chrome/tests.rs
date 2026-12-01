@@ -732,7 +732,7 @@ fn dock_goal_group_unmounts_with_its_row() {
     );
 }
 
-/// The factory group is the lane's opt-in surface: an unadvertised
+/// The factory group is the lane's gated surface: an unadvertised
 /// `factory_activity` lane mounts no factory group anywhere — no row
 /// segment, no traversal, no click region (the factory's default-off
 /// gate; the dock's factory group renders exactly while the daemon

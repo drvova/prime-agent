@@ -448,7 +448,7 @@ mod tests {
         assert!(store.restores.lock().unwrap().is_empty());
     }
 
-    /// Off by default, nobody to ask, or an id this session never took: nothing is restored.
+    /// Turned off, nobody to ask, or an id this session never took: nothing is restored.
     #[tokio::test]
     async fn restore_refuses_without_the_setting_a_user_or_its_own_checkpoint() {
         let (handlers, store, _) = setup(false, None);

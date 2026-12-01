@@ -153,7 +153,7 @@ impl SessionUi {
             factory_runs,
             factory_counts: crate::factory_view::FactoryRunCounts::of(&runs),
             // The group renders exactly while the daemon advertises the
-            // lane: the factory's opt-in gate (a daemon without the
+            // lane: the factory's gate (a daemon without the
             // factory lane never mounts the group).
             factory_group: self.factory_activity_supported(),
             goal_label,

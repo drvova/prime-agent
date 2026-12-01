@@ -133,13 +133,13 @@ pub fn get_harness_state_path(harness_state_dir: &Path) -> PathBuf {
     harness_state_dir.join("harness_state.json")
 }
 
-/// The settings file the factory opt-in gate reads: the agent dir's
+/// The settings file the factory gate reads: the agent dir's
 /// settings.json, the same document the kernel-side gate resolves through
 /// `PRIME_AGENT_CODING_AGENT_DIR` (the host exports the session's agent
 /// dir to the kernel, so both sides read one setting).
 pub const FACTORY_SETTINGS_FILE_NAME: &str = "settings.json";
 
-/// The one refusal every gated factory surface raises while the opt-in is
+/// The one refusal every gated factory surface raises while the setting is
 /// off, from the harness store's writers and the kernel's factory functions
 /// alike.
 pub const FACTORY_DISABLED_MESSAGE: &str = "the factory is disabled; run /factory on to enable it";
