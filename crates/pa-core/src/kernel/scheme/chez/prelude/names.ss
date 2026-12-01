@@ -14,7 +14,7 @@
       (let ([name (string->symbol (car entry))] [text (cdr entry)])
         (hashtable-set! %steel-names name #t)
         (when text
-          (let ([value (guard (c [#t #f]) (eval name))])
+          (let ([value (guard (c [#t #f]) (%chez-eval name))])
             (when (procedure? value)
               (%procedure-name! value text))))))
     entries))

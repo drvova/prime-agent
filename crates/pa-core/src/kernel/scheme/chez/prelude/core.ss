@@ -20,6 +20,8 @@
 (define %chez-display display)
 (define %chez-write write)
 (define %chez-error error)
+;; Chez's `eval`: Steel's (checks.ss) refuses code nested past the kernel's depth first.
+(define %chez-eval eval)
 
 ;; Steel's void: a value, not a procedure (`(void)` is an application of a non-procedure).
 (define %void (if #f #f))
@@ -53,7 +55,7 @@
                   (equal? (condition-message c) "variable ~:s is not bound"))
              'unbound]
             [#t 'syntax])
-    (eval name)
+    (%chez-eval name)
     'value))
 
 ;; Whether a cell may reference `name`: bound, and not one of Chez's own names that Steel
@@ -114,7 +116,7 @@
               (string->utf8 (string-append "V" (%print last 'write))))
           (loop (cdr forms)
                 (%chez-call-with-values
-                  (lambda () (eval (%cell-form (car forms))))
+                  (lambda () (%chez-eval (%cell-form (car forms))))
                   (case-lambda
                     [() last]
                     [(value . _) (if (%void? value) last value)])))))))

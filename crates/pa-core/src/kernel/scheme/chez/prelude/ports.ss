@@ -140,7 +140,29 @@
 (define (write-bytevector bytes . port) (put-bytevector (%output-of "write-bytevector" port) bytes))
 (define write-bytes write-bytevector)
 
-(define (read . port) (%chez-read (%input-of "read" port)))
+;; Steel reads source text with its reader, which the kernel's guard keeps from text nested
+;; past `%source-depth` (limits.rs `Check::Source`); Chez's reader takes it whole, and the
+;; datum is refused instead.
+(define (read . port)
+  (let ([datum (%chez-read (%input-of "read" port))])
+    (when (%nests-deeper-than? datum %source-depth)
+      (%code-too-deep
+        ": build a deeply nested value with a loop instead of writing it out"))
+    datum))
+
+;; ports.scm `read-bytes` (`#%read-bytes`): up to `amount` bytes of the port, or the eof
+;; object when it has none; the count is guarded as Steel's (limits.rs `Check::Size`).
+(define (read-bytes amount . port)
+  (%guard-count amount)
+  (%check-int "read-bytes" amount)
+  (let ([in (%input-of "read-bytes" port)])
+    (let loop ([left amount] [bytes '()])
+      (let ([byte (if (= left 0) (eof-object) (get-u8 in))])
+        (if (eof-object? byte)
+            (if (null? bytes) byte (u8-list->bytevector (%chez-reverse bytes)))
+            (loop (- left 1) (%chez-cons byte bytes)))))))
+
+(define read-bytevector read-bytes)
 
 (define (read-u8 . port) (get-u8 (%input-of "read-u8" port)))
 (define (peek-u8 . port) (lookahead-u8 (%input-of "peek-u8" port)))

@@ -65,7 +65,7 @@ emit-expanded ; module system and expander entry points: need the Steel front en
 empty-channel-object? ; threads, channels and locks: a cell has one thread
 enumerate ; the macro engine's own helpers, reachable in macro bodies only
 eval! ; module system and expander entry points: need the Steel front end inside the sandbox (Phase 3)
-eval-string ; module system and expander entry points: need the Steel front end inside the sandbox (Phase 3)
+eval-string ; defined by the session kernel (kernel.ss), which reaches the Steel front end in the host
 expand! ; module system and expander entry points: need the Steel front end inside the sandbox (Phase 3)
 function-arity ; Steel-specific objects (arity objects, struct type descriptors, list nodes, chrono formats): not yet provided
 gensym ; the macro engine's own helpers, reachable in macro bodies only
@@ -109,10 +109,8 @@ or/c ; contracts: Steel's contract system, not ported
 parse-def-syntax ; the macro engine's own helpers, reachable in macro bodies only
 port->bytes ; binary reads of a port: not yet provided
 read! ; the macro engine's own helpers, reachable in macro bodies only
-read-bytes ; binary reads of a port: not yet provided
 read-bytes! ; binary reads of a port: not yet provided
 read-bytes-into-buf ; binary reads of a port: not yet provided
-read-bytevector ; binary reads of a port: not yet provided
 read-bytevector! ; binary reads of a port: not yet provided
 read-impl ; the macro engine's own helpers, reachable in macro bodies only
 read-port-to-bytes ; binary reads of a port: not yet provided

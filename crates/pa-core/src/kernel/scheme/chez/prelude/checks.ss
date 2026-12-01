@@ -90,6 +90,35 @@
                         ", the most elements the kernel builds in one call: build it in pieces, "
                         "or keep the data in a file"))])))
 
+;; The kernel's depth guard for code (limits.rs `SOURCE_DEPTH`, `Check::Code`): code a cell
+;; reads or evaluates nests at most this deep. A shared or cyclic part is walked once.
+(define %source-depth 1000)
+
+(define (%nests-deeper-than? value levels)
+  (let ([seen (make-eq-hashtable)])
+    (let walk ([value value] [levels levels])
+      (cond
+        [(pair? value)
+         (or (= levels 0)
+             (let loop ([items value])
+               (and (pair? items)
+                    (not (hashtable-contains? seen items))
+                    (begin
+                      (hashtable-set! seen items #t)
+                      (or (walk (car items) (- levels 1)) (loop (cdr items)))))))]
+        [(vector? value)
+         (or (= levels 0)
+             (exists (lambda (item) (walk item (- levels 1))) (vector->list value)))]
+        [else #f]))))
+
+(define (%code-too-deep suffix)
+  (%raise-generic (string-append "the code is nested deeper than " (%count %source-depth)
+                                 " levels, which the kernel does not compile" suffix)))
+
+;; Steel's `eval`, behind the guard as `limits.rs` puts it.
+(define (eval expression)
+  (when (%nests-deeper-than? expression %source-depth) (%code-too-deep ""))
+  (%chez-eval expression))
 
 ;; The texts joined by `separator`.
 (define (%join texts separator)

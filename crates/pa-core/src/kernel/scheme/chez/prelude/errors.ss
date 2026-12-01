@@ -157,7 +157,7 @@
            (let* ([head (car call)]
                   [given (length (cdr call))]
                   [procedure (cond
-                               [(symbol? head) (guard (c [#t #f]) (eval head))]
+                               [(symbol? head) (guard (c [#t #f]) (%chez-eval head))]
                                [(and (pair? head) (eq? (car head) 'lambda)) 'lambda]
                                [else #f])])
              (%arity-error procedure given (and (pair? head) (eq? (car head) 'lambda) head)))))))

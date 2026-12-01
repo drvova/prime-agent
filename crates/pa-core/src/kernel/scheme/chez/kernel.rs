@@ -71,6 +71,13 @@ impl ChezEngine {
     /// Chez could not build it.
     fn new(activation: &Activation) -> anyhow::Result<Self> {
         let primitives: Primitives = Arc::default();
+        primitives
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(
+                "%translate-source".to_string(),
+                (Arity::Exactly(1), Arc::new(translate_source)),
+            );
         let table = Arc::clone(&primitives);
         let call = HostFunction::new("%primitive-call", move |request| {
             Ok(dispatch(&table, request))
@@ -322,6 +329,49 @@ impl KernelEngine for ChezEngine {
             Some(error) => Err(error),
             None => Ok(ran.result),
         }
+    }
+}
+
+/// `(%translate-source source)` for `eval-string` (`kernel.ss`): the source
+/// as the cell protocol takes it (its forms as Chez text, the names it
+/// defines, its macros, its references with the heads around each), or the
+/// kind and message of the error Steel's reader or compiler refuses it with.
+fn translate_source(arguments: &Arguments) -> Result<Reply, String> {
+    let source = arguments.text(0)?;
+    let refused = |kind: &str, message: String| {
+        Ok(Reply::Data(
+            serde_json::json!({"kind": kind, "message": message}),
+            Shape::Tool,
+        ))
+    };
+    if let Some(refusal) = crate::kernel::scheme::limits::source_refusal(source) {
+        return refused("Generic", refusal);
+    }
+    match super::translate(source) {
+        Ok(translated) => Ok(Reply::Data(
+            serde_json::json!({
+                "forms": translated.forms,
+                "defines": translated.names.defines,
+                "macros": translated.names.macros,
+                "references": translated.names.references.iter().map(|reference| {
+                    std::iter::once(&reference.name)
+                        .chain(&reference.heads)
+                        .collect::<Vec<_>>()
+                }).collect::<Vec<_>>(),
+            }),
+            Shape::Tool,
+        )),
+        Err(Untranslatable::Read(error)) => refused("Parse", error.to_string()),
+        Err(Untranslatable::Refused(error)) => {
+            // Rendered as `Error: <Kind>: <message>`.
+            let rendered = error.strip_prefix("Error: ").unwrap_or(&error);
+            let (kind, message) = rendered.split_once(": ").unwrap_or(("Generic", rendered));
+            refused(kind, message.to_string())
+        }
+        Err(Untranslatable::TooDeep) => refused(
+            "Generic",
+            "the code is nested too deep for the kernel to compile".to_string(),
+        ),
     }
 }
 

@@ -116,3 +116,33 @@
 
 (define (%close-builtins! names)
   (%chez-for-each (lambda (name) (hashtable-set! %steel-names name #t)) names))
+
+;; ---------------------------------------------------------------------------------------------
+;; `eval-string`: Steel's front end runs in the host (`%translate-source`, kernel.rs), which
+;; answers the source as the cell protocol takes it, or the error Steel's reader or compiler
+;; refuses it with. The forms then run as a cell's do, in the running cell.
+
+(define %translate-source (%primitive "%translate-source"))
+
+(define (%symbols names) (%chez-map string->symbol names))
+
+(define (eval-string source)
+  (let ([cell (%translate-source source)])
+    (if (hash-contains? cell 'kind)
+        (%steel-raise (string->symbol (hash-ref cell 'kind)) (hash-ref cell 'message))
+        (let* ([defines (%symbols (hash-ref cell 'defines))]
+               [macros (%symbols (hash-ref cell 'macros))]
+               [free (%first-free (%chez-map %symbols (hash-ref cell 'references)) defines macros)])
+          (when free (%raise-free-identifier free))
+          (%chez-for-each (lambda (name) (hashtable-set! %session-macros name #t)) macros)
+          (%chez-for-each (lambda (name) (hashtable-set! %session-defined name #t)) defines)
+          (let loop ([forms (hash-ref cell 'forms)] [last %void])
+            (if (null? forms)
+                last
+                (loop (cdr forms)
+                      (%chez-call-with-values
+                        (lambda ()
+                          (%chez-eval (%cell-form (%chez-read (%chez-open-input-string (car forms))))))
+                        (case-lambda
+                          [() last]
+                          [(value . _) (if (%void? value) last value)])))))))))
