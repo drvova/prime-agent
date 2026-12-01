@@ -759,3 +759,187 @@
 {"sequence":"2b/json/5","index":9,"steel":{"result":null,"output":"","error_output":"","error":"Error: Generic: type not serializable"}}
 {"sequence":"2b/json/5","index":10,"steel":{"result":"\"1e+300\"","output":"","error_output":"","error":null}}
 {"sequence":"2b/json/5","index":11,"steel":{"result":null,"output":"","error_output":"","error":"Error: Generic: type not serializable"}}
+{"sequence":"2c/tier1/1","index":0,"steel":{"result":"1","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier1/1","index":1,"steel":{"result":null,"output":"","error_output":"","error":"Error: Generic: first resulted in an error - empty list"}}
+{"sequence":"2c/tier1/1","index":2,"steel":{"result":"(2 3)","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier1/1","index":3,"steel":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: rest expects a list"}}
+{"sequence":"2c/tier1/1","index":4,"steel":{"result":"3","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier1/1","index":5,"steel":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: last: Cannot convert steel value: \"abc\" to steel list"}}
+{"sequence":"2c/tier1/1","index":6,"steel":{"result":"(1 2)","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier1/1","index":7,"steel":{"result":null,"output":"","error_output":"","error":"Error: Generic: take expects a positive integer"}}
+{"sequence":"2c/tier1/1","index":8,"steel":{"result":"(2 3)","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier1/1","index":9,"steel":{"result":null,"output":"","error_output":"","error":"Error: Generic: cdr expects a non empty list"}}
+{"sequence":"2c/tier1/1","index":10,"steel":{"result":"(0 1 2)","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier1/1","index":11,"steel":{"result":"(2 3 4)","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier1/2","index":0,"steel":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: range expects integer, got x"}}
+{"sequence":"2c/tier1/2","index":1,"steel":{"result":null,"output":"","error_output":"","error":"Error: Generic: the count is negative: a builtin that builds by a count takes zero or more"}}
+{"sequence":"2c/tier1/2","index":2,"steel":{"result":"(3 2 1)","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier1/2","index":3,"steel":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: car expected a list or pair, found: 5"}}
+{"sequence":"2c/tier1/2","index":4,"steel":{"result":"(1 3 5)","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier1/2","index":5,"steel":{"result":null,"output":"","error_output":"","error":"Error: BadSyntax: Function application not a procedure or function type not supported: 5"}}
+{"sequence":"2c/tier1/2","index":6,"steel":{"result":"(1 2 3)","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier1/2","index":7,"steel":{"result":"((0 . a) (0 . d) (1 . b) (1 . c))","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier1/2","index":8,"steel":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: #%list-sort: Cannot convert steel value: x to steel list"}}
+{"sequence":"2c/tier1/2","index":9,"steel":{"result":"b","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier1/2","index":10,"steel":{"result":null,"output":"","error_output":"","error":"Error: Generic: out of bounds index in list-ref - list length: 3, index: 5"}}
+{"sequence":"2c/tier1/2","index":11,"steel":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: list-ref: Expected number, found: x"}}
+{"sequence":"2c/tier1/3","index":0,"steel":{"result":"(1 2 3 4)","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier1/3","index":1,"steel":{"result":"(1 . 2)","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier1/3","index":2,"steel":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: append expects a list, found: 1"}}
+{"sequence":"2c/tier1/3","index":3,"steel":{"result":"(3 2 1)","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier1/3","index":4,"steel":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: reverse expects a list, found: x"}}
+{"sequence":"2c/tier1/3","index":5,"steel":{"result":"(2 3)","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier1/3","index":6,"steel":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: member: Cannot convert steel value: 5 to steel list"}}
+{"sequence":"2c/tier1/3","index":7,"steel":{"result":"(\"b\" . 2)","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier1/3","index":8,"steel":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: car expected a list or pair, found: 5"}}
+{"sequence":"2c/tier1/3","index":9,"steel":{"result":"10","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier1/3","index":10,"steel":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: apply expects a list, found: 1"}}
+{"sequence":"2c/tier1/3","index":11,"steel":{"result":"(11 22)","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier1/4","index":0,"steel":{"result":null,"output":"","error_output":"","error":"Error: BadSyntax: Function application not a procedure or function type not supported: 5"}}
+{"sequence":"2c/tier1/4","index":1,"steel":{"result":null,"output":"1ab","error_output":"","error":null}}
+{"sequence":"2c/tier1/4","index":2,"steel":{"result":null,"output":"","error_output":"","error":"Error: Generic:  for-each expected a list, found:  5"}}
+{"sequence":"2c/tier1/4","index":3,"steel":{"result":"3","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier1/4","index":4,"steel":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: length: Cannot convert steel value: (1 . 2) to steel list"}}
+{"sequence":"2c/tier1/4","index":5,"steel":{"result":"\"a, b, c\"","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier1/4","index":6,"steel":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: string-join: expected a list of strings"}}
+{"sequence":"2c/tier1/4","index":7,"steel":{"result":"(\"a\" \"b\" \"\" \"c\")","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier1/4","index":8,"steel":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: split-many: Cannot convert steel value: x to steel string"}}
+{"sequence":"2c/tier1/4","index":9,"steel":{"result":"(\"a\" \"b\" \"c\")","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier1/4","index":10,"steel":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: split-whitespace: Cannot convert steel value: 5 to steel string"}}
+{"sequence":"2c/tier1/4","index":11,"steel":{"result":"\"padded\"","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier1/5","index":0,"steel":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: trim: Cannot convert steel value: x to steel string"}}
+{"sequence":"2c/tier1/5","index":1,"steel":{"result":"\"el\"","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier1/5","index":2,"steel":{"result":null,"output":"","error_output":"","error":"Error: Generic: substring: left bound must be less than or equal to the right bound: left: 3, right: 1"}}
+{"sequence":"2c/tier1/5","index":3,"steel":{"result":"\"él\"","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier1/5","index":4,"steel":{"result":"5","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier1/5","index":5,"steel":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: string-length: Cannot convert steel value: x to steel string"}}
+{"sequence":"2c/tier1/5","index":6,"steel":{"result":"#true","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier1/5","index":7,"steel":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: string-contains?: Cannot convert steel value: x to steel string"}}
+{"sequence":"2c/tier1/5","index":8,"steel":{"result":"#true","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier1/5","index":9,"steel":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: starts-with?: Cannot convert steel value: 5 to steel string"}}
+{"sequence":"2c/tier1/5","index":10,"steel":{"result":"#true","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier1/5","index":11,"steel":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: ends-with?: Cannot convert steel value: 5 to steel string"}}
+{"sequence":"2c/tier1/6","index":0,"steel":{"result":"\"a/b/c\"","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier1/6","index":1,"steel":{"result":"\"-a-b-c-\"","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier1/6","index":2,"steel":{"result":"42","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier1/6","index":3,"steel":{"result":"1000","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier1/6","index":4,"steel":{"result":"#false","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier1/6","index":5,"steel":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: string->number: Cannot convert steel value: x to steel string"}}
+{"sequence":"2c/tier1/6","index":6,"steel":{"result":"\"ff\"","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier1/6","index":7,"steel":{"result":"\"1.5\"","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier1/6","index":8,"steel":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: number->string expects a number type, found: x"}}
+{"sequence":"2c/tier1/6","index":9,"steel":{"result":null,"output":"","error_output":"","error":"Error: ContractViolation: radix value given to string->number must be between 2 and 16, found: 1"}}
+{"sequence":"2c/tier1/6","index":10,"steel":{"result":"\"STRASSE\"","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier1/6","index":11,"steel":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: string-upcase: Cannot convert steel value: x to steel string"}}
+{"sequence":"2c/tier1/7","index":0,"steel":{"result":"\"1 a b (1 \\\"x\\\")\"","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier1/7","index":1,"steel":{"result":"\"\"","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier1/7","index":2,"steel":{"result":"\"abc\"","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier1/7","index":3,"steel":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: Cannot convert steel value: 5 to steel string"}}
+{"sequence":"2c/tier1/7","index":4,"steel":{"result":"3","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier1/7","index":5,"steel":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: truncate-quotient only supports integers"}}
+{"sequence":"2c/tier1/7","index":6,"steel":{"result":null,"output":"","error_output":"","error":"Error: Generic: truncate-quotient: division by zero"}}
+{"sequence":"2c/tier1/7","index":7,"steel":{"result":"0.3333333333333333","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier1/7","index":8,"steel":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: exact->inexact expects a number type, found: x"}}
+{"sequence":"2c/tier1/7","index":9,"steel":{"result":"5/2","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier1/7","index":10,"steel":{"result":null,"output":"","error_output":"","error":"Error: ConversionError: no exact representation for inf"}}
+{"sequence":"2c/tier1/7","index":11,"steel":{"result":"2.0","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier1/8","index":0,"steel":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: round expects a real number, found: x"}}
+{"sequence":"2c/tier1/8","index":1,"steel":{"result":"#true","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier1/8","index":2,"steel":{"result":null,"output":"","error_output":"","error":"Error: ArityMismatch: current-inexact-milliseconds expected 0 arguments, got 1"}}
+{"sequence":"2c/tier1/8","index":3,"steel":{"result":null,"output":"","error_output":"","error":null}}
+{"sequence":"2c/tier1/8","index":4,"steel":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: time/sleep-ms takes a count of milliseconds"}}
+{"sequence":"2c/tier1/8","index":5,"steel":{"result":"42","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier1/8","index":6,"steel":{"result":null,"output":"","error_output":"","error":"Error: ArityMismatch: function expected 1 arguments, found 0"}}
+{"sequence":"2c/tier1/8","index":7,"steel":{"result":"#true","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier1/8","index":8,"steel":{"result":null,"output":"","error_output":"","error":"Error: ArityMismatch: void? expected 1 arguments, got 2"}}
+{"sequence":"2c/tier1/8","index":9,"steel":{"result":"#true","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier1/8","index":10,"steel":{"result":"#false","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier1/8","index":11,"steel":{"result":"0.0","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier1/9","index":0,"steel":{"result":"(0.0 -0.0)","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier2/1","index":0,"steel":{"result":"2","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier2/1","index":1,"steel":{"result":null,"output":"","error_output":"","error":"Error: Generic: second: index out of bounds - list did not have an element in the second position: [1]"}}
+{"sequence":"2c/tier2/1","index":2,"steel":{"result":"3","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier2/1","index":3,"steel":{"result":"(3)","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier2/1","index":4,"steel":{"result":null,"output":"","error_output":"","error":"Error: Generic: list-tail expects at least 18446744073709551615\n                    elements in the list, found: 2"}}
+{"sequence":"2c/tier2/1","index":5,"steel":{"result":"#false","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier2/1","index":6,"steel":{"result":"(1 2 3 4)","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier2/1","index":7,"steel":{"result":"(1 2 3)","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier2/1","index":8,"steel":{"result":"(2 3)","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier2/1","index":9,"steel":{"result":"4","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier2/1","index":10,"steel":{"result":"(1 2 3)","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier2/1","index":11,"steel":{"result":"#true","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier2/2","index":0,"steel":{"result":"#true","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier2/2","index":1,"steel":{"result":"#true","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier2/2","index":2,"steel":{"result":"(\"k\" \"v=w\")","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier2/2","index":3,"steel":{"result":"\"xxa\"","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier2/2","index":4,"steel":{"result":"(#\\é #\\l)","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier2/2","index":5,"steel":{"result":"-42","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier2/2","index":6,"steel":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: could not convert number to integer"}}
+{"sequence":"2c/tier2/2","index":7,"steel":{"result":"\"zzz\"","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier2/2","index":8,"steel":{"result":null,"output":"","error_output":"","error":"Error: Generic: the count is negative: a builtin that builds by a count takes zero or more"}}
+{"sequence":"2c/tier2/2","index":9,"steel":{"result":"\"abc\"","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier2/2","index":10,"steel":{"result":"#true","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier2/2","index":11,"steel":{"result":"#false","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier2/3","index":0,"steel":{"result":"#\\λ","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier2/3","index":1,"steel":{"result":null,"output":"","error_output":"","error":"Error: ConversionError: integer 55296 is out of range for a character"}}
+{"sequence":"2c/tier2/3","index":2,"steel":{"result":"#true","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier2/3","index":3,"steel":{"result":null,"output":"","error_output":"","error":"Error: ArityMismatch: expected at least one argument"}}
+{"sequence":"2c/tier2/3","index":4,"steel":{"result":"#true","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier2/3","index":5,"steel":{"result":"ab","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier2/3","index":6,"steel":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: concat-symbol expected only symbols, found [\"a\"]"}}
+{"sequence":"2c/tier2/3","index":7,"steel":{"result":"1","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier2/3","index":8,"steel":{"result":"(3 1)","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier2/3","index":9,"steel":{"result":"(4 1)","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier2/3","index":10,"steel":{"result":"1267650600228229401496703205376","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier2/3","index":11,"steel":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: expt expected two numbers but found x and 2"}}
+{"sequence":"2c/tier2/4","index":0,"steel":{"result":"2.0","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier2/4","index":1,"steel":{"result":null,"output":"","error_output":"","error":"Error: Generic: log: division by zero (log 0 2.718281828459045)"}}
+{"sequence":"2c/tier2/4","index":2,"steel":{"result":"1","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier2/4","index":3,"steel":{"result":"0.0","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier2/4","index":4,"steel":{"result":"0+2i","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier2/4","index":5,"steel":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: abs expects a real number, found: x"}}
+{"sequence":"2c/tier2/4","index":6,"steel":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: even? requires an integer, found: 'x"}}
+{"sequence":"2c/tier2/4","index":7,"steel":{"result":"8","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier2/4","index":8,"steel":{"result":"1024","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier2/4","index":9,"steel":{"result":null,"output":"","error_output":"","error":"Error: ArityMismatch: = expected 2 arguments, got 3"}}
+{"sequence":"2c/tier2/4","index":10,"steel":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: expected real numbers, found: x"}}
+{"sequence":"2c/tier2/4","index":11,"steel":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: + expects a number, found: 'x"}}
+{"sequence":"2c/tier2/5","index":0,"steel":{"result":"#(1 2 3)","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier2/5","index":1,"steel":{"result":null,"output":"","error_output":"","error":"Error: Generic: index out of bounds, index given: 5, length of vector: 2"}}
+{"sequence":"2c/tier2/5","index":2,"steel":{"result":null,"output":"","error_output":"","error":"Error: Generic: Index out of bounds - attempted to access index: 5 with length: 2"}}
+{"sequence":"2c/tier2/5","index":3,"steel":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: vector-set!: Cannot convert steel value: #(1 2) to steel mutable vector"}}
+{"sequence":"2c/tier2/5","index":4,"steel":{"result":"#true","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier2/5","index":5,"steel":{"result":"#true","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier2/5","index":6,"steel":{"result":"(2 3)","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier2/5","index":7,"steel":{"result":"#(a a)","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier2/5","index":8,"steel":{"result":"#(1 2 3)","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier2/5","index":9,"steel":{"result":"#(1 2 3)","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier2/5","index":10,"steel":{"result":"#u8(#x01 #x02 #xFF)","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier2/5","index":11,"steel":{"result":null,"output":"","error_output":"","error":"Error: ConversionError: Unable to convert isize to u8: 300"}}
+{"sequence":"2c/tier2/6","index":0,"steel":{"result":"\"hi\"","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier2/6","index":1,"steel":{"result":null,"output":"","error_output":"","error":"Error: ConversionError: bytevector contains malformed UTF-8"}}
+{"sequence":"2c/tier2/6","index":2,"steel":{"result":null,"output":"","error_output":"","error":"Error: Generic: index out of bounds: index: 5 of byte vector [1]"}}
+{"sequence":"2c/tier2/6","index":3,"steel":{"result":"\"abc\"","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier2/6","index":4,"steel":{"result":"(\"ab\" #\\c)","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier2/6","index":5,"steel":{"result":"(eof)","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier2/6","index":6,"steel":{"result":"#<input-port:string>","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier2/6","index":7,"steel":{"result":"(Some 5)","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier2/6","index":8,"steel":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: Some expected a struct and an int, found: 5 and 0"}}
+{"sequence":"2c/tier2/6","index":9,"steel":{"result":"#true","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier2/6","index":10,"steel":{"result":null,"output":"","error_output":"","error":"Error: ArityMismatch: None expected 0 arguments, found 1"}}
+{"sequence":"2c/tier2/6","index":11,"steel":{"result":"1","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier2/7","index":0,"steel":{"result":"(20 40)","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier2/7","index":1,"steel":{"result":"((0 1) (1 2) (2 3))","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier2/7","index":2,"steel":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: transduce requires that the last argument be a reducer, found: 5"}}
+{"sequence":"2c/tier2/7","index":3,"steel":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: duration->millis: Type Mismatch: Type of SteelVal: 'x did not match the given type, expecting opaque struct: core::time::Duration"}}
+{"sequence":"2c/tier2/7","index":4,"steel":{"result":"#<std::time::Instant>","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier2/7","index":5,"steel":{"result":"\"linux\"","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier2/7","index":6,"steel":{"result":"\"car\"","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier2/7","index":7,"steel":{"result":"\"'(1 \\\"a\\\")\"","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier2/7","index":8,"steel":{"result":"\" boom\"","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier2/7","index":9,"steel":{"result":"2","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier2/7","index":10,"steel":{"result":null,"output":"","error_output":"","error":"Error: Generic: Key not found: #:c"}}
+{"sequence":"2c/tier2/7","index":11,"steel":{"result":"#true","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier2/8","index":0,"steel":{"result":"#false","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier2/8","index":1,"steel":{"result":null,"output":"","error_output":"","error":"Error: ArityMismatch: make_mutable_box expects exactly 1 arguments, found: 2"}}
+{"sequence":"2c/tier2/8","index":2,"steel":{"result":null,"output":"","error_output":"","error":"Error: BadSyntax: Function application not a procedure or function type not supported: 1"}}
