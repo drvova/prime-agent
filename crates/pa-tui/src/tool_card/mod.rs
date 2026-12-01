@@ -113,10 +113,31 @@ pub fn working_icon(frame: usize) -> &'static str {
     crate::chat::working_icon_frame(frame)
 }
 
+/// The levels a cell card's own collapsible blocks follow: each is the conversation level,
+/// flipped by a click on that block's header (`AgentView::block_levels`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BlockLevels {
+    /// The edit diffs' level: expanded where `edit_diffs_expanded`.
+    pub diffs: Detail,
+    /// The MCP text results' level: expanded where `edit_diffs_expanded`, as the diffs are.
+    pub mcp_texts: Detail,
+}
+
+impl BlockLevels {
+    /// Every block at `level` (no click flipped any).
+    #[must_use]
+    pub fn at(level: Detail) -> Self {
+        Self {
+            diffs: level,
+            mcp_texts: level,
+        }
+    }
+}
+
 /// Render one tool-call card through its tool shell. `detail` is the card's own level (a click
 /// flips it); `level` is the conversation level, which the python card's sent agent messages
-/// follow; `diff_level` is the level its edit diffs follow (the conversation level, flipped by a
-/// click on the diffs' header). `show_images` (the `terminal.showImages` setting) renders
+/// follow; `blocks` are the levels its own collapsible blocks follow (each the conversation
+/// level, flipped by a click on that block's header). `show_images` (the `terminal.showImages` setting) renders
 /// metadata rows or `[Image: ...]` placeholders.
 #[must_use]
 #[expect(
@@ -128,7 +149,7 @@ pub fn render_tool_card(
     frame: usize,
     detail: Detail,
     level: Detail,
-    diff_level: Detail,
+    blocks: BlockLevels,
     theme: &Theme,
     width: usize,
     show_images: bool,
@@ -139,7 +160,7 @@ pub fn render_tool_card(
             frame,
             detail,
             level,
-            diff_level,
+            blocks,
             theme,
             width,
             show_images,
@@ -413,7 +434,7 @@ pub(crate) fn count_tool_card(
     frame: usize,
     detail: Detail,
     level: Detail,
-    diff_level: Detail,
+    blocks: BlockLevels,
     theme: &Theme,
     width: usize,
     show_images: bool,
@@ -424,7 +445,7 @@ pub(crate) fn count_tool_card(
             frame,
             detail,
             level,
-            diff_level,
+            blocks,
             theme,
             width,
             show_images,

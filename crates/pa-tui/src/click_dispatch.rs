@@ -58,6 +58,7 @@ impl SessionUi {
                 match block {
                     crate::fold::FoldBlock::Thinking(_) => self.block_toggles.thinking += 1,
                     crate::fold::FoldBlock::Diffs => self.block_toggles.diff += 1,
+                    crate::fold::FoldBlock::McpTexts => self.block_toggles.mcp_text += 1,
                 }
                 view.toggle_block(entry, block);
                 self.dirty = true;

@@ -24,7 +24,16 @@ fn cell_card(code: &str, details: Value, is_error: bool, partial: bool) -> ToolC
 
 /// Render a card whose own detail matches the conversation level, with images shown.
 fn render_card(card: &ToolCallCard, detail: Detail) -> Vec<Line> {
-    render(card, 0, detail, detail, detail, &theme(), 100, true)
+    render(
+        card,
+        0,
+        detail,
+        detail,
+        crate::tool_card::BlockLevels::at(detail),
+        &theme(),
+        100,
+        true,
+    )
 }
 
 fn text_of(line: &Line) -> String {
@@ -268,7 +277,7 @@ fn running_cell_summary_ticks_live_elapsed() {
         0,
         Detail::Overview,
         Detail::Overview,
-        Detail::Overview,
+        crate::tool_card::BlockLevels::at(Detail::Overview),
         &theme(),
         100,
         true,
@@ -306,7 +315,7 @@ fn running_cell_long_preview_keeps_live_duration_visible() {
         0,
         Detail::Overview,
         Detail::Overview,
-        Detail::Overview,
+        crate::tool_card::BlockLevels::at(Detail::Overview),
         &theme(),
         80,
         true,
@@ -370,7 +379,7 @@ fn aborted_cell_never_renders_done_from_a_stale_exit_code() {
         0,
         Detail::Overview,
         Detail::Overview,
-        Detail::Overview,
+        crate::tool_card::BlockLevels::at(Detail::Overview),
         &theme(),
         100,
         true,
@@ -438,7 +447,7 @@ fn hidden_image_counts_stay_hidden_with_no_rows() {
         0,
         Detail::All,
         Detail::All,
-        Detail::All,
+        crate::tool_card::BlockLevels::at(Detail::All),
         &theme(),
         100,
         false,
@@ -530,7 +539,7 @@ fn transcript_reads_render_one_summary_row_below_the_summary() {
             0,
             Detail::Overview,
             Detail::Overview,
-            Detail::Overview,
+            crate::tool_card::BlockLevels::at(Detail::Overview),
             &theme(),
             100,
             true,
@@ -544,8 +553,27 @@ fn transcript_reads_render_one_summary_row_below_the_summary() {
         );
         for detail in [Detail::Overview, Detail::All] {
             assert_eq!(
-                count(&card, 0, detail, detail, detail, &theme(), 100, true),
-                render(&card, 0, detail, detail, detail, &theme(), 100, true).len(),
+                count(
+                    &card,
+                    0,
+                    detail,
+                    detail,
+                    crate::tool_card::BlockLevels::at(detail),
+                    &theme(),
+                    100,
+                    true
+                ),
+                render(
+                    &card,
+                    0,
+                    detail,
+                    detail,
+                    crate::tool_card::BlockLevels::at(detail),
+                    &theme(),
+                    100,
+                    true
+                )
+                .len(),
                 "the row count matches the painted rows"
             );
         }
@@ -580,10 +608,19 @@ fn a_todo_change_renders_one_row_on_the_cell_card() {
             false,
         );
         for detail in [Detail::Overview, Detail::All] {
-            let rows: Vec<String> = render(&card, 0, detail, detail, detail, &theme(), 100, true)
-                .iter()
-                .map(text_of)
-                .collect();
+            let rows: Vec<String> = render(
+                &card,
+                0,
+                detail,
+                detail,
+                crate::tool_card::BlockLevels::at(detail),
+                &theme(),
+                100,
+                true,
+            )
+            .iter()
+            .map(text_of)
+            .collect();
             let row = format!(" \u{2630} todos \u{b7} {summary}");
             if detail == Detail::Overview {
                 assert_eq!(rows[1..], [row]);
@@ -591,7 +628,16 @@ fn a_todo_change_renders_one_row_on_the_cell_card() {
                 assert!(rows.contains(&row), "{rows:?}");
             }
             assert_eq!(
-                count(&card, 0, detail, detail, detail, &theme(), 100, true),
+                count(
+                    &card,
+                    0,
+                    detail,
+                    detail,
+                    crate::tool_card::BlockLevels::at(detail),
+                    &theme(),
+                    100,
+                    true
+                ),
                 rows.len(),
                 "the row count matches the painted rows"
             );
@@ -622,7 +668,7 @@ fn settled_questions_render_one_row_each_on_the_cell_card() {
         0,
         Detail::Overview,
         Detail::Overview,
-        Detail::Overview,
+        crate::tool_card::BlockLevels::at(Detail::Overview),
         &theme(),
         48,
         true,
@@ -647,7 +693,7 @@ fn settled_questions_render_one_row_each_on_the_cell_card() {
             0,
             Detail::Overview,
             Detail::Overview,
-            Detail::Overview,
+            crate::tool_card::BlockLevels::at(Detail::Overview),
             &theme(),
             48,
             true
@@ -710,7 +756,7 @@ fn edit_diffs_collapse_to_a_file_summary_line_in_overview() {
         0,
         Detail::Overview,
         Detail::Overview,
-        Detail::Overview,
+        crate::tool_card::BlockLevels::at(Detail::Overview),
         &theme(),
         40,
         true,
@@ -722,7 +768,7 @@ fn edit_diffs_collapse_to_a_file_summary_line_in_overview() {
         0,
         Detail::All,
         Detail::Overview,
-        Detail::Overview,
+        crate::tool_card::BlockLevels::at(Detail::Overview),
         &theme(),
         40,
         true,
@@ -740,7 +786,7 @@ fn edit_diffs_expand_to_numbered_rows_in_details() {
         0,
         Detail::Details,
         Detail::Details,
-        Detail::Details,
+        crate::tool_card::BlockLevels::at(Detail::Details),
         &theme(),
         40,
         true,
@@ -769,7 +815,7 @@ fn edit_diffs_expand_to_numbered_rows_in_details() {
             0,
             Detail::Details,
             Detail::Details,
-            Detail::Details,
+            crate::tool_card::BlockLevels::at(Detail::Details),
             &theme(),
             40,
             true
@@ -790,7 +836,7 @@ fn an_aborted_cell_freezes_its_duration_from_card_timestamps() {
         0,
         Detail::Overview,
         Detail::Overview,
-        Detail::Overview,
+        crate::tool_card::BlockLevels::at(Detail::Overview),
         &theme(),
         100,
         true,
@@ -800,7 +846,7 @@ fn an_aborted_cell_freezes_its_duration_from_card_timestamps() {
         10,
         Detail::Overview,
         Detail::Overview,
-        Detail::Overview,
+        crate::tool_card::BlockLevels::at(Detail::Overview),
         &theme(),
         100,
         true,
@@ -860,7 +906,7 @@ fn a_scheme_cell_renders_on_the_kernel_card_as_scheme() {
         0,
         Detail::All,
         Detail::All,
-        Detail::All,
+        crate::tool_card::BlockLevels::at(Detail::All),
         &theme(),
         100,
         true,
@@ -989,5 +1035,49 @@ fn an_elevated_command_is_badged_on_its_title() {
             "bash".to_string(),
             "bash".to_string()
         ]
+    );
+}
+
+/// A cell's MCP text result is one collapsed header in overview and, expanded, the text
+/// rendered as Markdown under it: the heading and list markers are rendered, not shown raw.
+#[test]
+fn an_mcp_text_result_folds_to_its_header_and_opens_as_markdown() {
+    let card = cell_card(
+        "(mcp-call \"files\" \"notes\")",
+        json!({
+            "status": "ok",
+            "durationMs": 5,
+            "result": "\"# Notes\"",
+            "mcpTexts": [{ "server": "files", "tool": "notes", "text": "# Notes\n\n- first\n- second" }],
+        }),
+        false,
+        false,
+    );
+    let at = |level: Detail| {
+        trimmed_rows(&render(
+            &card,
+            0,
+            Detail::Overview,
+            Detail::Overview,
+            crate::tool_card::BlockLevels::at(level),
+            &theme(),
+            40,
+            true,
+        ))
+    };
+    assert_eq!(
+        (at(Detail::Overview), at(Detail::Details)),
+        (
+            vec![" \u{25b8} files \u{b7} notes \u{b7} 4 lines".to_string()],
+            [
+                " \u{25be} files \u{b7} notes \u{b7} 4 lines",
+                "   Notes",
+                "",
+                "   - first",
+                "   - second",
+            ]
+            .map(str::to_string)
+            .to_vec(),
+        )
     );
 }

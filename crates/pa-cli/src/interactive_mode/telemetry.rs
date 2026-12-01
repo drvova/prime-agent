@@ -641,6 +641,8 @@ impl pa_tui::interactive::InteractionTelemetry for CliInteractionTelemetry {
                 ("card_toggle_count", counts.card),
                 ("thinking_toggle_count", counts.thinking),
                 ("diff_toggle_count", counts.diff),
+                ("mcp_text_toggle_count", counts.mcp_text),
+                ("mcp_text_shown_count", counts.mcp_texts_shown),
             ] {
                 properties.set(key, serde_json::Value::from(count));
             }

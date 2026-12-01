@@ -89,7 +89,7 @@ impl AgentView {
                         self.pulse_frame,
                         detail,
                         self.detail,
-                        self.diff_level(index),
+                        self.block_levels(index),
                         &self.theme,
                         width,
                         self.show_images,
