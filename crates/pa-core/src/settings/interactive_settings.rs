@@ -418,6 +418,29 @@ impl SettingsManager {
             .unwrap_or(false)
     }
 
+    /// `autoRefine.sharedPrefix` (default on), read from the merged settings a session is built
+    /// with.
+    #[must_use]
+    pub fn get_auto_refine_shared_prefix(&self) -> bool {
+        self.settings()
+            .auto_refine
+            .as_ref()
+            .and_then(|auto_refine| auto_refine.shared_prefix)
+            .unwrap_or(true)
+    }
+
+    /// `autoRefine.sharedPrefix` setter, saved to the global scope.
+    ///
+    /// # Errors
+    /// Returns an error when the global settings scope cannot be saved.
+    pub fn set_auto_refine_shared_prefix(&mut self, enabled: bool) -> Result<()> {
+        self.global_mut()
+            .auto_refine
+            .get_or_insert_with(Default::default)
+            .shared_prefix = Some(enabled);
+        self.save_global_scope(&["autoRefine.sharedPrefix"])
+    }
+
     /// `autoRefine.everyTurn` setter, saved to the global scope.
     ///
     /// # Errors

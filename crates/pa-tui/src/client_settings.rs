@@ -62,6 +62,18 @@ pub trait ClientSettings: Send + Sync {
     fn set_auto_refine_every_turn(&self, _enabled: bool) -> Result<()> {
         anyhow::bail!("Auto-refine settings are unavailable")
     }
+    /// `autoRefine.sharedPrefix` (default on): auto-refine reviews reuse the session's cached
+    /// prompt.
+    fn auto_refine_shared_prefix(&self) -> bool {
+        true
+    }
+    /// Persists `autoRefine.sharedPrefix` to the global scope.
+    ///
+    /// # Errors
+    /// Returns an error if the settings store fails or is unavailable.
+    fn set_auto_refine_shared_prefix(&self, _enabled: bool) -> Result<()> {
+        anyhow::bail!("Auto-refine settings are unavailable")
+    }
 
     /// `webSearchProvider` (`auto` or an engine id; default `auto`): the
     /// provider web search uses in new sessions.

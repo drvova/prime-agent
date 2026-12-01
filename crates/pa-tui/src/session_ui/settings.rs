@@ -238,6 +238,7 @@ impl SessionUi {
             values.builtin_skills = settings.enable_builtin_skills();
             values.harness_refinements = settings.harness_refinements();
             values.auto_refine_every_turn = settings.auto_refine_every_turn();
+            values.auto_refine_shared_prefix = settings.auto_refine_shared_prefix();
             values.compaction_strategy = settings.compaction_strategy();
             values.web_search_provider = settings.web_search_provider();
             values.hardware_cursor = settings.show_hardware_cursor();
@@ -398,6 +399,12 @@ impl SessionUi {
             "auto-refine-every-turn" => {
                 self.persist_bool_setting(
                     |settings, enabled| settings.set_auto_refine_every_turn(enabled),
+                    value,
+                )?;
+            }
+            "auto-refine-shared-prefix" => {
+                self.persist_bool_setting(
+                    |settings, enabled| settings.set_auto_refine_shared_prefix(enabled),
                     value,
                 )?;
             }

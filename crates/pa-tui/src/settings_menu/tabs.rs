@@ -63,6 +63,7 @@ const TAB_LAYOUT: &[TabLayout] = &[
             "tree-filter-mode",
             "harness-refinements",
             "auto-refine-every-turn",
+            "auto-refine-shared-prefix",
             "web-search-provider",
         ],
     },

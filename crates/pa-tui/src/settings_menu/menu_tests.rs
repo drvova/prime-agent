@@ -92,6 +92,7 @@ fn tabs_partition_the_settings_rows() {
                     "tree-filter-mode",
                     "harness-refinements",
                     "auto-refine-every-turn",
+                    "auto-refine-shared-prefix",
                     "web-search-provider",
                 ]
             ),
