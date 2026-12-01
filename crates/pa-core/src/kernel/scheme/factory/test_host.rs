@@ -19,7 +19,7 @@ use serde_json::{json, Value};
 use super::executor::Executor;
 use super::report::Detail;
 use super::store::FactoryEnvironment;
-use crate::kernel::scheme::{SchemeKernelOptions, SchemeKernelProvisioner};
+use crate::kernel::scheme::{SchemeEngine, SchemeKernelOptions, SchemeKernelProvisioner};
 use crate::kernel::shared::{host_handler, HostRequestHandlers, HostRequestPayload};
 use crate::refinement::{update_harness_state, HarnessEntry, HarnessScope, RefinementKind};
 
@@ -490,8 +490,9 @@ impl Fixture {
     }
 
     /// A Scheme kernel provisioner over this fixture's host and stores.
-    pub(super) fn provisioner(&self) -> SchemeKernelProvisioner {
+    pub(super) fn provisioner(&self, engine: SchemeEngine) -> SchemeKernelProvisioner {
         SchemeKernelProvisioner::with_options(SchemeKernelOptions {
+            engine,
             host_handlers: self.host.handlers(),
             cwd: self.work_dir(),
             agent_dir: Some(self.agent_dir()),

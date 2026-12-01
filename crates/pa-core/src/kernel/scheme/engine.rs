@@ -62,7 +62,7 @@ macro_rules! on_each_engine {
     };
 }
 #[cfg(test)]
-pub(super) use on_each_engine;
+pub(crate) use on_each_engine;
 
 use std::sync::Arc;
 #[cfg(feature = "chez")]

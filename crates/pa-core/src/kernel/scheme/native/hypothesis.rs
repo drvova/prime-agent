@@ -508,7 +508,8 @@ mod tests {
 
     use super::super::worktree::tests::{evaluate, repository};
     use super::*;
-    use crate::kernel::scheme::{SchemeKernelOptions, SchemeKernelProvisioner};
+    use crate::kernel::scheme::engine::on_each_engine;
+    use crate::kernel::scheme::{SchemeEngine, SchemeKernelOptions, SchemeKernelProvisioner};
     use crate::kernel::shared::host_handler;
     use crate::tools::kernel_cell::{
         ExecuteStatus, KernelExecuteOptions, KernelExecutor, KernelProvisioner,
@@ -625,8 +626,13 @@ mod tests {
         (handlers, received)
     }
 
-    async fn kernel_in(root: &Path, handlers: HostRequestHandlers) -> Box<dyn KernelExecutor> {
+    async fn kernel_in(
+        engine: SchemeEngine,
+        root: &Path,
+        handlers: HostRequestHandlers,
+    ) -> Box<dyn KernelExecutor> {
         SchemeKernelProvisioner::with_options(SchemeKernelOptions {
+            engine,
             host_handlers: handlers,
             cwd: repository(root),
             agent_dir: Some(root.join("agent")),
@@ -661,15 +667,15 @@ mod tests {
         )
     }
 
+    on_each_engine! {
     /// Passing approaches rank first and the smaller diff wins among them; a
     /// child that ran out of time is aborted and fails unchecked, whatever
     /// its checkout holds; only the winner's worktree is kept.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn approaches_are_ranked_by_a_shell_check_and_only_the_winner_is_kept() {
+    async fn approaches_are_ranked_by_a_shell_check_and_only_the_winner_is_kept(engine) {
         let dir = tempfile::tempdir().unwrap();
         let root = pa_types::platform::canonicalize(dir.path()).unwrap();
         let (handlers, received) = host(3, None);
-        let kernel = kernel_in(&root, handlers).await;
+        let kernel = kernel_in(engine, &root, handlers).await;
         let table = evaluate(
             kernel.as_ref(),
             &decided(
@@ -723,15 +729,16 @@ mod tests {
             )
         );
     }
+    }
 
+    on_each_engine! {
     /// A check given as a procedure runs in the cell on each checkout path;
     /// with nothing passing there is no winner and no worktree is kept.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_procedure_check_decides_each_checkout_and_no_pass_keeps_nothing() {
+    async fn a_procedure_check_decides_each_checkout_and_no_pass_keeps_nothing(engine) {
         let dir = tempfile::tempdir().unwrap();
         let root = pa_types::platform::canonicalize(dir.path()).unwrap();
         let (handlers, received) = host(3, None);
-        let kernel = kernel_in(&root, handlers).await;
+        let kernel = kernel_in(engine, &root, handlers).await;
         let mut tables = Vec::new();
         for check in [
             r#"(lambda (path) (pair? (hash-ref (fs-find #:glob "fixed.txt" #:path path) 'entries)))"#,
@@ -797,17 +804,18 @@ mod tests {
             )
         );
     }
+    }
 
+    on_each_engine! {
     /// The engine cannot interrupt the wait for the children, so the run
     /// ends on the cell's own signal, and not before it has stopped the
     /// children it started and removed their worktrees.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_stopped_run_aborts_its_children_and_removes_their_worktrees() {
+    async fn a_stopped_run_aborts_its_children_and_removes_their_worktrees(engine) {
         let dir = tempfile::tempdir().unwrap();
         let root = pa_types::platform::canonicalize(dir.path()).unwrap();
         let (waiting, mut collecting) = tokio::sync::mpsc::unbounded_channel();
         let (handlers, received) = host(3, Some(waiting));
-        let kernel = kernel_in(&root, handlers).await;
+        let kernel = kernel_in(engine, &root, handlers).await;
         let signal = AbortSignal::new();
         let mut running = std::pin::pin!(kernel.execute(
             r#"(rlm-spawn "make the check pass" #:approaches (list "marker" "big marker") #:check "test -f fixed.txt")"#,
@@ -855,16 +863,17 @@ mod tests {
             )
         );
     }
+    }
 
+    on_each_engine! {
     /// A session at its depth bound, or a malformed run (a single child's
     /// keyword with `#:approaches`, or a fan-out's without it), is refused
     /// before any worktree is made or child spawned.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_run_that_cannot_have_children_is_refused_before_it_starts() {
+    async fn a_run_that_cannot_have_children_is_refused_before_it_starts(engine) {
         let dir = tempfile::tempdir().unwrap();
         let root = pa_types::platform::canonicalize(dir.path()).unwrap();
         let (handlers, received) = host(1, None);
-        let kernel = kernel_in(&root, handlers).await;
+        let kernel = kernel_in(engine, &root, handlers).await;
         let mut refused = Vec::new();
         for run in [
             r#"(rlm-spawn "task" #:approaches (list "one way" "another") #:check "true")"#,
@@ -892,15 +901,16 @@ mod tests {
             )
         );
     }
+    }
 
+    on_each_engine! {
     /// The deprecated `rlm-hypotheses` still runs the fan-out with its old
     /// parameters, and tells its notice the first time only.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn the_rlm_hypotheses_alias_runs_the_fan_out_and_tells_its_notice_once() {
+    async fn the_rlm_hypotheses_alias_runs_the_fan_out_and_tells_its_notice_once(engine) {
         let dir = tempfile::tempdir().unwrap();
         let root = pa_types::platform::canonicalize(dir.path()).unwrap();
         let (handlers, _received) = host(3, None);
-        let kernel = kernel_in(&root, handlers).await;
+        let kernel = kernel_in(engine, &root, handlers).await;
         let cell = r#"(display (hash-ref (hash-ref (rlm-hypotheses "make the check pass" (list "change nothing" "marker") #:check "test -f fixed.txt" #:timeout-ms 5000) 'winner) 'approach))"#;
         let mut printed = Vec::new();
         for _ in 0..2 {
@@ -930,5 +940,6 @@ mod tests {
                 Ok("marker".to_string()),
             ]
         );
+    }
     }
 }

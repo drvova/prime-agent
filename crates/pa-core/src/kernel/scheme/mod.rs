@@ -70,6 +70,8 @@ mod session;
 pub mod skills;
 
 pub use cell::StuckCellSink;
+#[cfg(test)]
+pub(crate) use engine::on_each_engine;
 pub(in crate::kernel::scheme) use factory::validate_factory_spec;
 pub(crate) use factory::HELP as FACTORY_GUIDE;
 pub use factory::{factory_cli_dispatch, FactoryEnvironment};
