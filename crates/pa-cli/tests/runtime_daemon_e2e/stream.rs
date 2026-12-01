@@ -244,7 +244,12 @@ async fn a_steer_the_running_turn_takes_is_listed_until_its_row_settles() {
         (
             json!("steered"),
             vec![
-                json!({ "queuedCount": 1, "steering": ["steer this"], "followUps": [] }),
+                json!({
+                    "queuedCount": 1,
+                    "steering": ["steer this"],
+                    "followUps": [],
+                    "heldByTurn": { "steering": [0] },
+                }),
                 json!({ "queuedCount": 0, "steering": [], "followUps": [] }),
             ],
             Some("message_end user".to_string()),

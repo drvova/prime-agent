@@ -176,6 +176,11 @@ pub struct QueuedMessages {
     /// Which parked items are engine-minted internal prompts, by lane index (the second wire-typed
     /// provenance rider); folded into the condensed count.
     pub injected_prompts: QueueLaneIndices,
+    /// Which parked items the running turn already holds, by lane index (`heldByTurn`: a steer it
+    /// took and has not read yet, a row waiting on its agent): the strip shows them, but the
+    /// browse never offers them, since no edit can reach them and an edit the daemon refuses
+    /// would leave its text to be sent again as a new prompt.
+    pub held_by_turn: QueueLaneIndices,
 }
 
 impl QueuedMessages {
@@ -292,8 +297,8 @@ pub fn render_queue(
     if let Some(counts) = condensed_counts(queue) {
         rows.push(condensed_row(theme, &counts, width));
     }
-    if user_items.is_empty() {
-        // A starting row or internal prompts alone carry no user-typed messages to browse.
+    if browsable(queue).is_empty() {
+        // A starting row, internal prompts, or rows the turn holds carry no message to browse.
         return rows;
     }
     // The hint indents under the previews' text, past the `⌎ ` lead.
@@ -435,7 +440,7 @@ impl QueueSelection {
             (None, QueueBrowseDirection::Newer) => None,
             // Leaving the draft stashes the current editor text first.
             (None, QueueBrowseDirection::Older) => {
-                self.items = flatten(queue);
+                self.items = browsable(queue);
                 if self.items.is_empty() {
                     return None;
                 }
@@ -492,7 +497,7 @@ impl QueueSelection {
         index: usize,
         expected_text: &str,
     ) -> Option<String> {
-        self.items = flatten(queue);
+        self.items = browsable(queue);
         let cursor = self
             .items
             .iter()
@@ -524,17 +529,19 @@ pub fn mirror_lane_move(queue: &mut QueuedMessages, lane: QueueLane, index: usiz
         lane_items.swap(index, target);
         // The typed provenance mirrors the same swap (a marked index rides its item through the
         // move), so the classification stays correct until the daemon's action update lands.
-        let (lane_child, lane_injected) = match lane {
+        let (lane_child, lane_injected, lane_held) = match lane {
             QueueLane::Steering => (
                 &mut queue.rlm_child_status.steering,
                 &mut queue.injected_prompts.steering,
+                &mut queue.held_by_turn.steering,
             ),
             QueueLane::FollowUp => (
                 &mut queue.rlm_child_status.follow_up,
                 &mut queue.injected_prompts.follow_up,
+                &mut queue.held_by_turn.follow_up,
             ),
         };
-        for indices in [lane_child, lane_injected] {
+        for indices in [lane_child, lane_injected, lane_held] {
             for marked in indices.iter_mut() {
                 if *marked == index {
                     *marked = target;
@@ -546,7 +553,15 @@ pub fn mirror_lane_move(queue: &mut QueuedMessages, lane: QueueLane, index: usiz
     }
 }
 
-/// The browsable items: the user-typed queue items, lane-by-lane, oldest-first.
+/// The items the browse offers: the user-typed ones the running turn does not hold yet.
+fn browsable(queue: &QueuedMessages) -> Vec<QueueSelectionItem> {
+    flatten(queue)
+        .into_iter()
+        .filter(|item| !queue.held_by_turn.is_marked(item.lane, item.index))
+        .collect()
+}
+
+/// The user-typed queue items, lane-by-lane, oldest-first.
 fn flatten(queue: &QueuedMessages) -> Vec<QueueSelectionItem> {
     let mut items: Vec<QueueSelectionItem> = Vec::new();
     for (lane, index, text) in queued_items(queue) {
