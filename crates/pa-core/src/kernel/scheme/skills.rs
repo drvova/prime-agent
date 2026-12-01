@@ -323,7 +323,7 @@ impl SkillLoader {
                             });
                             let error = match super::limits::source_refusal(&text) {
                                 Some(refusal) => Some(refusal),
-                                None => engine.load(&text).err(),
+                                None => engine.load_skill(&text).err(),
                             };
                             drop(loaded);
                             error

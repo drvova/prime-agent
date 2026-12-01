@@ -3,22 +3,27 @@
 ; bytevectors, arithmetic, hashtables, records, conditions and exceptions, syntax-case, string
 ; ports, plus Chez's own pure extensions a Steel program's builtins are written in.
 ;
-; Left out, because confinement closes them (the escape probes in crates/pa-chez/tests/escape.rs
-; and the kernel's `confinement.rs`):
+; These are the names of the kernel's own environment, where the prelude, `kernel.ss`, the
+; primitives and the kernel's Scheme sources are evaluated. A cell never runs there: cells and
+; skills run in the cells' environment, a copy of the names Steel binds for a cell (prelude/core.ss
+; `%open-cells!`), pinned in `open_globals.txt`. The last section lists what only the kernel's own
+; environment needs, to build and use that copy.
+;
+; Left out, because confinement closes them (the escape probes in crates/pa-chez/tests/escape.rs,
+; the kernel's in `confinement_tests.rs`, and the kernel's `confinement.rs`):
 ; - files and the file system: `open-*-file`, `call-with-*-file`, `with-*-file`, `file-*`,
 ;   `delete-file`, `rename-file`, `directory-list`, `load`, `include`, `compile-file`,
 ;   `current-directory`, fasl files, `port-file-descriptor`, `open-fd-*`;
 ; - the process: `system`, `process`, `open-process-ports`, `exit`, `emergency-exit`, `getenv`,
 ;   `putenv`, `command-line`, the standard and console ports (they are the daemon's);
 ; - native code: `foreign-*`, `load-shared-object`, `$`-names, `#%` (the reader form);
-; - other environments: `scheme-environment`, `environment`, `interaction-environment`,
-;   `copy-environment`, `top-level-*`, `define-top-level-value`, `library`, `import`;
+; - other environments: `scheme-environment`, `environment`, `library`, `import`;
 ; - threads, blocking and the scheduler: `fork-thread`, mutexes, conditions, `sleep`, engines
 ;   (a cell already runs in one; Chez does not nest them), `set-timer`, the interrupt handlers;
 ; - the collector and system parameters: `collect`, `collect-*`, heap and debug parameters,
 ;   `inspect`, `debug`, `trace`, `break`, `new-cafe`, `waiter-*`.
-; `eval` is in: a cell runs with its sandbox as the interaction environment, and Steel's
-; `eval` works in a cell too.
+; `eval` is in: a cell runs with the cells' environment as the interaction environment, and
+; Steel's `eval` works in a cell too.
 
 ; Syntax and binding forms, with their auxiliary keywords.
 define
@@ -494,3 +499,13 @@ immutable-string?
 
 ; Evaluation in the sandbox itself.
 eval
+
+; The kernel's own environment only (never copied into the cells' environment): building the
+; cells' environment from this one, publishing the kernel's functions into it, running a cell
+; with it as the interaction environment, and clearing it when the session ends.
+interaction-environment
+copy-environment
+environment-symbols
+top-level-value
+define-top-level-value
+set-top-level-value!

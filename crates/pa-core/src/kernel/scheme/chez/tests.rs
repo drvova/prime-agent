@@ -3,8 +3,22 @@ use pa_chez::{Activation, CancelToken};
 use super::scope::{CellNames, Reference};
 use super::{translate, ChezCell, ChezSession, Untranslatable};
 
+/// Each form of the translated source, with the front end's helper gensyms
+/// (`#{%rest pa-kernel-%rest}`) written by their pretty names.
 fn translated(source: &str) -> Vec<String> {
-    translate(source).unwrap().forms
+    translate(source)
+        .unwrap()
+        .forms
+        .into_iter()
+        .map(|mut form| {
+            while let Some(at) = form.find("#{") {
+                let end = at + form[at..].find('}').unwrap();
+                let pretty = form[at + 2..end].split(' ').next().unwrap().to_string();
+                form.replace_range(at..=end, &pretty);
+            }
+            form
+        })
+        .collect()
 }
 
 #[test]
@@ -127,6 +141,22 @@ fn session_runs(cells: &[&str]) -> Vec<ChezCell> {
         .collect()
 }
 
+/// The cells, in order, in one new session's own environment, where the
+/// kernel's sources run (its reserved names in reach): never a cell's.
+fn kernel_environment_runs(cells: &[&str]) -> Vec<ChezCell> {
+    let activation = Activation::enter().unwrap();
+    let mut session = ChezSession::new(&activation).unwrap();
+    cells
+        .iter()
+        .map(|cell| {
+            session
+                .run_as(&activation, cell, &CancelToken::new(), "%cell-run")
+                .unwrap()
+                .0
+        })
+        .collect()
+}
+
 fn cell(result: Option<&str>, output: &str, error: Option<&str>) -> ChezCell {
     ChezCell {
         result: result.map(str::to_string),
@@ -213,11 +243,12 @@ fn values_print_as_steel_prints_them() {
 /// Errors render as Steel's: `error`'s message, the error object
 /// `with-handler` hands over, Chez's conditions as Steel's kinds and texts,
 /// a free identifier anywhere in the cell before anything runs, and the
-/// errors Steel's reader and compiler raise.
+/// errors Steel's reader and compiler raise. In the kernel's own
+/// environment, whose sources raise a native's error with `%native-raise`.
 #[test]
 fn errors_render_as_steel_renders_them() {
     assert_eq!(
-        session_runs(&[
+        kernel_environment_runs(&[
             r#"(error "why" 42 "s" (list 1 "t"))"#,
             r#"(error 'who "msg" 1)"#,
             r#"(with-handler (lambda (e) (list (error-object-message e) (to-string e) (error-object? e))) (error "boom" 1))"#,

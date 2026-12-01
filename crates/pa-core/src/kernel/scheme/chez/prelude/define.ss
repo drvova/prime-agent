@@ -10,8 +10,11 @@
 (define void %void)
 (define (void? value) (%void? value))
 
-;; Steel's `set!` returns the variable's previous value.
-(define-syntax %set!
+;; Steel's `set!` returns the variable's previous value. Like every name the front end writes
+;; into a cell's code (translate.rs `HELPERS`), it is bound under a gensym (`#{pretty unique}`):
+;; the cells' environment has it (prelude/core.ss `%cell-name?`), and no Steel source can spell
+;; it, so a cell can neither call nor rebind it.
+(define-syntax #{%set! pa-kernel-%set!}
   (syntax-rules ()
     [(_ name expr) (let ([previous name]) (set! name expr) previous)]))
 
@@ -216,13 +219,26 @@
                %void)))])))
 
 ;; A `define` inside a `begin` that stands where an expression does (translate.rs writes it
-;; `(%global-define (define name value))`): Steel defines the global, as at the top level, and
-;; the form's value is void.
+;; `(#{%global-define pa-kernel-%global-define} (define name value))`): Steel defines the
+;; global, as at the top level, and the form's value is void.
 (define (%define-global! name value)
   (hashtable-set! %session-defined name #t)
   (%chez-eval (list 'define name (list 'quote value)))
   %void)
 
-(define-syntax %global-define
+(define-syntax #{%global-define pa-kernel-%global-define}
   (syntax-rules (define)
     [(_ (define name value)) (%define-global! 'name value)]))
+
+;; The lowered keyword and optional arguments' procedures, under the gensyms the front end
+;; writes into a cell's code.
+(define #{%plist-validate-args pa-kernel-%plist-validate-args} %plist-validate-args)
+(define #{%plist-get-positional-arg pa-kernel-%plist-get-positional-arg}
+  %plist-get-positional-arg)
+(define #{%plist-get-positional-arg-list pa-kernel-%plist-get-positional-arg-list}
+  %plist-get-positional-arg-list)
+(define #{%plist-try-get-positional-arg pa-kernel-%plist-try-get-positional-arg}
+  %plist-try-get-positional-arg)
+(define #{%plist-get-kwarg pa-kernel-%plist-get-kwarg} %plist-get-kwarg)
+(define #{%plist-try-get pa-kernel-%plist-try-get} %plist-try-get)
+(define #{%optional-arity-error pa-kernel-%optional-arity-error} %optional-arity-error)

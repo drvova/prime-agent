@@ -115,6 +115,10 @@ impl KernelEngine for SteelKernel {
             .map_err(|error| error.to_string())
     }
 
+    fn load_skill(&mut self, source: &str) -> Result<(), String> {
+        self.load(source)
+    }
+
     fn discard_output(&mut self) -> Result<(), String> {
         self.engine
             .run("(current-output-port (open-output-string))")

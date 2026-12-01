@@ -272,6 +272,15 @@ pub(super) trait KernelEngine {
     /// The source failed to read or run: the error as the engine shows it.
     fn load(&mut self, source: &str) -> Result<(), String>;
 
+    /// [`Self::load`] a skill's source: code the session's user brought, so
+    /// it runs where the session's cells do, never with the kernel's own
+    /// names (on Chez, the cells' environment; Steel has one environment).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::load`].
+    fn load_skill(&mut self, source: &str) -> Result<(), String>;
+
     /// Send what is printed from now until the next cell to a port nothing
     /// reads.
     ///

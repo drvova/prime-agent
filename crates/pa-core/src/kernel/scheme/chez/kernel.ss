@@ -1,9 +1,10 @@
 ;; kernel.ss: the kernel's own plumbing on Chez, evaluated after the compatibility prelude in
 ;; every kernel sandbox (src/kernel/scheme/chez/kernel.rs). It holds what Steel's engine gets
 ;; from Rust: the bridge every primitive crosses, the cell's two ports, the cell runner that
-;; puts a cell on them, and the call contracts' wrapper. Names here start with `%`, as the
-;; prelude's do, and reach Chez's own procedures through the prelude's `%chez-` names where a
-;; cell may rebind the Steel one.
+;; puts a cell on them, and the call contracts' wrapper. It is evaluated in the kernel's own
+;; environment before the cells' is made (core.ss `%open-cells!`). Names here start with `%`, as
+;; the prelude's do, so no cell reaches them, and reach Chez's own procedures through the
+;; prelude's `%chez-` names where the prelude binds a Steel one under Chez's name.
 
 ;; ---------------------------------------------------------------------------------------------
 ;; Primitives. A primitive is one host function, `%primitive-call`, bound when the sandbox is
@@ -75,10 +76,11 @@
 (define %cell-output (%cell-port "out"))
 (define %cell-errors (%cell-port "err"))
 
-;; A cell of the kernel: the cell protocol (core.ss `%cell-run`) on the cell's ports.
+;; A cell of the kernel: the cell protocol in the cells' environment (core.ss `%cells-run`) on
+;; the cell's ports.
 (define (%kernel-cell-run references defines macros forms)
   (parameterize ([current-output-port %cell-output] [current-error-port %cell-errors])
-    (%cell-run references defines macros forms)))
+    (%cells-run references defines macros forms)))
 
 ;; The names the session's cells have defined, one per line, as a bytevector (the cell
 ;; protocol's reply form).
@@ -108,6 +110,11 @@
       (%contract-refusal function keywords required optional variadic usage
                          (%contract-names arguments))
       (%chez-apply inner arguments))))
+
+;; A skill's function behind its contract (`%contract`), bound where the skill defined it: the
+;; cells' environment (kernel.rs `ChezEngine::load_in`).
+(define (%contract-in-cells! name function)
+  (define-top-level-value name function %cell-environment))
 ;; ---------------------------------------------------------------------------------------------
 ;; Steel's closed builtins (src/kernel/scheme/confinement.rs): bound, as on Steel, to a procedure
 ;; that refuses every call, so a cell naming one finds it bound and calling it gets Steel's

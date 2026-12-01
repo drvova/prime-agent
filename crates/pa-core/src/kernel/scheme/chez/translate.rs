@@ -22,6 +22,12 @@
 //!   where Chez allows a definition only at the top level or in a body: it
 //!   becomes `(%global-define (define ...))` (`prelude/define.ss`).
 //!
+//! Each of those helpers, and the rest list a lowered lambda takes, is
+//! written as a gensym ([`helpers`]): the cells' environment binds the
+//! helpers under them, and no Steel source spells one (a symbol is written
+//! between bars, [`write_symbol`]; `string->symbol` interns), so a cell
+//! neither calls nor rebinds them and a body cannot capture the rest list.
+//!
 //! A top-level `(require "module")` is refused as Steel's compiler refuses
 //! a module it cannot find: none of Steel's modules exists on Chez.
 //!
@@ -94,6 +100,26 @@ const TEMPLATE_HEADS: &[&str] = &[
 
 /// The name Steel's lowering gives a function no `define` names.
 const ANONYMOUS: &str = "anonymous function";
+
+/// What the front end writes into a cell's code beside the cell's own
+/// names, as the gensyms `prelude/define.ss` binds (`#{pretty unique}`, read
+/// by Chez as the gensym with that unique name).
+mod helpers {
+    pub(super) const SET: &str = "#{%set! pa-kernel-%set!}";
+    pub(super) const GLOBAL_DEFINE: &str = "#{%global-define pa-kernel-%global-define}";
+    pub(super) const VALIDATE_ARGS: &str = "#{%plist-validate-args pa-kernel-%plist-validate-args}";
+    pub(super) const GET_POSITIONAL: &str =
+        "#{%plist-get-positional-arg pa-kernel-%plist-get-positional-arg}";
+    pub(super) const GET_POSITIONAL_LIST: &str =
+        "#{%plist-get-positional-arg-list pa-kernel-%plist-get-positional-arg-list}";
+    pub(super) const TRY_GET_POSITIONAL: &str =
+        "#{%plist-try-get-positional-arg pa-kernel-%plist-try-get-positional-arg}";
+    pub(super) const GET_KEYWORD: &str = "#{%plist-get-kwarg pa-kernel-%plist-get-kwarg}";
+    pub(super) const TRY_GET_KEYWORD: &str = "#{%plist-try-get pa-kernel-%plist-try-get}";
+    pub(super) const ARITY_ERROR: &str = "#{%optional-arity-error pa-kernel-%optional-arity-error}";
+    /// A lowered lambda's rest list: a local name, bound nowhere else.
+    pub(super) const REST: &str = "#{%rest pa-kernel-%rest}";
+}
 
 /// [`translate_in`] with no syntax known: every list is written as it is.
 #[cfg(test)]
@@ -288,7 +314,8 @@ impl Writer<'_> {
                         }
                         (Some("begin"), None) => return self.begin(items, place, depth),
                         (Some("set!"), None) if items.len() == 3 => {
-                            self.out.push_str("(%set!");
+                            self.out.push('(');
+                            self.out.push_str(helpers::SET);
                             for item in &items[1..] {
                                 self.out.push(' ');
                                 self.datum(item, Mode::Code, depth + 1)?;
@@ -420,7 +447,9 @@ impl Writer<'_> {
         if place != Place::Begin {
             return self.define(items, depth);
         }
-        self.out.push_str("(%global-define ");
+        self.out.push('(');
+        self.out.push_str(helpers::GLOBAL_DEFINE);
+        self.out.push(' ');
         self.define(items, depth)?;
         self.out.push(')');
         Ok(())
@@ -623,18 +652,20 @@ impl Writer<'_> {
             .clone()
             .unwrap_or_else(|| ANONYMOUS.to_string());
         if plain == 0 {
-            self.out.push_str("(lambda %rest");
+            let _ = write!(self.out, "(lambda {}", helpers::REST);
         } else {
             self.out.push_str("(lambda (");
             for item in &items[..plain] {
                 self.datum(item, Mode::Data, depth + 1)?;
                 self.out.push(' ');
             }
-            self.out.push_str(". %rest)");
+            let _ = write!(self.out, ". {})", helpers::REST);
         }
         let _ = write!(
             self.out,
-            " (if (%plist-validate-args %rest {} {} {} {} {})",
+            " (if ({} {} {} {} {} {} {})",
+            helpers::VALIDATE_ARGS,
+            helpers::REST,
             lowering.required_keywords,
             lowering.required_positional,
             lowering.optional_keywords,
@@ -666,7 +697,12 @@ impl Writer<'_> {
                     default: Some(default),
                     ..
                 } => {
-                    self.out.push_str("(%plist-try-get %rest (quote ");
+                    let _ = write!(
+                        self.out,
+                        "({} {} (quote ",
+                        helpers::TRY_GET_KEYWORD,
+                        helpers::REST
+                    );
                     write_symbol(keyword, &mut self.out);
                     self.out.push_str(") ");
                     self.datum(default, Mode::Code, depth + 1)?;
@@ -677,20 +713,32 @@ impl Writer<'_> {
                     default: None,
                     ..
                 } => {
-                    self.out.push_str("(%plist-get-kwarg %rest (quote ");
+                    let _ = write!(
+                        self.out,
+                        "({} {} (quote ",
+                        helpers::GET_KEYWORD,
+                        helpers::REST
+                    );
                     write_symbol(keyword, &mut self.out);
                     self.out.push_str(") (quote ");
                     write_symbol(&function, &mut self.out);
                     self.out.push_str("))");
                 }
                 Parameter::Positional(_) => {
-                    let _ = write!(self.out, "(%plist-get-positional-arg %rest {positional})");
+                    let _ = write!(
+                        self.out,
+                        "({} {} {positional})",
+                        helpers::GET_POSITIONAL,
+                        helpers::REST
+                    );
                     positional += 1;
                 }
                 Parameter::Default(_, default) => {
                     let _ = write!(
                         self.out,
-                        "(%plist-try-get-positional-arg %rest {positional} "
+                        "({} {} {positional} ",
+                        helpers::TRY_GET_POSITIONAL,
+                        helpers::REST
                     );
                     self.datum(default, Mode::Code, depth + 1)?;
                     self.out.push(')');
@@ -699,13 +747,15 @@ impl Writer<'_> {
                 Parameter::Rest(_) => {
                     let _ = write!(
                         self.out,
-                        "(%plist-get-positional-arg-list %rest {positional})"
+                        "({} {} {positional})",
+                        helpers::GET_POSITIONAL_LIST,
+                        helpers::REST
                     );
                     positional += 1;
                 }
             }
         }
-        self.out.push_str(") (%optional-arity-error ");
+        let _ = write!(self.out, ") ({} ", helpers::ARITY_ERROR);
         write_string(&function, &mut self.out);
         self.out.push_str(")))");
         Ok(())

@@ -6,7 +6,8 @@ use super::{ChezCell, ChezSession};
 
 /// Every key stays found and every removed key gone, through hash
 /// collisions (keys sharing all their hash bits), paths that share most of
-/// their bits, and the real key hash over many keys.
+/// their bits, and the real key hash over many keys. In the session's own
+/// environment, where the prelude's reserved names are in reach.
 #[test]
 fn the_trie_keeps_every_key_through_collisions_deep_paths_and_removals() {
     let activation = Activation::enter().unwrap();
@@ -37,7 +38,12 @@ fn the_trie_keeps_every_key_through_collisions_deep_paths_and_removals() {
     ];
     let runs: Vec<ChezCell> = cells
         .iter()
-        .map(|cell| session.run(&activation, cell, &CancelToken::new()).unwrap())
+        .map(|cell| {
+            session
+                .run_as(&activation, cell, &CancelToken::new(), "%cell-run")
+                .unwrap()
+                .0
+        })
         .collect();
     assert_eq!(
         runs.last()

@@ -34,7 +34,7 @@ impl CallPolicy for RefuseEverything {
 /// # Errors
 /// The kernel could not start, or a cell's run failed outside the cell.
 #[tracing::instrument(level = "debug", skip_all, fields(cells = cells.len()))]
-pub(super) async fn run(
+pub(in crate::kernel::scheme) async fn run(
     cells: &[String],
     dir: &Path,
     engine: SchemeEngine,

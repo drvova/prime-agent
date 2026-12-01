@@ -28,7 +28,7 @@ use std::fmt::Write as _;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex, PoisonError, RwLock};
 
-use anyhow::{anyhow, bail};
+use anyhow::anyhow;
 use pa_chez::{Activation, CancelToken, CellOutcome, HostFunction};
 use serde_json::Value;
 
@@ -75,7 +75,12 @@ impl ChezEngine {
         let call = HostFunction::new("%primitive-call", move |request| {
             Ok(dispatch(&table, request))
         });
-        let mut session = ChezSession::with_hosts(activation, vec![call])?;
+        let closed = closed_builtins();
+        let session = ChezSession::with_hosts(
+            activation,
+            vec![call],
+            &[("kernel.ss", KERNEL), ("the closed builtins", &closed)],
+        )?;
         let syntax = session.syntax();
         primitives
             .write()
@@ -87,15 +92,6 @@ impl ChezEngine {
                     Arc::new(move |arguments| translate_source(&syntax, arguments)),
                 ),
             );
-        for program in [KERNEL, &closed_builtins()] {
-            match session.run_raw(activation, program) {
-                CellOutcome::Value(_) => {}
-                CellOutcome::Raised(text) | CellOutcome::HeapCapExceeded(text) => {
-                    bail!("the Chez kernel's plumbing failed to load: {text}")
-                }
-                CellOutcome::Cancelled => bail!("the Chez kernel's plumbing was cancelled"),
-            }
-        }
         Ok(Self {
             session,
             primitives,
@@ -104,6 +100,31 @@ impl ChezEngine {
             failed: None,
             own: HashSet::new(),
         })
+    }
+
+    /// Bind `name` in the kernel's own environment to the primitive `call`:
+    /// one of the Chez kernel's own (its contract checks, its cell ports),
+    /// which no cell reaches.
+    fn own_primitive(&mut self, name: &str, arity: Arity, call: PrimitiveCall) {
+        self.primitives
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(name.to_string(), (arity, call));
+        let mut program = String::from("(define ");
+        translate::write_symbol(name, &mut program);
+        program.push_str(" (%primitive ");
+        write_string(name, &mut program);
+        program.push_str("))");
+        self.define(&program);
+    }
+
+    /// Copy the kernel's binding of `name` into the cells' environment, as
+    /// Steel's engine binds the session's primitives and values for a cell.
+    fn publish(&mut self, name: &str) {
+        let mut program = String::from("(%publish! '(");
+        translate::write_symbol(name, &mut program);
+        program.push_str("))");
+        self.define(&program);
     }
 
     /// Evaluate the kernel's own `program`; a failure is reported by the
@@ -127,8 +148,8 @@ impl ChezEngine {
     }
 
     /// Run `source` under the cell protocol's `runner` with the token in the
-    /// slot.
-    fn run(&mut self, source: &str, runner: &str) -> Result<ChezCell, String> {
+    /// slot: what it did, and the names it defines.
+    fn run(&mut self, source: &str, runner: &str) -> Result<(ChezCell, Vec<String>), String> {
         let activation = Activation::enter().map_err(|error| error.to_string())?;
         let token = self
             .next
@@ -174,20 +195,90 @@ impl ChezEngine {
         names.sort();
         names
     }
+
+    /// Run `source` under the cell protocol in `place`, then put each
+    /// public function it defines behind its call contract there: each
+    /// binding is replaced in place by the function behind its check, so
+    /// every caller, the kernel's own included, reaches the check. What the
+    /// kernel's own source defines is then copied into the cells'
+    /// environment (what Steel's engine binds for a cell too, its `%`
+    /// helpers included): a cell that rebinds one rebinds its own copy, and
+    /// the kernel's functions keep calling the kernel's.
+    fn load_in(&mut self, source: &str, place: Place) -> Result<(), String> {
+        if let Some(failed) = self.failed.take() {
+            return Err(failed);
+        }
+        let runner = match place {
+            Place::Kernel => "%cell-run",
+            Place::Cells => "%cells-run",
+        };
+        let (ran, defines) = self.run(source, runner)?;
+        if let Some(error) = ran.error {
+            return Err(error);
+        }
+        let mut program = String::new();
+        for contract in contracts::contracts_of(source)?.iter() {
+            let mut name = String::new();
+            translate::write_symbol(&contract.function, &mut name);
+            match place {
+                Place::Kernel => {
+                    let _ = write!(program, "(set! {name} (%contract ");
+                }
+                Place::Cells => {
+                    let _ = write!(program, "(%contract-in-cells! '{name} (%contract ");
+                }
+            }
+            write_string(&contract.function, &mut program);
+            program.push_str(" '(");
+            for keyword in &contract.keywords {
+                translate::write_symbol(keyword, &mut program);
+                program.push(' ');
+            }
+            let _ = write!(
+                program,
+                ") {} {} {} ",
+                contract.required,
+                contract.optional,
+                if contract.variadic { "#t" } else { "#f" }
+            );
+            write_string(&contract.usage, &mut program);
+            match place {
+                Place::Kernel => {
+                    let _ = writeln!(program, " {name}))");
+                }
+                Place::Cells => {
+                    let _ = writeln!(program, " (top-level-value '{name} %cell-environment)))");
+                }
+            }
+        }
+        if place == Place::Kernel {
+            program.push_str("(%publish! '(");
+            for name in &defines {
+                translate::write_symbol(name, &mut program);
+                program.push(' ');
+            }
+            program.push_str("))");
+        }
+        if !program.is_empty() {
+            self.define(&program);
+        }
+        self.failed.take().map_or(Ok(()), Err)
+    }
+}
+
+/// Where [`ChezEngine::load_in`] runs a source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Place {
+    /// The kernel's own environment: the kernel's own sources.
+    Kernel,
+    /// The cells' environment: a skill's source.
+    Cells,
 }
 
 impl KernelEngine for ChezEngine {
     fn define_primitive(&mut self, name: &str, arity: Arity, call: PrimitiveCall) {
-        self.primitives
-            .write()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(name.to_string(), (arity, call));
-        let mut program = String::from("(define ");
-        translate::write_symbol(name, &mut program);
-        program.push_str(" (%primitive ");
-        write_string(name, &mut program);
-        program.push_str("))");
-        self.define(&program);
+        self.own_primitive(name, arity, call);
+        self.publish(name);
     }
 
     fn define_text(&mut self, name: &str, value: Option<&str>) {
@@ -200,10 +291,11 @@ impl KernelEngine for ChezEngine {
         }
         program.push(')');
         self.define(&program);
+        self.publish(name);
     }
 
     fn define_contracts(&mut self, refusals: contracts::Refusals) -> Result<(), String> {
-        self.define_primitive(
+        self.own_primitive(
             "%contract-refusal",
             Arity::Exactly(7),
             Arc::new(move |arguments| {
@@ -252,7 +344,7 @@ impl KernelEngine for ChezEngine {
 
     fn define_output(&mut self, sink: OutputSink) {
         self.sink = Some(Arc::clone(&sink));
-        self.define_primitive(
+        self.own_primitive(
             "%cell-write",
             Arity::Exactly(2),
             Arc::new(move |arguments| {
@@ -267,43 +359,11 @@ impl KernelEngine for ChezEngine {
     }
 
     fn load(&mut self, source: &str) -> Result<(), String> {
-        if let Some(failed) = self.failed.take() {
-            return Err(failed);
-        }
-        let ran = self.run(source, "%cell-run")?;
-        if let Some(error) = ran.error {
-            return Err(error);
-        }
-        let declared = contracts::contracts_of(source)?;
-        if declared.is_empty() {
-            return Ok(());
-        }
-        // Each function's binding is replaced in place by the function
-        // behind its check: every caller, the kernel's own included, reaches
-        // the check.
-        let mut program = String::new();
-        for contract in declared.iter() {
-            let mut name = String::new();
-            translate::write_symbol(&contract.function, &mut name);
-            let _ = write!(program, "(set! {name} (%contract ");
-            write_string(&contract.function, &mut program);
-            program.push_str(" '(");
-            for keyword in &contract.keywords {
-                translate::write_symbol(keyword, &mut program);
-                program.push(' ');
-            }
-            let _ = write!(
-                program,
-                ") {} {} {} ",
-                contract.required,
-                contract.optional,
-                if contract.variadic { "#t" } else { "#f" }
-            );
-            write_string(&contract.usage, &mut program);
-            let _ = writeln!(program, " {name}))");
-        }
-        self.define(&program);
-        self.failed.take().map_or(Ok(()), Err)
+        self.load_in(source, Place::Kernel)
+    }
+
+    fn load_skill(&mut self, source: &str) -> Result<(), String> {
+        self.load_in(source, Place::Cells)
     }
 
     fn discard_output(&mut self) -> Result<(), String> {
@@ -317,7 +377,7 @@ impl KernelEngine for ChezEngine {
     }
 
     fn run_cell(&mut self, code: &str) -> Result<Option<String>, String> {
-        let ran = self.run(code, "%kernel-cell-run")?;
+        let (ran, _) = self.run(code, "%kernel-cell-run")?;
         // What reached the sandbox's own ports instead of the cell's.
         if let Some(sink) = &self.sink {
             for (stream, text) in [

@@ -7,14 +7,19 @@
 //! (`prelude/core.ss`): Steel's free-identifier check first, then each
 //! top-level form in order; the cell's result is the last value that is not
 //! void, and an error ends it, each rendered by the prelude as Steel's cell
-//! shows it. The sandbox exposes the names `whitelist.txt` lists and nothing
-//! else; the prelude is evaluated in it before the first cell.
+//! shows it. The sandbox's own environment holds the names `whitelist.txt`
+//! lists and nothing else; the prelude (and the kernel's plumbing) is
+//! evaluated there, and a cell runs in a second environment made from it,
+//! the cells' environment: the names Steel binds for a cell, and none of
+//! the prelude's reserved `%` names (`prelude/core.ss`).
 //!
 //! The differential harness ([`super::diff`]) is the only caller. The
 //! compatibility runtime (Steel's printer, errors, definitions and values,
 //! then its hashes and builtins) grows in the prelude; the kernel's own
 //! functions are not bound yet.
 
+#[cfg(test)]
+mod confinement_tests;
 #[cfg(test)]
 mod hash_tests;
 pub(super) mod kernel;
@@ -171,17 +176,21 @@ impl ChezSession {
     /// Chez could not boot or build the sandbox, or the prelude failed.
     #[cfg(test)]
     pub(crate) fn new(activation: &Activation) -> anyhow::Result<Self> {
-        Self::with_hosts(activation, Vec::new())
+        Self::with_hosts(activation, Vec::new(), &[])
     }
 
-    /// A fresh sandbox with `hosts` bound besides the prelude's own, and the
-    /// prelude evaluated in it.
+    /// A fresh sandbox with `hosts` bound besides the prelude's own, the
+    /// prelude evaluated in it and then each of `programs` (the embedder's
+    /// own Scheme, by a name for its errors), and the cells' environment
+    /// made from what they defined (`prelude/core.ss` `%open-cells!`).
     ///
     /// # Errors
-    /// Chez could not boot or build the sandbox, or the prelude failed.
+    /// Chez could not boot or build the sandbox, or the prelude or a program
+    /// failed.
     pub(crate) fn with_hosts(
         activation: &Activation,
         mut hosts: Vec<HostFunction>,
+        programs: &[(&str, &str)],
     ) -> anyhow::Result<Self> {
         let names = whitelist();
         let running = Arc::new(Mutex::new(None));
@@ -202,7 +211,9 @@ impl ChezSession {
         let files = PRELUDE
             .iter()
             .copied()
-            .chain([("the sandbox's names", declared.as_str())]);
+            .chain([("the sandbox's names", declared.as_str())])
+            .chain(programs.iter().copied())
+            .chain([("the cells' environment", "(%open-cells!)")]);
         for (file, source) in files {
             let loaded = sandbox.run_cell(activation, source, &CancelToken::new());
             match loaded.outcome {
@@ -243,11 +254,13 @@ impl ChezSession {
         source: &str,
         cancel: &CancelToken,
     ) -> Result<ChezCell, Untranslatable> {
-        self.run_as(activation, source, cancel, "%cell-run")
+        self.run_as(activation, source, cancel, "%cells-run")
+            .map(|(cell, _)| cell)
     }
 
     /// [`Self::run`] under the cell protocol's procedure `runner`, called
-    /// as `%cell-run` is.
+    /// as `%cells-run` is: what the cell did, and the names it defines at
+    /// the top level (none when it was refused before it ran).
     ///
     /// # Errors
     /// As [`Self::run`].
@@ -257,12 +270,17 @@ impl ChezSession {
         source: &str,
         cancel: &CancelToken,
         runner: &str,
-    ) -> Result<ChezCell, Untranslatable> {
-        let refused = |error: String| ChezCell {
-            result: None,
-            output: String::new(),
-            error_output: String::new(),
-            error: Some(error),
+    ) -> Result<(ChezCell, Vec<String>), Untranslatable> {
+        let refused = |error: String| {
+            (
+                ChezCell {
+                    result: None,
+                    output: String::new(),
+                    error_output: String::new(),
+                    error: Some(error),
+                },
+                Vec::new(),
+            )
         };
         let syntax = Arc::clone(&self.syntax);
         let translated = match translate::translate_in(source, Some(&|name| syntax.names(name))) {
@@ -318,12 +336,25 @@ impl ChezSession {
             CellOutcome::Raised(text) | CellOutcome::HeapCapExceeded(text) => (None, Some(text)),
             CellOutcome::Cancelled => (None, Some("the cell was stopped".to_string())),
         };
-        Ok(ChezCell {
-            result,
-            output: report.output,
-            error_output: report.error_output,
-            error,
-        })
+        Ok((
+            ChezCell {
+                result,
+                output: report.output,
+                error_output: report.error_output,
+                error,
+            },
+            translated.names.defines,
+        ))
+    }
+}
+
+impl Drop for ChezSession {
+    fn drop(&mut self) {
+        // What the session's cells defined is held by the cells'
+        // environment, which the sandbox's own clearing does not reach.
+        if let Ok(activation) = Activation::enter() {
+            self.run_raw(&activation, "(%close-cells!)");
+        }
     }
 }
 

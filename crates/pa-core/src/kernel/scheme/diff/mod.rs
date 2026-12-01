@@ -32,7 +32,7 @@
 //! when Chez gives exactly that.
 
 mod canonical;
-mod kernel;
+pub(super) mod kernel;
 mod report;
 #[cfg(test)]
 mod tests;
