@@ -16,6 +16,54 @@
 
 pub(super) mod steel;
 
+/// A test of the kernel's behavior, run on each engine a build has: Steel,
+/// and Chez with the `chez` feature. `engine` names the engine the test's
+/// kernel is built on (`SchemeKernelOptions::engine`,
+/// `SchemeKernelProvisioner::new_on`).
+#[cfg(test)]
+macro_rules! on_each_engine {
+    ($(#[$meta:meta])* async fn $name:ident($engine:ident) $body:block) => {
+        mod $name {
+            use super::*;
+
+            $(#[$meta])*
+            async fn checked($engine: $crate::kernel::scheme::SchemeEngine) $body
+
+            #[tokio::test(flavor = "multi_thread")]
+            async fn on_steel() {
+                checked($crate::kernel::scheme::SchemeEngine::Steel).await;
+            }
+
+            #[cfg(feature = "chez")]
+            #[tokio::test(flavor = "multi_thread")]
+            async fn on_chez() {
+                checked($crate::kernel::scheme::SchemeEngine::Chez).await;
+            }
+        }
+    };
+    ($(#[$meta:meta])* fn $name:ident($engine:ident) $body:block) => {
+        mod $name {
+            use super::*;
+
+            $(#[$meta])*
+            fn checked($engine: $crate::kernel::scheme::SchemeEngine) $body
+
+            #[test]
+            fn on_steel() {
+                checked($crate::kernel::scheme::SchemeEngine::Steel);
+            }
+
+            #[cfg(feature = "chez")]
+            #[test]
+            fn on_chez() {
+                checked($crate::kernel::scheme::SchemeEngine::Chez);
+            }
+        }
+    };
+}
+#[cfg(test)]
+pub(super) use on_each_engine;
+
 use std::sync::Arc;
 #[cfg(feature = "chez")]
 use std::sync::{Mutex, PoisonError};

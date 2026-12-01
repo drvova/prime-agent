@@ -15,6 +15,7 @@ use steel::parser::tokens::TokenType;
 use super::super::reader::{self, Datum, DatumKind};
 use super::Contract;
 use crate::kernel::call_refusals::{register_call_refusal_handler, CallRefusal};
+use crate::kernel::scheme::engine::on_each_engine;
 use crate::kernel::scheme::SchemeKernelProvisioner;
 use crate::kernel::shared::{host_handler, HostRequestHandlers, HostRequestPayload};
 use crate::tools::kernel_cell::{KernelExecuteOptions, KernelExecutor, KernelProvisioner};
@@ -162,12 +163,12 @@ fn parameters(define: &Datum) -> (usize, Vec<String>, Vec<(String, String)>, boo
     (required, optional, keywords, rest)
 }
 
+on_each_engine! {
 /// What Steel's own keyword binding let through: a misspelt option ran the
 /// call with the default, a repeated one took the first, and the rest tools
 /// dropped extra arguments. Each is refused with what to write instead, the
 /// host hears of none of them, and each is counted by its class.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_call_its_function_does_not_declare_is_refused_before_the_function_runs() {
+async fn a_call_its_function_does_not_declare_is_refused_before_the_function_runs(engine) {
     let received = Arc::new(Mutex::new(Vec::new()));
     let mut handlers = HostRequestHandlers::new();
     for request_type in [
@@ -194,7 +195,7 @@ async fn a_call_its_function_does_not_declare_is_refused_before_the_function_run
             let _ = counted.send(refusal);
         })),
     );
-    let kernel = SchemeKernelProvisioner::new(handlers, "/")
+    let kernel = SchemeKernelProvisioner::new_on(engine, handlers, "/")
         .ensure(None, None)
         .await
         .unwrap();
@@ -300,14 +301,15 @@ async fn a_call_its_function_does_not_declare_is_refused_before_the_function_run
         )
     );
 }
+}
 
+on_each_engine! {
 /// Every function the kernel's sources define refuses a keyword it does not
 /// declare, and each tool that takes an options hash refuses a key it does
 /// not read: a function added outside [`super::load`], or a hash tool that
 /// stops checking its keys, fails here. The exempt functions take a rest
 /// list, which a contract cannot speak for.
-#[tokio::test(flavor = "multi_thread")]
-async fn every_kernel_function_refuses_an_option_it_does_not_declare() {
+async fn every_kernel_function_refuses_an_option_it_does_not_declare(engine) {
     let definitions = kernel_definitions();
     let mut variadic = Vec::new();
     let mut probes = Vec::new();
@@ -329,7 +331,7 @@ async fn every_kernel_function_refuses_an_option_it_does_not_declare() {
             ));
         }
     }
-    let kernel = SchemeKernelProvisioner::new(HostRequestHandlers::new(), "/")
+    let kernel = SchemeKernelProvisioner::new_on(engine, HostRequestHandlers::new(), "/")
         .ensure(None, None)
         .await
         .unwrap();
@@ -350,6 +352,7 @@ async fn every_kernel_function_refuses_an_option_it_does_not_declare() {
         // Any number of image paths.
         (Vec::new(), vec!["attach-image"])
     );
+}
 }
 
 /// The accepted options cannot drift from the ones read. A keyword function
@@ -469,6 +472,8 @@ fn steel_declared(source: &str) -> Vec<Contract> {
 /// loaded) and for the forms whose reading Steel's parser decides oddly:
 /// a documented definition is not one, nor is any after a top-level
 /// `(quasiquote ...)`, nor one whose body holds a `(quasiquote x)`.
+///
+/// Steel only: it holds the reader to Steel's own parser.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_reader_declares_what_steels_parser_declared() {
     SchemeKernelProvisioner::new(HostRequestHandlers::new(), "/")

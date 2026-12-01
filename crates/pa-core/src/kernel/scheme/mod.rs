@@ -545,6 +545,21 @@ impl SchemeKernelProvisioner {
         })
     }
 
+    /// [`Self::new`] on `engine`.
+    #[cfg(test)]
+    pub(crate) fn new_on(
+        engine: SchemeEngine,
+        handlers: HostRequestHandlers,
+        cwd: impl Into<PathBuf>,
+    ) -> Self {
+        Self::with_options(SchemeKernelOptions {
+            host_handlers: handlers,
+            cwd: cwd.into(),
+            engine,
+            ..SchemeKernelOptions::default()
+        })
+    }
+
     /// A provisioner for a session's kernel, wired as `options` say.
     #[must_use]
     pub fn with_options(options: SchemeKernelOptions) -> Self {
@@ -1086,6 +1101,7 @@ fn define_host_request(
 mod tests {
 
     use super::*;
+    use crate::kernel::scheme::engine::on_each_engine;
     use crate::kernel::shared::host_handler;
     use crate::tools::kernel_cell::ExecuteStatus;
 
@@ -1157,10 +1173,10 @@ mod tests {
         );
     }
 
-    #[tokio::test(flavor = "multi_thread")]
-    async fn definitions_persist_in_their_session_and_output_is_captured() {
-        let first = SchemeKernelProvisioner::new(HostRequestHandlers::new(), "/");
-        let other = SchemeKernelProvisioner::new(HostRequestHandlers::new(), "/");
+    on_each_engine! {
+    async fn definitions_persist_in_their_session_and_output_is_captured(engine) {
+        let first = SchemeKernelProvisioner::new_on(engine, HostRequestHandlers::new(), "/");
+        let other = SchemeKernelProvisioner::new_on(engine, HostRequestHandlers::new(), "/");
         let kernel = first.ensure(None, None).await.unwrap();
         kernel
             .execute(
@@ -1197,9 +1213,10 @@ mod tests {
             )
         );
     }
+    }
 
-    #[tokio::test(flavor = "multi_thread")]
-    async fn host_requests_reach_the_session_handlers_and_their_errors_raise() {
+    on_each_engine! {
+    async fn host_requests_reach_the_session_handlers_and_their_errors_raise(engine) {
         let mut handlers = HostRequestHandlers::new();
         handlers.register(
             "echo-upper",
@@ -1214,7 +1231,7 @@ mod tests {
                 |_payload: HostRequestPayload| async move { Err(anyhow!("the host refused")) },
             ),
         );
-        let kernel = SchemeKernelProvisioner::new(handlers, "/")
+        let kernel = SchemeKernelProvisioner::new_on(engine, handlers, "/")
             .ensure(None, None)
             .await
             .unwrap();
@@ -1252,10 +1269,11 @@ mod tests {
             )
         );
     }
+    }
 
-    #[tokio::test(flavor = "multi_thread")]
-    async fn an_abort_or_timeout_stops_a_runaway_cell_and_the_kernel_stays_usable() {
-        let kernel = SchemeKernelProvisioner::new(HostRequestHandlers::new(), "/")
+    on_each_engine! {
+    async fn an_abort_or_timeout_stops_a_runaway_cell_and_the_kernel_stays_usable(engine) {
+        let kernel = SchemeKernelProvisioner::new_on(engine, HostRequestHandlers::new(), "/")
             .ensure(None, None)
             .await
             .unwrap();
@@ -1314,14 +1332,15 @@ mod tests {
             )
         );
     }
+    }
 
+    on_each_engine! {
     /// Sessions running at the same time keep their own output and
     /// definitions: the failure mode of engines copied from one template.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn concurrent_sessions_never_see_each_others_output_or_definitions() {
+    async fn concurrent_sessions_never_see_each_others_output_or_definitions(engine) {
         let sessions = ["alpha", "beta", "gamma", "delta"].map(|name| {
             tokio::spawn(async move {
-                let kernel = SchemeKernelProvisioner::new(HostRequestHandlers::new(), "/")
+                let kernel = SchemeKernelProvisioner::new_on(engine, HostRequestHandlers::new(), "/")
                     .ensure(None, None)
                     .await
                     .unwrap();
@@ -1344,5 +1363,6 @@ mod tests {
             let own: Vec<String> = (0..50).map(|round| format!("{name}{round}")).collect();
             assert_eq!(seen, own);
         }
+    }
     }
 }
