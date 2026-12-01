@@ -1195,7 +1195,9 @@ async fn a_question_answered_after_the_window_returns_in_its_own_call(engine) {
             }
         }),
     );
-    let (kernel, facts) = windowed_kernel(engine, handlers, dir.path(), 100).await;
+    // The window runs from the call's start until the question holds it: 1 s
+    // is long enough for a slow build to reach `ask` inside it.
+    let (kernel, facts) = windowed_kernel(engine, handlers, dir.path(), 1000).await;
     let call = run(
         kernel.as_ref(),
         r#"(hash-ref (ask "Approve the prompt, then pick one" (list "done" "it failed")) 'answer)"#,
@@ -1205,9 +1207,9 @@ async fn a_question_answered_after_the_window_returns_in_its_own_call(engine) {
         _ = asked.recv() => {}
         result = &mut call => panic!("the cell returned before its question opened: {result:?}"),
     }
-    // Five of the session's 100 ms windows pass while the user thinks; a
-    // call that returns meanwhile left its question to a background cell.
-    let early = tokio::time::timeout(Duration::from_millis(500), &mut call).await;
+    // Two of the session's 1 s windows pass while the user thinks; a call
+    // that returns meanwhile left its question to a background cell.
+    let early = tokio::time::timeout(Duration::from_millis(2000), &mut call).await;
     release.notify_one();
     let result = match early {
         Ok(early) => early,
