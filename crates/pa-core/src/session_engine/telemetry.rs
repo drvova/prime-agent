@@ -1134,6 +1134,24 @@ impl SessionCounters {
         );
     }
 
+    /// One kernel `context-edit` call's facts: results dropped, restored and noted, or a refused
+    /// call. Never a handle or a note.
+    pub(crate) fn note_context_edit(&self, fact: super::context_edits::ContextEditFact) {
+        use super::context_edits::ContextEditFact;
+        match fact {
+            ContextEditFact::Dropped(count) => {
+                self.note_capability("context_edit_drop_count", count);
+            }
+            ContextEditFact::Restored(count) => {
+                self.note_capability("context_edit_restore_count", count);
+            }
+            ContextEditFact::Noted(count) => {
+                self.note_capability("context_edit_note_count", count);
+            }
+            ContextEditFact::Refused => self.note_capability("context_edit_refused_count", 1),
+        }
+    }
+
     /// One kernel `model.set_effort(...)`: applied, or refused (the setting is off or the
     /// level invalid). Never the level.
     pub(crate) fn note_effort_switch(&self, applied: bool) {

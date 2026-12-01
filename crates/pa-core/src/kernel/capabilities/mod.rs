@@ -26,6 +26,7 @@ pub(crate) const MANIFESTS: &[(&str, &str)] = &[
     manifest!("better"),
     manifest!("cells"),
     manifest!("checkpoint"),
+    manifest!("context_edit"),
     manifest!("core"),
     manifest!("ctx"),
     manifest!("decision"),

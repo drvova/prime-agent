@@ -401,6 +401,13 @@ executor through atomics. Adoption counts ride `agent context paging`. Public su
 transit cap and `bash()`'s 2 MiB head/tail buffer bound memory before the host sees the text)
 and any cross-session sharing.
 
+Context edits (`session_engine::context_edits`, the kernel's `context-edit`; on unless
+`contextEdits.enabled` is `false`): the model drops `eval` results from its request view, restores
+them and notes corrections on them, each result addressed by `[result <handle>]` (eight hex digits
+of its tool call id's SHA-256). Each edit is a `context_edit` custom entry in the transcript, folded
+as the session is built, so the view stays a function of the stored history; the transcript,
+clients and the loop guard keep every result. Adoption counts ride `agent context edits`.
+
 Surprise-weighted previews (`kernel::spill::preview`, `kernel::spill::noise`): where a cell's cut
 output pages out (`kernel::scheme::cell`), and where a thinned tool result pages out, the text
 shown is chosen by information within the same budget: head/tail anchors, error/warning/failure
