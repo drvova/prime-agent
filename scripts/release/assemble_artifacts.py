@@ -272,6 +272,8 @@ def write_third_party_notices(repo_root: Path, target: str, out: Path) -> None:
     """
     accepted = deny_allowed_licenses(repo_root / "deny.toml")
     template = Path(__file__).resolve().parent / "third-party-notices.hbs"
+    # The license files of what pa-chez compiles in, which no crate scan finds.
+    clarify = (Path(__file__).resolve().parent / "about-clarify.toml").read_text()
     with tempfile.TemporaryDirectory(prefix="prime-agent-about-") as tmp:
         config = Path(tmp) / "about.toml"
         config.write_text(
@@ -279,6 +281,7 @@ def write_third_party_notices(repo_root: Path, target: str, out: Path) -> None:
             f"targets = {json.dumps([target])}\n"
             "ignore-build-dependencies = true\n"
             "ignore-dev-dependencies = true\n"
+            f"\n{clarify}"
         )
         command = [
             "cargo-about", "generate", "--locked", "--fail",

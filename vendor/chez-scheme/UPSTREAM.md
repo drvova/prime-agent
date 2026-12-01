@@ -57,12 +57,21 @@ The upstream tree is 1,167 tracked files and 36.2 MB; 397 files and 14.5 MB are 
 | Nanopass framework | MIT | `nanopass/Copyright` |
 | Zuo (build tool only) | MIT or Apache-2.0 | `zuo/LICENSE.txt` |
 | stex (`Mf-stex` only, unused by the build) | MIT | `stex/ReadMe` |
+| Unicode character data (`unicode/unicode-charinfo.ss`, `unicode/unicode-char-cases.ss`) | Unicode-3.0 | not in the upstream tree: `crates/pa-chez/LICENSE-Unicode` |
+
+Chez's `NOTICE` names the Unicode data files its character tables are generated from, but
+upstream keeps no license text for them (`unicode/UNIDATA/`, left out above, holds the data
+itself). The tables of this release are Unicode 17.0's (U+10940, assigned in 17.0, is a letter
+there). The Unicode License V3 that covers Unicode's data files (from Unicode 15.1 on) is kept
+beside pa-chez, from https://www.unicode.org/license.txt, rather than added to this tree, which
+holds upstream files only.
 
 The repository's third-party notices (`THIRD-PARTY-NOTICES.txt` in a release archive) are
-rendered by `scripts/release/assemble_artifacts.py` from the Rust crates linked into the
-`prime-agent` binary. pa-chez is not linked into it yet; the change that links it must add
-Chez Scheme's `LICENSE` and `NOTICE`, zlib's, LZ4's library license and Nanopass's to those
-notices, since cargo-about sees only the Rust crate.
+rendered by `scripts/release/assemble_artifacts.py` with cargo-about from the Rust crates linked
+into the `prime-agent` binary. cargo-about sees only the Rust crate, so
+`scripts/release/about-clarify.toml` gives it pa-chez's files: Chez Scheme's `LICENSE` and
+`NOTICE`, Nanopass's, zlib's, LZ4's library license and the Unicode license, each pinned by its
+SHA-256.
 
 ## Bumping
 
@@ -72,8 +81,10 @@ notices, since cargo-about sees only the Rust crate.
    applying the same exclusions as above, and keep this file and `.gitattributes`.
 3. Regenerate the manifest from this directory:
    `find . -type f ! -name MANIFEST.sha256 ! -name UPSTREAM.md ! -path ./.gitattributes | sed 's|^\./||' | LC_ALL=C sort | xargs sha256sum > MANIFEST.sha256`.
-4. Update the table above, `CHEZ_VERSION` in `crates/pa-chez/build.rs`, and the CI cache keys
-   that name the version (`.github/workflows/ci.yml`).
+4. Update the table above, `CHEZ_VERSION` in `crates/pa-chez/build.rs`, the CI cache key that
+   names the version (`.github/actions/restore-chez-build`), and the checksums in
+   `scripts/release/about-clarify.toml` of any license file that changed (after reading the
+   change).
 5. `cargo test -p pa-chez` builds the new tree and runs the manifest check and the sandbox,
    threading, cancellation and heap-cap tests. A file the new build needs that an exclusion
    removed shows up as a build failure; keep it, unmodified.

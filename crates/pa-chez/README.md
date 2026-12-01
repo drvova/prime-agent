@@ -85,15 +85,22 @@ texts the vendored tree keeps for each (`vendor/chez-scheme/UPSTREAM.md` has the
 | Nanopass framework | the compiler in `scheme.boot` | MIT | `vendor/chez-scheme/nanopass/Copyright` |
 | zlib 1.3.2 | `libz.a`, linked into the kernel | Zlib | `vendor/chez-scheme/zlib/LICENSE` |
 | LZ4 1.10 library | `liblz4.a`, linked into the kernel | BSD-2-Clause | `vendor/chez-scheme/lz4/lib/LICENSE` |
+| Unicode character data | the character tables in `petite.boot` | Unicode-3.0 | `LICENSE-Unicode` (this crate) |
 
-The crate's `license` field says so (`MIT AND Apache-2.0 AND Zlib AND BSD-2-Clause`), so
-`cargo deny check licenses` holds it to `deny.toml`'s allowlist like any other crate. Zuo,
-which runs the build, and stex are not compiled in. The release archives' third-party notices
-(`scripts/release/assemble_artifacts.py`, cargo-about over the shipped binary's crates) do not
-include this crate while the shipped binary does not link it (pa-core's `chez` feature is
-off); the build that ships it gives cargo-about these files for pa-chez, `NOTICE` included,
-which Apache-2.0 asks to travel with the binary. Chez's `NOTICE` also names the Unicode data
-files its character tables are derived from; their license text is not in the vendored tree.
+The crate's `license` field says so (`MIT AND Apache-2.0 AND Zlib AND BSD-2-Clause AND
+Unicode-3.0`), so `cargo deny check licenses` holds it to `deny.toml`'s allowlist like any other
+crate. Zuo, which runs the build, and stex are not compiled in. Chez's `NOTICE` names the
+Unicode data files its character tables are generated from (`unicode/unicode-charinfo.ss` and
+`unicode/unicode-char-cases.ss`); the upstream tree does not carry their license, so this crate
+does (`LICENSE-Unicode`, the Unicode License V3 from unicode.org, which covers the data of
+Unicode 15.1 and later; Chez 10.4.1's tables are Unicode 17.0's, which a cell can check: U+10940,
+assigned in 17.0, is `Lo` there).
+
+The release archives' third-party notices (`scripts/release/assemble_artifacts.py`, cargo-about
+over the shipped binary's crates) give pa-chez these files, `NOTICE` included (Apache-2.0 asks
+it to travel with the binary), through `scripts/release/about-clarify.toml`: cargo-about scans a
+crate's own directory and would find none of them. Each is pinned by its SHA-256, so a changed
+file fails the release until the clarification is reviewed again.
 
 ## Non-goals
 
