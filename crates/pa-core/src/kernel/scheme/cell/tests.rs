@@ -95,6 +95,7 @@ async fn windowed_kernel(
     engine: SchemeEngine,
     handlers: HostRequestHandlers,
     dir: &std::path::Path,
+    window_ms: u64,
 ) -> (Box<dyn KernelExecutor>, Arc<Mutex<Vec<&'static str>>>) {
     let facts = Arc::new(Mutex::new(Vec::new()));
     let noted = Arc::clone(&facts);
@@ -104,7 +105,7 @@ async fn windowed_kernel(
         cwd: dir.to_path_buf(),
         cell_window: CellWindow::for_session(CellWindowConfig {
             daemonless: false,
-            configured_ms: Some(100),
+            configured_ms: Some(window_ms),
             agent_dir: dir,
             project_dir: dir,
             on_armed: None,
@@ -377,7 +378,7 @@ async fn a_cell_that_outlives_its_window_goes_on_in_the_background_and_holds_the
     handlers.register("gate.wait", held(&release));
     handlers.register("cell.completed", completed);
     handlers.register("cell.consumed", consumed);
-    let (kernel, facts) = windowed_kernel(engine, handlers, dir.path()).await;
+    let (kernel, facts) = windowed_kernel(engine, handlers, dir.path(), 100).await;
     let long = run(
         kernel.as_ref(),
         r#"(displayln "before") (%host-request "gate.wait" (hash)) (displayln "after") (* 6 7)"#,
@@ -448,7 +449,7 @@ async fn cancelling_a_background_cell_stops_it_and_frees_the_engine(engine) {
         "never.answers",
         host_handler(|_payload: HostRequestPayload| std::future::pending()),
     );
-    let (kernel, facts) = windowed_kernel(engine, handlers, dir.path()).await;
+    let (kernel, facts) = windowed_kernel(engine, handlers, dir.path(), 100).await;
     let long = run(kernel.as_ref(), r#"(%host-request "never.answers" (hash))"#).await;
     let id = long.backgrounded_cell.unwrap();
     let cancelled = run_to_its_end(kernel.as_ref(), &format!("(job-cancel \"{id}\")")).await;
@@ -539,7 +540,7 @@ async fn a_background_cells_agent_message_reaches_the_late_handler(engine) {
             }))
         }),
     );
-    let (kernel, _facts) = windowed_kernel(engine, handlers, dir.path()).await;
+    let (kernel, _facts) = windowed_kernel(engine, handlers, dir.path(), 100).await;
     let (late, mut arrived) = tokio::sync::mpsc::unbounded_channel();
     let result = kernel
         .execute(
@@ -649,7 +650,7 @@ async fn a_background_cells_later_edits_are_named_by_its_completion_notice(engin
     let mut handlers = HostRequestHandlers::new();
     handlers.register("gate.wait", held(&release));
     handlers.register("cell.completed", completed);
-    let (kernel, _facts) = windowed_kernel(engine, handlers, dir.path()).await;
+    let (kernel, _facts) = windowed_kernel(engine, handlers, dir.path(), 100).await;
     let long = run(
         kernel.as_ref(),
         r#"(%host-request "gate.wait" (hash)) (fs-edit "words.txt" (hash 'old "beta" 'new "BETA")) (displayln "edited")"#,
@@ -1194,7 +1195,7 @@ async fn a_question_answered_after_the_window_returns_in_its_own_call(engine) {
             }
         }),
     );
-    let (kernel, facts) = windowed_kernel(engine, handlers, dir.path()).await;
+    let (kernel, facts) = windowed_kernel(engine, handlers, dir.path(), 100).await;
     let call = run(
         kernel.as_ref(),
         r#"(hash-ref (ask "Approve the prompt, then pick one" (list "done" "it failed")) 'answer)"#,
@@ -1235,14 +1236,16 @@ on_each_engine! {
 /// `job-wait #:until` checks until its condition holds and returns its value, in
 /// the cell's own call however long past the window that takes. What it
 /// prints names the check that held, never the time it took: checks of
-/// 150 ms each take the wait past a second here.
+/// 400 ms each take the wait well past the 1 s window here. The window runs
+/// from the call's start until the wait holds it, so it is long enough for a
+/// slow build to reach the wait inside it.
 async fn job_wait_until_returns_when_its_condition_holds_inside_the_call(engine) {
     let dir = tempfile::tempdir().unwrap();
-    let (kernel, facts) = windowed_kernel(engine, HostRequestHandlers::new(), dir.path()).await;
+    let (kernel, facts) = windowed_kernel(engine, HostRequestHandlers::new(), dir.path(), 1000).await;
     let result = run(
         kernel.as_ref(),
         "(define checked 0)
-         (let ([waited (job-wait #:until (lambda () (set! checked (+ checked 1)) (time/sleep-ms 150) (and (>= checked 4) checked))
+         (let ([waited (job-wait #:until (lambda () (set! checked (+ checked 1)) (time/sleep-ms 400) (and (>= checked 4) checked))
                                  #:every 0.1)])
            (list (hash-ref waited 'status) (hash-ref waited 'value) (hash-ref waited 'checks)))",
     )
@@ -1321,7 +1324,7 @@ on_each_engine! {
 /// a background command has written its file.
 async fn job_wait_until_takes_a_shell_command_that_holds_when_it_exits_0(engine) {
     let dir = tempfile::tempdir().unwrap();
-    let (kernel, _facts) = windowed_kernel(engine, HostRequestHandlers::new(), dir.path()).await;
+    let (kernel, _facts) = windowed_kernel(engine, HostRequestHandlers::new(), dir.path(), 100).await;
     let result = run_to_its_end(
         kernel.as_ref(),
         r#"(bash "sleep 0.3 && echo ready > flag" #:background #t)
