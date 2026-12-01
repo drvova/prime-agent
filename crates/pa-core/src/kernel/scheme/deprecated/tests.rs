@@ -5,7 +5,8 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
 
-use crate::kernel::scheme::SchemeKernelProvisioner;
+use crate::kernel::scheme::engine::on_each_engine;
+use crate::kernel::scheme::{SchemeEngine, SchemeKernelProvisioner};
 use crate::kernel::shared::{host_handler, HostRequestHandlers, HostRequestPayload};
 use crate::tools::kernel_cell::{KernelExecuteOptions, KernelExecutor, KernelProvisioner};
 
@@ -40,7 +41,7 @@ fn notice(old: &str, new: &str) -> String {
 }
 
 /// A kernel whose `web.capture` and `web.extract` record what reaches them.
-async fn recording() -> (Box<dyn KernelExecutor>, Arc<Mutex<Vec<Value>>>) {
+async fn recording(engine: SchemeEngine) -> (Box<dyn KernelExecutor>, Arc<Mutex<Vec<Value>>>) {
     let received = Arc::new(Mutex::new(Vec::new()));
     let mut handlers = HostRequestHandlers::new();
     for request_type in ["web.capture", "web.extract"] {
@@ -53,19 +54,19 @@ async fn recording() -> (Box<dyn KernelExecutor>, Arc<Mutex<Vec<Value>>>) {
             }),
         );
     }
-    let kernel = SchemeKernelProvisioner::new(handlers, "/")
+    let kernel = SchemeKernelProvisioner::new_on(engine, handlers, "/")
         .ensure(None, None)
         .await
         .unwrap();
     (kernel, received)
 }
 
+on_each_engine! {
 /// `web-pdf`, `web-screenshot`, `web-capture` and `web-extract` send exactly
 /// what the `web-read #:save` and `web-read #:select` calls they stand for
 /// send, and each prints its notice the first time only.
-#[tokio::test(flavor = "multi_thread")]
-async fn an_alias_sends_what_its_replacement_sends_and_tells_its_notice_once() {
-    let (kernel, received) = recording().await;
+async fn an_alias_sends_what_its_replacement_sends_and_tells_its_notice_once(engine) {
+    let (kernel, received) = recording(engine, ).await;
     let returned = printed(
         kernel.as_ref(),
         &[
@@ -108,14 +109,15 @@ async fn an_alias_sends_what_its_replacement_sends_and_tells_its_notice_once() {
         )
     );
 }
+}
 
+on_each_engine! {
 /// `web-read #:save` refuses a reading option, a reading format and an
 /// option its file format does not take, `web-read` without it the capture's
 /// options and formats, and `web-capture` keeps its own refusals, each
 /// before the host hears of the call.
-#[tokio::test(flavor = "multi_thread")]
-async fn an_option_the_format_or_reading_does_not_take_is_refused() {
-    let (kernel, received) = recording().await;
+async fn an_option_the_format_or_reading_does_not_take_is_refused(engine) {
+    let (kernel, received) = recording(engine, ).await;
     let returned = printed(
         kernel.as_ref(),
         &[
@@ -155,11 +157,12 @@ async fn an_option_the_format_or_reading_does_not_take_is_refused() {
         )
     );
 }
+}
 
+on_each_engine! {
 /// `notify` sends the ping `agent-send #:to 'user` sends and returns whether
 /// a user saw it, and prints its notice the first time.
-#[tokio::test(flavor = "multi_thread")]
-async fn the_notify_alias_sends_what_agent_send_to_the_user_sends() {
+async fn the_notify_alias_sends_what_agent_send_to_the_user_sends(engine) {
     let received = Arc::new(Mutex::new(Vec::new()));
     let mut handlers = HostRequestHandlers::new();
     let recorder = Arc::clone(&received);
@@ -170,7 +173,7 @@ async fn the_notify_alias_sends_what_agent_send_to_the_user_sends() {
             async { Ok(json!({"delivered": true})) }
         }),
     );
-    let kernel = SchemeKernelProvisioner::new(handlers, "/")
+    let kernel = SchemeKernelProvisioner::new_on(engine, handlers, "/")
         .ensure(None, None)
         .await
         .unwrap();
@@ -197,14 +200,15 @@ async fn the_notify_alias_sends_what_agent_send_to_the_user_sends() {
         )
     );
 }
+}
 
+on_each_engine! {
 /// The todo, refinement and `better` functions their getter-setter forms
 /// replaced send what those forms send (`better-evidence` its own request,
 /// which `output-read` on the round's handle stands for), and the factory's
 /// dry-run aliases answer what `factory-run #:check` answers; each prints its
 /// notice the first time.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_getter_setter_alias_sends_what_its_replacement_sends() {
+async fn a_getter_setter_alias_sends_what_its_replacement_sends(engine) {
     let received = Arc::new(Mutex::new(Vec::new()));
     let mut handlers = HostRequestHandlers::new();
     for request_type in [
@@ -224,7 +228,7 @@ async fn a_getter_setter_alias_sends_what_its_replacement_sends() {
             }),
         );
     }
-    let kernel = SchemeKernelProvisioner::new(handlers, "/")
+    let kernel = SchemeKernelProvisioner::new_on(engine, handlers, "/")
         .ensure(None, None)
         .await
         .unwrap();
@@ -295,13 +299,14 @@ async fn a_getter_setter_alias_sends_what_its_replacement_sends() {
         )
     );
 }
+}
 
+on_each_engine! {
 /// `history-search`, `output-grep`, `checkpoint-create` and `checkpoint-list`
 /// send what the `history-read #:search`, `output-read #:grep` and
 /// `checkpoint` calls they stand for send and return what those return; each
 /// prints its notice the first time.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_folded_read_or_checkpoint_alias_sends_what_its_replacement_sends() {
+async fn a_folded_read_or_checkpoint_alias_sends_what_its_replacement_sends(engine) {
     let received = Arc::new(Mutex::new(Vec::new()));
     let mut handlers = HostRequestHandlers::new();
     for (request_type, reply) in [
@@ -323,7 +328,7 @@ async fn a_folded_read_or_checkpoint_alias_sends_what_its_replacement_sends() {
             }),
         );
     }
-    let kernel = SchemeKernelProvisioner::new(handlers, "/")
+    let kernel = SchemeKernelProvisioner::new_on(engine, handlers, "/")
         .ensure(None, None)
         .await
         .unwrap();
@@ -360,12 +365,13 @@ async fn a_folded_read_or_checkpoint_alias_sends_what_its_replacement_sends() {
         )
     );
 }
+}
 
+on_each_engine! {
 /// The goal functions `goal` replaced, and the cell, model and effort
 /// functions `session-info` replaced, send what their replacements send (the
 /// cell id is the same one), and each prints its notice the first time.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_goal_or_session_info_alias_sends_what_its_replacement_sends() {
+async fn a_goal_or_session_info_alias_sends_what_its_replacement_sends(engine) {
     let received = Arc::new(Mutex::new(Vec::new()));
     let mut handlers = HostRequestHandlers::new();
     for (request_type, reply) in [
@@ -385,7 +391,7 @@ async fn a_goal_or_session_info_alias_sends_what_its_replacement_sends() {
             }),
         );
     }
-    let kernel = SchemeKernelProvisioner::new(handlers, "/")
+    let kernel = SchemeKernelProvisioner::new_on(engine, handlers, "/")
         .ensure(None, None)
         .await
         .unwrap();
@@ -446,13 +452,14 @@ async fn a_goal_or_session_info_alias_sends_what_its_replacement_sends() {
         )
     );
 }
+}
 
+on_each_engine! {
 /// `checkpoint-restore` and `rlm-rename` send what `(checkpoint #:restore
 /// id)` and `(session-info "name" new-name #:session-id)` send (the restore's
 /// question id aside, which is fresh per call) and return what those return;
 /// each prints its notice the first time.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_restore_or_rename_alias_sends_what_its_replacement_sends() {
+async fn a_restore_or_rename_alias_sends_what_its_replacement_sends(engine) {
     let received = Arc::new(Mutex::new(Vec::new()));
     let mut handlers = HostRequestHandlers::new();
     for (request_type, reply) in [
@@ -476,7 +483,7 @@ async fn a_restore_or_rename_alias_sends_what_its_replacement_sends() {
             }),
         );
     }
-    let kernel = SchemeKernelProvisioner::new(handlers, "/")
+    let kernel = SchemeKernelProvisioner::new_on(engine, handlers, "/")
         .ensure(None, None)
         .await
         .unwrap();
@@ -516,11 +523,12 @@ async fn a_restore_or_rename_alias_sends_what_its_replacement_sends() {
         )
     );
 }
+}
 
+on_each_engine! {
 /// `rlm-progress-note` sends the note `agent-send #:to "parent" #:progress #t`
 /// sends and returns its reply, and prints its notice the first time.
-#[tokio::test(flavor = "multi_thread")]
-async fn the_progress_note_alias_sends_what_agent_send_progress_sends() {
+async fn the_progress_note_alias_sends_what_agent_send_progress_sends(engine) {
     let received = Arc::new(Mutex::new(Vec::new()));
     let mut handlers = HostRequestHandlers::new();
     let recorder = Arc::clone(&received);
@@ -531,7 +539,7 @@ async fn the_progress_note_alias_sends_what_agent_send_progress_sends() {
             async { Ok(json!({"accepted": true})) }
         }),
     );
-    let kernel = SchemeKernelProvisioner::new(handlers, "/")
+    let kernel = SchemeKernelProvisioner::new_on(engine, handlers, "/")
         .ensure(None, None)
         .await
         .unwrap();
@@ -561,13 +569,14 @@ async fn the_progress_note_alias_sends_what_agent_send_progress_sends() {
         )
     );
 }
+}
 
+on_each_engine! {
 /// `event-subscribe`, `event-unsubscribe` and `event-wait` send what the
 /// `event-define` and `job-wait #:kind "message"` calls they
 /// stand for send and return what those return; each prints its notice the
 /// first time.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_subscription_or_message_wait_alias_sends_what_its_replacement_sends() {
+async fn a_subscription_or_message_wait_alias_sends_what_its_replacement_sends(engine) {
     let received = Arc::new(Mutex::new(Vec::new()));
     let mut handlers = HostRequestHandlers::new();
     for (request_type, reply) in [
@@ -585,7 +594,7 @@ async fn a_subscription_or_message_wait_alias_sends_what_its_replacement_sends()
             }),
         );
     }
-    let kernel = SchemeKernelProvisioner::new(handlers, "/")
+    let kernel = SchemeKernelProvisioner::new_on(engine, handlers, "/")
         .ensure(None, None)
         .await
         .unwrap();
@@ -626,13 +635,14 @@ async fn a_subscription_or_message_wait_alias_sends_what_its_replacement_sends()
         )
     );
 }
+}
 
+on_each_engine! {
 /// `mcp-login`, `factory-check` and `event-remove` send what the
 /// `mcp-reload #:login`, `factory-run #:check` and `event-define #:remove`
 /// calls they stand for send and return what those return; each prints its
 /// notice the first time only.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_login_check_or_removal_alias_sends_what_its_replacement_sends() {
+async fn a_login_check_or_removal_alias_sends_what_its_replacement_sends(engine) {
     let received = Arc::new(Mutex::new(Vec::new()));
     let mut handlers = HostRequestHandlers::new();
     for (request_type, reply) in [
@@ -655,7 +665,7 @@ async fn a_login_check_or_removal_alias_sends_what_its_replacement_sends() {
             }),
         );
     }
-    let kernel = SchemeKernelProvisioner::new(handlers, "/")
+    let kernel = SchemeKernelProvisioner::new_on(engine, handlers, "/")
         .ensure(None, None)
         .await
         .unwrap();
@@ -702,13 +712,14 @@ async fn a_login_check_or_removal_alias_sends_what_its_replacement_sends() {
         )
     );
 }
+}
 
+on_each_engine! {
 /// `wait-until` waits as `job-wait #:until` does, its `#:timeout` seconds
 /// read as `#:timeout-ms`, and `rlm-reload` sends what `(session-info
 /// "reload")` sends and returns its report; each prints its notice the first
 /// time.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_condition_wait_or_reload_alias_does_what_its_replacement_does() {
+async fn a_condition_wait_or_reload_alias_does_what_its_replacement_does(engine) {
     let received = Arc::new(Mutex::new(Vec::new()));
     let mut handlers = HostRequestHandlers::new();
     let recorder = Arc::clone(&received);
@@ -719,12 +730,12 @@ async fn a_condition_wait_or_reload_alias_does_what_its_replacement_does() {
             async { Ok(json!({"skillsAdded": ["lint"], "skills": 4})) }
         }),
     );
-    let kernel = SchemeKernelProvisioner::new(handlers, "/")
+    let kernel = SchemeKernelProvisioner::new_on(engine, handlers, "/")
         .ensure(None, None)
         .await
         .unwrap();
     let waited =
-        "waiting up to 0.3 s for the flag\nthe flag: timed out after 0 s\n(timed_out #false)";
+        "waiting up to 0.3 s for the flag\nthe flag: timed out after 0.3 s\n(timed_out #false)";
     let returned = printed(
         kernel.as_ref(),
         &[
@@ -755,15 +766,16 @@ async fn a_condition_wait_or_reload_alias_does_what_its_replacement_does() {
         )
     );
 }
+}
 
+on_each_engine! {
 /// `bash` and the `fs-*` tools still take their options as one hash: the
 /// first such call of each function in a kernel prints the deprecation
 /// notice naming its keyword form, later calls and keyword calls print
 /// nothing, and a call that passes both a hash and keywords is refused.
-#[tokio::test(flavor = "multi_thread")]
-async fn an_options_hash_tells_its_notice_once_per_function_and_cannot_join_keywords() {
+async fn an_options_hash_tells_its_notice_once_per_function_and_cannot_join_keywords(engine) {
     let dir = tempfile::tempdir().unwrap();
-    let kernel = SchemeKernelProvisioner::new(HostRequestHandlers::new(), dir.path())
+    let kernel = SchemeKernelProvisioner::new_on(engine, HostRequestHandlers::new(), dir.path())
         .ensure(None, None)
         .await
         .unwrap();
@@ -806,4 +818,5 @@ async fn an_options_hash_tells_its_notice_once_per_function_and_cannot_join_keyw
             ),
         ]
     );
+}
 }

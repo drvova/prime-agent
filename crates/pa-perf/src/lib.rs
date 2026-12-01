@@ -8,7 +8,10 @@
 //! writes, pa-core's `RlmSpawnLedger` and `WindowedSessionStore` for the warm
 //! sidecars). The bench harness drives the real release binary under a pty.
 //! The trials aggregation reads saved session files through pa-core's run
-//! metrics and aggregates them the `FrontierHarness` Eval way.
+//! metrics and aggregates them the `FrontierHarness` Eval way. The kernel
+//! cells extraction feeds saved sessions' `eval` cells to pa-core's
+//! differential harness (Steel against Chez). The kernel benchmarks run
+//! pa-core's in-process kernel measurements on each engine.
 #![expect(
     clippy::cast_possible_truncation,
     clippy::cast_possible_wrap,
@@ -23,6 +26,8 @@
 
 pub mod bench;
 pub mod corpus;
+pub mod kernel_bench;
+pub mod kernel_cells;
 pub mod report;
 pub mod trials;
 

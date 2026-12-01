@@ -20,8 +20,8 @@ use std::fmt::Write;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use anyhow::anyhow;
-use steel::steel_vm::engine::Engine;
-use steel::steel_vm::register_fn::RegisterFn;
+
+use super::engine::{Arity, KernelEngine, Reply};
 
 /// The deprecated names and their replacements, one `old-name replacement`
 /// per line; `#` starts a comment line.
@@ -65,7 +65,7 @@ fn replacement(name: &str) -> Option<&'static str> {
 /// # Errors
 ///
 /// The Scheme definition failed to load.
-pub(super) fn register(engine: &mut Engine) -> anyhow::Result<()> {
+pub(super) fn register(engine: &mut dyn KernelEngine) -> anyhow::Result<()> {
     let told: Arc<Mutex<BTreeSet<String>>> = Arc::default();
     let first = move |subject: &str| {
         told.lock()
@@ -73,44 +73,53 @@ pub(super) fn register(engine: &mut Engine) -> anyhow::Result<()> {
             .insert(subject.to_string())
     };
     let first_options = first.clone();
-    engine.register_fn("%deprecation-notice", move |name: String| -> String {
-        if first(&name) {
-            // The guard in `tests/prompt_guards.rs` lists every caller.
-            notice(&name, replacement(&name))
-        } else {
-            String::new()
-        }
-    });
-    engine.register_fn(
-        "%options-notice",
-        move |name: String, form: String| -> String {
-            let subject = format!("{name}'s options hash");
-            if first_options(&subject) {
-                notice(&subject, Some(&form))
+    engine.define_primitive(
+        "%deprecation-notice",
+        Arity::Exactly(1),
+        Arc::new(move |arguments| {
+            let name = arguments.text(0)?;
+            Ok(Reply::Text(if first(name) {
+                // The guard in `tests/prompt_guards.rs` lists every caller.
+                notice(name, replacement(name))
             } else {
                 String::new()
-            }
-        },
+            }))
+        }),
+    );
+    engine.define_primitive(
+        "%options-notice",
+        Arity::Exactly(2),
+        Arc::new(move |arguments| {
+            let subject = format!("{}'s options hash", arguments.text(0)?);
+            Ok(Reply::Text(if first_options(&subject) {
+                notice(&subject, Some(arguments.text(1)?))
+            } else {
+                String::new()
+            }))
+        }),
     );
     // The keyword form of a call to `name` with its `arguments`, naming the
     // options in `options` (sorted, each once).
-    engine.register_fn(
+    engine.define_primitive(
         "%keyword-form",
-        |name: String, arguments: String, options: Vec<String>| -> String {
-            let options: BTreeSet<String> = options.into_iter().collect();
-            let mut form = format!("({name}");
-            if !arguments.is_empty() {
+        Arity::Exactly(3),
+        Arc::new(|arguments| {
+            let options: BTreeSet<String> = arguments.texts(2)?.into_iter().collect();
+            let mut form = format!("({}", arguments.text(0)?);
+            let given = arguments.text(1)?;
+            if !given.is_empty() {
                 form.push(' ');
-                form.push_str(&arguments);
+                form.push_str(given);
             }
             for option in options {
                 let _ = write!(form, " #:{option} value");
             }
             form.push(')');
-            form
-        },
+            Ok(Reply::Text(form))
+        }),
     );
-    super::contracts::load(engine, SCHEME)
+    engine
+        .load(SCHEME)
         .map_err(|error| anyhow!("the deprecated-name notice failed to load: {error}"))
 }
 

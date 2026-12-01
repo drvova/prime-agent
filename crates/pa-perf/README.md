@@ -16,6 +16,9 @@ only).
 - Scope, too: the harness-eval numbers of saved sessions (`session-metrics`)
   and their aggregation over benchmark trials (`trials`), offline from the
   session files a run left.
+- Scope, too: the kernel's differential harness over real cells
+  (`kernel-cells`): every `eval` cell of saved sessions run on the Steel
+  kernel and on Chez by pa-core's `kernel::scheme::diff`.
 - Non-goals: benchmarks of provider/LLM paths (the harness stays offline;
   `trials` reads sessions someone else ran and never calls a model), any
   benchmark detection or behaviour keyed to a benchmark, and any
@@ -330,3 +333,47 @@ label-gated pull requests (`perf-test` label, [labeled, synchronize] —
 labeling is the explicit opt-in). One release build, a bench matrix over
 the four profiles, and a report job writing the `$GITHUB_STEP_SUMMARY`
 table with the >2x gate.
+
+## Kernel cells (Steel against Chez)
+
+```sh
+pa-perf kernel-cells --sessions PATH... [--out REPORT.json] [--limit 25]
+make kernel-diff SESSIONS=PATH [OUT=REPORT.json]
+```
+
+Each `PATH` is a JSONL session file, a directory of them (walked
+recursively), or an agent database (`agent.db`, read from a private copy
+with its write-ahead log, so the database itself is never opened). Every
+session's `eval` cells, in the order it recorded them, are one sequence:
+they run in one session kernel on Steel and in one sandbox on Chez, each in
+a fresh empty directory, with every side-effecting call refused
+(pa-core's `kernel::scheme::diff`). Cells of the Python kernel's tool are
+skipped. The JSON report (every cell with its code, both engines' results
+and how they compare) goes to `--out`, or to standard output before the
+summary; the summary gives the match rate and the builtins the differing
+cells call. Cell contents are written nowhere else.
+
+## Kernel benchmarks (Steel and Chez)
+
+```sh
+pa-perf kernel-bench [--engine steel chez] [--scenario first-eval warm-first-eval compute multi-session]
+                     [--runs 20] [--sessions 8] [--seconds 5] [--retained-cells 1000000] [--out SERIES.json]
+make kernel-bench [ARGS="..."]
+```
+
+The session kernel measured inside the pa-perf process (pa-core's
+`kernel::scheme::bench`), each scenario on each engine, with every host
+request and side-effecting native refused (the cells only compute). It
+prints one table row per series (samples, p50, p99, max, mean in ms):
+
+| scenario | measure |
+|---|---|
+| `first-eval` | a new session's `ensure` -> its first cell's result with no spare engine built (the engine's build included); runs first, while the process keeps no spares |
+| `warm-first-eval` | the same with a spare engine built and waiting, as a daemon keeps one |
+| `compute` | on one built kernel: a numeric loop (`numeric-loop`) and a list and hash workload (`list-and-hash`) |
+| `multi-session` | `--sessions` minus one quiet sessions, each starting a small cell every 10 ms for `--seconds`, alone and then beside one session that keeps `--retained-cells` list cells live and builds and drops lists of 300,000 (on Chez every session shares one heap and its collections) |
+
+The daemon-level kernel scenarios above (`first-eval`, `warm-first-eval`
+through the real binary) measure the engine the binary runs; these measure
+both engines without a binary. No baseline gates them: release builds on a
+quiet machine only.

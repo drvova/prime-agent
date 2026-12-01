@@ -17,11 +17,13 @@ deny:
 # Windows cfg-hygiene gate: cross-target check +
 # clippy at -D warnings for every crate and test, the local mirror of the
 # ci.yml windows-cross job (.github/workflows/ci.yml). Fails loudly when the
-# target is missing instead of silently skipping the gate.
+# target is missing instead of silently skipping the gate. Both Windows gates
+# type-check only, so pa-chez skips its Chez Scheme build there and links
+# nothing (PA_CHEZ_CHECK_ONLY, crates/pa-chez/README.md).
 windows-cross:
 	@rustup target list --installed | grep -q x86_64-pc-windows-gnu || { echo "x86_64-pc-windows-gnu target not installed (rustup target add x86_64-pc-windows-gnu)"; exit 1; }
-	cargo check --workspace --target x86_64-pc-windows-gnu --all-targets
-	cargo clippy --workspace --target x86_64-pc-windows-gnu --all-targets -- -D warnings
+	PA_CHEZ_CHECK_ONLY=1 cargo check --workspace --target x86_64-pc-windows-gnu --all-targets
+	PA_CHEZ_CHECK_ONLY=1 cargo clippy --workspace --target x86_64-pc-windows-gnu --all-targets -- -D warnings
 
 # Windows MSVC cross-check: the release target's own triple (release.yml's
 # build-windows job builds x86_64-pc-windows-msvc natively on windows-2022;
@@ -34,7 +36,7 @@ windows-cross:
 windows-msvc-cross:
 	@rustup target list --installed | grep -q x86_64-pc-windows-msvc || { echo "x86_64-pc-windows-msvc target not installed (rustup target add x86_64-pc-windows-msvc)"; exit 1; }
 	@command -v cargo-xwin >/dev/null 2>&1 || { echo "cargo-xwin not installed (cargo install cargo-xwin --locked; it provisions the MSVC CRT + expects clang-cl/llvm-lib on PATH)"; exit 1; }
-	cargo xwin check --workspace --target x86_64-pc-windows-msvc --all-targets
+	PA_CHEZ_CHECK_ONLY=1 cargo xwin check --workspace --target x86_64-pc-windows-msvc --all-targets
 
 # Lints every workflow file (.github/workflows/ is the one home for
 # workflow files).
@@ -161,6 +163,22 @@ package:
 catalog-assets-gates:
 	python3 scripts/release/test_catalog_assets.py
 
+# The kernel's differential harness over real cells: every `eval` cell of the
+# sessions at SESSIONS (JSONL files, directories of them, or an agent.db) run
+# on Steel and on Chez, with the report printed (crates/pa-perf/src/kernel_cells.rs).
+# OUT=<path> writes the JSON report there instead of printing it.
+kernel-diff:
+	@test -n "$(SESSIONS)" || { echo "usage: make kernel-diff SESSIONS=<path> [OUT=<report.json>]"; exit 2; }
+	cargo run --locked -p pa-perf --bin pa-perf -- kernel-cells --sessions $(SESSIONS) $(if $(OUT),--out $(OUT),)
+
+# The session kernel measured in process on Steel and on Chez
+# (crates/pa-core/src/kernel/scheme/bench.rs): first cells with and without
+# a spare engine, compute-heavy cells, and quiet sessions' cell latency beside
+# a session that allocates. ARGS passes options (`pa-perf kernel-bench --help`).
+# A release build; run it on a quiet machine.
+kernel-bench:
+	cargo run --release --locked -p pa-perf --bin pa-perf -- kernel-bench $(ARGS)
+
 # Local one-command perf run (crates/pa-perf/README.md documents the
 # scenario set): build the release binaries, generate the small corpus,
 # bench every scenario 10x, print the table. Run it on a quiet machine —
@@ -204,7 +222,7 @@ shard-gates:
 	python3 scripts/test_ci_test_shard.py
 	python3 scripts/test_ci_pr_crates.py
 
-.PHONY: check deny windows-cross actionlint glibc-gate release-dry-run continuous-dry-run audit-build package catalog-assets catalog-assets-fixture catalog-assets-gates fold-gates restamp-gates shard-gates perf compaction-retention
+.PHONY: check deny windows-cross actionlint glibc-gate release-dry-run continuous-dry-run audit-build package catalog-assets catalog-assets-fixture catalog-assets-gates fold-gates restamp-gates shard-gates perf compaction-retention kernel-diff kernel-bench
 
 # Offline packaging contract tests for updaters shipped since Prime Agent 0.6.
 legacy-upgrade-gates:

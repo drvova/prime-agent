@@ -1,0 +1,1 @@
+- An error the agent's Scheme kernel reports from the host now shows its text as it is: a Windows path no longer has every backslash doubled, and quotes and line breaks are no longer escaped.

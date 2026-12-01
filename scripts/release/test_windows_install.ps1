@@ -28,64 +28,18 @@ New-Item -ItemType Directory -Path $scratch | Out-Null
 # The Python interpreter (the assembler + the local http server).
 $py = if (Get-Command python3 -ErrorAction SilentlyContinue) { 'python3' } else { 'python' }
 
-# THE PE IMPORT WALK: the release artifact's DLL imports, read straight
-# from the PE headers (no dumpbin dependency on the runner).
-function Get-PeImportDlls {
-    param([string]$Path)
-    $bytes = [System.IO.File]::ReadAllBytes($Path)
-    $peOffset = [BitConverter]::ToInt32($bytes, 0x3C)
-    $signature = [Text.Encoding]::ASCII.GetString($bytes, $peOffset, 4)
-    if ($signature -ne "PE`0`0") { throw "not a PE file: $Path" }
-    $optionalHeaderOffset = $peOffset + 24
-    $magic = [BitConverter]::ToUInt16($bytes, $optionalHeaderOffset)
-    if ($magic -ne 0x20B) { throw "not a PE32+ file (magic 0x{0:X4}): $Path" -f $magic }
-    # PE32+ optional header: the data directories start at +112; the import
-    # table is directory 1.
-    $importRva = [BitConverter]::ToUInt32($bytes, $optionalHeaderOffset + 112 + 8)
-    if ($importRva -eq 0) { return @() }
-    $numSections = [BitConverter]::ToUInt16($bytes, $peOffset + 6)
-    $sizeOfOptionalHeader = [BitConverter]::ToUInt16($bytes, $peOffset + 20)
-    $sectionTableOffset = $peOffset + 24 + $sizeOfOptionalHeader
-    function ConvertTo-FileOffset([int]$Rva) {
-        for ($i = 0; $i -lt $numSections; $i++) {
-            $section = $sectionTableOffset + ($i * 40)
-            $virtualAddress = [BitConverter]::ToUInt32($bytes, $section + 12)
-            $virtualSize = [BitConverter]::ToUInt32($bytes, $section + 8)
-            $rawPointer = [BitConverter]::ToUInt32($bytes, $section + 20)
-            if ($Rva -ge $virtualAddress -and $Rva -lt ($virtualAddress + $virtualSize)) {
-                return $Rva - $virtualAddress + $rawPointer
-            }
-        }
-        throw "rva 0x{0:X} lies outside every section" -f $Rva
-    }
-    $dlls = @()
-    $descriptor = ConvertTo-FileOffset $importRva
-    while ($true) {
-        $nameRva = [BitConverter]::ToUInt32($bytes, $descriptor + 12)
-        if ($nameRva -eq 0) { break }
-        $nameOffset = ConvertTo-FileOffset $nameRva
-        $end = $nameOffset
-        while ($bytes[$end] -ne 0) { $end++ }
-        $dlls += [Text.Encoding]::ASCII.GetString($bytes, $nameOffset, $end - $nameOffset)
-        $descriptor += 20
-    }
-    return $dlls
-}
-
-# 1. The release binary + the bundled catalog assets. THE SHIPPED LINK MODE
-# (the reviewer's finding): the release workflow builds the Windows binary
-# with the step-scoped crt-static RUSTFLAGS; this e2e must install the
-# SAME link mode - a plain dynamic build would pass the launcher smoke on
-# this runner image (which carries vcruntime140.dll) and mask the stock-box
-# 0xC0000135 regression the shipped static link exists to fix. The import
-# walk below proves the built binary really dropped the redist runtime DLL.
-$env:RUSTFLAGS = '-C target-feature=+crt-static'
-try {
-    & cargo build --release --locked -p pa-cli --bin prime-agent
-} finally {
-    $env:RUSTFLAGS = $null
-}
+# 1. The release binary + the bundled catalog assets. THE SHIPPED LINK MODE:
+# the release workflow builds the Windows binary with the dynamic C runtime
+# (no RUSTFLAGS) and the assembler ships the Visual C++ runtime DLLs it
+# imports beside it, from the runner's redist folder. This e2e builds and
+# assembles the same way; the runner image carries vcruntime140.dll
+# system-wide, so the installed launchers' smoke alone cannot tell, and the
+# import checks on each installed payload below prove the DLLs landed
+# beside prime-agent.exe on both routes.
+& cargo build --release --locked -p pa-cli --bin prime-agent
 if ($LASTEXITCODE -ne 0) { throw 'cargo build --release -p pa-cli failed' }
+$redist = (& $py scripts/release/windows_runtime.py locate)
+if ($LASTEXITCODE -ne 0) { throw 'could not locate the Visual C++ redist folder' }
 $assets = Join-Path $scratch 'catalog-assets'
 & $py scripts/release/bundle_catalog.py generate --fixture --out $assets
 if ($LASTEXITCODE -ne 0) { throw 'the catalog fixture generation failed' }
@@ -95,17 +49,9 @@ if ($LASTEXITCODE -ne 0) { throw 'the catalog fixture generation failed' }
 $dist = Join-Path $scratch 'dist'
 $binary = Join-Path $repo 'target\release\prime-agent.exe'
 if (-not (Test-Path $binary)) { throw "the release binary is missing: $binary" }
-# The stock-box regression guard: the shipped binary must not import the
-# redist VC runtime (the runner has it, a stock machine does not).
-$importedDlls = Get-PeImportDlls -Path $binary
-$vcImports = @($importedDlls | Where-Object { $_ -match 'vcruntime' })
-if ($vcImports.Count -gt 0) {
-    throw "the release binary imports the redist VC runtime ($($vcImports -join ', ')); the crt-static build did not take"
-}
-Write-Host "link mode: no vcruntime import ($($importedDlls.Count) DLL imports)"
 $version = & $binary --version
 if (-not $version) { throw 'the release binary did not answer --version' }
-& $py scripts/release/assemble_artifacts.py --repo-root $repo --version $version --target x86_64-pc-windows-msvc --binary $binary --catalog-assets $assets --out-dir $dist
+& $py scripts/release/assemble_artifacts.py --repo-root $repo --version $version --target x86_64-pc-windows-msvc --binary $binary --catalog-assets $assets --vc-redist-dir $redist --out-dir $dist
 if ($LASTEXITCODE -ne 0) { throw 'assemble_artifacts.py failed for the msvc target' }
 $artifact = "prime-agent-$version-win32-x64.tar.gz"
 if (-not (Test-Path (Join-Path $dist $artifact))) { throw "the assembled artifact is missing: $artifact" }
@@ -164,6 +110,11 @@ try {
     foreach ($entry in @('share\prime-agent\prime-agent.exe', 'share\prime-agent\LICENSE', 'share\prime-agent\THIRD-PARTY-NOTICES.txt', 'share\prime-agent\skills')) {
         if (-not (Test-Path (Join-Path $prefixA $entry))) { throw "the ps1 route's payload is missing $entry" }
     }
+    # The stock-box guard: every VC runtime DLL the binary imports is in the
+    # published payload beside it (the runner has the runtime, a stock
+    # machine does not).
+    & $py scripts/release/windows_runtime.py check (Join-Path $prefixA 'share\prime-agent')
+    if ($LASTEXITCODE -ne 0) { throw "the ps1 route's payload lacks a VC runtime DLL its binary imports" }
     # The kernel is built into the binary, so the ps1 route installs nothing
     # for it: the uv target stays absent until the sh route below runs.
     if (Test-Path (Join-Path $scratch 'uv-bin')) { throw 'install.ps1 installed uv (the kernel needs none)' }
@@ -191,6 +142,8 @@ try {
     foreach ($entry in @('share\prime-agent\prime-agent.exe')) {
         if (-not (Test-Path (Join-Path $prefixB $entry))) { throw "the sh route's payload is missing $entry" }
     }
+    & $py scripts/release/windows_runtime.py check (Join-Path $prefixB 'share\prime-agent')
+    if ($LASTEXITCODE -ne 0) { throw "the sh route's payload lacks a VC runtime DLL its binary imports" }
 
     Write-Host "WIN_INSTALL_E2E ps1=$versionA sh=${versionB}: both routes installed the ${version} win32-x64 payload and answered --version"
 } finally {

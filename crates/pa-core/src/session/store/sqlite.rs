@@ -364,6 +364,10 @@ impl SqliteTranscriptStore {
 }
 
 impl TranscriptStore for SqliteTranscriptStore {
+    fn held_locators(&self) -> io::Result<Vec<PathBuf>> {
+        self.locators()
+    }
+
     fn open(&self, locator: &Path) -> io::Result<Box<dyn TranscriptReader>> {
         match self.row(&key(locator)?)? {
             Some(row) => Ok(Box::new(self.reader(row))),

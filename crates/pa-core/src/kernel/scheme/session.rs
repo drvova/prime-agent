@@ -94,15 +94,7 @@ impl SchemeKernelProvisioner {
     #[must_use]
     pub fn defined_names(&self) -> Option<Vec<String>> {
         let session = self.state.session.try_lock().ok()?.clone()?;
-        let engine = session.engine.try_lock().ok()?;
-        let mut names: Vec<String> = engine
-            .readable_globals(0)
-            .into_iter()
-            .map(|name| name.resolve().to_string())
-            .filter(|name| !session.own_globals.contains(name))
-            .collect();
-        names.sort();
-        Some(names)
+        session.backend.defined_names()
     }
 
     /// The session's live background jobs: shell commands whose completion

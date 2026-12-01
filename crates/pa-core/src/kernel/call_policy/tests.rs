@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 use serde_json::json;
 
 use super::{CallKind, CallPolicy, CallRefused, NativeFamily};
-use crate::kernel::scheme::{SchemeKernelOptions, SchemeKernelProvisioner};
+use crate::kernel::scheme::{on_each_engine, SchemeKernelOptions, SchemeKernelProvisioner};
 use crate::kernel::shared::{host_handler, HostRequestHandlers};
 use crate::tools::kernel_cell::{KernelExecuteOptions, KernelProvisioner};
 
@@ -31,11 +31,11 @@ impl CallPolicy for RefusesBashAndEcho {
     }
 }
 
+on_each_engine! {
 /// A refused call is its cell's error and never runs: a command is not
 /// started, a handler is not reached, and a macro body, which runs in the
 /// engine Steel's compiler keeps, reaches no native at all.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_refused_call_is_the_cells_error_and_never_runs() {
+async fn a_refused_call_is_the_cells_error_and_never_runs(engine) {
     let dir = tempfile::tempdir().unwrap();
     let made = dir.path().join("made");
     let answered = Arc::new(Mutex::new(0));
@@ -49,6 +49,7 @@ async fn a_refused_call_is_the_cells_error_and_never_runs() {
     });
     let policy = Arc::new(RefusesBashAndEcho::default());
     let kernel = SchemeKernelProvisioner::with_options(SchemeKernelOptions {
+        engine,
         host_handlers: handlers,
         cwd: dir.path().to_path_buf(),
         call_policy: Some(Arc::clone(&policy) as Arc<dyn CallPolicy>),
@@ -96,4 +97,5 @@ async fn a_refused_call_is_the_cells_error_and_never_runs() {
         (true, true, true, false, 0, 1, true),
         "errors: {errors:?}, asked: {asked:?}"
     );
+}
 }

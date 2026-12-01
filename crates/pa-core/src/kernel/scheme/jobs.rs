@@ -26,8 +26,8 @@
 //! `deprecated/aliases.txt`): each prints its notice once per kernel through
 //! `%deprecated` (`deprecated.rs`), and the reference documents none of them.
 
+use super::engine::KernelEngine;
 use anyhow::anyhow;
-use steel::steel_vm::engine::Engine;
 
 #[cfg(test)]
 mod tests;
@@ -44,9 +44,10 @@ const DEPRECATED: &str = include_str!("jobs/deprecated.scm");
 /// # Errors
 ///
 /// The Scheme definitions failed to load.
-pub(super) fn load(engine: &mut Engine) -> anyhow::Result<()> {
+pub(super) fn load(engine: &mut dyn KernelEngine) -> anyhow::Result<()> {
     for (name, source) in [("api", API), ("deprecated aliases", DEPRECATED)] {
-        super::contracts::load(engine, source)
+        engine
+            .load(source)
             .map_err(|error| anyhow!("the Scheme job verbs ({name}) failed to load: {error}"))?;
     }
     Ok(())

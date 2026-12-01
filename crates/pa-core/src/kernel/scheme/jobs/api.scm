@@ -211,8 +211,12 @@
                [(or met (>= now end))
                 (let ([status (if met "met" "timed_out")])
                   (%cell "release" status)
-                  (displayln (string-append what (if met ": met after " ": timed out after ")
-                                            (seconds) " s"))
+                  ;; What the wait was, never the clock's reading: a timed-out wait
+                  ;; ran to its bound, a met one to its check.
+                  (displayln (string-append what
+                                            (if met
+                                                (string-append ": met at check " (number->string checks))
+                                                (string-append ": timed out after " (number->string timeout) " s"))))
                   (hash 'status status
                         'value (cdr checked)
                         'checks checks
@@ -310,11 +314,14 @@
     (%job-only "job-list" kind "#:limit" limit "agents")
     (%job-only "job-list" kind "#:max-chars" max-chars "agents")
     (cond
+      ;; `let*`: the kinds are read in this order on every engine (a call's
+      ;; arguments are evaluated in no set order on Chez).
       [(not kind)
-       (hash 'cell (job-list #:kind "cell")
-             'bash (job-list #:kind "bash")
-             'child (job-list #:kind "child")
-             'factory (job-list #:kind "factory"))]
+       (let* ([cell (job-list #:kind "cell")]
+              [bash (job-list #:kind "bash")]
+              [child (job-list #:kind "child")]
+              [factory (job-list #:kind "factory")])
+         (hash 'cell cell 'bash bash 'child child 'factory factory))]
       [(equal? kind "cell") (%cell "list")]
       [(equal? kind "bash")
        (%job-bash "job-list" (if persistent "bash-persistent-shells" "bash-jobs") (hash))]

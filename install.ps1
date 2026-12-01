@@ -790,11 +790,13 @@ try {
     if ($LASTEXITCODE -ne 0) {
         if ($LASTEXITCODE -eq -1073741515) {
             # 0xC0000135, STATUS_DLL_NOT_FOUND: the launcher's process never
-            # started - a runtime DLL the binary links is missing. The shipped
-            # build links the STATIC VC runtime, so this class should not
-            # occur; the message names the class (re-running cannot fix a
-            # missing DLL).
-            Write-Warning "the installed launcher failed --version with exit code -1073741515 (0xC0000135: the launcher could not start - a runtime DLL it needs is missing; the shipped build links the static runtime and should not need one - please report this install)"
+            # started - a runtime DLL the binary links is missing. The payload
+            # ships the Visual C++ runtime DLLs it imports beside
+            # prime-agent.exe, so this class means one was removed after the
+            # publish (security software quarantining it, typically); the
+            # message names the class and the folder (re-running the same
+            # command cannot fix a missing DLL).
+            Write-Warning "the installed launcher failed --version with exit code -1073741515 (0xC0000135: the launcher could not start - a runtime DLL it needs is missing; the payload ships the Visual C++ runtime DLLs beside prime-agent.exe in $share - check that they are still there, re-run this installer, and report this install if it persists)"
         } else {
             Write-Warning "the installed launcher failed --version (exit code $LASTEXITCODE)"
         }

@@ -226,6 +226,10 @@ pub const TOOL_CATEGORIES: &[&str] = &[
 /// credentials (`agent session ended` `auth_strategy`).
 pub const AUTH_STRATEGIES: &[&str] = &["api_key", "token_exchange", "oauth", "unknown"];
 
+/// The engine a session's Scheme kernel ran on (`agent kernel backend`
+/// `kernel_backend`; pa-core `SchemeEngine::name`).
+pub const KERNEL_BACKENDS: &[&str] = &["steel", "chez", "unknown"];
+
 pub const TERMINAL_OUTCOMES: &[&str] = &[
     "success",
     "error",
@@ -1701,6 +1705,21 @@ const AGENT_WEB_SEARCH_ENGINES: EventRule = EventRule {
     ],
 };
 
+/// The engine one session's Scheme kernel booted on (v2, the `kernelBackend` setting's
+/// adoption), emitted at session close beside `agent session ended` (which sits at the
+/// 128-key cap) when the session's kernel booted: the engine of its last boot.
+const AGENT_KERNEL_BACKEND: EventRule = EventRule {
+    name: "agent kernel backend",
+    since: 2,
+    properties: &[
+        ("session_id", required(uuid())),
+        (
+            "kernel_backend",
+            required(enum_rule(KERNEL_BACKENDS, "unknown")),
+        ),
+    ],
+};
+
 /// Session-boot admission for one session's process (v2), emitted at session close beside
 /// `agent session ended` (which sits at the 128-key cap) when a session boot (a subagent's
 /// worker spawn or a kernel start) waited for the daemon-wide boot budget or finished under
@@ -1975,6 +1994,7 @@ pub fn catalog() -> Vec<&'static EventRule> {
         &AGENT_PROVIDER_ADMISSION,
         &AGENT_WEB_SEARCH_ENGINES,
         &AGENT_SESSION_BOOT_ADMISSION,
+        &AGENT_KERNEL_BACKEND,
         &AGENT_CONNECTION_REWARM,
         &AGENT_QUOTA_FALLBACK,
         &AGENT_ENDPOINT_DISCOVERY,

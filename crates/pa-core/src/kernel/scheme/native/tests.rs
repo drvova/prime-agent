@@ -3,15 +3,16 @@
 
 use std::path::Path;
 
-use crate::kernel::scheme::SchemeKernelProvisioner;
+use crate::kernel::scheme::engine::on_each_engine;
+use crate::kernel::scheme::{SchemeEngine, SchemeKernelProvisioner};
 use crate::kernel::shared::HostRequestHandlers;
 use crate::tools::kernel_cell::{
     ExecuteResult, ExecuteStatus, KernelExecuteOptions, KernelExecutor, KernelProvisioner,
 };
 use crate::tools::tool_definition::AbortSignal;
 
-async fn kernel_in(cwd: &Path) -> Box<dyn KernelExecutor> {
-    SchemeKernelProvisioner::new(HostRequestHandlers::new(), cwd)
+async fn kernel_in(engine: SchemeEngine, cwd: &Path) -> Box<dyn KernelExecutor> {
+    SchemeKernelProvisioner::new_on(engine, HostRequestHandlers::new(), cwd)
         .ensure(None, None)
         .await
         .unwrap()
@@ -60,11 +61,11 @@ async fn exited(pid: &str) -> bool {
 }
 
 #[cfg(unix)]
-#[tokio::test(flavor = "multi_thread")]
-async fn a_command_runs_in_the_session_cwd_and_a_failing_one_is_a_result() {
+on_each_engine! {
+async fn a_command_runs_in_the_session_cwd_and_a_failing_one_is_a_result(engine) {
     let dir = tempfile::tempdir().unwrap();
     let cwd = pa_types::platform::canonicalize(dir.path()).unwrap();
-    let kernel = kernel_in(&cwd).await;
+    let kernel = kernel_in(engine, &cwd).await;
     let shown = "(let ([r (bash command)])
                    (list (hash-ref r 'exit-code) (hash-ref r 'output) (hash-ref r 'truncated)
                          (hash-ref r 'timed-out)))";
@@ -97,17 +98,18 @@ async fn a_command_runs_in_the_session_cwd_and_a_failing_one_is_a_result() {
         )
     );
 }
+}
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+on_each_engine! {
 /// A sleeping command ends with its own timeout, or with its cell's, well
 /// before it would on its own, and nothing it started survives. What it
 /// starts is the program `/bin/sleep`: a bare `sleep` is the built-in
 /// shell's own, with no process for `$!` to name.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-#[tokio::test(flavor = "multi_thread")]
-async fn a_timeout_kills_the_command_and_everything_it_started() {
+async fn a_timeout_kills_the_command_and_everything_it_started(engine) {
     use std::time::{Duration, Instant};
     let dir = tempfile::tempdir().unwrap();
-    let kernel = kernel_in(dir.path()).await;
+    let kernel = kernel_in(engine, dir.path()).await;
     let started = Instant::now();
     let own = run(
         kernel.as_ref(),
@@ -158,13 +160,14 @@ async fn a_timeout_kills_the_command_and_everything_it_started() {
         )
     );
 }
+}
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-#[tokio::test(flavor = "multi_thread")]
-async fn an_abort_kills_a_running_command_and_the_kernel_stays_usable() {
+on_each_engine! {
+async fn an_abort_kills_a_running_command_and_the_kernel_stays_usable(engine) {
     use std::time::{Duration, Instant};
     let dir = tempfile::tempdir().unwrap();
-    let kernel = kernel_in(dir.path()).await;
+    let kernel = kernel_in(engine, dir.path()).await;
     // The command reports the process it started through a pipe: reading it
     // returns once the command is really running.
     let started_pipe = dir.path().join("started");
@@ -212,9 +215,10 @@ async fn an_abort_kills_a_running_command_and_the_kernel_stays_usable() {
         )
     );
 }
+}
 
-#[tokio::test(flavor = "multi_thread")]
-async fn read_grep_glob_and_find_see_the_session_tree() {
+on_each_engine! {
+async fn read_grep_glob_and_find_see_the_session_tree(engine) {
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir(dir.path().join("src")).unwrap();
     std::fs::write(
@@ -224,7 +228,7 @@ async fn read_grep_glob_and_find_see_the_session_tree() {
     .unwrap();
     std::fs::write(dir.path().join("src/beta.txt"), "needle in text\n").unwrap();
     std::fs::write(dir.path().join("notes.md"), "no match here\n").unwrap();
-    let kernel = kernel_in(dir.path()).await;
+    let kernel = kernel_in(engine, dir.path()).await;
     let seen = run(
         kernel.as_ref(),
         "(define view (fs-read \"src/alpha.rs\" (hash 'start 2 'end 3)))
@@ -255,10 +259,11 @@ async fn read_grep_glob_and_find_see_the_session_tree() {
         )
     );
 }
+}
 
+on_each_engine! {
 /// The keyword form of the reads above: the same results.
-#[tokio::test(flavor = "multi_thread")]
-async fn read_grep_glob_and_find_take_their_options_as_keywords() {
+async fn read_grep_glob_and_find_take_their_options_as_keywords(engine) {
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir(dir.path().join("src")).unwrap();
     std::fs::write(
@@ -268,7 +273,7 @@ async fn read_grep_glob_and_find_take_their_options_as_keywords() {
     .unwrap();
     std::fs::write(dir.path().join("src/beta.txt"), "needle in text\n").unwrap();
     std::fs::write(dir.path().join("notes.md"), "no match here\n").unwrap();
-    let kernel = kernel_in(dir.path()).await;
+    let kernel = kernel_in(engine, dir.path()).await;
     let seen = run(
         kernel.as_ref(),
         "(define view (fs-read \"src/alpha.rs\" #:start 2 #:end 3))
@@ -299,13 +304,14 @@ async fn read_grep_glob_and_find_take_their_options_as_keywords() {
         )
     );
 }
+}
 
-#[tokio::test(flavor = "multi_thread")]
-async fn an_edit_rewrites_its_file_and_a_stale_anchor_raises_and_writes_nothing() {
+on_each_engine! {
+async fn an_edit_rewrites_its_file_and_a_stale_anchor_raises_and_writes_nothing(engine) {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("list.txt");
     std::fs::write(&file, "one\ntwo\nthree\n").unwrap();
-    let kernel = kernel_in(dir.path()).await;
+    let kernel = kernel_in(engine, dir.path()).await;
     let applied = run(
         kernel.as_ref(),
         "(define second (hash-ref (list-ref (hash-ref (fs-read \"list.txt\") 'lines) 1) 'anchor))
@@ -341,4 +347,5 @@ async fn an_edit_rewrites_its_file_and_a_stale_anchor_raises_and_writes_nothing(
             "one\ndeux\nzwei\nthree\n".to_string(),
         )
     );
+}
 }

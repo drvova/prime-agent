@@ -7,7 +7,7 @@
 (define (%factory operation payload)
   (let ([reply (string->jsexpr (%factory-request-json operation (value->jsexpr-string payload)))])
     (if (hash-contains? reply 'error)
-        (error (hash-ref reply 'error))
+        (%raise (string-append " " (hash-ref reply 'error)))
         (%exact-integers (hash-ref reply 'value)))))
 
 ;; `payload` plus `key value` when the value was given (#f and void add
