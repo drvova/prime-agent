@@ -1,23 +1,25 @@
-//! The kernel's Chez Scheme front end: Steel cells run on embedded Chez
-//! (`pa-chez`).
+//! The kernel's Chez Scheme front end: cells in Steel's dialect run on
+//! embedded Chez (`pa-chez`), the kernel's engine.
 //!
-//! A cell is read with Steel's reader ([`super::reader`]), written back as
-//! Chez text ([`translate`]) with what it references ([`scope`]), and run in
-//! a session's sandbox under the cell protocol of the compatibility prelude
-//! (`prelude/core.ss`): Steel's free-identifier check first, then each
-//! top-level form in order; the cell's result is the last value that is not
-//! void, and an error ends it, each rendered by the prelude as Steel's cell
-//! shows it. The sandbox's own environment holds the names `whitelist.txt`
-//! lists and nothing else; the prelude (and the kernel's plumbing) is
-//! evaluated there, and a cell runs in a second environment made from it,
-//! the cells' environment: the names Steel binds for a cell, pinned in
-//! `open_globals.txt`, and none of the prelude's reserved `%` names
-//! (`prelude/core.ss`).
+//! A cell is read with the dialect's reader ([`super::reader`], which reads
+//! as Steel's did), written back as Chez text ([`translate`]) with what it
+//! references ([`scope`]), and run in a session's sandbox under the cell
+//! protocol of the compatibility prelude (`prelude/core.ss`): the dialect's
+//! free-identifier check first, then each top-level form in order; the
+//! cell's result is the last value that is not void, and an error ends it,
+//! each rendered by the prelude as Steel's cell showed it. The sandbox's own
+//! environment holds the names `whitelist.txt` lists and nothing else; the
+//! prelude (and the kernel's plumbing) is evaluated there, and a cell runs
+//! in a second environment made from it, the cells' environment: the
+//! dialect's builtins, pinned in `open_globals.txt`, and none of the
+//! prelude's reserved `%` names (`prelude/core.ss`).
 //!
-//! The differential harness ([`super::diff`]) is the only caller. The
-//! compatibility runtime (Steel's printer, errors, definitions and values,
-//! then its hashes and builtins) grows in the prelude; the kernel's own
-//! functions are not bound yet.
+//! [`kernel`] builds a session's kernel on it: the kernel's primitives bound
+//! through one host function, its Scheme sources loaded through the cell
+//! protocol, and one long-lived thread per session. The compatibility
+//! runtime (the dialect's printer, errors, definitions, values, hashes and
+//! builtins) is the prelude; the differential corpus (`super::diff`) holds
+//! it to Steel's recorded results.
 
 #[cfg(test)]
 mod confinement_tests;
@@ -73,6 +75,13 @@ pub(crate) fn whitelist() -> Vec<&'static str> {
         .map(str::trim)
         .filter(|line| !line.is_empty() && !line.starts_with(';'))
         .collect()
+}
+
+/// The builtins a cell can reach (`open_globals.txt`), each of which a
+/// kernel definition of the same name would replace for every cell.
+#[cfg(test)]
+pub(crate) fn open_globals() -> std::collections::BTreeSet<&'static str> {
+    include_str!("open_globals.txt").lines().collect()
 }
 
 /// One session's Chez sandbox, with the prelude loaded.

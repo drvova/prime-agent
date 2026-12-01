@@ -1,31 +1,31 @@
-//! The harness over the committed corpus, and its builtin census.
+//! The replay of the committed corpus, and its builtin census.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
 use serde::{Deserialize, Serialize};
 
-use super::{canonical, run_accepting, usage, Accepted, CellRun, Sequence};
+use super::{canonical, replay, usage, Accepted, CellRun, Outcome, Sequence};
 
-/// The share of the corpus's cells Chez must match (an accepted divergence
-/// counting when Chez gives its pinned result): the cells matched when it
-/// was last raised, over the corpus's cells. A ratchet: each step of the
-/// compatibility runtime (Phase 2) raised it to what it reached; with the
-/// kernel's own functions on Chez (Phase 3) it is every cell (1042 of
-/// 1042).
-const CHEZ_MATCH_RATE_FLOOR: f64 = 1.0;
+/// The share of the corpus's cells the kernel must match (an accepted
+/// divergence counting when the kernel gives its pinned result): every cell
+/// (1042 of 1042). A ratchet: it rose with each step of the move to Chez,
+/// and stays at every cell now that Chez is the kernel's only engine.
+const MATCH_RATE_FLOOR: f64 = 1.0;
 
-/// Set to `1` to write Steel's results on the corpus as the new pinned
-/// snapshot instead of comparing them with it.
+/// Set to `1` to write the kernel's results on the corpus as the new
+/// record, keeping Steel's for the accepted divergences, instead of
+/// comparing them with it.
 const BLESS_ENV: &str = "PA_KERNEL_DIFF_BLESS";
 
 /// The corpus: cell sequences from the kernel's tests, the reference and
 /// prompt examples, a normal and an error case for each builtin the
-/// reference documents, and the known divergences between the engines.
+/// reference documents, and the known divergences from Steel.
 const SEQUENCES: &str = include_str!("corpus/sequences.jsonl");
 
-/// The cells on which the kernel on Chez is meant to differ from Steel, each
-/// with its reason and the result Chez must give instead.
+/// The cells on which the kernel is meant to differ from Steel's recorded
+/// results, each with its reason and the result the kernel must give
+/// instead.
 const ACCEPTED: &str = include_str!("corpus/accepted.jsonl");
 
 /// How many changed cells a failure lists, and how many characters of each
@@ -33,25 +33,42 @@ const ACCEPTED: &str = include_str!("corpus/accepted.jsonl");
 const CHANGES_SHOWN: usize = 20;
 const FIELD_CHARS_SHOWN: usize = 300;
 
-/// Where Steel's pinned results on the corpus are, one cell per line.
-fn snapshot_path() -> std::path::PathBuf {
+/// Where the record of the corpus's results is, one cell per line.
+fn record_path() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("src/kernel/scheme/diff/corpus/steel.jsonl")
+        .join("src/kernel/scheme/diff/corpus/expected.jsonl")
 }
 
-/// One cell's pinned Steel result.
+/// One cell's recorded result: Steel's, or the kernel's once a bless wrote
+/// it.
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
-struct Pinned {
+struct Recorded {
     sequence: String,
     index: usize,
-    steel: CellRun,
+    expected: CellRun,
 }
 
-/// Steel's results on the corpus are the ones pinned with it, so the corpus
-/// also pins Steel's behavior; Chez's match rate is reported, and gated by
-/// [`CHEZ_MATCH_RATE_FLOOR`].
+/// `text` cut to what a failure shows of it.
+fn shown(text: Option<&str>) -> String {
+    match text {
+        None => "none".to_string(),
+        Some(text) => {
+            let cut: String = text.chars().take(FIELD_CHARS_SHOWN).collect();
+            match text.chars().count().saturating_sub(FIELD_CHARS_SHOWN) {
+                0 => format!("{cut:?}"),
+                more => format!("{cut:?} (and {more} more chars)"),
+            }
+        }
+    }
+}
+
+/// The corpus replayed on the kernel matches its record, cell for cell, at
+/// [`MATCH_RATE_FLOOR`]. With [`BLESS_ENV`] set, the record is rewritten
+/// from the kernel's results first (an accepted divergence keeps Steel's
+/// recorded result, which its reason is about), so a deliberate change shows
+/// as the record's diff.
 #[test]
-fn the_corpus_pins_steels_results_and_measures_chez_against_them() {
+fn the_kernel_gives_the_corpus_recorded_results() {
     let sequences: Vec<Sequence> = SEQUENCES
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
@@ -60,94 +77,97 @@ fn the_corpus_pins_steels_results_and_measures_chez_against_them() {
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
-    let report = run_accepting(&sequences, &accepted).unwrap();
-    let steel: Vec<Pinned> = report
-        .per_cell
-        .iter()
-        .map(|cell| Pinned {
-            sequence: cell.sequence.clone(),
-            index: cell.index,
-            steel: cell.steel.clone(),
-        })
-        .collect();
+    let read = || -> Vec<Recorded> {
+        std::fs::read_to_string(record_path())
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    };
+    let by_cell = |recorded: Vec<Recorded>| -> HashMap<(String, usize), CellRun> {
+        recorded
+            .into_iter()
+            .map(|cell| ((cell.sequence, cell.index), cell.expected))
+            .collect()
+    };
+    let mut report = replay(&sequences, &by_cell(read()), &accepted).unwrap();
     if std::env::var(BLESS_ENV).is_ok_and(|bless| bless == "1") {
-        let lines: Vec<String> = steel
+        let lines: Vec<String> = report
+            .per_cell
             .iter()
-            .map(|pinned| serde_json::to_string(pinned).unwrap())
-            .collect();
-        std::fs::write(snapshot_path(), lines.join("\n") + "\n").unwrap();
-    }
-    let pinned: Vec<Pinned> = std::fs::read_to_string(snapshot_path())
-        .unwrap()
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
-    eprintln!("{}", report.summary(20));
-    if steel != pinned {
-        // Each changed cell with the fields that differ, pinned and got, cut
-        // short: a failure on a machine the snapshot was not made on says
-        // what changed there.
-        let shown = |text: Option<&str>| match text {
-            None => "none".to_string(),
-            Some(text) => {
-                let cut: String = text.chars().take(FIELD_CHARS_SHOWN).collect();
-                match text.chars().count().saturating_sub(FIELD_CHARS_SHOWN) {
-                    0 => format!("{cut:?}"),
-                    more => format!("{cut:?} (and {more} more chars)"),
-                }
-            }
-        };
-        let changed: Vec<String> = pinned
-            .iter()
-            .zip(&steel)
-            .filter(|(pinned, got)| pinned != got)
-            .map(|(pinned, got)| {
-                let mut cell = format!("{} cell {}", got.sequence, got.index);
-                if (&pinned.sequence, pinned.index) != (&got.sequence, got.index) {
-                    let _ = write!(cell, " (pinned: {} cell {})", pinned.sequence, pinned.index);
-                }
-                let (before, after) = (&pinned.steel, &got.steel);
-                for (field, before, after) in [
-                    ("result", before.result.as_deref(), after.result.as_deref()),
-                    ("output", Some(&*before.output), Some(&*after.output)),
-                    (
-                        "error_output",
-                        Some(&*before.error_output),
-                        Some(&*after.error_output),
-                    ),
-                    ("error", before.error.as_deref(), after.error.as_deref()),
-                ] {
-                    if before != after {
-                        let _ = write!(
-                            cell,
-                            "\n  {field}: pinned {} got {}",
-                            shown(before),
-                            shown(after)
-                        );
-                    }
-                }
-                cell
+            .map(|cell| {
+                let divergence = accepted.iter().any(|divergence| {
+                    divergence.sequence == cell.sequence && divergence.index == cell.index
+                });
+                let expected = match (&cell.expected, divergence) {
+                    (Some(recorded), true) => recorded.clone(),
+                    (Some(_) | None, _) => cell.chez.clone(),
+                };
+                serde_json::to_string(&Recorded {
+                    sequence: cell.sequence.clone(),
+                    index: cell.index,
+                    expected,
+                })
+                .unwrap()
             })
             .collect();
-        panic!(
-            "Steel's results on the corpus changed; if that is intended, run the test again with \
-             {BLESS_ENV}=1 and review the snapshot's diff. The snapshot pins {} cells and the \
-             corpus ran {}; {} changed{}:\n{}",
-            pinned.len(),
-            steel.len(),
-            changed.len(),
-            if changed.len() > CHANGES_SHOWN {
-                format!(", the first {CHANGES_SHOWN} shown")
-            } else {
-                String::new()
-            },
-            changed[..changed.len().min(CHANGES_SHOWN)].join("\n")
-        );
+        std::fs::write(record_path(), lines.join("\n") + "\n").unwrap();
+        report = replay(&sequences, &by_cell(read()), &accepted).unwrap();
     }
+    eprintln!("{}", report.summary(20));
+    let changed: Vec<String> = report
+        .per_cell
+        .iter()
+        .filter(|cell| matches!(cell.outcome, Outcome::Differ(_)))
+        .map(|cell| {
+            let mut text = format!("{} cell {}", cell.sequence, cell.index);
+            let wanted = accepted
+                .iter()
+                .find(|divergence| {
+                    divergence.sequence == cell.sequence && divergence.index == cell.index
+                })
+                .map(|divergence| &divergence.chez)
+                .or(cell.expected.as_ref());
+            let Some(wanted) = wanted else {
+                text.push_str(": not in the record");
+                return text;
+            };
+            let got = &cell.chez;
+            for (field, before, after) in [
+                ("result", wanted.result.as_deref(), got.result.as_deref()),
+                ("output", Some(&*wanted.output), Some(&*got.output)),
+                (
+                    "error_output",
+                    Some(&*wanted.error_output),
+                    Some(&*got.error_output),
+                ),
+                ("error", wanted.error.as_deref(), got.error.as_deref()),
+            ] {
+                if before != after {
+                    let _ = write!(
+                        text,
+                        "\n  {field}: recorded {} got {}",
+                        shown(before),
+                        shown(after)
+                    );
+                }
+            }
+            text
+        })
+        .collect();
     assert!(
-        report.match_rate() >= CHEZ_MATCH_RATE_FLOOR,
-        "Chez matched {:.3} of the corpus, under the floor of {CHEZ_MATCH_RATE_FLOOR}",
-        report.match_rate()
+        report.match_rate() >= MATCH_RATE_FLOOR,
+        "the kernel matched {:.3} of the corpus, under the floor of {MATCH_RATE_FLOOR}. If a \
+         change is intended, run the test again with {BLESS_ENV}=1 and review the record's \
+         diff. {} cells differ{}:\n{}",
+        report.match_rate(),
+        changed.len(),
+        if changed.len() > CHANGES_SHOWN {
+            format!(", the first {CHANGES_SHOWN} shown")
+        } else {
+            String::new()
+        },
+        changed[..changed.len().min(CHANGES_SHOWN)].join("\n")
     );
 }
 
@@ -165,7 +185,6 @@ fn the_working_directory_reads_as_cwd_printed_or_written() {
         .block_on(super::kernel::run(
             &[r#"(display (session-info "cwd")) (session-info "cwd")"#.to_string()],
             &dir,
-            super::SchemeEngine::Steel,
         ))
         .unwrap();
     assert_eq!(
@@ -202,8 +221,8 @@ fn builtins_are_counted_in_call_position_unless_the_session_defined_them() {
     );
 }
 
-/// Printed hashes compare whatever order Steel's engine iterated them in,
-/// written or displayed, nested or not.
+/// Printed hashes compare whatever order they were printed in, written or
+/// displayed, nested or not.
 #[test]
 fn printed_hashes_have_their_entries_in_one_order() {
     let written =

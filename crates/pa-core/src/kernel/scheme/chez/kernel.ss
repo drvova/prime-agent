@@ -116,10 +116,11 @@
 (define (%contract-in-cells! name function)
   (define-top-level-value name function %cell-environment))
 ;; ---------------------------------------------------------------------------------------------
-;; Steel's closed builtins (src/kernel/scheme/confinement.rs): bound, as on Steel, to a procedure
-;; that refuses every call, so a cell naming one finds it bound and calling it gets Steel's
-;; refusal. The session binds each name of `closed_globals.txt` to `%closed-builtin`
-;; (src/kernel/scheme/chez/kernel.rs) and records it here as a name Steel binds.
+;; The dialect's closed builtins (`closed_globals.txt`: files, processes, the loader, the
+;; environment): bound, as Steel's kernel bound them, to a procedure that refuses every call, so
+;; a cell naming one finds it bound and calling it gets the refusal. The session binds each name
+;; to `%closed-builtin` (src/kernel/scheme/chez/kernel.rs) and records it here as a name the
+;; dialect binds.
 
 (define (%close-builtins! names)
   (%chez-for-each (lambda (name) (hashtable-set! %steel-names name #t)) names))

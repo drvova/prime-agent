@@ -3,9 +3,9 @@
 ;; (print.ss), then records that for the procedures the prelude binds under those names:
 ;; whatever a file before this one defined is covered.
 ;;
-;; The data is Steel's own answer, taken from the engine a session runs: the Chez keywords a
-;; Steel cell finds unbound, and every name of `confinement/open_globals.txt` a cell can
-;; reach with how it prints as a cell's result (#f when its value is not a procedure or prints
+;; The data is Steel's own answer, taken from the engine a session ran when Steel was the
+;; kernel's engine: the Chez keywords a Steel cell found unbound, and every name a Steel cell
+;; could reach with how it printed as a cell's result (#f when its value is not a procedure or prints
 ;; as `#<bytecode-closure>`).
 
 (define (%steel-globals! entries)

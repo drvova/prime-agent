@@ -1,12 +1,12 @@
 //! The `pa-perf` CLI: `corpus`, `bench`, `run`, `report`, `session-metrics`, `trials`,
-//! `kernel-cells`, and `kernel-bench`.
+//! and `kernel-bench`.
 
 use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
 use pa_perf::bench::{BenchOptions, RunOptions, Scenario};
 use pa_perf::corpus::{self, CacheMode, CorpusOptions, Profile};
-use pa_perf::kernel_bench::{Engine, Scenario as KernelScenario};
+use pa_perf::kernel_bench::Scenario as KernelScenario;
 use pa_perf::report::{self, Baseline};
 use pa_perf::trials::{self, Bootstrap, Prices, SessionTotals};
 
@@ -33,12 +33,8 @@ enum Command {
     /// Aggregate a directory of trial records (cost and time per task and
     /// per pass, with 95% task-bootstrap intervals) as JSON.
     Trials(TrialsArgs),
-    /// Run saved sessions' `eval` cells on the Steel kernel and on Chez and
-    /// report where they differ (the kernel's differential harness).
-    KernelCells(KernelCellsArgs),
-    /// Measure the session kernel in this process on Steel and on Chez:
-    /// first cells, compute-heavy cells, and quiet sessions beside one that
-    /// allocates.
+    /// Measure the session kernel in this process: first cells,
+    /// compute-heavy cells, and quiet sessions beside one that allocates.
     KernelBench(KernelBenchArgs),
     /// The child process that builds a generated corpus's agent database
     /// (`corpus` and `run` start it; not for direct use).
@@ -64,25 +60,7 @@ struct SessionMetricsArgs {
 }
 
 #[derive(clap::Args)]
-struct KernelCellsArgs {
-    /// JSONL session files, directories of them, or agent databases
-    /// (`agent.db`, read from a private copy).
-    #[arg(long, num_args = 1.., required = true)]
-    sessions: Vec<PathBuf>,
-    /// Where the JSON report (every cell, with its code) is written; printed
-    /// before the summary when absent.
-    #[arg(long)]
-    out: Option<PathBuf>,
-    /// How many builtins each list of the summary shows.
-    #[arg(long, default_value_t = 25)]
-    limit: usize,
-}
-
-#[derive(clap::Args)]
 struct KernelBenchArgs {
-    /// The engines to measure.
-    #[arg(long, value_enum, num_args = 1.., default_values_t = [Engine::Steel, Engine::Chez])]
-    engine: Vec<Engine>,
     /// The scenarios to run (every one when absent).
     #[arg(long, value_enum, num_args = 1..)]
     scenario: Vec<KernelScenario>,
@@ -253,21 +231,6 @@ fn main() -> anyhow::Result<()> {
             );
             Ok(())
         }
-        Command::KernelCells(args) => {
-            // Before anything starts a thread: Steel's state stays in the
-            // agent dir, and no compiler switch in the environment applies.
-            pa_core::kernel::pin_scheme_home();
-            let sequences = pa_perf::kernel_cells::collect(&args.sessions)?;
-            let report = pa_core::kernel::scheme::diff::run(&sequences)?;
-            let json = serde_json::to_string_pretty(&report)?;
-            match &args.out {
-                Some(path) => std::fs::write(path, json)?,
-                None => println!("{json}"),
-            }
-            println!("sessions: {}", sequences.len());
-            print!("{}", report.summary(args.limit));
-            Ok(())
-        }
         Command::KernelBench(args) => kernel_bench_command(args),
         Command::Trials(args) => {
             let prices: Prices = serde_json::from_str(&std::fs::read_to_string(&args.prices)?)?;
@@ -295,8 +258,6 @@ fn main() -> anyhow::Result<()> {
 }
 
 fn kernel_bench_command(args: KernelBenchArgs) -> anyhow::Result<()> {
-    // Before anything starts a thread, as for `kernel-cells`.
-    pa_core::kernel::pin_scheme_home();
     let scenarios = if args.scenario.is_empty() {
         vec![
             KernelScenario::FirstEval,
@@ -308,7 +269,6 @@ fn kernel_bench_command(args: KernelBenchArgs) -> anyhow::Result<()> {
         args.scenario
     };
     let options = pa_core::kernel::scheme::bench::Options {
-        engines: args.engine.into_iter().map(Into::into).collect(),
         scenarios: scenarios.into_iter().map(Into::into).collect(),
         runs: args.runs,
         sessions: args.sessions,

@@ -519,12 +519,11 @@ pub struct Settings {
     /// the database; kept for one release as the way back). Read once when
     /// the process starts. Only global settings select it.
     pub transcript_store: Option<String>,
-    /// The engine a session's Scheme kernel runs on: `"chez"` (embedded Chez
-    /// Scheme) or `"steel"` (kept for one release). Unset, it is Chez,
-    /// with no notice. Read as each session starts, so a change applies to the
-    /// sessions started after it. A value this build does not know runs on
-    /// Steel and says so once in the process's log. Only global
-    /// settings select it.
+    /// The engine an earlier release's Scheme kernel ran on (`"chez"` or
+    /// `"steel"`). The kernel runs on Chez whatever it says: the key still
+    /// loads, so a settings file that names it keeps working, and the
+    /// process's log says once, as a session starts, that it is ignored.
+    /// Only global settings are read for it.
     pub kernel_backend: Option<String>,
     /// The daemon an earlier release started (`"supervisor"`: the old
     /// daemon). This release starts the runtime daemon whatever it says: the

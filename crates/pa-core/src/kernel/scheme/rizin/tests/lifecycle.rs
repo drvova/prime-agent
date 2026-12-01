@@ -46,15 +46,15 @@ async fn ended_after(
     returned
 }
 
-on_each_engine! {
 /// However the kernel ends, every rizin it started is killed.
-async fn every_way_a_kernel_ends_kills_its_rizins(engine) {
+#[tokio::test(flavor = "multi_thread")]
+async fn every_way_a_kernel_ends_kills_its_rizins() {
     let mut left = Vec::new();
     for ending in ENDINGS {
         let fake = Arc::new(Fake::default());
         ended_after(
             ending,
-            provisioner(SchemeKernelOptions { engine, ..SchemeKernelOptions::default() }, &fake),
+            provisioner(SchemeKernelOptions::default(), &fake),
             r#"(begin (rz-open "/bin/a") (rz-open "/bin/b" #:debug #t) #t)"#,
         )
         .await
@@ -63,15 +63,14 @@ async fn every_way_a_kernel_ends_kills_its_rizins(engine) {
     }
     assert_eq!(left, vec![["kill", "kill"].map(str::to_string).to_vec(); 3]);
 }
-}
 
-on_each_engine! {
 /// A rizin that dies under a command is reported with how it ended and
 /// what it last wrote, and one that cannot say its version is refused as
 /// too old; neither is kept as a live session.
-async fn a_rizin_that_dies_or_is_too_old_is_reported_and_not_kept(engine) {
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rizin_that_dies_or_is_too_old_is_reported_and_not_kept() {
     let fake = Arc::new(Fake::default());
-    let provisioner = provisioner(SchemeKernelOptions { engine, ..SchemeKernelOptions::default() }, &fake);
+    let provisioner = provisioner(SchemeKernelOptions::default(), &fake);
     let kernel = provisioner.ensure(None, None).await.unwrap();
     let died = values(
         kernel.as_ref(),
@@ -111,13 +110,12 @@ async fn a_rizin_that_dies_or_is_too_old_is_reported_and_not_kept(engine) {
         )
     );
 }
-}
 
-on_each_engine! {
 /// Without a `rizin` on the session's `PATH`, an open says so and how to
 /// install it, and the refusal is counted. This is the real program
 /// lookup, in a hosted session whose `PATH` is an empty directory.
-fn without_rizin_on_the_sessions_path_an_open_says_how_to_install_it(engine) {
+#[test]
+fn without_rizin_on_the_sessions_path_an_open_says_how_to_install_it() {
     let empty = tempfile::tempdir().unwrap();
     let scope = pa_types::session_scope::SessionScope::new(
         "bare".to_string(),
@@ -140,7 +138,6 @@ fn without_rizin_on_the_sessions_path_an_open_says_how_to_install_it(engine) {
         runtime.block_on(async {
             let (handlers, facts) = counting();
             let kernel = SchemeKernelProvisioner::with_options(SchemeKernelOptions {
-                engine,
                 host_handlers: handlers,
                 cwd,
                 ..SchemeKernelOptions::default()
@@ -171,5 +168,4 @@ fn without_rizin_on_the_sessions_path_an_open_says_how_to_install_it(engine) {
             vec!["not_installed".to_string()],
         )
     );
-}
 }

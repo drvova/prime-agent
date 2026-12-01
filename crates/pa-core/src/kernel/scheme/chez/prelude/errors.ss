@@ -1,4 +1,4 @@
-;; errors.ss: Steel's error model (vendor/steel-core/src/rerrs.rs).
+;; errors.ss: Steel's error model (steel-core 0.8.3 src/rerrs.rs).
 ;;
 ;; A Steel error is a kind and a message; it prints, and a cell that ends with it shows it, as
 ;; `Error: <Kind>: <message>`. Here it is the record `%steel-error`. Everything a cell can

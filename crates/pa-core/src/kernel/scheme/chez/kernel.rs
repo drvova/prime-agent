@@ -11,12 +11,11 @@
 //! ends when the session's kernel is dropped, with the sandbox (whose drop
 //! frees what the session's definitions held).
 //!
-//! What stops a cell is the session's token slot ([`Interrupter::Chez`]):
-//! a run takes the token in the slot, and the run's end leaves a fresh one,
-//! so an interrupt raised for a cell before its run started still stops it,
-//! and one raised after it left stops nothing. A cell stops at its next
-//! timer slice; a primitive that blocks watches the cell's signal, as on
-//! Steel.
+//! What stops a cell is the session's token slot ([`Interrupter`]): a run
+//! takes the token in the slot, and the run's end leaves a fresh one, so an
+//! interrupt raised for a cell before its run started still stops it, and
+//! one raised after it left stops nothing. A cell stops at its next timer
+//! slice; a primitive that blocks watches the cell's signal.
 //!
 //! Building a sandbox with the prelude and `kernel.ss` takes about half a
 //! second, so the process keeps spares built ahead ([`prewarm`]): the
@@ -114,8 +113,8 @@ impl ChezEngine {
         self.define(&program);
     }
 
-    /// Copy the kernel's binding of `name` into the cells' environment, as
-    /// Steel's engine binds the session's primitives and values for a cell.
+    /// Copy the kernel's binding of `name` into the cells' environment: the
+    /// session's primitives and values are bound for a cell.
     fn publish(&mut self, name: &str) {
         let mut program = String::from("(%publish! '(");
         translate::write_symbol(name, &mut program);
@@ -197,9 +196,9 @@ impl ChezEngine {
     /// binding is replaced in place by the function behind its check, so
     /// every caller, the kernel's own included, reaches the check. What the
     /// kernel's own source defines is then copied into the cells'
-    /// environment (what Steel's engine binds for a cell too, its `%`
-    /// helpers included): a cell that rebinds one rebinds its own copy, and
-    /// the kernel's functions keep calling the kernel's.
+    /// environment (its `%` helpers included): a cell that rebinds one
+    /// rebinds its own copy, and the kernel's functions keep calling the
+    /// kernel's.
     fn load_in(&mut self, source: &str, place: Place) -> Result<(), String> {
         if let Some(failed) = self.failed.take() {
             return Err(failed);
@@ -369,7 +368,7 @@ impl KernelEngine for ChezEngine {
     }
 
     fn interrupter(&mut self) -> Interrupter {
-        Interrupter::Chez(Arc::clone(&self.next))
+        Interrupter(Arc::clone(&self.next))
     }
 
     fn run_cell(&mut self, code: &str) -> Result<Option<String>, String> {
@@ -464,19 +463,23 @@ pub(super) fn cell_environment_names() -> anyhow::Result<std::collections::BTree
     }
 }
 
-/// Steel's builtins a session's kernel closes (`confinement.rs`), by the
-/// names a cell writes: each bound on Chez to a procedure raising the same
-/// refusal.
+/// The dialect's builtins a session's kernel closes (files, processes, the
+/// loader, the environment, threads, blocking calls and the interpreter's own
+/// state), by the names a cell writes: each bound to a procedure raising
+/// [`CLOSED_REFUSAL`].
 const CLOSED_GLOBALS: &str = include_str!("closed_globals.txt");
+
+/// The Generic error a closed builtin raises.
+const CLOSED_REFUSAL: &str =
+    "this Steel builtin is closed in a session's kernel: read and write files with \
+     fs-read, fs-write and fs-edit, find them with fs-find and fs-grep, and run \
+     commands with bash";
 
 /// The program that binds [`CLOSED_GLOBALS`] (`kernel.ss`).
 fn closed_builtins() -> String {
     let mut program = String::from("(define (%closed-builtin . arguments) (%steel-raise 'Generic ");
-    write_string(
-        crate::kernel::scheme::confinement::CLOSED_REFUSAL,
-        &mut program,
-    );
-    // Steel's refusal is a native function no name was registered for.
+    write_string(CLOSED_REFUSAL, &mut program);
+    // The refusal prints as a native function no name was registered for.
     program.push_str("))\n(%procedure-name! %closed-builtin \"#<function>\")\n");
     let mut names = String::new();
     for name in CLOSED_GLOBALS.lines() {
@@ -530,9 +533,9 @@ fn dispatch(primitives: &Primitives, request: &str) -> String {
     }
 }
 
-/// `value` as the Chez datum `kernel.ss` reads back as the value
-/// `native::scheme_value` (or, for [`Shape::Rizin`], `rizin::scheme_value`)
-/// builds on Steel: an object is a vector of alternating keys and values.
+/// `value` as the Chez datum `kernel.ss` reads back as the value `shape`
+/// describes ([`Shape`]): an object is a vector of alternating keys and
+/// values.
 fn write_datum(value: &Value, shape: Shape, out: &mut String) {
     match value {
         Value::Null | Value::Bool(false) => out.push_str("#f"),
@@ -684,9 +687,8 @@ fn fatal_exit() {
 
 /// How long a dropped kernel waits for its thread to drop the engine. The
 /// engine holds what the session's primitives hold (its rizin sessions,
-/// its MCP connections), which are let go with it, as a Steel engine's are
-/// when it is dropped; a thread still inside a cell nobody waits for any
-/// more is not waited for past this.
+/// its MCP connections), which are let go with it; a thread still inside a
+/// cell nobody waits for any more is not waited for past this.
 const ENGINE_DROP_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 impl Drop for ChezKernel {
@@ -739,7 +741,7 @@ pub(in crate::kernel::scheme) fn prewarm() {
     let spawned = std::thread::Builder::new()
         .name("scheme-chez-spare".to_string())
         .spawn(|| {
-            // As many as Steel's pool keeps (`keep_spare_scheme_kernels`).
+            // As many as the process keeps (`keep_spare_scheme_kernels`).
             while spares() < crate::kernel::scheme::spare_goal() {
                 match Activation::enter()
                     .map_err(anyhow::Error::from)

@@ -43,8 +43,6 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use anyhow::anyhow;
 use serde_json::Value;
-use steel::gc::Gc;
-use steel::rvals::SteelVal;
 
 use super::engine::{Arity, KernelEngine, Reply, Shape};
 
@@ -173,41 +171,6 @@ const TOOLS: &str = r#"
                      'max-depth max-depth 'hidden hidden 'gitignore gitignore
                      'max-results max-results)))
 "#;
-
-/// A tool's JSON reply as a Scheme value: objects become hashes keyed by
-/// kebab-case symbols, arrays lists, whole numbers integers, and null `#f`.
-pub(super) fn scheme_value(value: Value) -> SteelVal {
-    match value {
-        Value::Null => SteelVal::BoolV(false),
-        Value::Bool(flag) => SteelVal::BoolV(flag),
-        Value::Number(number) => number
-            .as_i64()
-            .and_then(|whole| isize::try_from(whole).ok())
-            .map(SteelVal::IntV)
-            .or_else(|| number.as_f64().map(SteelVal::NumV))
-            .unwrap_or(SteelVal::Void),
-        Value::String(text) => SteelVal::StringV(text.into()),
-        Value::Array(items) => SteelVal::ListV(items.into_iter().map(scheme_value).collect()),
-        Value::Object(fields) => SteelVal::HashMapV(
-            Gc::new(
-                fields
-                    .into_iter()
-                    .map(|(key, value)| {
-                        let mut name = String::with_capacity(key.len() + 2);
-                        for letter in key.chars() {
-                            if letter.is_ascii_uppercase() {
-                                name.push('-');
-                            }
-                            name.push(letter.to_ascii_lowercase());
-                        }
-                        (SteelVal::SymbolV(name.into()), scheme_value(value))
-                    })
-                    .collect::<steel::HashMap<_, _>>(),
-            )
-            .into(),
-        ),
-    }
-}
 
 /// Define the native tools in a session's engine. They work in `cwd` and
 /// watch `cell` to end with the cell that called them; commands run as

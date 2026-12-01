@@ -1,5 +1,5 @@
-;; lists.ss: Steel's list builtins (vendor/steel-core/src/primitives/lists.rs and the list
-;; functions of vendor/steel-core/src/scheme/stdlib.scm).
+;; lists.ss: Steel's list builtins (steel-core 0.8.3 src/primitives/lists.rs and the list
+;; functions of steel-core 0.8.3 src/scheme/stdlib.scm).
 ;;
 ;; A builtin Steel implements in Rust checks its arguments and raises its own text; one
 ;; stdlib.scm defines in Scheme fails where its body does (`(car 5)` inside `foldl` is car's
@@ -387,7 +387,7 @@
 (define cdddar (lambda (pair) (cdr (cdr (cdr (car pair))))))
 (define cddddr (lambda (pair) (cdr (cdr (cdr (cdr pair))))))
 
-;; `sort` (vendor/steel-core/src/scheme/modules/sort.scm): by a builtin comparator, Rust's
+;; `sort` (steel-core 0.8.3 src/scheme/modules/sort.scm): by a builtin comparator, Rust's
 ;; stable sort of the list (`#%list-sort`); by any other procedure, the module's in-place
 ;; quicksort, whose order for elements neither precedes is its own.
 (define (%builtin-procedure? value)

@@ -1,7 +1,7 @@
 //! The kernel-reset notice (`ipython_state_restored`): a session's Scheme
 //! kernel is an engine inside the process that runs it, so a resumed session
 //! (and one whose idle kernel was released) starts on a new engine and
-//! nothing its earlier cells defined comes back (Steel cannot serialize
+//! nothing its earlier cells defined comes back (the engine cannot serialize
 //! closures, and replaying cells would repeat their side effects). The model
 //! is told so once, ahead of its next turn: on a resume when the transcript
 //! shows it used the kernel since it was last told, on a release when its

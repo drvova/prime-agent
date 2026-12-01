@@ -2,21 +2,15 @@
 //! every kernel function to them.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::Write;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{json, Value};
-use steel::parser::ast::ExprKind;
-use steel::parser::parser::Parser;
-use steel::parser::tokens::TokenType;
 
 use super::super::reader::{self, Datum, DatumKind};
-use super::Contract;
 use crate::kernel::call_refusals::{register_call_refusal_handler, CallRefusal};
-use crate::kernel::scheme::engine::on_each_engine;
-use crate::kernel::scheme::{SchemeEngine, SchemeKernelProvisioner};
+use crate::kernel::scheme::SchemeKernelProvisioner;
 use crate::kernel::shared::{host_handler, HostRequestHandlers, HostRequestPayload};
 use crate::tools::kernel_cell::{KernelExecuteOptions, KernelExecutor, KernelProvisioner};
 
@@ -163,12 +157,12 @@ fn parameters(define: &Datum) -> (usize, Vec<String>, Vec<(String, String)>, boo
     (required, optional, keywords, rest)
 }
 
-on_each_engine! {
 /// What Steel's own keyword binding let through: a misspelt option ran the
 /// call with the default, a repeated one took the first, and the rest tools
 /// dropped extra arguments. Each is refused with what to write instead, the
 /// host hears of none of them, and each is counted by its class.
-async fn a_call_its_function_does_not_declare_is_refused_before_the_function_runs(engine) {
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_its_function_does_not_declare_is_refused_before_the_function_runs() {
     let received = Arc::new(Mutex::new(Vec::new()));
     let mut handlers = HostRequestHandlers::new();
     for request_type in [
@@ -195,7 +189,7 @@ async fn a_call_its_function_does_not_declare_is_refused_before_the_function_run
             let _ = counted.send(refusal);
         })),
     );
-    let kernel = SchemeKernelProvisioner::new_on(engine, handlers, "/")
+    let kernel = SchemeKernelProvisioner::new(handlers, "/")
         .ensure(None, None)
         .await
         .unwrap();
@@ -301,15 +295,14 @@ async fn a_call_its_function_does_not_declare_is_refused_before_the_function_run
         )
     );
 }
-}
 
-on_each_engine! {
 /// Every function the kernel's sources define refuses a keyword it does not
 /// declare, and each tool that takes an options hash refuses a key it does
 /// not read: a function added outside [`super::load`], or a hash tool that
 /// stops checking its keys, fails here. The exempt functions take a rest
 /// list, which a contract cannot speak for.
-async fn every_kernel_function_refuses_an_option_it_does_not_declare(engine) {
+#[tokio::test(flavor = "multi_thread")]
+async fn every_kernel_function_refuses_an_option_it_does_not_declare() {
     let definitions = kernel_definitions();
     let mut variadic = Vec::new();
     let mut probes = Vec::new();
@@ -331,7 +324,7 @@ async fn every_kernel_function_refuses_an_option_it_does_not_declare(engine) {
             ));
         }
     }
-    let kernel = SchemeKernelProvisioner::new_on(engine, HostRequestHandlers::new(), "/")
+    let kernel = SchemeKernelProvisioner::new(HostRequestHandlers::new(), "/")
         .ensure(None, None)
         .await
         .unwrap();
@@ -352,7 +345,6 @@ async fn every_kernel_function_refuses_an_option_it_does_not_declare(engine) {
         // Any number of image paths.
         (Vec::new(), vec!["attach-image"])
     );
-}
 }
 
 /// The accepted options cannot drift from the ones read. A keyword function
@@ -410,105 +402,4 @@ fn every_declared_option_is_read_by_its_function() {
     // The command is the function's argument, not an option.
     read.remove("command");
     assert_eq!((unread, read), (Vec::<String>::new(), declared));
-}
-
-/// The contracts `source` declared when they were read with Steel's parser:
-/// the extraction [`super::declared`] replaced, kept to hold it to the same
-/// answers while Steel is the engine.
-fn steel_declared(source: &str) -> Vec<Contract> {
-    let mut contracts: BTreeMap<String, Contract> = BTreeMap::new();
-    for form in Parser::parse(source).unwrap() {
-        let ExprKind::Define(define) = form else {
-            continue;
-        };
-        let (Some(name), ExprKind::LambdaFunction(function)) =
-            (define.name.atom_identifier(), &define.body)
-        else {
-            continue;
-        };
-        let name = name.resolve();
-        if name.starts_with('%') {
-            continue;
-        }
-        let mut contract = Contract {
-            function: name.to_string(),
-            keywords: Vec::new(),
-            required: 0,
-            optional: 0,
-            variadic: false,
-            usage: format!("({name}"),
-        };
-        let mut parameters = function.args.iter().peekable();
-        while let Some(parameter) = parameters.next() {
-            if let Some(TokenType::Keyword(keyword)) =
-                parameter.atom_syntax_object().map(|syntax| &syntax.ty)
-            {
-                parameters.next();
-                contract.keywords.push(keyword.resolve().to_string());
-                let _ = write!(contract.usage, " {keyword}");
-            } else if function.rest && parameters.peek().is_none() {
-                contract.variadic = true;
-                let _ = write!(contract.usage, " . {parameter}");
-            } else if let ExprKind::List(default) = parameter {
-                contract.optional += 1;
-                let _ = match default.first() {
-                    Some(binding) if binding.to_string() == super::LEGACY_OPTIONS => Ok(()),
-                    Some(binding) => write!(contract.usage, " [{binding}]"),
-                    None => write!(contract.usage, " []"),
-                };
-            } else {
-                contract.required += 1;
-                let _ = write!(contract.usage, " {parameter}");
-            }
-        }
-        contract.usage.push(')');
-        contracts.insert(name.to_string(), contract);
-    }
-    contracts.into_values().collect()
-}
-
-/// The reader declares what Steel's parser declared, for every source the
-/// kernel loads through [`super::load`] (each is kept by its text once
-/// loaded) and for the forms whose reading Steel's parser decides oddly:
-/// a documented definition is not one, nor is any after a top-level
-/// `(quasiquote ...)`, nor one whose body holds a `(quasiquote x)`.
-///
-/// Steel only: it holds the reader to Steel's own parser.
-#[tokio::test(flavor = "multi_thread")]
-async fn the_reader_declares_what_steels_parser_declared() {
-    SchemeKernelProvisioner::new_on(SchemeEngine::Steel, HostRequestHandlers::new(), "/")
-        .ensure(None, None)
-        .await
-        .unwrap();
-    let mut sources: Vec<String> = super::DECLARED.lock().unwrap().keys().cloned().collect();
-    assert!(sources
-        .iter()
-        .any(|source| source == super::super::HOST_BRIDGE));
-    sources.extend(
-        [
-            "(defn (a x [y 1] #:k [k 2] . more) x) (define b (fn (x #:k k) x))",
-            "(define c (lambda args args)) (define d (λ (x . r) x)) (define e 5)",
-            "(define ((curried a) b) a) (define (%private x) x) (define (f . (g h)) g)",
-            "(define (n x) x) (define (n x y #:z [z (list 1)]) x) '(define (q x) x)",
-            "#;(define (r x) x) (define (s x [y (+ 1 2)] [z]) x) (#%define (t x) x)",
-            ";;@doc\n;; documented\n(define (u x) x)\n(define (v x) x)",
-            ";;@doc\n(define (w x) x)\n;; later\n(define (later x) x)",
-            ";;@doc\n;; m\n(define-syntax m (syntax-rules () [(_ x) x]))\n(define (o x) x)",
-            "(define (g) (quasiquote x))\n(define (h y) y)",
-            "(define (g2) (quasiquote (x)))\n(define (h2 y) y)",
-            "(quasiquote top)\n(define (i y) y)",
-            "(define (j #:a [a 1] #:b b . rest) a) (define k (lambda (x) (quote x)))",
-        ]
-        .map(str::to_string),
-    );
-    let (read, steel): (Vec<_>, Vec<_>) = sources
-        .iter()
-        .map(|source| {
-            (
-                (source, super::declared(source).unwrap()),
-                (source, steel_declared(source)),
-            )
-        })
-        .unzip();
-    assert_eq!(read, steel);
 }

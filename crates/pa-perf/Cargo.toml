@@ -15,10 +15,6 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 # CLI parsing: the workspace already resolves clap for pa-tui.
 clap = { version = "4", features = ["derive"] }
-# `kernel-cells` reads an agent database from a private copy in a directory
-# removed when it is done. Already in the workspace graph (pa-core's and
-# pa-chez's tests use it).
-tempfile = "3"
 [target.'cfg(unix)'.dependencies]
 # The screen model for content needles the raw byte stream cannot see (the
 # agents view's `Inactive (N)` heading repaints as cell diffs on big
@@ -42,6 +38,11 @@ path = "../pa-core"
 # The library's rows/entries ride the product's own serializers (pa-types
 # payloads in the `FileEntry` rows pa-core's session manager writes), so generated corpora exercise
 # the exact wire format the product reads.
+
+[dev-dependencies]
+# The corpus tests write into temporary directories. Already in the
+# workspace graph (pa-core's and pa-chez's tests use it).
+tempfile = "3"
 
 [lints]
 workspace = true

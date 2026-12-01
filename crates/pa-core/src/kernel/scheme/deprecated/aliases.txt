@@ -1,5 +1,5 @@
 # Deprecated kernel names, one per line: the old name, a space, and the call that replaces it.
-# Each is still defined (as an alias loaded through `contracts::load`) for one release, prints
+# Each is still defined (as an alias loaded through `KernelEngine::load`) for one release, prints
 # a one-line notice the first time a kernel calls it, and is left out of the reference, the
 # system prompt and `api-help`. The release after the one that adds a line deletes the alias
 # and the line; `tests/prompt_guards.rs` reads this file.

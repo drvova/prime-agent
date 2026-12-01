@@ -1,4 +1,4 @@
-;; hash.ss: Steel's immutable hash maps and hash sets (vendor/steel-core/src/primitives/hashmaps.rs,
+;; hash.ss: Steel's immutable hash maps and hash sets (steel-core 0.8.3 src/primitives/hashmaps.rs,
 ;; hashsets.rs), Steel's `equal?`, and how both print.
 ;;
 ;; A hash is a persistent hash array mapped trie: a lookup, an insert and a removal each touch

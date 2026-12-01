@@ -1,7 +1,8 @@
-//! Which of Steel's builtins a cell calls.
+//! Which builtins a cell calls.
 //!
-//! A builtin is a name Steel's confined engine binds before any kernel code
-//! loads (`confinement/open_globals.txt`). A call is a list in code position
+//! A builtin is an identifier the cells' environment binds before any
+//! kernel code loads (`chez/open_globals.txt`), not one of the dialect's
+//! syntax words. A call is a list in code position
 //! whose head is that name, unless the session defined the name itself at
 //! top level, in this cell or an earlier one. Quoted and quasiquoted data
 //! is not code (a call unquoted inside a quasiquotation is not counted).
@@ -11,9 +12,9 @@ use std::sync::LazyLock;
 
 use super::super::reader::{self, Datum, DatumKind, Prefix};
 
-/// Steel's open globals.
+/// The cells' builtins.
 static OPEN_GLOBALS: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
-    include_str!("../confinement/open_globals.txt")
+    include_str!("../chez/open_globals.txt")
         .lines()
         .map(str::trim)
         .filter(|line| !line.is_empty())
@@ -22,7 +23,7 @@ static OPEN_GLOBALS: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
 
 /// The builtins `code` calls, sorted, each once. `defined` holds the names
 /// the session defined at top level in earlier cells; this cell's are added
-/// to it. A cell Steel's reader refuses calls nothing.
+/// to it. A cell the reader refuses calls nothing.
 pub(super) fn builtins_called(code: &str, defined: &mut HashSet<String>) -> Vec<String> {
     let Ok(forms) = reader::read(code) else {
         return Vec::new();
@@ -40,9 +41,13 @@ pub(super) fn builtins_called(code: &str, defined: &mut HashSet<String>) -> Vec<
                 ) {
                     continue;
                 }
-                if let Some(builtin) =
-                    head.filter(|head| OPEN_GLOBALS.contains(head) && !defined.contains(*head))
-                {
+                // A syntax word (`define`, `if`) is a form, not a builtin.
+                let identifier = items
+                    .first()
+                    .is_some_and(|first| matches!(first.kind, DatumKind::Symbol(_)));
+                if let Some(builtin) = head.filter(|head| {
+                    identifier && OPEN_GLOBALS.contains(head) && !defined.contains(*head)
+                }) {
                     called.insert(builtin.to_string());
                 }
                 pending.extend(items.iter());

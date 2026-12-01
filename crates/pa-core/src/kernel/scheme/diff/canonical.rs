@@ -1,11 +1,12 @@
 //! Printed hashes with their entries in one order.
 //!
-//! Steel's hashes iterate in an order that changes from one engine to the
-//! next (each engine hashes with its own random state), so the same cell
-//! prints `#<hashmap {'a: 1, 'b: 2}>` in one session and with `'b` first in
-//! another. Neither the harness's comparison nor the pinned corpus can rely
+//! The dialect leaves the order a hash's entries print in unspecified:
+//! Steel's changed from one engine to the next (each hashed with its own
+//! random state), so the same cell printed `#<hashmap {'a: 1, 'b: 2}>` in one
+//! session and with `'b` first in another, and the recorded corpus was made
+//! from such prints. Neither the replay's comparison nor the record relies
 //! on that order: both see a cell's texts with every printed hash's entries
-//! sorted. Both of Steel's forms are sorted: the written
+//! sorted. Both of the dialect's forms are sorted: the written
 //! `#<hashmap {\n    key: value,\n}>` (one entry per line) and the
 //! displayed `#hash((key . value) ...)`. An entry nested in another is
 //! sorted within it.

@@ -7,7 +7,6 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 use crate::kernel::cell_window::{CellWindow, CellWindowConfig};
-use crate::kernel::scheme::engine::on_each_engine;
 use crate::kernel::scheme::{SchemeKernelOptions, SchemeKernelProvisioner};
 use crate::kernel::shared::{host_handler, HostRequestHandlers, HostRequestPayload};
 use crate::tools::kernel_cell::{
@@ -59,7 +58,6 @@ fn children() -> (HostRequestHandlers, Arc<Mutex<Vec<Value>>>) {
     (handlers, received)
 }
 
-on_each_engine! {
 /// A hash names its own kind and a bare id is looked up (a `bash` job's id
 /// is a job, an integer a rizin session, any other string a child); `#:kind`
 /// says it instead; an option of one kind is refused on another, and a verb
@@ -67,11 +65,11 @@ on_each_engine! {
 /// kind gives each kind's list under its name, and with `"agents"` the
 /// roster; a message wait's options are refused on a job, and a job's
 /// handle on a message wait.
-async fn a_handle_names_its_kind_and_another_kinds_option_is_refused(engine) {
+#[tokio::test(flavor = "multi_thread")]
+async fn a_handle_names_its_kind_and_another_kinds_option_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let (handlers, received) = children();
     let kernel = SchemeKernelProvisioner::with_options(SchemeKernelOptions {
-        engine,
         host_handlers: handlers,
         cwd: dir.path().to_path_buf(),
         ..SchemeKernelOptions::default()
@@ -136,14 +134,13 @@ async fn a_handle_names_its_kind_and_another_kinds_option_is_refused(engine) {
         )
     );
 }
-}
 
-on_each_engine! {
 /// A deprecated job function answers as it did and prints its notice the
 /// first time a kernel calls it; while a background cell holds the engine,
 /// its control form is answered as before, without the notice (only the
 /// alias itself tells it), and so is the job verb's.
-async fn a_deprecated_alias_says_so_once_per_session(engine) {
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deprecated_alias_says_so_once_per_session() {
     let dir = tempfile::tempdir().unwrap();
     let release = Arc::new(tokio::sync::Notify::new());
     let mut handlers = HostRequestHandlers::new();
@@ -165,7 +162,6 @@ async fn a_deprecated_alias_says_so_once_per_session(engine) {
         }),
     );
     let kernel = SchemeKernelProvisioner::with_options(SchemeKernelOptions {
-        engine,
         host_handlers: handlers,
         cwd: dir.path().to_path_buf(),
         cell_window: CellWindow::for_session(CellWindowConfig {
@@ -234,5 +230,4 @@ async fn a_deprecated_alias_says_so_once_per_session(engine) {
             (String::new(), Some("true".to_string())),
         ]
     );
-}
 }

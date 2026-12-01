@@ -13,7 +13,6 @@ serde_json.workspace = true
 tokio.workspace = true
 futures.workspace = true
 thiserror.workspace = true
-steel-core.workspace = true
 tracing.workspace = true
 pa-types.workspace = true
 pa-ai.workspace = true
@@ -24,9 +23,7 @@ pa-telemetry.workspace = true
 pa-log.workspace = true
 # The one schedule grammar and evaluator scheduled jobs share with timer sources.
 pa-sources.workspace = true
-# Embedded Chez Scheme (crates/pa-chez), the kernel's engine on every target
-# (`"kernelBackend": "steel"` still selects Steel for this release) and the
-# one the differential harness (`kernel::scheme::diff`) runs beside Steel.
+# Embedded Chez Scheme (crates/pa-chez): the kernel's engine on every target.
 pa-chez.workspace = true
 base64 = "0.22"
 # The Scheme kernel's `attach-image`: decode, scale and re-encode images, as

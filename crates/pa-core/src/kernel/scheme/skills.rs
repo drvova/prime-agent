@@ -309,7 +309,6 @@ impl SkillLoader {
                         let interrupter = engine.interrupter();
                         let stopper = interrupter.clone();
                         let limit = self.load_limit;
-                        let engine_thread = std::thread::current();
                         let error = std::thread::scope(|scope| {
                             let (loaded, loading) = std::sync::mpsc::channel::<()>();
                             scope.spawn(move || {
@@ -317,7 +316,7 @@ impl SkillLoader {
                                 while loading.recv_timeout(wait)
                                     == Err(std::sync::mpsc::RecvTimeoutError::Timeout)
                                 {
-                                    stopper.interrupt(&engine_thread);
+                                    stopper.interrupt();
                                     wait = std::time::Duration::from_millis(20);
                                 }
                             });

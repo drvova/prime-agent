@@ -1,18 +1,21 @@
-//! The in-process Scheme kernel: one Steel engine per session, living in
-//! this process instead of a child interpreter.
+//! The in-process Scheme kernel: one embedded Chez Scheme engine per
+//! session (`pa-chez`, through the front end in [`chez`]), living in this
+//! process instead of a child interpreter. Cells speak Steel's dialect:
+//! Steel's reader, keywords, printer and error texts, which the front end
+//! and its compatibility prelude reproduce (the differential corpus in
+//! `diff/` holds them to Steel's recorded results).
 //!
-//! Building an engine compiles Steel's whole prelude (about 200 ms), so the
-//! process keeps one spare engine built ahead of time: a session takes the
-//! spare and a replacement is built in the background. Every session's
-//! engine is built on its own. Copies of one engine (`Engine::clone`) are not
-//! used: they share Steel's parameters and compiler state, so two sessions
-//! running at once read each other's output and lose their definitions.
+//! Building an engine (a sandbox with the prelude and the kernel's own
+//! Scheme) takes about half a second, so the process keeps spare engines
+//! built ahead of time: a session takes a spare and a replacement is built
+//! in the background. Every session's engine is built on its own, never
+//! copied: a copy would share interpreter state between sessions.
 //!
-//! A cell runs on a blocking thread, never on the async runtime ([`cell`]
-//! has its whole life). What it prints goes through the session's output
+//! A cell runs on its session's own long-lived thread, never on the async
+//! runtime ([`cell`] has its whole life). What it prints goes through the session's output
 //! and error ports to the call's stream and result, with the value of its
 //! last form.
-//! Stopping a cell interrupts the engine at its next safepoint; the engine
+//! Stopping a cell interrupts the engine at its next timer slice; the engine
 //! cannot unwind native code, so a host function that blocks watches the
 //! cell's signal and returns on its own.
 //!
@@ -23,14 +26,13 @@
 
 mod api_help;
 mod attach;
-mod backend;
 pub mod bench;
 mod cell;
 mod chez;
-mod confinement;
 mod contracts;
 mod deprecated;
-pub mod diff;
+#[cfg(test)]
+mod diff;
 mod engine;
 mod factory;
 mod host_api;
@@ -43,11 +45,10 @@ pub(crate) mod literal_reads;
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
 use anyhow::anyhow;
 use serde_json::{json, Value};
-use steel::steel_vm::engine::Engine;
 
 use crate::kernel::call_policy::CallKind;
 use crate::kernel::cell_window::CellWindow;
@@ -69,8 +70,6 @@ mod session;
 pub mod skills;
 
 pub use cell::StuckCellSink;
-#[cfg(test)]
-pub(crate) use engine::on_each_engine;
 pub(in crate::kernel::scheme) use factory::validate_factory_spec;
 pub(crate) use factory::HELP as FACTORY_GUIDE;
 pub use factory::{factory_cli_dispatch, FactoryEnvironment};
@@ -209,51 +208,6 @@ const WITHDRAW_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 /// pays this.
 const CELL_LEAVE_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 
-/// The switches Steel's compiler reads from the process's environment: the
-/// first five on every compile (inlining, closure lifting, a dump of each
-/// syntax tree to standard output), the last once, as directories to find
-/// modules in.
-const STEEL_COMPILER_SWITCHES: [&str; 6] = [
-    "STEEL_DEBUG_AST",
-    "STEEL_INLINE",
-    "STEEL_INLINE_RECURSIVE",
-    "STEEL_MODULE_INLINE",
-    "STEEL_CLOSURE_LIFTING",
-    "STEEL_SEARCH_PATHS",
-];
-
-/// Keep Steel's own state inside the agent directory, and its compiler as
-/// it was built. Unless `STEEL_HOME` is
-/// set, the first engine built in a process creates a `steel` directory in
-/// the user's data home and prints to stderr when it cannot, which breaks
-/// every mode whose stderr is part of its output. Sets `STEEL_HOME` to
-/// `<agent dir>/steel`, so it must run while the process is still
-/// single-threaded: at the top of `main`, before a runtime exists. An
-/// explicit `STEEL_HOME` or an unresolvable agent directory is left alone.
-///
-/// The directory is named, never created: with the variable set Steel only
-/// reads it, and a distribution build's first-run import takes an agent
-/// directory that already exists to mean the first run is over.
-///
-/// [`STEEL_COMPILER_SWITCHES`] are removed from the process's environment:
-/// set in the environment the agent was started from (for a Steel of the
-/// user's own), they would change how every session's cells compile, or
-/// print each cell's syntax tree into a stream that is a protocol.
-pub fn pin_scheme_home() {
-    for switch in STEEL_COMPILER_SWITCHES {
-        std::env::remove_var(switch);
-    }
-    if pa_types::session_scope::var_os("STEEL_HOME").is_some() {
-        return;
-    }
-    if let Some(home) = pa_types::platform::agent_dir().map(|dir| dir.join("steel")) {
-        std::env::set_var("STEEL_HOME", home);
-    }
-}
-
-/// The process's spare engines, taken by the next sessions to start.
-static SPARES: Mutex<Vec<Engine>> = Mutex::new(Vec::new());
-
 /// How many spare engines the process keeps: one for a process that runs a
 /// single session, more for one that hosts many
 /// ([`keep_spare_scheme_kernels`]).
@@ -276,84 +230,28 @@ fn spare_goal() -> usize {
     }
 }
 
-/// Whether the refill thread is running.
-static REFILLING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// Keep `target` spare `engine`s once the first session has started (one
-/// until then), and start building. A
-/// daemon that hosts sessions calls this once at boot, with the engine the
-/// global `kernelBackend` setting selects: several sessions starting
-/// together (a parent's fan-out of children) each take a built engine
-/// instead of building their own.
-pub fn keep_spare_scheme_kernels(target: usize, engine: SchemeEngine) {
+/// Keep `target` spare engines once the first session has started (one
+/// until then), and start building. A daemon that hosts sessions calls this
+/// once at boot: several sessions starting together (a parent's fan-out of
+/// children) each take a built engine instead of building their own.
+pub fn keep_spare_scheme_kernels(target: usize) {
     SPARE_TARGET.store(target, std::sync::atomic::Ordering::SeqCst);
-    prewarm_scheme_kernel(engine);
+    prewarm_scheme_kernel();
 }
 
-/// How many spare engines are built and waiting, of either engine: the
-/// observable "a new session's kernel will not pay for an engine build"
-/// signal.
+/// How many spare engines are built and waiting: the observable "a new
+/// session's kernel will not pay for an engine build" signal.
 #[must_use]
 pub fn spare_scheme_kernels() -> usize {
-    let spares = steel_spares();
-    let spares = spares + chez::kernel::spares();
-    spares
+    chez::kernel::spares()
 }
 
-/// How many spare Steel engines are built and waiting.
-fn steel_spares() -> usize {
-    SPARES.lock().unwrap_or_else(PoisonError::into_inner).len()
-}
-
-/// Build spare `engine`s in the background until the process holds its
+/// Build spare engines in the background until the process holds its
 /// target, so the next session's kernel starts without paying for the
 /// build. The builds run on their own thread, which belongs to the process:
 /// no session waits on it, and a session that ends does not take it down.
-pub fn prewarm_scheme_kernel(engine: SchemeEngine) {
-    match engine {
-        SchemeEngine::Steel => prewarm_steel(),
-        SchemeEngine::Chez => chez::kernel::prewarm(),
-    }
-}
-
-/// [`prewarm_scheme_kernel`] for Steel engines.
-fn prewarm_steel() {
-    use std::sync::atomic::Ordering;
-    if REFILLING.swap(true, Ordering::SeqCst) {
-        return;
-    }
-    let spawned = std::thread::Builder::new()
-        .name("scheme-spare".to_string())
-        .spawn(|| {
-            while steel_spares() < spare_goal() {
-                // Built outside the lock: a session starting meanwhile takes
-                // what is there, or builds its own.
-                match confinement::engine() {
-                    Ok(engine) => SPARES
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .push(engine),
-                    Err(error) => {
-                        // Each session's own start reports the same failure
-                        // to its caller; building more spares would only
-                        // repeat it.
-                        tracing::error!("a spare Scheme engine could not be built: {error:#}");
-                        REFILLING.store(false, Ordering::SeqCst);
-                        return;
-                    }
-                }
-            }
-            REFILLING.store(false, Ordering::SeqCst);
-            // A session that took an engine after the last check found this
-            // thread still marked as running: its refill is started here.
-            if steel_spares() < spare_goal() {
-                prewarm_steel();
-            }
-        });
-    if spawned.is_err() {
-        // No thread, no spares: sessions build their own engines.
-        REFILLING.store(false, Ordering::SeqCst);
-    }
+pub fn prewarm_scheme_kernel() {
+    chez::kernel::prewarm();
 }
 
 /// What a session gives its Scheme kernel: the same wiring its Python
@@ -428,27 +326,6 @@ pub struct SchemeKernelOptions {
     /// of every side-effecting native (`crate::kernel::call_policy`); `None`
     /// admits every call.
     pub call_policy: Option<Arc<dyn crate::kernel::call_policy::CallPolicy>>,
-    /// The engine the kernel runs on.
-    pub engine: SchemeEngine,
-}
-
-/// The engine a session's Scheme kernel runs on, as the global
-/// `kernelBackend` setting selects it ([`SchemeEngine::from_settings`]).
-/// Both load the same kernel sources and bind the same primitives; a cell
-/// sees the same functions and results on each. The default is Chez.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SchemeEngine {
-    /// Steel, kept for one release behind `"kernelBackend": "steel"`.
-    Steel,
-    /// Embedded Chez Scheme (`pa-chez`) under the Steel-compatibility
-    /// prelude, one long-lived thread per session.
-    Chez,
-}
-
-impl Default for SchemeEngine {
-    fn default() -> Self {
-        SchemeEngine::Chez
-    }
 }
 
 /// How one start of a session's kernel went.
@@ -457,8 +334,6 @@ pub struct KernelStart {
     pub succeeded: bool,
     /// From the first `ensure` that found no kernel to the engine being ready.
     pub took: std::time::Duration,
-    /// The engine it started.
-    pub engine: SchemeEngine,
 }
 
 /// Hears each start of a session's kernel (the session's start counters).
@@ -488,13 +363,12 @@ pub(crate) struct SessionEnvironment {
     pub(crate) reuse: Option<crate::reuse::Recorder>,
     /// What the session's calls are asked about before they run.
     pub(crate) admission: crate::kernel::call_policy::Admission,
-    /// The engine the kernel runs on.
-    pub(crate) engine: SchemeEngine,
 }
 
 /// One session's engine and the cells it runs.
 struct SessionEngine {
-    backend: engine::Backend,
+    /// The session's Chez kernel: the thread its cells run on.
+    kernel: chez::kernel::ChezKernel,
     /// The running cell's stop signal, for host functions that block.
     cell: native::CellSignal,
     /// Held by the cell on the engine, from its start to its end: the engine
@@ -572,21 +446,6 @@ impl SchemeKernelProvisioner {
         })
     }
 
-    /// [`Self::new`] on `engine`.
-    #[cfg(test)]
-    pub(crate) fn new_on(
-        engine: SchemeEngine,
-        handlers: HostRequestHandlers,
-        cwd: impl Into<PathBuf>,
-    ) -> Self {
-        Self::with_options(SchemeKernelOptions {
-            host_handlers: handlers,
-            cwd: cwd.into(),
-            engine,
-            ..SchemeKernelOptions::default()
-        })
-    }
-
     /// A provisioner for a session's kernel, wired as `options` say.
     #[must_use]
     pub fn with_options(options: SchemeKernelOptions) -> Self {
@@ -655,7 +514,6 @@ impl SchemeKernelProvisioner {
             visible_skills: options.visible_skills,
             reuse,
             admission,
-            engine: options.engine,
         });
         SchemeKernelProvisioner {
             state: Arc::new(ProvisionerState {
@@ -776,36 +634,13 @@ impl KernelProvisioner for SchemeKernelProvisioner {
                     .is_ok_and(|set| set == "1"),
             };
             let starting = std::time::Instant::now();
-            let started = match state.environment.engine {
-                SchemeEngine::Steel => tokio::task::spawn_blocking(move || {
-                    let spare = SPARES.lock().unwrap_or_else(PoisonError::into_inner).pop();
-                    FIRST_TAKEN.store(true, std::sync::atomic::Ordering::SeqCst);
-                    let engine = spare.map_or_else(confinement::engine, Ok)?;
-                    let mut kernel = engine::steel::SteelKernel { engine };
-                    let built = build(&mut kernel, inputs)?;
-                    let own_globals = kernel
-                        .engine
-                        .globals()
-                        .iter()
-                        .map(|name| name.resolve().to_string())
-                        .collect();
-                    anyhow::Ok(built.into_session(engine::Backend::Steel {
-                        engine: Box::new(Mutex::new(kernel)),
-                        own_globals,
-                    }))
-                })
+            let started = chez::kernel::start(move |engine| build(engine, inputs))
                 .await
-                .map_err(|error| anyhow!("the Scheme kernel's start thread failed: {error}"))
-                .and_then(std::convert::identity),
-                SchemeEngine::Chez => chez::kernel::start(move |engine| build(engine, inputs))
-                    .await
-                    .map(|(built, kernel)| built.into_session(engine::Backend::Chez(kernel))),
-            };
+                .map(|(built, kernel)| built.into_session(kernel));
             if let Some(on_started) = &state.on_started {
                 on_started(KernelStart {
                     succeeded: started.is_ok(),
                     took: starting.elapsed(),
-                    engine: state.environment.engine,
                 });
             }
             let session = started?;
@@ -847,7 +682,7 @@ impl KernelProvisioner for SchemeKernelProvisioner {
             }
             *state.session.lock().await = Some(Arc::clone(&session));
             // The spare is spent: build the next session's.
-            prewarm_scheme_kernel(state.environment.engine);
+            prewarm_scheme_kernel();
             Ok(Box::new(SchemeKernel { session }) as Box<dyn KernelExecutor>)
         })
     }
@@ -900,9 +735,9 @@ struct Built {
 }
 
 impl Built {
-    fn into_session(self, backend: engine::Backend) -> Arc<SessionEngine> {
+    fn into_session(self, kernel: chez::kernel::ChezKernel) -> Arc<SessionEngine> {
         Arc::new(SessionEngine {
-            backend,
+            kernel,
             cell: self.cell,
             turn: Arc::new(tokio::sync::Mutex::new(())),
             cells: self.cells,
@@ -1128,8 +963,9 @@ fn define_host_request(
 #[cfg(test)]
 mod tests {
 
+    use std::sync::Mutex;
+
     use super::*;
-    use crate::kernel::scheme::engine::on_each_engine;
     use crate::kernel::shared::host_handler;
     use crate::tools::kernel_cell::ExecuteStatus;
 
@@ -1156,55 +992,10 @@ mod tests {
         )
     }
 
-    /// Set in the child process of the test below.
-    const SWITCHES_CHILD_ENV: &str = "PRIME_AGENT_TEST_STEEL_SWITCHES_CHILD";
-
-    /// A process started with every switch Steel's compiler reads from the
-    /// environment compiles as one started with none: with
-    /// `STEEL_DEBUG_AST` it printed the syntax tree of everything an engine
-    /// compiled to standard output. The switches are set for a child
-    /// process, so nothing else in this one compiles under them.
-    #[test]
-    fn steels_compiler_switches_in_the_environment_do_not_reach_the_kernel() {
-        if std::env::var_os(SWITCHES_CHILD_ENV).is_some() {
-            pin_scheme_home();
-            confinement::engine()
-                .unwrap()
-                .run("(define (compiled-in-the-child x) (+ x 1))")
-                .unwrap();
-            let left: Vec<&str> = STEEL_COMPILER_SWITCHES
-                .into_iter()
-                .filter(|switch| std::env::var_os(switch).is_some())
-                .collect();
-            println!("switches left: {left:?}");
-            return;
-        }
-        let child = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "kernel::scheme::tests::steels_compiler_switches_in_the_environment_do_not_reach_the_kernel",
-                "--nocapture",
-            ])
-            .env(SWITCHES_CHILD_ENV, "1")
-            .envs(STEEL_COMPILER_SWITCHES.map(|switch| (switch, "1")))
-            .output()
-            .unwrap();
-        let printed = String::from_utf8_lossy(&child.stdout);
-        assert_eq!(
-            (
-                child.status.success(),
-                printed.contains("switches left: []"),
-                printed.contains("compiled-in-the-child"),
-            ),
-            (true, true, false),
-            "the child printed: {printed}"
-        );
-    }
-
-    on_each_engine! {
-    async fn definitions_persist_in_their_session_and_output_is_captured(engine) {
-        let first = SchemeKernelProvisioner::new_on(engine, HostRequestHandlers::new(), "/");
-        let other = SchemeKernelProvisioner::new_on(engine, HostRequestHandlers::new(), "/");
+    #[tokio::test(flavor = "multi_thread")]
+    async fn definitions_persist_in_their_session_and_output_is_captured() {
+        let first = SchemeKernelProvisioner::new(HostRequestHandlers::new(), "/");
+        let other = SchemeKernelProvisioner::new(HostRequestHandlers::new(), "/");
         let kernel = first.ensure(None, None).await.unwrap();
         kernel
             .execute(
@@ -1241,10 +1032,9 @@ mod tests {
             )
         );
     }
-    }
 
-    on_each_engine! {
-    async fn host_requests_reach_the_session_handlers_and_their_errors_raise(engine) {
+    #[tokio::test(flavor = "multi_thread")]
+    async fn host_requests_reach_the_session_handlers_and_their_errors_raise() {
         let mut handlers = HostRequestHandlers::new();
         handlers.register(
             "echo-upper",
@@ -1259,7 +1049,7 @@ mod tests {
                 |_payload: HostRequestPayload| async move { Err(anyhow!("the host refused")) },
             ),
         );
-        let kernel = SchemeKernelProvisioner::new_on(engine, handlers, "/")
+        let kernel = SchemeKernelProvisioner::new(handlers, "/")
             .ensure(None, None)
             .await
             .unwrap();
@@ -1297,11 +1087,10 @@ mod tests {
             )
         );
     }
-    }
 
-    on_each_engine! {
-    async fn an_abort_or_timeout_stops_a_runaway_cell_and_the_kernel_stays_usable(engine) {
-        let kernel = SchemeKernelProvisioner::new_on(engine, HostRequestHandlers::new(), "/")
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_abort_or_timeout_stops_a_runaway_cell_and_the_kernel_stays_usable() {
+        let kernel = SchemeKernelProvisioner::new(HostRequestHandlers::new(), "/")
             .ensure(None, None)
             .await
             .unwrap();
@@ -1360,15 +1149,14 @@ mod tests {
             )
         );
     }
-    }
 
-    on_each_engine! {
     /// Sessions running at the same time keep their own output and
     /// definitions: the failure mode of engines copied from one template.
-    async fn concurrent_sessions_never_see_each_others_output_or_definitions(engine) {
+    #[tokio::test(flavor = "multi_thread")]
+    async fn concurrent_sessions_never_see_each_others_output_or_definitions() {
         let sessions = ["alpha", "beta", "gamma", "delta"].map(|name| {
             tokio::spawn(async move {
-                let kernel = SchemeKernelProvisioner::new_on(engine, HostRequestHandlers::new(), "/")
+                let kernel = SchemeKernelProvisioner::new(HostRequestHandlers::new(), "/")
                     .ensure(None, None)
                     .await
                     .unwrap();
@@ -1392,13 +1180,12 @@ mod tests {
             assert_eq!(seen, own);
         }
     }
-    }
 
-    /// A daemon's boot keeps spares of the engine the setting selects, so a
-    /// Chez session's first cell takes a built engine.
+    /// A daemon's boot keeps a spare engine, so a session's first cell takes
+    /// a built one.
     #[test]
-    fn a_daemon_keeps_spares_of_the_selected_engine() {
-        keep_spare_scheme_kernels(1, SchemeEngine::Chez);
+    fn a_daemon_keeps_a_spare_engine() {
+        keep_spare_scheme_kernels(1);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
         while chez::kernel::spares() == 0 {
             assert!(

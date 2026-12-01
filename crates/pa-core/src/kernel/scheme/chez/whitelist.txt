@@ -10,7 +10,7 @@
 ; environment needs, to build and use that copy.
 ;
 ; Left out, because confinement closes them (the escape probes in crates/pa-chez/tests/escape.rs,
-; the kernel's in `confinement_tests.rs`, and the kernel's `confinement.rs`):
+; the kernel's in `confinement_tests.rs`, and the dialect's closed builtins, `closed_globals.txt`):
 ; - files and the file system: `open-*-file`, `call-with-*-file`, `with-*-file`, `file-*`,
 ;   `delete-file`, `rename-file`, `directory-list`, `load`, `include`, `compile-file`,
 ;   `current-directory`, fasl files, `port-file-descriptor`, `open-fd-*`;

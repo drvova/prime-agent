@@ -1,24 +1,25 @@
 //! Call contracts: every kernel function refuses a call it does not declare,
 //! before the function runs, with an error the model repairs from in one step.
 //!
-//! Steel binds `#:keyword` arguments by counting them: a call may pass any
-//! keyword as long as it passes no more than the function declares, so a
-//! misspelt option (`#:timout-ms`) binds nothing, the declared one keeps its
-//! default, and the call runs as if the option were absent. Steel also takes
-//! the first of a repeated keyword, and answers a keyword with no value with
-//! an arity error that names neither.
+//! The dialect binds `#:keyword` arguments by counting them, as Steel did: a
+//! call may pass any keyword as long as it passes no more than the function
+//! declares, so a misspelt option (`#:timout-ms`) binds nothing, the declared
+//! one keeps its default, and the call runs as if the option were absent. It
+//! also takes the first of a repeated keyword, and answers a keyword with no
+//! value with an arity error that names neither.
 //!
-//! [`load`] is how the kernel's Scheme sources (and skills' sources) reach an
-//! engine: it runs the source, then reads the same text as Steel's parser
-//! reads it ([`super::reader`]) and puts each public `(define (name ...) ...)` behind a check built from
-//! its own parameter list. The accepted keywords are therefore the ones the
+//! `KernelEngine::load` is how the kernel's Scheme sources (and skills'
+//! sources) reach the engine: it runs the source, then reads the same text
+//! as Steel's parser read it ([`super::reader`], [`contracts_of`]) and puts
+//! each public `(define (name ...) ...)` behind a check built from its own
+//! parameter list. The accepted keywords are therefore the ones the
 //! definition binds; no second list exists to drift from it. A refused call
 //! reaches neither the function's defaults nor its body:
 //!
 //! - an option the function does not declare (with the nearest declared one
 //!   when the name is close), the same option twice, an option with no value;
 //! - too few or too many arguments before the options;
-//! - a symbol where an optional argument is given: Steel's binding of
+//! - a symbol where an optional argument is given: the dialect's binding of
 //!   optional arguments passes over every symbol, so `(rlm-collect 'worker)`
 //!   collected every child.
 //!
@@ -26,7 +27,7 @@
 //! and any skill function that reads its own rest list) takes whatever
 //! follows its declared arguments; only its required arguments are counted.
 //! Names starting with `%` are the kernel's own plumbing and are not wrapped,
-//! and a function a cell defines for itself keeps Steel's own binding.
+//! and a function a cell defines for itself keeps the dialect's own binding.
 //!
 //! `bash` and the `fs-*` tools take keywords like every other function, and
 //! for one release still take the options hash they took before in place of
@@ -41,9 +42,6 @@ use std::fmt::Write;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use serde_json::json;
-use steel::rerrs::{ErrorKind, SteelErr};
-use steel::rvals::SteelVal;
-use steel::steel_vm::engine::Engine;
 
 use crate::kernel::call_refusals::CallRefusal;
 use crate::kernel::shared::{HostHandlerFn, HostRequestHandlers, HostRequestPayload};
@@ -52,15 +50,6 @@ use super::reader::{self, Datum, DatumKind, ReadAs, ReadError, SyntaxWord};
 
 #[cfg(test)]
 mod tests;
-
-/// `(%contract function keywords required optional variadic usage inner)`:
-/// `inner` behind its contract.
-const WRAPPER: &str = "
-(define (%contract function keywords required optional variadic usage inner)
-  (lambda arguments
-    (%contract-check function keywords required optional variadic usage arguments)
-    (apply inner arguments)))
-";
 
 /// How a refused name is written back to the model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -255,8 +244,8 @@ pub(super) fn refusal(call: &Call<'_>) -> Option<(CallRefusal, String)> {
             ),
         ));
     }
-    // Steel's binding of optional arguments passes over every symbol, so
-    // the argument after one would silently get its default.
+    // The dialect's binding of optional arguments passes over every symbol,
+    // so the argument after one would silently get its default.
     if let (None, Some(symbol), true) = (&refusal, symbol, !variadic && positional > required) {
         refusal = Some((
             CallRefusal::Arity,
@@ -267,59 +256,6 @@ pub(super) fn refusal(call: &Call<'_>) -> Option<(CallRefusal, String)> {
         ));
     }
     refusal.map(|(class, sentence)| (class, format!("{function}: {sentence}")))
-}
-
-/// Define the contract check in a session's Steel `engine`, before any
-/// source is [`load_steel`]ed into it; refused calls are counted through
-/// `refusals`.
-///
-/// # Errors
-///
-/// The Scheme definition failed to load.
-pub(super) fn register_steel(engine: &mut Engine, refusals: Refusals) -> Result<(), String> {
-    engine.register_value(
-        "%contract-check",
-        SteelVal::anonymous_boxed_function(Arc::new(move |contract: &[SteelVal]| {
-            let [SteelVal::StringV(function), SteelVal::ListV(keywords), SteelVal::IntV(required), SteelVal::IntV(optional), SteelVal::BoolV(variadic), SteelVal::StringV(usage), SteelVal::ListV(arguments)] =
-                contract
-            else {
-                return Err(SteelErr::new(
-                    ErrorKind::ArityMismatch,
-                    "%contract-check takes a contract and an argument list".to_string(),
-                ));
-            };
-            let symbol = |value: &SteelVal| {
-                if let SteelVal::SymbolV(name) = value {
-                    Some(name.as_str().to_string())
-                } else {
-                    None
-                }
-            };
-            let keywords: Vec<String> = keywords.iter().filter_map(symbol).collect();
-            let keywords: Vec<&str> = keywords.iter().map(String::as_str).collect();
-            let given: Vec<Option<String>> = arguments.iter().map(symbol).collect();
-            let given: Vec<Given<'_>> = given.iter().map(Option::as_deref).collect();
-            match refusal(&Call {
-                function: function.as_str(),
-                keywords: &keywords,
-                required: *required,
-                optional: *optional,
-                variadic: *variadic,
-                usage: usage.as_str(),
-                arguments: &given,
-            }) {
-                None => Ok(SteelVal::Void),
-                Some((class, sentence)) => {
-                    refusals.count(class);
-                    Err(SteelErr::new(ErrorKind::Generic, sentence))
-                }
-            }
-        })),
-    );
-    engine
-        .run(WRAPPER)
-        .map(|_| ())
-        .map_err(|error| format!("the Scheme call contracts failed to load: {error}"))
 }
 
 /// The binding of the optional parameter through which `bash` and the
@@ -533,41 +469,4 @@ pub(super) fn contracts_of(source: &str) -> Result<Arc<Vec<Contract>>, String> {
         declared.insert(source.to_string(), Arc::clone(&contracts));
     }
     Ok(contracts)
-}
-
-/// Run `source` in `engine`, then put each public function it defines at the
-/// top level (`(define (name ...) ...)`, names not starting with `%`) behind
-/// the contract its parameter list declares.
-///
-/// # Errors
-///
-/// The source failed to run.
-pub(super) fn load_steel(engine: &mut Engine, source: &str) -> Result<(), SteelErr> {
-    engine.run(source.to_string())?;
-    let contracts = contracts_of(source).map_err(|error| SteelErr::new(ErrorKind::Parse, error))?;
-    // Each function's global is rebound in place to the function behind its
-    // check: nothing is compiled, and every caller reaches the check.
-    for contract in contracts.iter() {
-        let wrapper = engine.extract_value("%contract")?;
-        let checked = engine.call_function_with_args(
-            wrapper,
-            vec![
-                SteelVal::StringV(contract.function.as_str().into()),
-                SteelVal::ListV(
-                    contract
-                        .keywords
-                        .iter()
-                        .map(|keyword| SteelVal::SymbolV(keyword.as_str().into()))
-                        .collect(),
-                ),
-                SteelVal::IntV(contract.required),
-                SteelVal::IntV(contract.optional),
-                SteelVal::BoolV(contract.variadic),
-                SteelVal::StringV(contract.usage.as_str().into()),
-                engine.extract_value(&contract.function)?,
-            ],
-        )?;
-        engine.update_value(&contract.function, checked);
-    }
-    Ok(())
 }
