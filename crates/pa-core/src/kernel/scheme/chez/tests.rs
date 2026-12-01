@@ -386,6 +386,27 @@ fn the_whitelist_closes_files_processes_and_other_environments() {
     );
 }
 
+/// Every builtin `unimplemented.txt` lists is free in a Chez cell, as Steel's
+/// compiler reports a name it does not bind: nothing in Chez answers to it.
+#[test]
+fn unimplemented_builtins_are_free_identifiers() {
+    let activation = Activation::enter().unwrap();
+    let mut session = ChezSession::new(&activation).unwrap();
+    let bound: Vec<(&str, ChezCell)> = include_str!("unimplemented.txt")
+        .lines()
+        .filter(|line| !line.starts_with(';'))
+        .filter_map(|line| line.split_whitespace().next())
+        .map(|name| (name, run(&mut session, &activation, name)))
+        .filter(|(name, cell)| {
+            cell.error
+                != Some(format!(
+                    "Error: FreeIdentifier: Cannot reference an identifier before its definition: {name}"
+                ))
+        })
+        .collect();
+    assert_eq!(bound, vec![]);
+}
+
 /// `time/sleep-ms` waits in the host and ends with its cell: a stopped cell
 /// does not sleep out its count.
 #[test]

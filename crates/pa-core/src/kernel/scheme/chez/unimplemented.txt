@@ -1,0 +1,197 @@
+; Steel builtins a cell can reach on Steel that the Chez compatibility runtime does not
+; define, one per line: the name, then why. A cell that calls one fails as Steel's free-
+; identifier check does (`Cannot reference an identifier before its definition`); the test
+; `unimplemented_builtins_are_free_identifiers` holds the runtime to that. Phase 3 reads this
+; list when it pins the names a Chez cell can reach.
+*abort ; delimited-continuation internals of stdlib.scm
+*gensym-counter* ; the macro engine's own helpers, reachable in macro bodies only
+*meta-continuation* ; delimited-continuation internals of stdlib.scm
+*reader* ; the macro engine's own helpers, reachable in macro bodies only
+*reset ; delimited-continuation internals of stdlib.scm
+*shift ; delimited-continuation internals of stdlib.scm
+</c ; contracts: Steel's contract system, not ported
+<=/c ; contracts: Steel's contract system, not ported
+>/c ; contracts: Steel's contract system, not ported
+>=/c ; contracts: Steel's contract system, not ported
+Continuation ; delimited-continuation internals of stdlib.scm
+Continuation-func ; delimited-continuation internals of stdlib.scm
+Continuation? ; delimited-continuation internals of stdlib.scm
+FlatContract ; contracts: Steel's contract system, not ported
+FlatContract-name ; contracts: Steel's contract system, not ported
+FlatContract-predicate ; contracts: Steel's contract system, not ported
+FlatContract? ; contracts: Steel's contract system, not ported
+FunctionContract ; contracts: Steel's contract system, not ported
+FunctionContract-post-condition ; contracts: Steel's contract system, not ported
+FunctionContract-pre-conditions ; contracts: Steel's contract system, not ported
+FunctionContract? ; contracts: Steel's contract system, not ported
+Parameter ; the parameter struct internals of parameters.scm (make-parameter is Chez's)
+Parameter-getter ; the parameter struct internals of parameters.scm (make-parameter is Chez's)
+Parameter-value ; the parameter struct internals of parameters.scm (make-parameter is Chez's)
+Parameter? ; the parameter struct internals of parameters.scm (make-parameter is Chez's)
+___Continuation-options___ ; delimited-continuation internals of stdlib.scm
+___Parameter-options___ ; the parameter struct internals of parameters.scm (make-parameter is Chez's)
+active-object-count ; VM introspection, finalizers and test hooks: meaningless on Chez
+all-but-last ; the macro engine's own helpers, reachable in macro bodies only
+and/c ; contracts: Steel's contract system, not ported
+any/c ; contracts: Steel's contract system, not ported
+arity-object->list ; Steel-specific objects (arity objects, struct type descriptors, list nodes, chrono formats): not yet provided
+arity? ; Steel-specific objects (arity objects, struct type descriptors, list nodes, chrono formats): not yet provided
+attach-contract-struct! ; contracts: Steel's contract system, not ported
+bind/c ; contracts: Steel's contract system, not ported
+bytes->serialized ; Steel's value serialization: closed with its threads
+bytes-clear! ; resizes a bytevector in place, which a Chez bytevector cannot (not yet provided)
+bytes-push! ; resizes a bytevector in place, which a Chez bytevector cannot (not yet provided)
+call-with-input-file ; files and the process: closed by confinement
+call-with-output-file ; files and the process: closed by confinement
+callstack-hydrate-names ; VM introspection, finalizers and test hooks: meaningless on Chez
+channel/send ; threads, channels and locks: a cell has one thread
+channel/try-recv ; threads, channels and locks: a cell has one thread
+channels-receiver ; threads, channels and locks: a cell has one thread
+channels-sender ; threads, channels and locks: a cell has one thread
+channels/new ; threads, channels and locks: a cell has one thread
+common-tail ; the macro engine's own helpers, reachable in macro bodies only
+cons/c ; contracts: Steel's contract system, not ported
+contract->string ; contracts: Steel's contract system, not ported
+contract? ; contracts: Steel's contract system, not ported
+current-env ; the macro engine's own helpers, reachable in macro bodies only
+current-function-span ; VM introspection, finalizers and test hooks: meaningless on Chez
+current-macro-transformers! ; the macro engine's own helpers, reachable in macro bodies only
+current-module ; module system and expander entry points: need the Steel front end inside the sandbox (Phase 3)
+current-module-relative ; module system and expander entry points: need the Steel front end inside the sandbox (Phase 3)
+current-thread-id ; threads, channels and locks: a cell has one thread
+disconnected-channel-object? ; threads, channels and locks: a cell has one thread
+do-wind ; delimited-continuation internals of stdlib.scm
+emit-expanded ; module system and expander entry points: need the Steel front end inside the sandbox (Phase 3)
+empty-channel-object? ; threads, channels and locks: a cell has one thread
+enumerate ; the macro engine's own helpers, reachable in macro bodies only
+eval! ; module system and expander entry points: need the Steel front end inside the sandbox (Phase 3)
+eval-string ; module system and expander entry points: need the Steel front end inside the sandbox (Phase 3)
+expand! ; module system and expander entry points: need the Steel front end inside the sandbox (Phase 3)
+function-arity ; Steel-specific objects (arity objects, struct type descriptors, list nodes, chrono formats): not yet provided
+gensym ; the macro engine's own helpers, reachable in macro bodies only
+gensym-offset ; the macro engine's own helpers, reachable in macro bodies only
+gensym-sym ; the macro engine's own helpers, reachable in macro bodies only
+get-contract-struct ; contracts: Steel's contract system, not ported
+get-test-mode ; VM introspection, finalizers and test hooks: meaningless on Chez
+get-tls ; threads, channels and locks: a cell has one thread
+hash ; hashes, hash sets and JSON: Phase 2B
+hash->list ; hashes, hash sets and JSON: Phase 2B
+hash->vector ; hashes, hash sets and JSON: Phase 2B
+hash-clear ; hashes, hash sets and JSON: Phase 2B
+hash-code ; hashes, hash sets and JSON: Phase 2B
+hash-contains? ; hashes, hash sets and JSON: Phase 2B
+hash-empty? ; hashes, hash sets and JSON: Phase 2B
+hash-get ; hashes, hash sets and JSON: Phase 2B
+hash-insert ; hashes, hash sets and JSON: Phase 2B
+hash-keys->list ; hashes, hash sets and JSON: Phase 2B
+hash-keys->vector ; hashes, hash sets and JSON: Phase 2B
+hash-length ; hashes, hash sets and JSON: Phase 2B
+hash-ref ; hashes, hash sets and JSON: Phase 2B
+hash-remove ; hashes, hash sets and JSON: Phase 2B
+hash-try-get ; hashes, hash sets and JSON: Phase 2B
+hash-union ; hashes, hash sets and JSON: Phase 2B
+hash-values->list ; hashes, hash sets and JSON: Phase 2B
+hash-values->vector ; hashes, hash sets and JSON: Phase 2B
+hash? ; hashes, hash sets and JSON: Phase 2B
+hashof ; hashes, hash sets and JSON: Phase 2B
+hashset ; hashes, hash sets and JSON: Phase 2B
+hashset->immutable-vector ; hashes, hash sets and JSON: Phase 2B
+hashset->list ; hashes, hash sets and JSON: Phase 2B
+hashset->vector ; hashes, hash sets and JSON: Phase 2B
+hashset-clear ; hashes, hash sets and JSON: Phase 2B
+hashset-contains? ; hashes, hash sets and JSON: Phase 2B
+hashset-difference ; hashes, hash sets and JSON: Phase 2B
+hashset-insert ; hashes, hash sets and JSON: Phase 2B
+hashset-intersection ; hashes, hash sets and JSON: Phase 2B
+hashset-length ; hashes, hash sets and JSON: Phase 2B
+hashset-subset? ; hashes, hash sets and JSON: Phase 2B
+hashset-union ; hashes, hash sets and JSON: Phase 2B
+identifier? ; the macro engine's own helpers, reachable in macro bodies only
+into-hashmap ; hashes, hash sets and JSON: Phase 2B
+into-hashset ; hashes, hash sets and JSON: Phase 2B
+into-max ; panics in Steel 0.8.3 ("not yet implemented")
+into-min ; panics in Steel 0.8.3 ("not yet implemented")
+iter-next! ; VM introspection, finalizers and test hooks: meaningless on Chez
+list->hashset ; hashes, hash sets and JSON: Phase 2B
+list-chunks ; Steel-specific objects (arity objects, struct type descriptors, list nodes, chrono formats): not yet provided
+listof ; contracts: Steel's contract system, not ported
+local-time/now! ; Steel-specific objects (arity objects, struct type descriptors, list nodes, chrono formats): not yet provided
+lock-release! ; threads, channels and locks: a cell has one thread
+make-callstack-profiler ; files and the process: closed by confinement
+make-function/c ; contracts: Steel's contract system, not ported
+make-struct-type ; Steel-specific objects (arity objects, struct type descriptors, list nodes, chrono formats): not yet provided
+make-tls ; threads, channels and locks: a cell has one thread
+make-unreadable ; the macro engine's own helpers, reachable in macro bodies only
+make-will-executor ; VM introspection, finalizers and test hooks: meaningless on Chez
+make/c ; contracts: Steel's contract system, not ported
+md5-hasher ; hashes, hash sets and JSON: Phase 2B
+md5-hasher->bytes ; hashes, hash sets and JSON: Phase 2B
+md5-hasher-update! ; hashes, hash sets and JSON: Phase 2B
+memory-address ; VM introspection, finalizers and test hooks: meaningless on Chez
+module->exports ; module system and expander entry points: need the Steel front end inside the sandbox (Phase 3)
+multi-arity? ; Steel-specific objects (arity objects, struct type descriptors, list nodes, chrono formats): not yet provided
+mutable-keyword? ; the macro engine's own helpers, reachable in macro bodies only
+mutable-make-getters ; the macro engine's own helpers, reachable in macro bodies only
+mutable-make-setters ; the macro engine's own helpers, reachable in macro bodies only
+mutex ; threads, channels and locks: a cell has one thread
+naive-date-and-hms ; Steel-specific objects (arity objects, struct type descriptors, list nodes, chrono formats): not yet provided
+naive-date-ymd ; Steel-specific objects (arity objects, struct type descriptors, list nodes, chrono formats): not yet provided
+new-make-getters ; the macro engine's own helpers, reachable in macro bodies only
+new-make-predicate ; the macro engine's own helpers, reachable in macro bodies only
+non-empty-listof ; contracts: Steel's contract system, not ported
+or/c ; contracts: Steel's contract system, not ported
+parse-def-syntax ; the macro engine's own helpers, reachable in macro bodies only
+port->bytes ; binary reads of a port: not yet provided
+read! ; the macro engine's own helpers, reachable in macro bodies only
+read-bytes ; binary reads of a port: not yet provided
+read-bytes! ; binary reads of a port: not yet provided
+read-bytes-into-buf ; binary reads of a port: not yet provided
+read-bytevector ; binary reads of a port: not yet provided
+read-bytevector! ; binary reads of a port: not yet provided
+read-impl ; the macro engine's own helpers, reachable in macro bodies only
+read-port-to-bytes ; binary reads of a port: not yet provided
+read-syntax-object ; the macro engine's own helpers, reachable in macro bodies only
+reader.#%intern ; the macro engine's own helpers, reachable in macro bodies only
+reader.new-reader ; the macro engine's own helpers, reachable in macro bodies only
+reader.reader-empty? ; the macro engine's own helpers, reachable in macro bodies only
+reader.reader-push-string ; the macro engine's own helpers, reachable in macro bodies only
+reader.reader-read-one ; the macro engine's own helpers, reachable in macro bodies only
+reader.reader-read-one-syntax-object ; the macro engine's own helpers, reachable in macro bodies only
+register-macro-transformer! ; the macro engine's own helpers, reachable in macro bodies only
+rng->gen-range ; random number generators: no builtin a cell reaches makes one
+rng->gen-usize ; random number generators: no builtin a cell reaches makes one
+serialized->bytes ; Steel's value serialization: closed with its threads
+set-Parameter-getter! ; the parameter struct internals of parameters.scm (make-parameter is Chez's)
+set-Parameter-value! ; the parameter struct internals of parameters.scm (make-parameter is Chez's)
+set-test-mode! ; VM introspection, finalizers and test hooks: meaningless on Chez
+set-tls! ; threads, channels and locks: a cell has one thread
+set? ; hashes, hash sets and JSON: Phase 2B
+span-file-id ; files and the process: closed by confinement
+std::env::args ; files and the process: closed by confinement
+steel-home-location ; files and the process: closed by confinement
+string->jsexpr ; hashes, hash sets and JSON: Phase 2B
+struct-impl ; the macro engine's own helpers, reachable in macro bodies only
+struct:Continuation ; delimited-continuation internals of stdlib.scm
+struct:Parameter ; the parameter struct internals of parameters.scm (make-parameter is Chez's)
+syntax-e ; syntax objects: Steel's macro expander internals
+syntax-loc ; syntax objects: Steel's macro expander internals
+syntax-originating-file ; files and the process: closed by confinement
+syntax-span ; syntax objects: Steel's macro expander internals
+syntax/loc ; syntax objects: Steel's macro expander internals
+syntax? ; syntax objects: Steel's macro expander internals
+take-every-other ; the macro engine's own helpers, reachable in macro bodies only
+thread-finished? ; threads, channels and locks: a cell has one thread
+thread-interrupt ; threads, channels and locks: a cell has one thread
+thread-resume ; threads, channels and locks: a cell has one thread
+thread/available-parallelism ; threads, channels and locks: a cell has one thread
+thread::current/id ; threads, channels and locks: a cell has one thread
+top-level ; the macro engine's own helpers, reachable in macro bodies only
+transparent-keyword? ; the macro engine's own helpers, reachable in macro bodies only
+value->iterator ; VM introspection, finalizers and test hooks: meaningless on Chez
+value->jsexpr-string ; hashes, hash sets and JSON: Phase 2B
+will-register ; VM introspection, finalizers and test hooks: meaningless on Chez
+winders ; delimited-continuation internals of stdlib.scm
+with-finalizer ; VM introspection, finalizers and test hooks: meaningless on Chez
+with-input-from-file ; files and the process: closed by confinement
+with-output-to-file ; files and the process: closed by confinement
+would-block ; threads, channels and locks: a cell has one thread
