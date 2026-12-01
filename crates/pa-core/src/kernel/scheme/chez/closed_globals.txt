@@ -76,4 +76,3 @@ with-stdin-piped
 with-stdout
 with-stdout-piped
 without-env-var
-
