@@ -396,6 +396,7 @@ impl ChangesPanel {
                 &row_diffs(chat, row),
                 /*has_code*/ false,
                 /*expanded*/ true,
+                crate::tool_card::ipython::diffs::SummaryMark::Tree,
                 theme,
                 width,
             );

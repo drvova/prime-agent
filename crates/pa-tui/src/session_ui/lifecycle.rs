@@ -275,6 +275,7 @@ impl SessionUi {
             click_adoption_emitted: false,
             image_viewer_opens: 0,
             todo_question_counts: crate::interactive::TodoQuestionCounts::default(),
+            block_toggles: crate::interactive::BlockToggleCounts::default(),
         };
         session
             .attach_session(&active_session_id, DockFold::FirstFrame)

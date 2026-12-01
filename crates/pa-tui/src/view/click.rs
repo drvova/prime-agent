@@ -37,6 +37,9 @@ pub(crate) enum ClickAction {
     OpenContextView,
     /// An inline image's cells: open the image full-screen (its store key).
     OpenImage(u64),
+    /// A collapsible block's header row: toggle that block of this chat entry alone (a thinking
+    /// block, a cell's edit diffs).
+    ToggleBlock(usize, crate::fold::FoldBlock),
 }
 
 /// One chat entry's visible span within the last transcript window.
@@ -120,6 +123,8 @@ pub(crate) struct ClickSurface {
     pub(super) dock_regions: Vec<DockClickRegion>,
     /// The inline images' cells in the transcript window (window rows).
     pub(super) image_cells: Vec<crate::inline_image::ImageCells>,
+    /// The collapsible blocks' header rows in the transcript window (window rows).
+    pub(super) fold_rows: Vec<(usize, crate::fold::FoldBlock)>,
 }
 
 impl ClickSurface {
@@ -157,6 +162,10 @@ impl ClickSurface {
 
     pub(super) fn record_image_cells(&mut self, cells: Vec<crate::inline_image::ImageCells>) {
         self.image_cells = cells;
+    }
+
+    pub(super) fn record_fold_rows(&mut self, rows: Vec<(usize, crate::fold::FoldBlock)>) {
+        self.fold_rows = rows;
     }
 
     pub(super) fn record_editor(&mut self, surface: EditorClickSurface) {
@@ -197,6 +206,17 @@ impl AgentView {
                 .find(|cells| cells.row == window_row && cells.cols.contains(&screen_col))
             {
                 return Some(ClickAction::OpenImage(cells.image));
+            }
+            // A block's header toggles that block; the rest of its entry keeps the entry's own
+            // target.
+            if let Some((_, block)) = click.fold_rows.iter().find(|(row, _)| *row == window_row) {
+                if let Some(section) = click
+                    .window_sections
+                    .iter()
+                    .find(|section| window_row >= section.from && window_row < section.to)
+                {
+                    return Some(ClickAction::ToggleBlock(section.entry, *block));
+                }
             }
             return self.transcript_click_target(window_row);
         }
@@ -271,6 +291,7 @@ impl AgentView {
             target,
             Some(
                 ClickAction::ToggleCardExpansion(_)
+                    | ClickAction::ToggleBlock(..)
                     | ClickAction::OpenDockGroup(_)
                     | ClickAction::OpenAgentsView
                     | ClickAction::OpenContextView
@@ -384,6 +405,130 @@ mod tests {
                 Some(ClickAction::ToggleCardExpansion(1))
             );
         }
+    }
+
+    /// The screen rows of the window's collapsible-block headers, with their targets.
+    fn fold_targets(view: &AgentView) -> Vec<Option<ClickAction>> {
+        view.click
+            .fold_rows
+            .iter()
+            .map(|(row, _)| view.click_target_at(view.click.window_screen_start + row, 3))
+            .collect()
+    }
+
+    /// Whether the rendered transcript shows `needle`.
+    fn shows(view: &mut AgentView, needle: &str) -> bool {
+        super::super::expansion::tests::transcript_text(view).contains(needle)
+    }
+
+    /// Overview folds each thinking block to its `▸ Thinking` header; a click on one header
+    /// opens that block alone, and Ctrl+O puts every block back at the new level.
+    #[test]
+    fn a_click_on_a_thinking_header_opens_that_block_alone() {
+        use crate::chat::{AssistantMessage, Detail, MessageBlock};
+        use crate::fold::FoldBlock;
+        let mut view = view();
+        view.detail = Detail::Overview;
+        view.push_entry(ChatEntry::Assistant(Box::new(AssistantMessage {
+            blocks: vec![
+                MessageBlock::Thinking("first thought body".to_string()),
+                MessageBlock::Text("the answer".to_string()),
+                MessageBlock::Thinking("second thought body".to_string()),
+            ],
+            has_tool_calls: false,
+            streaming: false,
+            error: None,
+            aborted: false,
+        })));
+        view.render_frame(60, 30);
+        let folded = (
+            fold_targets(&view),
+            shows(&mut view, "first thought body"),
+            shows(&mut view, "second thought body"),
+        );
+        view.toggle_block(0, FoldBlock::Thinking(0));
+        let one_open = (
+            shows(&mut view, "\u{25be} Thinking"),
+            shows(&mut view, "first thought body"),
+            shows(&mut view, "second thought body"),
+        );
+        // Ctrl+O to `details` shows every thinking block and forgets the click.
+        view.cycle_detail();
+        let details = (
+            shows(&mut view, "first thought body"),
+            shows(&mut view, "second thought body"),
+        );
+        view.toggle_block(0, FoldBlock::Thinking(1));
+        let second_closed = (
+            shows(&mut view, "first thought body"),
+            shows(&mut view, "second thought body"),
+        );
+        assert_eq!(
+            (folded, one_open, details, second_closed),
+            (
+                (
+                    vec![
+                        Some(ClickAction::ToggleBlock(0, FoldBlock::Thinking(0))),
+                        Some(ClickAction::ToggleBlock(0, FoldBlock::Thinking(1))),
+                    ],
+                    false,
+                    false,
+                ),
+                (true, true, false),
+                (true, true),
+                (true, false),
+            )
+        );
+    }
+
+    /// A cell card's diffs open on their own header without opening the card's code and
+    /// output, and the card's own toggle leaves the diffs as they are.
+    #[test]
+    fn a_cells_diffs_toggle_apart_from_its_output() {
+        use crate::chat::Detail;
+        use crate::fold::FoldBlock;
+        let mut view = view();
+        view.detail = Detail::Overview;
+        view.push_entry(ChatEntry::Tool(Box::new(ToolCallCard {
+            id: "toolu_1".to_string(),
+            name: pa_types::ai::KERNEL_TOOL_NAME.to_string(),
+            args: serde_json::json!({ "code": "(fs-edit \"notes.txt\" edits)" }),
+            started: true,
+            result: Some(crate::tool_card::ToolResultView {
+                content: Vec::new(),
+                details: serde_json::json!({
+                    "status": "ok",
+                    "diffs": [{ "path": "notes.txt", "diff": "-1 old line\n+1 new line" }],
+                }),
+                is_error: false,
+            }),
+            ..Default::default()
+        })));
+        view.render_frame(60, 30);
+        let folded = (
+            fold_targets(&view),
+            shows(&mut view, "new line"),
+            shows(&mut view, "fs-edit"),
+        );
+        view.toggle_block(0, FoldBlock::Diffs);
+        let diffs_open = (
+            shows(&mut view, "\u{25be} notes.txt"),
+            shows(&mut view, "new line"),
+        );
+        view.toggle_card_expansion(0);
+        let card_open = (shows(&mut view, "new line"), view.toggled_cards.len());
+        assert_eq!(
+            (folded, diffs_open, card_open),
+            (
+                (
+                    vec![Some(ClickAction::ToggleBlock(0, FoldBlock::Diffs))],
+                    false,
+                    true,
+                ),
+                (true, true),
+                (true, 1),
+            )
+        );
     }
 
     /// The TS click-to-expand custom rows (compaction, refinement, skill,

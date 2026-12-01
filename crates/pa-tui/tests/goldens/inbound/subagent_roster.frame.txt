@@ -9,7 +9,7 @@
 
 
  ✓ bash · (define marker "/tmp/pa-golden/subagent_roster.marker") · ↑ 6 lines · #
-    ╰─ /tmp/pa-golden/subagent_roster.marker +0 -0
+    ▸ /tmp/pa-golden/subagent_roster.marker +0 -0
 
  alpha reported back.
 

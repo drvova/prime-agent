@@ -43,6 +43,7 @@ impl AgentView {
         for (index, entry) in self.chat.iter().enumerate() {
             let mut rows =
                 self.render_entry(index, entry, width, index == 0, preceded_by_tool_activity);
+            crate::fold::strip_rows(&mut rows);
             // Scrollback gets the half-block cells already rendered (never a pixel protocol,
             // never a wait on the decode worker), and never an unresolved row sentinel.
             crate::inline_image::resolve_rows(

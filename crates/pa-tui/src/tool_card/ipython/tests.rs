@@ -24,10 +24,13 @@ fn cell_card(code: &str, details: Value, is_error: bool, partial: bool) -> ToolC
 
 /// Render a card whose own detail matches the conversation level, with images shown.
 fn render_card(card: &ToolCallCard, detail: Detail) -> Vec<Line> {
-    render(card, 0, detail, detail, &theme(), 100, true)
+    render(card, 0, detail, detail, detail, &theme(), 100, true)
 }
 
 fn text_of(line: &Line) -> String {
+    // The view drops a block header's click marker before the rows paint.
+    let mut line = line.clone();
+    crate::fold::strip(&mut line);
     line.iter().map(|s| s.content.as_str()).collect()
 }
 
@@ -265,6 +268,7 @@ fn running_cell_summary_ticks_live_elapsed() {
         0,
         Detail::Overview,
         Detail::Overview,
+        Detail::Overview,
         &theme(),
         100,
         true,
@@ -300,6 +304,7 @@ fn running_cell_long_preview_keeps_live_duration_visible() {
     let lines = render(
         &card,
         0,
+        Detail::Overview,
         Detail::Overview,
         Detail::Overview,
         &theme(),
@@ -365,6 +370,7 @@ fn aborted_cell_never_renders_done_from_a_stale_exit_code() {
         0,
         Detail::Overview,
         Detail::Overview,
+        Detail::Overview,
         &theme(),
         100,
         true,
@@ -427,7 +433,16 @@ fn shown_image_counts_render_below_the_cell() {
 #[test]
 fn hidden_image_counts_stay_hidden_with_no_rows() {
     let card = image_cell_card();
-    let lines = render(&card, 0, Detail::All, Detail::All, &theme(), 100, false);
+    let lines = render(
+        &card,
+        0,
+        Detail::All,
+        Detail::All,
+        Detail::All,
+        &theme(),
+        100,
+        false,
+    );
     let flat: Vec<String> = lines.iter().map(text_of).collect();
     assert!(
         flat.iter().any(|row| row.contains("1 image hidden")),
@@ -515,6 +530,7 @@ fn transcript_reads_render_one_summary_row_below_the_summary() {
             0,
             Detail::Overview,
             Detail::Overview,
+            Detail::Overview,
             &theme(),
             100,
             true,
@@ -528,8 +544,8 @@ fn transcript_reads_render_one_summary_row_below_the_summary() {
         );
         for detail in [Detail::Overview, Detail::All] {
             assert_eq!(
-                count(&card, 0, detail, detail, &theme(), 100, true),
-                render(&card, 0, detail, detail, &theme(), 100, true).len(),
+                count(&card, 0, detail, detail, detail, &theme(), 100, true),
+                render(&card, 0, detail, detail, detail, &theme(), 100, true).len(),
                 "the row count matches the painted rows"
             );
         }
@@ -564,7 +580,7 @@ fn a_todo_change_renders_one_row_on_the_cell_card() {
             false,
         );
         for detail in [Detail::Overview, Detail::All] {
-            let rows: Vec<String> = render(&card, 0, detail, detail, &theme(), 100, true)
+            let rows: Vec<String> = render(&card, 0, detail, detail, detail, &theme(), 100, true)
                 .iter()
                 .map(text_of)
                 .collect();
@@ -575,7 +591,7 @@ fn a_todo_change_renders_one_row_on_the_cell_card() {
                 assert!(rows.contains(&row), "{rows:?}");
             }
             assert_eq!(
-                count(&card, 0, detail, detail, &theme(), 100, true),
+                count(&card, 0, detail, detail, detail, &theme(), 100, true),
                 rows.len(),
                 "the row count matches the painted rows"
             );
@@ -606,6 +622,7 @@ fn settled_questions_render_one_row_each_on_the_cell_card() {
         0,
         Detail::Overview,
         Detail::Overview,
+        Detail::Overview,
         &theme(),
         48,
         true,
@@ -628,6 +645,7 @@ fn settled_questions_render_one_row_each_on_the_cell_card() {
         count(
             &card,
             0,
+            Detail::Overview,
             Detail::Overview,
             Detail::Overview,
             &theme(),
@@ -686,10 +704,11 @@ fn trimmed_rows(lines: &[Line]) -> Vec<String> {
 #[test]
 fn edit_diffs_collapse_to_a_file_summary_line_in_overview() {
     let card = edit_cell_card();
-    let summary = vec!["    \u{2570}\u{2500} src/app.py +1 -1".to_string()];
+    let summary = vec!["    \u{25b8} src/app.py +1 -1".to_string()];
     let lines = render(
         &card,
         0,
+        Detail::Overview,
         Detail::Overview,
         Detail::Overview,
         &theme(),
@@ -698,7 +717,16 @@ fn edit_diffs_collapse_to_a_file_summary_line_in_overview() {
     );
     assert_eq!(trimmed_rows(&lines), summary);
     // A click-expanded card keeps the conversation level's collapsed diff.
-    let toggled = render(&card, 0, Detail::All, Detail::Overview, &theme(), 40, true);
+    let toggled = render(
+        &card,
+        0,
+        Detail::All,
+        Detail::Overview,
+        Detail::Overview,
+        &theme(),
+        40,
+        true,
+    );
     assert!(!trimmed_rows(&toggled)
         .iter()
         .any(|row| row.contains("10 + x = 2")));
@@ -712,6 +740,7 @@ fn edit_diffs_expand_to_numbered_rows_in_details() {
         0,
         Detail::Details,
         Detail::Details,
+        Detail::Details,
         &theme(),
         40,
         true,
@@ -719,7 +748,7 @@ fn edit_diffs_expand_to_numbered_rows_in_details() {
     assert_eq!(
         trimmed_rows(&lines),
         vec![
-            "    \u{2570}\u{2500} src/app.py +1 -1".to_string(),
+            "    \u{25be} src/app.py +1 -1".to_string(),
             "  10 - x = 1".to_string(),
             "  10 + x = 2".to_string(),
             "  11   y = 3".to_string(),
@@ -738,6 +767,7 @@ fn edit_diffs_expand_to_numbered_rows_in_details() {
         count(
             &card,
             0,
+            Detail::Details,
             Detail::Details,
             Detail::Details,
             &theme(),
@@ -760,6 +790,7 @@ fn an_aborted_cell_freezes_its_duration_from_card_timestamps() {
         0,
         Detail::Overview,
         Detail::Overview,
+        Detail::Overview,
         &theme(),
         100,
         true,
@@ -767,6 +798,7 @@ fn an_aborted_cell_freezes_its_duration_from_card_timestamps() {
     let later = render(
         &card,
         10,
+        Detail::Overview,
         Detail::Overview,
         Detail::Overview,
         &theme(),
@@ -823,8 +855,16 @@ fn a_scheme_cell_renders_on_the_kernel_card_as_scheme() {
             false,
         )
     };
-    let rows =
-        super::super::render_tool_card(&card, 0, Detail::All, Detail::All, &theme(), 100, true);
+    let rows = super::super::render_tool_card(
+        &card,
+        0,
+        Detail::All,
+        Detail::All,
+        Detail::All,
+        &theme(),
+        100,
+        true,
+    );
     let flat: Vec<String> = rows.iter().map(text_of).collect();
     // The first line's tokens, after the card's margin and gutter.
     let palette = highlight::SyntaxPalette::from_theme(&theme());

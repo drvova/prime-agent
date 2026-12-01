@@ -94,6 +94,7 @@ fn row_text(line: &[Span]) -> String {
     crate::osc133::strip(&mut stripped);
     crate::hyperlinks::strip_osc8(&mut stripped);
     crate::inline_image::strip_sentinels(&mut stripped);
+    crate::fold::strip(&mut stripped);
     stripped.iter().map(|s| s.content.as_str()).collect()
 }
 

@@ -5,6 +5,7 @@
 
 use super::AgentView;
 use crate::chat::Detail;
+use crate::fold::FoldBlock;
 
 impl AgentView {
     /// The detail one entry's card renders at: the conversation level,
@@ -42,12 +43,61 @@ impl AgentView {
         self.mark_entry_rows_stale(index);
     }
 
+    /// Whether a click flipped `block` of entry `index` away from the level.
+    #[must_use]
+    pub(super) fn block_flipped(&self, index: usize, block: FoldBlock) -> bool {
+        self.toggled_blocks.contains(&(index, block))
+    }
+
+    /// The thinking blocks of entry `index` a click flipped away from the level, by position.
+    #[must_use]
+    pub(super) fn thinking_flips(&self, index: usize) -> Vec<u16> {
+        self.toggled_blocks
+            .range((index, FoldBlock::Thinking(0))..=(index, FoldBlock::Diffs))
+            .filter_map(|(_, block)| match block {
+                FoldBlock::Thinking(ordinal) => Some(*ordinal),
+                FoldBlock::Diffs => None,
+            })
+            .collect()
+    }
+
+    /// The level a cell card's edit diffs follow: the conversation level, flipped when a click
+    /// on the diffs' header toggled them.
+    #[must_use]
+    pub(super) fn diff_level(&self, index: usize) -> Detail {
+        if !self.block_flipped(index, FoldBlock::Diffs) {
+            return self.detail;
+        }
+        if self.detail.edit_diffs_expanded() {
+            Detail::Overview
+        } else {
+            Detail::Details
+        }
+    }
+
+    /// Toggle one block of entry `index` (its header was clicked): the same in-place mutation
+    /// as a card's toggle, so only that entry's rows go stale and a paused window keeps its row.
+    pub(crate) fn toggle_block(&mut self, index: usize, block: FoldBlock) {
+        self.prepare_entry_mutation(index);
+        if !self.toggled_blocks.remove(&(index, block)) {
+            self.toggled_blocks.insert((index, block));
+        }
+        self.mark_entry_rows_stale(index);
+    }
+
     /// The Ctrl+O cycle (`app.tools.expand`, TS `toggleToolOutputExpansion` +
-    /// `applyChatExpansion`): step the conversation level and reset every card to it — the
-    /// flips are XOR-ed against the level. The stale-mark is required: a toggled entry's cache
-    /// slot holds its flipped rows.
+    /// `applyChatExpansion`): step the conversation level and reset every card and block to it
+    /// — the flips are XOR-ed against the level. The stale-mark is required: a toggled entry's
+    /// cache slot holds its flipped rows.
     pub(crate) fn cycle_detail(&mut self) {
-        for index in std::mem::take(&mut self.toggled_cards) {
+        let blocks: Vec<usize> = std::mem::take(&mut self.toggled_blocks)
+            .into_iter()
+            .map(|(index, _)| index)
+            .collect();
+        for index in std::mem::take(&mut self.toggled_cards)
+            .into_iter()
+            .chain(blocks)
+        {
             self.mark_entry_stale(index);
         }
         self.detail = self.detail.next();

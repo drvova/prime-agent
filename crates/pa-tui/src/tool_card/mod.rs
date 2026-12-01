@@ -114,23 +114,36 @@ pub fn working_icon(frame: usize) -> &'static str {
 }
 
 /// Render one tool-call card through its tool shell. `detail` is the card's own level (a click
-/// flips it); `level` is the conversation level, which the python card's edit diffs and sent
-/// agent messages follow. `show_images` (the `terminal.showImages` setting) renders metadata
-/// rows or `[Image: ...]` placeholders.
+/// flips it); `level` is the conversation level, which the python card's sent agent messages
+/// follow; `diff_level` is the level its edit diffs follow (the conversation level, flipped by a
+/// click on the diffs' header). `show_images` (the `terminal.showImages` setting) renders
+/// metadata rows or `[Image: ...]` placeholders.
 #[must_use]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the card's three levels and the render inputs are independent"
+)]
 pub fn render_tool_card(
     card: &ToolCallCard,
     frame: usize,
     detail: Detail,
     level: Detail,
+    diff_level: Detail,
     theme: &Theme,
     width: usize,
     show_images: bool,
 ) -> Vec<Line> {
     let mut rows = match card.name.as_str() {
-        name if pa_types::ai::is_kernel_tool_name(name) => {
-            ipython::render(card, frame, detail, level, theme, width, show_images)
-        }
+        name if pa_types::ai::is_kernel_tool_name(name) => ipython::render(
+            card,
+            frame,
+            detail,
+            level,
+            diff_level,
+            theme,
+            width,
+            show_images,
+        ),
         "bash" => bash::render(card, frame, detail, theme, width, show_images),
         _ => generic::render(card, frame, detail, theme, width, show_images),
     };
@@ -391,19 +404,31 @@ fn image_rows_count(result: Option<&ToolResultView>, show_images: bool, max_cols
 }
 
 /// Exact row geometry for every tool shell without painting output rows.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the count mirrors the render's inputs"
+)]
 pub(crate) fn count_tool_card(
     card: &ToolCallCard,
     frame: usize,
     detail: Detail,
     level: Detail,
+    diff_level: Detail,
     theme: &Theme,
     width: usize,
     show_images: bool,
 ) -> usize {
     match card.name.as_str() {
-        name if pa_types::ai::is_kernel_tool_name(name) => {
-            ipython::count(card, frame, detail, level, theme, width, show_images)
-        }
+        name if pa_types::ai::is_kernel_tool_name(name) => ipython::count(
+            card,
+            frame,
+            detail,
+            level,
+            diff_level,
+            theme,
+            width,
+            show_images,
+        ),
         "bash" => bash::count(card, frame, detail, theme, width, show_images),
         _ => generic::count(card, frame, detail, theme, width, show_images),
     }
