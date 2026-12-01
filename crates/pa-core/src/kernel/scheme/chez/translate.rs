@@ -182,7 +182,10 @@ impl Writer {
             DatumKind::Boolean(true) => self.out.push_str("#t"),
             DatumKind::Boolean(false) => self.out.push_str("#f"),
             DatumKind::Number(number) => {
-                let _ = write!(self.out, "{number}");
+                // Steel reads the literal `-0.0` as `0.0`.
+                let text = number.to_string();
+                self.out
+                    .push_str(if text == "-0.0" { "0.0" } else { &text });
             }
             DatumKind::List { items, tail, .. } => {
                 let head = items.first().and_then(name_of);
