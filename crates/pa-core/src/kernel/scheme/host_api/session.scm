@@ -11,6 +11,25 @@
     [status (%host-call "compact.status" (hash))]
     [else (%host-call "compact.run" (%options (hash) 'instructions instructions))]))
 
+;; Edit what the model re-reads: #:drop the `eval` results it names (a
+;; handle, from a result's `[result <handle>]` line, or a list of them)
+;; from the request view, #:restore them, or set a #:note on the result
+;; #:at names (on each dropped result without #:at; "" clears one). The
+;; transcript keeps every result whole. Returns {enabled, dropped, notes};
+;; with #:status #t it edits nothing and returns the same.
+(define (context-edit #:drop [drop #f] #:restore [restore #f] #:note [note #f] #:at [at #f] #:status [status #f])
+  (cond
+    [(and status (or drop restore note at)) (error "context-edit: #:status takes no other option")]
+    [status (%host-call "context_edit.status" (hash))]
+    [(and at (not note)) (error "context-edit: #:at names where a #:note goes")]
+    [else
+     (%host-call "context_edit.apply"
+                 (%options (hash)
+                           'drop (if (string? drop) (list drop) drop)
+                           'restore (if (string? restore) (list restore) restore)
+                           'note note
+                           'at at))]))
+
 ;; Schedule harness refinement for when the turn ends: {scheduled: #t}, or
 ;; {scheduled: #f, reason}. #:global #t targets the cross-session store.
 ;; With #:plan-only #t nothing is scheduled: the reply is a suggested

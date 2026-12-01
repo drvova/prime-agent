@@ -9,6 +9,7 @@ mod bash;
 mod better;
 mod cells;
 mod checkpoint;
+mod context_edit;
 mod core;
 mod ctx;
 mod decision;
@@ -70,4 +71,5 @@ pub const CAPABILITY_EVENTS_AFTER_SESSION_END: &[&EventRule] = &[
     &cells::AGENT_KERNEL_REFERENCE_LOOKUPS,
     &events::AGENT_KERNEL_EVENTS,
     &refine::AGENT_AUTO_REFINE,
+    &context_edit::AGENT_CONTEXT_EDITS,
 ];

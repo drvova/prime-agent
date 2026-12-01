@@ -153,6 +153,15 @@ pub struct SpendLineSettings {
     pub max_calls_per_turn: Option<u64>,
 }
 
+/// `contextEdits`: the model's edits of its own request view (`session_engine::context_edits`,
+/// the kernel's `context-edit`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContextEditsSettings {
+    /// On when unset.
+    pub enabled: Option<bool>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BranchSummarySettings {
@@ -451,6 +460,7 @@ pub struct Settings {
     pub compaction: Option<CompactionSettings>,
     pub context_thinning: Option<ContextThinningSettings>,
     pub spend_line: Option<SpendLineSettings>,
+    pub context_edits: Option<ContextEditsSettings>,
     pub auto_refine: Option<AutoRefineSettings>,
     /// Master switch for harness creation and context loading; unset preserves enabled behavior.
     pub harness_refinements: Option<bool>,

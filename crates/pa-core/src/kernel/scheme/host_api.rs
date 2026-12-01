@@ -592,6 +592,57 @@ mod tests {
         );
     }
 
+    /// `context-edit` sends one handle as a list, keeps the note with its target, and reads the
+    /// edits with `#:status`; `#:status` with an edit and `#:at` without a note refuse.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn context_edits_are_sent_from_a_cell() {
+        let status = json!({"enabled": true, "dropped": ["a1b2c3d4"], "notes": {}});
+        let (handlers, received) = answering(&[
+            ("context_edit.apply", status.clone()),
+            ("context_edit.status", status.clone()),
+        ]);
+        let kernel = kernel_over(handlers).await;
+        let returned = values(
+            kernel.as_ref(),
+            &[
+                r#"(context-edit #:drop "a1b2c3d4" #:note "dead end")"#,
+                r#"(context-edit #:restore (list "a1b2c3d4" "e5f6a7b8") #:note "" #:at "e5f6a7b8")"#,
+                "(context-edit #:status #t)",
+                r#"(context-edit #:status #t #:drop "a1b2c3d4")"#,
+                r#"(context-edit #:at "a1b2c3d4")"#,
+            ],
+        )
+        .await;
+        assert_eq!(
+            (
+                returned
+                    .into_iter()
+                    .map(|value| value.map_err(|error| error.contains("context-edit:")))
+                    .collect::<Vec<_>>(),
+                received.lock().unwrap().clone()
+            ),
+            (
+                vec![
+                    Ok(status.clone()),
+                    Ok(status.clone()),
+                    Ok(status),
+                    Err(true),
+                    Err(true),
+                ],
+                vec![
+                    json!({"type": "context_edit.apply", "drop": ["a1b2c3d4"], "note": "dead end"}),
+                    json!({
+                        "type": "context_edit.apply",
+                        "restore": ["a1b2c3d4", "e5f6a7b8"],
+                        "note": "",
+                        "at": "e5f6a7b8",
+                    }),
+                    json!({"type": "context_edit.status"}),
+                ]
+            )
+        );
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn settings_usage_checkpoints_schedules_and_checks_are_read_and_changed() {
         let checkpoint =
