@@ -553,6 +553,107 @@ jobs:
         env:
           PA_CHEZ_CHECK_ONLY: "1"
 
+  # The Chez Scheme kernel on every release target
+  # (crates/pa-chez/README.md, "Targets and their build routes"): each leg
+  # builds pa-chez's Chez for real on the route the release would take, and
+  # runs pa-chez's tests and pa-core's kernel tests with the `chez` feature.
+  # A target joins the shipped binary (pa-cli's target-gated `chez` feature)
+  # only once its leg is green in a real run.
+  #
+  #   x86_64 Linux   - the shipped Chez target. The shards above run pa-chez's
+  #                    tests, but they run pa-core's unit tests as
+  #                    `-p pa-core`, which does not enable `chez` (only
+  #                    pa-cli and pa-perf do), so this leg is where pa-core's
+  #                    Chez kernel unit tests run.
+  #   aarch64 Linux  - native on the arm runner the release builds it on.
+  #   aarch64 macOS  - native on the release's macos-15 (Apple silicon).
+  #   x86_64 macOS   - cross-built on macos-15 as the release builds it
+  #                    (`configure --cross`, the boot files made through a
+  #                    host build of boot/pb); the tests run under Rosetta 2,
+  #                    the runtime the release's x64 livecheck boots it on.
+  #   x86_64 Windows - MSVC on the release's windows-2022 (build.bat).
+  #
+  # NOT A REQUIRED CHECK while the targets are unproven: the job has its own
+  # name (branch protection requires checks by name, and none names this
+  # one), it is not in trust-audit's needs, and nothing else waits on it, so
+  # a red leg reports without blocking unrelated PRs or holding up the
+  # wave's required gates (a macOS leg's cold Chez build alone is several
+  # minutes). Promote it to the required set once its legs are green.
+  #
+  # PR waves run it only when the changes job's selection includes pa-core
+  # (a change to pa-chez selects pa-core as its reverse dependent; the full
+  # selection is empty): a PR that cannot change either crate's tests skips
+  # the four runners. Push and merge-queue waves always run it.
+  chez-targets:
+    name: chez kernel (${{ matrix.target }})
+    needs: [trust, changes]
+    if: needs.trust.result == 'success' && needs.trust.outputs.allowed == 'true' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && (needs.changes.outputs.crates == '' || contains(format(',{0},', needs.changes.outputs.crates), ',pa-core,'))
+    runs-on: ${{ matrix.runs-on }}
+    timeout-minutes: 90
+    strategy:
+      # Each target's result is its own signal.
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            runs-on: ubuntu-24.04
+          - target: aarch64-unknown-linux-gnu
+            runs-on: ubuntu-24.04-arm
+          - target: aarch64-apple-darwin
+            runs-on: macos-15
+          - target: x86_64-apple-darwin
+            runs-on: macos-15
+          - target: x86_64-pc-windows-msvc
+            runs-on: windows-2022
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d5e4d57b030548f435d0befec15ff413a2c60eff # 1.100.0 action pin; the SHA selects the toolchain
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          key: chez-${{ matrix.target }}
+          # The push wave writes the entry, PR and queue legs restore it (the
+          # test-shard rule: PR-ref entries evict the release-build caches).
+          save-if: ${{ github.event_name == 'push' }}
+      # pa-chez's build script builds Chez Scheme into this cache when the
+      # entry is missing; the push wave saves it below.
+      - name: Restore the Chez Scheme build (pa-chez)
+        id: chez
+        uses: ./.github/actions/restore-chez-build
+        with:
+          target: ${{ matrix.target }}
+      - name: Ensure Rosetta 2 (the x86_64 tests run under it)
+        if: matrix.target == 'x86_64-apple-darwin'
+        run: /usr/bin/arch -x86_64 /usr/bin/true || sudo softwareupdate --install-rosetta --agree-to-license
+      - name: Test pa-chez
+        run: cargo test --locked --target ${{ matrix.target }} -p pa-chez
+      - name: Test the kernel with the chez feature (pa-core kernel::scheme)
+        run: cargo test --locked --target ${{ matrix.target }} -p pa-core --features chez --lib -- kernel::scheme
+      # A leg whose tests fail still saves a Chez build that finished, so a
+      # rerun does not rebuild it; a leg whose Chez build failed has none.
+      - name: Find a finished Chez Scheme build to save
+        id: chez-built
+        if: always() && github.event_name == 'push' && steps.chez.outputs.cache-hit != 'true'
+        env:
+          CACHE: ${{ steps.chez.outputs.path }}
+        run: |
+          set -euo pipefail
+          if [ -d "${CACHE}" ] && find "${CACHE}" -maxdepth 1 -name 'chez-*' ! -name '*.tmp-*' | grep -q .; then
+            echo "present=true" >> "${GITHUB_OUTPUT}"
+          fi
+      - name: Save the Chez Scheme build (pa-chez)
+        if: always() && steps.chez-built.outputs.present == 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ steps.chez.outputs.path }}
+          key: ${{ steps.chez.outputs.key }}
+
   deny:
     name: deny (cargo-deny advisories + licenses)
     needs: trust
