@@ -555,7 +555,7 @@ impl SessionUi {
                             );
                         } else {
                             self.note(
-                                "The factory is disabled (off by default). Run /factory on to enable it (takes effect on the next client start).",
+                                "The factory is disabled. Run /factory on to enable it (takes effect on the next client start).",
                                 view,
                             );
                         }

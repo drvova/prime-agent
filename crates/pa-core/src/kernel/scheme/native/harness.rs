@@ -212,7 +212,7 @@ impl Harness {
                 options["kind"]
             ),
         };
-        // The opt-in gate comes before any spec work: while the factory is
+        // The factory gate comes before any spec work: while the factory is
         // off every factory write refuses with the one message.
         if kind == RefinementKind::Factory
             && !self

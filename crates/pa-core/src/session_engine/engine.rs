@@ -601,7 +601,7 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
                 as super::settings_view::SettingsObserver
         }),
     );
-    // `model.set_effort`: the opt-in thinking-level switch; telemetry counts
+    // `model.set_effort`: the thinking-level switch (on unless the user turns it off); telemetry counts
     // applied and refused switches (never the level).
     super::effort_switch::register_effort_handler(
         &mut handlers,

@@ -1,4 +1,4 @@
-//! The factory's surfaces around the run: the opt-in gate, the graph and
+//! The factory's surfaces around the run: the factory gate, the graph and
 //! watch views, the daemon and TUI lane with its capped reply frame, the
 //! machine library, python states, and the Scheme API on a live kernel.
 //! Each test names the Python tests it carries over

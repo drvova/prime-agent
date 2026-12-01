@@ -127,7 +127,7 @@ impl<B: SessionBuilder> RuntimeHandlers<B> {
             // Each row lists its session's live persistent shells.
             let persistent_shells =
                 pa_core::kernel::persistent_shells::live_shell_rows_by_session(&agent_dir);
-            // The factory is opt-in: while it stays off, no row counts stored specs.
+            // While the user keeps the factory off, no row counts stored specs.
             let factory_lane = factory_lane_enabled(&agent_dir);
             let mut factory_specs = HashMap::new();
             let mut file_total = 0usize;

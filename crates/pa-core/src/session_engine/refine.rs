@@ -290,7 +290,7 @@ pub struct RefinementTranscript<'a> {
 /// audit, outcome, or notice entries fails.
 ///
 /// `agent_dir` is the session's settings root: its settings.json holds
-/// the `factory.enabled` opt-in (default off), re-read immediately before
+/// the `factory.enabled` setting (default on), re-read immediately before
 /// the plan applies — after the (long) model request, never snapshotted
 /// before it — so the gate decides on the CURRENT setting. While it is
 /// off, factory create/update edits refuse with the one disabled message —
@@ -621,7 +621,7 @@ pub(crate) async fn commit_refinement(
     pa_agent::abort::throw_if_aborted(cancel)?;
     // From this point the commit completes even if the session closes: dropping
     // planning is safe, dropping between the durable save and audit append is not.
-    // The factory opt-in resolves HERE — immediately before the apply,
+    // The factory setting resolves HERE — immediately before the apply,
     // after the planning request — so a setting that changed during the
     // request (`/factory off` mid-plan) decides, not a snapshot captured
     // before it. The read rides `spawn_blocking` so the settings I/O
@@ -1305,7 +1305,7 @@ Reviewer instructions: record it"
     #[tokio::test]
     async fn factory_edits_in_a_refinement_respect_the_opt_in_gate() {
         // The host /refine flow funnels factory create edits through the
-        // same opt-in gate as the kernel writers: while `factory.enabled`
+        // same factory gate as the kernel writers: while `factory.enabled`
         // is off, the edit refuses with the one exact disabled message
         // and nothing persists; enabled, the same proposal applies.
         let dir = TempDir::new().unwrap();

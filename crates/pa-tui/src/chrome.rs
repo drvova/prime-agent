@@ -238,7 +238,7 @@ impl ActivityDock {
     /// heartbeats, and shells groups always render (an empty one reads its
     /// zero count or its dimmed row and stays traversable); the factory
     /// group renders exactly while the daemon advertises the
-    /// `factory_activity` lane (the opt-in gate), and the goal group
+    /// `factory_activity` lane (the factory's gate), and the goal group
     /// exactly while a live goal keeps its row mounted.
     #[must_use]
     pub fn groups(&self) -> Vec<ActivityGroup> {
