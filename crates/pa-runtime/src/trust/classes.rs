@@ -53,6 +53,9 @@ pub(crate) const HOST_REQUESTS: &[(&str, CallClass)] = &[
     ("command_cache.fact", CallClass::KernelReport),
     ("compact.run", CallClass::Privileged),
     ("compact.status", CallClass::Privileged),
+    // An untrusted turn reads its edits but never changes what the owner's turns re-read.
+    ("context_edit.apply", CallClass::Privileged),
+    ("context_edit.status", CallClass::OwnSession),
     ("ctx.grep", CallClass::OwnSession),
     ("ctx.info", CallClass::OwnSession),
     ("ctx.page", CallClass::OwnSession),

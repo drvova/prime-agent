@@ -9,6 +9,7 @@ mod bash;
 mod better;
 mod cells;
 mod checkpoint;
+mod context_edit;
 mod core;
 mod ctx;
 mod decision;
@@ -68,4 +69,5 @@ pub const CAPABILITY_EVENTS_AFTER_SESSION_END: &[&EventRule] = &[
     &bash::AGENT_ELEVATED_COMMANDS,
     &cells::AGENT_KERNEL_REFERENCE_LOOKUPS,
     &events::AGENT_KERNEL_EVENTS,
+    &context_edit::AGENT_CONTEXT_EDITS,
 ];
