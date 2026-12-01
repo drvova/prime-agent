@@ -273,6 +273,7 @@ impl SessionUi {
             opened_urls: Vec::new(),
             pressed_click: None,
             click_adoption_emitted: false,
+            image_viewer_opens: 0,
             todo_question_counts: crate::interactive::TodoQuestionCounts::default(),
         };
         session

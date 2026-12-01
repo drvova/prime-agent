@@ -17,6 +17,7 @@ mod flush;
 mod frame;
 mod geometry;
 mod handoff;
+mod image_viewer;
 mod layout;
 pub(crate) mod lazy;
 pub(crate) mod navigation;
@@ -177,6 +178,9 @@ pub struct AgentView {
     /// The last composed frame's wholly visible images, for the pixel overlay the paint draws
     /// after its cell diff.
     image_placements: Vec<crate::inline_image::overlay::Placement>,
+    /// The full-screen image viewer: the image a click on its cells opened (its store key).
+    /// While it is set the frame is the viewer alone; the transcript keeps its scroll state.
+    pub(crate) image_viewer: Option<u64>,
     /// Whether the last frame's window reached the tail (operator
     /// directive 2026-09-26): the follow hint shows only then.
     pub(crate) window_shows_tail: bool,
@@ -450,6 +454,7 @@ impl AgentView {
             window_rows: 0,
             scroll_region: None,
             image_placements: Vec::new(),
+            image_viewer: None,
             window_shows_tail: false,
             detail_transition: false,
             hover_pos: None,

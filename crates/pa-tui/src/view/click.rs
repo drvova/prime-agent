@@ -35,6 +35,8 @@ pub(crate) enum ClickAction {
     OpenAgentsView,
     /// The tray's context gauge and label: open the context window.
     OpenContextView,
+    /// An inline image's cells: open the image full-screen (its store key).
+    OpenImage(u64),
 }
 
 /// One chat entry's visible span within the last transcript window.
@@ -116,6 +118,8 @@ pub(crate) struct ClickSurface {
     pub(super) picker: Option<PickerClickSurface>,
     /// The tray's hint and the dock's group segments.
     pub(super) dock_regions: Vec<DockClickRegion>,
+    /// The inline images' cells in the transcript window (window rows).
+    pub(super) image_cells: Vec<crate::inline_image::ImageCells>,
 }
 
 impl ClickSurface {
@@ -151,6 +155,10 @@ impl ClickSurface {
         self.dock_cropped = dock_cropped;
     }
 
+    pub(super) fn record_image_cells(&mut self, cells: Vec<crate::inline_image::ImageCells>) {
+        self.image_cells = cells;
+    }
+
     pub(super) fn record_editor(&mut self, surface: EditorClickSurface) {
         self.editor = Some(surface);
     }
@@ -181,6 +189,15 @@ impl AgentView {
         }
         let window_row = screen_row - click.window_screen_start;
         if window_row < self.window_rows {
+            // An image's cells open the image; the rest of its card's rows keep the card's own
+            // target.
+            if let Some(cells) = click
+                .image_cells
+                .iter()
+                .find(|cells| cells.row == window_row && cells.cols.contains(&screen_col))
+            {
+                return Some(ClickAction::OpenImage(cells.image));
+            }
             return self.transcript_click_target(window_row);
         }
         if screen_row < click.dock_screen_origin {

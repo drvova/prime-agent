@@ -18,6 +18,7 @@
 mod detect;
 mod encode;
 pub(crate) mod overlay;
+mod palette;
 mod raster;
 pub(crate) mod reports;
 mod store;
@@ -77,28 +78,27 @@ pub(crate) fn fit(dimensions: ImageDimensions, max_cols: usize) -> Option<ImageG
     })
 }
 
-/// The cell box one image payload lays out in, from a bounded header read; `None` when its
-/// dimensions are unreadable (the caller keeps the textual caption alone).
-pub(crate) fn layout(data: &str, mime_type: &str, max_cols: usize) -> Option<ImageGeometry> {
+/// The pixel size of one image payload, from a bounded header read; `None` when unreadable.
+fn dimensions(data: &str, mime_type: &str) -> Option<ImageDimensions> {
     if data.is_empty() {
         return None;
     }
-    let dimensions = crate::terminal_image::get_image_dimensions_prefix(
+    crate::terminal_image::get_image_dimensions_prefix(
         data,
         mime_type,
         crate::terminal_image::IMAGE_DIMENSIONS_PREFIX_BYTES,
-    )?;
-    fit(dimensions, max_cols)
+    )
 }
 
-/// The layout rows of one image payload (empty when [`layout`] is `None`): each row is the
-/// sentinel plus `cols` blank cells in `style`; the caller adds its own lead and padding.
-pub(crate) fn image_rows(data: &str, mime_type: &str, max_cols: usize, style: Style) -> Vec<Line> {
-    let Some(geometry) = layout(data, mime_type, max_cols) else {
-        return Vec::new();
-    };
-    let key = store::image_key(data);
-    store::register(key, data);
+/// The cell box one image payload lays out in, from a bounded header read; `None` when its
+/// dimensions are unreadable (the caller keeps the textual caption alone).
+pub(crate) fn layout(data: &str, mime_type: &str, max_cols: usize) -> Option<ImageGeometry> {
+    fit(dimensions(data, mime_type)?, max_cols)
+}
+
+/// `geometry.rows` rows of image `key`: each row is the sentinel plus `cols` blank cells in
+/// `style`.
+fn sentinel_rows(key: u64, geometry: ImageGeometry, style: Style) -> Vec<Line> {
     (0..geometry.rows)
         .map(|row| {
             vec![
@@ -108,6 +108,98 @@ pub(crate) fn image_rows(data: &str, mime_type: &str, max_cols: usize, style: St
                 )),
                 Span::styled(" ".repeat(usize::from(geometry.cols)), style),
             ]
+        })
+        .collect()
+}
+
+/// The layout rows of one image payload (empty when [`layout`] is `None`): each row is the
+/// sentinel plus `cols` blank cells in `style`; the caller adds its own lead and padding.
+pub(crate) fn image_rows(data: &str, mime_type: &str, max_cols: usize, style: Style) -> Vec<Line> {
+    let Some(dimensions) = dimensions(data, mime_type) else {
+        return Vec::new();
+    };
+    let Some(geometry) = fit(dimensions, max_cols) else {
+        return Vec::new();
+    };
+    let key = store::image_key(data);
+    store::register(key, data, dimensions);
+    sentinel_rows(key, geometry, style)
+}
+
+/// The cell box the full-screen viewer shows image `key` in: as large as `max_cols` x
+/// `max_rows` allows at the image's aspect (half-block pixels are square at a 1:2 cell), with
+/// none of the inline caps, but never wider than one column per source pixel. `None` once the
+/// image left the store.
+pub(crate) fn viewer_geometry(key: u64, max_cols: usize, max_rows: usize) -> Option<ImageGeometry> {
+    let ImageDimensions {
+        width_px: width,
+        height_px: height,
+    } = store::dimensions(key)?;
+    if width == 0 || height == 0 || max_cols == 0 || max_rows == 0 {
+        return None;
+    }
+    let mut cols = max_cols.min(width as usize).max(1);
+    let rows_for = |cols: usize| -> usize {
+        ((cols as u64 * u64::from(height)).div_ceil(u64::from(width) * 2)).max(1) as usize
+    };
+    let mut rows = rows_for(cols);
+    if rows > max_rows {
+        rows = max_rows;
+        cols = ((max_rows as u64 * 2 * u64::from(width)) / u64::from(height)).clamp(1, cols as u64)
+            as usize;
+    }
+    Some(ImageGeometry {
+        cols: u16::try_from(cols).ok()?,
+        rows: u16::try_from(rows).ok()?,
+    })
+}
+
+/// The viewer's rows of image `key` at `geometry` (see [`viewer_geometry`]).
+pub(crate) fn viewer_rows(key: u64, geometry: ImageGeometry, style: Style) -> Vec<Line> {
+    sentinel_rows(key, geometry, style)
+}
+
+/// Whether image `key` at `geometry` has a finished rendering (the viewer's loading note).
+pub(crate) fn viewer_ready(key: u64, geometry: ImageGeometry) -> bool {
+    store::lookup(
+        store::RenderKey {
+            image: key,
+            geometry,
+            protocol: ImageProtocol::HalfBlock,
+            cell: (0, 0),
+        },
+        OnMiss::Skip,
+    )
+    .is_some()
+}
+
+/// One image's cells within a row of the composed transcript window (the click surface's image
+/// regions): the row's index, the first cell's column, and the image's key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ImageCells {
+    pub(crate) row: usize,
+    pub(crate) cols: std::ops::Range<usize>,
+    pub(crate) image: u64,
+}
+
+/// The image cells of `rows` (read before [`resolve_rows`] drops the sentinels).
+pub(crate) fn image_cells(rows: &[Line]) -> Vec<ImageCells> {
+    rows.iter()
+        .enumerate()
+        .filter_map(|(index, row)| {
+            let at = row
+                .iter()
+                .position(|span| span.content.starts_with(SENTINEL_PREFIX))?;
+            let sentinel = parse_sentinel(&row[at].content)?;
+            let start: usize = row[..at]
+                .iter()
+                .map(|span| crate::width::str_width(&span.content))
+                .sum();
+            Some(ImageCells {
+                row: index,
+                cols: start..start + usize::from(sentinel.geometry.cols),
+                image: sentinel.image,
+            })
         })
         .collect()
 }

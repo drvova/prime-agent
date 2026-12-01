@@ -133,6 +133,13 @@ impl SessionUi {
         if !crate::mouse_tracking::active() {
             return;
         }
+        // The full-screen image viewer takes every report: a plain left release closes it.
+        if view.image_viewer.is_some() {
+            if event.button == crate::mouse::BUTTON_LEFT && !event.press && !event.motion {
+                self.close_image_viewer(view);
+            }
+            return;
+        }
         let overlay_focused = view.model_picker.is_some()
             || view.choice_picker.is_some()
             || view.history_search.is_some()
@@ -492,6 +499,21 @@ impl SessionUi {
         // Escape itself never resets, so repeated Escape converges to the inert empty state.
         if id.is_some_and(|id| id != "escape") {
             self.escape_tree_shortcut_spent = false;
+        }
+        // The full-screen image viewer owns the frame while open: Esc, q, Enter and the clear
+        // key close it; every other key is inert there.
+        if view.image_viewer.is_some() {
+            if let Some(id) = key_event_to_id(&key) {
+                let kb = view.editor.keybindings();
+                if id == "q"
+                    || id == "enter"
+                    || kb.matches(&id, "tui.select.cancel")
+                    || kb.matches(&id, "app.clear")
+                {
+                    self.close_image_viewer(view);
+                }
+            }
+            return Ok(());
         }
         // The `/model` picker owns the frame while open: its keys go before the
         // editor, viewport keys, and Ctrl+C.

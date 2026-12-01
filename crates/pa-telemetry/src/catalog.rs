@@ -1238,8 +1238,8 @@ const AGENT_PROFILE_STATE: EventRule = EventRule {
 };
 
 /// One interactive run showed inline transcript images (v2), emitted at the run's exit when
-/// any image was shown: the distinct images drawn per protocol and the protocol the terminal
-/// resolved to. Standalone because `tui exit` sits at the backend's 128-key cap. Counts only,
+/// any image was shown: the distinct images drawn per protocol, the protocol the terminal
+/// resolved to, and how many times an image was opened full-screen with a click. Standalone because `tui exit` sits at the backend's 128-key cap. Counts only,
 /// never image content, dimensions, or a path.
 const TUI_INLINE_IMAGES_RENDERED: EventRule = EventRule {
     name: "tui inline images rendered",
@@ -1256,6 +1256,7 @@ const TUI_INLINE_IMAGES_RENDERED: EventRule = EventRule {
         ("iterm2_count", required(count())),
         ("sixel_count", required(count())),
         ("half_block_count", required(count())),
+        ("viewer_opened_count", optional(count())),
     ],
 };
 

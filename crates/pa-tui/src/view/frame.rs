@@ -80,6 +80,10 @@ impl AgentView {
             self.apply_frame_selection(&mut frame, 0, width);
             return frame;
         }
+        // An opened image covers the pane until it closes.
+        if let Some(image) = self.image_viewer {
+            return self.render_image_viewer(image, width, height);
+        }
         // The `/model` and `/effort` pickers mount in the editor dock
         // (TS `showConfigurationMenu`); the prompt context stays above.
         let prompt_context = render_prompt_context(&self.detail_label(), &self.theme, width);
@@ -309,6 +313,10 @@ impl AgentView {
         // The window's image rows resolve to their half-block cells (a pending render paints
         // the reserved blanks); the wholly visible ones are the pixel overlay's candidates.
         let image_protocol = crate::inline_image::active_protocol();
+        // The images' cells are click targets (the full-screen viewer); read them before the
+        // resolve drops the sentinels.
+        self.click
+            .record_image_cells(crate::inline_image::image_cells(&window_rows));
         let window_images = crate::inline_image::resolve_rows(
             &mut window_rows,
             image_protocol,

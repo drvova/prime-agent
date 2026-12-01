@@ -6,6 +6,7 @@ use std::fmt::Write as _;
 
 use base64::Engine;
 
+use super::palette;
 use super::raster::Rgba;
 
 /// The kitty protocol's payload chunk limit (base64 bytes per APC).
@@ -49,63 +50,59 @@ pub(crate) fn iterm2_inline(png: &[u8], cols: u16, rows: u16) -> String {
     )
 }
 
-/// The sixel palette: a 6x6x6 colour cube (register = 36r + 6g + b).
-fn cube_level(channel: u8) -> usize {
-    (usize::from(channel) * 5 + 127) / 255
-}
-
-/// Encode `image` as one sixel DCS string at 1:1 pixel aspect. Transparent pixels (alpha
-/// below half) are left unpainted (`P2 = 1`), so the cells beneath keep their colour.
+/// Encode `image` as one sixel DCS string at 1:1 pixel aspect, painted with the image's own
+/// palette ([`palette::quantize`]: its exact colours when it has at most 256, else a median-cut
+/// palette with error diffusion). Transparent pixels (alpha below half) are left unpainted
+/// (`P2 = 1`), so the cells beneath keep their colour. Each six-row band is scanned once: the
+/// band's pixels are binned per register, then each register present in the band is written.
 pub(crate) fn sixel(image: &Rgba) -> String {
     let (width, height) = (image.width as usize, image.height as usize);
-    let register = |x: usize, y: usize| -> Option<usize> {
-        let [r, g, b, a] = image.pixels[y * width + x];
-        (a >= 128).then(|| cube_level(r) * 36 + cube_level(g) * 6 + cube_level(b))
-    };
-    let mut used = [false; 216];
-    for y in 0..height {
-        for x in 0..width {
-            if let Some(index) = register(x, y) {
-                used[index] = true;
-            }
-        }
-    }
+    let indexed = palette::quantize(image);
     let mut out = format!("\x1bP0;1;0q\"1;1;{width};{height}");
-    for (index, _) in used.iter().enumerate().filter(|(_, used)| **used) {
-        let percent = |level: usize| level * 100 / 5;
+    let percent = |channel: u8| (u32::from(channel) * 100 + 127) / 255;
+    for (index, [r, g, b]) in indexed.palette.iter().enumerate() {
         let _ = write!(
             out,
             "#{index};2;{};{};{}",
-            percent(index / 36),
-            percent(index / 6 % 6),
-            percent(index % 6)
+            percent(*r),
+            percent(*g),
+            percent(*b)
         );
     }
-    let mut band_bits = vec![0u8; width];
+    // One row of sixel bits per register, reused across bands; `present` lists the registers
+    // the current band paints, in first-seen order.
+    let mut bits = vec![vec![0u8; width]; indexed.palette.len()];
+    let mut present: Vec<usize> = Vec::with_capacity(indexed.palette.len());
+    let mut seen = vec![false; indexed.palette.len()];
     for band in 0..height.div_ceil(6) {
-        let mut first_color = true;
-        for (color, _) in used.iter().enumerate().filter(|(_, used)| **used) {
-            let mut any = false;
-            for (x, bits) in band_bits.iter_mut().enumerate() {
-                *bits = 0;
-                for bit in 0..6 {
-                    let y = band * 6 + bit;
-                    if y < height && register(x, y) == Some(color) {
-                        *bits |= 1 << bit;
-                        any = true;
+        for bit in 0..6 {
+            let y = band * 6 + bit;
+            if y >= height {
+                break;
+            }
+            for x in 0..width {
+                if let Some(register) = indexed.indices[y * width + x] {
+                    let register = usize::from(register);
+                    let row = &mut bits[register];
+                    if !seen[register] {
+                        seen[register] = true;
+                        present.push(register);
                     }
+                    row[x] |= 1 << bit;
                 }
             }
-            if !any {
-                continue;
-            }
-            if !first_color {
+        }
+        present.sort_unstable();
+        for (order, register) in present.iter().enumerate() {
+            if order > 0 {
                 out.push('$');
             }
-            first_color = false;
-            let _ = write!(out, "#{color}");
-            push_runs(&mut out, &band_bits);
+            let _ = write!(out, "#{register}");
+            push_runs(&mut out, &bits[*register]);
+            bits[*register].iter_mut().for_each(|cell| *cell = 0);
+            seen[*register] = false;
         }
+        present.clear();
         out.push('-');
     }
     out.push_str("\x1b\\");
@@ -168,11 +165,11 @@ mod tests {
             height: 7,
             pixels,
         };
-        // Register 180 = (5, 0, 0): red. Band 1: all six rows set (`~`) five times; band 2:
-        // bit 0 set for x = 1..5 only.
+        // The image's one colour is register 0, exactly red. Band 1: all six rows set (`~`)
+        // five times; band 2: bit 0 set for x = 1..5 only.
         assert_eq!(
             sixel(&image),
-            "\x1bP0;1;0q\"1;1;5;7#180;2;100;0;0#180!5~-#180?!4@-\x1b\\"
+            "\x1bP0;1;0q\"1;1;5;7#0;2;100;0;0#0!5~-#0?!4@-\x1b\\"
         );
     }
 }

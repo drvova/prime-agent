@@ -12,6 +12,7 @@ use base64::Engine;
 use super::detect::ImageProtocol;
 use super::raster::{self, Rgba};
 use super::{encode, ImageGeometry};
+use crate::terminal_image::ImageDimensions;
 use crate::Line;
 
 /// Registered payload bytes (base64) the store keeps for re-renders; the least recently shown
@@ -72,6 +73,8 @@ impl Rendered {
 
 struct Source {
     data: Arc<str>,
+    /// The image's pixel size, from the header read its layout made.
+    dimensions: ImageDimensions,
     used: u64,
 }
 
@@ -116,8 +119,9 @@ pub(crate) fn image_key(data: &str) -> u64 {
     hasher.finish()
 }
 
-/// Keep `data` under `key` for later renders (a payload already held is only touched).
-pub(crate) fn register(key: u64, data: &str) {
+/// Keep `data` (an image of `dimensions`) under `key` for later renders (a payload already held
+/// is only touched).
+pub(crate) fn register(key: u64, data: &str, dimensions: ImageDimensions) {
     if data.len() > MAX_PAYLOAD_BYTES {
         return;
     }
@@ -133,6 +137,7 @@ pub(crate) fn register(key: u64, data: &str) {
         key,
         Source {
             data: Arc::from(data),
+            dimensions,
             used: tick,
         },
     );
@@ -150,6 +155,11 @@ pub(crate) fn register(key: u64, data: &str) {
             store.source_bytes -= source.data.len();
         }
     }
+}
+
+/// The pixel size of the image held under `key` (`None` once it left the store).
+pub(crate) fn dimensions(key: u64) -> Option<ImageDimensions> {
+    store().sources.get(&key).map(|source| source.dimensions)
 }
 
 /// The event loop's repaint channel: a finished render sends one unit.

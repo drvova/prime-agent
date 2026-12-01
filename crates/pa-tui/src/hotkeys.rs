@@ -204,6 +204,7 @@ pub fn hotkeys_guide(kb: &KeybindingsManager) -> String {
 | mouse drag | Select and copy text |
 | mouse double-click / triple-click | Copy a word / a row |
 | mouse click on link | Open link in browser |
+| mouse click on image | View it full-screen (Esc, q or a click closes) |
 
 **Model picker (`/model`)**
 | Key | Action |

@@ -2094,6 +2094,7 @@ async fn run_interactive_surface(
             iterm2,
             sixel,
             half_block,
+            viewer_opened: session.image_viewer_opens,
         };
         let todo_question_counts = session.todo_question_counts;
         let exit_event = async move {

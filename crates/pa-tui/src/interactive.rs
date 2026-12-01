@@ -722,6 +722,8 @@ pub struct InlineImageCounts {
     pub iterm2: u64,
     pub sixel: u64,
     pub half_block: u64,
+    /// Full-screen image viewer opens (a click on an inline image).
+    pub viewer_opened: u64,
 }
 
 /// One closed transcript search (`tui transcript search`), as

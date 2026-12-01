@@ -97,6 +97,13 @@ impl SessionUi {
                 self.track_click("context");
                 self.open_context_view(view, crate::context_view::ContextViewSource::Click);
             }
+            ClickAction::OpenImage(image) => {
+                self.track_click("image");
+                self.image_viewer_opens += 1;
+                view.clear_selection();
+                view.image_viewer = Some(image);
+                self.dirty = true;
+            }
             ClickAction::OpenAgentsView => {
                 // The click keeps the LEFT ARROW's contract — the pane
                 // hands off only while the editor is empty — so a draft
@@ -107,6 +114,13 @@ impl SessionUi {
                 }
             }
         }
+    }
+
+    /// Close the full-screen image viewer: the transcript paints back at its own scroll
+    /// position (the pixel overlay takes the viewer's picture back with the repaint).
+    pub(crate) fn close_image_viewer(&mut self, view: &mut AgentView) {
+        view.image_viewer = None;
+        self.dirty = true;
     }
 
     /// Cycle the conversation detail and save it as the `chatDetail`
