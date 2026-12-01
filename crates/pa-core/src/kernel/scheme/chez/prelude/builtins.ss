@@ -228,12 +228,9 @@
       (let spin () (spin)))
     %void))
 
-;; The platform the kernel runs on, as Rust's constants name it.
-(define current-os! (%builtin got "current-os!" () "linux"))
-(define path-separator (%builtin got "path-separator" () "/"))
-(define target-arch! (%builtin got "target-arch!" () "x86_64"))
-(define platform-dll-prefix! (%builtin got "platform-dll-prefix!" () "lib"))
-(define platform-dll-extension! (%builtin got "platform-dll-extension!" () "so"))
+;; The platform the kernel runs on is defined after this file, from Rust's constants (mod.rs
+;; `with_hosts`): `current-os!`, `path-separator`, `target-arch!`, `platform-dll-prefix!` and
+;; `platform-dll-extension!`.
 (define feature-dylib-build? (%builtin got "feature-dylib-build?" () #f))
 
 ;; A function's name: a builtin's, as its printed form names it.

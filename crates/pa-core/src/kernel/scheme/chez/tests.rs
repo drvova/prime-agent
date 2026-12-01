@@ -193,6 +193,32 @@ fn cells_run_in_a_session_under_the_cell_protocol() {
     );
 }
 
+/// The platform builtins answer the platform the kernel was built for, as
+/// Steel's do (Rust's constants), and print as Steel's procedures.
+#[test]
+fn the_platform_builtins_name_the_platform_the_kernel_runs_on() {
+    let platform = [
+        std::env::consts::OS,
+        std::path::MAIN_SEPARATOR_STR,
+        std::env::consts::ARCH,
+        std::env::consts::DLL_PREFIX,
+        std::env::consts::DLL_EXTENSION,
+    ]
+    .map(|value| format!("{value:?}"))
+    .join(" ");
+    assert_eq!(
+        session_runs(&[
+            "(list (current-os!) (path-separator) (target-arch!) (platform-dll-prefix!) \
+             (platform-dll-extension!))",
+            "current-os!",
+        ]),
+        [
+            cell(Some(&format!("({platform})")), "", None),
+            cell(Some("#<function:current-os!>"), "", None),
+        ]
+    );
+}
+
 // The expected results below are Steel's, for the same cells.
 
 /// Values print as Steel's cell result, `display` and `write` show them.

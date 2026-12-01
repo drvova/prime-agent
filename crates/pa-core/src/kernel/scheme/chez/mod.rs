@@ -132,9 +132,30 @@ impl ChezSession {
             declared.push(' ');
         }
         declared.push_str("))");
-        let files = PRELUDE
+        // Steel's platform builtins answer the constants of the platform the
+        // kernel was built for; these are the same constants. Defined before
+        // `names.ss`, which names the procedures defined before it.
+        let mut platform = String::new();
+        for (name, value) in [
+            ("current-os!", std::env::consts::OS),
+            ("path-separator", std::path::MAIN_SEPARATOR_STR),
+            ("target-arch!", std::env::consts::ARCH),
+            ("platform-dll-prefix!", std::env::consts::DLL_PREFIX),
+            ("platform-dll-extension!", std::env::consts::DLL_EXTENSION),
+        ] {
+            // A Rust string literal of these ASCII constants reads as the
+            // same Scheme string.
+            let _ = writeln!(
+                platform,
+                "(define {name} (%builtin got {name:?} () {value:?}))"
+            );
+        }
+        let (builtins, names_file) = PRELUDE.split_at(PRELUDE.len() - 1);
+        let files = builtins
             .iter()
             .copied()
+            .chain([("the platform", platform.as_str())])
+            .chain(names_file.iter().copied())
             .chain([("the sandbox's names", declared.as_str())])
             .chain(programs.iter().copied())
             .chain([("the cells' environment", "(%open-cells!)")]);
