@@ -1051,7 +1051,11 @@ async fn the_harness_functions_import_list_and_export_library_machines(engine) {
     .unwrap();
     let kernel = fixture.provisioner(engine).ensure(None, None).await.unwrap();
     let kernel = kernel.as_ref();
-    let stored = fixture.agent_dir().join("machines/sweep/MACHINE.md");
+    let stored = fixture
+        .agent_dir()
+        .join("machines")
+        .join("sweep")
+        .join("MACHINE.md");
     let exported = fixture.work_dir().join("out.md");
     let mut returned = Vec::new();
     for cell in [
