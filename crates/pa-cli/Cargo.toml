@@ -20,11 +20,13 @@ anyhow = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 
-# The Chez Scheme kernel engine (`"kernelBackend": "chez"`), on the release target whose Chez
-# build a CI lane builds and tests: x86_64 Linux. pa-chez's other build routes (aarch64 Linux,
-# both macOS targets, Windows MSVC) have never run in CI, so the binaries for them ship without
-# it and the setting runs on Steel there, with a notice (crates/pa-chez/README.md).
-[target.'cfg(all(target_os = "linux", target_arch = "x86_64"))'.dependencies]
+# The Chez Scheme kernel engine (`"kernelBackend": "chez"`), on the release targets whose Chez
+# build CI builds and tests in the release's configuration: x86_64 and aarch64 Linux (inside the
+# release's Ubuntu 22.04 container, under its GLIBC_2.35 gate) and Windows MSVC (with the static
+# C runtime). Never windows-gnu, which CI only type-checks (PA_CHEZ_CHECK_ONLY), nor macOS, whose
+# routes have never run in CI: the binaries for those ship without it and the setting runs on
+# Steel there, with a notice (crates/pa-chez/README.md).
+[target.'cfg(any(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")), all(target_os = "windows", target_env = "msvc")))'.dependencies]
 pa-core = { path = "../pa-core", features = ["chez"] }
 
 [[bin]]

@@ -77,24 +77,27 @@ Targets and their build routes:
 
 | Rust target | Chez machine | Route | Status | CI-tested | In the shipped binary |
 | --- | --- | --- | --- | --- | --- |
-| `x86_64-unknown-linux-gnu` | `ta6le` | `configure` + `make` | verified | `chez-targets` on ubuntu-24.04, and the test shards (pa-chez only) | yes |
-| `aarch64-unknown-linux-gnu` | `tarm64le` | `configure` + `make` (native), `--cross CC= AR= RANLIB=` from the `cc` crate (cross) | unverified | `chez-targets` on ubuntu-24.04-arm, native | no |
+| `x86_64-unknown-linux-gnu` | `ta6le` | `configure` + `make` | verified | `chez-targets` on ubuntu-24.04, the test shards (pa-chez only), and `chez-release-linux` in the release's Ubuntu 22.04 container | yes |
+| `aarch64-unknown-linux-gnu` | `tarm64le` | `configure` + `make` (native), `--cross CC= AR= RANLIB=` from the `cc` crate (cross) | verified (native) | `chez-targets` on ubuntu-24.04-arm, native; `chez-release-linux` in the release's Ubuntu 22.04 container | yes |
 | `aarch64-apple-darwin` | `tarm64osx` | `configure` + `make` (native), `--cross CFLAGS+=-arch arm64` (cross) | unverified | `chez-targets` on macos-15, native | no |
 | `x86_64-apple-darwin` | `ta6osx` | `configure` + `make` (native), `--cross CFLAGS+=-arch x86_64` (cross) | unverified | `chez-targets` on macos-15 (arm64): cross-built, tests run under Rosetta 2 | no |
 | `x86_64-pc-windows-gnu` | `ta6nt` | `configure --cross --toolprefix=x86_64-w64-mingw32-` + `make` | unverified | not built: `windows-cross` type-checks with `PA_CHEZ_CHECK_ONLY=1` | no |
-| `x86_64-pc-windows-msvc` | `ta6nt` | `build.bat ta6nt /exe /MD /only /as-is` (`/MT` under `+crt-static`) | unverified | `chez-targets` on windows-2022, `/MD` (the release's `+crt-static` `/MT` build is not tested) | no |
+| `x86_64-pc-windows-msvc` | `ta6nt` | `build.bat ta6nt /exe /MD /only /as-is` (`/MT` under `+crt-static`) | verified | `chez-targets` on windows-2022, twice: `/MD`, and the release's `+crt-static` `/MT` build, which also links `prime-agent` | yes |
 
 `chez-targets` is the job in `.github/workflows/ci.yml` that builds the route's Chez and runs
 `cargo test -p pa-chez` and `cargo test -p pa-core --features chez --lib -- kernel::scheme` on
-the target. The test shards run pa-core's unit tests without the `chez` feature (`-p pa-core`
+the target; its second Windows leg does so with the release's RUSTFLAGS
+(`-C target-feature=+crt-static`) and links and starts `prime-agent`. `chez-release-linux` builds
+both Linux targets inside the release's Ubuntu 22.04 container, runs pa-chez's tests there, and
+links `prime-agent`, which must hold Chez's kernel, start, and pass the release's GLIBC_2.35
+symbol gate. The test shards run pa-core's unit tests without the `chez` feature (`-p pa-core`
 enables only pa-core's own), so pa-core's Chez kernel tests run in `chez-targets` alone. Verified
-means that job's leg for the target has passed in a real run. The `prime-agent` binary links Chez
-only where it is verified: pa-cli enables pa-core's `chez` feature by target
-(`crates/pa-cli/Cargo.toml`), and elsewhere the `kernelBackend` setting's `"chez"` runs on Steel
-with a notice. A route joins the shipped binary once its leg is green: the release builds aarch64
-Linux natively in the Ubuntu 22.04 container (the leg builds against the runner's newer glibc),
-both macOS targets on an arm64 runner (x86_64 as a `--cross` build, which makes its boot files
-through a host build of `boot/pb`), and Windows with MSVC and the static C runtime.
+means those jobs' legs for the target have passed in a real run. The `prime-agent` binary links
+Chez only where it is verified: pa-cli enables pa-core's `chez` feature by target
+(`crates/pa-cli/Cargo.toml`: x86_64 and aarch64 Linux, Windows MSVC), and elsewhere the
+`kernelBackend` setting's `"chez"` runs on Steel with a notice. Both macOS routes stay out until
+their legs run (the release builds them on an arm64 runner, x86_64 as a `--cross` build, which
+makes its boot files through a host build of `boot/pb`); windows-gnu is only type-checked.
 
 On macOS the kernel is compiled for the binary's minimum release (`MACOSX_DEPLOYMENT_TARGET`, or
 rustc's default for the target), and on MSVC the shim is compiled with `SCHEME_STATIC`, as the

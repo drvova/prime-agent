@@ -560,12 +560,13 @@ jobs:
   # A target joins the shipped binary (pa-cli's target-gated `chez` feature)
   # only once its leg is green in a real run.
   #
-  #   x86_64 Linux   - the shipped Chez target. The shards above run pa-chez's
+  #   x86_64 Linux   - a shipped Chez target. The shards above run pa-chez's
   #                    tests, but they run pa-core's unit tests as
   #                    `-p pa-core`, which does not enable `chez` (only
   #                    pa-cli and pa-perf do), so this leg is where pa-core's
   #                    Chez kernel unit tests run.
-  #   aarch64 Linux  - native on the arm runner the release builds it on.
+  #   aarch64 Linux  - a shipped Chez target, native on the arm runner the
+  #                    release builds it on.
   #   aarch64 macOS  - native on the release's macos-15 (Apple silicon).
   #   x86_64 macOS   - cross-built on macos-15 as the release builds it
   #                    (`configure --cross`, the boot files made through a
@@ -576,9 +577,9 @@ jobs:
   #                    links), and with the release build's RUSTFLAGS
   #                    `-C target-feature=+crt-static` (release.yml
   #                    build-windows), which pa-chez's build script maps to
-  #                    Chez's `/MT` build and its `mts` zlib and LZ4. The
-  #                    static leg also links and starts `prime-agent` with
-  #                    the `chez` feature.
+  #                    Chez's `/MT` build and its `mts` zlib and LZ4. A
+  #                    shipped Chez target: the static leg also links and
+  #                    starts `prime-agent` as pa-cli's features select it.
   #
   # The Linux legs build on the runner's own glibc; the release builds Linux
   # inside the Ubuntu 22.04 container under a GLIBC_2.35 symbol gate, which
@@ -662,9 +663,9 @@ jobs:
       # The release links `prime-agent` against the static C runtime: a
       # `/MD` object anywhere in the link (Chez's kernel, zlib, LZ4, the
       # shim) fails it with a RuntimeLibrary mismatch.
-      - name: Build prime-agent with the chez feature
+      - name: Build prime-agent (pa-cli's target-gated chez feature)
         if: matrix.crt-static
-        run: cargo build --locked --target ${{ matrix.target }} -p pa-cli --bin prime-agent --features pa-core/chez
+        run: cargo build --locked --target ${{ matrix.target }} -p pa-cli --bin prime-agent
       - name: "Livecheck: prime-agent --version starts"
         if: matrix.crt-static
         run: |
@@ -695,11 +696,12 @@ jobs:
   # Ubuntu 22.04 container and refuse a binary that needs a symbol above
   # GLIBC_2.35. This job builds in that container (the release's image,
   # prerequisites and toolchain pin), runs pa-chez's tests there, and links
-  # `prime-agent` with the `chez` feature: the binary must hold Chez's kernel
-  # (`Sscheme_init`), start, and pass the release's GLIBC baseline gate, so
-  # Chez's objects compiled against 22.04's headers are proven to need
-  # nothing newer. A debug link imports a superset of the release link's
-  # symbols (thin LTO only drops code), so the gate here is no weaker.
+  # `prime-agent` as pa-cli's features select it: the binary must hold
+  # Chez's kernel (`Sscheme_init`), start, and pass the release's GLIBC
+  # baseline gate, so Chez's objects compiled against 22.04's headers are
+  # proven to need nothing newer. A debug link imports a superset of the
+  # release link's symbols (thin LTO only drops code), so the gate here is
+  # no weaker.
   #
   # Not a required check, for the reasons chez-targets gives, and run on the
   # same waves.
@@ -758,8 +760,8 @@ jobs:
           baseline: glibc235
       - name: Test pa-chez
         run: cargo test --locked --target ${{ matrix.target }} -p pa-chez
-      - name: Build prime-agent with the chez feature
-        run: cargo build --locked --target ${{ matrix.target }} -p pa-cli --bin prime-agent --features pa-core/chez
+      - name: Build prime-agent (pa-cli's target-gated chez feature)
+        run: cargo build --locked --target ${{ matrix.target }} -p pa-cli --bin prime-agent
       - name: The binary links Chez Scheme
         run: |
           set -euo pipefail

@@ -183,12 +183,12 @@ jobs:
           # baseline changes (same protocol as the image digest below).
           key: ${{ matrix.target }}-glibc235
       # pa-chez's build script builds Chez Scheme into this cache when the
-      # entry is missing (about 5 minutes). Only the x86_64 Linux binary
-      # links Chez (pa-cli's target-gated `chez` feature); the glibc235
-      # baseline keeps it apart from ci.yml's ubuntu-24.04 builds.
+      # entry is missing (about 5 minutes). Both Linux binaries link Chez
+      # (pa-cli's target-gated `chez` feature); the glibc235 baseline keeps
+      # it apart from ci.yml's ubuntu-24.04 builds and shares it with
+      # ci.yml's chez-release-linux, which builds in this container.
       - name: Restore the Chez Scheme build (pa-chez)
         id: chez
-        if: matrix.target == 'x86_64-unknown-linux-gnu'
         uses: ./.github/actions/restore-chez-build
         with:
           target: ${{ matrix.target }}
@@ -199,7 +199,7 @@ jobs:
       - name: Build (release, locked)
         run: cargo build --release --locked --target ${{ matrix.target }} -j 4 -p pa-cli --bin prime-agent
       - name: Save the Chez Scheme build (pa-chez)
-        if: matrix.target == 'x86_64-unknown-linux-gnu' && github.event_name == 'push' && steps.chez.outputs.cache-hit != 'true'
+        if: github.event_name == 'push' && steps.chez.outputs.cache-hit != 'true'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ${{ steps.chez.outputs.path }}
@@ -489,6 +489,17 @@ jobs:
       - name: Resolve the Python interpreter
         shell: bash
         run: echo "PY=$(command -v python3 || command -v python)" >> "$GITHUB_ENV"
+      # pa-chez's build script builds Chez Scheme into this cache when the
+      # entry is missing (about 5 minutes): the binary links Chez (pa-cli's
+      # target-gated `chez` feature), built `/MT` under the static CRT below.
+      # The crt-static baseline is the entry ci.yml's static chez-targets
+      # leg saves, never its `/MD` leg's.
+      - name: Restore the Chez Scheme build (pa-chez)
+        id: chez
+        uses: ./.github/actions/restore-chez-build
+        with:
+          target: ${{ matrix.target }}
+          baseline: crt-static
       # Only the shipped binary links here (the build-gnu/build-darwin rule).
       # THE STATIC VC RUNTIME (the operator's real-machine report,
       # 2026-10-06: the dynamically linked launcher died at process start -
@@ -504,6 +515,12 @@ jobs:
         env:
           RUSTFLAGS: -C target-feature=+crt-static
         run: cargo build --release --locked --target ${{ matrix.target }} -j 4 -p pa-cli --bin prime-agent
+      - name: Save the Chez Scheme build (pa-chez)
+        if: github.event_name == 'push' && steps.chez.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ steps.chez.outputs.path }}
+          key: ${{ steps.chez.outputs.key }}
       - name: "Livecheck gate: --version prints the tag version"
         shell: bash
         run: |
