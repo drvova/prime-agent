@@ -933,7 +933,7 @@
 {"sequence":"2c/tier2/7","index":2,"steel":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: transduce requires that the last argument be a reducer, found: 5"}}
 {"sequence":"2c/tier2/7","index":3,"steel":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: duration->millis: Type Mismatch: Type of SteelVal: 'x did not match the given type, expecting opaque struct: core::time::Duration"}}
 {"sequence":"2c/tier2/7","index":4,"steel":{"result":"#<std::time::Instant>","output":"","error_output":"","error":null}}
-{"sequence":"2c/tier2/7","index":5,"steel":{"result":"\"linux\"","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier2/7","index":5,"steel":{"result":"#true","output":"","error_output":"","error":null}}
 {"sequence":"2c/tier2/7","index":6,"steel":{"result":"\"car\"","output":"","error_output":"","error":null}}
 {"sequence":"2c/tier2/7","index":7,"steel":{"result":"\"'(1 \\\"a\\\")\"","output":"","error_output":"","error":null}}
 {"sequence":"2c/tier2/7","index":8,"steel":{"result":"\" boom\"","output":"","error_output":"","error":null}}
