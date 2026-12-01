@@ -23,6 +23,7 @@
 
 mod api_help;
 mod attach;
+mod backend;
 mod cell;
 #[cfg(feature = "chez")]
 mod chez;
@@ -283,7 +284,7 @@ static REFILLING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool:
 /// engine instead of building their own.
 pub fn keep_spare_scheme_kernels(target: usize) {
     SPARE_TARGET.store(target, std::sync::atomic::Ordering::SeqCst);
-    prewarm_scheme_kernel();
+    prewarm_scheme_kernel(SchemeEngine::Steel);
 }
 
 /// How many spare engines are built and waiting: the observable "a new
@@ -293,11 +294,20 @@ pub fn spare_scheme_kernels() -> usize {
     SPARES.lock().unwrap_or_else(PoisonError::into_inner).len()
 }
 
-/// Build spare engines in the background until the process holds its target,
-/// so the next session's kernel starts without paying for the build. The
-/// builds run on their own thread, which belongs to the process: no session
-/// waits on it, and a session that ends does not take it down.
-pub fn prewarm_scheme_kernel() {
+/// Build spare `engine`s in the background until the process holds its
+/// target, so the next session's kernel starts without paying for the
+/// build. The builds run on their own thread, which belongs to the process:
+/// no session waits on it, and a session that ends does not take it down.
+pub fn prewarm_scheme_kernel(engine: SchemeEngine) {
+    match engine {
+        SchemeEngine::Steel => prewarm_steel(),
+        #[cfg(feature = "chez")]
+        SchemeEngine::Chez => chez::kernel::prewarm(),
+    }
+}
+
+/// [`prewarm_scheme_kernel`] for Steel engines.
+fn prewarm_steel() {
     use std::sync::atomic::Ordering;
     if REFILLING.swap(true, Ordering::SeqCst) {
         return;
@@ -327,7 +337,7 @@ pub fn prewarm_scheme_kernel() {
             // A session that took an engine after the last check found this
             // thread still marked as running: its refill is started here.
             if spare_scheme_kernels() < spare_goal() {
-                prewarm_scheme_kernel();
+                prewarm_steel();
             }
         });
     if spawned.is_err() {
@@ -412,12 +422,13 @@ pub struct SchemeKernelOptions {
     pub engine: SchemeEngine,
 }
 
-/// The engine a session's Scheme kernel runs on. Both load the same kernel
-/// sources and bind the same primitives; a cell sees the same functions and
-/// results on each.
+/// The engine a session's Scheme kernel runs on, as the global
+/// `kernelBackend` setting selects it ([`SchemeEngine::from_settings`]).
+/// Both load the same kernel sources and bind the same primitives; a cell
+/// sees the same functions and results on each.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum SchemeEngine {
-    /// Steel, the kernel's engine in every shipped binary.
+    /// Steel, the default engine.
     #[default]
     Steel,
     /// Embedded Chez Scheme (`pa-chez`) under the Steel-compatibility
@@ -820,11 +831,7 @@ impl KernelProvisioner for SchemeKernelProvisioner {
             }
             *state.session.lock().await = Some(Arc::clone(&session));
             // The spare is spent: build the next session's.
-            match state.environment.engine {
-                SchemeEngine::Steel => prewarm_scheme_kernel(),
-                #[cfg(feature = "chez")]
-                SchemeEngine::Chez => chez::kernel::prewarm(),
-            }
+            prewarm_scheme_kernel(state.environment.engine);
             Ok(Box::new(SchemeKernel { session }) as Box<dyn KernelExecutor>)
         })
     }

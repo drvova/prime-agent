@@ -259,6 +259,8 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
         settings.settings().shell_path.as_deref(),
     )?;
     let kernel_shell_path = kernel_shell_path.map(std::path::PathBuf::from);
+    // The engine the session's kernel runs on (`kernelBackend`).
+    let kernel_engine = crate::kernel::scheme::SchemeEngine::from_settings(&settings);
     // TS injects the prefix only when truthy (an empty string stays unset).
     let kernel_command_prefix = settings
         .settings()
@@ -965,7 +967,7 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
     );
     let scheme_options = crate::kernel::scheme::SchemeKernelOptions {
         call_policy: config.call_policy.clone(),
-        engine: crate::kernel::scheme::SchemeEngine::default(),
+        engine: kernel_engine,
         error_context,
         host_handlers: handlers.clone(),
         cwd: cwd.clone(),
@@ -1070,7 +1072,7 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
     };
     // The session's one kernel: the in-process Scheme engine. Its spare is
     // built here in the background, so the first cell does not pay for it.
-    crate::kernel::scheme::prewarm_scheme_kernel();
+    crate::kernel::scheme::prewarm_scheme_kernel(kernel_engine);
     let provisioner =
         Arc::new(crate::kernel::scheme::SchemeKernelProvisioner::with_options(scheme_options));
     let mut tools = config.tools.clone();

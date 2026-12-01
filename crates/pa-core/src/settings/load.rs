@@ -41,6 +41,7 @@ const KNOWN_FIELDS: &[&str] = &[
     "shellPath",
     "shell",
     "transcriptStore",
+    "kernelBackend",
     "daemon",
     "quietStartup",
     "shellCommandPrefix",
