@@ -185,8 +185,9 @@ static KERNEL_SOURCES: LazyLock<Vec<String>> = LazyLock::new(|| {
 /// start of a line, names starting with `%` being internal), mapped to its call form as the
 /// reference writes it: required arguments, `[optional]` ones, then each `#:keyword`. `None` for a
 /// function that takes a rest argument, whose call form the definition does not spell out (the
-/// tools taking an options hash).
-fn kernel_functions() -> BTreeMap<String, Option<String>> {
+/// tools taking an options hash). Beside it, every `#:keyword` the definition declares, a rest
+/// argument or not (`attach-image` declares `#:crop` beside its paths).
+fn kernel_functions() -> BTreeMap<String, (Option<String>, Vec<String>)> {
     let mut functions = BTreeMap::new();
     for source in KERNEL_SOURCES.iter() {
         for (at, opening) in source.match_indices("(define (") {
@@ -220,8 +221,15 @@ fn kernel_functions() -> BTreeMap<String, Option<String>> {
                 continue;
             }
             let mut form = Some(vec![name.clone()]);
+            let mut keywords = Vec::new();
             let mut parameters = parameters.iter();
-            while let (Some(parameter), Some(written)) = (parameters.next(), form.as_mut()) {
+            while let Some(parameter) = parameters.next() {
+                if parameter.starts_with("#:") {
+                    keywords.push(parameter.clone());
+                }
+                let Some(written) = form.as_mut() else {
+                    continue;
+                };
                 if parameter == "." {
                     form = None;
                 } else if parameter.starts_with("#:") {
@@ -239,7 +247,10 @@ fn kernel_functions() -> BTreeMap<String, Option<String>> {
                     written.push(parameter.clone());
                 }
             }
-            functions.insert(name.clone(), form.map(|written| written.join(" ")));
+            functions.insert(
+                name.clone(),
+                (form.map(|written| written.join(" ")), keywords),
+            );
         }
     }
     functions
@@ -350,7 +361,7 @@ fn the_reference_documents_exactly_the_kernels_functions() {
     let defined: BTreeMap<String, String> = kernel_functions()
         .into_iter()
         .filter(|(name, _)| !DEPRECATED_ALIASES.contains_key(name))
-        .map(|(name, form)| {
+        .map(|(name, (form, _))| {
             let form = form
                 .or_else(|| documented.get(&name).cloned())
                 .unwrap_or_else(|| format!("{name} (not documented)"));
@@ -377,8 +388,7 @@ fn the_reference_names_no_keyword_its_function_refuses() {
     let declares = |name: &str, keyword: &str| {
         functions
             .get(name)
-            .and_then(Option::as_deref)
-            .is_some_and(|form| form.split(' ').any(|word| word == keyword))
+            .is_some_and(|(_, keywords)| keywords.iter().any(|declared| declared == keyword))
     };
     let mut refused = Vec::new();
     for (_, doc) in API_DOCS {
