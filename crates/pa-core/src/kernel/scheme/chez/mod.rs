@@ -17,6 +17,7 @@
 
 #[cfg(test)]
 mod hash_tests;
+pub(super) mod kernel;
 mod scope;
 #[cfg(test)]
 mod tests;
@@ -89,7 +90,20 @@ impl ChezSession {
     ///
     /// # Errors
     /// Chez could not boot or build the sandbox, or the prelude failed.
+    #[cfg(test)]
     pub(crate) fn new(activation: &Activation) -> anyhow::Result<Self> {
+        Self::with_hosts(activation, Vec::new())
+    }
+
+    /// A fresh sandbox with `hosts` bound besides the prelude's own, and the
+    /// prelude evaluated in it.
+    ///
+    /// # Errors
+    /// Chez could not boot or build the sandbox, or the prelude failed.
+    pub(crate) fn with_hosts(
+        activation: &Activation,
+        mut hosts: Vec<HostFunction>,
+    ) -> anyhow::Result<Self> {
         let names = whitelist();
         let running = Arc::new(Mutex::new(None));
         let sleep = {
@@ -98,7 +112,8 @@ impl ChezSession {
                 sleep(&running, milliseconds)
             })
         };
-        let mut sandbox = Sandbox::new(activation, &names, &[sleep])?;
+        hosts.push(sleep);
+        let mut sandbox = Sandbox::new(activation, &names, &hosts)?;
         let mut declared = String::from("(%sandbox-names! '(");
         for name in &names {
             translate::write_symbol(name, &mut declared);
@@ -133,11 +148,27 @@ impl ChezSession {
     /// The cell nests too deep to be written as Chez text
     /// ([`Untranslatable::TooDeep`]). A cell Steel's reader or compiler
     /// refuses is not one: it ends with the error Steel raises.
+    #[cfg(test)]
     pub(crate) fn run(
         &mut self,
         activation: &Activation,
         source: &str,
         cancel: &CancelToken,
+    ) -> Result<ChezCell, Untranslatable> {
+        self.run_as(activation, source, cancel, "%cell-run")
+    }
+
+    /// [`Self::run`] under the cell protocol's procedure `runner`, called
+    /// as `%cell-run` is.
+    ///
+    /// # Errors
+    /// As [`Self::run`].
+    pub(crate) fn run_as(
+        &mut self,
+        activation: &Activation,
+        source: &str,
+        cancel: &CancelToken,
+        runner: &str,
     ) -> Result<ChezCell, Untranslatable> {
         let refused = |error: String| ChezCell {
             result: None,
@@ -162,7 +193,7 @@ impl ChezSession {
             program.push(')');
         };
         let names = &translated.names;
-        let mut program = String::from("(%cell-run '(");
+        let mut program = format!("({runner} '(");
         for reference in &names.references {
             program.push('(');
             translate::write_symbol(&reference.name, &mut program);
@@ -204,6 +235,16 @@ impl ChezSession {
     }
 }
 
+impl ChezSession {
+    /// Evaluate `program`, Chez text, in the sandbox: what the kernel
+    /// defines for itself, never a cell. Runs to its end.
+    pub(crate) fn run_raw(&mut self, activation: &Activation, program: &str) -> CellOutcome {
+        self.sandbox
+            .run_cell(activation, program, &CancelToken::new())
+            .outcome
+    }
+}
+
 /// How often a sleeping cell checks whether it was stopped.
 const SLEEP_SLICE: Duration = Duration::from_millis(10);
 
@@ -236,7 +277,7 @@ fn sleep(running: &Mutex<Option<CancelToken>>, milliseconds: &str) -> HostResult
 
 /// The text of the bytevector `%cell-run` returns, from Chez's written form
 /// of it (`#vu8(86 104 105)`); anything else is no text.
-fn written_bytes(written: &str) -> Option<String> {
+pub(crate) fn written_bytes(written: &str) -> Option<String> {
     let inner = written.strip_prefix("#vu8(")?.strip_suffix(')')?;
     let bytes: Option<Vec<u8>> = inner
         .split_whitespace()

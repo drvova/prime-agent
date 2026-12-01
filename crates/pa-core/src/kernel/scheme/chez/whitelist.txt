@@ -468,6 +468,9 @@ fprintf
 printf
 pretty-print
 flush-output-port
+; The kernel's cell ports (kernel.ss): a port whose text goes to a procedure, unbuffered.
+make-custom-textual-output-port
+set-textual-port-output-size!
 ; The binary side of the in-memory ports above (Steel's bytevector ports). Only a string or
 ; bytevector port, or the cell's own ports, can reach them: nothing here opens one.
 get-u8

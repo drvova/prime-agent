@@ -744,7 +744,7 @@ impl KernelProvisioner for SchemeKernelProvisioner {
                         .map(|name| name.resolve().to_string())
                         .collect();
                     anyhow::Ok(built.into_session(engine::Backend::Steel {
-                        engine: Mutex::new(kernel),
+                        engine: Box::new(Mutex::new(kernel)),
                         own_globals,
                     }))
                 })

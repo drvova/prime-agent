@@ -253,7 +253,8 @@ pub(super) enum Backend {
     /// address space; only the pages a cell touches are memory, and they go
     /// with the thread.
     Steel {
-        engine: std::sync::Mutex<steel::SteelKernel>,
+        /// Boxed: a Steel engine is far larger than a Chez session's handle.
+        engine: Box<std::sync::Mutex<steel::SteelKernel>>,
         /// The global names the engine had when the kernel was ready: any
         /// other is one the session's cells defined. (Their position says
         /// nothing: the engine gives a new name the slot of a shadowed one.)

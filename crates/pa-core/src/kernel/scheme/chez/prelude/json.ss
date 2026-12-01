@@ -188,7 +188,10 @@
        (put-char port #\}))]
     [(and (procedure? value)
           (let ([name (hashtable-ref %procedure-names value #f)])
-            (and name (> (string-length name) 11) (string=? (substring name 0 11) "#<function:"))))
+            (and name
+                 (or (string=? name "#<function>")
+                     (and (> (string-length name) 11)
+                          (string=? (substring name 0 11) "#<function:"))))))
      (%steel-raise 'Generic "function not serializable")]
     [else (%json-not-serializable)]))
 

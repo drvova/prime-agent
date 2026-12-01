@@ -18,7 +18,6 @@ pub struct Report {
     /// Accepted divergences that gave their pinned Chez result.
     pub(crate) accepted: usize,
     pub(crate) differed: usize,
-    pub(crate) unsupported: usize,
     /// `(matched + accepted) / cells`; 0 for no cells.
     pub(crate) match_rate: f64,
     /// The builtins the cells that did not match call, by how many of those
@@ -40,7 +39,7 @@ impl Report {
     pub(super) fn of(per_cell: Vec<CellDiff>) -> Self {
         let mut usage: BTreeMap<&str, usize> = BTreeMap::new();
         let mut differing: BTreeMap<&str, usize> = BTreeMap::new();
-        let (mut matched, mut accepted, mut differed, mut unsupported) = (0, 0, 0, 0);
+        let (mut matched, mut accepted, mut differed) = (0, 0, 0);
         for cell in &per_cell {
             let same = match &cell.outcome {
                 Outcome::Match => {
@@ -53,10 +52,6 @@ impl Report {
                 }
                 Outcome::Differ(_) => {
                     differed += 1;
-                    false
-                }
-                Outcome::ChezUnsupported(_) => {
-                    unsupported += 1;
                     false
                 }
             };
@@ -85,7 +80,6 @@ impl Report {
             matched,
             accepted,
             differed,
-            unsupported,
             match_rate: if cells == 0 {
                 0.0
             } else {
@@ -109,13 +103,12 @@ impl Report {
     #[must_use]
     pub fn summary(&self, limit: usize) -> String {
         let mut text = format!(
-            "cells: {} matched: {} accepted: {} ({:.1}%) differed: {} chez-unsupported: {}\n",
+            "cells: {} matched: {} accepted: {} ({:.1}%) differed: {}\n",
             self.cells,
             self.matched,
             self.accepted,
             self.match_rate * 100.0,
             self.differed,
-            self.unsupported,
         );
         for (title, counts) in [
             ("builtins in cells that differ", &self.top_differing),

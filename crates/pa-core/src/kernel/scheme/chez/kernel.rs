@@ -1,0 +1,637 @@
+//! The kernel on Chez: a session's sandbox with the compatibility prelude
+//! and `kernel.ss`, the kernel's primitives bound through one host function,
+//! and its Scheme sources loaded through the cell protocol.
+//!
+//! A session owns one long-lived thread ([`ChezKernel`]): it builds the
+//! kernel and then runs every cell, so Chez's per-thread state (its thread
+//! context and parameters) is made once per session. The thread is active
+//! for Scheme only while it runs a job, and Chez deactivates it for every
+//! host call, so a cell that waits in the host never stalls another
+//! thread's collection. It enters the session's scope and runtime once, and
+//! ends when the session's kernel is dropped, with the sandbox (whose drop
+//! frees what the session's definitions held).
+//!
+//! What stops a cell is the session's token slot ([`Interrupter::Chez`]):
+//! a run takes the token in the slot, and the run's end leaves a fresh one,
+//! so an interrupt raised for a cell before its run started still stops it,
+//! and one raised after it left stops nothing. A cell stops at its next
+//! engine slice; a primitive that blocks watches the cell's signal, as on
+//! Steel.
+//!
+//! Building a sandbox with the prelude and `kernel.ss` takes tens of
+//! milliseconds, so the process keeps one built ahead ([`prewarm`]): the
+//! session-specific part (the primitives, the kernel's sources) is built by
+//! each session on its own thread.
+
+use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Mutex, PoisonError, RwLock};
+
+use anyhow::{anyhow, bail};
+use pa_chez::{Activation, CancelToken, CellOutcome, HostFunction};
+use serde_json::Value;
+
+use super::{translate, written_bytes, ChezCell, ChezSession, Untranslatable};
+use crate::kernel::scheme::contracts;
+use crate::kernel::scheme::engine::{
+    Arguments, Arity, Interrupter, KernelEngine, OutputSink, PrimitiveCall, Reply, Shape, Stream,
+};
+
+/// The kernel's own Scheme, evaluated after the prelude.
+const KERNEL: &str = include_str!("kernel.ss");
+
+/// The key of the object an argument JSON cannot carry crosses as.
+const REFUSED: &str = "\u{0}refused";
+
+/// A session's primitives by name, filled as the kernel is built.
+type Primitives = Arc<RwLock<HashMap<String, (Arity, PrimitiveCall)>>>;
+
+/// A session's Chez sandbox with the kernel's plumbing in it.
+pub(in crate::kernel::scheme) struct ChezEngine {
+    session: ChezSession,
+    primitives: Primitives,
+    /// The stop request of what the sandbox runs now, or runs next.
+    next: Arc<Mutex<CancelToken>>,
+    /// Where the cell ports' text goes, once the session bound them.
+    sink: Option<OutputSink>,
+    /// A definition the sandbox refused, reported by the next load.
+    failed: Option<String>,
+    /// The names the kernel defined itself: any other the cell protocol
+    /// recorded is one the session's cells defined.
+    own: HashSet<String>,
+}
+
+impl ChezEngine {
+    /// A sandbox with the prelude and `kernel.ss` evaluated, no primitive
+    /// bound yet.
+    ///
+    /// # Errors
+    ///
+    /// Chez could not build it.
+    fn new(activation: &Activation) -> anyhow::Result<Self> {
+        let primitives: Primitives = Arc::default();
+        let table = Arc::clone(&primitives);
+        let call = HostFunction::new("%primitive-call", move |request| {
+            Ok(dispatch(&table, request))
+        });
+        let mut session = ChezSession::with_hosts(activation, vec![call])?;
+        for program in [KERNEL, &closed_builtins()] {
+            match session.run_raw(activation, program) {
+                CellOutcome::Value(_) => {}
+                CellOutcome::Raised(text) | CellOutcome::HeapCapExceeded(text) => {
+                    bail!("the Chez kernel's plumbing failed to load: {text}")
+                }
+                CellOutcome::Cancelled => bail!("the Chez kernel's plumbing was cancelled"),
+            }
+        }
+        Ok(Self {
+            session,
+            primitives,
+            next: Arc::default(),
+            sink: None,
+            failed: None,
+            own: HashSet::new(),
+        })
+    }
+
+    /// Evaluate the kernel's own `program`; a failure is reported by the
+    /// next load.
+    fn define(&mut self, program: &str) {
+        let outcome = match Activation::enter() {
+            Ok(activation) => self.session.run_raw(&activation, program),
+            Err(error) => CellOutcome::Raised(error.to_string()),
+        };
+        match outcome {
+            CellOutcome::Value(_) => {}
+            CellOutcome::Raised(text) | CellOutcome::HeapCapExceeded(text) => {
+                self.failed
+                    .get_or_insert(format!("the kernel's definition failed: {program}: {text}"));
+            }
+            CellOutcome::Cancelled => {
+                self.failed
+                    .get_or_insert(format!("the kernel's definition was cancelled: {program}"));
+            }
+        }
+    }
+
+    /// Run `source` under the cell protocol's `runner` with the token in the
+    /// slot.
+    fn run(&mut self, source: &str, runner: &str) -> Result<ChezCell, String> {
+        let activation = Activation::enter().map_err(|error| error.to_string())?;
+        let token = self
+            .next
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        self.session
+            .run_as(&activation, source, &token, runner)
+            .map_err(|reason| match reason {
+                Untranslatable::TooDeep => crate::kernel::scheme::limits::source_refusal(source)
+                    .unwrap_or_else(|| {
+                        "the code is nested too deep for the kernel to compile".to_string()
+                    }),
+                Untranslatable::Read(error) => format!("Error: Parse: {error}"),
+                Untranslatable::Refused(error) => error,
+            })
+    }
+
+    /// The names the cell protocol recorded as defined at the top level.
+    fn defined(&mut self) -> HashSet<String> {
+        let written = match Activation::enter() {
+            Ok(activation) => self
+                .session
+                .run_raw(&activation, "(%session-defined-names)"),
+            Err(_) => return HashSet::new(),
+        };
+        match written {
+            CellOutcome::Value(written) => written_bytes(&written)
+                .map_or_default(|names| names.lines().map(str::to_string).collect()),
+            CellOutcome::Raised(_) | CellOutcome::HeapCapExceeded(_) | CellOutcome::Cancelled => {
+                HashSet::new()
+            }
+        }
+    }
+
+    /// The names the session's cells defined, sorted.
+    fn cell_names(&mut self) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .defined()
+            .into_iter()
+            .filter(|name| !self.own.contains(name))
+            .collect();
+        names.sort();
+        names
+    }
+}
+
+impl KernelEngine for ChezEngine {
+    fn define_primitive(&mut self, name: &str, arity: Arity, call: PrimitiveCall) {
+        self.primitives
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(name.to_string(), (arity, call));
+        let mut program = String::from("(define ");
+        translate::write_symbol(name, &mut program);
+        program.push_str(" (%primitive ");
+        write_string(name, &mut program);
+        program.push_str("))");
+        self.define(&program);
+    }
+
+    fn define_text(&mut self, name: &str, value: Option<&str>) {
+        let mut program = String::from("(define ");
+        translate::write_symbol(name, &mut program);
+        program.push(' ');
+        match value {
+            Some(text) => write_string(text, &mut program),
+            None => program.push_str("#f"),
+        }
+        program.push(')');
+        self.define(&program);
+    }
+
+    fn define_contracts(&mut self, refusals: contracts::Refusals) -> Result<(), String> {
+        self.define_primitive(
+            "%contract-refusal",
+            Arity::Exactly(7),
+            Arc::new(move |arguments| {
+                let names = |at: usize| -> Result<Vec<Option<String>>, String> {
+                    arguments
+                        .data(at)?
+                        .as_array()
+                        .map(|items| {
+                            items
+                                .iter()
+                                .map(|item| item.as_str().map(str::to_string))
+                                .collect()
+                        })
+                        .ok_or_else(|| format!("%contract-refusal: argument {at} is not a list"))
+                };
+                let count = |at: usize| -> Result<isize, String> {
+                    arguments
+                        .data(at)?
+                        .as_i64()
+                        .and_then(|count| isize::try_from(count).ok())
+                        .ok_or_else(|| format!("%contract-refusal: argument {at} is not a count"))
+                };
+                let keywords: Vec<String> = names(1)?.into_iter().flatten().collect();
+                let keywords: Vec<&str> = keywords.iter().map(String::as_str).collect();
+                let given = names(6)?;
+                let given: Vec<contracts::Given<'_>> = given.iter().map(Option::as_deref).collect();
+                match contracts::refusal(&contracts::Call {
+                    function: arguments.text(0)?,
+                    keywords: &keywords,
+                    required: count(2)?,
+                    optional: count(3)?,
+                    variadic: arguments.data(4)?.as_bool() == Some(true),
+                    usage: arguments.text(5)?,
+                    arguments: &given,
+                }) {
+                    None => Ok(Reply::Void),
+                    Some((class, sentence)) => {
+                        refusals.count(class);
+                        Err(sentence)
+                    }
+                }
+            }),
+        );
+        self.failed.take().map_or(Ok(()), Err)
+    }
+
+    fn define_output(&mut self, sink: OutputSink) {
+        self.sink = Some(Arc::clone(&sink));
+        self.define_primitive(
+            "%cell-write",
+            Arity::Exactly(2),
+            Arc::new(move |arguments| {
+                let stream = match arguments.text(0)? {
+                    "err" => Stream::Errors,
+                    _ => Stream::Output,
+                };
+                sink(stream, arguments.text(1)?.as_bytes());
+                Ok(Reply::Void)
+            }),
+        );
+    }
+
+    fn load(&mut self, source: &str) -> Result<(), String> {
+        if let Some(failed) = self.failed.take() {
+            return Err(failed);
+        }
+        let ran = self.run(source, "%cell-run")?;
+        if let Some(error) = ran.error {
+            return Err(error);
+        }
+        let declared = contracts::contracts_of(source)?;
+        if declared.is_empty() {
+            return Ok(());
+        }
+        // Each function's binding is replaced in place by the function
+        // behind its check: every caller, the kernel's own included, reaches
+        // the check.
+        let mut program = String::new();
+        for contract in declared.iter() {
+            let mut name = String::new();
+            translate::write_symbol(&contract.function, &mut name);
+            let _ = write!(program, "(set! {name} (%contract ");
+            write_string(&contract.function, &mut program);
+            program.push_str(" '(");
+            for keyword in &contract.keywords {
+                translate::write_symbol(keyword, &mut program);
+                program.push(' ');
+            }
+            let _ = write!(
+                program,
+                ") {} {} {} ",
+                contract.required,
+                contract.optional,
+                if contract.variadic { "#t" } else { "#f" }
+            );
+            write_string(&contract.usage, &mut program);
+            let _ = writeln!(program, " {name}))");
+        }
+        self.define(&program);
+        self.failed.take().map_or(Ok(()), Err)
+    }
+
+    fn discard_output(&mut self) -> Result<(), String> {
+        // Outside a cell the sandbox's ports are the run's own, which
+        // nothing reads.
+        Ok(())
+    }
+
+    fn interrupter(&mut self) -> Interrupter {
+        Interrupter::Chez(Arc::clone(&self.next))
+    }
+
+    fn run_cell(&mut self, code: &str) -> Result<Option<String>, String> {
+        let ran = self.run(code, "%kernel-cell-run")?;
+        // What reached the sandbox's own ports instead of the cell's.
+        if let Some(sink) = &self.sink {
+            for (stream, text) in [
+                (Stream::Output, &ran.output),
+                (Stream::Errors, &ran.error_output),
+            ] {
+                if !text.is_empty() {
+                    sink(stream, text.as_bytes());
+                }
+            }
+        }
+        match ran.error {
+            Some(error) => Err(error),
+            None => Ok(ran.result),
+        }
+    }
+}
+
+/// Steel's builtins a session's kernel closes (`confinement.rs`), by the
+/// names a cell writes: each bound on Chez to a procedure raising the same
+/// refusal.
+const CLOSED_GLOBALS: &str = include_str!("closed_globals.txt");
+
+/// The program that binds [`CLOSED_GLOBALS`] (`kernel.ss`).
+fn closed_builtins() -> String {
+    let mut program = String::from("(define (%closed-builtin . arguments) (%steel-raise 'Generic ");
+    write_string(
+        crate::kernel::scheme::confinement::CLOSED_REFUSAL,
+        &mut program,
+    );
+    // Steel's refusal is a native function no name was registered for.
+    program.push_str("))\n(%procedure-name! %closed-builtin \"#<function>\")\n");
+    let mut names = String::new();
+    for name in CLOSED_GLOBALS.lines() {
+        program.push_str("(define ");
+        translate::write_symbol(name, &mut program);
+        program.push_str(" %closed-builtin)\n");
+        translate::write_symbol(name, &mut names);
+        names.push(' ');
+    }
+    let _ = write!(program, "(%close-builtins! '({names}))");
+    program
+}
+
+/// Answer one `%primitive-call`: the primitive's name, then each argument's
+/// JSON on a line of its own. The reply's first character says what follows
+/// (`kernel.ss`).
+fn dispatch(primitives: &Primitives, request: &str) -> String {
+    let mut lines = request.split('\n');
+    let name = lines.next().unwrap_or_default();
+    let entry = primitives
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(name)
+        .cloned();
+    let Some((arity, call)) = entry else {
+        return format!("E{name} is not defined in this kernel");
+    };
+    let arguments = Arguments(
+        lines
+            .map(|line| match serde_json::from_str::<Value>(line) {
+                Ok(Value::Object(fields)) if fields.len() == 1 && fields.contains_key(REFUSED) => {
+                    Err(fields[REFUSED].as_str().unwrap_or_default().to_string())
+                }
+                Ok(value) => Ok(value),
+                Err(error) => Err(format!("the argument is not JSON: {error}")),
+            })
+            .collect(),
+    );
+    if !arity.admits(arguments.0.len()) {
+        return format!("E{name} takes {arity}, got {}", arguments.0.len());
+    }
+    match call(&arguments) {
+        Ok(Reply::Text(text)) => format!("T{text}"),
+        Ok(Reply::Void) => "V".to_string(),
+        Ok(Reply::Data(value, shape)) => {
+            let mut datum = String::from("D");
+            write_datum(&value, shape, &mut datum);
+            datum
+        }
+        Err(reason) => format!("E{reason}"),
+    }
+}
+
+/// `value` as the Chez datum `kernel.ss` reads back as the value
+/// `native::scheme_value` (or, for [`Shape::Rizin`], `rizin::scheme_value`)
+/// builds on Steel: an object is a vector of alternating keys and values.
+fn write_datum(value: &Value, shape: Shape, out: &mut String) {
+    match value {
+        Value::Null | Value::Bool(false) => out.push_str("#f"),
+        Value::Bool(true) => out.push_str("#t"),
+        Value::Number(number) => {
+            let whole = match shape {
+                Shape::Tool => number.as_i64().map(|whole| whole.to_string()),
+                Shape::Rizin => number
+                    .as_i64()
+                    .map(|whole| whole.to_string())
+                    .or_else(|| number.as_u64().map(|whole| whole.to_string())),
+            };
+            match (whole, number.as_f64()) {
+                (Some(whole), _) => out.push_str(&whole),
+                (None, Some(float)) => {
+                    let _ = write!(out, "{float:?}");
+                }
+                (None, None) => out.push_str("#f"),
+            }
+        }
+        Value::String(text) => write_string(text, out),
+        Value::Array(items) => {
+            out.push('(');
+            for (at, item) in items.iter().enumerate() {
+                if at > 0 {
+                    out.push(' ');
+                }
+                write_datum(item, shape, out);
+            }
+            out.push(')');
+        }
+        Value::Object(fields) => {
+            out.push_str("#(");
+            for (key, item) in fields {
+                let name = match shape {
+                    Shape::Tool => {
+                        let mut name = String::with_capacity(key.len() + 2);
+                        for letter in key.chars() {
+                            if letter.is_ascii_uppercase() {
+                                name.push('-');
+                            }
+                            name.push(letter.to_ascii_lowercase());
+                        }
+                        name
+                    }
+                    Shape::Rizin => key.clone(),
+                };
+                translate::write_symbol(&name, out);
+                out.push(' ');
+                write_datum(item, shape, out);
+                out.push(' ');
+            }
+            out.push(')');
+        }
+    }
+}
+
+/// `text` as a Chez string literal.
+fn write_string(text: &str, out: &mut String) {
+    out.push('"');
+    for letter in text.chars() {
+        match letter {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\r' => out.push_str("\\r"),
+            control if control.is_control() => {
+                let _ = write!(out, "\\x{:x};", u32::from(control));
+            }
+            other => out.push(other),
+        }
+    }
+    out.push('"');
+}
+
+/// One piece of work for a session's thread.
+type Job = Box<dyn FnOnce(&mut ChezEngine) + Send>;
+
+/// A session's Chez kernel: the thread that holds its engine.
+pub(in crate::kernel::scheme) struct ChezKernel {
+    jobs: mpsc::Sender<Job>,
+    /// The names the session's cells defined, as of the last cell's end.
+    defined: Arc<Mutex<Vec<String>>>,
+    /// Whether a job holds the engine.
+    busy: Arc<AtomicBool>,
+}
+
+impl ChezKernel {
+    /// Run `job` with the engine on the session's thread, and wait for it.
+    /// A panic in `job` is raised again here.
+    ///
+    /// # Errors
+    ///
+    /// The session's thread has ended.
+    pub(in crate::kernel::scheme) fn run<R: Send + 'static>(
+        &self,
+        job: impl FnOnce(&mut dyn KernelEngine) -> R + Send + 'static,
+    ) -> Result<R, String> {
+        let (answer, answered) = mpsc::sync_channel(1);
+        self.jobs
+            .send(Box::new(move |engine: &mut ChezEngine| {
+                let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job(engine)));
+                let _ = answer.send(done);
+            }))
+            .map_err(|_| "the Chez kernel's thread has ended".to_string())?;
+        match answered.recv() {
+            Ok(Ok(done)) => Ok(done),
+            Ok(Err(panic)) => std::panic::resume_unwind(panic),
+            Err(_) => Err("the Chez kernel's thread ended while it ran the cell".to_string()),
+        }
+    }
+
+    /// The names the session's cells have defined, sorted; `None` while a
+    /// cell holds the engine.
+    pub(in crate::kernel::scheme) fn defined_names(&self) -> Option<Vec<String>> {
+        if self.busy.load(Ordering::SeqCst) {
+            return None;
+        }
+        Some(
+            self.defined
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone(),
+        )
+    }
+}
+
+/// The process's spare engines, taken by the next sessions to start.
+static SPARES: Mutex<Vec<ChezEngine>> = Mutex::new(Vec::new());
+
+/// Whether the refill thread is running.
+static REFILLING: AtomicBool = AtomicBool::new(false);
+
+/// Build one spare engine in the background when the process holds none, so
+/// the next session's kernel does not pay for the sandbox and the prelude.
+/// The build runs on a thread of the process's own: no session waits on it.
+pub(in crate::kernel::scheme) fn prewarm() {
+    if REFILLING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let spawned = std::thread::Builder::new()
+        .name("scheme-chez-spare".to_string())
+        .spawn(|| {
+            let empty = SPARES
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .is_empty();
+            if empty {
+                match Activation::enter()
+                    .map_err(anyhow::Error::from)
+                    .and_then(|activation| ChezEngine::new(&activation))
+                {
+                    Ok(engine) => SPARES
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .push(engine),
+                    Err(error) => {
+                        // Each session's own start reports the same failure.
+                        tracing::error!("a spare Chez engine could not be built: {error:#}");
+                    }
+                }
+            }
+            REFILLING.store(false, Ordering::SeqCst);
+        });
+    if spawned.is_err() {
+        REFILLING.store(false, Ordering::SeqCst);
+    }
+}
+
+/// Start a session's Chez kernel: its thread takes the spare engine (or
+/// builds one), runs `build` on it, and then serves the session's cells.
+/// The thread runs in the calling session's scope and runtime.
+///
+/// # Errors
+///
+/// The thread could not start, the engine could not be built, or `build`
+/// failed.
+pub(in crate::kernel::scheme) async fn start<R: Send + 'static>(
+    build: impl FnOnce(&mut dyn KernelEngine) -> anyhow::Result<R> + Send + 'static,
+) -> anyhow::Result<(R, ChezKernel)> {
+    let (jobs, queued) = mpsc::channel::<Job>();
+    let (ready, readied) = tokio::sync::oneshot::channel();
+    let defined = Arc::new(Mutex::new(Vec::new()));
+    let busy = Arc::new(AtomicBool::new(false));
+    let scope = pa_types::session_scope::current();
+    let runtime = tokio::runtime::Handle::current();
+    let (names, holding) = (Arc::clone(&defined), Arc::clone(&busy));
+    std::thread::Builder::new()
+        .name("scheme-chez".to_string())
+        .stack_size(crate::kernel::scheme::limits::cell_stack_bytes())
+        .spawn(move || {
+            let _scope = pa_types::session_scope::enter(scope);
+            let _runtime = runtime.enter();
+            let started = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let activation = Activation::enter()?;
+                let spare = SPARES.lock().unwrap_or_else(PoisonError::into_inner).pop();
+                let mut engine = spare.map_or_else(|| ChezEngine::new(&activation), Ok)?;
+                let done = build(&mut engine)?;
+                engine.own = engine.defined();
+                anyhow::Ok((engine, done))
+            }))
+            .unwrap_or_else(|_| Err(anyhow!("the Chez kernel's build panicked")));
+            let mut engine = match started {
+                Ok((engine, done)) => {
+                    if ready.send(Ok(done)).is_err() {
+                        return;
+                    }
+                    engine
+                }
+                Err(error) => {
+                    let _ = ready.send(Err(error));
+                    return;
+                }
+            };
+            for job in queued {
+                holding.store(true, Ordering::SeqCst);
+                match Activation::enter() {
+                    Ok(_activation) => {
+                        job(&mut engine);
+                        *names.lock().unwrap_or_else(PoisonError::into_inner) = engine.cell_names();
+                    }
+                    // Unreachable once the engine exists: Chez booted.
+                    Err(error) => tracing::error!("the Chez kernel's thread: {error}"),
+                }
+                holding.store(false, Ordering::SeqCst);
+            }
+        })
+        .map_err(|error| anyhow!("the Chez kernel's thread could not start: {error}"))?;
+    let done = readied
+        .await
+        .map_err(|_| anyhow!("the Chez kernel's thread ended before it was built"))??;
+    Ok((
+        done,
+        ChezKernel {
+            jobs,
+            defined,
+            busy,
+        },
+    ))
+}

@@ -7,14 +7,14 @@
 //!
 //! - on Steel, in a session kernel built exactly as a session's is
 //!   ([`SchemeKernelProvisioner`](super::SchemeKernelProvisioner)), so the kernel's own functions exist;
-//! - on Chez, through the front end ([`super::chez`]): Steel's reader, the
-//!   translation to Chez text, the compatibility prelude, a sandbox.
+//! - on Chez, in the same session kernel on the Chez engine
+//!   ([`SchemeEngine::Chez`](super::SchemeEngine::Chez)): Steel's reader,
+//!   the translation to Chez text, the compatibility prelude, a sandbox, and
+//!   the same kernel functions.
 //!
-//! Neither touches the machine: the Steel kernel's call policy refuses every
-//! host request and every side-effecting native (files, commands, the
-//! network, subagents), and the Chez sandbox has no such functions bound. A
-//! cell that calls one shows the refusal on Steel and an unbound name on
-//! Chez, until Phase 3 binds the kernel's functions there too.
+//! Neither touches the machine: each kernel's call policy refuses every host
+//! request and every side-effecting native (files, commands, the network,
+//! subagents), so a cell that calls one shows the same refusal on both.
 //!
 //! Each cell is compared as its result shows it: the rendered value of its
 //! last non-void form, what it printed to its output and error ports, and
@@ -32,8 +32,8 @@
 //! when Chez gives exactly that.
 
 mod canonical;
+mod kernel;
 mod report;
-mod steel;
 #[cfg(test)]
 mod tests;
 mod usage;
@@ -46,7 +46,7 @@ use serde::{Deserialize, Serialize};
 
 pub use report::Report;
 
-use super::chez::{ChezCell, ChezSession, Untranslatable};
+use super::SchemeEngine;
 
 /// How long one cell may run on either engine before it is stopped.
 const CELL_LIMIT: Duration = Duration::from_secs(10);
@@ -103,8 +103,6 @@ pub(crate) enum Outcome {
     Accepted,
     /// The fields that differ.
     Differ(Vec<Field>),
-    /// The Chez front end cannot run the cell at all, and why.
-    ChezUnsupported(String),
 }
 
 /// One cell of a sequence, on both engines.
@@ -117,8 +115,7 @@ pub(crate) struct CellDiff {
     pub(crate) builtins: Vec<String>,
     pub(crate) outcome: Outcome,
     pub(crate) steel: CellRun,
-    /// `None` when the front end cannot run the cell.
-    pub(crate) chez: Option<CellRun>,
+    pub(crate) chez: CellRun,
 }
 
 /// Runs every sequence on both engines and compares them cell by cell. It
@@ -161,17 +158,21 @@ pub(crate) fn run_accepting(
     Ok(Report::of(cells))
 }
 
-/// One sequence on both engines: Steel's session in the fresh working
-/// directory `dir`. (Chez needs none: its sandbox reaches no files.)
+/// One sequence on both engines, each session in a fresh working directory
+/// under `dir`.
 async fn compare(
     sequence: &Sequence,
     dir: PathBuf,
     accepted: &[Accepted],
 ) -> anyhow::Result<Vec<CellDiff>> {
-    std::fs::create_dir_all(&dir)?;
-    let steel = steel::run(&sequence.cells, &dir).await?;
-    let cells = sequence.cells.clone();
-    let chez = tokio::task::spawn_blocking(move || run_chez(&cells)).await??;
+    let (steel_dir, chez_dir) = (dir.join("steel"), dir.join("chez"));
+    std::fs::create_dir_all(&steel_dir)?;
+    std::fs::create_dir_all(&chez_dir)?;
+    let (steel, chez) = tokio::join!(
+        kernel::run(&sequence.cells, &steel_dir, SchemeEngine::Steel),
+        kernel::run(&sequence.cells, &chez_dir, SchemeEngine::Chez),
+    );
+    let (steel, chez) = (steel?, chez?);
     let mut defined = std::collections::HashSet::new();
     Ok(sequence
         .cells
@@ -181,23 +182,15 @@ async fn compare(
         .enumerate()
         .map(|(index, ((code, steel), chez))| {
             let builtins = usage::builtins_called(code, &mut defined);
-            let (outcome, chez) = match chez {
-                Ok(chez) => {
-                    let divergence = accepted.iter().find(|divergence| {
-                        divergence.sequence == sequence.name && divergence.index == index
-                    });
-                    let outcome = match divergence {
-                        Some(divergence) => match Outcome::from_runs(&divergence.chez, &chez) {
-                            Outcome::Match => Outcome::Accepted,
-                            differ @ (Outcome::Accepted
-                            | Outcome::Differ(_)
-                            | Outcome::ChezUnsupported(_)) => differ,
-                        },
-                        None => Outcome::from_runs(&steel, &chez),
-                    };
-                    (outcome, Some(chez))
-                }
-                Err(reason) => (Outcome::ChezUnsupported(reason), None),
+            let divergence = accepted.iter().find(|divergence| {
+                divergence.sequence == sequence.name && divergence.index == index
+            });
+            let outcome = match divergence {
+                Some(divergence) => match Outcome::from_runs(&divergence.chez, &chez) {
+                    Outcome::Match => Outcome::Accepted,
+                    differ @ (Outcome::Accepted | Outcome::Differ(_)) => differ,
+                },
+                None => Outcome::from_runs(&steel, &chez),
             };
             CellDiff {
                 sequence: sequence.name.clone(),
@@ -210,46 +203,6 @@ async fn compare(
             }
         })
         .collect())
-}
-
-/// The cells on Chez, in one session, on this (blocking) thread.
-fn run_chez(cells: &[String]) -> anyhow::Result<Vec<Result<CellRun, String>>> {
-    let activation = pa_chez::Activation::enter()?;
-    let mut session = ChezSession::new(&activation)?;
-    Ok(cells
-        .iter()
-        .map(|code| {
-            let cancel = pa_chez::CancelToken::new();
-            let (finished, done) = std::sync::mpsc::channel::<()>();
-            let stopper = cancel.clone();
-            // Stops the cell at the limit; ends as soon as the cell does.
-            let watchdog = std::thread::spawn(move || {
-                if done.recv_timeout(CELL_LIMIT).is_err() {
-                    stopper.cancel();
-                }
-            });
-            let ran = session.run(&activation, code, &cancel);
-            drop(finished);
-            let _ = watchdog.join();
-            ran.map(CellRun::from).map_err(|reason| match reason {
-                Untranslatable::TooDeep => "the source nests too deep".to_string(),
-                Untranslatable::Read(error) => error.to_string(),
-                Untranslatable::Refused(error) => error,
-            })
-        })
-        .collect())
-}
-
-impl From<ChezCell> for CellRun {
-    fn from(cell: ChezCell) -> Self {
-        Self {
-            result: cell.result,
-            output: cell.output,
-            error_output: cell.error_output,
-            error: cell.error,
-        }
-        .canonical()
-    }
 }
 
 impl CellRun {
