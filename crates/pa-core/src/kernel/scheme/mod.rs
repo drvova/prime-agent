@@ -123,12 +123,16 @@ const SESSION_INFO: &str = r##"
              [(equal? name "cwd") %session-cwd]
              [(equal? name "artifact-dir") %session-artifact-dir]
              [(equal? name "model") (%host-call "model.info" (hash))]
+             ;; `let*`: the requests go in this order on every engine
+             ;; (a call's arguments are evaluated in no set order on Chez).
              [(equal? name "settings")
-              (hash 'session (%host-call "settings.session" (hash))
-                    'host (%host-call "settings.host" (hash)))]
+              (let* ([session (%host-call "settings.session" (hash))]
+                     [host (%host-call "settings.host" (hash))])
+                (hash 'session session 'host host))]
              [(equal? name "usage")
-              (hash 'session (%host-call "usage.session" (hash))
-                    'quotas (%host-call "usage.quotas" (hash 'refresh refresh)))]
+              (let* ([session (%host-call "usage.session" (hash))]
+                     [quotas (%host-call "usage.quotas" (hash 'refresh refresh))])
+                (hash 'session session 'quotas quotas))]
              [(equal? name "skills-unavailable") (string->jsexpr (%skills-unavailable-json))]
              [(equal? name "cell") (%cell "id")]
              [(equal? name "models")

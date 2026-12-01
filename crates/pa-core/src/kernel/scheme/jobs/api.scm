@@ -310,11 +310,14 @@
     (%job-only "job-list" kind "#:limit" limit "agents")
     (%job-only "job-list" kind "#:max-chars" max-chars "agents")
     (cond
+      ;; `let*`: the kinds are read in this order on every engine (a call's
+      ;; arguments are evaluated in no set order on Chez).
       [(not kind)
-       (hash 'cell (job-list #:kind "cell")
-             'bash (job-list #:kind "bash")
-             'child (job-list #:kind "child")
-             'factory (job-list #:kind "factory"))]
+       (let* ([cell (job-list #:kind "cell")]
+              [bash (job-list #:kind "bash")]
+              [child (job-list #:kind "child")]
+              [factory (job-list #:kind "factory")])
+         (hash 'cell cell 'bash bash 'child child 'factory factory))]
       [(equal? kind "cell") (%cell "list")]
       [(equal? kind "bash")
        (%job-bash "job-list" (if persistent "bash-persistent-shells" "bash-jobs") (hash))]
