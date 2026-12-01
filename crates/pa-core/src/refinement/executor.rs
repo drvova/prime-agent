@@ -171,6 +171,32 @@ fn kind_value(name: &str) -> RefinementKind {
     }
 }
 
+/// Where a refiner request carries the conversation it reviews.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConversationPlacement {
+    /// Serialized into the prompt's `<conversation>` section, tail-capped to fit the window.
+    Prompt,
+    /// Already the request's history: the request is forked from the session's cached prefix
+    /// (`session_engine::refine_prefix`), so the section points at it and nothing is serialized.
+    History,
+}
+
+/// The `<conversation>` section's text when the conversation is the request's history.
+pub const CONVERSATION_IN_HISTORY: &str =
+    "The conversation to review is this request's history, above this message.";
+
+/// The conversation text a prompt carries for `placement`, tail-capped at `cap` characters.
+fn placed_conversation_text(
+    messages: &[AgentMessage],
+    placement: ConversationPlacement,
+    cap: usize,
+) -> String {
+    match placement {
+        ConversationPlacement::Prompt => conversation_text(messages, cap),
+        ConversationPlacement::History => String::new(),
+    }
+}
+
 /// Serialize the conversation for the refine prompt, tail-capped.
 fn conversation_text(messages: &[AgentMessage], cap: usize) -> String {
     let serialized = crate::session_engine::compaction_utils::serialize_conversation(messages);
@@ -182,6 +208,16 @@ fn conversation_text(messages: &[AgentMessage], cap: usize) -> String {
     }
 }
 
+/// The prompt's `<conversation>` section: the serialized conversation, or the pointer to the
+/// request's history.
+fn conversation_section(placement: ConversationPlacement, conversation: &str) -> String {
+    let body = match placement {
+        ConversationPlacement::Prompt => conversation,
+        ConversationPlacement::History => CONVERSATION_IN_HISTORY,
+    };
+    format!("<conversation>\n{body}\n</conversation>")
+}
+
 /// Produce a refinement proposal (rollback, or the LLM pass) without mutating
 /// any harness state. Callers re-read the harness file before applying because
 /// the LLM call can take many seconds.
@@ -191,6 +227,7 @@ fn conversation_text(messages: &[AgentMessage], cap: usize) -> String {
 /// Error on an unknown rollback id, a failed request build or LLM call, or an unparseable reply.
 pub async fn plan_refinement(
     messages: &[AgentMessage],
+    placement: ConversationPlacement,
     state: &HarnessState,
     history: &[RefinementResult],
     model: &pa_types::ai::Model,
@@ -215,7 +252,7 @@ pub async fn plan_refinement(
         });
     }
 
-    let conversation_text = conversation_text(messages, 80_000);
+    let conversation_text = placed_conversation_text(messages, placement, 80_000);
     let scope_instruction = if options.global {
         "Requested refinement scope: global. Only propose stable cross-session continual harness edits, durable user preferences, reusable skills/subagents, or explicitly project-qualified facts that should affect future Prime Agent sessions. Do not persist session-only progress, temporary blockers, or current-run coordination globally."
     } else {
@@ -231,7 +268,7 @@ pub async fn plan_refinement(
                 "<refinement_history>\n{}\n</refinement_history>",
                 history_for_prompt(history)
             ),
-            format!("<conversation>\n{conversation}\n</conversation>"),
+            conversation_section(placement, conversation),
             format!("<scope_policy>\n{scope_instruction}\n</scope_policy>"),
         ];
         if let Some(instructions) = &options.instructions {
@@ -360,13 +397,14 @@ fn parse_auto_refine_review(text: &str) -> anyhow::Result<AutoRefineReview> {
 /// Error on a failed request build or LLM call, or an unparseable reply.
 pub async fn review_auto_refine(
     messages: &[AgentMessage],
+    placement: ConversationPlacement,
     state: &HarnessState,
     history: &[RefinementResult],
     model: &pa_types::ai::Model,
     context: &AutoRefineReviewContext,
     review_call: RefinerFn,
 ) -> anyhow::Result<AutoRefineReview> {
-    let conversation_text = conversation_text(messages, 40_000);
+    let conversation_text = placed_conversation_text(messages, placement, 40_000);
     let build_prompt = |conversation: &str| -> String {
         [
             format!(
@@ -381,7 +419,7 @@ pub async fn review_auto_refine(
                 "<refinement_history>\n{}\n</refinement_history>",
                 history_for_prompt(history)
             ),
-            format!("<conversation>\n{conversation}\n</conversation>"),
+            conversation_section(placement, conversation),
             "Return shouldRefine=true when the trajectory contains evidence useful to this session's future turns. Prefer local harness edits for current task progress, temporary blockers, and current-run coordination. Ask for global refinement only for durable cross-session lessons or explicitly project-qualified lessons likely to be reused in future sessions.".to_string(),
         ]
         .join("\n\n")
@@ -456,6 +494,7 @@ mod tests {
         });
         let review = review_auto_refine(
             &[],
+            ConversationPlacement::Prompt,
             &super::super::empty_harness_state(),
             &[],
             &model,
@@ -484,6 +523,7 @@ mod tests {
         let state = super::super::empty_harness_state();
         plan_refinement(
             &[],
+            ConversationPlacement::Prompt,
             &state,
             &[],
             &model,
@@ -517,6 +557,7 @@ mod tests {
         let options = RefineOptions::default();
         let plan = plan_refinement(
             &[],
+            ConversationPlacement::Prompt,
             &state,
             &[],
             &model,
@@ -527,7 +568,15 @@ mod tests {
             reason: "checkpoint".to_string(),
             turns_since_last_review: 1,
         };
-        let review = review_auto_refine(&[], &state, &[], &model, &ctx, stopped(StopReason::Error));
+        let review = review_auto_refine(
+            &[],
+            ConversationPlacement::Prompt,
+            &state,
+            &[],
+            &model,
+            &ctx,
+            stopped(StopReason::Error),
+        );
         assert_eq!(
             [
                 plan.await.err().unwrap().to_string(),
@@ -586,6 +635,7 @@ mod tests {
         let reply = r#"{"summary":"note it","rationale":"seen twice","expectedOutcome":"recall","edits":[{"action":"create","kind":"memory","id":"m2","title":"Note","content":"value"}]}"#;
         let plan = plan_refinement(
             &[],
+            ConversationPlacement::Prompt,
             &state,
             &[],
             &test_model(),
@@ -613,6 +663,7 @@ mod tests {
         );
         let rollback = plan_refinement(
             &[],
+            ConversationPlacement::Prompt,
             &state,
             &[result],
             &test_model(),
@@ -628,6 +679,7 @@ mod tests {
         assert_eq!(rollback.proposal.edits.len(), 0); // the seeded result applied no edits, so nothing inverts
         let missing = plan_refinement(
             &[],
+            ConversationPlacement::Prompt,
             &state,
             &[],
             &test_model(),
@@ -646,6 +698,7 @@ mod tests {
         let state = super::super::empty_harness_state();
         let review = review_auto_refine(
             &[],
+            ConversationPlacement::Prompt,
             &state,
             &[],
             &test_model(),
@@ -662,6 +715,7 @@ mod tests {
         assert_eq!(review.instructions.as_deref(), Some("note the tactic"));
         let rejected = review_auto_refine(
             &[],
+            ConversationPlacement::Prompt,
             &state,
             &[],
             &test_model(),

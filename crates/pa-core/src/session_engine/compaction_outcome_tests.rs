@@ -1160,6 +1160,7 @@ async fn closing_session_cancels_background_planning_without_committing() {
         refine::RefinementSource::User,
         session_ai_model(),
         refiner,
+        crate::refinement::executor::ConversationPlacement::Prompt,
         global_dir.clone(),
     ));
     started_rx.recv().await.unwrap();
@@ -1209,6 +1210,7 @@ async fn disabled_background_refinement_refuses_before_planning() {
         refine::RefinementSource::User,
         session_ai_model(),
         Box::new(|_, _, _| panic!("disabled refinement must not call the planner")),
+        crate::refinement::executor::ConversationPlacement::Prompt,
         global_dir.clone(),
     )
     .await
@@ -1255,6 +1257,7 @@ async fn prepared_refinement_cannot_change_harness_during_an_active_run() {
         refine::RefinementTranscript {
             messages: &[],
             refinement_history: &[],
+            placement: crate::refinement::executor::ConversationPlacement::Prompt,
         },
         &global_dir,
         &model,
@@ -1320,6 +1323,7 @@ async fn contended_harness_lock_does_not_reserve_the_next_provider_run() {
         refine::RefinementTranscript {
             messages: &[],
             refinement_history: &[],
+            placement: crate::refinement::executor::ConversationPlacement::Prompt,
         },
         &global_dir,
         &session_ai_model(),
@@ -1419,6 +1423,7 @@ async fn branch_change_discards_prepared_plan_but_allows_new_refinements() {
         refine::RefinementTranscript {
             messages: &[],
             refinement_history: &[],
+            placement: crate::refinement::executor::ConversationPlacement::Prompt,
         },
         &global_dir,
         &session_ai_model(),

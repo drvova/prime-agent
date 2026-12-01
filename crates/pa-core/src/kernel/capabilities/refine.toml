@@ -4,4 +4,6 @@ properties = [
   "auto_refine_compact_review_count",
   "auto_refine_turn_review_count",
   "auto_refine_every_turn_review_count",
+  "auto_refine_shared_prefix_round_count",
+  "auto_refine_standalone_round_count",
 ]

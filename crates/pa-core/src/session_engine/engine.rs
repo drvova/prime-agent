@@ -1570,6 +1570,27 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
         .rlm
         .telemetry
         .set(std::sync::Arc::clone(&session_counters));
+    // The auto-refine rounds fork the same prefix the judge does.
+    let refine_prefix = super::refine_prefix::SharedPrefixRefiner::new(
+        auto_refine_gates.request,
+        Arc::downgrade(&agent),
+        std::sync::Arc::clone(&judge_stream_fn),
+        std::sync::Arc::clone(&thinning),
+        super::refinement_gate::convert_to_llm(refinement_settings.reopen()),
+        config.telemetry.is_some().then(|| {
+            let counters = std::sync::Arc::clone(&session_counters);
+            std::sync::Arc::new(move |shared: bool| {
+                counters.note_capability(
+                    if shared {
+                        "auto_refine_shared_prefix_round_count"
+                    } else {
+                        "auto_refine_standalone_round_count"
+                    },
+                    1,
+                );
+            }) as super::refine_prefix::RoundObserver
+        }),
+    );
     wiring
         .runtime
         .goal_verifier()
@@ -1646,6 +1667,7 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
         &wiring.session,
     )));
     session.set_auto_refine(auto_refine_allowed, auto_refine_gates);
+    session.set_refine_prefix(refine_prefix);
     session.set_agent_dir(config.agent_dir.clone());
     session.arm_billing_stamp(
         config.agent_dir.clone(),

@@ -166,6 +166,11 @@ impl AgentSession {
         self.auto_refine = gates;
     }
 
+    /// Bind the auto-refine rounds' fork of the session's cached prefix.
+    pub(crate) fn set_refine_prefix(&mut self, refiner: super::refine_prefix::SharedPrefixRefiner) {
+        self.refine_prefix = Some(std::sync::Arc::new(refiner));
+    }
+
     /// Bind the session's agent dir (the settings root). The refine flow
     /// reads the `factory.enabled` opt-in from the agent dir's
     /// settings.json on every run — the same live read the kernel-side

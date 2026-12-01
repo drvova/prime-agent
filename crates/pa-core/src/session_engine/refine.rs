@@ -58,6 +58,18 @@ pub struct AutoRefineGates {
     pub compact: bool,
     pub cooldown_ms: u64,
     pub every_turn: bool,
+    /// The request a round's calls go out as (`autoRefine.sharedPrefix`).
+    pub request: AutoRefineRequest,
+}
+
+/// The request an auto-refine round's review and refinement go out as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AutoRefineRequest {
+    /// Forked from the session's cached prefix where it can serve the round
+    /// (`super::refine_prefix`), else standalone.
+    SharedPrefix,
+    /// A request of its own, the conversation serialized into its prompt.
+    Standalone,
 }
 
 impl Default for AutoRefineGates {
@@ -68,6 +80,7 @@ impl Default for AutoRefineGates {
             compact: true,
             cooldown_ms: 20 * 60 * 1000,
             every_turn: false,
+            request: AutoRefineRequest::SharedPrefix,
         }
     }
 }
@@ -86,6 +99,11 @@ impl AutoRefineGates {
             compact: raw.compact.unwrap_or(defaults.compact),
             cooldown_ms: raw.cooldown_ms.unwrap_or(defaults.cooldown_ms),
             every_turn: raw.every_turn.unwrap_or(defaults.every_turn),
+            request: match raw.shared_prefix {
+                Some(true) => AutoRefineRequest::SharedPrefix,
+                Some(false) => AutoRefineRequest::Standalone,
+                None => defaults.request,
+            },
         }
     }
 }
@@ -276,6 +294,9 @@ fn strip_display_prefixes(plan: RefinementPlan) -> RefinementPlan {
 pub struct RefinementTranscript<'a> {
     pub messages: &'a [AgentMessage],
     pub refinement_history: &'a [crate::refinement::RefinementResult],
+    /// Where the plan request carries `messages`: in its prompt, or as its history (a request
+    /// forked from the session's cached prefix).
+    pub placement: crate::refinement::executor::ConversationPlacement,
 }
 
 /// Run the full refinement flow: plan (LLM or rollback), re-read the target
@@ -370,6 +391,7 @@ pub(crate) async fn run_refinement(
     source: RefinementSource,
     model: pa_types::ai::Model,
     refine_call: crate::refinement::executor::RefinerFn,
+    placement: crate::refinement::executor::ConversationPlacement,
     global_harness_dir: PathBuf,
 ) -> anyhow::Result<CommittedRefinement> {
     let _flight = RefinementFlightGuard::enter(refinements_in_flight);
@@ -388,6 +410,7 @@ pub(crate) async fn run_refinement(
                 RefinementTranscript {
                     messages: &messages,
                     refinement_history: &refinement_history,
+                    placement,
                 },
                 &global_harness_dir,
                 &model,
@@ -434,6 +457,7 @@ pub(crate) async fn prepare_refinement(
     let RefinementTranscript {
         messages,
         refinement_history,
+        placement,
     } = transcript;
     let (local_harness_dir, has_session_dir, cwd) = {
         let session = session.lock().await;
@@ -506,6 +530,7 @@ pub(crate) async fn prepare_refinement(
 
     let mut plan = plan_refinement(
         messages,
+        placement,
         &planning_state,
         &history,
         model,
@@ -813,6 +838,7 @@ async fn review_compact_refinement(
     trigger: AutoRefineTrigger,
     turns_since_last_review: u32,
     branch_version: u64,
+    shared: Option<&super::refine_prefix::SharedPrefixRefiner>,
 ) -> anyhow::Result<Option<AutoRefineReview>> {
     // The review reads the same planning inputs the run plans
     // against, extracted under this lock from the retained rows.
@@ -835,8 +861,16 @@ async fn review_compact_refinement(
         refinement_history: session_history,
     } = parts.await?;
     let history = crate::refinement::merge_refinement_history(&history, &session_history);
+    let (placement, refiner) = super::refine_prefix::round_refiner(
+        shared,
+        model,
+        crate::refinement::planner::AUTO_REFINE_REVIEW_MAX_OUTPUT_TOKENS,
+        session_refiner_call(auxiliary, model, api_key, session_id),
+    )
+    .await?;
     let review = review_auto_refine(
         &messages,
+        placement,
         &merged_state,
         &history,
         model,
@@ -845,7 +879,7 @@ async fn review_compact_refinement(
             turns_since_last_review,
         },
         recorded_refiner_call(
-            session_refiner_call(auxiliary, model, api_key, session_id).await?,
+            refiner,
             "refine_review",
             std::sync::Arc::clone(session),
             usage_store,
@@ -905,6 +939,7 @@ impl AgentSession {
                 AutoRefineTrigger::Compaction,
                 turns_since_last_review,
                 branch_version,
+                self.refine_prefix.as_deref(),
             ),
             &self.refinement_signal(),
         )
@@ -932,6 +967,7 @@ impl AgentSession {
         let agent_dir = self.agent_dir.clone();
         let usage_store = std::sync::Arc::clone(&self.usage_store);
         let cancel = self.refinement_signal();
+        let shared = self.refine_prefix.clone();
         tokio::spawn(async move {
             let Some(review) = pa_agent::abort::race_with_abort(
                 review_compact_refinement(
@@ -945,6 +981,7 @@ impl AgentSession {
                     trigger,
                     turns_since_last_review,
                     branch_version,
+                    shared.as_deref(),
                 ),
                 &cancel,
             )
@@ -958,7 +995,13 @@ impl AgentSession {
                 rollback_id: None,
             };
             let session_id = session.lock().await.get_session_id().to_string();
-            let refiner = session_refiner_call(auxiliary, &model, api_key, session_id).await?;
+            let (placement, refiner) = super::refine_prefix::round_refiner(
+                shared.as_deref(),
+                &model,
+                crate::refinement::planner::REFINEMENT_MAX_OUTPUT_TOKENS,
+                session_refiner_call(auxiliary, &model, api_key, session_id),
+            )
+            .await?;
             let refiner = recorded_refiner_call(refiner, "refine", session.clone(), usage_store);
             run_refinement(
                 session,
@@ -971,6 +1014,7 @@ impl AgentSession {
                 RefinementSource::Auto,
                 model,
                 refiner,
+                placement,
                 global_harness_dir,
             )
             .await
@@ -993,11 +1037,16 @@ impl AgentSession {
             instructions: Some(auto_refine_instructions(AUTO_REFINE_COMPACT_REASON, review)),
             rollback_id: None,
         };
-        let refiner = session_refiner_call(
-            self.auxiliary_model.clone(),
+        let (placement, refiner) = super::refine_prefix::round_refiner(
+            self.refine_prefix.as_deref(),
             model,
-            api_key,
-            self.session_id().await,
+            crate::refinement::planner::REFINEMENT_MAX_OUTPUT_TOKENS,
+            session_refiner_call(
+                self.auxiliary_model.clone(),
+                model,
+                api_key,
+                self.session_id().await,
+            ),
         )
         .await?;
         let refiner = recorded_refiner_call(
@@ -1017,6 +1066,7 @@ impl AgentSession {
             RefinementSource::Auto,
             model.clone(),
             refiner,
+            placement,
             global_harness_dir,
         )
         .await
@@ -1173,6 +1223,7 @@ mod tests {
             RefinementTranscript {
                 messages: &[],
                 refinement_history: &[],
+                placement: crate::refinement::executor::ConversationPlacement::Prompt,
             },
             &global_dir,
             &test_model(),
@@ -1191,6 +1242,7 @@ mod tests {
             RefinementTranscript {
                 messages: &[user_message("remember this")],
                 refinement_history: &[],
+                placement: crate::refinement::executor::ConversationPlacement::Prompt,
             },
             &global_dir,
             &test_model(),
@@ -1257,6 +1309,7 @@ mod tests {
                 compact: true,
                 cooldown_ms: 20 * 60 * 1000,
                 every_turn: false,
+                request: AutoRefineRequest::SharedPrefix,
             }
         );
         let raw = crate::settings::AutoRefineSettings {
@@ -1265,6 +1318,7 @@ mod tests {
             compact: Some(false),
             cooldown_ms: Some(5),
             every_turn: Some(true),
+            shared_prefix: Some(false),
         };
         assert_eq!(
             AutoRefineGates::from_settings(Some(&raw)),
@@ -1274,6 +1328,7 @@ mod tests {
                 compact: false,
                 cooldown_ms: 5,
                 every_turn: true,
+                request: AutoRefineRequest::Standalone,
             }
         );
     }
@@ -1319,6 +1374,7 @@ Reviewer instructions: record it"
             RefinementTranscript {
                 messages: &[user_message("do a thing twice")],
                 refinement_history: &[],
+                placement: crate::refinement::executor::ConversationPlacement::Prompt,
             },
             &global_dir,
             &test_model(),
@@ -1354,6 +1410,7 @@ Reviewer instructions: record it"
             RefinementTranscript {
                 messages: &[user_message("do a thing twice")],
                 refinement_history: &[],
+                placement: crate::refinement::executor::ConversationPlacement::Prompt,
             },
             &global_dir,
             &test_model(),
@@ -1395,6 +1452,7 @@ Reviewer instructions: record it"
             RefinementTranscript {
                 messages: &[user_message("do a thing twice")],
                 refinement_history: &[],
+                placement: crate::refinement::executor::ConversationPlacement::Prompt,
             },
             &global_dir,
             &test_model(),
@@ -1423,6 +1481,7 @@ Reviewer instructions: record it"
             RefinementTranscript {
                 messages: &[user_message("do a thing twice")],
                 refinement_history: &[],
+                placement: crate::refinement::executor::ConversationPlacement::Prompt,
             },
             &global_dir,
             &test_model(),
@@ -1454,6 +1513,7 @@ Reviewer instructions: record it"
             RefinementTranscript {
                 messages: &[user_message("do a thing twice")],
                 refinement_history: &[],
+                placement: crate::refinement::executor::ConversationPlacement::Prompt,
             },
             &global_dir,
             &test_model(),
@@ -1518,6 +1578,7 @@ Reviewer instructions: record it"
             RefinementTranscript {
                 messages: &[user_message("x")],
                 refinement_history: &[],
+                placement: crate::refinement::executor::ConversationPlacement::Prompt,
             },
             &global_dir,
             &test_model(),
@@ -1619,6 +1680,7 @@ Reviewer instructions: record it"
                 RefinementTranscript {
                     messages: &messages,
                     refinement_history: &refinement_history,
+                    placement: crate::refinement::executor::ConversationPlacement::Prompt,
                 },
                 &global_harness_dir,
                 &test_model(),
@@ -1703,6 +1765,7 @@ Reviewer instructions: record it"
             RefinementTranscript {
                 messages: &[user_message("x")],
                 refinement_history: &[],
+                placement: crate::refinement::executor::ConversationPlacement::Prompt,
             },
             &global_dir,
             &test_model(),
@@ -1730,6 +1793,7 @@ Reviewer instructions: record it"
             RefinementTranscript {
                 messages: &[],
                 refinement_history: &[],
+                placement: crate::refinement::executor::ConversationPlacement::Prompt,
             },
             &global_dir,
             &test_model(),

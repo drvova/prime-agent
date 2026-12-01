@@ -571,6 +571,7 @@ impl AgentSession {
                 source,
                 model,
                 refiner,
+                crate::refinement::executor::ConversationPlacement::Prompt,
                 global_harness_dir,
             )
             .await
@@ -604,6 +605,7 @@ impl AgentSession {
                 self.session.clone(),
                 self.usage_store.clone(),
             ),
+            crate::refinement::executor::ConversationPlacement::Prompt,
             global_harness_dir,
         )
         .await
