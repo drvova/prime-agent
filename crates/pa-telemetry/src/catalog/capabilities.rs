@@ -17,6 +17,7 @@ mod fs;
 mod hypothesis;
 mod mcp_session;
 mod notify_model;
+mod refine;
 mod resource_reload_settings;
 mod rizin;
 mod schedule;
@@ -68,4 +69,5 @@ pub const CAPABILITY_EVENTS_AFTER_SESSION_END: &[&EventRule] = &[
     &bash::AGENT_ELEVATED_COMMANDS,
     &cells::AGENT_KERNEL_REFERENCE_LOOKUPS,
     &events::AGENT_KERNEL_EVENTS,
+    &refine::AGENT_AUTO_REFINE,
 ];

@@ -164,9 +164,13 @@ pub struct BranchSummarySettings {
 #[serde(rename_all = "camelCase")]
 pub struct AutoRefineSettings {
     pub enabled: Option<bool>,
+    /// Settled assistant turns between turn-triggered reviews (25 when unset).
     pub turn_interval: Option<u64>,
     pub compact: Option<bool>,
     pub cooldown_ms: Option<u64>,
+    /// Review after every settled turn, without the cooldown: a reflection per turn, at the
+    /// cost of one review call per turn (off when unset).
+    pub every_turn: Option<bool>,
 }
 
 /// Retired quota-wait settings (`retry.provider.waitForUsage`), kept so

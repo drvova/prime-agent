@@ -1995,6 +1995,25 @@ impl SessionTelemetry {
         self.client.track("session archived", properties);
     }
 
+    /// One auto-refine review started, by what armed it, counted on `agent auto refine` (counts
+    /// only: never a transcript or an entry); `every_turn` is a turn review that ran under
+    /// `autoRefine.everyTurn`.
+    pub fn note_auto_refine_review(
+        &self,
+        trigger: super::refine::AutoRefineTrigger,
+        every_turn: bool,
+    ) {
+        let property = match trigger {
+            super::refine::AutoRefineTrigger::Compaction => "auto_refine_compact_review_count",
+            super::refine::AutoRefineTrigger::Turns => "auto_refine_turn_review_count",
+        };
+        self.counters.note_capability(property, 1);
+        if every_turn {
+            self.counters
+                .note_capability("auto_refine_every_turn_review_count", 1);
+        }
+    }
+
     /// A `/skill:<name>` submission expanded into its skill block (the
     /// `AgentSession::prompt_with_images` expansion seam), counted as
     /// `skill_use_count` on `agent session ended`; the skill name never

@@ -170,7 +170,8 @@ impl Origin {
                 .unwrap();
             }
             Origin::Auto => {
-                boundary.compact_auto_refine_pending = true;
+                boundary.auto_refine_pending =
+                    Some(pa_core::session_engine::refine::AutoRefineTrigger::Compaction);
                 boundary.consume_compact_auto_refine(
                     engine,
                     planner_model,

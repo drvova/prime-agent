@@ -1656,6 +1656,70 @@ async fn compact_trigger_drains_at_disposal_off_the_stream() {
     );
 }
 
+/// Under `autoRefine.everyTurn` every settled turn starts a turn review (no
+/// compaction, no cooldown), and an approving review records its refinement
+/// rows; the default `turnInterval` of 25 starts none after two turns.
+#[tokio::test]
+async fn every_turn_reviews_and_refines_after_each_settled_turn() {
+    let review = r#"{"shouldRefine": true, "rationale": "a reusable step"}"#;
+    let plan = |id: &str| {
+        format!(
+            r#"{{"summary":"note {id}","rationale":"seen","expectedOutcome":"recall","edits":[{{"action":"create","kind":"memory","id":"{id}","title":"Step {id}","content":"Use step {id}"}}]}}"#
+        )
+    };
+    let rows_after_two_turns = |settings: Value, responses: Value| async move {
+        let (engine, _dir, model) =
+            faux_engine_with_settings(json!({ "responses": responses }), settings, None).await;
+        let global_tmp = tempfile::TempDir::new().unwrap();
+        let mut boundary = TurnBoundary::new(false);
+        for prompt in ["first turn", "second turn"] {
+            admit_with_harness_dir(
+                &mut boundary,
+                &engine,
+                &model,
+                prompt.to_string(),
+                global_tmp.path().to_path_buf(),
+            )
+            .await
+            .unwrap();
+        }
+        refine_rows(&engine)
+            .await
+            .into_iter()
+            .map(|row| json!([row.custom_type, row.details.unwrap_or_default()["source"]]))
+            .collect::<Vec<_>>()
+    };
+    let every_turn = rows_after_two_turns(
+        json!({ "compaction": {"enabled": false}, "autoRefine": {"everyTurn": true} }),
+        json!([
+            {"text": "first reply"},
+            {"text": review},
+            {"text": plan("m1")},
+            {"text": "second reply"},
+            {"text": review},
+            {"text": plan("m2")},
+        ]),
+    )
+    .await;
+    let default_interval = rows_after_two_turns(
+        json!({ "compaction": {"enabled": false} }),
+        json!([{"text": "first reply"}, {"text": "second reply"}]),
+    )
+    .await;
+    assert_eq!(
+        (every_turn, default_interval),
+        (
+            vec![
+                json!(["refinement_outcome", null]),
+                json!(["refinement_notice", "auto"]),
+                json!(["refinement_outcome", null]),
+                json!(["refinement_notice", "auto"]),
+            ],
+            Vec::new(),
+        )
+    );
+}
+
 #[tokio::test]
 async fn auto_refine_review_decline_surfaces_nothing() {
     let review = r#"{"shouldRefine": false, "rationale": "one-off tool output"}"#;
