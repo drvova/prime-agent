@@ -337,6 +337,13 @@ impl ClientSettings for CliClientSettings {
         set_auto_refine_every_turn,
         bool
     );
+    setting!(
+        auto_refine_shared_prefix,
+        set_auto_refine_shared_prefix,
+        get_auto_refine_shared_prefix,
+        set_auto_refine_shared_prefix,
+        bool
+    );
     str_setting!(
         tree_filter_mode,
         set_tree_filter_mode,
@@ -495,19 +502,24 @@ mod tests {
         let value: serde_json::Value = serde_json::from_str(&content).expect("parse");
         assert_eq!(value["terminal"]["notifyOnTurnEnd"], "bell");
 
-        // The compaction strategy and every-turn reflection default to summary and off, persist
-        // under the keys the session engine reads, and the strategy refuses an unknown value.
+        // The compaction strategy, every-turn reflection and the shared prefix default to
+        // summary, off and on, persist under the keys the session engine reads, and the strategy
+        // refuses an unknown value.
         assert_eq!(
             (
                 settings.compaction_strategy(),
-                settings.auto_refine_every_turn()
+                settings.auto_refine_every_turn(),
+                settings.auto_refine_shared_prefix()
             ),
-            ("summary".to_string(), false)
+            ("summary".to_string(), false, true)
         );
         settings.set_compaction_strategy("stub").expect("strategy");
         settings
             .set_auto_refine_every_turn(true)
             .expect("every turn");
+        settings
+            .set_auto_refine_shared_prefix(false)
+            .expect("shared prefix");
         assert!(settings.set_compaction_strategy("brief").is_err());
         let content =
             std::fs::read_to_string(agent_dir.join("settings.json")).expect("settings file");
@@ -516,14 +528,18 @@ mod tests {
             (
                 settings.compaction_strategy(),
                 settings.auto_refine_every_turn(),
+                settings.auto_refine_shared_prefix(),
                 value["compaction"]["strategy"].clone(),
                 value["autoRefine"]["everyTurn"].clone(),
+                value["autoRefine"]["sharedPrefix"].clone(),
             ),
             (
                 "stub".to_string(),
                 true,
+                false,
                 serde_json::json!("stub"),
-                serde_json::json!(true)
+                serde_json::json!(true),
+                serde_json::json!(false)
             )
         );
 
