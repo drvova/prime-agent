@@ -442,6 +442,33 @@ fn translate_source(syntax: &super::Syntax, arguments: &Arguments) -> Result<Rep
     }
 }
 
+/// Every name bound in a fresh engine's cells' environment, as Chez writes
+/// it (a gensym as `#{pretty unique}`): what a cell can reach before the
+/// session's own primitives and sources are loaded. Those add the kernel's
+/// functions, under the names they define, and nothing reserved
+/// ([`ChezEngine::load_in`]).
+///
+/// # Errors
+///
+/// Chez could not build the engine, or the names could not be read.
+#[cfg(test)]
+pub(super) fn cell_environment_names() -> anyhow::Result<std::collections::BTreeSet<String>> {
+    let activation = Activation::enter()?;
+    let mut engine = ChezEngine::new(&activation)?;
+    let program = "(%chez-string->utf8 (call-with-string-output-port (lambda (port) \
+                   (%chez-for-each (lambda (name) (%chez-write name port) (%chez-newline port)) \
+                   (environment-symbols %cell-environment)))))";
+    match engine.session.run_raw(&activation, program) {
+        CellOutcome::Value(written) => Ok(written_bytes(&written)
+            .ok_or_else(|| anyhow!("not a bytevector: {written}"))?
+            .lines()
+            .map(str::to_string)
+            .collect()),
+        CellOutcome::Raised(text) | CellOutcome::HeapCapExceeded(text) => Err(anyhow!(text)),
+        CellOutcome::Cancelled => Err(anyhow!("cancelled")),
+    }
+}
+
 /// Steel's builtins a session's kernel closes (`confinement.rs`), by the
 /// names a cell writes: each bound on Chez to a procedure raising the same
 /// refusal.

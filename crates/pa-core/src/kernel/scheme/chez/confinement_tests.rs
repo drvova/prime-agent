@@ -29,6 +29,30 @@ fn unrefused(probes: &[String]) -> Vec<(&String, CellRun)> {
         .collect()
 }
 
+/// The names a Chez cell can reach are exactly the ones `open_globals.txt`
+/// lists (as Steel's are pinned in `confinement/open_globals.txt`): a Chez
+/// upgrade, a whitelisted name, or a prelude definition that changes what
+/// the cells' environment holds fails here until the change is decided.
+#[test]
+fn a_cell_can_reach_only_the_names_on_the_open_list() {
+    let listed: std::collections::BTreeSet<String> = include_str!("open_globals.txt")
+        .lines()
+        .map(str::to_string)
+        .collect();
+    let reachable = super::kernel::cell_environment_names().unwrap();
+    assert_eq!(
+        (
+            reachable.difference(&listed).collect::<Vec<_>>(),
+            listed.difference(&reachable).collect::<Vec<_>>(),
+        ),
+        (Vec::new(), Vec::new()),
+        "the names a Chez cell can reach changed, which needs a deliberate decision. First: \
+         reachable but not listed (keep it out of the cells' environment, a reserved `%` name or \
+         prelude/core.ss `%cell-name?`; or, once it is known to open nothing, list it). Second: \
+         listed but gone (unlist it)"
+    );
+}
+
 /// The Chez kernel's plumbing: the prelude's reserved helpers, `kernel.ss`,
 /// the host functions, the front end's helpers and the contract checks. A
 /// cell can neither name one, nor reach it through `eval`, nor rebind it.

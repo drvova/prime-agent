@@ -10,8 +10,9 @@
 //! shows it. The sandbox's own environment holds the names `whitelist.txt`
 //! lists and nothing else; the prelude (and the kernel's plumbing) is
 //! evaluated there, and a cell runs in a second environment made from it,
-//! the cells' environment: the names Steel binds for a cell, and none of
-//! the prelude's reserved `%` names (`prelude/core.ss`).
+//! the cells' environment: the names Steel binds for a cell, pinned in
+//! `open_globals.txt`, and none of the prelude's reserved `%` names
+//! (`prelude/core.ss`).
 //!
 //! The differential harness ([`super::diff`]) is the only caller. The
 //! compatibility runtime (Steel's printer, errors, definitions and values,
