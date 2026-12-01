@@ -1,6 +1,7 @@
 //! The harness over the committed corpus, and its builtin census.
 
 use std::collections::HashSet;
+use std::fmt::Write as _;
 
 use serde::{Deserialize, Serialize};
 
@@ -26,6 +27,11 @@ const SEQUENCES: &str = include_str!("corpus/sequences.jsonl");
 /// The cells on which the kernel on Chez is meant to differ from Steel, each
 /// with its reason and the result Chez must give instead.
 const ACCEPTED: &str = include_str!("corpus/accepted.jsonl");
+
+/// How many changed cells a failure lists, and how many characters of each
+/// changed field it shows.
+const CHANGES_SHOWN: usize = 20;
+const FIELD_CHARS_SHOWN: usize = 300;
 
 /// Where Steel's pinned results on the corpus are, one cell per line.
 fn snapshot_path() -> std::path::PathBuf {
@@ -77,11 +83,67 @@ fn the_corpus_pins_steels_results_and_measures_chez_against_them() {
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
     eprintln!("{}", report.summary(20));
-    assert!(
-        steel == pinned,
-        "Steel's results on the corpus changed; if that is intended, run the test again with \
-         {BLESS_ENV}=1 and review the snapshot's diff"
-    );
+    if steel != pinned {
+        // Each changed cell with the fields that differ, pinned and got, cut
+        // short: a failure on a machine the snapshot was not made on says
+        // what changed there.
+        let shown = |text: Option<&str>| match text {
+            None => "none".to_string(),
+            Some(text) => {
+                let cut: String = text.chars().take(FIELD_CHARS_SHOWN).collect();
+                match text.chars().count().saturating_sub(FIELD_CHARS_SHOWN) {
+                    0 => format!("{cut:?}"),
+                    more => format!("{cut:?} (and {more} more chars)"),
+                }
+            }
+        };
+        let changed: Vec<String> = pinned
+            .iter()
+            .zip(&steel)
+            .filter(|(pinned, got)| pinned != got)
+            .map(|(pinned, got)| {
+                let mut cell = format!("{} cell {}", got.sequence, got.index);
+                if (&pinned.sequence, pinned.index) != (&got.sequence, got.index) {
+                    let _ = write!(cell, " (pinned: {} cell {})", pinned.sequence, pinned.index);
+                }
+                let (before, after) = (&pinned.steel, &got.steel);
+                for (field, before, after) in [
+                    ("result", before.result.as_deref(), after.result.as_deref()),
+                    ("output", Some(&*before.output), Some(&*after.output)),
+                    (
+                        "error_output",
+                        Some(&*before.error_output),
+                        Some(&*after.error_output),
+                    ),
+                    ("error", before.error.as_deref(), after.error.as_deref()),
+                ] {
+                    if before != after {
+                        let _ = write!(
+                            cell,
+                            "\n  {field}: pinned {} got {}",
+                            shown(before),
+                            shown(after)
+                        );
+                    }
+                }
+                cell
+            })
+            .collect();
+        panic!(
+            "Steel's results on the corpus changed; if that is intended, run the test again with \
+             {BLESS_ENV}=1 and review the snapshot's diff. The snapshot pins {} cells and the \
+             corpus ran {}; {} changed{}:\n{}",
+            pinned.len(),
+            steel.len(),
+            changed.len(),
+            if changed.len() > CHANGES_SHOWN {
+                format!(", the first {CHANGES_SHOWN} shown")
+            } else {
+                String::new()
+            },
+            changed[..changed.len().min(CHANGES_SHOWN)].join("\n")
+        );
+    }
     assert!(
         report.match_rate() >= CHEZ_MATCH_RATE_FLOOR,
         "Chez matched {:.3} of the corpus, under the floor of {CHEZ_MATCH_RATE_FLOOR}",
