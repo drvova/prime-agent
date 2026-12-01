@@ -171,6 +171,14 @@ kernel-diff:
 	@test -n "$(SESSIONS)" || { echo "usage: make kernel-diff SESSIONS=<path> [OUT=<report.json>]"; exit 2; }
 	cargo run --locked -p pa-perf --bin pa-perf -- kernel-cells --sessions $(SESSIONS) $(if $(OUT),--out $(OUT),)
 
+# The session kernel measured in process on Steel and on Chez
+# (crates/pa-core/src/kernel/scheme/bench.rs): first cells with and without
+# a spare engine, compute-heavy cells, and quiet sessions' cell latency beside
+# a session that allocates. ARGS passes options (`pa-perf kernel-bench --help`).
+# A release build; run it on a quiet machine.
+kernel-bench:
+	cargo run --release --locked -p pa-perf --bin pa-perf -- kernel-bench $(ARGS)
+
 # Local one-command perf run (crates/pa-perf/README.md documents the
 # scenario set): build the release binaries, generate the small corpus,
 # bench every scenario 10x, print the table. Run it on a quiet machine —
@@ -214,7 +222,7 @@ shard-gates:
 	python3 scripts/test_ci_test_shard.py
 	python3 scripts/test_ci_pr_crates.py
 
-.PHONY: check deny windows-cross actionlint glibc-gate release-dry-run continuous-dry-run audit-build package catalog-assets catalog-assets-fixture catalog-assets-gates fold-gates restamp-gates shard-gates perf compaction-retention kernel-diff
+.PHONY: check deny windows-cross actionlint glibc-gate release-dry-run continuous-dry-run audit-build package catalog-assets catalog-assets-fixture catalog-assets-gates fold-gates restamp-gates shard-gates perf compaction-retention kernel-diff kernel-bench
 
 # Offline packaging contract tests for updaters shipped since Prime Agent 0.6.
 legacy-upgrade-gates:

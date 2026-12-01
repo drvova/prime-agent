@@ -24,6 +24,8 @@
 mod api_help;
 mod attach;
 mod backend;
+#[cfg(feature = "chez")]
+pub mod bench;
 mod cell;
 #[cfg(feature = "chez")]
 mod chez;

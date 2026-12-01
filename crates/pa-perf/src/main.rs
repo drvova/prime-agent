@@ -1,11 +1,12 @@
-//! The `pa-perf` CLI: `corpus`, `bench`, `run`, `report`, `session-metrics`, `trials`, and
-//! `kernel-cells`.
+//! The `pa-perf` CLI: `corpus`, `bench`, `run`, `report`, `session-metrics`, `trials`,
+//! `kernel-cells`, and `kernel-bench`.
 
 use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
 use pa_perf::bench::{BenchOptions, RunOptions, Scenario};
 use pa_perf::corpus::{self, CacheMode, CorpusOptions, Profile};
+use pa_perf::kernel_bench::{Engine, Scenario as KernelScenario};
 use pa_perf::report::{self, Baseline};
 use pa_perf::trials::{self, Bootstrap, Prices, SessionTotals};
 
@@ -35,6 +36,10 @@ enum Command {
     /// Run saved sessions' `eval` cells on the Steel kernel and on Chez and
     /// report where they differ (the kernel's differential harness).
     KernelCells(KernelCellsArgs),
+    /// Measure the session kernel in this process on Steel and on Chez:
+    /// first cells, compute-heavy cells, and quiet sessions beside one that
+    /// allocates.
+    KernelBench(KernelBenchArgs),
     /// The child process that builds a generated corpus's agent database
     /// (`corpus` and `run` start it; not for direct use).
     #[command(name = corpus::IMPORT_COMMAND, hide = true)]
@@ -71,6 +76,31 @@ struct KernelCellsArgs {
     /// How many builtins each list of the summary shows.
     #[arg(long, default_value_t = 25)]
     limit: usize,
+}
+
+#[derive(clap::Args)]
+struct KernelBenchArgs {
+    /// The engines to measure.
+    #[arg(long, value_enum, num_args = 1.., default_values_t = [Engine::Steel, Engine::Chez])]
+    engine: Vec<Engine>,
+    /// The scenarios to run (every one when absent).
+    #[arg(long, value_enum, num_args = 1..)]
+    scenario: Vec<KernelScenario>,
+    /// Samples per first-eval scenario and per compute cell.
+    #[arg(long, default_value_t = 20)]
+    runs: usize,
+    /// Sessions in the multi-session scenario, the allocating one included.
+    #[arg(long, default_value_t = 8)]
+    sessions: usize,
+    /// Seconds each multi-session phase runs.
+    #[arg(long, default_value_t = 5.0)]
+    seconds: f64,
+    /// List cells the allocating session keeps live (each three numbers).
+    #[arg(long, default_value_t = 1_000_000)]
+    retained_cells: usize,
+    /// Where the JSON series are written (printed only as a table when absent).
+    #[arg(long)]
+    out: Option<PathBuf>,
 }
 
 #[derive(clap::Args)]
@@ -238,6 +268,7 @@ fn main() -> anyhow::Result<()> {
             print!("{}", report.summary(args.limit));
             Ok(())
         }
+        Command::KernelBench(args) => kernel_bench_command(args),
         Command::Trials(args) => {
             let prices: Prices = serde_json::from_str(&std::fs::read_to_string(&args.prices)?)?;
             let options = Bootstrap {
@@ -261,6 +292,38 @@ fn main() -> anyhow::Result<()> {
             Ok(())
         }
     }
+}
+
+fn kernel_bench_command(args: KernelBenchArgs) -> anyhow::Result<()> {
+    // Before anything starts a thread, as for `kernel-cells`.
+    pa_core::kernel::pin_scheme_home();
+    let scenarios = if args.scenario.is_empty() {
+        vec![
+            KernelScenario::FirstEval,
+            KernelScenario::WarmFirstEval,
+            KernelScenario::Compute,
+            KernelScenario::MultiSession,
+        ]
+    } else {
+        args.scenario
+    };
+    let options = pa_core::kernel::scheme::bench::Options {
+        engines: args.engine.into_iter().map(Into::into).collect(),
+        scenarios: scenarios.into_iter().map(Into::into).collect(),
+        runs: args.runs,
+        sessions: args.sessions,
+        window: std::time::Duration::from_secs_f64(args.seconds),
+        retained_cells: args.retained_cells,
+    };
+    let series = pa_core::kernel::scheme::bench::run(&options)?;
+    if let Some(path) = &args.out {
+        std::fs::write(path, serde_json::to_string_pretty(&series)?)?;
+    }
+    println!("{}", pa_core::kernel::scheme::bench::TABLE_HEADER);
+    for one in &series {
+        println!("{}", one.row());
+    }
+    Ok(())
 }
 
 fn corpus_command(args: CorpusArgs) -> anyhow::Result<()> {
