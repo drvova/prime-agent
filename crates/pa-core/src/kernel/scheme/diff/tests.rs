@@ -151,6 +151,34 @@ fn the_corpus_pins_steels_results_and_measures_chez_against_them() {
     );
 }
 
+/// A cell that shows its working directory shows `$CWD` whether it prints it
+/// or writes it as a string, which escapes its backslashes (Windows's
+/// separators; here, a directory named with one).
+#[cfg(unix)]
+#[test]
+fn the_working_directory_reads_as_cwd_printed_or_written() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("a\\b");
+    std::fs::create_dir(&dir).unwrap();
+    let runs = tokio::runtime::Runtime::new()
+        .unwrap()
+        .block_on(super::kernel::run(
+            &[r#"(display (session-info "cwd")) (session-info "cwd")"#.to_string()],
+            &dir,
+            super::SchemeEngine::Steel,
+        ))
+        .unwrap();
+    assert_eq!(
+        runs,
+        vec![CellRun {
+            result: Some("\"$CWD\"".to_string()),
+            output: "$CWD".to_string(),
+            error_output: String::new(),
+            error: None,
+        }]
+    );
+}
+
 /// A builtin is counted where code calls it: not in quoted data, not under
 /// a name the session defined itself.
 #[test]

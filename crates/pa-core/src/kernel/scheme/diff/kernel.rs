@@ -48,6 +48,8 @@ pub(in crate::kernel::scheme) async fn run(
     });
     let kernel = provisioner.ensure(None, None).await?;
     let cwd = dir.to_string_lossy().into_owned();
+    // As a written string shows it: Windows's separators escaped.
+    let written_cwd = cwd.replace('\\', "\\\\");
     let mut runs = Vec::with_capacity(cells.len());
     for code in cells {
         let result = kernel
@@ -73,8 +75,9 @@ pub(in crate::kernel::scheme) async fn run(
                 None => "the cell failed".to_string(),
             }),
         };
-        // The directory is new each run: a cell that shows it shows `$CWD`.
-        let unrooted = |text: String| text.replace(&cwd, "$CWD");
+        // The directory is new each run: a cell that shows it, as text or
+        // written as a string, shows `$CWD`.
+        let unrooted = |text: String| text.replace(&written_cwd, "$CWD").replace(&cwd, "$CWD");
         runs.push(
             CellRun {
                 result: result.result.map(unrooted),
