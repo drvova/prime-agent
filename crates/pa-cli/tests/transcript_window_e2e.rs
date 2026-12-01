@@ -341,22 +341,44 @@ async fn the_compaction_summary_renders_once_across_eviction_and_refetch() {
             );
         }
     }
-    // At the boundary the summary sits once between the last compacted turn and the
-    // first later one, on the way up and again on the way back down.
-    let boundary = |frame: &str| {
-        let before = frame.find(&format!("{} answer", marker(COMPACTED_AFTER_TURN)));
-        let summary = frame.find(SUMMARY_ROW);
-        let after = frame.find(&format!("{} question", marker(COMPACTED_AFTER_TURN + 1)));
-        matches!((before, summary, after), (Some(b), Some(s), Some(a)) if b < s && s < a)
-            && frame.matches(SUMMARY_ROW).count() == 1
+    // The summary sits once between the last compacted turn and the first later one, on the way
+    // up and again on the way back down. A page moves the window by its height less one row, so
+    // the summary shows in a single frame per pass and lands wherever that page's alignment puts
+    // it, which depends on when the older pages arrived: at a frame's edge one neighbour is
+    // outside the frame. Each frame showing the summary is checked against the turns it does
+    // show: the nearest one above is the last compacted turn and the nearest one below the first
+    // later one.
+    let placed = |frame: &str| {
+        let lines: Vec<&str> = frame.lines().collect();
+        let Some(at) = lines.iter().position(|line| line.contains(SUMMARY_ROW)) else {
+            return false;
+        };
+        let nearest = |line: &&str| turn_markers(line).first().copied();
+        let above = lines[..at].iter().rev().find_map(nearest);
+        let below = lines[at + 1..].iter().find_map(nearest);
+        frame.matches(SUMMARY_ROW).count() == 1
+            && (above.is_some() || below.is_some())
+            && above.is_none_or(|turn| turn == COMPACTED_AFTER_TURN)
+            && below.is_none_or(|turn| turn == COMPACTED_AFTER_TURN + 1)
     };
+    let shown: Vec<(usize, &String)> = frames
+        .iter()
+        .enumerate()
+        .filter(|(_, frame)| frame.contains(SUMMARY_ROW))
+        .collect();
+    for (index, frame) in &shown {
+        assert!(
+            placed(frame),
+            "frame {index} shows the summary out of place:\n{frame}"
+        );
+    }
     assert!(
-        frames[..highest].iter().any(|frame| boundary(frame)),
-        "the climb shows the summary once at its boundary"
+        shown.iter().any(|(index, _)| *index < highest),
+        "the climb passes the compaction summary"
     );
     assert!(
-        frames[highest..].iter().any(|frame| boundary(frame)),
-        "the descent shows the refetched summary once at its boundary: {}",
+        shown.iter().any(|(index, _)| *index > highest),
+        "the descent shows the refetched summary: {}",
         frames.last().map_or("", String::as_str)
     );
 }
