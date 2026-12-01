@@ -36,6 +36,12 @@
   ;; collection. Running cells stop at their next slice boundary.
   (define over-cap? #f)
 
+  ;; Set by a cell the heap cap stopped, before it asks for a collection: the next
+  ;; collect-request handler makes a full collection instead of the policy's. Only a thread
+  ;; running Scheme sets it, and the handler runs only while every active thread waits at the
+  ;; rendezvous, so the two never overlap.
+  (define full-collection-requested? #f)
+
   ;; The running cell's way out on this thread: a procedure taking the cell's (status . text)
   ;; that leaves the cell at once and never returns, or #f between cells.
   (define cell-exit (make-thread-parameter #f))
@@ -183,10 +189,15 @@
           (current-error-port errors)
           (current-input-port input)
           (print-graph graph)
+          ;; A cell the cap stopped asks for a full collection, which reclaims what it built
+          ;; and renews the verdict. It cannot collect itself: Chez refuses `collect` while
+          ;; another thread is active, and that raise would end the process. The collection
+          ;; is made by the collect-request handler at the rendezvous, where collecting with
+          ;; several threads active is allowed; `collect-rendezvous` returns once it is done.
           (if (fx= (car result) 3)
               (let ([before (bytes-allocated)])
-                (collect-major)
-                (set! over-cap? (heap-over-cap?))
+                (set! full-collection-requested? #t)
+                (collect-rendezvous)
                 (finish 3 (format "heap cap of ~a bytes exceeded (~a bytes allocated)"
                                   (heap-cap) before)))
               (finish (car result) (cdr result)))))))
@@ -198,23 +209,29 @@
       (collect-major-done (bytes-allocated g))))
 
   ;; Runs in whichever thread takes the collection, with the other threads paused, so it only
-  ;; records the heap cap's verdict; the running cells stop themselves. What it collects is
-  ;; the policy's (src/collection.rs): young generations at each trip, everything young into
-  ;; the oldest generation once the young ones are large, and the oldest generation only once
-  ;; it has grown, or when the heap is over the cap.
+  ;; records the heap cap's verdict; the running cells stop themselves. It is the only place
+  ;; the runtime collects: `collect` refuses to run while more than one thread is active
+  ;; anywhere else. What it collects is the policy's (src/collection.rs): young generations at
+  ;; each trip, everything young into the oldest generation once the young ones are large, and
+  ;; the oldest generation only once it has grown, or when the heap is over the cap; or
+  ;; everything, when a cell the cap stopped asked for it.
   (collect-maximum-generation (max-generation))
   (collect-trip-bytes (collect-trip))
   (collect-request-handler
     (lambda ()
-      (let* ([old (collect-maximum-generation)]
-             [young (let loop ([g 1] [n 0])
-                      (if (fx= g old) n (loop (fx+ g 1) (+ n (bytes-allocated g)))))]
-             [g (collect-young young (bytes-allocated old))])
-        (if (fx< g 0)
-            (collect (fx- old 1) old old)
-            (collect g 1 (fx+ g 1)))
-        (when (or (collect-major-due? (bytes-allocated old)) (heap-over-cap?))
-          (collect-major))
-        (set! over-cap? (heap-over-cap?)))))
+      (if full-collection-requested?
+          (begin
+            (set! full-collection-requested? #f)
+            (collect-major))
+          (let* ([old (collect-maximum-generation)]
+                 [young (let loop ([g 1] [n 0])
+                          (if (fx= g old) n (loop (fx+ g 1) (+ n (bytes-allocated g)))))]
+                 [g (collect-young young (bytes-allocated old))])
+            (if (fx< g 0)
+                (collect (fx- old 1) old old)
+                (collect g 1 (fx+ g 1)))
+            (when (or (collect-major-due? (bytes-allocated old)) (heap-over-cap?))
+              (collect-major))))
+      (set! over-cap? (heap-over-cap?))))
 
   (vector make-sandbox run-cell clear-sandbox))
