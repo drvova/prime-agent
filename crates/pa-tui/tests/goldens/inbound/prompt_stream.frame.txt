@@ -12,7 +12,7 @@
   hello                                                                                      ##:##
 
 
- • Thought · ~9 tokens
+ ▸ Thinking · ~9 tokens
 
  Hello! I stream this answer in small pieces so the client sees several message updates before the
  turn ends.

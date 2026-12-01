@@ -317,6 +317,11 @@ impl AgentView {
         // resolve drops the sentinels.
         self.click
             .record_image_cells(crate::inline_image::image_cells(&window_rows));
+        // The collapsible blocks' header rows are click targets too (their markers paint as
+        // nothing).
+        self.click
+            .record_fold_rows(crate::fold::marks(&window_rows));
+        crate::fold::strip_rows(&mut window_rows);
         let window_images = crate::inline_image::resolve_rows(
             &mut window_rows,
             image_protocol,
@@ -344,7 +349,10 @@ impl AgentView {
         // revalidated against THIS frame's click surface.
         if let Some((row, col)) = self.hover_pos {
             match self.click_target_at(row, col) {
-                Some(click::ClickAction::ToggleCardExpansion(_)) => {
+                Some(
+                    click::ClickAction::ToggleCardExpansion(_)
+                    | click::ClickAction::ToggleBlock(..),
+                ) => {
                     if let Some(line) = frame.get_mut(row) {
                         apply_hover_affordance(line, &self.theme);
                     }

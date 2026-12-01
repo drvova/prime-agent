@@ -1276,6 +1276,20 @@ const TUI_TODOS_AND_QUESTIONS: EventRule = EventRule {
     ],
 };
 
+/// One interactive run opened or closed transcript blocks with a click (v2), emitted at the
+/// run's exit when any count is nonzero: a tool card's output, an assistant thinking block, a
+/// cell card's edit diffs. Standalone because `tui exit` sits at the backend's 128-key cap.
+/// Counts only: never a block's content.
+const TUI_BLOCKS_TOGGLED: EventRule = EventRule {
+    name: "tui blocks toggled",
+    since: 2,
+    properties: &[
+        ("card_toggle_count", required(count())),
+        ("thinking_toggle_count", required(count())),
+        ("diff_toggle_count", required(count())),
+    ],
+};
+
 /// One `/usage` page run ended (v2): how each half landed (the quota cards and the local spend
 /// history), the card count, whether the details view opened, the refreshes, and the tray's
 /// rate-limit reset chips shown since the last close. Standalone
@@ -1963,6 +1977,7 @@ pub fn catalog() -> Vec<&'static EventRule> {
         &TUI_MODEL_PICKER_CLOSED,
         &TUI_INLINE_IMAGES_RENDERED,
         &TUI_TODOS_AND_QUESTIONS,
+        &TUI_BLOCKS_TOGGLED,
         &AGENT_SESSIONS_IMPORTED,
         &transcript_store::AGENT_TRANSCRIPTS_IMPORTED,
         &transcript_store::AGENT_SESSIONS_EXPORTED,

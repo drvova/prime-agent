@@ -102,10 +102,12 @@ impl AgentView {
             return None;
         }
         let detail = self.entry_detail(index);
+        let thinking_flips = self.thinking_flips(index);
         if let Some(slot) = self.streaming_rows.borrow().as_ref() {
             if slot.index == index
                 && slot.width == width
                 && slot.detail == detail
+                && slot.thinking_flips == thinking_flips
                 && slot.spacing == spacing
                 && slot.preceded_by_tool == preceded_by_tool
                 && slot.message == **message
@@ -124,6 +126,7 @@ impl AgentView {
             index,
             width,
             detail,
+            thinking_flips,
             spacing,
             preceded_by_tool,
             message: (**message).clone(),
@@ -261,6 +264,7 @@ impl AgentView {
                     render_assistant_with_style(
                         message,
                         detail,
+                        &self.thinking_flips(index),
                         &self.theme,
                         &md,
                         width,
@@ -273,6 +277,7 @@ impl AgentView {
                     render_assistant_with_style(
                         message,
                         detail,
+                        &self.thinking_flips(index),
                         &self.theme,
                         &md,
                         width,
@@ -293,6 +298,7 @@ impl AgentView {
                     self.pulse_frame,
                     detail,
                     self.detail,
+                    self.diff_level(index),
                     &self.theme,
                     width,
                     self.show_images,

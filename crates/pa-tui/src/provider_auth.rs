@@ -1448,6 +1448,13 @@ mod tests {
             Box::pin(std::future::ready(()))
         }
 
+        fn blocks_toggled(
+            &self,
+            _counts: crate::interactive::BlockToggleCounts,
+        ) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+            Box::pin(std::future::ready(()))
+        }
+
         fn todos_and_questions(
             &self,
             _counts: TodoQuestionCounts,

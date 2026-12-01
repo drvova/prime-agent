@@ -2097,6 +2097,7 @@ async fn run_interactive_surface(
             viewer_opened: session.image_viewer_opens,
         };
         let todo_question_counts = session.todo_question_counts;
+        let block_toggles = session.block_toggles;
         let exit_event = async move {
             let () = telemetry
                 .client_exit(exit_reason, turn_active_at_exit)
@@ -2106,6 +2107,9 @@ async fn run_interactive_surface(
             }
             if todo_question_counts.any() {
                 let () = telemetry.todos_and_questions(todo_question_counts).await;
+            }
+            if block_toggles.any() {
+                let () = telemetry.blocks_toggled(block_toggles).await;
             }
         };
         if session.open_agents_view {

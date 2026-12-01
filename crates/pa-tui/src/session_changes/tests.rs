@@ -292,6 +292,7 @@ fn enter_shows_the_files_diff_through_the_card_renderer() {
         ],
         /*has_code*/ false,
         /*expanded*/ true,
+        crate::tool_card::ipython::diffs::SummaryMark::Tree,
         &theme,
         80,
     );
@@ -327,6 +328,7 @@ fn a_cut_diff_counts_the_lines_it_left_out_on_the_card_and_in_the_panel() {
         &[json!({ "path": "/w/big.rs", "diff": cut })],
         /*has_code*/ false,
         /*expanded*/ true,
+        crate::tool_card::ipython::diffs::SummaryMark::Tree,
         &theme,
         40,
     );

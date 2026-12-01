@@ -29,9 +29,12 @@ fn cell(code: &str, details: Value) -> ToolCallCard {
 
 /// The card's rows as text, trailing padding dropped.
 fn rows(card: &ToolCallCard, detail: Detail, width: usize) -> Vec<String> {
-    crate::tool_card::render_tool_card(card, 0, detail, detail, &theme(), width, true)
+    crate::tool_card::render_tool_card(card, 0, detail, detail, detail, &theme(), width, true)
         .iter()
         .map(|row| {
+            // The view drops a block header's click marker before the rows paint.
+            let mut row = row.clone();
+            crate::fold::strip(&mut row);
             let text: String = row.iter().map(|span| span.content.as_str()).collect();
             text.trim_end().to_string()
         })
@@ -122,7 +125,7 @@ fn a_value_the_card_already_shows_is_not_printed_again() {
                 " \u{2713} scheme \u{b7} edit src/app.rs \u{b7} \u{2191} 1 lines \u{b7} 5ms".to_string(),
                 " \u{2570}\u{2500} (edit \"src/app.rs\" \"x = 1\" \"x = 2\")".to_string(),
                 String::new(),
-                "    \u{2570}\u{2500} /work/src/app.rs +1 -1".to_string(),
+                "    \u{25be} /work/src/app.rs +1 -1".to_string(),
                 "  10 - x = 1".to_string(),
                 "  10 + x = 2".to_string(),
             ],
@@ -213,14 +216,14 @@ fn a_diff_shows_whitespace_and_line_ending_changes() {
     assert_eq!(
         rows(&card, Detail::Details, 40)[1..],
         [
-            "    \u{2570}\u{2500} notes.txt +2 -2",
+            "    \u{25be} notes.txt +2 -2",
             "  1   title",
             "  2 - body\u{240d}",
             "  2 + body",
             "  \u{22ee}",
             "  7 - done\u{b7}\u{2192}",
             "  7 + done",
-            "    \u{2570}\u{2500} same.txt +0 -0",
+            "    \u{25be} same.txt +0 -0",
         ]
     );
 }
@@ -328,15 +331,15 @@ proptest! {
             }),
             ..cell(&code, Value::Null)
         };
-        let painted = crate::tool_card::render_tool_card(&card, 1, detail, detail, &theme, width, true);
+        let painted = crate::tool_card::render_tool_card(&card, 1, detail, detail, detail, &theme, width, true);
         let widest = painted.iter().map(|row| crate::width::line_width(row)).max().unwrap_or(0);
         prop_assert!(widest <= width, "a row is {widest} columns in a {width}-column terminal");
         prop_assert_eq!(
-            crate::tool_card::count_tool_card(&card, 1, detail, detail, &theme, width, true),
+            crate::tool_card::count_tool_card(&card, 1, detail, detail, detail, &theme, width, true),
             painted.len()
         );
         prop_assert_eq!(
-            crate::tool_card::render_tool_card(&card, 1, detail, detail, &theme, width, true),
+            crate::tool_card::render_tool_card(&card, 1, detail, detail, detail, &theme, width, true),
             painted
         );
     }
