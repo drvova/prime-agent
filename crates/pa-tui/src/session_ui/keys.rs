@@ -848,21 +848,23 @@ impl SessionUi {
                 self.clear_ctrl_c_hint();
                 return Ok(());
             }
-            // Ctrl+C on an idle draft clears it (recallable with Up) instead of arming the exit,
-            // so a double press never quits with typed text in the composer. While work runs it
-            // only interrupts and keeps the draft (the press is about the work, not the text). A
-            // queue browse keeps its edit: the browsed text is a queued message, not a draft.
-            let work_running = self.turn_active
-                || view.compaction.is_some()
-                || self.user_bash_running
-                || self.active_side_question_id.is_some();
+            // Ctrl+C on a draft clears it (recallable with Up) and does nothing else, whether or
+            // not work runs: the text goes first, so a press never interrupts a turn or quits
+            // with typed text in the composer. The next press, on the empty composer, interrupts
+            // and arms the exit. A queue browse keeps its edit: the browsed text is a queued
+            // message, not a draft.
             let clears_draft = !interrupt
-                && !work_running
                 && !view.editor.get_text().is_empty()
                 && !self.queue_selection.is_browsing();
+            if clears_draft {
+                self.cleared_draft = Some(view.editor.clear_into_history());
+                self.clear_ctrl_c_hint();
+                self.dirty = true;
+                return Ok(());
+            }
             // A second press inside the hint window shuts down unconditionally —
             // no turn wait, no abort wait.
-            if self.ctrl_c_hint_visible() && !interrupt && !clears_draft {
+            if self.ctrl_c_hint_visible() && !interrupt {
                 self.exit_reason = "ctrl_c_twice";
                 *running = false;
                 return Ok(());
@@ -888,12 +890,7 @@ impl SessionUi {
                 });
             }
             self.interrupt_running_work(view);
-            if clears_draft {
-                self.cleared_draft = Some(view.editor.clear_into_history());
-                self.clear_ctrl_c_hint();
-            } else {
-                self.show_ctrl_c_hint();
-            }
+            self.show_ctrl_c_hint();
             self.dirty = true;
             return Ok(());
         }

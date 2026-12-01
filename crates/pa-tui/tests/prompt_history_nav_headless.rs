@@ -233,10 +233,11 @@ fn ctrl_c_clears_the_draft_and_up_recalls_it_before_the_history() {
     );
 }
 
-/// While a turn runs, Ctrl+C on a draft only interrupts: the draft stays in the composer and the
-/// exit hint arms, as before drafts were recallable.
+/// While a turn runs, Ctrl+C on a draft clears the draft and nothing else: no interrupt, so no
+/// exit hint arms while the next text is typed and cleared. Only the press on the empty composer
+/// interrupts the turn and arms the hint.
 #[test]
-fn ctrl_c_during_a_running_turn_interrupts_and_keeps_the_draft() {
+fn ctrl_c_during_a_running_turn_clears_the_draft_before_it_interrupts() {
     let steps = vec![
         HeadlessStep::Type(HOLD_PROMPT.to_string()),
         HeadlessStep::Key(enter()),
@@ -244,17 +245,28 @@ fn ctrl_c_during_a_running_turn_interrupts_and_keeps_the_draft() {
         HeadlessStep::Type("my unsent draft".to_string()),
         wait_render("my unsent draft"),
         HeadlessStep::Key(ctrl_c()),
+        wait_gone("my unsent draft"),
+        HeadlessStep::Type("typed after".to_string()),
+        wait_render("typed after"),
+        HeadlessStep::Key(ctrl_c()),
+        wait_gone("typed after"),
+        HeadlessStep::Key(ctrl_c()),
         wait_render("again to exit"),
     ];
     let frames = run_plan(steps);
     assert_no_barrier_timeouts(&frames);
-    let hinted = frames
+    let last_text = frames
         .iter()
-        .find(|frame| frame.contains("again to exit"))
-        .expect("the interrupt arms the exit hint");
+        .rposition(|frame| frame.contains("typed after"))
+        .expect("the second draft rendered");
+    let first_hint = frames
+        .iter()
+        .position(|frame| frame.contains("again to exit"))
+        .expect("the press on the empty composer arms the exit hint");
     assert!(
-        hinted.contains("my unsent draft"),
-        "the interrupt keeps the draft:\n{hinted}"
+        first_hint > last_text,
+        "no exit hint armed until the drafts were cleared:\n{}",
+        frames[first_hint]
     );
 }
 
