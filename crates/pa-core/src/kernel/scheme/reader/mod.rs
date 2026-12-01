@@ -30,7 +30,6 @@ use std::fmt;
 
 pub(crate) use datum::{Datum, DatumKind, ReadAs, Span, SyntaxWord};
 // Read by the Chez front end only (`kernel::scheme::chez`).
-#[cfg(feature = "chez")]
 pub(crate) use datum::Prefix;
 pub(crate) use parser::read;
 

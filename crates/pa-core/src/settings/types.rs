@@ -520,11 +520,10 @@ pub struct Settings {
     /// the process starts. Only global settings select it.
     pub transcript_store: Option<String>,
     /// The engine a session's Scheme kernel runs on: `"chez"` (embedded Chez
-    /// Scheme) or `"steel"` (kept for one release). Unset, it is Chez in a
-    /// build that has it and Steel otherwise (macOS), with no notice. Read as
-    /// each session starts, so a change applies to the sessions started after
-    /// it. A value this build does not know, or `"chez"` in a build without
-    /// Chez, runs on Steel and says so once in the process's log. Only global
+    /// Scheme) or `"steel"` (kept for one release). Unset, it is Chez,
+    /// with no notice. Read as each session starts, so a change applies to the
+    /// sessions started after it. A value this build does not know runs on
+    /// Steel and says so once in the process's log. Only global
     /// settings select it.
     pub kernel_backend: Option<String>,
     /// The daemon an earlier release started (`"supervisor"`: the old

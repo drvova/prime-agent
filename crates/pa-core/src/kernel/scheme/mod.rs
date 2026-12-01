@@ -24,15 +24,12 @@
 mod api_help;
 mod attach;
 mod backend;
-#[cfg(feature = "chez")]
 pub mod bench;
 mod cell;
-#[cfg(feature = "chez")]
 mod chez;
 mod confinement;
 mod contracts;
 mod deprecated;
-#[cfg(feature = "chez")]
 pub mod diff;
 mod engine;
 mod factory;
@@ -299,7 +296,6 @@ pub fn keep_spare_scheme_kernels(target: usize, engine: SchemeEngine) {
 #[must_use]
 pub fn spare_scheme_kernels() -> usize {
     let spares = steel_spares();
-    #[cfg(feature = "chez")]
     let spares = spares + chez::kernel::spares();
     spares
 }
@@ -316,7 +312,6 @@ fn steel_spares() -> usize {
 pub fn prewarm_scheme_kernel(engine: SchemeEngine) {
     match engine {
         SchemeEngine::Steel => prewarm_steel(),
-        #[cfg(feature = "chez")]
         SchemeEngine::Chez => chez::kernel::prewarm(),
     }
 }
@@ -440,26 +435,19 @@ pub struct SchemeKernelOptions {
 /// The engine a session's Scheme kernel runs on, as the global
 /// `kernelBackend` setting selects it ([`SchemeEngine::from_settings`]).
 /// Both load the same kernel sources and bind the same primitives; a cell
-/// sees the same functions and results on each. The default is Chez in a
-/// build that has it, Steel otherwise.
+/// sees the same functions and results on each. The default is Chez.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SchemeEngine {
-    /// Steel, kept for one release behind `"kernelBackend": "steel"`, and
-    /// the only engine of a build without the `chez` feature.
+    /// Steel, kept for one release behind `"kernelBackend": "steel"`.
     Steel,
     /// Embedded Chez Scheme (`pa-chez`) under the Steel-compatibility
     /// prelude, one long-lived thread per session.
-    #[cfg(feature = "chez")]
     Chez,
 }
 
 impl Default for SchemeEngine {
     fn default() -> Self {
-        #[cfg(feature = "chez")]
-        let engine = SchemeEngine::Chez;
-        #[cfg(not(feature = "chez"))]
-        let engine = SchemeEngine::Steel;
-        engine
+        SchemeEngine::Chez
     }
 }
 
@@ -809,7 +797,6 @@ impl KernelProvisioner for SchemeKernelProvisioner {
                 .await
                 .map_err(|error| anyhow!("the Scheme kernel's start thread failed: {error}"))
                 .and_then(std::convert::identity),
-                #[cfg(feature = "chez")]
                 SchemeEngine::Chez => chez::kernel::start(move |engine| build(engine, inputs))
                     .await
                     .map(|(built, kernel)| built.into_session(engine::Backend::Chez(kernel))),
@@ -1409,7 +1396,6 @@ mod tests {
 
     /// A daemon's boot keeps spares of the engine the setting selects, so a
     /// Chez session's first cell takes a built engine.
-    #[cfg(feature = "chez")]
     #[test]
     fn a_daemon_keeps_spares_of_the_selected_engine() {
         keep_spare_scheme_kernels(1, SchemeEngine::Chez);

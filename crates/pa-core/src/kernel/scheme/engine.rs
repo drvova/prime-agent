@@ -1,5 +1,5 @@
 //! The engine a session's kernel is built on, as the kernel's build sees it:
-//! Steel's ([`steel`]) or, with the `chez` feature, embedded Chez
+//! Steel's ([`steel`]) or embedded Chez
 //! (`super::chez::kernel`).
 //!
 //! The kernel's Rust functions are written once, as [`Primitive`]s: their
@@ -17,7 +17,7 @@
 pub(super) mod steel;
 
 /// A test of the kernel's behavior, run on each engine a build has: Steel,
-/// and Chez with the `chez` feature. `engine` names the engine the test's
+/// and Chez. `engine` names the engine the test's
 /// kernel is built on (`SchemeKernelOptions::engine`,
 /// `SchemeKernelProvisioner::new_on`).
 #[cfg(test)]
@@ -34,7 +34,6 @@ macro_rules! on_each_engine {
                 checked($crate::kernel::scheme::SchemeEngine::Steel).await;
             }
 
-            #[cfg(feature = "chez")]
             #[tokio::test(flavor = "multi_thread")]
             async fn on_chez() {
                 checked($crate::kernel::scheme::SchemeEngine::Chez).await;
@@ -53,7 +52,6 @@ macro_rules! on_each_engine {
                 checked($crate::kernel::scheme::SchemeEngine::Steel);
             }
 
-            #[cfg(feature = "chez")]
             #[test]
             fn on_chez() {
                 checked($crate::kernel::scheme::SchemeEngine::Chez);
@@ -65,7 +63,6 @@ macro_rules! on_each_engine {
 pub(crate) use on_each_engine;
 
 use std::sync::Arc;
-#[cfg(feature = "chez")]
 use std::sync::{Mutex, PoisonError};
 
 use serde_json::Value;
@@ -192,7 +189,6 @@ pub(super) enum Interrupter {
     Steel(Vec<::steel::steel_vm::ThreadStateController>),
     /// The stop request of what the Chez session runs now, or runs next: a
     /// run takes the token in the slot and leaves a fresh one behind.
-    #[cfg(feature = "chez")]
     Chez(Arc<Mutex<pa_chez::CancelToken>>),
 }
 
@@ -215,7 +211,6 @@ impl Interrupter {
                 }
                 thread.unpark();
             }
-            #[cfg(feature = "chez")]
             Interrupter::Chez(next) => next.lock().unwrap_or_else(PoisonError::into_inner).cancel(),
         }
     }
@@ -228,7 +223,6 @@ impl Interrupter {
                     controller.resume();
                 }
             }
-            #[cfg(feature = "chez")]
             Interrupter::Chez(next) => {
                 *next.lock().unwrap_or_else(PoisonError::into_inner) = pa_chez::CancelToken::new();
             }
@@ -318,7 +312,6 @@ pub(super) enum Backend {
         own_globals: std::collections::HashSet<String>,
     },
     /// A Chez session, whose cells run on its own long-lived thread.
-    #[cfg(feature = "chez")]
     Chez(super::chez::kernel::ChezKernel),
 }
 
@@ -351,7 +344,6 @@ impl Backend {
                     Err(error) => Err(format!("the cell's thread could not start: {error}")),
                 }
             }),
-            #[cfg(feature = "chez")]
             Backend::Chez(kernel) => kernel.run(job),
         }
     }
@@ -375,7 +367,6 @@ impl Backend {
                 names.sort();
                 Some(names)
             }
-            #[cfg(feature = "chez")]
             Backend::Chez(kernel) => kernel.defined_names(),
         }
     }

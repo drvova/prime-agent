@@ -1,12 +1,11 @@
 //! The `kernelBackend` global setting: which engine a session's kernel is
 //! built on ([`SchemeEngine`]).
 //!
-//! Unset, it is the build's default engine ([`SchemeEngine::default`]): Chez
-//! where the build has it, Steel otherwise, without a notice (nothing was
-//! asked for). `"steel"` stays selectable for one release. Compatibility
-//! over refusal: a value this build does not know, or `"chez"` in a build
-//! without the Chez engine, loads and runs on Steel, and the process's log
-//! says so once (the daemon's log is its standard error).
+//! Unset, it is Chez ([`SchemeEngine::default`]), without a notice (nothing
+//! was asked for). `"steel"` stays selectable for one release.
+//! Compatibility over refusal: a value this build does not know loads and
+//! runs on Steel, and the process's log says so once (the daemon's log is its
+//! standard error).
 
 use std::sync::Once;
 
@@ -17,9 +16,6 @@ use super::SchemeEngine;
 enum Fallback {
     /// The value names no engine.
     Unknown(String),
-    /// The value names Chez, which this build does not have.
-    #[cfg(not(feature = "chez"))]
-    ChezNotBuilt,
 }
 
 impl SchemeEngine {
@@ -39,16 +35,6 @@ impl SchemeEngine {
                     );
                 });
             }
-            #[cfg(not(feature = "chez"))]
-            Some(Fallback::ChezNotBuilt) => {
-                static NOT_BUILT: Once = Once::new();
-                NOT_BUILT.call_once(|| {
-                    eprintln!(
-                        "kernel backend: \"kernelBackend\": \"chez\" is not available in this \
-                         build; using steel"
-                    );
-                });
-            }
             None => {}
         }
         engine
@@ -59,7 +45,6 @@ impl SchemeEngine {
     pub fn name(self) -> &'static str {
         match self {
             SchemeEngine::Steel => "steel",
-            #[cfg(feature = "chez")]
             SchemeEngine::Chez => "chez",
         }
     }
@@ -70,10 +55,7 @@ fn resolve(setting: Option<&str>) -> (SchemeEngine, Option<Fallback>) {
     match setting.map(str::trim) {
         None | Some("") => (SchemeEngine::default(), None),
         Some("steel") => (SchemeEngine::Steel, None),
-        #[cfg(feature = "chez")]
         Some("chez") => (SchemeEngine::Chez, None),
-        #[cfg(not(feature = "chez"))]
-        Some("chez") => (SchemeEngine::Steel, Some(Fallback::ChezNotBuilt)),
         Some(other) => (
             SchemeEngine::Steel,
             Some(Fallback::Unknown(other.to_string())),
@@ -85,16 +67,9 @@ fn resolve(setting: Option<&str>) -> (SchemeEngine, Option<Fallback>) {
 mod tests {
     use super::*;
 
-    #[cfg(feature = "chez")]
     #[test]
     fn unset_selects_chez() {
         assert_eq!(resolve(None), (SchemeEngine::Chez, None));
-    }
-
-    #[cfg(not(feature = "chez"))]
-    #[test]
-    fn unset_without_the_engine_selects_steel_quietly() {
-        assert_eq!(resolve(None), (SchemeEngine::Steel, None));
     }
 
     #[test]
@@ -102,19 +77,9 @@ mod tests {
         assert_eq!(resolve(Some("steel")), (SchemeEngine::Steel, None));
     }
 
-    #[cfg(feature = "chez")]
     #[test]
     fn chez_selects_chez() {
         assert_eq!(resolve(Some("chez")), (SchemeEngine::Chez, None));
-    }
-
-    #[cfg(not(feature = "chez"))]
-    #[test]
-    fn chez_without_the_engine_falls_back_to_steel() {
-        assert_eq!(
-            resolve(Some("chez")),
-            (SchemeEngine::Steel, Some(Fallback::ChezNotBuilt))
-        );
     }
 
     #[test]

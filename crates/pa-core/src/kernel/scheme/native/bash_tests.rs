@@ -22,8 +22,7 @@ use crate::tools::kernel_cell::{
 };
 
 /// A behaviour both shells share is tested on each of them: a shell
-/// process per command, and the built-in shell; each on Steel and, with the
-/// `chez` feature, on Chez.
+/// process per command, and the built-in shell; each on Steel and on Chez.
 macro_rules! on_each_shell {
     ($(#[$doc:meta])* async fn $name:ident($shell:ident, $engine:ident) $body:block) => {
         mod $name {
@@ -42,13 +41,11 @@ macro_rules! on_each_shell {
                 checked(KernelShell::BuiltIn, SchemeEngine::Steel).await;
             }
 
-            #[cfg(feature = "chez")]
             #[tokio::test(flavor = "multi_thread")]
             async fn on_chez_with_a_shell_process() {
                 checked(KernelShell::System, SchemeEngine::Chez).await;
             }
 
-            #[cfg(feature = "chez")]
             #[tokio::test(flavor = "multi_thread")]
             async fn on_chez_with_the_built_in_shell() {
                 checked(KernelShell::BuiltIn, SchemeEngine::Chez).await;
@@ -72,13 +69,11 @@ macro_rules! on_each_shell {
                 checked(KernelShell::BuiltIn, SchemeEngine::Steel);
             }
 
-            #[cfg(feature = "chez")]
             #[test]
             fn on_chez_with_a_shell_process() {
                 checked(KernelShell::System, SchemeEngine::Chez);
             }
 
-            #[cfg(feature = "chez")]
             #[test]
             fn on_chez_with_the_built_in_shell() {
                 checked(KernelShell::BuiltIn, SchemeEngine::Chez);

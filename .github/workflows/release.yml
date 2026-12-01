@@ -183,8 +183,8 @@ jobs:
           # baseline changes (same protocol as the image digest below).
           key: ${{ matrix.target }}-glibc235
       # pa-chez's build script builds Chez Scheme into this cache when the
-      # entry is missing (about 5 minutes). Both Linux binaries link Chez
-      # (pa-cli's target-gated `chez` feature); the glibc235 baseline keeps
+      # entry is missing (about 5 minutes). Every binary links Chez, the
+      # kernel's engine; the glibc235 baseline keeps
       # it apart from ci.yml's ubuntu-24.04 builds and shares it with
       # ci.yml's chez-release-linux, which builds in this container.
       - name: Restore the Chez Scheme build (pa-chez)
@@ -376,11 +376,28 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
           key: ${{ matrix.target }}
+      # pa-chez's build script builds Chez Scheme into this cache when the
+      # entry is missing (several minutes; the x86_64 leg's is a `--cross`
+      # build, its boot files made through a host build of boot/pb). Both
+      # macOS binaries link Chez, the kernel's engine. No baseline: the
+      # entry is the one ci.yml's chez-targets macOS legs save for the same
+      # target.
+      - name: Restore the Chez Scheme build (pa-chez)
+        id: chez
+        uses: ./.github/actions/restore-chez-build
+        with:
+          target: ${{ matrix.target }}
       # Only the shipped binary links here: the job packages `prime-agent`
       # alone, so any other workspace [[bin]] would be a second thin-LTO link
       # with no consumer (~26% of the build step, measured).
       - name: Build (release, locked)
         run: cargo build --release --locked --target ${{ matrix.target }} -j 4 -p pa-cli --bin prime-agent
+      - name: Save the Chez Scheme build (pa-chez)
+        if: github.event_name == 'push' && steps.chez.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ steps.chez.outputs.path }}
+          key: ${{ steps.chez.outputs.key }}
       # The aarch64 leg livechecks natively; the x86_64 leg,
       # cross-compiled on the Apple-silicon pool, livechecks under
       # Rosetta 2 — the runtime install-rust.sh gives the x64 payload on
@@ -490,8 +507,8 @@ jobs:
         shell: bash
         run: echo "PY=$(command -v python3 || command -v python)" >> "$GITHUB_ENV"
       # pa-chez's build script builds Chez Scheme into this cache when the
-      # entry is missing (about 5 minutes): the binary links Chez (pa-cli's
-      # target-gated `chez` feature), built `/MD` like the rest of the link
+      # entry is missing (about 5 minutes): the binary links Chez, the
+      # kernel's engine, built `/MD` like the rest of the link
       # (the dynamic C runtime below). No baseline: this is the entry
       # ci.yml's `/MD` chez-targets leg saves, never its `+crt-static` leg's
       # `/MT` one.
