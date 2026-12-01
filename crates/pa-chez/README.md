@@ -4,7 +4,7 @@ Chez Scheme 10.4.1 embedded in-process: the one crate that owns the unsafe FFI t
 unmodified Chez (`vendor/chez-scheme`, see its `UPSTREAM.md`) is built by `build.rs`, linked
 statically, and booted from boot files embedded in the binary. A leaf crate: no workspace
 dependencies. pa-core's kernel front end (`kernel::scheme::chez`) and its differential harness
-(`kernel::scheme::diff`) use it; the `eval` kernel itself moves onto it in a later phase.
+(`kernel::scheme::diff`) use it; it is the `eval` kernel's default engine where the binary links it.
 
 ## Scope
 
@@ -95,8 +95,9 @@ symbol gate. The test shards run pa-core's unit tests without the `chez` feature
 enables only pa-core's own), so pa-core's Chez kernel tests run in `chez-targets` alone. Verified
 means those jobs' legs for the target have passed in a real run. The `prime-agent` binary links
 Chez only where it is verified: pa-cli enables pa-core's `chez` feature by target
-(`crates/pa-cli/Cargo.toml`: x86_64 and aarch64 Linux, Windows MSVC), and elsewhere the
-`kernelBackend` setting's `"chez"` runs on Steel with a notice. Both macOS routes stay out until
+(`crates/pa-cli/Cargo.toml`: x86_64 and aarch64 Linux, Windows MSVC), where it is the default
+kernel engine; elsewhere the kernel runs on Steel, and the `kernelBackend` setting's `"chez"` runs
+on Steel with a notice. Both macOS routes stay out until
 their legs run (the release builds them on an arm64 runner, x86_64 as a `--cross` build, which
 makes its boot files through a host build of `boot/pb`); windows-gnu is only type-checked.
 

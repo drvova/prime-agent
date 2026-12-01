@@ -1,10 +1,12 @@
 //! The `kernelBackend` global setting: which engine a session's kernel is
 //! built on ([`SchemeEngine`]).
 //!
-//! Compatibility over refusal: a value this build does not know, or
-//! `"chez"` in a build without the Chez engine, loads and runs on Steel,
-//! and the process's log says so once (the daemon's log is its standard
-//! error).
+//! Unset, it is the build's default engine ([`SchemeEngine::default`]): Chez
+//! where the build has it, Steel otherwise, without a notice (nothing was
+//! asked for). `"steel"` stays selectable for one release. Compatibility
+//! over refusal: a value this build does not know, or `"chez"` in a build
+//! without the Chez engine, loads and runs on Steel, and the process's log
+//! says so once (the daemon's log is its standard error).
 
 use std::sync::Once;
 
@@ -21,9 +23,9 @@ enum Fallback {
 }
 
 impl SchemeEngine {
-    /// The engine the global settings' `kernelBackend` selects, Steel when
-    /// it is unset. A value that cannot be honoured is Steel too, with a
-    /// one-time notice.
+    /// The engine the global settings' `kernelBackend` selects, the build's
+    /// default when it is unset. A value that cannot be honoured is Steel,
+    /// with a one-time notice.
     #[must_use]
     pub fn from_settings(settings: &crate::settings::SettingsManager) -> Self {
         let (engine, fallback) = resolve(settings.global_settings().kernel_backend.as_deref());
@@ -66,7 +68,8 @@ impl SchemeEngine {
 /// The engine `setting` selects, and why it is not the one named.
 fn resolve(setting: Option<&str>) -> (SchemeEngine, Option<Fallback>) {
     match setting.map(str::trim) {
-        None | Some("" | "steel") => (SchemeEngine::Steel, None),
+        None | Some("") => (SchemeEngine::default(), None),
+        Some("steel") => (SchemeEngine::Steel, None),
         #[cfg(feature = "chez")]
         Some("chez") => (SchemeEngine::Chez, None),
         #[cfg(not(feature = "chez"))]
@@ -82,9 +85,21 @@ fn resolve(setting: Option<&str>) -> (SchemeEngine, Option<Fallback>) {
 mod tests {
     use super::*;
 
+    #[cfg(feature = "chez")]
     #[test]
-    fn unset_selects_steel() {
+    fn unset_selects_chez() {
+        assert_eq!(resolve(None), (SchemeEngine::Chez, None));
+    }
+
+    #[cfg(not(feature = "chez"))]
+    #[test]
+    fn unset_without_the_engine_selects_steel_quietly() {
         assert_eq!(resolve(None), (SchemeEngine::Steel, None));
+    }
+
+    #[test]
+    fn steel_selects_steel() {
+        assert_eq!(resolve(Some("steel")), (SchemeEngine::Steel, None));
     }
 
     #[cfg(feature = "chez")]

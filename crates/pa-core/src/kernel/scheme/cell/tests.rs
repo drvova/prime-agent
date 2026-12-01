@@ -492,7 +492,7 @@ async fn a_stop_wakes_a_cell_whose_thread_is_parked() {
             async move { Ok(json!({})) }
         }),
     );
-    let kernel = SchemeKernelProvisioner::new(handlers, "/")
+    let kernel = SchemeKernelProvisioner::new_on(SchemeEngine::Steel, handlers, "/")
         .ensure(None, None)
         .await
         .unwrap();
@@ -1084,10 +1084,11 @@ async fn output_printed_past_what_a_cell_keeps_is_named_after_its_preview(engine
 /// (`diff/corpus/accepted.jsonl`, `divergence/redefinition`).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_kept_closure_keeps_calling_what_it_was_compiled_against() {
-    let kernel = SchemeKernelProvisioner::new(HostRequestHandlers::new(), "/")
-        .ensure(None, None)
-        .await
-        .unwrap();
+    let kernel =
+        SchemeKernelProvisioner::new_on(SchemeEngine::Steel, HostRequestHandlers::new(), "/")
+            .ensure(None, None)
+            .await
+            .unwrap();
     // The padding keeps `inner` from being inlined, so `outer` calls it
     // through its global slot.
     let padding = "(set! sink (+ sink 1)) ".repeat(40);
@@ -1117,20 +1118,21 @@ async fn a_kept_closure_keeps_calling_what_it_was_compiled_against() {
     assert_eq!(wrong, Vec::new());
 }
 
-/// What the reference tells the model about redefinition (`scheme.md`),
-/// cell by cell: a later `define` is a new binding that functions compiled
-/// earlier do not see, until they are defined again; `set!` reaches them
-/// only where the compiler had not inlined the old value into its caller;
-/// what sits in a box changes for every reader.
+/// Redefinition on Steel, as the reference tells the model its Steel side
+/// (`scheme.md`), cell by cell: a later `define` is a new binding that
+/// functions compiled earlier do not see, until they are defined again;
+/// `set!` reaches them only where the compiler had not inlined the old value
+/// into its caller; what sits in a box changes for every reader.
 ///
 /// Steel only: on Chez a redefinition reaches every caller
 /// (`diff/corpus/accepted.jsonl`, `divergence/redefinition`).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_later_definition_does_not_change_what_earlier_functions_call() {
-    let kernel = SchemeKernelProvisioner::new(HostRequestHandlers::new(), "/")
-        .ensure(None, None)
-        .await
-        .unwrap();
+    let kernel =
+        SchemeKernelProvisioner::new_on(SchemeEngine::Steel, HostRequestHandlers::new(), "/")
+            .ensure(None, None)
+            .await
+            .unwrap();
     let mut answers = Vec::new();
     for code in [
         "(define (helper x) (list 'old x))

@@ -440,16 +440,27 @@ pub struct SchemeKernelOptions {
 /// The engine a session's Scheme kernel runs on, as the global
 /// `kernelBackend` setting selects it ([`SchemeEngine::from_settings`]).
 /// Both load the same kernel sources and bind the same primitives; a cell
-/// sees the same functions and results on each.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// sees the same functions and results on each. The default is Chez in a
+/// build that has it, Steel otherwise.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SchemeEngine {
-    /// Steel, the default engine.
-    #[default]
+    /// Steel, kept for one release behind `"kernelBackend": "steel"`, and
+    /// the only engine of a build without the `chez` feature.
     Steel,
     /// Embedded Chez Scheme (`pa-chez`) under the Steel-compatibility
     /// prelude, one long-lived thread per session.
     #[cfg(feature = "chez")]
     Chez,
+}
+
+impl Default for SchemeEngine {
+    fn default() -> Self {
+        #[cfg(feature = "chez")]
+        let engine = SchemeEngine::Chez;
+        #[cfg(not(feature = "chez"))]
+        let engine = SchemeEngine::Steel;
+        engine
+    }
 }
 
 /// How one start of a session's kernel went.

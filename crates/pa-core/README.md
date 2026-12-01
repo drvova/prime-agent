@@ -335,10 +335,12 @@ Steel's pinned results on it (`PA_KERNEL_DIFF_BLESS=1` re-pins them). Non-goals 
 compatibility runtime itself.
 
 The kernel's engine (`kernel::scheme::SchemeEngine`, `kernel::scheme::backend`): the global-only
-`kernelBackend` setting, `"steel"` (the default) or `"chez"`, read as each session starts
-(`SchemeEngine::from_settings`), picks the engine its kernel is built on. A value the build does
-not know, and `"chez"` in a build without the `chez` feature, load and run on Steel, with a
-one-time notice in the process's log (compatibility over refusal). Each engine keeps its own spare
+`kernelBackend` setting, `"chez"` or `"steel"`, read as each session starts
+(`SchemeEngine::from_settings`), picks the engine its kernel is built on. Unset, it is the
+build's default (`SchemeEngine::default`): Chez with the `chez` feature, Steel without it, and
+no notice either way. `"steel"` is kept for one release. A value the build does not know, and
+`"chez"` in a build without the `chez` feature, load and run on Steel, with a one-time notice in
+the process's log (compatibility over refusal). Each engine keeps its own spare
 pool to the same goal: the runtime daemon keeps spares of the selected engine built from boot
 (`keep_spare_scheme_kernels`, the settings read on the blocking pool), a session's start prewarms
 its own engine's spare, and `spare_scheme_kernels` counts both pools. The engine a session's kernel

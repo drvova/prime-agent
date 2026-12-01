@@ -14,8 +14,9 @@ The `prime-agent` executable surface (flags, subcommands, exit codes). Internal 
 ## Depends on
 pa-types, pa-ai, pa-agent, pa-core, pa-runtime, pa-tui, pa-telemetry (one-way, composition root).
 On x86_64 and aarch64 Linux and on Windows MSVC it enables pa-core's `chez` feature, so the
-binary links pa-chez and the `kernelBackend` setting can select Chez; on every other target (macOS,
-windows-gnu) the binary has Steel only (`crates/pa-chez/README.md` says why).
+binary links pa-chez and a session's kernel runs on Chez unless the `kernelBackend` setting says
+`"steel"`; on every other target (macOS, windows-gnu) the binary has Steel only
+(`crates/pa-chez/README.md` says why).
 
 ## Runtime daemon
 `--mode daemon` starts the runtime daemon, the only daemon this release starts

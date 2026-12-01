@@ -28,10 +28,11 @@ pa-telemetry.workspace = true
 pa-log.workspace = true
 # The one schedule grammar and evaluator scheduled jobs share with timer sources.
 pa-sources.workspace = true
-# Embedded Chez Scheme (crates/pa-chez), the engine the `kernelBackend` setting
-# can select and the differential harness (`kernel::scheme::diff`) runs beside
-# Steel. Optional until every release target builds it: pa-cli enables it for
-# x86_64 Linux, and pa-perf enables it.
+# Embedded Chez Scheme (crates/pa-chez), the kernel's default engine where it
+# is built (`"kernelBackend": "steel"` selects Steel) and the one the
+# differential harness (`kernel::scheme::diff`) runs beside Steel. Optional
+# until every release target builds it: pa-cli enables it for x86_64 and
+# aarch64 Linux and Windows MSVC, and pa-perf enables it.
 pa-chez = { workspace = true, optional = true }
 base64 = "0.22"
 # The Scheme kernel's `attach-image`: decode, scale and re-encode images, as

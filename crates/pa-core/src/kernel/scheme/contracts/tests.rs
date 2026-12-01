@@ -16,7 +16,7 @@ use super::super::reader::{self, Datum, DatumKind};
 use super::Contract;
 use crate::kernel::call_refusals::{register_call_refusal_handler, CallRefusal};
 use crate::kernel::scheme::engine::on_each_engine;
-use crate::kernel::scheme::SchemeKernelProvisioner;
+use crate::kernel::scheme::{SchemeEngine, SchemeKernelProvisioner};
 use crate::kernel::shared::{host_handler, HostRequestHandlers, HostRequestPayload};
 use crate::tools::kernel_cell::{KernelExecuteOptions, KernelExecutor, KernelProvisioner};
 
@@ -476,7 +476,7 @@ fn steel_declared(source: &str) -> Vec<Contract> {
 /// Steel only: it holds the reader to Steel's own parser.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_reader_declares_what_steels_parser_declared() {
-    SchemeKernelProvisioner::new(HostRequestHandlers::new(), "/")
+    SchemeKernelProvisioner::new_on(SchemeEngine::Steel, HostRequestHandlers::new(), "/")
         .ensure(None, None)
         .await
         .unwrap();

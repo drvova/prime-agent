@@ -1,7 +1,7 @@
 //! A session's cells against Steel's own ways out of the kernel, through a
 //! real session kernel.
 
-use crate::kernel::scheme::SchemeKernelProvisioner;
+use crate::kernel::scheme::{SchemeEngine, SchemeKernelProvisioner};
 use crate::kernel::shared::HostRequestHandlers;
 use crate::tools::kernel_cell::{KernelExecuteOptions, KernelProvisioner as _};
 use steel::steel_vm::engine::Engine;
@@ -47,7 +47,11 @@ async fn a_cell_reaches_files_and_processes_only_through_the_kernel_functions() 
         code.to_string_lossy().into_owned(),
         made.to_string_lossy().into_owned(),
     );
-    let provisioner = SchemeKernelProvisioner::new(HostRequestHandlers::new(), dir.path());
+    let provisioner = SchemeKernelProvisioner::new_on(
+        SchemeEngine::Steel,
+        HostRequestHandlers::new(),
+        dir.path(),
+    );
     let before = std::env::current_dir().unwrap();
     let mut open = Vec::new();
     for attempt in [
@@ -161,7 +165,11 @@ async fn a_macro_body_reaches_no_more_than_its_cell_does() {
         code.to_string_lossy().into_owned(),
         made.to_string_lossy().into_owned(),
     );
-    let provisioner = SchemeKernelProvisioner::new(HostRequestHandlers::new(), dir.path());
+    let provisioner = SchemeKernelProvisioner::new_on(
+        SchemeEngine::Steel,
+        HostRequestHandlers::new(),
+        dir.path(),
+    );
     let mut open = Vec::new();
     for (number, attempt) in [
         format!("(spawn-process (command \"touch\" (list {made:?})))"),
@@ -226,10 +234,14 @@ async fn a_macro_body_reaches_no_more_than_its_cell_does() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_looping_macro_body_stops_with_its_cell() {
     let dir = tempfile::tempdir().unwrap();
-    let kernel = SchemeKernelProvisioner::new(HostRequestHandlers::new(), dir.path())
-        .ensure(None, None)
-        .await
-        .unwrap();
+    let kernel = SchemeKernelProvisioner::new_on(
+        SchemeEngine::Steel,
+        HostRequestHandlers::new(),
+        dir.path(),
+    )
+    .ensure(None, None)
+    .await
+    .unwrap();
     let started = std::time::Instant::now();
     // The loop ends by itself after a minute, so a stop that does not reach
     // it fails this test instead of hanging it.
@@ -277,8 +289,16 @@ const UNTOUCHED_MODULES: [&str; 4] = [
 #[tokio::test(flavor = "multi_thread")]
 async fn what_one_session_writes_into_steels_state_no_other_session_reads() {
     let dir = tempfile::tempdir().unwrap();
-    let writer = SchemeKernelProvisioner::new(HostRequestHandlers::new(), dir.path());
-    let reader = SchemeKernelProvisioner::new(HostRequestHandlers::new(), dir.path());
+    let writer = SchemeKernelProvisioner::new_on(
+        SchemeEngine::Steel,
+        HostRequestHandlers::new(),
+        dir.path(),
+    );
+    let reader = SchemeKernelProvisioner::new_on(
+        SchemeEngine::Steel,
+        HostRequestHandlers::new(),
+        dir.path(),
+    );
     let modules = UNTOUCHED_MODULES.map(|module| format!("%-builtin-module-{module}"));
     let mut attempts = vec![
         "(set-box! #%will-executor-running 'written)".to_string(),
