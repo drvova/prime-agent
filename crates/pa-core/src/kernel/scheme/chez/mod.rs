@@ -23,8 +23,10 @@ mod tests;
 mod translate;
 
 use std::fmt::Write as _;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
-use pa_chez::{Activation, CancelToken, CellOutcome, Sandbox};
+use pa_chez::{Activation, CancelToken, CellOutcome, HostFunction, HostResult, Sandbox};
 
 pub(crate) use translate::{translate, Untranslatable};
 
@@ -43,6 +45,10 @@ const PRELUDE: &[(&str, &str)] = &[
     ("numbers.ss", include_str!("prelude/numbers.ss")),
     ("lists.ss", include_str!("prelude/lists.ss")),
     ("strings.ss", include_str!("prelude/strings.ss")),
+    ("vectors.ss", include_str!("prelude/vectors.ss")),
+    ("ports.ss", include_str!("prelude/ports.ss")),
+    ("iterators.ss", include_str!("prelude/iterators.ss")),
+    ("builtins.ss", include_str!("prelude/builtins.ss")),
     ("names.ss", include_str!("prelude/names.ss")),
 ];
 
@@ -63,6 +69,8 @@ pub(crate) fn whitelist() -> Vec<&'static str> {
 /// One session's Chez sandbox, with the prelude loaded.
 pub(crate) struct ChezSession {
     sandbox: Sandbox,
+    /// The stop request of the cell running now, which `%host-sleep` watches.
+    running: Arc<Mutex<Option<CancelToken>>>,
 }
 
 /// What one cell did on Chez, as Steel's cell would show it.
@@ -83,7 +91,14 @@ impl ChezSession {
     /// Chez could not boot or build the sandbox, or the prelude failed.
     pub(crate) fn new(activation: &Activation) -> anyhow::Result<Self> {
         let names = whitelist();
-        let mut sandbox = Sandbox::new(activation, &names, &[])?;
+        let running = Arc::new(Mutex::new(None));
+        let sleep = {
+            let running = Arc::clone(&running);
+            HostFunction::new("%host-sleep", move |milliseconds| {
+                sleep(&running, milliseconds)
+            })
+        };
+        let mut sandbox = Sandbox::new(activation, &names, &[sleep])?;
         let mut declared = String::from("(%sandbox-names! '(");
         for name in &names {
             translate::write_symbol(name, &mut declared);
@@ -108,7 +123,7 @@ impl ChezSession {
                 }
             }
         }
-        Ok(Self { sandbox })
+        Ok(Self { sandbox, running })
     }
 
     /// Runs one Steel cell in the session: its definitions persist for the
@@ -165,7 +180,9 @@ impl ChezSession {
             let _ = writeln!(program, "{form}");
         }
         program.push_str("))");
+        *self.running.lock().unwrap_or_else(PoisonError::into_inner) = Some(cancel.clone());
         let report = self.sandbox.run_cell(activation, &program, cancel);
+        *self.running.lock().unwrap_or_else(PoisonError::into_inner) = None;
         let (result, error) = match report.outcome {
             CellOutcome::Value(written) => match written_bytes(&written) {
                 Some(reply) => match reply.split_at_checked(1) {
@@ -184,6 +201,36 @@ impl ChezSession {
             error_output: report.error_output,
             error,
         })
+    }
+}
+
+/// How often a sleeping cell checks whether it was stopped.
+const SLEEP_SLICE: Duration = Duration::from_millis(10);
+
+/// `%host-sleep`: waits the milliseconds `time/sleep-ms` passes (a decimal count), in slices,
+/// and answers `stopped` as soon as the running cell is stopped (the cell then ends at its
+/// next engine slice), else nothing.
+fn sleep(running: &Mutex<Option<CancelToken>>, milliseconds: &str) -> HostResult {
+    let milliseconds: u64 = milliseconds
+        .parse()
+        .map_err(|_| format!("not a count of milliseconds: {milliseconds}"))?;
+    let token = running
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    // A wait past what an `Instant` holds lasts until the cell is stopped.
+    let until = Instant::now().checked_add(Duration::from_millis(milliseconds));
+    loop {
+        if token.as_ref().is_some_and(CancelToken::is_cancelled) {
+            return Ok("stopped".to_string());
+        }
+        let left = until.map_or(SLEEP_SLICE, |until| {
+            until.saturating_duration_since(Instant::now())
+        });
+        if left.is_zero() {
+            return Ok(String::new());
+        }
+        std::thread::sleep(left.min(SLEEP_SLICE));
     }
 }
 

@@ -86,6 +86,10 @@
        (loop (cdr references))]
       [else (caar references)])))
 
+;; Each form as it is evaluated; a later file replaces this (builtins.ss interns the
+;; cell's string literals, as Steel's compiler keeps one copy of each constant).
+(define (%cell-form form) form)
+
 ;; The cell protocol. A translated cell is one call:
 ;;
 ;;   (%cell-run '(<reference> ...) '(<defined name> ...) '(<macro name> ...) '(<form> ...))
@@ -110,7 +114,7 @@
               (string->utf8 (string-append "V" (%print last 'write))))
           (loop (cdr forms)
                 (%chez-call-with-values
-                  (lambda () (eval (car forms)))
+                  (lambda () (eval (%cell-form (car forms))))
                   (case-lambda
                     [() last]
                     [(value . _) (if (%void? value) last value)])))))))

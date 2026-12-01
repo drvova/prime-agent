@@ -468,6 +468,26 @@ fprintf
 printf
 pretty-print
 flush-output-port
+; The binary side of the in-memory ports above (Steel's bytevector ports). Only a string or
+; bytevector port, or the cell's own ports, can reach them: nothing here opens one.
+get-u8
+lookahead-u8
+put-u8
+put-bytevector
+
+; Reading the clocks, for Steel's time builtins: the current time and the local date. They
+; read and change nothing else.
+current-time
+time-second
+time-nanosecond
+current-date
+date-year
+date-month
+date-day
+
+; Whether a string is immutable (a literal): Steel's `eq?` treats equal string constants as
+; one value.
+immutable-string?
 
 ; Evaluation in the sandbox itself.
 eval

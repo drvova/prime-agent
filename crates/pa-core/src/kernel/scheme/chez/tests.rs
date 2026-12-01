@@ -385,3 +385,29 @@ fn the_whitelist_closes_files_processes_and_other_environments() {
         (vec![], false)
     );
 }
+
+/// `time/sleep-ms` waits in the host and ends with its cell: a stopped cell
+/// does not sleep out its count.
+#[test]
+fn a_sleeping_cell_stops_when_it_is_stopped() {
+    let activation = Activation::enter().unwrap();
+    let mut session = ChezSession::new(&activation).unwrap();
+    let cancel = CancelToken::new();
+    let stopper = cancel.clone();
+    let stopping = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        stopper.cancel();
+    });
+    let started = std::time::Instant::now();
+    let ended = session
+        .run(&activation, "(time/sleep-ms 60000) 'woke", &cancel)
+        .unwrap();
+    stopping.join().unwrap();
+    assert_eq!(
+        (
+            ended,
+            started.elapsed() < std::time::Duration::from_secs(10)
+        ),
+        (cell(None, "", Some("the cell was stopped")), true)
+    );
+}
