@@ -16,7 +16,11 @@
 //!   against the declared counts (`%plist-validate-args`, failing with
 //!   `Optional args - arity mismatch: <name>`), and each later parameter is
 //!   read from it by the `%plist-*` procedures of `prelude/define.ss`;
-//! - `set!` becomes `%set!`, which returns the previous value as Steel's does.
+//! - `set!` becomes `%set!`, which returns the previous value as Steel's does;
+//! - a `define` inside a `begin` that stands where an expression does
+//!   (`(display (begin (define x 1) x))`) defines a global, as on Steel,
+//!   where Chez allows a definition only at the top level or in a body: it
+//!   becomes `(%global-define (define ...))` (`prelude/define.ss`).
 //!
 //! A top-level `(require "module")` is refused as Steel's compiler refuses
 //! a module it cannot find: none of Steel's modules exists on Chez.
@@ -100,6 +104,10 @@ pub(crate) fn translate(source: &str) -> Result<Translated, Untranslatable> {
         .collect();
     let mut translated = Vec::with_capacity(forms.len());
     for form in &forms {
+        let mut writer = Writer {
+            place: Place::Definition,
+            ..Writer::default()
+        };
         if let Some(module) = required_module(form) {
             // Steel's compiler resolves a module before the cell runs; no
             // module of Steel's exists on Chez.
@@ -107,7 +115,6 @@ pub(crate) fn translate(source: &str) -> Result<Translated, Untranslatable> {
                 "Error: Generic: Unable to find builtin module: {module:?}"
             )));
         }
-        let mut writer = Writer::default();
         writer.datum(form, Mode::Code, 0)?;
         translated.push(writer.out);
     }
@@ -151,8 +158,22 @@ fn name_of(datum: &Datum) -> Option<&str> {
     }
 }
 
+/// Where a form stands, for the `define`s in it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Place {
+    /// Where Chez takes a definition: the top level, a body.
+    Definition,
+    /// An item of a `begin` that stands where an expression does.
+    Begin,
+    #[default]
+    Expression,
+}
+
 #[derive(Default)]
 struct Writer {
+    /// Where the datum written next stands: set by the form around it, and
+    /// taken by [`Self::datum`].
+    place: Place,
     out: String,
     /// The name of the `define` being written, as Steel's expander tracks
     /// it: set by each `define`, cleared when it ends (not restored).
@@ -182,6 +203,7 @@ impl Writer {
         if depth > SOURCE_DEPTH {
             return Err(Untranslatable::TooDeep);
         }
+        let place = std::mem::take(&mut self.place);
         match &datum.kind {
             DatumKind::Symbol(name) => write_symbol(name, &mut self.out),
             DatumKind::Syntax(SyntaxWord::Ellipsis)
@@ -222,8 +244,9 @@ impl Writer {
                             return self.lambda(&items[1], &items[2..], depth);
                         }
                         (Some("define"), None) if items.len() >= 2 => {
-                            return self.define(items, depth);
+                            return self.placed_define(items, place, depth);
                         }
+                        (Some("begin"), None) => return self.begin(items, place, depth),
                         (Some("set!"), None) if items.len() == 3 => {
                             self.out.push_str("(%set!");
                             for item in &items[1..] {
@@ -273,10 +296,14 @@ impl Writer {
         depth: usize,
     ) -> Result<(), Untranslatable> {
         let (head_mode, rest_mode) = list_modes(items, mode);
+        let body = body_start(items, mode);
         self.out.push('(');
         for (at, item) in items.iter().enumerate() {
             if at > 0 {
                 self.out.push(' ');
+            }
+            if at >= body {
+                self.place = Place::Definition;
             }
             let item_mode = if at == 0 { head_mode } else { rest_mode };
             self.datum(item, item_mode, depth + 1)?;
@@ -293,6 +320,48 @@ impl Writer {
         for item in items {
             self.out.push(' ');
             self.datum(item, Mode::Code, depth + 1)?;
+        }
+        Ok(())
+    }
+
+    /// A `define` standing at `place`.
+    fn placed_define(
+        &mut self,
+        items: &[Datum],
+        place: Place,
+        depth: usize,
+    ) -> Result<(), Untranslatable> {
+        if place != Place::Begin {
+            return self.define(items, depth);
+        }
+        self.out.push_str("(%global-define ");
+        self.define(items, depth)?;
+        self.out.push(')');
+        Ok(())
+    }
+
+    /// `(begin form ...)` standing at `place`: its forms stand where it does,
+    /// or, where an expression does, as items of an expression's `begin`.
+    fn begin(&mut self, items: &[Datum], place: Place, depth: usize) -> Result<(), Untranslatable> {
+        self.out.push_str("(begin");
+        for item in &items[1..] {
+            self.place = match place {
+                Place::Definition => Place::Definition,
+                Place::Begin | Place::Expression => Place::Begin,
+            };
+            self.out.push(' ');
+            self.datum(item, Mode::Code, depth + 1)?;
+        }
+        self.out.push(')');
+        Ok(())
+    }
+
+    /// A body's forms: each where Chez takes a definition.
+    fn body(&mut self, forms: &[Datum], depth: usize) -> Result<(), Untranslatable> {
+        for form in forms {
+            self.out.push(' ');
+            self.place = Place::Definition;
+            self.datum(form, Mode::Code, depth + 1)?;
         }
         Ok(())
     }
@@ -446,7 +515,7 @@ impl Writer {
                 }
                 self.out.push(')');
             }
-            self.items(body, depth)?;
+            self.body(body, depth)?;
             self.out.push(')');
             return Ok(());
         }
@@ -457,7 +526,7 @@ impl Writer {
         let lowering = Lowering::of(&items[plain..], tail)?;
         // The body first: the name is the one current after it.
         let mut body_text = std::mem::take(&mut self.out);
-        self.items(body, depth)?;
+        self.body(body, depth)?;
         std::mem::swap(&mut self.out, &mut body_text);
         let function = self
             .define_name
@@ -687,6 +756,20 @@ fn list_modes(items: &[Datum], mode: Mode) -> (Mode, Mode) {
         (mode, _) => mode,
     };
     (mode, rest)
+}
+
+/// Where the body of a `let` form starts among its items (after the
+/// bindings, and a named `let`'s name); past the end for any other list.
+fn body_start(items: &[Datum], mode: Mode) -> usize {
+    match (
+        mode,
+        items.first().and_then(name_of),
+        items.get(1).map(|second| &second.kind),
+    ) {
+        (Mode::Code, Some("let" | "let*" | "letrec" | "letrec*"), Some(DatumKind::Symbol(_))) => 3,
+        (Mode::Code, Some("let" | "let*" | "letrec" | "letrec*"), _) => 2,
+        _ => items.len(),
+    }
 }
 
 /// The Chez form an abbreviation stands for, and how its operand is read.

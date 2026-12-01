@@ -214,3 +214,15 @@
                (define-values (accessor ...) (caddr %struct-definition))
                (define-values (setter ...) (cadddr %struct-definition))
                %void)))])))
+
+;; A `define` inside a `begin` that stands where an expression does (translate.rs writes it
+;; `(%global-define (define name value))`): Steel defines the global, as at the top level, and
+;; the form's value is void.
+(define (%define-global! name value)
+  (hashtable-set! %session-defined name #t)
+  (%chez-eval (list 'define name (list 'quote value)))
+  %void)
+
+(define-syntax %global-define
+  (syntax-rules (define)
+    [(_ (define name value)) (%define-global! 'name value)]))

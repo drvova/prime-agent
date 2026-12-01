@@ -97,10 +97,18 @@ fn a_cells_free_references_are_read_with_the_heads_around_them() {
     );
 }
 
+/// On a cell's stack, as every translation runs (the session's thread):
+/// a test thread's is too small for a debug build's frames at the limit.
 #[test]
 fn source_nested_past_the_kernels_limit_is_untranslatable() {
     let deep = format!("{}{}", "(".repeat(1_100), ")".repeat(1_100));
-    assert_eq!(translate(&deep), Err(Untranslatable::TooDeep));
+    let translated = std::thread::Builder::new()
+        .stack_size(super::super::limits::cell_stack_bytes())
+        .spawn(move || translate(&deep))
+        .unwrap()
+        .join()
+        .unwrap();
+    assert_eq!(translated, Err(Untranslatable::TooDeep));
 }
 
 fn run(session: &mut ChezSession, activation: &Activation, source: &str) -> ChezCell {
