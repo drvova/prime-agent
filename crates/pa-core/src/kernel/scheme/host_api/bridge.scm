@@ -20,7 +20,7 @@
 (define (%kernel-reply reply-json)
   (let ([reply (string->jsexpr reply-json)])
     (if (hash-contains? reply 'error)
-        (error (hash-ref reply 'error))
+        (%raise (string-append " " (hash-ref reply 'error)))
         (%exact-integers (hash-ref reply 'value)))))
 
 ;; Send `payload` as the host request `type` and return its reply. The type

@@ -143,7 +143,7 @@
     [restore
      (let ([reply (%host-call "checkpoint.restore" (hash 'id restore 'question_id (%fresh-id)))])
        (if (equal? (hash-ref reply 'status) "disabled")
-           (error (hash-ref reply 'message))
+           (%raise (string-append " " (hash-ref reply 'message)))
            reply))]
     [listing (hash-ref (%host-call "checkpoint.list" (hash)) 'checkpoints)]
     [else (hash-ref (%host-call "checkpoint.create" (hash 'label (or label ""))) 'checkpoint)]))

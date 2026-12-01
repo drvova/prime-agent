@@ -59,9 +59,6 @@ pub(super) fn load(engine: &mut dyn KernelEngine) -> anyhow::Result<()> {
             )))
         }),
     );
-    // Scheme's own `error` writes a message it builds as data, escaping its
-    // quotes; this raises a built message as it is.
-    super::native::define_raise(engine, "%raise");
     for (name, source) in SOURCES {
         engine
             .load(source)
@@ -785,6 +782,31 @@ mod tests {
                 Some(32),
                 true,
             )
+        );
+    }
+    }
+
+    on_each_engine! {
+    /// A host's refusal is raised as its text: a Windows path's backslashes,
+    /// a quote and a line break are not written back as escapes.
+    async fn a_hosts_refusal_is_raised_as_its_text(engine) {
+        const REFUSAL: &str = "C:\\work\\a \"b\".md:\nline two";
+        let (mut handlers, _) = answering(&[(
+            "checkpoint.restore",
+            json!({"status": "disabled", "message": REFUSAL}),
+        )]);
+        handlers.register(
+            "checkpoint.create",
+            host_handler(|_| async { Err(anyhow::anyhow!(REFUSAL)) }),
+        );
+        let kernel = kernel_over(engine, handlers).await;
+        assert_eq!(
+            values(
+                kernel.as_ref(),
+                &[r#"(checkpoint "x")"#, r#"(checkpoint #:restore "cp-1")"#],
+            )
+            .await,
+            vec![Err(format!("Error: Generic:  {REFUSAL}")); 2]
         );
     }
     }

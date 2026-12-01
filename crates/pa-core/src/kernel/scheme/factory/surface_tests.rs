@@ -1037,7 +1037,8 @@ async fn scheme_starts_a_run_that_finishes_between_cells_and_reads_it_back(engin
 on_each_engine! {
 /// The machine library through the harness functions on a live kernel, while
 /// the factory and harness refinements are off: `#:import` stores a file
-/// under the name it declares and refuses another name or a content, the
+/// under the name it declares and refuses another name, a content or a
+/// missing file (its refusal names the path as it is, unescaped), the
 /// `"machines"` view lists it, and `#:export` copies it out once and refuses
 /// to replace the copy unasked.
 async fn the_harness_functions_import_list_and_export_library_machines(engine) {
@@ -1054,6 +1055,7 @@ async fn the_harness_functions_import_list_and_export_library_machines(engine) {
     let exported = fixture.work_dir().join("out.md");
     let mut returned = Vec::new();
     for cell in [
+        r#"(harness-put "factory" "sweep" "" #:import "a\"b.md")"#,
         r#"(harness-put "factory" "other" "" #:import "sweep.md")"#,
         r#"(harness-put "factory" "sweep" "A sweep" #:import "sweep.md")"#,
         r#"(harness-put "factory" "sweep" "" #:import "sweep.md" #:overwrite #t)"#,
@@ -1072,6 +1074,10 @@ async fn the_harness_functions_import_list_and_export_library_machines(engine) {
         ),
         (
             vec![
+                Err(format!(
+                    "Error: Generic:  machine file not found: {}",
+                    fixture.work_dir().join("a\"b.md").display()
+                )),
                 Err(format!(
                     "Error: Generic:  {} names the machine 'sweep', not 'other'",
                     fixture.work_dir().join("sweep.md").display()

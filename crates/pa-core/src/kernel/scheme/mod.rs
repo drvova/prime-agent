@@ -84,13 +84,14 @@ pub(crate) use native::JobObject;
 
 /// The Scheme side of the host bridge, defined in every session engine after
 /// its `%host-request-json` primitive is registered.
-const HOST_BRIDGE: &str = r"
+const HOST_BRIDGE: &str = r#"
 (define (%host-request type payload)
   (let ([reply (string->jsexpr (%host-request-json type (value->jsexpr-string payload)))])
     (if (hash-contains? reply 'error)
-        (error (hash-ref reply 'error))
+        ;; A refusal's text as it is, with the leading space `error` gave it.
+        (%raise (string-append " " (hash-ref reply 'error)))
         (hash-ref reply 'value))))
-";
+"#;
 
 /// `(session-info [section] #:refresh)`, defined once the host API and the
 /// skill loader are: what this session runs with, as one hash or one of its
@@ -970,6 +971,11 @@ fn build(engine: &mut dyn engine::KernelEngine, inputs: BuildInputs) -> anyhow::
     engine
         .define_contracts(refusals.clone())
         .map_err(|error| anyhow!("{error}"))?;
+    // Scheme's own `error` writes a message as data, escaping its quotes,
+    // backslashes and line breaks; this raises a built message, or a
+    // host's refusal, as it is. Defined before the host bridge, which
+    // raises with it.
+    native::define_raise(engine, "%raise");
     engine
         .load(HOST_BRIDGE)
         .map_err(|error| anyhow!("the Scheme host bridge failed to load: {error}"))?;
