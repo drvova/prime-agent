@@ -25,6 +25,7 @@ const TAB_LAYOUT: &[TabLayout] = &[
             "quiet-startup",
             "warnings",
             "autocompact-threshold",
+            "compaction-strategy",
         ],
     },
     TabLayout {
@@ -61,6 +62,7 @@ const TAB_LAYOUT: &[TabLayout] = &[
             "idle-eviction-minutes",
             "tree-filter-mode",
             "harness-refinements",
+            "auto-refine-every-turn",
             "web-search-provider",
         ],
     },

@@ -414,8 +414,8 @@ fn the_arrows_cycle_values_and_the_writes_persist() {
     steps.push(HeadlessStep::WaitMs(100));
     steps.push(HeadlessStep::Key(key(KeyCode::Left)));
     steps.push(HeadlessStep::WaitMs(100));
-    // Down x3 more lands on Web search provider (the Agents tab's last row).
-    for _ in 0..3 {
+    // Down x4 more lands on Web search provider (the Agents tab's last row).
+    for _ in 0..4 {
         steps.push(HeadlessStep::Key(key(KeyCode::Down)));
     }
     steps.push(HeadlessStep::Key(key(KeyCode::Right)));

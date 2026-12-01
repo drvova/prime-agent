@@ -325,6 +325,19 @@ impl ClientSettings for CliClientSettings {
         set_mermaid_rendering_mode
     );
     str_setting!(
+        compaction_strategy,
+        set_compaction_strategy,
+        get_compaction_strategy,
+        set_compaction_strategy
+    );
+    setting!(
+        auto_refine_every_turn,
+        set_auto_refine_every_turn,
+        get_auto_refine_every_turn,
+        set_auto_refine_every_turn,
+        bool
+    );
+    str_setting!(
         tree_filter_mode,
         set_tree_filter_mode,
         get_tree_filter_mode,
@@ -481,6 +494,38 @@ mod tests {
             std::fs::read_to_string(agent_dir.join("settings.json")).expect("settings file");
         let value: serde_json::Value = serde_json::from_str(&content).expect("parse");
         assert_eq!(value["terminal"]["notifyOnTurnEnd"], "bell");
+
+        // The compaction strategy and every-turn reflection default to summary and off, persist
+        // under the keys the session engine reads, and the strategy refuses an unknown value.
+        assert_eq!(
+            (
+                settings.compaction_strategy(),
+                settings.auto_refine_every_turn()
+            ),
+            ("summary".to_string(), false)
+        );
+        settings.set_compaction_strategy("stub").expect("strategy");
+        settings
+            .set_auto_refine_every_turn(true)
+            .expect("every turn");
+        assert!(settings.set_compaction_strategy("brief").is_err());
+        let content =
+            std::fs::read_to_string(agent_dir.join("settings.json")).expect("settings file");
+        let value: serde_json::Value = serde_json::from_str(&content).expect("parse");
+        assert_eq!(
+            (
+                settings.compaction_strategy(),
+                settings.auto_refine_every_turn(),
+                value["compaction"]["strategy"].clone(),
+                value["autoRefine"]["everyTurn"].clone(),
+            ),
+            (
+                "stub".to_string(),
+                true,
+                serde_json::json!("stub"),
+                serde_json::json!(true)
+            )
+        );
 
         // The web search provider defaults to auto and persists the choice.
         assert_eq!(settings.web_search_provider(), "auto");

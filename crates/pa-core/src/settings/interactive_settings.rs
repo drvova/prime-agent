@@ -375,6 +375,61 @@ impl SettingsManager {
         }
     }
 
+    /// `compaction.strategy` (`summary` or `stub`; default `summary`), read from the merged
+    /// settings a session is built with.
+    #[must_use]
+    pub fn get_compaction_strategy(&self) -> &'static str {
+        match self
+            .settings()
+            .compaction
+            .as_ref()
+            .and_then(|compaction| compaction.strategy)
+        {
+            Some(super::types::CompactionStrategySetting::Stub) => "stub",
+            Some(super::types::CompactionStrategySetting::Summary) | None => "summary",
+        }
+    }
+
+    /// `compaction.strategy` setter (`summary` or `stub`), saved to the global scope.
+    ///
+    /// # Errors
+    /// Returns an error for an unknown strategy or a failed save.
+    pub fn set_compaction_strategy(&mut self, strategy: &str) -> Result<()> {
+        let parsed = match strategy {
+            "summary" => super::types::CompactionStrategySetting::Summary,
+            "stub" => super::types::CompactionStrategySetting::Stub,
+            other => return Err(anyhow!("Unknown compaction strategy: {other}")),
+        };
+        self.global_mut()
+            .compaction
+            .get_or_insert_with(Default::default)
+            .strategy = Some(parsed);
+        self.save_global_scope(&["compaction.strategy"])
+    }
+
+    /// `autoRefine.everyTurn` (default off), read from the merged settings a session is built
+    /// with.
+    #[must_use]
+    pub fn get_auto_refine_every_turn(&self) -> bool {
+        self.settings()
+            .auto_refine
+            .as_ref()
+            .and_then(|auto_refine| auto_refine.every_turn)
+            .unwrap_or(false)
+    }
+
+    /// `autoRefine.everyTurn` setter, saved to the global scope.
+    ///
+    /// # Errors
+    /// Returns an error when the global settings scope cannot be saved.
+    pub fn set_auto_refine_every_turn(&mut self, enabled: bool) -> Result<()> {
+        self.global_mut()
+            .auto_refine
+            .get_or_insert_with(Default::default)
+            .every_turn = Some(enabled);
+        self.save_global_scope(&["autoRefine.everyTurn"])
+    }
+
     /// `markdown.mermaid` setter (`off`, `final`, or `streaming`).
     ///
     /// # Errors
