@@ -1,6 +1,7 @@
 //! Runaway cells against a real session kernel: each fails as its own cell,
 //! and a second session's kernel in the same process keeps answering.
 
+use crate::kernel::scheme::engine::on_each_engine;
 use crate::kernel::scheme::SchemeKernelProvisioner;
 use crate::kernel::shared::{host_handler, HostRequestHandlers, HostRequestPayload};
 use crate::tools::kernel_cell::{KernelExecuteOptions, KernelProvisioner as _};
@@ -34,21 +35,21 @@ async fn cell(provisioner: &SchemeKernelProvisioner, code: &str) -> Result<Strin
     }
 }
 
+on_each_engine! {
 /// Every shape that ran a 2 MiB thread off its stack (and so ended the whole
 /// process) when it was measured: source nested 172 deep, a value nested
 /// 1,400 deep on its way to JSON, 2,800 deep in the reader, 17,000 deep
 /// under a hash, a chain of 22,000 closures dropped. Each now ends as an
 /// error of its own cell, or simply works, and the other session answers
 /// after every one of them.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_runaway_cell_fails_alone_and_another_session_keeps_working() {
+async fn a_runaway_cell_fails_alone_and_another_session_keeps_working(engine) {
     let mut handlers = HostRequestHandlers::new();
     handlers.register(
         "echo",
         host_handler(|payload: HostRequestPayload| async move { Ok(payload.data) }),
     );
-    let runaway = SchemeKernelProvisioner::new(handlers, "/");
-    let other = SchemeKernelProvisioner::new(HostRequestHandlers::new(), "/");
+    let runaway = SchemeKernelProvisioner::new_on(engine, handlers, "/");
+    let other = SchemeKernelProvisioner::new_on(engine, HostRequestHandlers::new(), "/");
     cell(
         &runaway,
         "(define (nest n acc) (if (= n 0) acc (nest (- n 1) (list acc))))
@@ -136,7 +137,7 @@ async fn a_runaway_cell_fails_alone_and_another_session_keeps_working() {
         ("(range 0 100000000000)".to_string(), too_many.clone()),
         ("(expt 7 100000000000)".to_string(), too_many.clone()),
         (
-            format!("(define big \"{}\") 1", "a".repeat(super::SOURCE_BYTES)),
+            format!("(define big \"{}\") 1", "a".repeat(crate::kernel::scheme::limits::SOURCE_BYTES)),
             Err("the cell is 1048593 bytes of code and th".to_string()),
         ),
     ];
@@ -152,21 +153,22 @@ async fn a_runaway_cell_fails_alone_and_another_session_keeps_working() {
     }
     assert_eq!(seen, expected);
 }
+}
 
+on_each_engine! {
 /// A count a builtin allocates by, or would take as an unsigned number, and
 /// a number JSON has no form for: each is refused as its cell's error. When
 /// measured, the negative counts and the numbers panicked inside Steel, and
 /// the large ones allocated without a limit (`read-bytes` of 100 GB ended
 /// the process). The counts here are just over the limit, so one that got
 /// through would be seen as a value, not by the process dying.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_count_or_number_steel_cannot_take_is_its_cells_error() {
+async fn a_count_or_number_steel_cannot_take_is_its_cells_error(engine) {
     let mut handlers = HostRequestHandlers::new();
     handlers.register(
         "echo",
         host_handler(|payload: HostRequestPayload| async move { Ok(payload.data) }),
     );
-    let provisioner = SchemeKernelProvisioner::new(handlers, "/");
+    let provisioner = SchemeKernelProvisioner::new_on(engine, handlers, "/");
     let too_many = Err("the count is over 16777216, the most ele".to_string());
     let negative = Err("the count is negative: a builtin that bu".to_string());
     let not_finite = Err("the value holds a number that is not fin".to_string());
@@ -217,4 +219,5 @@ async fn a_count_or_number_steel_cannot_take_is_its_cells_error() {
         expected.push((code, outcome));
     }
     assert_eq!(seen, expected);
+}
 }

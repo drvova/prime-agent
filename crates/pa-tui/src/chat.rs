@@ -573,6 +573,7 @@ pub fn render_assistant(
     render_assistant_with_style(
         message,
         detail,
+        &[],
         theme,
         &md,
         width,
@@ -581,10 +582,17 @@ pub fn render_assistant(
     )
 }
 
-/// Render with the owning view's session-local Markdown context.
+/// Render with the owning view's session-local Markdown context. `thinking_flips` are the
+/// thinking blocks (by position among the message's thinking blocks) a click opened or closed
+/// against the level.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the render inputs are independent; a struct would only rename them"
+)]
 pub(crate) fn render_assistant_with_style(
     message: &AssistantMessage,
     detail: Detail,
+    thinking_flips: &[u16],
     theme: &Theme,
     md: &crate::markdown::MarkdownStyle,
     width: usize,
@@ -597,16 +605,19 @@ pub(crate) fn render_assistant_with_style(
     if has_visible_content {
         out.push(spacer());
     }
+    let mut thinking_ordinal: u16 = 0;
     for (index, block) in visible_blocks.iter().enumerate() {
         match block {
             MessageBlock::Text(text) => {
                 out.extend(render_markdown_block(text, md, width, cache));
             }
             MessageBlock::Thinking(text) => {
-                if detail.show_thinking() {
+                let block = crate::fold::FoldBlock::Thinking(thinking_ordinal);
+                thinking_ordinal += 1;
+                let shown = geometry::thinking_shown(detail, thinking_flips, block);
+                out.push(geometry::thinking_header(text, shown, block, theme));
+                if shown {
                     out.extend(render_thinking_block(text, theme, md, width, cache));
-                } else {
-                    out.push(geometry::folded_thinking_row(text, theme));
                 }
                 // Thinking adds spacing only when another visible block follows.
                 if index + 1 < visible_blocks.len() {

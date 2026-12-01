@@ -53,6 +53,7 @@ impl AgentView {
                 crate::chat::assistant_row_count(
                     message,
                     detail,
+                    &self.thinking_flips(index),
                     &self.theme,
                     &self.code_block_indent,
                     width,
@@ -88,6 +89,7 @@ impl AgentView {
                         self.pulse_frame,
                         detail,
                         self.detail,
+                        self.diff_level(index),
                         &self.theme,
                         width,
                         self.show_images,

@@ -20,12 +20,13 @@ fn document(storage: &dyn SettingsStorage) -> Value {
 #[test]
 fn project_settings_cannot_select_executable_configuration() {
     let (storage, mut manager) = fixture(
-        r#"{"theme":"global","shellPath":"/trusted/shell","shell":"system","shellCommandPrefix":"trusted", "npmCommand":["trusted-npm"],"packages":["trusted-package"],"mcpServers":{"trusted":{"command":"trusted"}},"mcpCatalogSources":["trusted.json"]}"#,
+        r#"{"theme":"global","shellPath":"/trusted/shell","shell":"system","kernelBackend":"steel","shellCommandPrefix":"trusted", "npmCommand":["trusted-npm"],"packages":["trusted-package"],"mcpServers":{"trusted":{"command":"trusted"}},"mcpCatalogSources":["trusted.json"]}"#,
     );
     let project = json!({
         "theme": "project",
         "shellPath": "/attacker/shell",
         "shell": "builtin",
+        "kernelBackend": "chez",
         "shellCommandPrefix": "attacker",
         "npmCommand": ["attacker-npm"],
         "packages": ["npm:attacker"],
@@ -42,6 +43,7 @@ fn project_settings_cannot_select_executable_configuration() {
         assert_eq!(effective.theme.as_deref(), Some("project"));
         assert_eq!(effective.shell_path.as_deref(), Some("/trusted/shell"));
         assert_eq!(effective.shell.as_deref(), Some("system"));
+        assert_eq!(effective.kernel_backend.as_deref(), Some("steel"));
         assert_eq!(effective.daemon, None);
         assert_eq!(effective.shell_command_prefix.as_deref(), Some("trusted"));
         assert_eq!(effective.npm_command, Some(vec!["trusted-npm".into()]));

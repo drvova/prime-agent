@@ -14,6 +14,7 @@ use super::library::{
 use super::report::{cap_frame, Detail, FACTORY_FRAME_CAP};
 use super::store::FactoryEnvironment;
 use super::test_host::{events, instance_column, node, Fixture, Outcome};
+use crate::kernel::scheme::engine::on_each_engine;
 use crate::tools::kernel_cell::{KernelExecuteOptions, KernelExecutor, KernelProvisioner};
 
 const DISABLED: &str = "the factory is disabled; run /factory on to enable it";
@@ -920,19 +921,19 @@ async fn displayed(kernel: &dyn KernelExecutor, expression: &str) -> Result<Valu
     }
 }
 
+on_each_engine! {
 /// The Scheme API on a live kernel: a run started in one cell finishes
 /// between cells, and later cells read and steer it
 /// (`FactoryHelpTest.test_help_advertises_only_calls_the_namespace_has`,
 /// `FactoryOptInGateTest.test_help_answers_while_disabled`).
-#[tokio::test(flavor = "multi_thread")]
-async fn scheme_starts_a_run_that_finishes_between_cells_and_reads_it_back() {
+async fn scheme_starts_a_run_that_finishes_between_cells_and_reads_it_back(engine) {
     let fixture = Fixture::new();
     fixture.store(
         "sw",
         "dag",
         json!({"nodes": [worker("a"), {"id": "b", "subagent": "worker", "depends_on": ["a"]}]}),
     );
-    let provisioner = fixture.provisioner();
+    let provisioner = fixture.provisioner(engine);
     let kernel = provisioner.ensure(None, None).await.unwrap();
     let kernel = kernel.as_ref();
     let started = displayed(
@@ -1031,14 +1032,16 @@ async fn scheme_starts_a_run_that_finishes_between_cells_and_reads_it_back() {
         )
     );
 }
+}
 
+on_each_engine! {
 /// The machine library through the harness functions on a live kernel, while
 /// the factory and harness refinements are off: `#:import` stores a file
-/// under the name it declares and refuses another name or a content, the
+/// under the name it declares and refuses another name, a content or a
+/// missing file (its refusal names the path as it is, unescaped), the
 /// `"machines"` view lists it, and `#:export` copies it out once and refuses
 /// to replace the copy unasked.
-#[tokio::test(flavor = "multi_thread")]
-async fn the_harness_functions_import_list_and_export_library_machines() {
+async fn the_harness_functions_import_list_and_export_library_machines(engine) {
     let fixture = Fixture::new();
     fixture.settings(&json!({"factory": {"enabled": false}, "harnessRefinements": false}));
     std::fs::write(
@@ -1046,12 +1049,17 @@ async fn the_harness_functions_import_list_and_export_library_machines() {
         machine_text("sweep", &json!({"nodes": [worker("a")]})),
     )
     .unwrap();
-    let kernel = fixture.provisioner().ensure(None, None).await.unwrap();
+    let kernel = fixture.provisioner(engine).ensure(None, None).await.unwrap();
     let kernel = kernel.as_ref();
-    let stored = fixture.agent_dir().join("machines/sweep/MACHINE.md");
+    let stored = fixture
+        .agent_dir()
+        .join("machines")
+        .join("sweep")
+        .join("MACHINE.md");
     let exported = fixture.work_dir().join("out.md");
     let mut returned = Vec::new();
     for cell in [
+        r#"(harness-put "factory" "sweep" "" #:import "a\"b.md")"#,
         r#"(harness-put "factory" "other" "" #:import "sweep.md")"#,
         r#"(harness-put "factory" "sweep" "A sweep" #:import "sweep.md")"#,
         r#"(harness-put "factory" "sweep" "" #:import "sweep.md" #:overwrite #t)"#,
@@ -1071,6 +1079,10 @@ async fn the_harness_functions_import_list_and_export_library_machines() {
         (
             vec![
                 Err(format!(
+                    "Error: Generic:  machine file not found: {}",
+                    fixture.work_dir().join("a\"b.md").display()
+                )),
+                Err(format!(
                     "Error: Generic:  {} names the machine 'sweep', not 'other'",
                     fixture.work_dir().join("sweep.md").display()
                 )),
@@ -1089,18 +1101,19 @@ async fn the_harness_functions_import_list_and_export_library_machines() {
         )
     );
 }
+}
 
+on_each_engine! {
 /// Killing the kernel ends its runs' control loops (the collect a loop was
 /// waiting on is abandoned), and the daemon lane then has no kernel to ask.
-#[tokio::test(flavor = "multi_thread")]
-async fn killing_the_kernel_ends_its_control_loops_and_leaves_the_children_to_the_supervisor() {
+async fn killing_the_kernel_ends_its_control_loops_and_leaves_the_children_to_the_supervisor(engine) {
     let fixture = Fixture::new();
     fixture.host.set_node("a", Outcome::running());
     fixture.store("sw", "dag", json!({"nodes": [worker("a")]}));
     // The loop's first collect is held, so the kill finds it in flight
     // whenever it comes: a loop ended before it had asked abandons nothing.
     let (_held, collecting) = fixture.host.gate("rlm.collect", 1);
-    let provisioner = fixture.provisioner();
+    let provisioner = fixture.provisioner(engine);
     let kernel = provisioner.ensure(None, None).await.unwrap();
     let started = displayed(kernel.as_ref(), r#"(factory-run "sw")"#)
         .await
@@ -1136,15 +1149,16 @@ async fn killing_the_kernel_ends_its_control_loops_and_leaves_the_children_to_th
         )
     );
 }
+}
 
+on_each_engine! {
 /// `FactoryOptInGateTest`: `test_create_factory_refuses_while_disabled`,
 /// `test_factory_entry_updates_refuse_while_disabled`,
 /// `test_delete_stays_available_while_disabled`; and the write-time dry run
 /// of every factory write.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_factory_entry_is_stored_only_validated_and_only_while_the_factory_is_enabled() {
+async fn a_factory_entry_is_stored_only_validated_and_only_while_the_factory_is_enabled(engine) {
     let fixture = Fixture::new();
-    let provisioner = fixture.provisioner();
+    let provisioner = fixture.provisioner(engine);
     let kernel = provisioner.ensure(None, None).await.unwrap();
     let kernel = kernel.as_ref();
     let dag = r#"(hash 'nodes (list (hash 'id "a" 'subagent "worker")))"#;
@@ -1210,6 +1224,7 @@ async fn a_factory_entry_is_stored_only_validated_and_only_while_the_factory_is_
             Ok(json!(true)),
         )
     );
+}
 }
 
 /// `MachineCliDispatchTest`, all eight:

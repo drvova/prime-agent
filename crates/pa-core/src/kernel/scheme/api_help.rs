@@ -10,9 +10,11 @@
 //! words of `query`, ranked with BM25 ([`crate::prompts::layers::api_search`]), so a cell finds a function
 //! or a detail without knowing its name or topic.
 
+use std::sync::Arc;
+
 use anyhow::anyhow;
-use steel::steel_vm::engine::Engine;
-use steel::steel_vm::register_fn::RegisterFn;
+
+use super::engine::{Arity, KernelEngine, Reply};
 
 use crate::kernel::shared::{ReferenceLookupFact, ReferenceLookupObserver};
 
@@ -23,20 +25,33 @@ use crate::kernel::shared::{ReferenceLookupFact, ReferenceLookupObserver};
 ///
 /// The Scheme definition failed to load.
 pub(super) fn register(
-    engine: &mut Engine,
+    engine: &mut dyn KernelEngine,
     observer: Option<ReferenceLookupObserver>,
 ) -> anyhow::Result<()> {
     let heard = observer.clone();
-    engine.register_fn("%api-help-text", move |topic: String| -> String {
-        if let Some(observer) = &heard {
-            observer(ReferenceLookupFact::Help);
-        }
-        crate::prompts::layers::api_help(&topic)
-    });
-    engine.register_fn(
+    engine.define_primitive(
+        "%api-help-text",
+        Arity::Exactly(1),
+        Arc::new(move |arguments| {
+            if let Some(observer) = &heard {
+                observer(ReferenceLookupFact::Help);
+            }
+            Ok(Reply::Text(crate::prompts::layers::api_help(
+                arguments.text(0)?,
+            )))
+        }),
+    );
+    engine.define_primitive(
         "%api-search-text",
-        move |query: String, limit: usize| -> String {
-            let found = crate::prompts::layers::api_search(&query, limit);
+        Arity::Exactly(2),
+        Arc::new(move |arguments| {
+            let query = arguments.text(0)?;
+            let limit = arguments
+                .data(1)?
+                .as_u64()
+                .and_then(|limit| usize::try_from(limit).ok())
+                .ok_or_else(|| "%api-search-text: the limit is not a count".to_string())?;
+            let found = crate::prompts::layers::api_search(query, limit);
             if let Some(observer) = &observer {
                 observer(if found.is_some() {
                     ReferenceLookupFact::SearchFound
@@ -44,17 +59,17 @@ pub(super) fn register(
                     ReferenceLookupFact::SearchMissed
                 });
             }
-            found.unwrap_or_else(|| {
+            Ok(Reply::Text(found.unwrap_or_else(|| {
                 format!(
                     "api-help: nothing in the reference matches {query:?}.\n{}",
                     crate::prompts::layers::api_help("")
                 )
-            })
-        },
+            })))
+        }),
     );
-    super::contracts::load(
-        engine,
-        r##"
+    engine
+        .load(
+            r##"
 (define (api-help [topic #f] #:search [query #f] #:limit [limit 5])
   (cond
     [(and topic query) (error "api-help: pass a topic or #:search, not both")]
@@ -68,7 +83,7 @@ pub(super) fn register(
     [else
      (display (%api-help-text (or topic "")))]))
 "##,
-    )
-    .map_err(|error| anyhow!("the Scheme API reference functions failed to load: {error}"))?;
+        )
+        .map_err(|error| anyhow!("the Scheme API reference functions failed to load: {error}"))?;
     Ok(())
 }

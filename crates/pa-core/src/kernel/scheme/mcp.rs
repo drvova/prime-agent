@@ -43,11 +43,8 @@ use std::sync::{Arc, PoisonError};
 
 use anyhow::anyhow;
 use serde_json::{json, Value};
-use steel::rerrs::{ErrorKind, SteelErr};
-use steel::rvals::SteelVal;
-use steel::steel_vm::engine::Engine;
-use steel::steel_vm::register_fn::RegisterFn;
 
+use super::engine::{Arity, KernelEngine, Reply};
 use super::native::CellSignal;
 use crate::kernel::call_refusals::CallRefusal;
 
@@ -176,7 +173,7 @@ fn server_request_answer(message: &Value) -> Option<Value> {
 ///
 /// The Scheme definitions failed to load.
 pub(super) fn register(
-    engine: &mut Engine,
+    engine: &mut dyn KernelEngine,
     registry: Arc<Registry>,
     cell: CellSignal,
     refusals: super::contracts::Refusals,
@@ -184,15 +181,18 @@ pub(super) fn register(
 ) -> anyhow::Result<()> {
     let runtime = tokio::runtime::Handle::current();
     let admission = admission.clone();
-    engine.register_fn(
+    engine.define_primitive(
         "%mcp-call",
-        move |operation: String, payload: String| -> String {
+        Arity::Exactly(2),
+        Arc::new(move |arguments| {
+            let operation = arguments.text(0)?;
+            let payload = arguments.text(1)?;
             let signal = cell.lock().unwrap_or_else(PoisonError::into_inner).clone();
             let admitted = admission.admit(crate::kernel::call_policy::CallKind::Native {
                 family: crate::kernel::call_policy::NativeFamily::Mcp,
-                name: &operation,
+                name: operation,
             });
-            let outcome = match (admitted, serde_json::from_str::<Value>(&payload)) {
+            let outcome = match (admitted, serde_json::from_str::<Value>(payload)) {
                 (Err(refused), _) => Err(format!("{refused:#}")),
                 (Ok(()), Err(error)) => Err(format!("the arguments are not plain data: {error}")),
                 // The engine cannot interrupt this thread: the call itself
@@ -203,7 +203,7 @@ pub(super) fn register(
                         () = signal.cancelled() => {
                             Err("the call was abandoned: its cell was stopped".to_string())
                         }
-                        outcome = registry.dispatch(&operation, &payload) => {
+                        outcome = registry.dispatch(operation, &payload) => {
                             outcome.map_err(|failure| {
                                 if failure.kind == FailureKind::UndeclaredArgument {
                                     refusals.count(CallRefusal::ToolArgument);
@@ -214,28 +214,20 @@ pub(super) fn register(
                     }
                 }),
             };
-            match outcome {
-                Ok(value) => json!({ "value": value }),
-                Err(reason) => json!({ "error": reason }),
-            }
-            .to_string()
-        },
+            Ok(Reply::Text(
+                match outcome {
+                    Ok(value) => json!({ "value": value }),
+                    Err(reason) => json!({ "error": reason }),
+                }
+                .to_string(),
+            ))
+        }),
     );
     // Scheme's own `error` prints its message as written data, escaping the
     // line breaks of a server's stderr tail; this raises it as it is.
-    engine.register_value(
-        "%mcp-raise",
-        SteelVal::FuncV(|arguments| match arguments {
-            [SteelVal::StringV(reason)] => {
-                Err(SteelErr::new(ErrorKind::Generic, reason.to_string()))
-            }
-            _ => Err(SteelErr::new(
-                ErrorKind::ArityMismatch,
-                "%mcp-raise takes one string".to_string(),
-            )),
-        }),
-    );
-    super::contracts::load(engine, API)
+    super::native::define_raise(engine, "%mcp-raise");
+    engine
+        .load(API)
         .map_err(|error| anyhow!("the Scheme MCP API failed to load: {error}"))?;
     Ok(())
 }

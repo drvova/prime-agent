@@ -573,6 +573,8 @@ pub(crate) struct SessionUi {
     pub(crate) toolbar_picker_counts: crate::interactive::ToolbarPickerCounts,
     /// The run's todo-tray and question-panel adoption counts (`tui todos and questions`).
     pub(crate) todo_question_counts: crate::interactive::TodoQuestionCounts,
+    /// The run's block toggles by kind (`tui blocks toggled` at exit).
+    pub(crate) block_toggles: crate::interactive::BlockToggleCounts,
 }
 
 /// The reattach outcome for `reattach_after_recovery`: the budget expiry (a queued attach waiting

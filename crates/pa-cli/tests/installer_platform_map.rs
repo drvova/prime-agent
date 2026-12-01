@@ -294,9 +294,10 @@ fn install_ps1_emits_only_ascii_output() {
 /// The post-install smoke test's DLL-not-found class must not lie: a
 /// launcher that fails --version with 0xC0000135 (`STATUS_DLL_NOT_FOUND`,
 /// exit -1073741515) never started its process - a runtime DLL the binary
-/// links is missing - and re-running cannot fix a missing DLL. With the
-/// static-runtime build the class should not occur at all; if it does,
-/// the message must say what actually happened.
+/// links is missing - and re-running the command cannot fix a missing DLL.
+/// The payload ships the Visual C++ runtime DLLs beside the binary, so the
+/// class means one went missing after the publish; the message must say
+/// what actually happened.
 #[test]
 fn install_ps1_names_the_dll_not_found_failure_honestly() {
     let text = std::fs::read_to_string(repo_root().join("install.ps1")).expect("read install.ps1");
@@ -619,15 +620,14 @@ fn install_ps1_runs_a_step_ledger_and_its_own_download_progress() {
     }
 }
 
-/// The Windows install e2e must exercise the SHIPPED link mode (the
-/// reviewer's pre-bar finding): the harness builds its own artifact, so a
-/// plain `cargo build --release` there produces the DYNAMIC binary the
-/// workflow stopped shipping - and the runner image carries the VC
-/// runtime, so that smoke passes even on a machine that would never run
-/// the shipped one. The e2e builds with the workflow's step-scoped
-/// `crt-static` flag, rejects any vcruntime import in the built PE (the
-/// stock-box 0xC0000135 regression guard), and restores the User PATH it
-/// dirtied.
+/// The Windows install e2e must exercise the SHIPPED link mode: the
+/// release builds the dynamic C runtime link and ships the Visual C++
+/// runtime DLLs it imports beside the binary. The runner image carries the
+/// VC runtime system-wide, so the launcher smoke passes even when the DLLs
+/// are missing from the payload - the e2e assembles with the redist folder
+/// as the release does, and checks each installed payload's imports against
+/// the DLLs beside the binary (the stock-box 0xC0000135 regression guard).
+/// It also restores the User PATH it dirtied.
 #[test]
 fn windows_install_e2e_builds_the_shipped_link_mode() {
     let harness = std::fs::read_to_string(
@@ -638,12 +638,19 @@ fn windows_install_e2e_builds_the_shipped_link_mode() {
     )
     .expect("read test_windows_install.ps1");
     assert!(
-        harness.contains("target-feature=+crt-static"),
-        "the e2e must build its artifact with the workflow's step-scoped crt-static flag"
+        !harness.contains("crt-static"),
+        "the e2e must build the release's dynamic C runtime link, never the static one"
     );
     assert!(
-        harness.contains("vcruntime"),
-        "the e2e must reject a vcruntime import in the built release binary (the runner's own VC runtime would mask the stock-box regression)"
+        harness.contains("--vc-redist-dir $redist"),
+        "the e2e must assemble with the runner's redist folder, as the release does"
+    );
+    assert_eq!(
+        harness
+            .matches("scripts/release/windows_runtime.py check")
+            .count(),
+        2,
+        "the e2e must check both installed payloads' VC runtime imports (the runner's own VC runtime would mask a missing DLL)"
     );
     assert!(
         harness.contains(".Trim().StartsWith($scratch, [System.StringComparison]::OrdinalIgnoreCase)"),

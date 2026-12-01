@@ -425,6 +425,12 @@ pub trait InteractionTelemetry: Send + Sync {
         &self,
         counts: TodoQuestionCounts,
     ) -> Pin<Box<dyn Future<Output = ()> + Send + '_>>;
+    /// The run opened or closed transcript blocks with a click (`tui blocks toggled`, emitted at
+    /// the run's exit when any count is nonzero) — counts by block kind only.
+    fn blocks_toggled(
+        &self,
+        counts: BlockToggleCounts,
+    ) -> Pin<Box<dyn Future<Output = ()> + Send + '_>>;
     /// One `/usage` page run ended (`tui usage page closed`): how each half landed, the card
     /// count, whether the details view opened, the refreshes, and the tray reset chips shown since
     /// the last close — primitives only, never an
@@ -786,6 +792,25 @@ pub struct TodoQuestionCounts {
 
 impl TodoQuestionCounts {
     /// Whether the run used either surface at all (the event rides only then).
+    #[must_use]
+    pub fn any(&self) -> bool {
+        *self != Self::default()
+    }
+}
+
+/// One run's clicks that opened or closed a transcript block (`tui blocks toggled`), by kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct BlockToggleCounts {
+    /// A tool card's output (the click anywhere on the card).
+    pub card: u64,
+    /// An assistant thinking block (its header).
+    pub thinking: u64,
+    /// A cell card's edit diffs (their summary rows).
+    pub diff: u64,
+}
+
+impl BlockToggleCounts {
+    /// Whether the run toggled any block (the event rides only then).
     #[must_use]
     pub fn any(&self) -> bool {
         *self != Self::default()

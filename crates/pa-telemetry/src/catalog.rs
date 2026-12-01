@@ -226,6 +226,10 @@ pub const TOOL_CATEGORIES: &[&str] = &[
 /// credentials (`agent session ended` `auth_strategy`).
 pub const AUTH_STRATEGIES: &[&str] = &["api_key", "token_exchange", "oauth", "unknown"];
 
+/// The engine a session's Scheme kernel ran on (`agent kernel backend`
+/// `kernel_backend`; pa-core `SchemeEngine::name`).
+pub const KERNEL_BACKENDS: &[&str] = &["steel", "chez", "unknown"];
+
 pub const TERMINAL_OUTCOMES: &[&str] = &[
     "success",
     "error",
@@ -1290,6 +1294,20 @@ const TUI_TODOS_AND_QUESTIONS: EventRule = EventRule {
     ],
 };
 
+/// One interactive run opened or closed transcript blocks with a click (v2), emitted at the
+/// run's exit when any count is nonzero: a tool card's output, an assistant thinking block, a
+/// cell card's edit diffs. Standalone because `tui exit` sits at the backend's 128-key cap.
+/// Counts only: never a block's content.
+const TUI_BLOCKS_TOGGLED: EventRule = EventRule {
+    name: "tui blocks toggled",
+    since: 2,
+    properties: &[
+        ("card_toggle_count", required(count())),
+        ("thinking_toggle_count", required(count())),
+        ("diff_toggle_count", required(count())),
+    ],
+};
+
 /// One `/usage` page run ended (v2): how each half landed (the quota cards and the local spend
 /// history), the card count, whether the details view opened, the refreshes, and the tray's
 /// rate-limit reset chips shown since the last close. Standalone
@@ -1715,6 +1733,21 @@ const AGENT_WEB_SEARCH_ENGINES: EventRule = EventRule {
     ],
 };
 
+/// The engine one session's Scheme kernel booted on (v2, the `kernelBackend` setting's
+/// adoption), emitted at session close beside `agent session ended` (which sits at the
+/// 128-key cap) when the session's kernel booted: the engine of its last boot.
+const AGENT_KERNEL_BACKEND: EventRule = EventRule {
+    name: "agent kernel backend",
+    since: 2,
+    properties: &[
+        ("session_id", required(uuid())),
+        (
+            "kernel_backend",
+            required(enum_rule(KERNEL_BACKENDS, "unknown")),
+        ),
+    ],
+};
+
 /// Session-boot admission for one session's process (v2), emitted at session close beside
 /// `agent session ended` (which sits at the 128-key cap) when a session boot (a subagent's
 /// worker spawn or a kernel start) waited for the daemon-wide boot budget or finished under
@@ -1978,6 +2011,7 @@ pub fn catalog() -> Vec<&'static EventRule> {
         &TUI_INLINE_IMAGES_RENDERED,
         &TUI_TOOLBAR_PICKERS_USED,
         &TUI_TODOS_AND_QUESTIONS,
+        &TUI_BLOCKS_TOGGLED,
         &AGENT_SESSIONS_IMPORTED,
         &transcript_store::AGENT_TRANSCRIPTS_IMPORTED,
         &transcript_store::AGENT_SESSIONS_EXPORTED,
@@ -1990,6 +2024,7 @@ pub fn catalog() -> Vec<&'static EventRule> {
         &AGENT_PROVIDER_ADMISSION,
         &AGENT_WEB_SEARCH_ENGINES,
         &AGENT_SESSION_BOOT_ADMISSION,
+        &AGENT_KERNEL_BACKEND,
         &AGENT_CONNECTION_REWARM,
         &AGENT_QUOTA_FALLBACK,
         &AGENT_ENDPOINT_DISCOVERY,

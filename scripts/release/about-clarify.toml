@@ -1,0 +1,46 @@
+# cargo-about clarifications, appended to the config assemble_artifacts.py writes.
+#
+# pa-chez compiles in sources that are not Rust crates, so cargo-about cannot find their license
+# texts by scanning the crate: each file is named here (paths are relative to the crate) with
+# its SHA-256, so a vendored file that changes fails the release until it is reviewed again.
+# vendor/chez-scheme/UPSTREAM.md "Licenses" lists the same files; a Chez bump updates both.
+
+[pa-chez.clarify]
+license = "MIT AND Apache-2.0 AND Zlib AND BSD-2-Clause AND Unicode-3.0"
+
+# Chez Scheme.
+[[pa-chez.clarify.files]]
+path = "../../vendor/chez-scheme/LICENSE"
+license = "Apache-2.0"
+checksum = "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+
+# Chez Scheme's NOTICE, which Apache-2.0 section 4(d) requires a redistribution to carry.
+[[pa-chez.clarify.files]]
+path = "../../vendor/chez-scheme/NOTICE"
+license = "Apache-2.0"
+checksum = "33c54c1a866048869bc4141567a872222a36130427e0aee8999b16a9a46ab1d0"
+
+# The Nanopass framework, compiled into Chez's boot files.
+[[pa-chez.clarify.files]]
+path = "../../vendor/chez-scheme/nanopass/Copyright"
+license = "MIT"
+checksum = "96468ec0c5ee9de44e10fc350c2cb9922e90c4facdf1a1a5f8e6d1c8393b3fb9"
+
+# zlib, linked into Chez's kernel.
+[[pa-chez.clarify.files]]
+path = "../../vendor/chez-scheme/zlib/LICENSE"
+license = "Zlib"
+checksum = "e32ff4e00d9d94930537635291da39e7e612703334bf6fde8c7f1686fe8a45a2"
+
+# The LZ4 library, linked into Chez's kernel.
+[[pa-chez.clarify.files]]
+path = "../../vendor/chez-scheme/lz4/lib/LICENSE"
+license = "BSD-2-Clause"
+checksum = "8b58c446121a109ccf32edc094bba3010a3d85e4ee3702950db55e4d3e87736c"
+
+# The Unicode data Chez's character tables are generated from (named by Chez's NOTICE); the
+# upstream tree does not carry its license, so pa-chez does.
+[[pa-chez.clarify.files]]
+path = "LICENSE-Unicode"
+license = "Unicode-3.0"
+checksum = "e7a93b009565cfce55919a381437ac4db883e9da2126fa28b91d12732bc53d96"

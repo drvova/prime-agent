@@ -535,16 +535,19 @@ fn windows_build_job_contract() {
     );
 }
 
-/// The shipped Windows binary must link the STATIC VC runtime: the
-/// MSVC target links vcruntime dynamically by default, the windows-2022
-/// runner image carries vcruntime140.dll, and a stock Windows machine does
-/// not - the dynamically linked launcher dies at process start
-/// (0xC0000135, `STATUS_DLL_NOT_FOUND`, exit -1073741515) before main runs.
-/// The operator hit exactly that on a real box (2026-10-06), so the
-/// crt-static pin is the build step's own env: only the SHIPPED binary is
-/// static, and never through Cargo.toml, whose dev builds stay dynamic.
+/// The shipped Windows binary links the VC runtime DYNAMICALLY and ships
+/// its DLLs beside it (the owner's decision, replacing the static-CRT
+/// release build): the windows-2022 runner image carries vcruntime140.dll
+/// and a stock Windows machine does not, so a launcher without the DLLs
+/// dies at process start (0xC0000135, `STATUS_DLL_NOT_FOUND`, exit
+/// -1073741515) before main runs - the operator hit exactly that on a real
+/// box (2026-10-06). So: the build step sets no crt-static (and no release
+/// build anywhere does, nor Cargo.toml), the assembly is handed the
+/// runner's redist folder, the stock-machine gate checks the archive's
+/// imports and starts it in a container without the runtime, and the Chez
+/// cache is the `/MD` entry (no `crt-static` baseline).
 #[test]
-fn the_windows_build_links_the_static_vc_runtime() {
+fn the_windows_build_ships_the_dynamic_vc_runtime_beside_the_binary() {
     let text = fs::read_to_string(repo_root().join(".github/workflows/release.yml"))
         .expect("read release.yml");
     let workflow: Workflow = serde_yaml::from_str(&text).expect("release.yml parses as YAML");
@@ -563,19 +566,44 @@ fn the_windows_build_links_the_static_vc_runtime() {
                     .is_some_and(|run| run.contains("cargo build --release --locked"))
         })
         .expect("the build-windows job's Build step exists");
-    let rustflags = build
-        .env
-        .as_ref()
-        .and_then(|env| env.get("RUSTFLAGS"))
-        .and_then(serde_yaml::Value::as_str)
-        .expect("the Windows build step must set RUSTFLAGS");
     assert!(
-        rustflags.contains("target-feature=+crt-static"),
-        "the Windows build must link the static VC runtime (RUSTFLAGS carries target-feature=+crt-static), got: {rustflags}"
+        build
+            .env
+            .as_ref()
+            .and_then(|env| env.get("RUSTFLAGS"))
+            .is_none(),
+        "the Windows build links the C runtime dynamically: no RUSTFLAGS on its build step"
     );
-    // The pin is the Windows build step's alone: the gnu and darwin release
-    // builds stay exactly as they are (crt-static would trade their libc
-    // contract for nothing a shipped binary needs).
+    let runs = |name: &str| {
+        windows
+            .steps
+            .iter()
+            .find(|step| step.name.as_deref() == Some(name))
+            .and_then(|step| step.run.as_deref())
+            .unwrap_or_else(|| panic!("the build-windows job runs the {name:?} step"))
+            .to_string()
+    };
+    let assemble = runs("Assemble tarball + checksums + manifest");
+    assert!(
+        assemble.contains("windows_runtime.py locate") && assemble.contains("--vc-redist-dir"),
+        "the assembly must ship the runtime DLLs from the runner's redist folder:\n{assemble}"
+    );
+    let gate = runs("Stock-machine gate: the archive starts without a system VC runtime");
+    assert!(
+        gate.contains("windows_runtime.py check") && gate.contains("windows_runtime.py stock-start"),
+        "the stock-machine gate must check the archive's imports and start it without a system VC runtime:\n{gate}"
+    );
+    let chez = windows
+        .steps
+        .iter()
+        .find(|step| step.name.as_deref() == Some("Restore the Chez Scheme build (pa-chez)"))
+        .expect("the build-windows job restores the Chez build");
+    assert!(
+        !serde_yaml::to_string(&chez.with)
+            .expect("the step's inputs")
+            .contains("crt-static"),
+        "the release's Chez build is the `/MD` entry, never the crt-static one"
+    );
     for job in ["build-gnu", "build-darwin"] {
         for step in &workflow.jobs.get(job).expect("job exists").steps {
             if let Some(run) = step.run.as_deref() {
@@ -587,18 +615,18 @@ fn the_windows_build_links_the_static_vc_runtime() {
                             .and_then(|env| env.get("RUSTFLAGS"))
                             .and_then(serde_yaml::Value::as_str)
                             .is_some_and(|flags| flags.contains("crt-static")),
-                        "crt-static is the Windows launcher's fix, never a gnu/darwin flag"
+                        "no release build links the static C runtime"
                     );
                 }
             }
         }
     }
-    // Dev builds stay dynamic: the pin lives in the release workflow alone,
-    // never in Cargo.toml (whose every target and profile would go static).
+    // Nor does Cargo.toml link it statically (every target and profile
+    // would go static, apart from the release that ships the DLLs).
     let cargo_toml = fs::read_to_string(repo_root().join("Cargo.toml")).expect("read Cargo.toml");
     assert!(
         !cargo_toml.contains("crt-static"),
-        "crt-static belongs to the release workflow's Windows build step, not Cargo.toml: dev builds link the runtime dynamically"
+        "Cargo.toml must not link the static C runtime: the release ships the VC runtime DLLs beside a dynamic link"
     );
 }
 

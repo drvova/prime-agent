@@ -472,6 +472,17 @@ pub trait TranscriptStore: Send + Sync {
         self.stat(locator).is_ok()
     }
 
+    /// Every locator the store's database holds, in no particular order:
+    /// none for a store without one (the file store finds its transcripts
+    /// by [`list`](Self::list)ing directories).
+    ///
+    /// # Errors
+    ///
+    /// The database could not be read.
+    fn held_locators(&self) -> io::Result<Vec<PathBuf>> {
+        Ok(Vec::new())
+    }
+
     /// The transcripts and the subdirectories directly inside `dir`. A
     /// transcript is a `.jsonl` locator; the listing is in no particular
     /// order.

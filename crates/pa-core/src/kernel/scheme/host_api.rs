@@ -14,9 +14,11 @@
 //! transcript read also show on the running cell's result card, recorded
 //! through `(%cell ...)` as the Python kernel's display events were.
 
+use std::sync::Arc;
+
 use anyhow::anyhow;
-use steel::steel_vm::engine::Engine;
-use steel::steel_vm::register_fn::RegisterFn;
+
+use super::engine::{Arity, KernelEngine, Reply};
 
 /// The API's Scheme sources in load order: a later file calls the earlier
 /// ones, and Steel resolves names when a file is loaded.
@@ -36,33 +38,30 @@ const SOURCES: [(&str, &str); 11] = [
 
 /// Define the host API in a session's `engine`, whose `%host-request` bridge
 /// is already loaded.
-pub(super) fn load(engine: &mut Engine) -> anyhow::Result<()> {
+pub(super) fn load(engine: &mut dyn KernelEngine) -> anyhow::Result<()> {
     // Names an open question, so an interrupt can withdraw exactly it.
-    engine.register_fn("%fresh-id", || uuid::Uuid::new_v4().simple().to_string());
+    engine.define_primitive(
+        "%fresh-id",
+        Arity::Exactly(0),
+        Arc::new(|_| Ok(Reply::Text(uuid::Uuid::new_v4().simple().to_string()))),
+    );
     // The UTC time `seconds` from now, as a scheduled job's `'at` sends a delay.
-    engine.register_fn("%utc-after", |seconds: f64| {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default();
-        crate::session::manager::format_iso(now.as_millis() as i64 + (seconds * 1000.0) as i64)
-    });
-    // Scheme's own `error` writes a message it builds as data, escaping its
-    // quotes; this raises a built message as it is.
-    engine.register_value(
-        "%raise",
-        steel::rvals::SteelVal::FuncV(|arguments| match arguments {
-            [steel::rvals::SteelVal::StringV(reason)] => Err(steel::rerrs::SteelErr::new(
-                steel::rerrs::ErrorKind::Generic,
-                reason.to_string(),
-            )),
-            _ => Err(steel::rerrs::SteelErr::new(
-                steel::rerrs::ErrorKind::ArityMismatch,
-                "%raise takes one string".to_string(),
-            )),
+    engine.define_primitive(
+        "%utc-after",
+        Arity::Exactly(1),
+        Arc::new(|arguments| {
+            let seconds = arguments.number(0)?;
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default();
+            Ok(Reply::Text(crate::session::manager::format_iso(
+                now.as_millis() as i64 + (seconds * 1000.0) as i64,
+            )))
         }),
     );
     for (name, source) in SOURCES {
-        super::contracts::load(engine, source)
+        engine
+            .load(source)
             .map_err(|error| anyhow!("the Scheme host API ({name}) failed to load: {error}"))?;
     }
     Ok(())
@@ -76,7 +75,8 @@ mod tests {
 
     use super::*;
     use crate::interaction::InteractionHub;
-    use crate::kernel::scheme::SchemeKernelProvisioner;
+    use crate::kernel::scheme::engine::on_each_engine;
+    use crate::kernel::scheme::{SchemeEngine, SchemeKernelProvisioner};
     use crate::kernel::shared::{host_handler, HostRequestHandlers, HostRequestPayload};
     use crate::kernel::spill::host::register_ctx_handlers;
     use crate::kernel::spill::{SpillCopy, SpillStore};
@@ -111,8 +111,11 @@ mod tests {
         (handlers, received)
     }
 
-    async fn kernel_over(handlers: HostRequestHandlers) -> Box<dyn KernelExecutor> {
-        SchemeKernelProvisioner::new(handlers, "/")
+    async fn kernel_over(
+        engine: SchemeEngine,
+        handlers: HostRequestHandlers,
+    ) -> Box<dyn KernelExecutor> {
+        SchemeKernelProvisioner::new_on(engine, handlers, "/")
             .ensure(None, None)
             .await
             .unwrap()
@@ -135,8 +138,8 @@ mod tests {
         values
     }
 
-    #[tokio::test(flavor = "multi_thread")]
-    async fn children_are_spawned_collected_and_removed_through_the_rlm_requests() {
+    on_each_engine! {
+    async fn children_are_spawned_collected_and_removed_through_the_rlm_requests(engine) {
         let spawned = serde_json::to_value(RlmSpawnHandle {
             rlm_child_id: "c1".to_string(),
             name: "worker".to_string(),
@@ -188,7 +191,7 @@ mod tests {
             ("rlm.progress.note", throttled.clone()),
             ("rlm.reload", reloaded.clone()),
         ]);
-        let kernel = kernel_over(handlers).await;
+        let kernel = kernel_over(engine, handlers).await;
         let returned = values(
             kernel.as_ref(),
             &[
@@ -249,16 +252,17 @@ mod tests {
             )
         );
     }
+    }
 
+    on_each_engine! {
     /// The host counts decisions per cell: one cell's decisions share an id,
     /// the next cell's get another.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn decisions_return_the_chosen_option_and_are_counted_under_their_cell() {
+    async fn decisions_return_the_chosen_option_and_are_counted_under_their_cell(engine) {
         let (handlers, received) = answering(&[(
             "rlm.decide",
             json!({"index": 1, "row": "[decide] next? -> revert"}),
         )]);
-        let kernel = kernel_over(handlers).await;
+        let kernel = kernel_over(engine, handlers).await;
         let mut answers = Vec::new();
         for cell in [
             r#"(rlm-decide "next?" (list "retry" "revert") #:context "the log") (rlm-decide "then?" (list "stop" "go on"))"#,
@@ -303,9 +307,10 @@ mod tests {
             )
         );
     }
+    }
 
-    #[tokio::test(flavor = "multi_thread")]
-    async fn transcripts_are_read_from_this_session_a_family_member_or_a_saved_session() {
+    on_each_engine! {
+    async fn transcripts_are_read_from_this_session_a_family_member_or_a_saved_session(engine) {
         let rows = json!([{"index": 4, "id": "e5", "message": {"role": "user", "content": "hi"}}]);
         let page = json!({"messages": rows, "total": 5});
         let hit = json!({
@@ -327,7 +332,7 @@ mod tests {
                 json!({"found": true, "toolName": "bash", "isError": false, "text": "the full output"}),
             ),
         ]);
-        let kernel = kernel_over(handlers).await;
+        let kernel = kernel_over(engine, handlers).await;
         let returned = values(
             kernel.as_ref(),
             &[
@@ -371,9 +376,10 @@ mod tests {
             )
         );
     }
+    }
 
-    #[tokio::test(flavor = "multi_thread")]
-    async fn family_members_are_messaged_and_observed() {
+    on_each_engine! {
+    async fn family_members_are_messaged_and_observed(engine) {
         let receipt = json!({"id": "am_1", "deliveryStatus": "delivered", "receiverRole": "child"});
         let waited = json!({"outcome": "timeout", "messageId": null});
         let family =
@@ -395,7 +401,7 @@ mod tests {
             ),
             ("agent_observe.recent", recent.clone()),
         ]);
-        let kernel = kernel_over(handlers).await;
+        let kernel = kernel_over(engine, handlers).await;
         let returned = values(
             kernel.as_ref(),
             &[
@@ -438,18 +444,19 @@ mod tests {
             )
         );
     }
+    }
 
+    on_each_engine! {
     /// `#:to 'user` pings the user through `notify.send` and answers whether one saw it, while
     /// the string `"user"` stays a family member's name; `#:level` is refused for any other
     /// target before the host hears of the call.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_message_to_the_user_symbol_is_a_notice_and_the_name_user_a_member() {
+    async fn a_message_to_the_user_symbol_is_a_notice_and_the_name_user_a_member(engine) {
         let receipt = json!({"id": "am_1", "deliveryStatus": "delivered", "receiverRole": "child"});
         let (handlers, received) = answering(&[
             ("notify.send", json!({"delivered": true})),
             ("agent_message.send", receipt.clone()),
         ]);
-        let kernel = kernel_over(handlers).await;
+        let kernel = kernel_over(engine, handlers).await;
         let returned = values(
             kernel.as_ref(),
             &[
@@ -480,10 +487,11 @@ mod tests {
             )
         );
     }
+    }
 
+    on_each_engine! {
     /// `(session-info)` is one hash of every section, each as its own call would return it.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn session_info_gathers_every_section_into_one_hash() {
+    async fn session_info_gathers_every_section_into_one_hash(engine) {
         let (handlers, _received) = answering(&[
             ("model.info", json!({"id": "m", "provider": "p"})),
             ("settings.session", json!({"autonomous": false})),
@@ -491,7 +499,7 @@ mod tests {
             ("usage.session", json!({"costUsd": 0.5})),
             ("usage.quotas", json!({"providers": []})),
         ]);
-        let kernel = kernel_over(handlers).await;
+        let kernel = kernel_over(engine, handlers).await;
         let returned = values(kernel.as_ref(), &["(session-info)"]).await;
         assert_eq!(
             returned,
@@ -506,9 +514,10 @@ mod tests {
             }))]
         );
     }
+    }
 
-    #[tokio::test(flavor = "multi_thread")]
-    async fn compaction_refinement_the_goal_and_the_model_are_driven_from_a_cell() {
+    on_each_engine! {
+    async fn compaction_refinement_the_goal_and_the_model_are_driven_from_a_cell(engine) {
         let context = json!({"tokens": 52000, "context_window": 200_000, "percent": 26.5, "scheduled": false});
         let scheduled = json!({"scheduled": true});
         let goal =
@@ -534,7 +543,7 @@ mod tests {
             ("model.info", model.clone()),
             ("model.set_effort", json!({"thinkingLevel": "low"})),
         ]);
-        let kernel = kernel_over(handlers).await;
+        let kernel = kernel_over(engine, handlers).await;
         let returned = values(
             kernel.as_ref(),
             &[
@@ -591,17 +600,18 @@ mod tests {
             )
         );
     }
+    }
 
+    on_each_engine! {
     /// `context-edit` sends one handle as a list, keeps the note with its target, and reads the
     /// edits with `#:status`; `#:status` with an edit and `#:at` without a note refuse.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn context_edits_are_sent_from_a_cell() {
+    async fn context_edits_are_sent_from_a_cell(engine) {
         let status = json!({"enabled": true, "dropped": ["a1b2c3d4"], "notes": {}});
         let (handlers, received) = answering(&[
             ("context_edit.apply", status.clone()),
             ("context_edit.status", status.clone()),
         ]);
-        let kernel = kernel_over(handlers).await;
+        let kernel = kernel_over(engine, handlers).await;
         let returned = values(
             kernel.as_ref(),
             &[
@@ -642,9 +652,10 @@ mod tests {
             )
         );
     }
+    }
 
-    #[tokio::test(flavor = "multi_thread")]
-    async fn settings_usage_checkpoints_schedules_and_checks_are_read_and_changed() {
+    on_each_engine! {
+    async fn settings_usage_checkpoints_schedules_and_checks_are_read_and_changed(engine) {
         let checkpoint =
             json!({"id": "cp-1", "label": "before refactor", "created_at": "2026-11-21T10:00:00Z"});
         let job = json!({"id": "job-1", "prompt": "check CI", "label": "ci", "kind": "interval", "status": "active"});
@@ -682,7 +693,7 @@ mod tests {
             ("better.checks", checks.clone()),
             ("better.evidence", evidence.clone()),
         ]);
-        let kernel = kernel_over(handlers).await;
+        let kernel = kernel_over(engine, handlers).await;
         let mut returned = values(
             kernel.as_ref(),
             &[
@@ -773,19 +784,45 @@ mod tests {
             )
         );
     }
+    }
 
+    on_each_engine! {
+    /// A host's refusal is raised as its text: a Windows path's backslashes,
+    /// a quote and a line break are not written back as escapes.
+    async fn a_hosts_refusal_is_raised_as_its_text(engine) {
+        const REFUSAL: &str = "C:\\work\\a \"b\".md:\nline two";
+        let (mut handlers, _) = answering(&[(
+            "checkpoint.restore",
+            json!({"status": "disabled", "message": REFUSAL}),
+        )]);
+        handlers.register(
+            "checkpoint.create",
+            host_handler(|_| async { Err(anyhow::anyhow!(REFUSAL)) }),
+        );
+        let kernel = kernel_over(engine, handlers).await;
+        assert_eq!(
+            values(
+                kernel.as_ref(),
+                &[r#"(checkpoint "x")"#, r#"(checkpoint #:restore "cp-1")"#],
+            )
+            .await,
+            vec![Err(format!("Error: Generic:  {REFUSAL}")); 2]
+        );
+    }
+    }
+
+    on_each_engine! {
     /// Against the session's real `question.*`, `todo.*` and `notify.send`
     /// handlers: with nobody attached a question settles at once on its
     /// default, and the todo list round-trips.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn the_real_interaction_handlers_accept_questions_todos_and_pings() {
+    async fn the_real_interaction_handlers_accept_questions_todos_and_pings(engine) {
         let dir = tempfile::TempDir::new().unwrap();
         let session = Arc::new(tokio::sync::Mutex::new(SessionManager::in_memory(
             dir.path(),
         )));
         let mut handlers = HostRequestHandlers::new();
         InteractionHub::headless().register_host_handlers(&session, &mut handlers);
-        let kernel = kernel_over(handlers).await;
+        let kernel = kernel_over(engine, handlers).await;
         let returned = values(
             kernel.as_ref(),
             &[
@@ -819,17 +856,18 @@ mod tests {
             ]
         );
     }
+    }
 
+    on_each_engine! {
     /// Against the real `ctx.*` handlers over a stored output.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn the_real_ctx_handlers_page_tail_and_grep_a_stored_output() {
+    async fn the_real_ctx_handlers_page_tail_and_grep_a_stored_output(engine) {
         let dir = tempfile::TempDir::new().unwrap();
         let store = SpillStore::for_session_dir(dir.path());
         let text = "alpha\nbeta one\ngamma\nbeta two\nomega\n";
         let handle = format!("out:{}", store.spill(SpillCopy::of_text(text)).id);
         let mut handlers = HostRequestHandlers::new();
         register_ctx_handlers(&mut handlers, Some(&store), /*observer*/ None);
-        let kernel = kernel_over(handlers).await;
+        let kernel = kernel_over(engine, handlers).await;
         let returned = values(
             kernel.as_ref(),
             &[
@@ -866,18 +904,19 @@ mod tests {
             ]
         );
     }
+    }
 
+    on_each_engine! {
     /// A call the host would misread is refused in the cell, before any
     /// request is sent.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_malformed_call_raises_without_reaching_the_host() {
+    async fn a_malformed_call_raises_without_reaching_the_host(engine) {
         let (handlers, received) = answering(&[
             ("rlm.run", json!({})),
             ("rlm.collect", json!({})),
             ("question.ask", json!({})),
             ("todo.update", json!({})),
         ]);
-        let kernel = kernel_over(handlers).await;
+        let kernel = kernel_over(engine, handlers).await;
         let returned = values(
             kernel.as_ref(),
             &[
@@ -919,12 +958,13 @@ mod tests {
             )
         );
     }
+    }
 
     /// Steel's prelude binds hundreds of names; a definition here that reused
     /// one would replace a builtin for every cell.
     #[test]
     fn no_api_name_replaces_a_steel_builtin() {
-        let mut engine = Engine::new();
+        let mut engine = steel::steel_vm::engine::Engine::new();
         let taken: Vec<&str> = SOURCES
             .iter()
             .flat_map(|(_, source)| source.lines())
@@ -935,10 +975,10 @@ mod tests {
         assert_eq!(taken, Vec::<&str>::new());
     }
 
+    on_each_engine! {
     /// A row the host has not loaded (compacted away in a windowed session)
     /// is found by paging the transcript's tool results, newest first.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_tool_result_the_host_has_not_loaded_is_found_by_paging_the_transcript() {
+    async fn a_tool_result_the_host_has_not_loaded_is_found_by_paging_the_transcript(engine) {
         let received = Arc::new(Mutex::new(Vec::new()));
         let mut handlers = HostRequestHandlers::new();
         handlers.register(
@@ -974,7 +1014,7 @@ mod tests {
                 async move { Ok(json!({"messages": rows, "total": 120})) }
             }),
         );
-        let kernel = kernel_over(handlers).await;
+        let kernel = kernel_over(engine, handlers).await;
         let returned = values(
             kernel.as_ref(),
             &[
@@ -1002,16 +1042,17 @@ mod tests {
             )
         );
     }
+    }
 
+    on_each_engine! {
     /// A numeric `'at` is a delay: the host is sent the UTC time that many
     /// seconds from now.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_numeric_schedule_time_is_sent_as_the_utc_time_that_delay_from_now() {
+    async fn a_numeric_schedule_time_is_sent_as_the_utc_time_that_delay_from_now(engine) {
         let (handlers, received) = answering(&[
             ("schedule.add", json!({"job": {"id": "job-1"}})),
             ("schedule.list", json!({"jobs": []})),
         ]);
-        let kernel = kernel_over(handlers).await;
+        let kernel = kernel_over(engine, handlers).await;
         let now = || crate::session::manager::format_iso_now();
         let before = crate::cron::parse_instant(&now()).unwrap();
         let returned = values(
@@ -1050,9 +1091,10 @@ mod tests {
             )
         );
     }
+    }
 
-    #[tokio::test(flavor = "multi_thread")]
-    async fn searches_and_reads_reach_the_hosts_engine_and_return_its_replies() {
+    on_each_engine! {
+    async fn searches_and_reads_reach_the_hosts_engine_and_return_its_replies(engine) {
         let found = json!({
             "provider": "duckduckgo",
             "label": "DuckDuckGo",
@@ -1071,7 +1113,7 @@ mod tests {
         });
         let (handlers, received) =
             answering(&[("web.search", found.clone()), ("web.read", page.clone())]);
-        let kernel = kernel_over(handlers).await;
+        let kernel = kernel_over(engine, handlers).await;
         let returned = values(
             kernel.as_ref(),
             &[
@@ -1114,5 +1156,6 @@ mod tests {
                 ],
             )
         );
+    }
     }
 }

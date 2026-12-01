@@ -24,8 +24,6 @@ use anyhow::{anyhow, bail, Context};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use steel::steel_vm::engine::Engine;
-use steel::steel_vm::register_fn::RegisterFn;
 use tokio::io::AsyncWriteExt;
 
 use crate::kernel::shared::HostRequestHandlers;
@@ -702,13 +700,14 @@ fn valid_name(name: &str) -> bool {
 /// to the reply JSON its Scheme wrapper decodes. Must be called from within
 /// a tokio runtime.
 pub(super) fn register(
-    engine: &mut Engine,
+    engine: &mut dyn crate::kernel::scheme::engine::KernelEngine,
     worktrees: Arc<Worktrees>,
     admission: &crate::kernel::call_policy::Admission,
 ) {
     let runtime = tokio::runtime::Handle::current();
     let admission = admission.clone();
-    engine.register_fn(
+    super::define_request(
+        engine,
         "%worktree-call",
         move |operation: String, payload: String| -> String {
             // Outside a cell there is nothing to stop the call.
@@ -769,7 +768,8 @@ pub(super) mod tests {
     use std::sync::Mutex;
 
     use super::*;
-    use crate::kernel::scheme::{SchemeKernelOptions, SchemeKernelProvisioner};
+    use crate::kernel::scheme::engine::on_each_engine;
+    use crate::kernel::scheme::{SchemeEngine, SchemeKernelOptions, SchemeKernelProvisioner};
     use crate::kernel::shared::{host_handler, HostRequestPayload};
     use crate::tools::kernel_cell::{KernelExecuteOptions, KernelExecutor, KernelProvisioner};
 
@@ -828,6 +828,7 @@ pub(super) mod tests {
     /// A kernel working in `repo` for the saved session `s1`, and the
     /// `worktree.record` payloads its host received.
     async fn kernel_in(
+        engine: SchemeEngine,
         root: &Path,
         repo: &Path,
     ) -> (Box<dyn KernelExecutor>, Arc<Mutex<Vec<Value>>>) {
@@ -842,6 +843,7 @@ pub(super) mod tests {
             }),
         );
         let kernel = SchemeKernelProvisioner::with_options(SchemeKernelOptions {
+            engine,
             host_handlers: handlers,
             cwd: repo.to_path_buf(),
             agent_dir: Some(root.join("agent")),
@@ -854,17 +856,17 @@ pub(super) mod tests {
         (kernel, recorded)
     }
 
+    on_each_engine! {
     /// A worktree starts with the parent's uncommitted work, its diff holds
     /// only what changed in it afterwards, and a merge brings exactly that
     /// home, after which it is removed without force.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_worktrees_own_changes_are_diffed_merged_home_and_then_it_is_removed() {
+    async fn a_worktrees_own_changes_are_diffed_merged_home_and_then_it_is_removed(engine) {
         let dir = tempfile::tempdir().unwrap();
         let root = pa_types::platform::canonicalize(dir.path()).unwrap();
         let repo = repository(&root);
         std::fs::write(repo.join("notes.txt"), "one\ntwo\nthree\nfour\n").unwrap();
         std::fs::write(repo.join("draft.txt"), "untracked\n").unwrap();
-        let (kernel, recorded) = kernel_in(&root, &repo).await;
+        let (kernel, recorded) = kernel_in(engine, &root, &repo).await;
         let created = evaluate(kernel.as_ref(), r#"(worktree-create "lane-a")"#)
             .await
             .unwrap();
@@ -1002,16 +1004,17 @@ pub(super) mod tests {
             )
         );
     }
+    }
 
+    on_each_engine! {
     /// A delta that no longer applies is reported with its paths and leaves
     /// the checkout alone; the unmerged worktree refuses removal until its
     /// work is kept on a branch.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_conflicting_merge_applies_nothing_and_the_branch_strategy_keeps_the_work() {
+    async fn a_conflicting_merge_applies_nothing_and_the_branch_strategy_keeps_the_work(engine) {
         let dir = tempfile::tempdir().unwrap();
         let root = pa_types::platform::canonicalize(dir.path()).unwrap();
         let repo = repository(&root);
-        let (kernel, _) = kernel_in(&root, &repo).await;
+        let (kernel, _) = kernel_in(engine, &root, &repo).await;
         let created = evaluate(
             kernel.as_ref(),
             r#"(worktree-create "lane-b" #:carry-changes #f)"#,
@@ -1084,16 +1087,17 @@ pub(super) mod tests {
             )
         );
     }
+    }
 
+    on_each_engine! {
     /// `worktree-list`, `worktree-diff` and `worktree-remove` answer as
     /// `(job-list #:kind "worktree")`, `(job-status worktree #:diff #t)` and
     /// `(job-cancel worktree #:force)` do, and each tells its notice once.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn the_worktree_aliases_answer_as_the_job_verbs_and_tell_their_notices_once() {
+    async fn the_worktree_aliases_answer_as_the_job_verbs_and_tell_their_notices_once(engine) {
         let dir = tempfile::tempdir().unwrap();
         let root = pa_types::platform::canonicalize(dir.path()).unwrap();
         let repo = repository(&root);
-        let (kernel, _) = kernel_in(&root, &repo).await;
+        let (kernel, _) = kernel_in(engine, &root, &repo).await;
         let mut printed = Vec::new();
         for cell in [
             r#"(begin (worktree-create "lane-c") #t)"#,
@@ -1143,5 +1147,6 @@ pub(super) mod tests {
                 (String::new(), Some("()".to_string())),
             ]
         );
+    }
     }
 }

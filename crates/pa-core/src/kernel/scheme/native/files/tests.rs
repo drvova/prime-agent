@@ -9,7 +9,8 @@ use serde_json::{json, Value};
 
 use crate::fs_edit::{ContextMark, EditFact, FsEditHost, RereadFact, SeenFiles};
 use crate::fs_search::{FsOperation, FsSearchHost, SearchFact};
-use crate::kernel::scheme::SchemeKernelProvisioner;
+use crate::kernel::scheme::engine::on_each_engine;
+use crate::kernel::scheme::{SchemeEngine, SchemeKernelProvisioner};
 use crate::kernel::shared::{
     host_handler, HostRequestHandlers, HostRequestPayload, KernelDiffDisplay,
 };
@@ -19,8 +20,12 @@ use crate::tools::kernel_cell::{
     ExecuteStatus, KernelExecuteOptions, KernelExecutor, KernelProvisioner,
 };
 
-async fn kernel_over(handlers: HostRequestHandlers, cwd: &Path) -> Box<dyn KernelExecutor> {
-    SchemeKernelProvisioner::new(handlers, cwd)
+async fn kernel_over(
+    engine: SchemeEngine,
+    handlers: HostRequestHandlers,
+    cwd: &Path,
+) -> Box<dyn KernelExecutor> {
+    SchemeKernelProvisioner::new_on(engine, handlers, cwd)
         .ensure(None, None)
         .await
         .unwrap()
@@ -62,8 +67,8 @@ enum Heard {
     Reread(RereadFact),
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn calls_reach_the_session_handlers_which_shape_rereads_and_count_each_call() {
+on_each_engine! {
+async fn calls_reach_the_session_handlers_which_shape_rereads_and_count_each_call(engine) {
     let dir = tempfile::tempdir().unwrap();
     let session_dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("notes.txt");
@@ -106,7 +111,7 @@ async fn calls_reach_the_session_handlers_which_shape_rereads_and_count_each_cal
         prefetch: None,
     }
     .register(&mut handlers);
-    let kernel = kernel_over(handlers, dir.path()).await;
+    let kernel = kernel_over(engine, handlers, dir.path()).await;
     // What a read shows of a file seen before, and the lines it still holds.
     let read = "(let ([view (fs-read \"notes.txt\")])
                   (list (if (hash-contains? view 'seen) (hash-ref (hash-ref view 'seen) 'state) #f)
@@ -155,9 +160,10 @@ async fn calls_reach_the_session_handlers_which_shape_rereads_and_count_each_cal
         )
     );
 }
+}
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_symbol_is_found_in_the_session_index_and_the_query_is_counted() {
+on_each_engine! {
+async fn a_symbol_is_found_in_the_session_index_and_the_query_is_counted(engine) {
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir(dir.path().join("src")).unwrap();
     std::fs::write(
@@ -179,7 +185,7 @@ async fn a_symbol_is_found_in_the_session_index_and_the_query_is_counted() {
             Arc::new(move |fact| counted.lock().unwrap().push(fact))
         }),
     );
-    let kernel = kernel_over(handlers, dir.path()).await;
+    let kernel = kernel_over(engine, handlers, dir.path()).await;
     let found = value(
         kernel.as_ref(),
         "(fs-symbol \"quux_marker\" (hash 'max-references 5))",
@@ -217,11 +223,12 @@ async fn a_symbol_is_found_in_the_session_index_and_the_query_is_counted() {
         )
     );
 }
+}
 
+on_each_engine! {
 /// A session handler that never answers must not hold a stopped cell: the
 /// engine cannot interrupt the wait, so the tool ends it.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_call_ends_with_its_cell_and_the_kernel_stays_usable() {
+async fn a_call_ends_with_its_cell_and_the_kernel_stays_usable(engine) {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("here.txt"), "x\n").unwrap();
     let mut handlers = HostRequestHandlers::new();
@@ -229,7 +236,7 @@ async fn a_call_ends_with_its_cell_and_the_kernel_stays_usable() {
         "fs.grep",
         host_handler(|_: HostRequestPayload| std::future::pending()),
     );
-    let kernel = kernel_over(handlers, dir.path()).await;
+    let kernel = kernel_over(engine, handlers, dir.path()).await;
     let started = Instant::now();
     let stopped = kernel
         .execute(
@@ -265,14 +272,14 @@ async fn a_call_ends_with_its_cell_and_the_kernel_stays_usable() {
         )
     );
 }
+}
 
-#[tokio::test(flavor = "multi_thread")]
-async fn an_edit_takes_rows_and_view_lines_as_anchors_and_can_return_a_stale_patch_instead_of_raising(
-) {
+on_each_engine! {
+async fn an_edit_takes_rows_and_view_lines_as_anchors_and_can_return_a_stale_patch_instead_of_raising(engine) {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("list.txt");
     std::fs::write(&file, "one\ntwo\nthree\n").unwrap();
-    let kernel = kernel_over(HostRequestHandlers::new(), dir.path()).await;
+    let kernel = kernel_over(engine, HostRequestHandlers::new(), dir.path()).await;
     let outcome = value(
         kernel.as_ref(),
         "(let* ([view (fs-read \"list.txt\")]
@@ -303,13 +310,14 @@ async fn an_edit_takes_rows_and_view_lines_as_anchors_and_can_return_a_stale_pat
         )
     );
 }
+}
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_unique_string_is_replaced_and_a_miss_says_where_it_diverges() {
+on_each_engine! {
+async fn a_unique_string_is_replaced_and_a_miss_says_where_it_diverges(engine) {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("words.txt");
     std::fs::write(&file, "alpha\r\nbeta\r\ngamma\r\n").unwrap();
-    let kernel = kernel_over(HostRequestHandlers::new(), dir.path()).await;
+    let kernel = kernel_over(engine, HostRequestHandlers::new(), dir.path()).await;
     let replaced = value(
         kernel.as_ref(),
         "(fs-edit \"words.txt\" (hash 'old \"beta\" 'new \"BETA\"))",
@@ -345,18 +353,19 @@ async fn a_unique_string_is_replaced_and_a_miss_says_where_it_diverges() {
         )
     );
 }
+}
 
+on_each_engine! {
 /// An `edit` replaces its file whole, as `fs-write` and `fs-edit` do: a
 /// temp file beside it is renamed onto it, so a daemon that dies mid-write
 /// leaves the old text or the new, never part of either. A hard link made
 /// before the edit still names the old file, and no temp file is left.
-#[tokio::test(flavor = "multi_thread")]
-async fn an_edit_replaces_its_file_whole_and_never_rewrites_it_in_place() {
+async fn an_edit_replaces_its_file_whole_and_never_rewrites_it_in_place(engine) {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("notes.txt");
     std::fs::write(&file, "one\ntwo\n").unwrap();
     std::fs::hard_link(&file, dir.path().join("before.txt")).unwrap();
-    let kernel = kernel_over(HostRequestHandlers::new(), dir.path()).await;
+    let kernel = kernel_over(engine, HostRequestHandlers::new(), dir.path()).await;
     let edited = value(
         kernel.as_ref(),
         r#"(hash-ref (fs-edit "notes.txt" (hash 'old "two" 'new "TWO")) 'start-line)"#,
@@ -382,15 +391,16 @@ async fn an_edit_replaces_its_file_whole_and_never_rewrites_it_in_place() {
         )
     );
 }
+}
 
+on_each_engine! {
 /// Near misses an exact `edit` refuses: each normalization of the ladder
 /// finds its one place and says so, a normalized match found twice fails as
 /// ambiguous, and text pasted with `fs-read`'s anchors is refused with the
 /// way out. Refused edits write nothing.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_near_miss_edit_matches_by_the_first_normalization_that_finds_one_place() {
+async fn a_near_miss_edit_matches_by_the_first_normalization_that_finds_one_place(engine) {
     let dir = tempfile::tempdir().unwrap();
-    let kernel = kernel_over(HostRequestHandlers::new(), dir.path()).await;
+    let kernel = kernel_over(engine, HostRequestHandlers::new(), dir.path()).await;
     // (file, its text, the cell)
     let cases = [
         (
@@ -501,16 +511,17 @@ async fn a_near_miss_edit_matches_by_the_first_normalization_that_finds_one_plac
         ]
     );
 }
+}
 
+on_each_engine! {
 /// A miss past the whole ladder (one word of `old-str` changed, on its first
 /// line) shows the file's lines where `old-str` most likely meant, found by
 /// the lines that do match, and the first line pair that differs; an edit
 /// whose `new-str` is already in the file, once, says it looks applied.
 /// Neither writes anything.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_miss_shows_the_closest_lines_or_that_the_edit_looks_applied() {
+async fn a_miss_shows_the_closest_lines_or_that_the_edit_looks_applied(engine) {
     let dir = tempfile::tempdir().unwrap();
-    let kernel = kernel_over(HostRequestHandlers::new(), dir.path()).await;
+    let kernel = kernel_over(engine, HostRequestHandlers::new(), dir.path()).await;
     let total = "// totals\n\nfn total(price: u32, count: u32) -> u32 {\n    let subtotal = price * count;\n    let tax = subtotal / 10;\n    subtotal + tax\n}\n";
     let applied = "fn f() -> u32 {\n    let answer = compute(41) + 1;\n    answer\n}\n";
     std::fs::write(dir.path().join("total.rs"), total).unwrap();
@@ -554,15 +565,16 @@ async fn a_miss_shows_the_closest_lines_or_that_the_edit_looks_applied() {
         )
     );
 }
+}
 
+on_each_engine! {
 /// The closest-lines search stays bounded on a large file: a 100,000-line
 /// file with a near miss at its end answers well inside the stated bound
 /// (5 s for the whole cell in a debug build; see the report's measurement),
 /// with the right region.
-#[tokio::test(flavor = "multi_thread")]
-async fn the_closest_lines_of_a_100k_line_file_come_back_in_bounded_time() {
+async fn the_closest_lines_of_a_100k_line_file_come_back_in_bounded_time(engine) {
     let dir = tempfile::tempdir().unwrap();
-    let kernel = kernel_over(HostRequestHandlers::new(), dir.path()).await;
+    let kernel = kernel_over(engine, HostRequestHandlers::new(), dir.path()).await;
     let lines: Vec<String> = (1..=100_000)
         .map(|n| format!("let value_{n} = compute({n}) + {n};"))
         .collect();
@@ -598,13 +610,14 @@ async fn the_closest_lines_of_a_100k_line_file_come_back_in_bounded_time() {
         )
     );
 }
+}
 
+on_each_engine! {
 /// Each `edit` reaches the session's count by how it matched or why it did
 /// not (`edit.fact`): every step of the ladder, a pasted `fs-read` anchor,
 /// an ambiguous match, a miss, and an edit that looks already applied. A failure that is no match at all (a
 /// missing file) counts nothing.
-#[tokio::test(flavor = "multi_thread")]
-async fn each_edit_is_counted_by_how_it_matched() {
+async fn each_edit_is_counted_by_how_it_matched(engine) {
     use crate::kernel::edit_matches::{register_edit_match_handler, EditMatch};
     let dir = tempfile::tempdir().unwrap();
     let (heard, mut received) = tokio::sync::mpsc::unbounded_channel();
@@ -616,7 +629,7 @@ async fn each_edit_is_counted_by_how_it_matched() {
             let _ = heard.send(outcome);
         })),
     );
-    let kernel = kernel_over(handlers, dir.path()).await;
+    let kernel = kernel_over(engine, handlers, dir.path()).await;
     for (name, text) in [
         ("a.txt", "alpha\nbeta\n"),
         ("b.py", "def f():\n    return 1\n"),
@@ -669,6 +682,7 @@ async fn each_edit_is_counted_by_how_it_matched() {
             EditMatch::Exact,
         ]
     );
+}
 }
 
 /// A TypeScript project under `root` whose `tsc` is `script`. A child process
@@ -728,8 +742,8 @@ const EDIT_APP: &str = "(let ([done (fs-edit \"app.ts\" (hash 'append \"total +=
                           (list (hash-ref done 'check) (ends-with? (hash-ref done 'text) (hash-ref done 'check))))";
 
 #[cfg(unix)]
-#[tokio::test(flavor = "multi_thread")]
-async fn an_edit_carries_its_files_check_and_the_outcome_is_counted() {
+on_each_engine! {
+async fn an_edit_carries_its_files_check_and_the_outcome_is_counted(engine) {
     let dir = tempfile::tempdir().unwrap();
     let root = pa_types::platform::canonicalize(dir.path()).unwrap();
     typescript_project(
@@ -737,7 +751,7 @@ async fn an_edit_carries_its_files_check_and_the_outcome_is_counted() {
         "echo \"app.ts(2,1): error TS1005: ';' expected.\"\nexit 2",
     );
     let (handlers, mut received) = check_handlers();
-    let kernel = kernel_over(handlers, &root).await;
+    let kernel = kernel_over(engine, handlers, &root).await;
     let checked = value(kernel.as_ref(), EDIT_APP).await.unwrap();
     let fact = sent_next(&mut received).await;
     // The check's line ends in how long it took.
@@ -760,12 +774,13 @@ async fn an_edit_carries_its_files_check_and_the_outcome_is_counted() {
         )
     );
 }
+}
 
+#[cfg(unix)]
+on_each_engine! {
 /// The check blocks on a pipe the test opens only after the edit returned:
 /// the edit never waits for it, and its diagnostics follow as a notice.
-#[cfg(unix)]
-#[tokio::test(flavor = "multi_thread")]
-async fn a_slow_check_lets_the_edit_return_and_reports_later_as_a_notice() {
+async fn a_slow_check_lets_the_edit_return_and_reports_later_as_a_notice(engine) {
     let dir = tempfile::tempdir().unwrap();
     let root = pa_types::platform::canonicalize(dir.path()).unwrap();
     let gate = root.join("gate");
@@ -778,7 +793,7 @@ async fn a_slow_check_lets_the_edit_return_and_reports_later_as_a_notice() {
         ),
     );
     let (handlers, mut received) = check_handlers();
-    let kernel = kernel_over(handlers, &root).await;
+    let kernel = kernel_over(engine, handlers, &root).await;
     let checked = value(kernel.as_ref(), EDIT_APP).await.unwrap();
     let late = sent_next(&mut received).await;
     tokio::time::timeout(Duration::from_secs(30), tokio::fs::write(&gate, "go\n"))
@@ -813,13 +828,14 @@ async fn a_slow_check_lets_the_edit_return_and_reports_later_as_a_notice() {
         )
     );
 }
+}
 
+on_each_engine! {
 /// `fs-write` creates a file (with its directories) and replaces one whole,
 /// through the session's `fs.write` handler: each write is counted, a file
 /// the model had read is then seen as what it wrote, and a directory is
 /// refused.
-#[tokio::test(flavor = "multi_thread")]
-async fn fs_write_creates_and_replaces_files_through_the_session_handler() {
+async fn fs_write_creates_and_replaces_files_through_the_session_handler(engine) {
     let dir = tempfile::tempdir().unwrap();
     let session_dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("old.txt"), "one\ntwo\n").unwrap();
@@ -845,7 +861,7 @@ async fn fs_write_creates_and_replaces_files_through_the_session_handler() {
         prefetch: None,
     }
     .register(&mut handlers);
-    let kernel = kernel_over(handlers, dir.path()).await;
+    let kernel = kernel_over(engine, handlers, dir.path()).await;
     let created = value(
         kernel.as_ref(),
         "(let ([done (fs-write \"deep/er/new.txt\" \"alpha\\nbeta\\n\")])
@@ -887,12 +903,13 @@ async fn fs_write_creates_and_replaces_files_through_the_session_handler() {
         )
     );
 }
+}
 
+on_each_engine! {
 /// A read's reply names the file's neighbours as handles, `(output-read ...)`
 /// reads one, and both that read and an `fs-read` of the other neighbour
 /// count as uses when the next read settles them.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_read_carries_related_handles_that_ctx_page_reads() {
+async fn a_read_carries_related_handles_that_ctx_page_reads(engine) {
     use crate::kernel::spill::content_id;
     use crate::kernel::spill::host::{register_ctx_handlers, CtxObserver};
     use crate::prefetch::{PrefetchFact, Prefetcher};
@@ -928,7 +945,7 @@ async fn a_read_carries_related_handles_that_ctx_page_reads() {
     .register(&mut handlers);
     let observer: CtxObserver = Arc::new(move |_read, id: &str| prefetch.note_handle_read(id));
     register_ctx_handlers(&mut handlers, Some(&store), Some(&observer));
-    let kernel = kernel_over(handlers, dir.path()).await;
+    let kernel = kernel_over(engine, handlers, dir.path()).await;
     let read = value(
         kernel.as_ref(),
         "(let* ([view (fs-read \"src/store.rs\")]
@@ -981,15 +998,16 @@ async fn a_read_carries_related_handles_that_ctx_page_reads() {
         )
     );
 }
+}
 
+on_each_engine! {
 /// A cell's `fs-write` and `fs-edit` show what they changed on its card the
 /// way `edit` does (the canonical path, the file's text before and after
 /// from line 1), and the reply the cell sees does not carry it. A refused or
 /// stale edit shows nothing.
-#[tokio::test(flavor = "multi_thread")]
-async fn fs_write_and_fs_edit_show_their_change_on_the_card_as_edit_does() {
+async fn fs_write_and_fs_edit_show_their_change_on_the_card_as_edit_does(engine) {
     let dir = tempfile::tempdir().unwrap();
-    let kernel = kernel_over(HostRequestHandlers::new(), dir.path()).await;
+    let kernel = kernel_over(engine, HostRequestHandlers::new(), dir.path()).await;
     let path = pa_types::platform::canonicalize(dir.path())
         .unwrap()
         .join("new.txt")
@@ -1047,11 +1065,12 @@ async fn fs_write_and_fs_edit_show_their_change_on_the_card_as_edit_does() {
         ]
     );
 }
+}
 
+on_each_engine! {
 /// Each file tool sends its handler the same payload from its keywords as
 /// from the options hash they replace.
-#[tokio::test(flavor = "multi_thread")]
-async fn keywords_send_the_payload_their_options_hash_sent() {
+async fn keywords_send_the_payload_their_options_hash_sent(engine) {
     let dir = tempfile::tempdir().unwrap();
     let received = Arc::new(Mutex::new(Vec::new()));
     let mut handlers = HostRequestHandlers::new();
@@ -1075,7 +1094,7 @@ async fn keywords_send_the_payload_their_options_hash_sent() {
             }),
         );
     }
-    let kernel = kernel_over(handlers, dir.path()).await;
+    let kernel = kernel_over(engine, handlers, dir.path()).await;
     let calls = [
         (
             r#"(fs-read "a.rs" #:start 2 #:end 3)"#,
@@ -1119,4 +1138,5 @@ async fn keywords_send_the_payload_their_options_hash_sent() {
         (failed, received.len(), from_keywords),
         (Vec::<String>::new(), 12, from_hashes)
     );
+}
 }

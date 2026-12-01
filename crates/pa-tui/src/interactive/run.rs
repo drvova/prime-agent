@@ -2099,6 +2099,7 @@ async fn run_interactive_surface(
         };
         let todo_question_counts = session.todo_question_counts;
         let toolbar_picker_counts = session.toolbar_picker_counts;
+        let block_toggles = session.block_toggles;
         let exit_event = async move {
             let () = telemetry
                 .client_exit(exit_reason, turn_active_at_exit)
@@ -2111,6 +2112,9 @@ async fn run_interactive_surface(
             }
             if toolbar_picker_counts.any() {
                 let () = telemetry.toolbar_pickers_used(toolbar_picker_counts).await;
+            }
+            if block_toggles.any() {
+                let () = telemetry.blocks_toggled(block_toggles).await;
             }
         };
         if session.open_agents_view {

@@ -396,6 +396,8 @@ struct CounterValues {
     kernel_bootstrap_cold_count: u64,
     kernel_bootstrap_failed_count: u64,
     kernel_bootstrap_max_ms: u64,
+    /// The engine the last kernel boot was on.
+    kernel_backend: Option<&'static str>,
     rlm_child_usage_count: u64,
     rlm_child_input_tokens: u64,
     rlm_child_output_tokens: u64,
@@ -1170,9 +1172,17 @@ impl SessionCounters {
         self.with(|values| values.mcp_connector_use_count += 1);
     }
 
-    /// One kernel boot: cold or revived, its outcome, its duration.
-    pub fn note_kernel_bootstrap(&self, cold: bool, succeeded: bool, duration_ms: u64) {
+    /// One kernel boot: cold or revived, its outcome, its duration, and the
+    /// engine it booted (`SchemeEngine::name`).
+    pub fn note_kernel_bootstrap(
+        &self,
+        cold: bool,
+        succeeded: bool,
+        duration_ms: u64,
+        backend: &'static str,
+    ) {
         self.with(|values| {
+            values.kernel_backend = Some(backend);
             values.kernel_bootstrap_count += 1;
             values.kernel_bootstrap_cold_count += u64::from(cold);
             values.kernel_bootstrap_failed_count += u64::from(!succeeded);
@@ -1239,6 +1249,13 @@ impl SessionCounters {
         }
     }
 
+    /// The engine the session's last kernel boot was on, if one booted.
+    fn kernel_backend(&self) -> Option<&'static str> {
+        let mut backend = None;
+        self.with(|values| backend = values.kernel_backend);
+        backend
+    }
+
     pub(super) fn write_into(&self, properties: &mut Properties) {
         self.with(|values| {
             for (key, value) in [
@@ -1271,6 +1288,7 @@ impl SessionCounters {
             if values.rlm_child_usage_count > 0 {
                 properties.set("rlm_child_cost", Value::from(values.rlm_child_cost));
             }
+
             // Sessions that never searched keep their ended event unchanged.
             if values.web_search_count > 0 {
                 for (key, value) in [
@@ -1874,6 +1892,13 @@ impl SessionTelemetry {
             }
             self.client
                 .track("agent session boot admission", boot_properties);
+        }
+        // A session whose kernel never booted sends no backend event.
+        if let Some(backend) = self.counters.kernel_backend() {
+            let mut backend_properties = self.session_properties();
+            backend_properties.set("kernel_backend", Value::from(backend));
+            self.client
+                .track("agent kernel backend", backend_properties);
         }
         // A process whose turns never re-opened an idle provider connection sends no re-warm
         // event (counts only: never an origin).

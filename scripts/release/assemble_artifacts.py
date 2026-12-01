@@ -28,6 +28,10 @@ where the binary name is `prime-agent.exe` for the Windows MSVC target and
 `prime-agent` everywhere else (`binary_name_for_target`).
 Every archive includes a `package.json` version manifest beside the binary
 (TS installer parity: it is one of NATIVE_RELEASE_ASSETS).
+`--vc-redist-dir` (the Windows target): the Visual C++ redist folder
+(`windows_runtime.py locate`) the runtime DLLs the binary imports are copied
+from, beside the binary at the tarball root; the notices name them. A binary
+that imports the runtime fails the assembly without it.
 `--sha` (the continuous-build stamp): a full 40-char git commit SHA. When
 given, that manifest's `version` is
 `<version>-continuous.<sha>`, so the shipped binary reports the exact commit it
@@ -61,6 +65,7 @@ from pathlib import Path
 # The bundled-catalog validation gate (same release-scripts directory).
 from bundle_catalog import BUNDLED_CATALOG_FILES, validate_bundled_catalog_dir
 from native_compat import stage_native_compat
+from windows_runtime import RuntimeContractError, notice_text, stage_runtime
 
 # Tarball-root payload order mirrors the TS `binaryAssets` list so the
 # installer lane can extract both distributions identically. The binary
@@ -206,6 +211,10 @@ def parse_args() -> argparse.Namespace:
                         help="directory with models.bundled.json + "
                              "mcp-services.bundled.json (see "
                              "scripts/release/bundle_catalog.py)")
+    parser.add_argument("--vc-redist-dir", type=Path, default=None,
+                        help="Windows: the Visual C++ redist folder "
+                             "(Microsoft.VC143.CRT) to ship the binary's "
+                             "runtime DLLs from (windows_runtime.py locate)")
     return parser.parse_args()
 
 
@@ -272,6 +281,8 @@ def write_third_party_notices(repo_root: Path, target: str, out: Path) -> None:
     """
     accepted = deny_allowed_licenses(repo_root / "deny.toml")
     template = Path(__file__).resolve().parent / "third-party-notices.hbs"
+    # The license files of what pa-chez compiles in, which no crate scan finds.
+    clarify = (Path(__file__).resolve().parent / "about-clarify.toml").read_text()
     with tempfile.TemporaryDirectory(prefix="prime-agent-about-") as tmp:
         config = Path(tmp) / "about.toml"
         config.write_text(
@@ -279,6 +290,7 @@ def write_third_party_notices(repo_root: Path, target: str, out: Path) -> None:
             f"targets = {json.dumps([target])}\n"
             "ignore-build-dependencies = true\n"
             "ignore-dev-dependencies = true\n"
+            f"\n{clarify}"
         )
         command = [
             "cargo-about", "generate", "--locked", "--fail",
@@ -331,6 +343,20 @@ def stage_tree(staging: Path, args: argparse.Namespace, stamped_version: str | N
         else:
             shutil.copy2(source, target_path)
     write_third_party_notices(args.repo_root, args.target, staging / THIRD_PARTY_NOTICES)
+    # The Windows build links the C runtime dynamically: the Visual C++
+    # runtime DLLs it imports ship beside it (a stock Windows machine has
+    # none), read from its import tables (windows_runtime.py).
+    runtime_dlls = []
+    if "-windows-" in args.target:
+        try:
+            runtime_dlls = stage_runtime(staging / binary_name, args.vc_redist_dir, staging)
+        except RuntimeContractError as error:
+            fail(str(error))
+        if runtime_dlls:
+            with open(staging / THIRD_PARTY_NOTICES, "a", encoding="utf-8") as notices:
+                notices.write(notice_text(runtime_dlls))
+    elif args.vc_redist_dir is not None:
+        fail("--vc-redist-dir is only supported for Windows targets")
     # `chmod` is a no-op beyond the read-only bit on Windows hosts (the
     # exec bit the tar member filter re-pins below); on POSIX it makes the
     # staged binary executable for the `--version` probes.
@@ -363,6 +389,7 @@ def stage_tree(staging: Path, args: argparse.Namespace, stamped_version: str | N
         manifest["commit"] = args.sha
     (staging / "package.json").write_text(json.dumps(manifest, indent=2) + "\n")
     payload.append("package.json")
+    payload.extend(runtime_dlls)
     if "-windows-" not in args.target:
         payload.extend(stage_native_compat(staging))
     # The payload guard runs on the staged tree BEFORE packing: a decoder

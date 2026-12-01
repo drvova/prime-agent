@@ -237,14 +237,20 @@ mod tests {
     use image::{ImageFormat, Rgba, RgbaImage};
     use serde_json::json;
 
-    use crate::kernel::scheme::SchemeKernelProvisioner;
+    use crate::kernel::scheme::engine::on_each_engine;
+    use crate::kernel::scheme::{SchemeEngine, SchemeKernelProvisioner};
     use crate::kernel::shared::{host_handler, HostRequestHandlers, HostRequestPayload};
     use crate::tools::kernel_cell::{
         ExecuteResult, KernelAttachment, KernelExecuteOptions, KernelProvisioner,
     };
 
     /// One cell in a kernel working in `dir` whose model takes `input`.
-    async fn run(dir: &std::path::Path, input: &[&str], code: &str) -> ExecuteResult {
+    async fn run(
+        engine: SchemeEngine,
+        dir: &std::path::Path,
+        input: &[&str],
+        code: &str,
+    ) -> ExecuteResult {
         let model = json!({"id": "p/m", "input": input});
         let mut handlers = HostRequestHandlers::new();
         handlers.register(
@@ -254,7 +260,7 @@ mod tests {
                 async move { Ok(model) }
             }),
         );
-        SchemeKernelProvisioner::new(handlers, dir)
+        SchemeKernelProvisioner::new_on(engine, handlers, dir)
             .ensure(None, None)
             .await
             .unwrap()
@@ -272,11 +278,11 @@ mod tests {
             .unwrap()
     }
 
+    on_each_engine! {
     /// A small image is attached as it is; a large transparent one is scaled
     /// to the limit and re-encoded over gray; a file that is not an image, or
     /// a model that takes none, attaches nothing.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn images_are_attached_as_they_are_or_scaled_and_bad_input_attaches_nothing() {
+    async fn images_are_attached_as_they_are_or_scaled_and_bad_input_attaches_nothing(engine) {
         let dir = tempfile::tempdir().unwrap();
         let small = dir.path().join("small.png");
         RgbaImage::from_pixel(2, 2, Rgba([200, 10, 10, 255]))
@@ -295,18 +301,26 @@ mod tests {
         std::fs::write(dir.path().join("notes.txt"), "not an image").unwrap();
 
         let both = run(
+            engine,
             dir.path(),
             &["text", "image"],
             r#"(display (attach-image "small.png" "wide.png"))"#,
         )
         .await;
         let mixed = run(
+            engine,
             dir.path(),
             &["text", "image"],
             r#"(attach-image "small.png" "notes.txt")"#,
         )
         .await;
-        let blind = run(dir.path(), &["text"], r#"(attach-image "small.png")"#).await;
+        let blind = run(
+            engine,
+            dir.path(),
+            &["text"],
+            r#"(attach-image "small.png")"#,
+        )
+        .await;
 
         let scaled = &both.attachments[1];
         let jpeg = base64::engine::general_purpose::STANDARD
@@ -332,7 +346,7 @@ mod tests {
                 scaled.mime_type.as_str(),
                 shown.dimensions(),
                 laid_over.iter().all(|channel| channel.abs_diff(0x88) <= 4),
-                scaled.data.len() <= super::MAX_DATA_CHARS,
+                scaled.data.len() <= crate::kernel::scheme::attach::MAX_DATA_CHARS,
                 refused(mixed, "notes.txt is not a supported image"),
                 refused(blind, "p/m does not take images"),
             ),
@@ -355,5 +369,6 @@ mod tests {
                 (true, Vec::new()),
             )
         );
+    }
     }
 }

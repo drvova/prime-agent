@@ -49,7 +49,17 @@ impl SessionUi {
         match pressed.action {
             ClickAction::ToggleCardExpansion(entry) => {
                 self.track_click("transcript");
+                self.block_toggles.card += 1;
                 view.toggle_card_expansion(entry);
+                self.dirty = true;
+            }
+            ClickAction::ToggleBlock(entry, block) => {
+                self.track_click("transcript");
+                match block {
+                    crate::fold::FoldBlock::Thinking(_) => self.block_toggles.thinking += 1,
+                    crate::fold::FoldBlock::Diffs => self.block_toggles.diff += 1,
+                }
+                view.toggle_block(entry, block);
                 self.dirty = true;
             }
             ClickAction::PlaceCaret {

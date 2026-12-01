@@ -354,8 +354,11 @@ jobs:
           if-no-files-found: error
 
   # release.yml's build-windows job on the GitHub-hosted windows-latest
-  # image: the static VC runtime (RUSTFLAGS +crt-static) and the same
-  # assemble step; install.ps1 extracts this archive's prime-agent.exe.
+  # image, with the same assemble step, but still linking the static VC
+  # runtime (RUSTFLAGS +crt-static): its binary imports no VC runtime DLL,
+  # so the assembler stages none and needs no redist folder (release.yml
+  # links dynamically and ships the DLLs beside the binary); install.ps1
+  # extracts this archive's prime-agent.exe.
   build-windows:
     needs: [tag-check, catalog-ref]
     name: build-x86_64-pc-windows-msvc

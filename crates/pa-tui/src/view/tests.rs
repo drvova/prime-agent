@@ -1579,8 +1579,8 @@ fn conversation_leading_matches_ts_spacing_rules() {
     assert!(view.conversation_leading(2, false));
 }
 
-/// Collapsed thinking folds to one row between spacers: the body stays hidden, the fold
-/// names it with its token estimate.
+/// Collapsed thinking folds to its one header row between spacers: the body stays hidden, the
+/// header names it with its token estimate and the `▸` that opens it.
 #[test]
 fn collapsed_thinking_folds_to_one_row() {
     let mut view = view_with(vec![
@@ -1602,7 +1602,7 @@ fn collapsed_thinking_folds_to_one_row() {
         [
             " \u{2709} Agent message \u{b7} \u{2193} lane",
             "",
-            " \u{2022} Thought \u{b7} ~4 tokens",
+            " \u{25b8} Thinking \u{b7} ~4 tokens",
             ""
         ],
         "{text}"
@@ -1866,7 +1866,7 @@ fn the_collapsed_view_renders_every_activity_item_as_details_does() {
         "the agent-message notice keeps its own row: {text}"
     );
     assert!(
-        !text.contains("hi"),
+        !text.split_whitespace().any(|word| word == "hi"),
         "the collapsed notice row carries no body preview: {text}"
     );
     assert!(

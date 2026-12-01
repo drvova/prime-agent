@@ -654,6 +654,29 @@ impl pa_tui::interactive::InteractionTelemetry for CliInteractionTelemetry {
         })
     }
 
+    fn blocks_toggled(
+        &self,
+        counts: pa_tui::interactive::BlockToggleCounts,
+    ) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        // Standalone like `tui todos and questions`: `tui exit` sits at the backend's 128-key
+        // cap. Counts only.
+        Box::pin(async move {
+            let Some(client) = self.client() else {
+                return;
+            };
+            let mut properties = pa_telemetry::base_properties("interactive");
+            for (key, count) in [
+                ("card_toggle_count", counts.card),
+                ("thinking_toggle_count", counts.thinking),
+                ("diff_toggle_count", counts.diff),
+            ] {
+                properties.set(key, serde_json::Value::from(count));
+            }
+            client.track("tui blocks toggled", properties);
+            let _ = client.shutdown().await;
+        })
+    }
+
     fn todos_and_questions(
         &self,
         counts: pa_tui::interactive::TodoQuestionCounts,

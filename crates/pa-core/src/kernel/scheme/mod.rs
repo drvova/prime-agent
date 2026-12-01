@@ -23,10 +23,18 @@
 
 mod api_help;
 mod attach;
+mod backend;
+#[cfg(feature = "chez")]
+pub mod bench;
 mod cell;
+#[cfg(feature = "chez")]
+mod chez;
 mod confinement;
 mod contracts;
 mod deprecated;
+#[cfg(feature = "chez")]
+pub mod diff;
+mod engine;
 mod factory;
 mod host_api;
 #[cfg(test)]
@@ -42,9 +50,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use anyhow::anyhow;
 use serde_json::{json, Value};
-use steel::rvals::SteelVal;
 use steel::steel_vm::engine::Engine;
-use steel::steel_vm::register_fn::RegisterFn;
 
 use crate::kernel::call_policy::CallKind;
 use crate::kernel::cell_window::CellWindow;
@@ -60,11 +66,14 @@ use crate::tools::tool_definition::AbortSignal;
 
 mod mcp;
 mod native;
+mod reader;
 mod rizin;
 mod session;
 pub mod skills;
 
 pub use cell::StuckCellSink;
+#[cfg(test)]
+pub(crate) use engine::on_each_engine;
 pub(in crate::kernel::scheme) use factory::validate_factory_spec;
 pub(crate) use factory::HELP as FACTORY_GUIDE;
 pub use factory::{factory_cli_dispatch, FactoryEnvironment};
@@ -75,13 +84,14 @@ pub(crate) use native::JobObject;
 
 /// The Scheme side of the host bridge, defined in every session engine after
 /// its `%host-request-json` primitive is registered.
-const HOST_BRIDGE: &str = r"
+const HOST_BRIDGE: &str = r#"
 (define (%host-request type payload)
   (let ([reply (string->jsexpr (%host-request-json type (value->jsexpr-string payload)))])
     (if (hash-contains? reply 'error)
-        (error (hash-ref reply 'error))
+        ;; A refusal's text as it is, with the leading space `error` gave it.
+        (%raise (string-append " " (hash-ref reply 'error)))
         (hash-ref reply 'value))))
-";
+"#;
 
 /// `(session-info [section] #:refresh)`, defined once the host API and the
 /// skill loader are: what this session runs with, as one hash or one of its
@@ -119,12 +129,16 @@ const SESSION_INFO: &str = r##"
              [(equal? name "cwd") %session-cwd]
              [(equal? name "artifact-dir") %session-artifact-dir]
              [(equal? name "model") (%host-call "model.info" (hash))]
+             ;; `let*`: the requests go in this order on every engine
+             ;; (a call's arguments are evaluated in no set order on Chez).
              [(equal? name "settings")
-              (hash 'session (%host-call "settings.session" (hash))
-                    'host (%host-call "settings.host" (hash)))]
+              (let* ([session (%host-call "settings.session" (hash))]
+                     [host (%host-call "settings.host" (hash))])
+                (hash 'session session 'host host))]
              [(equal? name "usage")
-              (hash 'session (%host-call "usage.session" (hash))
-                    'quotas (%host-call "usage.quotas" (hash 'refresh refresh)))]
+              (let* ([session (%host-call "usage.session" (hash))]
+                     [quotas (%host-call "usage.quotas" (hash 'refresh refresh))])
+                (hash 'session session 'quotas quotas))]
              [(equal? name "skills-unavailable") (string->jsexpr (%skills-unavailable-json))]
              [(equal? name "cell") (%cell "id")]
              [(equal? name "models")
@@ -268,28 +282,47 @@ fn spare_goal() -> usize {
 /// Whether the refill thread is running.
 static REFILLING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Keep `target` spare engines once the first session has started (one
+/// Keep `target` spare `engine`s once the first session has started (one
 /// until then), and start building. A
-/// daemon that hosts sessions calls this once at boot: several sessions
-/// starting together (a parent's fan-out of children) each take a built
-/// engine instead of building their own.
-pub fn keep_spare_scheme_kernels(target: usize) {
+/// daemon that hosts sessions calls this once at boot, with the engine the
+/// global `kernelBackend` setting selects: several sessions starting
+/// together (a parent's fan-out of children) each take a built engine
+/// instead of building their own.
+pub fn keep_spare_scheme_kernels(target: usize, engine: SchemeEngine) {
     SPARE_TARGET.store(target, std::sync::atomic::Ordering::SeqCst);
-    prewarm_scheme_kernel();
+    prewarm_scheme_kernel(engine);
 }
 
-/// How many spare engines are built and waiting: the observable "a new
-/// session's kernel will not pay for an engine build" signal.
+/// How many spare engines are built and waiting, of either engine: the
+/// observable "a new session's kernel will not pay for an engine build"
+/// signal.
 #[must_use]
 pub fn spare_scheme_kernels() -> usize {
+    let spares = steel_spares();
+    #[cfg(feature = "chez")]
+    let spares = spares + chez::kernel::spares();
+    spares
+}
+
+/// How many spare Steel engines are built and waiting.
+fn steel_spares() -> usize {
     SPARES.lock().unwrap_or_else(PoisonError::into_inner).len()
 }
 
-/// Build spare engines in the background until the process holds its target,
-/// so the next session's kernel starts without paying for the build. The
-/// builds run on their own thread, which belongs to the process: no session
-/// waits on it, and a session that ends does not take it down.
-pub fn prewarm_scheme_kernel() {
+/// Build spare `engine`s in the background until the process holds its
+/// target, so the next session's kernel starts without paying for the
+/// build. The builds run on their own thread, which belongs to the process:
+/// no session waits on it, and a session that ends does not take it down.
+pub fn prewarm_scheme_kernel(engine: SchemeEngine) {
+    match engine {
+        SchemeEngine::Steel => prewarm_steel(),
+        #[cfg(feature = "chez")]
+        SchemeEngine::Chez => chez::kernel::prewarm(),
+    }
+}
+
+/// [`prewarm_scheme_kernel`] for Steel engines.
+fn prewarm_steel() {
     use std::sync::atomic::Ordering;
     if REFILLING.swap(true, Ordering::SeqCst) {
         return;
@@ -297,7 +330,7 @@ pub fn prewarm_scheme_kernel() {
     let spawned = std::thread::Builder::new()
         .name("scheme-spare".to_string())
         .spawn(|| {
-            while spare_scheme_kernels() < spare_goal() {
+            while steel_spares() < spare_goal() {
                 // Built outside the lock: a session starting meanwhile takes
                 // what is there, or builds its own.
                 match confinement::engine() {
@@ -318,8 +351,8 @@ pub fn prewarm_scheme_kernel() {
             REFILLING.store(false, Ordering::SeqCst);
             // A session that took an engine after the last check found this
             // thread still marked as running: its refill is started here.
-            if spare_scheme_kernels() < spare_goal() {
-                prewarm_scheme_kernel();
+            if steel_spares() < spare_goal() {
+                prewarm_steel();
             }
         });
     if spawned.is_err() {
@@ -400,6 +433,23 @@ pub struct SchemeKernelOptions {
     /// of every side-effecting native (`crate::kernel::call_policy`); `None`
     /// admits every call.
     pub call_policy: Option<Arc<dyn crate::kernel::call_policy::CallPolicy>>,
+    /// The engine the kernel runs on.
+    pub engine: SchemeEngine,
+}
+
+/// The engine a session's Scheme kernel runs on, as the global
+/// `kernelBackend` setting selects it ([`SchemeEngine::from_settings`]).
+/// Both load the same kernel sources and bind the same primitives; a cell
+/// sees the same functions and results on each.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SchemeEngine {
+    /// Steel, the default engine.
+    #[default]
+    Steel,
+    /// Embedded Chez Scheme (`pa-chez`) under the Steel-compatibility
+    /// prelude, one long-lived thread per session.
+    #[cfg(feature = "chez")]
+    Chez,
 }
 
 /// How one start of a session's kernel went.
@@ -408,6 +458,8 @@ pub struct KernelStart {
     pub succeeded: bool,
     /// From the first `ensure` that found no kernel to the engine being ready.
     pub took: std::time::Duration,
+    /// The engine it started.
+    pub engine: SchemeEngine,
 }
 
 /// Hears each start of a session's kernel (the session's start counters).
@@ -437,15 +489,13 @@ pub(crate) struct SessionEnvironment {
     pub(crate) reuse: Option<crate::reuse::Recorder>,
     /// What the session's calls are asked about before they run.
     pub(crate) admission: crate::kernel::call_policy::Admission,
+    /// The engine the kernel runs on.
+    pub(crate) engine: SchemeEngine,
 }
 
 /// One session's engine and the cells it runs.
 struct SessionEngine {
-    engine: Mutex<Engine>,
-    /// The global names the engine had when the kernel was ready: any other
-    /// is one the session's cells defined. (Their position says nothing: the
-    /// engine gives a new name the slot of a shadowed one.)
-    own_globals: std::collections::HashSet<String>,
+    backend: engine::Backend,
     /// The running cell's stop signal, for host functions that block.
     cell: native::CellSignal,
     /// Held by the cell on the engine, from its start to its end: the engine
@@ -523,6 +573,21 @@ impl SchemeKernelProvisioner {
         })
     }
 
+    /// [`Self::new`] on `engine`.
+    #[cfg(test)]
+    pub(crate) fn new_on(
+        engine: SchemeEngine,
+        handlers: HostRequestHandlers,
+        cwd: impl Into<PathBuf>,
+    ) -> Self {
+        Self::with_options(SchemeKernelOptions {
+            host_handlers: handlers,
+            cwd: cwd.into(),
+            engine,
+            ..SchemeKernelOptions::default()
+        })
+    }
+
     /// A provisioner for a session's kernel, wired as `options` say.
     #[must_use]
     pub fn with_options(options: SchemeKernelOptions) -> Self {
@@ -591,6 +656,7 @@ impl SchemeKernelProvisioner {
             visible_skills: options.visible_skills,
             reuse,
             admission,
+            engine: options.engine,
         });
         SchemeKernelProvisioner {
             state: Arc::new(ProvisionerState {
@@ -694,206 +760,54 @@ impl KernelProvisioner for SchemeKernelProvisioner {
                 ),
                 state.environment.cwd.clone(),
             );
-            let native_handlers = state.handlers.clone();
-            let mcp_client = Arc::clone(&state.mcp);
-            let rizin_sessions = Arc::clone(&state.rizin);
-            let environment = Arc::clone(&state.environment);
-            let cwd = state.environment.cwd.to_string_lossy().into_owned();
-            let native_cwd = state.environment.cwd.clone();
-            let runtime = tokio::runtime::Handle::current();
-            // Read here, on the session's own thread.
-            // Debug builds only: a session's launch environment is its user's, and no
-            // shipped binary may hold a function a cell cannot be stopped in.
-            #[cfg(debug_assertions)]
-            let blocking_seam =
-                pa_types::session_scope::var(limits::BLOCKING_SEAM_ENV).is_ok_and(|set| set == "1");
-            let starting = std::time::Instant::now();
-            let started = tokio::task::spawn_blocking(move || {
-                let spare = SPARES.lock().unwrap_or_else(PoisonError::into_inner).pop();
-                FIRST_TAKEN.store(true, std::sync::atomic::Ordering::SeqCst);
-                let mut engine = spare.map_or_else(confinement::engine, Ok)?;
-                let controllers = confinement::controllers(&mut engine);
-                let cells =
-                    cell::Cells::new(Arc::clone(&environment), handlers.clone(), controllers);
-                // The one request answered here rather than by a handler
-                // asks the policy here.
-                let admission = environment.admission.clone();
-                engine.register_fn(
-                    "%host-request-json",
-                    move |request_type: String, payload: String| -> String {
-                        let running = cell::current();
-                        let reply = match (
-                            request_type == END_TURN_REQUEST_TYPE,
-                            handlers.get(&request_type),
-                            serde_json::from_str::<Value>(&payload),
-                        ) {
-                            // The kernel's own answer, as the Python kernel's
-                            // manager gave it: the running cell is marked,
-                            // and its result ends the turn.
-                            (true, _, payload) => match admission
-                                .admit(CallKind::HostRequest {
-                                    kind: END_TURN_REQUEST_TYPE,
-                                    payload: payload.as_ref().unwrap_or(&Value::Null),
-                                })
-                                .and_then(|()| {
-                                    running.ok_or_else(|| {
-                                        anyhow!("rlm.end_turn has no running cell to end the turn for")
-                                    })
-                                })
-                                .and_then(|cell| cell.end_turn())
-                            {
-                                Ok(value) => json!({ "value": value }),
-                                Err(error) => json!({ "error": format!("{error:#}") }),
-                            },
-                            (false, None, _) => {
-                                json!({ "error": format!("unknown host request: {request_type}") })
-                            }
-                            (false, Some(_), Err(error)) => {
-                                json!({ "error": format!("{request_type}: payload is not JSON: {error}") })
-                            }
-                            (false, Some(handler), Ok(data)) => {
-                                // The engine cannot interrupt this wait: it
-                                // ends with the cell's signal instead, and
-                                // dropping the request withdraws it.
-                                let stopped = running.as_ref().map(cell::CellHandle::signal);
-                                let question = (request_type == "question.ask")
-                                    .then(|| data.get("id").cloned())
-                                    .flatten();
-                                // A question waits for the user inside the
-                                // turn: the cell's yield window stops meanwhile.
-                                if let (Some(_), Some(cell)) = (&question, &running) {
-                                    cell.hold(None);
-                                }
-                                let answered = runtime.block_on(async {
-                                    let request = handler(HostRequestPayload { data });
-                                    match &stopped {
-                                        Some(stopped) => tokio::select! {
-                                            answer = request => Some(answer),
-                                            () = stopped.cancelled() => None,
-                                        },
-                                        None => Some(request.await),
-                                    }
-                                });
-                                if let (Some(_), Some(cell)) = (&question, &running) {
-                                    cell.release();
-                                }
-                                match answered {
-                                    Some(Ok(value)) => json!({ "value": value }),
-                                    Some(Err(error)) => json!({ "error": format!("{error:#}") }),
-                                    None => {
-                                        // An open question must leave the
-                                        // user's terminal with its cell.
-                                        if let (Some(id), Some(cancel)) =
-                                            (question, handlers.get("question.cancel"))
-                                        {
-                                            // Bounded: the cell is being
-                                            // stopped and must leave the
-                                            // engine whatever the host does.
-                                            let withdrawn = runtime.block_on(tokio::time::timeout(
-                                                WITHDRAW_WAIT,
-                                                cancel(HostRequestPayload {
-                                                    data: json!({ "type": "question.cancel", "id": id }),
-                                                }),
-                                            ));
-                                            match withdrawn {
-                                                Ok(Ok(_)) => {}
-                                                Ok(Err(error)) => {
-                                                    tracing::warn!("the host refused question.cancel: {error:#}");
-                                                }
-                                                Err(_) => {
-                                                    tracing::warn!("the host did not answer question.cancel in time");
-                                                }
-                                            }
-                                        }
-                                        json!({ "error": format!("{request_type}: the cell was stopped while it waited") })
-                                    }
-                                }
-                            }
-                        };
-                        reply.to_string()
-                    },
-                );
+            let inputs = BuildInputs {
+                handlers,
+                native_handlers: state.handlers.clone(),
+                mcp: Arc::clone(&state.mcp),
+                rizin: Arc::clone(&state.rizin),
+                environment: Arc::clone(&state.environment),
+                factory,
+                skills,
+                runtime: tokio::runtime::Handle::current(),
+                // Read here, on the session's own thread.
+                // Debug builds only: a session's launch environment is its user's, and no
+                // shipped binary may hold a function a cell cannot be stopped in.
                 #[cfg(debug_assertions)]
-                if blocking_seam {
-                    engine.register_fn("%test-block", |marker: String| {
-                        let marker = std::path::PathBuf::from(marker);
-                        // The marker appears from inside the native call: whoever sees it
-                        // knows no interrupt can reach this cell any more.
-                        if std::fs::write(&marker, "blocked").is_ok() {
-                            while marker.exists() {
-                                std::thread::sleep(std::time::Duration::from_millis(20));
-                            }
-                        }
-                    });
-                }
-                engine.register_value("%session-cwd", SteelVal::StringV(cwd.into()));
-                for (name, value) in [
-                    ("%session-id", environment.session_id.clone()),
-                    (
-                        "%session-artifact-dir",
-                        environment
-                            .artifact_dir
-                            .as_deref()
-                            .map(|dir| dir.to_string_lossy().into_owned()),
-                    ),
-                ] {
-                    engine.register_value(
-                        name,
-                        value.map_or(SteelVal::BoolV(false), |text| SteelVal::StringV(text.into())),
-                    );
-                }
-                let refusals = contracts::register(&mut engine, &native_handlers)?;
-                contracts::load(&mut engine, HOST_BRIDGE)
-                    .map_err(|error| anyhow!("the Scheme host bridge failed to load: {error}"))?;
-                deprecated::register(&mut engine)?;
-                cell::register(&mut engine, &cells)?;
-                native::register_session_tools(&mut engine, &native_handlers, &environment);
-                let cell = native::CellSignal::default();
-                let admission = &environment.admission;
-                // Before the host API, whose harness functions reach the
-                // machine library through the factory's primitive.
-                factory::register(&mut engine, factory.clone(), Arc::clone(&cell), admission);
-                host_api::load(&mut engine)?;
-                api_help::register(&mut engine, environment.on_reference_lookup.clone())?;
-                let jobs = native::register(
-                    &mut engine,
-                    native_cwd,
-                    Arc::clone(&cell),
-                    native_handlers,
-                    environment.agent_dir.clone(),
-                    &environment,
-                    refusals.clone(),
-                )?;
-                mcp::register(&mut engine, mcp_client, Arc::clone(&cell), refusals, admission)?;
-                rizin::register(&mut engine, rizin_sessions, Arc::clone(&cell), admission)?;
-                factory::load(&mut engine)?;
-                jobs::load(&mut engine)?;
-                skills.start(&mut engine);
-                contracts::load(&mut engine, SESSION_INFO)
-                    .map_err(|error| anyhow!("session-info failed to load: {error}"))?;
-                let own_globals = engine
-                    .globals()
-                    .iter()
-                    .map(|name| name.resolve().to_string())
-                    .collect();
-                anyhow::Ok(Arc::new(SessionEngine {
-                    own_globals,
-                    engine: Mutex::new(engine),
-                    cell,
-                    turn: Arc::new(tokio::sync::Mutex::new(())),
-                    cells,
-                    jobs,
-                    factory,
-                    skills,
-                }))
-            })
-            .await
-            .map_err(|error| anyhow!("the Scheme kernel's start thread failed: {error}"))
-            .and_then(std::convert::identity);
+                blocking_seam: pa_types::session_scope::var(limits::BLOCKING_SEAM_ENV)
+                    .is_ok_and(|set| set == "1"),
+            };
+            let starting = std::time::Instant::now();
+            let started = match state.environment.engine {
+                SchemeEngine::Steel => tokio::task::spawn_blocking(move || {
+                    let spare = SPARES.lock().unwrap_or_else(PoisonError::into_inner).pop();
+                    FIRST_TAKEN.store(true, std::sync::atomic::Ordering::SeqCst);
+                    let engine = spare.map_or_else(confinement::engine, Ok)?;
+                    let mut kernel = engine::steel::SteelKernel { engine };
+                    let built = build(&mut kernel, inputs)?;
+                    let own_globals = kernel
+                        .engine
+                        .globals()
+                        .iter()
+                        .map(|name| name.resolve().to_string())
+                        .collect();
+                    anyhow::Ok(built.into_session(engine::Backend::Steel {
+                        engine: Box::new(Mutex::new(kernel)),
+                        own_globals,
+                    }))
+                })
+                .await
+                .map_err(|error| anyhow!("the Scheme kernel's start thread failed: {error}"))
+                .and_then(std::convert::identity),
+                #[cfg(feature = "chez")]
+                SchemeEngine::Chez => chez::kernel::start(move |engine| build(engine, inputs))
+                    .await
+                    .map(|(built, kernel)| built.into_session(engine::Backend::Chez(kernel))),
+            };
             if let Some(on_started) = &state.on_started {
                 on_started(KernelStart {
                     succeeded: started.is_ok(),
                     took: starting.elapsed(),
+                    engine: state.environment.engine,
                 });
             }
             let session = started?;
@@ -935,7 +849,7 @@ impl KernelProvisioner for SchemeKernelProvisioner {
             }
             *state.session.lock().await = Some(Arc::clone(&session));
             // The spare is spent: build the next session's.
-            prewarm_scheme_kernel();
+            prewarm_scheme_kernel(state.environment.engine);
             Ok(Box::new(SchemeKernel { session }) as Box<dyn KernelExecutor>)
         })
     }
@@ -961,10 +875,263 @@ impl KernelProvisioner for SchemeKernelProvisioner {
     }
 }
 
+/// What a session's kernel is built from, gathered on the session's own
+/// thread and handed to the thread that builds the engine.
+struct BuildInputs {
+    /// Answers `(%host-request ...)`, the skill loader's reload wrapped in.
+    handlers: HostRequestHandlers,
+    /// What the native functions ask.
+    native_handlers: HostRequestHandlers,
+    mcp: Arc<mcp::Registry>,
+    rizin: Arc<rizin::Registry>,
+    environment: Arc<SessionEnvironment>,
+    factory: factory::Executor,
+    skills: skills::SkillLoader,
+    runtime: tokio::runtime::Handle,
+    #[cfg(debug_assertions)]
+    blocking_seam: bool,
+}
+
+/// A session's kernel as [`build`] leaves it, before it is a session.
+struct Built {
+    cell: native::CellSignal,
+    cells: Arc<cell::Cells>,
+    jobs: native::BashJobs,
+    factory: factory::Executor,
+    skills: skills::SkillLoader,
+}
+
+impl Built {
+    fn into_session(self, backend: engine::Backend) -> Arc<SessionEngine> {
+        Arc::new(SessionEngine {
+            backend,
+            cell: self.cell,
+            turn: Arc::new(tokio::sync::Mutex::new(())),
+            cells: self.cells,
+            jobs: self.jobs,
+            factory: self.factory,
+            skills: self.skills,
+        })
+    }
+}
+
+/// Define the kernel in `engine`, in its load order: the host bridge, the
+/// session's values, the call contracts, the cell API, the host API, the
+/// native tools, MCP, rizin, the factory, the job verbs, the skills, and
+/// `session-info`. Runs on the thread that runs the engine's cells, within
+/// the session's runtime.
+fn build(engine: &mut dyn engine::KernelEngine, inputs: BuildInputs) -> anyhow::Result<Built> {
+    let BuildInputs {
+        handlers,
+        native_handlers,
+        mcp,
+        rizin,
+        environment,
+        factory,
+        skills,
+        runtime,
+        #[cfg(debug_assertions)]
+        blocking_seam,
+    } = inputs;
+    let cells = cell::Cells::new(
+        Arc::clone(&environment),
+        handlers.clone(),
+        engine.interrupter(),
+    );
+    define_host_request(engine, handlers, environment.admission.clone(), runtime);
+    #[cfg(debug_assertions)]
+    if blocking_seam {
+        engine.define_primitive(
+            "%test-block",
+            engine::Arity::Exactly(1),
+            Arc::new(|arguments| {
+                let marker = std::path::PathBuf::from(arguments.text(0)?);
+                // The marker appears from inside the native call: whoever sees it
+                // knows no interrupt can reach this cell any more.
+                if std::fs::write(&marker, "blocked").is_ok() {
+                    while marker.exists() {
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                    }
+                }
+                Ok(engine::Reply::Void)
+            }),
+        );
+    }
+    engine.define_text("%session-cwd", Some(&environment.cwd.to_string_lossy()));
+    engine.define_text("%session-id", environment.session_id.as_deref());
+    engine.define_text(
+        "%session-artifact-dir",
+        environment
+            .artifact_dir
+            .as_deref()
+            .map(|dir| dir.to_string_lossy())
+            .as_deref(),
+    );
+    let refusals = contracts::Refusals::new(&native_handlers);
+    engine
+        .define_contracts(refusals.clone())
+        .map_err(|error| anyhow!("{error}"))?;
+    // Scheme's own `error` writes a message as data, escaping its quotes,
+    // backslashes and line breaks; this raises a built message, or a
+    // host's refusal, as it is. Defined before the host bridge, which
+    // raises with it.
+    native::define_raise(engine, "%raise");
+    engine
+        .load(HOST_BRIDGE)
+        .map_err(|error| anyhow!("the Scheme host bridge failed to load: {error}"))?;
+    deprecated::register(engine)?;
+    cell::register(engine, &cells)?;
+    native::register_session_tools(engine, &native_handlers, &environment);
+    let cell = native::CellSignal::default();
+    let admission = &environment.admission;
+    // Before the host API, whose harness functions reach the
+    // machine library through the factory's primitive.
+    factory::register(engine, factory.clone(), Arc::clone(&cell), admission);
+    host_api::load(engine)?;
+    api_help::register(engine, environment.on_reference_lookup.clone())?;
+    let jobs = native::register(
+        engine,
+        environment.cwd.clone(),
+        Arc::clone(&cell),
+        native_handlers,
+        environment.agent_dir.clone(),
+        &environment,
+        refusals.clone(),
+    )?;
+    mcp::register(engine, mcp, Arc::clone(&cell), refusals, admission)?;
+    rizin::register(engine, rizin, Arc::clone(&cell), admission)?;
+    factory::load(engine)?;
+    jobs::load(engine)?;
+    skills.start(engine);
+    engine
+        .load(SESSION_INFO)
+        .map_err(|error| anyhow!("session-info failed to load: {error}"))?;
+    Ok(Built {
+        cell,
+        cells,
+        jobs,
+        factory,
+        skills,
+    })
+}
+
+/// Define `(%host-request-json type payload-json)`: the one primitive every
+/// host request goes through. It answers `rlm.end_turn` itself and asks the
+/// session's `handlers` everything else, waiting on `runtime` for the
+/// answer until the running cell is stopped.
+fn define_host_request(
+    engine: &mut dyn engine::KernelEngine,
+    handlers: HostRequestHandlers,
+    admission: crate::kernel::call_policy::Admission,
+    runtime: tokio::runtime::Handle,
+) {
+    engine.define_primitive(
+        "%host-request-json",
+        engine::Arity::Exactly(2),
+        Arc::new(move |arguments| {
+            let request_type = arguments.text(0)?;
+            let payload = arguments.text(1)?;
+            let running = cell::current();
+            let reply = match (
+                request_type == END_TURN_REQUEST_TYPE,
+                handlers.get(request_type),
+                serde_json::from_str::<Value>(payload),
+            ) {
+                // The kernel's own answer, as the Python kernel's
+                // manager gave it: the running cell is marked,
+                // and its result ends the turn.
+                // The one request answered here rather than by a handler
+                // asks the policy here.
+                (true, _, payload) => match admission
+                    .admit(CallKind::HostRequest {
+                        kind: END_TURN_REQUEST_TYPE,
+                        payload: payload.as_ref().unwrap_or(&Value::Null),
+                    })
+                    .and_then(|()| {
+                        running.ok_or_else(|| {
+                            anyhow!("rlm.end_turn has no running cell to end the turn for")
+                        })
+                    })
+                    .and_then(|cell| cell.end_turn())
+                {
+                    Ok(value) => json!({ "value": value }),
+                    Err(error) => json!({ "error": format!("{error:#}") }),
+                },
+                (false, None, _) => {
+                    json!({ "error": format!("unknown host request: {request_type}") })
+                }
+                (false, Some(_), Err(error)) => {
+                    json!({ "error": format!("{request_type}: payload is not JSON: {error}") })
+                }
+                (false, Some(handler), Ok(data)) => {
+                    // The engine cannot interrupt this wait: it
+                    // ends with the cell's signal instead, and
+                    // dropping the request withdraws it.
+                    let stopped = running.as_ref().map(cell::CellHandle::signal);
+                    let question = (request_type == "question.ask")
+                        .then(|| data.get("id").cloned())
+                        .flatten();
+                    // A question waits for the user inside the
+                    // turn: the cell's yield window stops meanwhile.
+                    if let (Some(_), Some(cell)) = (&question, &running) {
+                        cell.hold(None);
+                    }
+                    let answered = runtime.block_on(async {
+                        let request = handler(HostRequestPayload { data });
+                        match &stopped {
+                            Some(stopped) => tokio::select! {
+                                answer = request => Some(answer),
+                                () = stopped.cancelled() => None,
+                            },
+                            None => Some(request.await),
+                        }
+                    });
+                    if let (Some(_), Some(cell)) = (&question, &running) {
+                        cell.release();
+                    }
+                    match answered {
+                        Some(Ok(value)) => json!({ "value": value }),
+                        Some(Err(error)) => json!({ "error": format!("{error:#}") }),
+                        None => {
+                            // An open question must leave the
+                            // user's terminal with its cell.
+                            if let (Some(id), Some(cancel)) =
+                                (question, handlers.get("question.cancel"))
+                            {
+                                // Bounded: the cell is being
+                                // stopped and must leave the
+                                // engine whatever the host does.
+                                let withdrawn = runtime.block_on(tokio::time::timeout(
+                                    WITHDRAW_WAIT,
+                                    cancel(HostRequestPayload {
+                                        data: json!({ "type": "question.cancel", "id": id }),
+                                    }),
+                                ));
+                                match withdrawn {
+                                    Ok(Ok(_)) => {}
+                                    Ok(Err(error)) => {
+                                        tracing::warn!("the host refused question.cancel: {error:#}");
+                                    }
+                                    Err(_) => {
+                                        tracing::warn!("the host did not answer question.cancel in time");
+                                    }
+                                }
+                            }
+                            json!({ "error": format!("{request_type}: the cell was stopped while it waited") })
+                        }
+                    }
+                }
+            };
+            Ok(engine::Reply::Text(reply.to_string()))
+        }),
+    );
+}
+
 #[cfg(test)]
 mod tests {
 
     use super::*;
+    use crate::kernel::scheme::engine::on_each_engine;
     use crate::kernel::shared::host_handler;
     use crate::tools::kernel_cell::ExecuteStatus;
 
@@ -1036,10 +1203,10 @@ mod tests {
         );
     }
 
-    #[tokio::test(flavor = "multi_thread")]
-    async fn definitions_persist_in_their_session_and_output_is_captured() {
-        let first = SchemeKernelProvisioner::new(HostRequestHandlers::new(), "/");
-        let other = SchemeKernelProvisioner::new(HostRequestHandlers::new(), "/");
+    on_each_engine! {
+    async fn definitions_persist_in_their_session_and_output_is_captured(engine) {
+        let first = SchemeKernelProvisioner::new_on(engine, HostRequestHandlers::new(), "/");
+        let other = SchemeKernelProvisioner::new_on(engine, HostRequestHandlers::new(), "/");
         let kernel = first.ensure(None, None).await.unwrap();
         kernel
             .execute(
@@ -1076,9 +1243,10 @@ mod tests {
             )
         );
     }
+    }
 
-    #[tokio::test(flavor = "multi_thread")]
-    async fn host_requests_reach_the_session_handlers_and_their_errors_raise() {
+    on_each_engine! {
+    async fn host_requests_reach_the_session_handlers_and_their_errors_raise(engine) {
         let mut handlers = HostRequestHandlers::new();
         handlers.register(
             "echo-upper",
@@ -1093,7 +1261,7 @@ mod tests {
                 |_payload: HostRequestPayload| async move { Err(anyhow!("the host refused")) },
             ),
         );
-        let kernel = SchemeKernelProvisioner::new(handlers, "/")
+        let kernel = SchemeKernelProvisioner::new_on(engine, handlers, "/")
             .ensure(None, None)
             .await
             .unwrap();
@@ -1131,10 +1299,11 @@ mod tests {
             )
         );
     }
+    }
 
-    #[tokio::test(flavor = "multi_thread")]
-    async fn an_abort_or_timeout_stops_a_runaway_cell_and_the_kernel_stays_usable() {
-        let kernel = SchemeKernelProvisioner::new(HostRequestHandlers::new(), "/")
+    on_each_engine! {
+    async fn an_abort_or_timeout_stops_a_runaway_cell_and_the_kernel_stays_usable(engine) {
+        let kernel = SchemeKernelProvisioner::new_on(engine, HostRequestHandlers::new(), "/")
             .ensure(None, None)
             .await
             .unwrap();
@@ -1193,14 +1362,15 @@ mod tests {
             )
         );
     }
+    }
 
+    on_each_engine! {
     /// Sessions running at the same time keep their own output and
     /// definitions: the failure mode of engines copied from one template.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn concurrent_sessions_never_see_each_others_output_or_definitions() {
+    async fn concurrent_sessions_never_see_each_others_output_or_definitions(engine) {
         let sessions = ["alpha", "beta", "gamma", "delta"].map(|name| {
             tokio::spawn(async move {
-                let kernel = SchemeKernelProvisioner::new(HostRequestHandlers::new(), "/")
+                let kernel = SchemeKernelProvisioner::new_on(engine, HostRequestHandlers::new(), "/")
                     .ensure(None, None)
                     .await
                     .unwrap();
@@ -1222,6 +1392,23 @@ mod tests {
             let (name, seen) = session.await.unwrap();
             let own: Vec<String> = (0..50).map(|round| format!("{name}{round}")).collect();
             assert_eq!(seen, own);
+        }
+    }
+    }
+
+    /// A daemon's boot keeps spares of the engine the setting selects, so a
+    /// Chez session's first cell takes a built engine.
+    #[cfg(feature = "chez")]
+    #[test]
+    fn a_daemon_keeps_spares_of_the_selected_engine() {
+        keep_spare_scheme_kernels(1, SchemeEngine::Chez);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        while chez::kernel::spares() == 0 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "no spare Chez engine was built"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
         }
     }
 }

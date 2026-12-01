@@ -212,6 +212,9 @@ pub struct AgentView {
     /// Entries whose card a click flipped away from the level's
     /// tool-output expansion (see `view/expansion.rs`).
     toggled_cards: std::collections::BTreeSet<usize>,
+    /// The blocks within entries (a thinking block, a cell's edit diffs) a click on their header
+    /// flipped away from the level (see `view/expansion.rs` and `crate::fold`).
+    toggled_blocks: std::collections::BTreeSet<(usize, crate::fold::FoldBlock)>,
     /// Per-assistant-entry markdown block caches: a streaming message re-renders every frame, so
     /// settled blocks replay from the cache. `RefCell` because the layout pass borrows immutably.
     md_caches:
@@ -467,6 +470,7 @@ impl AgentView {
             sparse_enabled: true,
             sparse_entries: std::collections::BTreeSet::new(),
             toggled_cards: std::collections::BTreeSet::new(),
+            toggled_blocks: std::collections::BTreeSet::new(),
             md_caches: std::cell::RefCell::new(std::collections::HashMap::new()),
             streaming_rows: std::cell::RefCell::new(None),
             layout_width: 0,
@@ -525,6 +529,7 @@ impl AgentView {
         self.md_caches.borrow_mut().remove(&index);
         self.sparse_entries.remove(&index);
         self.toggled_cards.remove(&index);
+        self.toggled_blocks.retain(|(entry, _)| *entry != index);
         self.entry_heights.pop();
         self.entry_layout.pop();
         self.unseen_entries = self.unseen_entries.saturating_sub(1);
@@ -712,6 +717,11 @@ impl AgentView {
             .iter()
             .filter_map(|i| shift(*i))
             .collect();
+        self.toggled_blocks = self
+            .toggled_blocks
+            .iter()
+            .filter_map(|(i, block)| Some((shift(*i)?, *block)))
+            .collect();
         self.entry_layout.splice(
             range.clone(),
             std::iter::repeat_n([None, None, None], inserted),
@@ -742,6 +752,7 @@ impl AgentView {
         self.sparse_enabled = true;
         self.sparse_entries.clear();
         self.toggled_cards.clear();
+        self.toggled_blocks.clear();
         self.sparse_window = None;
         self.search_note_splice(0..self.chat.len(), 0);
         self.chat.clear();
@@ -900,7 +911,10 @@ impl AgentView {
     /// working loader (the full compose; fullscreen composes only its window).
     pub fn render_transcript(&mut self, width: usize) -> Vec<Line> {
         let layout = self.layout_pass(width);
-        self.transcript_window(&layout, 0, usize::MAX)
+        let mut rows = self.transcript_window(&layout, 0, usize::MAX);
+        // The blocks' header markers are the window's click targets, not row content.
+        crate::fold::strip_rows(&mut rows);
+        rows
     }
 }
 
