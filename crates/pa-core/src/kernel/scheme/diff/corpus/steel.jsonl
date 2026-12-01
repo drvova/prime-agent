@@ -962,7 +962,7 @@
 {"sequence":"int/member/1","index":5,"steel":{"result":"(#<hashmap {\n    'a: #(1),\n}>)","output":"","error_output":"","error":null}}
 {"sequence":"int/member/1","index":6,"steel":{"result":"(#(1) . immutable)","output":"","error_output":"","error":null}}
 {"sequence":"int/keys/1","index":0,"steel":{"result":"v","output":"","error_output":"","error":null}}
-{"sequence":"int/keys/1","index":1,"steel":{"result":null,"output":"","error_output":"","error":"Error: Generic: key not found in hash map: #(1 2) - map: Gc({#(1 2): 'v})"}}
+{"sequence":"int/keys/1","index":1,"steel":{"result":"v","output":"","error_output":"","error":null}}
 {"sequence":"int/keys/1","index":2,"steel":{"result":"s","output":"","error_output":"","error":null}}
 {"sequence":"int/keys/1","index":3,"steel":{"result":"#true","output":"","error_output":"","error":null}}
 {"sequence":"int/keys/1","index":4,"steel":{"result":"#true","output":"","error_output":"","error":null}}
