@@ -364,7 +364,10 @@ async fn an_abort_ends_a_waiting_host_request_and_withdraws_its_question(engine)
 on_each_engine! {
 /// A cell that outlives its window keeps the engine: the call returns with
 /// its id, another cell is refused, the control forms are answered without
-/// the engine, and its end is announced once and withdrawn when read.
+/// the engine, and its end is announced once and withdrawn when read. The
+/// call shows what the cell printed before its window ended and the notice
+/// and status what it printed after, nothing lost or repeated: a slow
+/// machine may end the window before the cell printed anything.
 async fn a_cell_that_outlives_its_window_goes_on_in_the_background_and_holds_the_engine(engine) {
     let dir = tempfile::tempdir().unwrap();
     let release = Arc::new(tokio::sync::Notify::new());
@@ -394,9 +397,12 @@ async fn a_cell_that_outlives_its_window_goes_on_in_the_background_and_holds_the
         ),
     )
     .await;
+    // The gate is released only after the call returned, so the call shows
+    // either nothing or the first line.
+    let printed_after = "before\nafter\n".strip_prefix(long.stdout.as_str());
     assert_eq!(
         (
-            (long.status, long.stdout, long.result),
+            (long.status, long.result, printed_after.is_some()),
             refused.error.map(|error| (
                 error.ename,
                 error.evalue.contains(&format!("cell {id} still holds it"))
@@ -411,7 +417,7 @@ async fn a_cell_that_outlives_its_window_goes_on_in_the_background_and_holds_the
             facts.lock().unwrap().clone(),
         ),
         (
-            (ExecuteStatus::Ok, "before\n".to_string(), None),
+            (ExecuteStatus::Ok, None, true),
             Some(("KernelBusy".to_string(), true)),
             true,
             Some(json!({
@@ -419,11 +425,14 @@ async fn a_cell_that_outlives_its_window_goes_on_in_the_background_and_holds_the
                 "cell": id,
                 "status": "ok",
                 "text": "42",
-                "output": "after",
+                "output": printed_after.unwrap_or_default().trim_end(),
                 "outputTruncated": false,
             })),
             Some("3".to_string()),
-            Some("(\"ok\" \"42\" \"after\\n\")".to_string()),
+            Some(format!(
+                "(\"ok\" \"42\" {:?})",
+                printed_after.unwrap_or_default()
+            )),
             Some(json!({"type": "cell.consumed", "cell": id})),
             vec!["backgrounded", "ended ok"],
         )
