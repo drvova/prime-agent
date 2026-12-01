@@ -877,6 +877,8 @@ fn item_place(items: &[Datum], at: usize, place: Place) -> Place {
                 std::cmp::Ordering::Greater => Place::Definition,
             }
         }
+        // A `when` or `unless` body is a `begin`'s, as Steel expands it.
+        Some("when" | "unless") if at >= 2 => Place::Begin,
         Some("if" | "when" | "unless" | "and" | "or") => Place::Expression,
         Some("cond") => Place::Clause { from: 0 },
         Some("case") if at == 1 => Place::Expression,
