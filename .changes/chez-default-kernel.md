@@ -1,1 +1,0 @@
-- The Scheme kernel now runs on Chez Scheme by default on Linux (x86_64 and arm64) and Windows; `"kernelBackend": "steel"` keeps the previous engine for this release, and macOS stays on Steel.
