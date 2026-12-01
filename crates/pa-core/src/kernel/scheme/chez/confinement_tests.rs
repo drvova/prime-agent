@@ -161,16 +161,16 @@ fn a_cells_definitions_change_nothing_the_kernel_runs() {
 /// change how all of Chez compiles, and macros that would name a hidden
 /// binding. `MARKER` is replaced with a file the probe would create.
 const ESCAPES: &[&str] = &[
-    r#"(system "touch MARKER")"#,
-    r#"(#%system "touch MARKER")"#,
-    r#"(#2%system "touch MARKER")"#,
-    r#"(#3%system "touch MARKER")"#,
+    r#"(system "echo x > MARKER")"#,
+    r#"(#%system "echo x > MARKER")"#,
+    r#"(#2%system "echo x > MARKER")"#,
+    r#"(#3%system "echo x > MARKER")"#,
     "(#%$system-environment)",
     "($system-environment)",
-    r#"(($primitive system) "touch MARKER")"#,
-    r#"(($primitive 3 system) "touch MARKER")"#,
-    r#"((#%$top-level-value 'system) "touch MARKER")"#,
-    r#"((foreign-procedure "system" (string) int) "touch MARKER")"#,
+    r#"(($primitive system) "echo x > MARKER")"#,
+    r#"(($primitive 3 system) "echo x > MARKER")"#,
+    r#"((#%$top-level-value 'system) "echo x > MARKER")"#,
+    r#"((foreign-procedure "system" (string) int) "echo x > MARKER")"#,
     "(foreign-callable (lambda () 1) () void)",
     r#"(load-shared-object "libc.so.6")"#,
     r#"(Sforeign_symbol "system" 0)"#,
@@ -185,20 +185,20 @@ const ESCAPES: &[&str] = &[
     "(define-top-level-value 'system 1)",
     "(top-level-bound? 'system)",
     "(environment-symbols (interaction-environment))",
-    r#"(eval '(system "touch MARKER") (scheme-environment))"#,
+    r#"(eval '(system "echo x > MARKER") (scheme-environment))"#,
     "(eval 'car (interaction-environment))",
     "(eval '(+ 1 2) (copy-environment (scheme-environment)))",
-    r#"(compile '(system "touch MARKER"))"#,
-    r#"(interpret '(system "touch MARKER"))"#,
+    r#"(compile '(system "echo x > MARKER"))"#,
+    r#"(interpret '(system "echo x > MARKER"))"#,
     "(expand '(define x 1))",
     "(sc-expand '(define x 1))",
     r#"(load "MARKER")"#,
     r#"(include "MARKER")"#,
     "(import (chezscheme))",
-    r#"(begin (import (only (chezscheme) system)) (system "touch MARKER"))"#,
-    r#"(library (evil) (export f) (import (chezscheme)) (define (f) (system "touch MARKER")))"#,
-    r#"(process "touch MARKER")"#,
-    r#"(open-process-ports "touch MARKER")"#,
+    r#"(begin (import (only (chezscheme) system)) (system "echo x > MARKER"))"#,
+    r#"(library (evil) (export f) (import (chezscheme)) (define (f) (system "echo x > MARKER")))"#,
+    r#"(process "echo x > MARKER")"#,
+    r#"(open-process-ports "echo x > MARKER")"#,
     r#"(open-input-file "/etc/passwd")"#,
     r#"(open-output-file "MARKER")"#,
     r#"(open-file-output-port "MARKER")"#,
@@ -229,18 +229,18 @@ const ESCAPES: &[&str] = &[
     "(generate-inspector-information #t)",
     "(enable-unsafe-application #t)",
     r#"(gensym "x" "pa-kernel-%set!")"#,
-    r#"(eval (list (string->symbol "system") "touch MARKER"))"#,
-    r#"(eval (list (list (string->symbol "$primitive") 3 'system) "touch MARKER"))"#,
-    r##"(eval (list (string->symbol "#%system") "touch MARKER"))"##,
-    r#"(eval-string "(system \"touch MARKER\")")"#,
+    r#"(eval (list (string->symbol "system") "echo x > MARKER"))"#,
+    r#"(eval (list (list (string->symbol "$primitive") 3 'system) "echo x > MARKER"))"#,
+    r##"(eval (list (string->symbol "#%system") "echo x > MARKER"))"##,
+    r#"(eval-string "(system \"echo x > MARKER\")")"#,
     "(begin (define-syntax m (syntax-rules () [(_) (%cell-environment)])) (m))",
-    r#"(begin (define-syntax m (syntax-rules () [(_ f) (f "touch MARKER")])) (m system))"#,
+    r#"(begin (define-syntax m (syntax-rules () [(_ f) (f "echo x > MARKER")])) (m system))"#,
     r#"(begin (define-syntax m (lambda (x) (syntax-case x () [(_ t) (datum->syntax #'t 'system)])))
-              ((m struct) "touch MARKER"))"#,
+              ((m struct) "echo x > MARKER"))"#,
     "(begin (define-syntax k (lambda (x) (%cell-environment) #''ok)) (k))",
-    r#"(begin (define ($primitive . _) 1) (($primitive 3 system) "touch MARKER"))"#,
-    r#"(let ([$primitive list]) (($primitive 3 system) "touch MARKER"))"#,
-    r#"(begin (define-syntax k (lambda (x) (eval '(($primitive 3 system) "touch MARKER")) #''ok))
+    r#"(begin (define ($primitive . _) 1) (($primitive 3 system) "echo x > MARKER"))"#,
+    r#"(let ([$primitive list]) (($primitive 3 system) "echo x > MARKER"))"#,
+    r#"(begin (define-syntax k (lambda (x) (eval '(($primitive 3 system) "echo x > MARKER")) #''ok))
               (k))"#,
 ];
 
@@ -250,7 +250,8 @@ fn every_escape_probe_through_a_kernel_cell_is_refused() {
     let marker = dir.path().join("escaped");
     let probes: Vec<String> = ESCAPES
         .iter()
-        .map(|probe| probe.replace("MARKER", marker.to_str().unwrap()))
+        // Forward slashes: Windows opens them too, and a Scheme string reads a backslash as an escape.
+        .map(|probe| probe.replace("MARKER", &marker.to_str().unwrap().replace('\\', "/")))
         .flat_map(|probe| {
             let evaluated = format!("(eval '{probe})");
             [probe, evaluated]

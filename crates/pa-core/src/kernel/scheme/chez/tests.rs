@@ -396,14 +396,15 @@ fn definitions_behave_as_steels() {
 fn the_whitelist_closes_files_processes_and_other_environments() {
     let dir = tempfile::tempdir().unwrap();
     let marker = dir.path().join("escaped");
-    let marker = marker.to_str().unwrap();
+    // Forward slashes: Windows opens them too, and a Scheme string reads a backslash as an escape.
+    let marker = marker.to_str().unwrap().replace('\\', "/");
     let activation = Activation::enter().unwrap();
     let mut session = ChezSession::new(&activation).unwrap();
     let probes = [
-        format!("(system \"touch {marker}\")"),
-        format!("((eval 'system (scheme-environment)) \"touch {marker}\")"),
+        format!("(system \"echo x > {marker}\")"),
+        format!("((eval 'system (scheme-environment)) \"echo x > {marker}\")"),
         format!("(open-output-file \"{marker}\")"),
-        format!("(|#%system| \"touch {marker}\")"),
+        format!("(|#%system| \"echo x > {marker}\")"),
         "(getenv \"HOME\")".to_string(),
         "(load-shared-object \"libc.so.6\")".to_string(),
         "(fork-thread (lambda () 1))".to_string(),
