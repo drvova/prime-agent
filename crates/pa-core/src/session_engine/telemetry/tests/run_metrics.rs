@@ -60,7 +60,10 @@ async fn the_live_seams_feed_the_harness_metrics() {
             messages: Vec::new(),
         },
     );
-    telemetry.note_compaction(Some(10));
+    telemetry.note_compaction(
+        Some(10),
+        crate::session_engine::compaction::CompactionStrategy::Summary,
+    );
     emit(&fixture, AgentEvent::AgentStart);
 
     let runs = event_properties(&fixture.mock, "agent run completed").await;

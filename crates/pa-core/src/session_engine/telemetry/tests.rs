@@ -336,7 +336,10 @@ async fn post_run_compaction_counts_into_the_open_run() {
         fixture.state.clone(),
         "interactive".to_string(),
     );
-    telemetry.note_compaction(Some(45));
+    telemetry.note_compaction(
+        Some(45),
+        crate::session_engine::compaction::CompactionStrategy::Summary,
+    );
     emit(&fixture, AgentEvent::AgentStart);
 
     let runs = event_properties(&fixture.mock, "agent run completed").await;
@@ -375,7 +378,10 @@ async fn compaction_between_runs_is_not_counted() {
         },
     );
     emit(&fixture, AgentEvent::AgentStart);
-    telemetry.note_compaction(Some(45));
+    telemetry.note_compaction(
+        Some(45),
+        crate::session_engine::compaction::CompactionStrategy::Summary,
+    );
     let runs = event_properties(&fixture.mock, "agent run completed").await;
     assert!(runs
         .iter()

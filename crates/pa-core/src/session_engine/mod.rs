@@ -78,6 +78,7 @@ pub mod wire_events;
 
 mod admission;
 mod compaction_arms;
+mod compaction_stub;
 pub use compaction_arms::CompactionAbortArm;
 mod loop_guard;
 mod nested_context;
