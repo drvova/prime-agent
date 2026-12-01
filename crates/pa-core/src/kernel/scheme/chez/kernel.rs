@@ -494,9 +494,15 @@ impl ChezKernel {
         job: impl FnOnce(&mut dyn KernelEngine) -> R + Send + 'static,
     ) -> Result<R, String> {
         let (answer, answered) = mpsc::sync_channel(1);
+        let (names, busy) = (Arc::clone(&self.defined), Arc::clone(&self.busy));
         self.jobs
             .send(Box::new(move |engine: &mut ChezEngine| {
+                busy.store(true, Ordering::SeqCst);
                 let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job(engine)));
+                // Before the answer: whoever waits for the cell reads the
+                // names it defined.
+                *names.lock().unwrap_or_else(PoisonError::into_inner) = engine.cell_names();
+                busy.store(false, Ordering::SeqCst);
                 let _ = answer.send(done);
             }))
             .map_err(|_| "the Chez kernel's thread has ended".to_string())?;
@@ -581,7 +587,6 @@ pub(in crate::kernel::scheme) async fn start<R: Send + 'static>(
     let busy = Arc::new(AtomicBool::new(false));
     let scope = pa_types::session_scope::current();
     let runtime = tokio::runtime::Handle::current();
-    let (names, holding) = (Arc::clone(&defined), Arc::clone(&busy));
     std::thread::Builder::new()
         .name("scheme-chez".to_string())
         .stack_size(crate::kernel::scheme::limits::cell_stack_bytes())
@@ -610,16 +615,11 @@ pub(in crate::kernel::scheme) async fn start<R: Send + 'static>(
                 }
             };
             for job in queued {
-                holding.store(true, Ordering::SeqCst);
                 match Activation::enter() {
-                    Ok(_activation) => {
-                        job(&mut engine);
-                        *names.lock().unwrap_or_else(PoisonError::into_inner) = engine.cell_names();
-                    }
+                    Ok(_activation) => job(&mut engine),
                     // Unreachable once the engine exists: Chez booted.
                     Err(error) => tracing::error!("the Chez kernel's thread: {error}"),
                 }
-                holding.store(false, Ordering::SeqCst);
             }
         })
         .map_err(|error| anyhow!("the Chez kernel's thread could not start: {error}"))?;
