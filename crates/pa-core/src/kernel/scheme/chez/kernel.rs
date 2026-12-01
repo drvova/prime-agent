@@ -18,8 +18,8 @@
 //! engine slice; a primitive that blocks watches the cell's signal, as on
 //! Steel.
 //!
-//! Building a sandbox with the prelude and `kernel.ss` takes tens of
-//! milliseconds, so the process keeps one built ahead ([`prewarm`]): the
+//! Building a sandbox with the prelude and `kernel.ss` takes about half a
+//! second, so the process keeps spares built ahead ([`prewarm`]): the
 //! session-specific part (the primitives, the kernel's sources) is built by
 //! each session on its own thread.
 
@@ -628,9 +628,12 @@ static SPARES: Mutex<Vec<ChezEngine>> = Mutex::new(Vec::new());
 /// Whether the refill thread is running.
 static REFILLING: AtomicBool = AtomicBool::new(false);
 
-/// Build one spare engine in the background when the process holds none, so
-/// the next session's kernel does not pay for the sandbox and the prelude.
-/// The build runs on a thread of the process's own: no session waits on it.
+/// Build spare engines in the background up to the process's target (one
+/// until a session has started, then `keep_spare_scheme_kernels`'), so the
+/// next session's kernel does not pay for the sandbox and the prelude (about
+/// half a second in a release build, where the session's own part, its
+/// primitives and kernel sources, takes about 150 ms). The builds run on a
+/// thread of the process's own: no session waits on it.
 pub(in crate::kernel::scheme) fn prewarm() {
     if REFILLING.swap(true, Ordering::SeqCst) {
         return;
@@ -638,11 +641,10 @@ pub(in crate::kernel::scheme) fn prewarm() {
     let spawned = std::thread::Builder::new()
         .name("scheme-chez-spare".to_string())
         .spawn(|| {
-            let empty = SPARES
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .is_empty();
-            if empty {
+            // As many as Steel's pool keeps (`keep_spare_scheme_kernels`).
+            while SPARES.lock().unwrap_or_else(PoisonError::into_inner).len()
+                < crate::kernel::scheme::spare_goal()
+            {
                 match Activation::enter()
                     .map_err(anyhow::Error::from)
                     .and_then(|activation| ChezEngine::new(&activation))
@@ -654,6 +656,7 @@ pub(in crate::kernel::scheme) fn prewarm() {
                     Err(error) => {
                         // Each session's own start reports the same failure.
                         tracing::error!("a spare Chez engine could not be built: {error:#}");
+                        break;
                     }
                 }
             }
@@ -698,6 +701,7 @@ pub(in crate::kernel::scheme) async fn start<R: Send + 'static>(
             let started = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let activation = Activation::enter()?;
                 let spare = SPARES.lock().unwrap_or_else(PoisonError::into_inner).pop();
+                crate::kernel::scheme::FIRST_TAKEN.store(true, Ordering::SeqCst);
                 let mut engine = spare.map_or_else(|| ChezEngine::new(&activation), Ok)?;
                 let done = build(&mut engine)?;
                 engine.own = engine.defined();
