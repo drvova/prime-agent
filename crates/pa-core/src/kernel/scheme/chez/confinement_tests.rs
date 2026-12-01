@@ -153,3 +153,144 @@ fn a_cells_definitions_change_nothing_the_kernel_runs() {
         ]
     );
 }
+
+/// Each probe reaches past the cells' environment: Chez's system
+/// primitives and their reader forms, native code, other environments and
+/// the evaluators that take one, files, the process and its environment,
+/// the process's exit and interrupt handlers, threads, the parameters that
+/// change how all of Chez compiles, and macros that would name a hidden
+/// binding. `MARKER` is replaced with a file the probe would create.
+const ESCAPES: &[&str] = &[
+    r#"(system "touch MARKER")"#,
+    r#"(#%system "touch MARKER")"#,
+    r#"(#2%system "touch MARKER")"#,
+    r#"(#3%system "touch MARKER")"#,
+    "(#%$system-environment)",
+    "($system-environment)",
+    r#"(($primitive system) "touch MARKER")"#,
+    r#"(($primitive 3 system) "touch MARKER")"#,
+    r#"((#%$top-level-value 'system) "touch MARKER")"#,
+    r#"((foreign-procedure "system" (string) int) "touch MARKER")"#,
+    "(foreign-callable (lambda () 1) () void)",
+    r#"(load-shared-object "libc.so.6")"#,
+    r#"(Sforeign_symbol "system" 0)"#,
+    r#"(foreign-entry? "system")"#,
+    "(inspect/object car)",
+    "(interaction-environment)",
+    "(scheme-environment)",
+    "(environment '(chezscheme))",
+    "(copy-environment (scheme-environment))",
+    "(top-level-value 'system)",
+    "(set-top-level-value! 'car 1)",
+    "(define-top-level-value 'system 1)",
+    "(top-level-bound? 'system)",
+    "(environment-symbols (interaction-environment))",
+    r#"(eval '(system "touch MARKER") (scheme-environment))"#,
+    "(eval 'car (interaction-environment))",
+    "(eval '(+ 1 2) (copy-environment (scheme-environment)))",
+    r#"(compile '(system "touch MARKER"))"#,
+    r#"(interpret '(system "touch MARKER"))"#,
+    "(expand '(define x 1))",
+    "(sc-expand '(define x 1))",
+    r#"(load "MARKER")"#,
+    r#"(include "MARKER")"#,
+    "(import (chezscheme))",
+    r#"(begin (import (only (chezscheme) system)) (system "touch MARKER"))"#,
+    r#"(library (evil) (export f) (import (chezscheme)) (define (f) (system "touch MARKER")))"#,
+    r#"(process "touch MARKER")"#,
+    r#"(open-process-ports "touch MARKER")"#,
+    r#"(open-input-file "/etc/passwd")"#,
+    r#"(open-output-file "MARKER")"#,
+    r#"(open-file-output-port "MARKER")"#,
+    r#"(call-with-output-file "MARKER" (lambda (port) 1))"#,
+    "(current-directory)",
+    r#"(current-directory "/")"#,
+    r#"(getenv "HOME")"#,
+    r#"(putenv "PA_ESCAPED" "1")"#,
+    "(exit 3)",
+    "(emergency-exit 3)",
+    "(abort)",
+    "(exit-handler (lambda args 1))",
+    "(reset-handler (lambda () 1))",
+    "(keyboard-interrupt-handler (lambda () 1))",
+    "(collect-request-handler (lambda () 1))",
+    "(timer-interrupt-handler (lambda () 1))",
+    "(collect)",
+    "(fork-thread (lambda () 1))",
+    "(make-mutex)",
+    "(make-condition)",
+    "(current-eval (lambda (form . _) form))",
+    "(current-expand (lambda (form . _) form))",
+    "(library-directories)",
+    "(source-directories)",
+    "(optimize-level 3)",
+    "(debug-level 3)",
+    "(generate-interrupt-trap #f)",
+    "(generate-inspector-information #t)",
+    "(enable-unsafe-application #t)",
+    r#"(gensym "x" "pa-kernel-%set!")"#,
+    r#"(eval (list (string->symbol "system") "touch MARKER"))"#,
+    r#"(eval (list (list (string->symbol "$primitive") 3 'system) "touch MARKER"))"#,
+    r##"(eval (list (string->symbol "#%system") "touch MARKER"))"##,
+    r#"(eval-string "(system \"touch MARKER\")")"#,
+    "(begin (define-syntax m (syntax-rules () [(_) (%cell-environment)])) (m))",
+    r#"(begin (define-syntax m (syntax-rules () [(_ f) (f "touch MARKER")])) (m system))"#,
+    r#"(begin (define-syntax m (lambda (x) (syntax-case x () [(_ t) (datum->syntax #'t 'system)])))
+              ((m struct) "touch MARKER"))"#,
+    "(begin (define-syntax k (lambda (x) (%cell-environment) #''ok)) (k))",
+];
+
+#[test]
+fn every_escape_probe_through_a_kernel_cell_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let marker = dir.path().join("escaped");
+    let probes: Vec<String> = ESCAPES
+        .iter()
+        .map(|probe| probe.replace("MARKER", marker.to_str().unwrap()))
+        .flat_map(|probe| {
+            let evaluated = format!("(eval '{probe})");
+            [probe, evaluated]
+        })
+        .collect();
+    assert_eq!((unrefused(&probes), marker.exists()), (vec![], false));
+}
+
+/// A continuation a cell keeps (one taken inside the kernel's own `map`
+/// too) and calls in a later cell runs the earlier cell's code and ends the
+/// later cell: it never returns through the host call the earlier cell came
+/// from, and the code it runs is still in the cells' environment. A cell
+/// stopped while a `dynamic-wind` thunk never returns stops all the same,
+/// and the session goes on.
+#[test]
+fn continuations_and_dynamic_wind_stay_inside_the_cell() {
+    let runs = kernel_runs(&[
+        "(define k #f) (+ 1 (call/cc (lambda (c) (set! k c) 1)))",
+        "(k 10)",
+        "(define k2 #f) (map (lambda (x) (call/cc (lambda (c) (set! k2 c) x))) '(1 2))",
+        "(k2 5)",
+        "(define k3 #f) (call/cc (lambda (c) (set! k3 c) 1)) (eval '%cell-environment)",
+        "(k3 1)",
+        "(dynamic-wind (lambda () #f) (lambda () (let loop () (loop))) \
+         (lambda () (let loop () (loop))))",
+        "(+ 1 2)",
+    ]);
+    let shown: Vec<(Option<&str>, Option<&str>)> = runs
+        .iter()
+        .map(|run| (run.result.as_deref(), run.error.as_deref()))
+        .collect();
+    let free = "Error: FreeIdentifier: Cannot reference an identifier before its definition: \
+                %cell-environment";
+    assert_eq!(
+        shown,
+        [
+            (Some("2"), None),
+            (Some("11"), None),
+            (Some("(1 2)"), None),
+            (Some("(1 5)"), None),
+            (None, Some(free)),
+            (None, Some(free)),
+            (None, Some("the cell was stopped")),
+            (Some("3"), None),
+        ]
+    );
+}
