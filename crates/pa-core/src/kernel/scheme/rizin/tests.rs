@@ -13,6 +13,7 @@ use serde_json::{json, Value};
 
 use super::program::{LaunchError, Process, Program, Running};
 use super::session::{HEAD_CAP, INTERRUPT_GRACE, TAIL_CAP};
+use crate::kernel::scheme::engine::on_each_engine;
 use crate::kernel::scheme::{SchemeKernelOptions, SchemeKernelProvisioner};
 use crate::kernel::shared::{host_handler, HostRequestHandlers, HostRequestPayload};
 use crate::tools::kernel_cell::{
@@ -314,16 +315,17 @@ fn opened(id: u64, target: &str, debug: bool, write: bool) -> Value {
     })
 }
 
+on_each_engine! {
 /// Every function reaches rizin with what the cell passed: an open's
 /// options become its command line, a reply ends at its own fence (a NUL
 /// inside it is output), JSON keeps rizin's keys and its unsigned 64-bit
 /// integers, and each use is counted by kind.
-#[tokio::test(flavor = "multi_thread")]
-async fn the_functions_drive_rizin_over_its_pipe() {
+async fn the_functions_drive_rizin_over_its_pipe(engine) {
     let fake = Arc::new(Fake::default());
     let (handlers, facts) = counting();
     let kernel = provisioner(
         SchemeKernelOptions {
+            engine,
             host_handlers: handlers,
             ..SchemeKernelOptions::default()
         },
@@ -416,14 +418,15 @@ async fn the_functions_drive_rizin_over_its_pipe() {
         )
     );
 }
+}
 
+on_each_engine! {
 /// `rz-cmdj` runs `rz-cmd #:json #t`, `rz-sessions` lists what
 /// `(job-list #:kind "rz")` lists and `rz-close` closes as `job-cancel`
 /// does, and each tells its notice once.
-#[tokio::test(flavor = "multi_thread")]
-async fn the_rz_aliases_answer_as_their_replacements_and_tell_their_notices_once() {
+async fn the_rz_aliases_answer_as_their_replacements_and_tell_their_notices_once(engine) {
     let fake = Arc::new(Fake::default());
-    let kernel = provisioner(SchemeKernelOptions::default(), &fake)
+    let kernel = provisioner(SchemeKernelOptions { engine, ..SchemeKernelOptions::default() }, &fake)
         .ensure(None, None)
         .await
         .unwrap();
@@ -464,17 +467,19 @@ async fn the_rz_aliases_answer_as_their_replacements_and_tell_their_notices_once
         ]
     );
 }
+}
 
+on_each_engine! {
 /// A reply longer than a cell should hold is cut around a handle of the
 /// session's spill store, and one longer than the reader keeps is counted,
 /// not held: the cell gets the reply's start and its end whatever rizin
 /// wrote. A JSON reply that was not kept whole is refused.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_long_reply_is_cut_around_a_spill_handle_and_never_held_whole() {
+async fn a_long_reply_is_cut_around_a_spill_handle_and_never_held_whole(engine) {
     let fake = Arc::new(Fake::default());
     let dir = tempfile::tempdir().unwrap();
     let kernel = provisioner(
         SchemeKernelOptions {
+            engine,
             artifact_dir: Some(dir.path().to_path_buf()),
             ..SchemeKernelOptions::default()
         },
@@ -519,17 +524,19 @@ async fn a_long_reply_is_cut_around_a_spill_handle_and_never_held_whole() {
         ]
     );
 }
+}
 
+on_each_engine! {
 /// A command that outruns its limit, or whose cell is stopped, is
 /// interrupted and its session stays usable. A rizin that does not answer
 /// the interrupt is killed within the grace, and its session then says it
 /// is dead and why.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_command_ends_with_its_limit_or_its_cell_and_a_deaf_rizin_is_killed() {
+async fn a_command_ends_with_its_limit_or_its_cell_and_a_deaf_rizin_is_killed(engine) {
     let fake = Arc::new(Fake::default());
     let (handlers, facts) = counting();
     let provisioner = provisioner(
         SchemeKernelOptions {
+            engine,
             host_handlers: handlers,
             ..SchemeKernelOptions::default()
         },
@@ -640,18 +647,19 @@ async fn a_command_ends_with_its_limit_or_its_cell_and_a_deaf_rizin_is_killed() 
         "stop {stop_took:?}, kill {kill_took:?}"
     );
 }
+}
 
+on_each_engine! {
 /// An interrupt can be lost: one that arrives while rizin starts a program
 /// for the command is taken in the child rizin forked, and the command runs
 /// on. It is interrupted again, and the session stays usable where a kill at
 /// the grace would have ended it.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_command_whose_first_interrupt_is_lost_is_interrupted_again() {
+async fn a_command_whose_first_interrupt_is_lost_is_interrupted_again(engine) {
     let fake = Arc::new(Fake {
         unheard: AtomicUsize::new(1),
         ..Fake::default()
     });
-    let provisioner = provisioner(SchemeKernelOptions::default(), &fake);
+    let provisioner = provisioner(SchemeKernelOptions { engine, ..SchemeKernelOptions::default() }, &fake);
     let kernel = provisioner.ensure(None, None).await.unwrap();
     let returned = values(
         kernel.as_ref(),
@@ -670,4 +678,5 @@ async fn a_command_whose_first_interrupt_is_lost_is_interrupted_again() {
             Ok(json!("a\u{0}b\n")),
         ]
     );
+}
 }
