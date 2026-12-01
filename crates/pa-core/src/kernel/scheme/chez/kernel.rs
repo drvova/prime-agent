@@ -532,7 +532,12 @@ type Job = Box<dyn FnOnce(&mut ChezEngine) + Send>;
 
 /// A session's Chez kernel: the thread that holds its engine.
 pub(in crate::kernel::scheme) struct ChezKernel {
-    jobs: mpsc::Sender<Job>,
+    /// Taken when the kernel is dropped: the thread ends once it has none.
+    jobs: Option<mpsc::Sender<Job>>,
+    /// Disconnected when the session's thread has ended, its engine dropped.
+    ended: Mutex<mpsc::Receiver<()>>,
+    /// The session's thread.
+    thread: std::thread::ThreadId,
     /// The names the session's cells defined, as of the last cell's end.
     defined: Arc<Mutex<Vec<String>>>,
     /// Whether a job holds the engine.
@@ -553,6 +558,8 @@ impl ChezKernel {
         let (answer, answered) = mpsc::sync_channel(1);
         let (names, busy) = (Arc::clone(&self.defined), Arc::clone(&self.busy));
         self.jobs
+            .as_ref()
+            .ok_or_else(|| "the Chez kernel's thread has ended".to_string())?
             .send(Box::new(move |engine: &mut ChezEngine| {
                 busy.store(true, Ordering::SeqCst);
                 let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job(engine)));
@@ -582,6 +589,28 @@ impl ChezKernel {
                 .unwrap_or_else(PoisonError::into_inner)
                 .clone(),
         )
+    }
+}
+
+/// How long a dropped kernel waits for its thread to drop the engine. The
+/// engine holds what the session's primitives hold (its rizin sessions,
+/// its MCP connections), which are let go with it, as a Steel engine's are
+/// when it is dropped; a thread still inside a cell nobody waits for any
+/// more is not waited for past this.
+const ENGINE_DROP_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+impl Drop for ChezKernel {
+    fn drop(&mut self) {
+        self.jobs.take();
+        // Dropped by its own thread's last job, the engine goes when that
+        // job returns.
+        if std::thread::current().id() != self.thread {
+            let _ = self
+                .ended
+                .get_mut()
+                .unwrap_or_else(PoisonError::into_inner)
+                .recv_timeout(ENGINE_DROP_WAIT);
+        }
     }
 }
 
@@ -639,15 +668,18 @@ pub(in crate::kernel::scheme) async fn start<R: Send + 'static>(
     build: impl FnOnce(&mut dyn KernelEngine) -> anyhow::Result<R> + Send + 'static,
 ) -> anyhow::Result<(R, ChezKernel)> {
     let (jobs, queued) = mpsc::channel::<Job>();
+    let (ending, ended) = mpsc::channel::<()>();
     let (ready, readied) = tokio::sync::oneshot::channel();
     let defined = Arc::new(Mutex::new(Vec::new()));
     let busy = Arc::new(AtomicBool::new(false));
     let scope = pa_types::session_scope::current();
     let runtime = tokio::runtime::Handle::current();
-    std::thread::Builder::new()
+    let thread = std::thread::Builder::new()
         .name("scheme-chez".to_string())
         .stack_size(crate::kernel::scheme::limits::cell_stack_bytes())
         .spawn(move || {
+            // Dropped last, after the engine: the kernel's drop waits for it.
+            let _ending = ending;
             let _scope = pa_types::session_scope::enter(scope);
             let _runtime = runtime.enter();
             let started = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -686,7 +718,9 @@ pub(in crate::kernel::scheme) async fn start<R: Send + 'static>(
     Ok((
         done,
         ChezKernel {
-            jobs,
+            jobs: Some(jobs),
+            ended: Mutex::new(ended),
+            thread: thread.thread().id(),
             defined,
             busy,
         },
