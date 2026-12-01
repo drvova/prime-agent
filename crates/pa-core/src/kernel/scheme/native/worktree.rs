@@ -24,8 +24,6 @@ use anyhow::{anyhow, bail, Context};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use steel::steel_vm::engine::Engine;
-use steel::steel_vm::register_fn::RegisterFn;
 use tokio::io::AsyncWriteExt;
 
 use crate::kernel::shared::HostRequestHandlers;
@@ -702,13 +700,14 @@ fn valid_name(name: &str) -> bool {
 /// to the reply JSON its Scheme wrapper decodes. Must be called from within
 /// a tokio runtime.
 pub(super) fn register(
-    engine: &mut Engine,
+    engine: &mut dyn crate::kernel::scheme::engine::KernelEngine,
     worktrees: Arc<Worktrees>,
     admission: &crate::kernel::call_policy::Admission,
 ) {
     let runtime = tokio::runtime::Handle::current();
     let admission = admission.clone();
-    engine.register_fn(
+    super::define_request(
+        engine,
         "%worktree-call",
         move |operation: String, payload: String| -> String {
             // Outside a cell there is nothing to stop the call.

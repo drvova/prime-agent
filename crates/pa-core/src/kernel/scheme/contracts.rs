@@ -155,22 +155,128 @@ impl Refusals {
     }
 }
 
-/// Define the contract check in a session's `engine`, before any source is
-/// [`load`]ed into it; refused calls are counted through `handlers`. Must be
-/// called from within a tokio runtime.
+impl Refusals {
+    /// Refused calls counted through `handlers`' `call.refused` request.
+    /// Must be called from within a tokio runtime.
+    pub(super) fn new(handlers: &HostRequestHandlers) -> Self {
+        Refusals {
+            handler: handlers.get("call.refused").cloned(),
+            runtime: tokio::runtime::Handle::current(),
+        }
+    }
+}
+
+/// One argument of a checked call as the check reads it: a symbol's name
+/// (a keyword's carries its `#:`), or `None` for any other value.
+pub(super) type Given<'a> = Option<&'a str>;
+
+/// What one checked call declares and passes.
+pub(super) struct Call<'a> {
+    pub(super) function: &'a str,
+    /// Each with its `#:`.
+    pub(super) keywords: &'a [&'a str],
+    pub(super) required: isize,
+    pub(super) optional: isize,
+    pub(super) variadic: bool,
+    pub(super) usage: &'a str,
+    pub(super) arguments: &'a [Given<'a>],
+}
+
+/// The refusal of `call` under the contract its function's definition
+/// declares, with its class; `None` admits the call.
+pub(super) fn refusal(call: &Call<'_>) -> Option<(CallRefusal, String)> {
+    let Call {
+        function,
+        keywords,
+        required,
+        optional,
+        variadic,
+        usage,
+        arguments,
+    } = *call;
+    let (mut positional, mut symbol) = (0_isize, None);
+    let mut seen: Vec<&str> = Vec::new();
+    let mut refusal = None;
+    let mut given = arguments.iter().copied();
+    while let (Some(named), None) = (given.next(), &refusal) {
+        // A rest parameter takes whatever follows.
+        let Some(option) = named.filter(|name| !variadic && name.starts_with("#:")) else {
+            symbol = symbol.or(named);
+            positional += 1;
+            continue;
+        };
+        let value = given.next();
+        let declared = keywords.contains(&option);
+        refusal = if !declared {
+            let mut sentence = undeclared(function, Spelling::Keyword, option, keywords).0;
+            if keywords.is_empty() {
+                // The tools that take a hash say how to pass this one.
+                if usage.contains("[options]") {
+                    let _ = write!(
+                        sentence,
+                        " as keywords: its options are one hash, (hash '{} value), \
+                         passed as [options] in {usage}",
+                        option.trim_start_matches("#:")
+                    );
+                } else {
+                    let _ = write!(sentence, ": {usage}");
+                }
+            }
+            Some((CallRefusal::UnknownOption, sentence))
+        } else if seen.contains(&option) {
+            Some((
+                CallRefusal::RepeatedOption,
+                format!("option {option} is given twice: pass it once"),
+            ))
+        } else if value.is_none() {
+            Some((
+                CallRefusal::OptionWithoutValue,
+                format!("option {option} has no value: write {option} followed by its value"),
+            ))
+        } else {
+            seen.push(option);
+            None
+        };
+    }
+    let most = required + optional;
+    if refusal.is_none() && (positional < required || (!variadic && positional > most)) {
+        let (expected, last) = if variadic {
+            (format!("at least {required}"), required)
+        } else if optional == 0 {
+            (format!("{required}"), most)
+        } else {
+            (format!("{required} to {most}"), most)
+        };
+        refusal = Some((
+            CallRefusal::Arity,
+            format!(
+                "expected {expected} argument{} before any options, got {positional}: {usage}",
+                if last == 1 { "" } else { "s" }
+            ),
+        ));
+    }
+    // Steel's binding of optional arguments passes over every symbol, so
+    // the argument after one would silently get its default.
+    if let (None, Some(symbol), true) = (&refusal, symbol, !variadic && positional > required) {
+        refusal = Some((
+            CallRefusal::Arity,
+            format!(
+                "the symbol '{symbol} cannot be passed in a call that gives an optional \
+                 argument (it would be dropped): pass a string: {usage}"
+            ),
+        ));
+    }
+    refusal.map(|(class, sentence)| (class, format!("{function}: {sentence}")))
+}
+
+/// Define the contract check in a session's Steel `engine`, before any
+/// source is [`load_steel`]ed into it; refused calls are counted through
+/// `refusals`.
 ///
 /// # Errors
 ///
 /// The Scheme definition failed to load.
-pub(super) fn register(
-    engine: &mut Engine,
-    handlers: &HostRequestHandlers,
-) -> anyhow::Result<Refusals> {
-    let refusals = Refusals {
-        handler: handlers.get("call.refused").cloned(),
-        runtime: tokio::runtime::Handle::current(),
-    };
-    let counted = refusals.clone();
+pub(super) fn register_steel(engine: &mut Engine, refusals: Refusals) -> Result<(), String> {
     engine.register_value(
         "%contract-check",
         SteelVal::anonymous_boxed_function(Arc::new(move |contract: &[SteelVal]| {
@@ -182,117 +288,38 @@ pub(super) fn register(
                     "%contract-check takes a contract and an argument list".to_string(),
                 ));
             };
-            let (function, usage) = (function.as_str(), usage.as_str());
-            let (mut positional, mut symbol) = (0_isize, None);
-            let mut seen: Vec<&str> = Vec::new();
-            let mut refusal = None;
-            let mut given = arguments.iter();
-            while let (Some(argument), None) = (given.next(), &refusal) {
-                let named = if let SteelVal::SymbolV(name) = argument {
-                    Some(name.as_str())
+            let symbol = |value: &SteelVal| {
+                if let SteelVal::SymbolV(name) = value {
+                    Some(name.as_str().to_string())
                 } else {
                     None
-                };
-                // A rest parameter takes whatever follows.
-                let Some(option) = named.filter(|name| !*variadic && name.starts_with("#:"))
-                else {
-                    symbol = symbol.or(named);
-                    positional += 1;
-                    continue;
-                };
-                let value = given.next();
-                let declared = keywords.iter().any(
-                    |keyword| matches!(keyword, SteelVal::SymbolV(keyword) if keyword.as_str() == option),
-                );
-                refusal = if !declared {
-                    let accepted: Vec<&str> = keywords
-                        .iter()
-                        .filter_map(|keyword| {
-                            if let SteelVal::SymbolV(keyword) = keyword {
-                                Some(keyword.as_str())
-                            } else {
-                                None
-                            }
-                        })
-                        .collect();
-                    let mut sentence =
-                        undeclared(function, Spelling::Keyword, option, &accepted).0;
-                    if accepted.is_empty() {
-                        // The tools that take a hash say how to pass this one.
-                        if usage.contains("[options]") {
-                            let _ = write!(
-                                sentence,
-                                " as keywords: its options are one hash, (hash '{} value), \
-                                 passed as [options] in {usage}",
-                                option.trim_start_matches("#:")
-                            );
-                        } else {
-                            let _ = write!(sentence, ": {usage}");
-                        }
-                    }
-                    Some((CallRefusal::UnknownOption, sentence))
-                } else if seen.contains(&option) {
-                    Some((
-                        CallRefusal::RepeatedOption,
-                        format!("option {option} is given twice: pass it once"),
-                    ))
-                } else if value.is_none() {
-                    Some((
-                        CallRefusal::OptionWithoutValue,
-                        format!("option {option} has no value: write {option} followed by its value"),
-                    ))
-                } else {
-                    seen.push(option);
-                    None
-                };
-            }
-            let most = required + optional;
-            if refusal.is_none() && (positional < *required || (!*variadic && positional > most)) {
-                let (expected, last) = if *variadic {
-                    (format!("at least {required}"), *required)
-                } else if *optional == 0 {
-                    (format!("{required}"), most)
-                } else {
-                    (format!("{required} to {most}"), most)
-                };
-                refusal = Some((
-                    CallRefusal::Arity,
-                    format!(
-                        "expected {expected} argument{} before any options, got {positional}: {usage}",
-                        if last == 1 { "" } else { "s" }
-                    ),
-                ));
-            }
-            // Steel's binding of optional arguments passes over every
-            // symbol, so the argument after one would silently get its
-            // default.
-            if let (None, Some(symbol), true) =
-                (&refusal, symbol, !*variadic && positional > *required)
-            {
-                refusal = Some((
-                    CallRefusal::Arity,
-                    format!(
-                        "the symbol '{symbol} cannot be passed in a call that gives an optional \
-                         argument (it would be dropped): pass a string: {usage}"
-                    ),
-                ));
-            }
-            match refusal {
+                }
+            };
+            let keywords: Vec<String> = keywords.iter().filter_map(symbol).collect();
+            let keywords: Vec<&str> = keywords.iter().map(String::as_str).collect();
+            let given: Vec<Option<String>> = arguments.iter().map(symbol).collect();
+            let given: Vec<Given<'_>> = given.iter().map(Option::as_deref).collect();
+            match refusal(&Call {
+                function: function.as_str(),
+                keywords: &keywords,
+                required: *required,
+                optional: *optional,
+                variadic: *variadic,
+                usage: usage.as_str(),
+                arguments: &given,
+            }) {
                 None => Ok(SteelVal::Void),
                 Some((class, sentence)) => {
-                    counted.count(class);
-                    Err(SteelErr::new(
-                        ErrorKind::Generic,
-                        format!("{function}: {sentence}"),
-                    ))
+                    refusals.count(class);
+                    Err(SteelErr::new(ErrorKind::Generic, sentence))
                 }
             }
         })),
     );
     engine
         .run(WRAPPER)
-        .map_err(|error| anyhow::anyhow!("the Scheme call contracts failed to load: {error}"))?;
-    Ok(refusals)
+        .map(|_| ())
+        .map_err(|error| format!("the Scheme call contracts failed to load: {error}"))
 }
 
 /// The binding of the optional parameter through which `bash` and the
@@ -302,15 +329,15 @@ const LEGACY_OPTIONS: &str = "legacy-options";
 
 /// What one function's definition declares.
 #[derive(Debug, Clone, PartialEq)]
-struct Contract {
-    function: String,
+pub(super) struct Contract {
+    pub(super) function: String,
     /// Each with its `#:`.
-    keywords: Vec<String>,
-    required: isize,
-    optional: isize,
-    variadic: bool,
+    pub(super) keywords: Vec<String>,
+    pub(super) required: isize,
+    pub(super) optional: isize,
+    pub(super) variadic: bool,
     /// The call form: `(name required [optional] #:keyword . rest)`.
-    usage: String,
+    pub(super) usage: String,
 }
 
 /// The most sources whose contracts are kept: the kernel's own, and room for
@@ -482,6 +509,32 @@ fn names(datum: &Datum, syntax: &[SyntaxWord], spellings: &[&str]) -> bool {
     }
 }
 
+/// The contracts of the public functions `source` defines at the top
+/// level ([`declared`]), read once per source text in the process.
+///
+/// # Errors
+///
+/// The source does not read: the reader's error with its line and column.
+pub(super) fn contracts_of(source: &str) -> Result<Arc<Vec<Contract>>, String> {
+    let known = DECLARED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(source)
+        .cloned();
+    if let Some(known) = known {
+        return Ok(known);
+    }
+    let contracts = Arc::new(declared(source).map_err(|error| {
+        let (line, column) = error.span.line_column(source);
+        format!("{error} (line {line}, column {column})")
+    })?);
+    let mut declared = DECLARED.lock().unwrap_or_else(PoisonError::into_inner);
+    if declared.len() < SOURCES_KEPT {
+        declared.insert(source.to_string(), Arc::clone(&contracts));
+    }
+    Ok(contracts)
+}
+
 /// Run `source` in `engine`, then put each public function it defines at the
 /// top level (`(define (name ...) ...)`, names not starting with `%`) behind
 /// the contract its parameter list declares.
@@ -489,29 +542,9 @@ fn names(datum: &Datum, syntax: &[SyntaxWord], spellings: &[&str]) -> bool {
 /// # Errors
 ///
 /// The source failed to run.
-pub(super) fn load(engine: &mut Engine, source: &str) -> Result<(), SteelErr> {
+pub(super) fn load_steel(engine: &mut Engine, source: &str) -> Result<(), SteelErr> {
     engine.run(source.to_string())?;
-    let known = DECLARED
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .get(source)
-        .cloned();
-    let contracts = if let Some(known) = known {
-        known
-    } else {
-        let contracts = Arc::new(declared(source).map_err(|error| {
-            let (line, column) = error.span.line_column(source);
-            SteelErr::new(
-                ErrorKind::Parse,
-                format!("{error} (line {line}, column {column})"),
-            )
-        })?);
-        let mut declared = DECLARED.lock().unwrap_or_else(PoisonError::into_inner);
-        if declared.len() < SOURCES_KEPT {
-            declared.insert(source.to_string(), Arc::clone(&contracts));
-        }
-        contracts
-    };
+    let contracts = contracts_of(source).map_err(|error| SteelErr::new(ErrorKind::Parse, error))?;
     // Each function's global is rebound in place to the function behind its
     // check: nothing is compiled, and every caller reaches the check.
     for contract in contracts.iter() {

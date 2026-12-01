@@ -30,8 +30,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use pa_types::session::CustomMessage;
 use serde_json::json;
-use steel::steel_vm::engine::Engine;
-use steel::steel_vm::register_fn::RegisterFn;
+
+use super::engine::{Arity, KernelEngine, Reply};
 
 use crate::kernel::shared::{host_handler, HostRequestHandlers, HostRequestPayload};
 use crate::skills::{Skill, SourceScope};
@@ -239,23 +239,27 @@ impl SkillLoader {
     /// "skills-unavailable")` reads) in the engine and load every skill's
     /// source: the kernel's start. A skill's failure is reported, and the
     /// kernel starts.
-    pub(super) fn start(&self, engine: &mut Engine) {
+    pub(super) fn start(&self, engine: &mut dyn KernelEngine) {
         let unavailable = Arc::clone(&self.unavailable);
-        engine.register_fn("%skills-unavailable-json", move || -> String {
-            let rows: Vec<serde_json::Value> = unavailable
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .iter()
-                .map(|(skill, error)| json!({"skill": skill, "error": error}))
-                .collect();
-            json!(rows).to_string()
-        });
+        engine.define_primitive(
+            "%skills-unavailable-json",
+            Arity::Exactly(0),
+            Arc::new(move |_| {
+                let rows: Vec<serde_json::Value> = unavailable
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .iter()
+                    .map(|(skill, error)| json!({"skill": skill, "error": error}))
+                    .collect();
+                Ok(Reply::Text(json!(rows).to_string()))
+            }),
+        );
         self.load(engine);
     }
 
     /// Load the sources again when a reload asked for it since the last
     /// call: after the cell that called `(session-info "reload")`.
-    pub(super) fn load_if_reloaded(&self, engine: &mut Engine) {
+    pub(super) fn load_if_reloaded(&self, engine: &mut dyn KernelEngine) {
         if self.reload_requested.swap(false, Ordering::SeqCst) {
             self.load(engine);
         }
@@ -263,7 +267,7 @@ impl SkillLoader {
 
     /// Evaluate every skill source that is new or changed since it was
     /// last evaluated, and report the skills left unavailable.
-    fn load(&self, engine: &mut Engine) {
+    fn load(&self, engine: &mut dyn KernelEngine) {
         let Some(sources) = &self.sources else {
             return;
         };
@@ -276,7 +280,7 @@ impl SkillLoader {
         // What a source displays while loading belongs to no cell: it goes
         // to a port nothing reads (never the process's standard output), and
         // the next cell installs its own as every cell does.
-        if let Err(error) = engine.run("(current-output-port (open-output-string))") {
+        if let Err(error) = engine.discard_output() {
             tracing::warn!("the skill loader's output port could not be replaced: {error}");
         }
         for skill in sources() {
@@ -302,8 +306,8 @@ impl SkillLoader {
                         // No cell is running, so nothing else would stop a
                         // source that never returns: it is interrupted at
                         // its limit, and again until it has left the engine.
-                        let controllers = super::confinement::controllers(engine);
-                        let interrupted = controllers.clone();
+                        let interrupter = engine.interrupter();
+                        let stopper = interrupter.clone();
                         let limit = self.load_limit;
                         let engine_thread = std::thread::current();
                         let error = std::thread::scope(|scope| {
@@ -313,22 +317,18 @@ impl SkillLoader {
                                 while loading.recv_timeout(wait)
                                     == Err(std::sync::mpsc::RecvTimeoutError::Timeout)
                                 {
-                                    super::cell::interrupt_engine(&interrupted, &engine_thread);
+                                    stopper.interrupt(&engine_thread);
                                     wait = std::time::Duration::from_millis(20);
                                 }
                             });
                             let error = match super::limits::source_refusal(&text) {
                                 Some(refusal) => Some(refusal),
-                                None => super::contracts::load(engine, &text)
-                                    .err()
-                                    .map(|error| error.to_string()),
+                                None => engine.load(&text).err(),
                             };
                             drop(loaded);
                             error
                         });
-                        for controller in controllers {
-                            controller.resume();
-                        }
+                        interrupter.resume();
                         let record = Evaluated {
                             path,
                             text,

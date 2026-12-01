@@ -17,8 +17,6 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, bail};
 use serde_json::{json, Map, Value};
-use steel::steel_vm::engine::Engine;
-use steel::steel_vm::register_fn::RegisterFn;
 
 use crate::refinement::ranking::{
     harness_query_term_idf, is_cjk, score_harness_entry_for_query, HarnessQueryTerms,
@@ -634,14 +632,18 @@ impl Harness {
 
 /// Define `%harness-call` in a session's engine: `(operation payload-json)`
 /// to the reply JSON its Scheme wrapper decodes.
-pub(super) fn register(engine: &mut Engine, session: &crate::kernel::scheme::SessionEnvironment) {
+pub(super) fn register(
+    engine: &mut dyn crate::kernel::scheme::engine::KernelEngine,
+    session: &crate::kernel::scheme::SessionEnvironment,
+) {
     let harness = Harness {
         agent_dir: session.agent_dir.clone(),
         artifact_dir: session.artifact_dir.clone(),
         reuse: session.reuse.clone(),
     };
     let admission = session.admission.clone();
-    engine.register_fn(
+    super::define_request(
+        engine,
         "%harness-call",
         move |operation: String, payload: String| -> String {
             let who = operation

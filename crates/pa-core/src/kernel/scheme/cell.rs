@@ -47,11 +47,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail};
 use serde_json::{json, Value};
-use steel::rerrs::{ErrorKind, SteelErr};
-use steel::rvals::SteelVal;
-use steel::steel_vm::engine::Engine;
-use steel::steel_vm::ThreadStateController;
 
+use super::engine::{Arity, Interrupter, KernelEngine, Reply, Shape, Stream};
 use super::{native, SessionEngine, SessionEnvironment};
 use crate::kernel::shared::{
     parse_sent_agent_message, BackgroundCellFact, CellWaitFact, HostRequestHandlers,
@@ -88,11 +85,6 @@ const END_WATCH: Duration = Duration::from_secs(60);
 const MAX_WAIT_SECONDS: f64 = 600.0;
 /// How long `(job-wait id)` waits when it names no time.
 const DEFAULT_WAIT_SECONDS: f64 = 10.0;
-
-/// Run before each cell in the session's engine and in the one its macro
-/// bodies run in: the cell's own ports, whatever the last cell left there.
-const CELL_PORTS: &str = "(current-output-port %cell-output) (current-error-port %cell-errors) \
-                          (current-input-port (open-input-string \"\"))";
 
 /// The Scheme side of the cell API, defined in every session engine after
 /// its `%cell` primitive is registered and the host bridge is loaded.
@@ -170,7 +162,7 @@ struct Cell {
     stream: tokio::sync::mpsc::UnboundedSender<(Stream, String)>,
     state: Mutex<CellState>,
     /// The thread the cell runs on, set before the cell is on the engine: an
-    /// interrupt wakes it ([`interrupt_engine`]).
+    /// interrupt wakes it ([`Interrupter::interrupt`]).
     thread: std::sync::OnceLock<std::thread::Thread>,
     /// Set when the cell was reported as not leaving the engine
     /// ([`StuckCellSink`]): its session's end does not wait for it.
@@ -196,15 +188,6 @@ struct Hold {
     bound: Option<Instant>,
     /// What the waits that ended took.
     total: Duration,
-}
-
-/// Which of a cell's two ports a piece of text was printed to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Stream {
-    /// `(current-output-port)`.
-    Output,
-    /// `(current-error-port)`.
-    Errors,
 }
 
 /// What a cell printed to one port while its call waited.
@@ -499,8 +482,8 @@ impl Drop for StopOnDrop {
 pub(super) struct Cells {
     session: Arc<SessionEnvironment>,
     handlers: HostRequestHandlers,
-    /// The engine's controller and its macro engine's ([`super::confinement::controllers`]).
-    controllers: Vec<ThreadStateController>,
+    /// What stops the engine's cell.
+    interrupter: Interrupter,
     runtime: tokio::runtime::Handle,
     /// The cell on the engine; cleared, with the engine's interrupt, when it ends.
     running: Arc<Mutex<Option<CellHandle>>>,
@@ -509,16 +492,11 @@ pub(super) struct Cells {
     killed: AtomicBool,
 }
 
-/// One of the session's two ports: what Scheme prints goes to the running cell.
-struct CellOutput {
-    cells: Arc<Cells>,
-    stream: Stream,
-}
-
-impl std::io::Write for CellOutput {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+impl Cells {
+    /// What Scheme printed to one of the session's two ports: the running
+    /// cell's output.
+    fn print(&self, stream: Stream, bytes: &[u8]) {
         let running = self
-            .cells
             .running
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -534,7 +512,7 @@ impl std::io::Write for CellOutput {
                 state.background_output.drain(..excess);
                 state.background_output_dropped |= excess > 0;
             } else {
-                let printed = match self.stream {
+                let printed = match stream {
                     Stream::Output => &mut state.output,
                     Stream::Errors => &mut state.errors,
                 };
@@ -552,36 +530,11 @@ impl std::io::Write for CellOutput {
                     let text = String::from_utf8_lossy(&printed.unstreamed[..whole]).into_owned();
                     printed.unstreamed.drain(..whole);
                     // No one listens once the call has returned.
-                    let _ = cell.0.stream.send((self.stream, text));
+                    let _ = cell.0.stream.send((stream, text));
                 }
             }
         }
-        Ok(bytes.len())
     }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-/// Interrupt the engine `controllers` belong to, which `thread` is running:
-/// its own, and the one its macro bodies run in.
-///
-/// Steel's interrupt is two separate writes (`paused`, then the state), and
-/// its own collections write the same two from the engine's thread. A thread
-/// that returns from a host function between them finds the engine paused
-/// but not interrupted, and parks; Steel never unparks the thread that runs
-/// the engine, so without the unpark here it would stay parked whatever was
-/// raised afterwards. Woken, it reads both again. The unpark comes after the
-/// writes: a thread that parks later finds the token and does not wait.
-pub(super) fn interrupt_engine(
-    controllers: &[ThreadStateController],
-    thread: &std::thread::Thread,
-) {
-    for controller in controllers {
-        controller.interrupt();
-    }
-    thread.unpark();
 }
 
 /// Interrupt the engine if `cell` is the one on it; whether it was. Under the
@@ -589,7 +542,7 @@ pub(super) fn interrupt_engine(
 /// cell that has left the engine, where it would stop the next one.
 fn interrupt_on_engine(
     running: &Mutex<Option<CellHandle>>,
-    controllers: &[ThreadStateController],
+    interrupter: &Interrupter,
     cell: &CellHandle,
 ) -> bool {
     let running = running.lock().unwrap_or_else(PoisonError::into_inner);
@@ -598,7 +551,7 @@ fn interrupt_on_engine(
         .filter(|running| Arc::ptr_eq(&running.0, &cell.0))
         .and_then(|running| running.0.thread.get());
     if let Some(thread) = thread {
-        interrupt_engine(controllers, thread);
+        interrupter.interrupt(thread);
     }
     thread.is_some()
 }
@@ -607,12 +560,12 @@ impl Cells {
     pub(super) fn new(
         session: Arc<SessionEnvironment>,
         handlers: HostRequestHandlers,
-        controllers: Vec<ThreadStateController>,
+        interrupter: Interrupter,
     ) -> Arc<Self> {
         Arc::new(Cells {
             session,
             handlers,
-            controllers,
+            interrupter,
             runtime: tokio::runtime::Handle::current(),
             running: Arc::new(Mutex::new(None)),
             background: Mutex::new(VecDeque::new()),
@@ -627,13 +580,13 @@ impl Cells {
         // it there and never starts.
         cell.0.signal.cancel();
         let raise = {
-            let (running, controllers, cell) = (
+            let (running, interrupter, cell) = (
                 Arc::clone(&self.running),
-                self.controllers.clone(),
+                self.interrupter.clone(),
                 cell.clone(),
             );
             // Whether the cell is still on the engine, where it was interrupted.
-            move || interrupt_on_engine(&running, &controllers, &cell)
+            move || interrupt_on_engine(&running, &interrupter, &cell)
         };
         if raise() {
             // Steel resumes its threads after a collection, which drops an
@@ -713,7 +666,7 @@ impl Cells {
             return false;
         };
         cell.0.signal.cancel();
-        if !interrupt_on_engine(&self.running, &self.controllers, &cell) {
+        if !interrupt_on_engine(&self.running, &self.interrupter, &cell) {
             return false;
         }
         let leaving = !cell.0.stuck.load(Ordering::SeqCst);
@@ -725,7 +678,7 @@ impl Cells {
                 while Instant::now() < until {
                     std::thread::sleep(Duration::from_millis(20));
                     // Steel drops a pending interrupt after a collection.
-                    if !interrupt_on_engine(&cells.running, &cells.controllers, &cell) {
+                    if !interrupt_on_engine(&cells.running, &cells.interrupter, &cell) {
                         return;
                     }
                 }
@@ -906,39 +859,23 @@ impl Cells {
 /// # Errors
 ///
 /// The Scheme definitions failed to load.
-pub(super) fn register(engine: &mut Engine, cells: &Arc<Cells>) -> anyhow::Result<()> {
-    for (name, stream) in [
-        ("%cell-output", Stream::Output),
-        ("%cell-errors", Stream::Errors),
-    ] {
-        let port = || {
-            SteelVal::new_dyn_writer_port(CellOutput {
-                cells: Arc::clone(cells),
-                stream,
-            })
-        };
-        engine.register_value(name, port());
-        // What a macro body prints is its cell's output too.
-        engine.with_macro_engine(|macros| {
-            macros.register_value(name, port());
-        });
-    }
+pub(super) fn register(engine: &mut dyn KernelEngine, cells: &Arc<Cells>) -> anyhow::Result<()> {
+    let printing = Arc::clone(cells);
+    engine.define_output(Arc::new(move |stream, bytes| printing.print(stream, bytes)));
     let answering = Arc::clone(cells);
-    engine.register_value(
+    engine.define_primitive(
         "%cell",
-        SteelVal::anonymous_boxed_function(Arc::new(move |arguments: &[SteelVal]| {
-            let arguments = arguments
-                .iter()
-                .cloned()
-                .map(super::limits::plain_data)
-                .collect::<Result<Vec<Value>, SteelErr>>()?;
+        Arity::AtLeast(1),
+        Arc::new(move |arguments| {
+            let arguments = arguments.values()?;
             answering
                 .call(&arguments)
-                .map(native::scheme_value)
-                .map_err(|error| SteelErr::new(ErrorKind::Generic, format!("{error:#}")))
-        })),
+                .map(|value| Reply::Data(value, Shape::Tool))
+                .map_err(|error| format!("{error:#}"))
+        }),
     );
-    super::contracts::load(engine, CELL_API)
+    engine
+        .load(CELL_API)
         .map_err(|error| anyhow!("the Scheme cell API failed to load: {error}"))?;
     Ok(())
 }
@@ -1157,18 +1094,12 @@ pub(super) async fn execute(
     let mut thread = tokio::task::spawn_blocking(move || -> Result<Option<String>, String> {
         // Held to the end: the next cell gets the engine when this one is done.
         let _turn = turn;
-        // The cell runs on a thread of its own, whose stack is known and far
-        // larger than a runtime thread's: the depth limits of [`limits`] are
-        // what a cell meets first, never the end of the stack (which would
-        // end the process, not the cell). The stack is address space; only
-        // the pages a cell touches are memory, and they go with the thread.
-        let on_cell_thread = pa_types::session_scope::propagate(|| {
+        let scope = pa_types::session_scope::current();
+        let session = Arc::clone(&running);
+        let on_cell_thread = move |engine: &mut dyn KernelEngine| {
+            let _scope = pa_types::session_scope::enter(scope);
             let _runtime = running.cells.runtime.enter();
             let cells = &running.cells;
-            let mut engine = running
-                .engine
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
             *running.cell.lock().unwrap_or_else(PoisonError::into_inner) = run.signal();
             // Set once, here: a cell has one thread.
             let _ = run.0.thread.set(std::thread::current());
@@ -1196,19 +1127,7 @@ pub(super) async fn execute(
             } else if let Some(refusal) = super::limits::source_refusal(&code) {
                 Err(refusal)
             } else {
-                engine
-                    .with_macro_engine(|macros| macros.run(CELL_PORTS))
-                    .transpose()
-                    .and_then(|_| engine.run(CELL_PORTS))
-                    .and_then(|_| engine.run(code))
-                    .map(|values| {
-                        values
-                            .into_iter()
-                            .rev()
-                            .find(|value| !matches!(value, SteelVal::Void))
-                            .map(|value| value.to_string())
-                    })
-                    .map_err(|error| error.to_string())
+                engine.run_cell(&code)
             };
             CURRENT.with(|current| current.borrow_mut().take());
             running.jobs.cell_finished();
@@ -1216,29 +1135,17 @@ pub(super) async fn execute(
             // cleared here, and none can arrive for it afterwards.
             let mut on_engine = cells.running.lock().unwrap_or_else(PoisonError::into_inner);
             *on_engine = None;
-            for controller in &cells.controllers {
-                controller.resume();
-            }
+            cells.interrupter.resume();
             drop(on_engine);
             // A cell that reloaded the session's resources gets its skills'
             // changed sources evaluated before the next cell.
-            running.skills.load_if_reloaded(&mut engine);
+            running.skills.load_if_reloaded(engine);
             outcome
-        });
-        std::thread::scope(|scope| {
-            match std::thread::Builder::new()
-                .name("scheme-cell".to_string())
-                .stack_size(super::limits::cell_stack_bytes())
-                .spawn_scoped(scope, on_cell_thread)
-            {
-                Ok(cell_thread) => cell_thread
-                    .join()
-                    // The panic was recorded where it was raised: this thread
-                    // ends as the cell's thread did.
-                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
-                Err(error) => Err(format!("the cell's thread could not start: {error}")),
-            }
-        })
+        };
+        session
+            .backend
+            .run_cells(on_cell_thread)
+            .unwrap_or_else(Err)
     });
 
     let report = |(stream, text): (Stream, String)| {

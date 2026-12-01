@@ -18,8 +18,6 @@ use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context};
 use serde_json::{json, Value};
-use steel::steel_vm::engine::Engine;
-use steel::steel_vm::register_fn::RegisterFn;
 
 use super::worktree::{patch_files, Tree, Worktrees};
 use crate::kernel::shared::{HostRequestHandlers, HostRequestPayload};
@@ -460,7 +458,7 @@ impl Hypotheses {
 /// payload-json)` to the reply JSON its Scheme wrapper decodes. Must be
 /// called from within a tokio runtime.
 pub(super) fn register(
-    engine: &mut Engine,
+    engine: &mut dyn crate::kernel::scheme::engine::KernelEngine,
     handlers: HostRequestHandlers,
     worktrees: Arc<Worktrees>,
     admission: &crate::kernel::call_policy::Admission,
@@ -471,7 +469,8 @@ pub(super) fn register(
         handlers,
         worktrees,
     };
-    engine.register_fn(
+    super::define_request(
+        engine,
         "%hypotheses-call",
         move |operation: String, payload: String| -> String {
             // Outside a cell there is nothing to stop the call.

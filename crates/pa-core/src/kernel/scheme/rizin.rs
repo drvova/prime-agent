@@ -35,9 +35,8 @@ use anyhow::anyhow;
 use serde_json::Value;
 use steel::gc::Gc;
 use steel::rvals::SteelVal;
-use steel::steel_vm::engine::Engine;
-use steel::steel_vm::register_fn::RegisterFn;
 
+use super::engine::{Arity, KernelEngine, Reply, Shape};
 use super::native::CellSignal;
 
 mod program;
@@ -66,7 +65,7 @@ const NOT_INSTALLED: &str = "rizin is not installed: there is no `rizin` on this
 /// rizin's own names (`'PC` stays `'PC`), arrays lists, null `#f`. Every
 /// unsigned 64-bit integer stays exact: a register that holds a negative
 /// number, or an address in a kernel's half of the space, is over 2^63 - 1.
-fn scheme_value(value: Value) -> SteelVal {
+pub(super) fn scheme_value(value: Value) -> SteelVal {
     match value {
         Value::Null => SteelVal::BoolV(false),
         Value::Bool(flag) => SteelVal::BoolV(flag),
@@ -103,16 +102,18 @@ fn scheme_value(value: Value) -> SteelVal {
 ///
 /// The Scheme definitions failed to load.
 pub(super) fn register(
-    engine: &mut Engine,
+    engine: &mut dyn KernelEngine,
     registry: Arc<Registry>,
     cell: CellSignal,
     admission: &crate::kernel::call_policy::Admission,
 ) -> anyhow::Result<()> {
     let runtime = tokio::runtime::Handle::current();
     let admission = admission.clone();
-    engine.register_fn(
+    engine.define_primitive(
         "%rz-call",
-        move |operation: String, options: SteelVal| -> SteelVal {
+        Arity::Exactly(2),
+        Arc::new(move |arguments| {
+            let operation = arguments.text(0)?;
             let signal = cell.lock().unwrap_or_else(PoisonError::into_inner).clone();
             // A cell left over from an ended lifetime starts no rizin and
             // sends no command: the rebuilt session could not see or end
@@ -123,26 +124,30 @@ pub(super) fn register(
                     .and_then(|()| {
                         admission.admit(crate::kernel::call_policy::CallKind::Native {
                             family: crate::kernel::call_policy::NativeFamily::Rizin,
-                            name: &operation,
+                            name: operation,
                         })
                     }),
-                crate::kernel::scheme::limits::plain_data(options),
+                arguments.data(1),
             ) {
                 (Err(error), _) => Err(error.to_string()),
                 (Ok(()), Err(error)) => Err(format!("the arguments are not plain data: {error}")),
                 // The engine cannot interrupt this thread: the call itself
                 // watches the cell's signal and ends with it.
                 (Ok(()), Ok(options)) => {
-                    runtime.block_on(registry.dispatch(&operation, &options, &signal))
+                    runtime.block_on(registry.dispatch(operation, options, &signal))
                 }
             };
-            scheme_value(match outcome {
-                Ok(value) => serde_json::json!({ "value": value }),
-                Err(reason) => serde_json::json!({ "error": reason }),
-            })
-        },
+            Ok(Reply::Data(
+                match outcome {
+                    Ok(value) => serde_json::json!({ "value": value }),
+                    Err(reason) => serde_json::json!({ "error": reason }),
+                },
+                Shape::Rizin,
+            ))
+        }),
     );
-    super::contracts::load(engine, API)
+    engine
+        .load(API)
         .map_err(|error| anyhow!("the Scheme rizin API failed to load: {error}"))?;
     Ok(())
 }

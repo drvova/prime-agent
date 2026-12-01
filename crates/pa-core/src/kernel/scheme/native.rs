@@ -44,10 +44,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use anyhow::anyhow;
 use serde_json::Value;
 use steel::gc::Gc;
-use steel::rerrs::{ErrorKind, SteelErr};
 use steel::rvals::SteelVal;
-use steel::steel_vm::engine::Engine;
-use steel::steel_vm::register_fn::RegisterFn;
+
+use super::engine::{Arity, KernelEngine, Reply, Shape};
 
 use crate::kernel::call_policy::{CallKind, NativeFamily};
 use crate::tools::tool_definition::AbortSignal;
@@ -90,7 +89,7 @@ fn reply_json(operation: &str, outcome: anyhow::Result<Value>) -> String {
 /// `handlers`, work and store where `session` says, and end with the cell
 /// that called them. Must be called from within a tokio runtime.
 pub(super) fn register_session_tools(
-    engine: &mut Engine,
+    engine: &mut dyn KernelEngine,
     handlers: &crate::kernel::shared::HostRequestHandlers,
     session: &super::SessionEnvironment,
 ) {
@@ -220,7 +219,7 @@ pub(super) fn scheme_value(value: Value) -> SteelVal {
 ///
 /// The Scheme definitions failed to load.
 pub(super) fn register(
-    engine: &mut Engine,
+    engine: &mut dyn KernelEngine,
     cwd: PathBuf,
     cell: CellSignal,
     handlers: crate::kernel::shared::HostRequestHandlers,
@@ -232,10 +231,13 @@ pub(super) fn register(
     let (commands, jobs) = bash::open(runtime.clone(), handlers.clone(), session);
     let files = files::Files::new(cwd, handlers, runtime, agent_dir, &session.admission);
     let admission = session.admission.clone();
-    engine.register_fn(
+    engine.define_primitive(
         "%native-call",
-        move |operation: String, options: SteelVal| -> SteelVal {
-            let outcome = crate::kernel::scheme::limits::plain_data(options)
+        Arity::Exactly(2),
+        Arc::new(move |arguments| {
+            let operation = arguments.text(0)?;
+            let outcome = arguments
+                .data(1)
                 .map_err(|error| anyhow!("the options are not plain data: {error}"))
                 .and_then(|options| {
                     // A cell left over from an ended lifetime (one that caught its
@@ -243,18 +245,18 @@ pub(super) fn register(
                     // touches no file: the workspace belongs to the rebuilt session.
                     pa_types::session_scope::ensure_live()?;
                     admission.admit(CallKind::Native {
-                        family: NativeFamily::of_native_call(&operation),
-                        name: &operation,
+                        family: NativeFamily::of_native_call(operation),
+                        name: operation,
                     })?;
                     Ok(options)
                 })
-                .and_then(|options| match operation.as_str() {
+                .and_then(|options| match operation {
                     command if command.starts_with("bash") => {
-                        bash::call(&commands, command, &options)
+                        bash::call(&commands, command, options)
                     }
                     file_tool => {
                         let signal = cell.lock().unwrap_or_else(PoisonError::into_inner).clone();
-                        let done = files.run(file_tool, &signal, &options);
+                        let done = files.run(file_tool, &signal, options);
                         // A file the kernel wrote itself: no cached command
                         // result outlives it.
                         if done.is_ok() && matches!(file_tool, "fs-edit" | "fs-write") {
@@ -263,36 +265,67 @@ pub(super) fn register(
                         done
                     }
                 });
-            scheme_value(match outcome {
-                Ok(value) => serde_json::json!({ "value": value }),
-                Err(error) => {
-                    if error.is::<super::contracts::Undeclared>() {
-                        refusals.count(crate::kernel::call_refusals::CallRefusal::UnknownOption);
+            Ok(Reply::Data(
+                match outcome {
+                    Ok(value) => serde_json::json!({ "value": value }),
+                    Err(error) => {
+                        if error.is::<super::contracts::Undeclared>() {
+                            refusals
+                                .count(crate::kernel::call_refusals::CallRefusal::UnknownOption);
+                        }
+                        serde_json::json!({ "error": format!("{operation}: {error:#}") })
                     }
-                    serde_json::json!({ "error": format!("{operation}: {error:#}") })
-                }
-            })
-        },
+                },
+                Shape::Tool,
+            ))
+        }),
     );
     // Scheme's own `error` prints its message as written data, escaping the
     // line breaks of a reason that spans lines; this raises it as it is.
-    engine.register_value(
-        "%native-raise",
-        SteelVal::FuncV(|arguments| match arguments {
-            [SteelVal::StringV(reason)] => {
-                Err(SteelErr::new(ErrorKind::Generic, reason.to_string()))
-            }
-            _ => Err(SteelErr::new(
-                ErrorKind::ArityMismatch,
-                "%native-raise takes one string".to_string(),
-            )),
+    define_raise(engine, "%native-raise");
+    for (name, source) in [
+        ("native", TOOLS),
+        ("file", files::TOOLS),
+        ("bash", bash::SCHEME),
+    ] {
+        engine
+            .load(source)
+            .map_err(|error| anyhow!("the Scheme {name} tools failed to load: {error}"))?;
+    }
+    Ok(jobs)
+}
+
+/// Bind `name` to `call`: a primitive of two strings, an operation and
+/// its payload's JSON, answered with the reply's JSON.
+pub(super) fn define_request(
+    engine: &mut dyn KernelEngine,
+    name: &str,
+    call: impl Fn(String, String) -> String + Send + Sync + 'static,
+) {
+    engine.define_primitive(
+        name,
+        Arity::Exactly(2),
+        Arc::new(move |arguments| {
+            Ok(Reply::Text(call(
+                arguments.text(0)?.to_string(),
+                arguments.text(1)?.to_string(),
+            )))
         }),
     );
-    super::contracts::load(engine, TOOLS)
-        .map_err(|error| anyhow!("the Scheme native tools failed to load: {error}"))?;
-    super::contracts::load(engine, files::TOOLS)
-        .map_err(|error| anyhow!("the Scheme file tools failed to load: {error}"))?;
-    super::contracts::load(engine, bash::SCHEME)
-        .map_err(|error| anyhow!("the Scheme bash tools failed to load: {error}"))?;
-    Ok(jobs)
+}
+
+/// Bind `name` to the function that raises its one string argument as it
+/// is, a Generic error: Scheme's own `error` writes a message as data,
+/// escaping its quotes and line breaks.
+pub(super) fn define_raise(engine: &mut dyn KernelEngine, name: &str) {
+    let who = name.to_string();
+    engine.define_primitive(
+        name,
+        Arity::Exactly(1),
+        Arc::new(move |arguments| {
+            Err(arguments
+                .text(0)
+                .map_or_else(|_| format!("{who} takes one string"), str::to_string))
+        }),
+    );
 }

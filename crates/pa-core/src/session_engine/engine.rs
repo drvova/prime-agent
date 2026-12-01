@@ -965,6 +965,7 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
     );
     let scheme_options = crate::kernel::scheme::SchemeKernelOptions {
         call_policy: config.call_policy.clone(),
+        engine: crate::kernel::scheme::SchemeEngine::default(),
         error_context,
         host_handlers: handlers.clone(),
         cwd: cwd.clone(),

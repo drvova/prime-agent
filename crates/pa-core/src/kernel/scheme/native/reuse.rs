@@ -3,10 +3,6 @@
 
 use std::path::{Path, PathBuf};
 
-use steel::rvals::SteelVal;
-use steel::steel_vm::engine::Engine;
-use steel::steel_vm::register_fn::RegisterFn;
-
 use crate::kernel::shared::{host_handler, HostRequestHandlers, HostRequestPayload};
 use crate::reuse::{Recorder, VisibleSkills};
 
@@ -57,17 +53,27 @@ pub(in crate::kernel::scheme) fn watch_skill_files(
 
 /// Define `%reuse-report`: the rows of [`crate::reuse::report`] for this
 /// session's skills and the global harness store, as Scheme hashes.
-pub(super) fn register(engine: &mut Engine, session: &crate::kernel::scheme::SessionEnvironment) {
+pub(super) fn register(
+    engine: &mut dyn crate::kernel::scheme::engine::KernelEngine,
+    session: &crate::kernel::scheme::SessionEnvironment,
+) {
     let agent_dir = session.agent_dir.clone();
     let skills = session.visible_skills.clone();
     let session_id = session.session_id.clone();
-    engine.register_fn("%reuse-report", move || -> SteelVal {
-        let rows = agent_dir.as_deref().map_or_else(Vec::new, |agent_dir| {
-            let skills = skills.as_ref().map_or_else(Vec::new, |skills| skills());
-            crate::reuse::report(agent_dir, &skills, session_id.as_deref())
-        });
-        super::scheme_value(serde_json::to_value(rows).unwrap_or_default())
-    });
+    engine.define_primitive(
+        "%reuse-report",
+        crate::kernel::scheme::engine::Arity::Exactly(0),
+        std::sync::Arc::new(move |_| {
+            let rows = agent_dir.as_deref().map_or_else(Vec::new, |agent_dir| {
+                let skills = skills.as_ref().map_or_else(Vec::new, |skills| skills());
+                crate::reuse::report(agent_dir, &skills, session_id.as_deref())
+            });
+            Ok(crate::kernel::scheme::engine::Reply::Data(
+                serde_json::to_value(rows).unwrap_or_default(),
+                crate::kernel::scheme::engine::Shape::Tool,
+            ))
+        }),
+    );
 }
 
 #[cfg(test)]

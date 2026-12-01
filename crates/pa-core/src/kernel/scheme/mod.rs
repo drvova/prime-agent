@@ -31,6 +31,7 @@ mod contracts;
 mod deprecated;
 #[cfg(feature = "chez")]
 pub mod diff;
+mod engine;
 mod factory;
 mod host_api;
 #[cfg(test)]
@@ -46,9 +47,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use anyhow::anyhow;
 use serde_json::{json, Value};
-use steel::rvals::SteelVal;
 use steel::steel_vm::engine::Engine;
-use steel::steel_vm::register_fn::RegisterFn;
 
 use crate::kernel::call_policy::CallKind;
 use crate::kernel::cell_window::CellWindow;
@@ -405,6 +404,22 @@ pub struct SchemeKernelOptions {
     /// of every side-effecting native (`crate::kernel::call_policy`); `None`
     /// admits every call.
     pub call_policy: Option<Arc<dyn crate::kernel::call_policy::CallPolicy>>,
+    /// The engine the kernel runs on.
+    pub engine: SchemeEngine,
+}
+
+/// The engine a session's Scheme kernel runs on. Both load the same kernel
+/// sources and bind the same primitives; a cell sees the same functions and
+/// results on each.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SchemeEngine {
+    /// Steel, the kernel's engine in every shipped binary.
+    #[default]
+    Steel,
+    /// Embedded Chez Scheme (`pa-chez`) under the Steel-compatibility
+    /// prelude, one long-lived thread per session.
+    #[cfg(feature = "chez")]
+    Chez,
 }
 
 /// How one start of a session's kernel went.
@@ -442,15 +457,13 @@ pub(crate) struct SessionEnvironment {
     pub(crate) reuse: Option<crate::reuse::Recorder>,
     /// What the session's calls are asked about before they run.
     pub(crate) admission: crate::kernel::call_policy::Admission,
+    /// The engine the kernel runs on.
+    pub(crate) engine: SchemeEngine,
 }
 
 /// One session's engine and the cells it runs.
 struct SessionEngine {
-    engine: Mutex<Engine>,
-    /// The global names the engine had when the kernel was ready: any other
-    /// is one the session's cells defined. (Their position says nothing: the
-    /// engine gives a new name the slot of a shadowed one.)
-    own_globals: std::collections::HashSet<String>,
+    backend: engine::Backend,
     /// The running cell's stop signal, for host functions that block.
     cell: native::CellSignal,
     /// Held by the cell on the engine, from its start to its end: the engine
@@ -596,6 +609,7 @@ impl SchemeKernelProvisioner {
             visible_skills: options.visible_skills,
             reuse,
             admission,
+            engine: options.engine,
         });
         SchemeKernelProvisioner {
             state: Arc::new(ProvisionerState {
@@ -699,202 +713,49 @@ impl KernelProvisioner for SchemeKernelProvisioner {
                 ),
                 state.environment.cwd.clone(),
             );
-            let native_handlers = state.handlers.clone();
-            let mcp_client = Arc::clone(&state.mcp);
-            let rizin_sessions = Arc::clone(&state.rizin);
-            let environment = Arc::clone(&state.environment);
-            let cwd = state.environment.cwd.to_string_lossy().into_owned();
-            let native_cwd = state.environment.cwd.clone();
-            let runtime = tokio::runtime::Handle::current();
-            // Read here, on the session's own thread.
-            // Debug builds only: a session's launch environment is its user's, and no
-            // shipped binary may hold a function a cell cannot be stopped in.
-            #[cfg(debug_assertions)]
-            let blocking_seam =
-                pa_types::session_scope::var(limits::BLOCKING_SEAM_ENV).is_ok_and(|set| set == "1");
-            let starting = std::time::Instant::now();
-            let started = tokio::task::spawn_blocking(move || {
-                let spare = SPARES.lock().unwrap_or_else(PoisonError::into_inner).pop();
-                FIRST_TAKEN.store(true, std::sync::atomic::Ordering::SeqCst);
-                let mut engine = spare.map_or_else(confinement::engine, Ok)?;
-                let controllers = confinement::controllers(&mut engine);
-                let cells =
-                    cell::Cells::new(Arc::clone(&environment), handlers.clone(), controllers);
-                // The one request answered here rather than by a handler
-                // asks the policy here.
-                let admission = environment.admission.clone();
-                engine.register_fn(
-                    "%host-request-json",
-                    move |request_type: String, payload: String| -> String {
-                        let running = cell::current();
-                        let reply = match (
-                            request_type == END_TURN_REQUEST_TYPE,
-                            handlers.get(&request_type),
-                            serde_json::from_str::<Value>(&payload),
-                        ) {
-                            // The kernel's own answer, as the Python kernel's
-                            // manager gave it: the running cell is marked,
-                            // and its result ends the turn.
-                            (true, _, payload) => match admission
-                                .admit(CallKind::HostRequest {
-                                    kind: END_TURN_REQUEST_TYPE,
-                                    payload: payload.as_ref().unwrap_or(&Value::Null),
-                                })
-                                .and_then(|()| {
-                                    running.ok_or_else(|| {
-                                        anyhow!("rlm.end_turn has no running cell to end the turn for")
-                                    })
-                                })
-                                .and_then(|cell| cell.end_turn())
-                            {
-                                Ok(value) => json!({ "value": value }),
-                                Err(error) => json!({ "error": format!("{error:#}") }),
-                            },
-                            (false, None, _) => {
-                                json!({ "error": format!("unknown host request: {request_type}") })
-                            }
-                            (false, Some(_), Err(error)) => {
-                                json!({ "error": format!("{request_type}: payload is not JSON: {error}") })
-                            }
-                            (false, Some(handler), Ok(data)) => {
-                                // The engine cannot interrupt this wait: it
-                                // ends with the cell's signal instead, and
-                                // dropping the request withdraws it.
-                                let stopped = running.as_ref().map(cell::CellHandle::signal);
-                                let question = (request_type == "question.ask")
-                                    .then(|| data.get("id").cloned())
-                                    .flatten();
-                                // A question waits for the user inside the
-                                // turn: the cell's yield window stops meanwhile.
-                                if let (Some(_), Some(cell)) = (&question, &running) {
-                                    cell.hold(None);
-                                }
-                                let answered = runtime.block_on(async {
-                                    let request = handler(HostRequestPayload { data });
-                                    match &stopped {
-                                        Some(stopped) => tokio::select! {
-                                            answer = request => Some(answer),
-                                            () = stopped.cancelled() => None,
-                                        },
-                                        None => Some(request.await),
-                                    }
-                                });
-                                if let (Some(_), Some(cell)) = (&question, &running) {
-                                    cell.release();
-                                }
-                                match answered {
-                                    Some(Ok(value)) => json!({ "value": value }),
-                                    Some(Err(error)) => json!({ "error": format!("{error:#}") }),
-                                    None => {
-                                        // An open question must leave the
-                                        // user's terminal with its cell.
-                                        if let (Some(id), Some(cancel)) =
-                                            (question, handlers.get("question.cancel"))
-                                        {
-                                            // Bounded: the cell is being
-                                            // stopped and must leave the
-                                            // engine whatever the host does.
-                                            let withdrawn = runtime.block_on(tokio::time::timeout(
-                                                WITHDRAW_WAIT,
-                                                cancel(HostRequestPayload {
-                                                    data: json!({ "type": "question.cancel", "id": id }),
-                                                }),
-                                            ));
-                                            match withdrawn {
-                                                Ok(Ok(_)) => {}
-                                                Ok(Err(error)) => {
-                                                    tracing::warn!("the host refused question.cancel: {error:#}");
-                                                }
-                                                Err(_) => {
-                                                    tracing::warn!("the host did not answer question.cancel in time");
-                                                }
-                                            }
-                                        }
-                                        json!({ "error": format!("{request_type}: the cell was stopped while it waited") })
-                                    }
-                                }
-                            }
-                        };
-                        reply.to_string()
-                    },
-                );
+            let inputs = BuildInputs {
+                handlers,
+                native_handlers: state.handlers.clone(),
+                mcp: Arc::clone(&state.mcp),
+                rizin: Arc::clone(&state.rizin),
+                environment: Arc::clone(&state.environment),
+                factory,
+                skills,
+                runtime: tokio::runtime::Handle::current(),
+                // Read here, on the session's own thread.
+                // Debug builds only: a session's launch environment is its user's, and no
+                // shipped binary may hold a function a cell cannot be stopped in.
                 #[cfg(debug_assertions)]
-                if blocking_seam {
-                    engine.register_fn("%test-block", |marker: String| {
-                        let marker = std::path::PathBuf::from(marker);
-                        // The marker appears from inside the native call: whoever sees it
-                        // knows no interrupt can reach this cell any more.
-                        if std::fs::write(&marker, "blocked").is_ok() {
-                            while marker.exists() {
-                                std::thread::sleep(std::time::Duration::from_millis(20));
-                            }
-                        }
-                    });
-                }
-                engine.register_value("%session-cwd", SteelVal::StringV(cwd.into()));
-                for (name, value) in [
-                    ("%session-id", environment.session_id.clone()),
-                    (
-                        "%session-artifact-dir",
-                        environment
-                            .artifact_dir
-                            .as_deref()
-                            .map(|dir| dir.to_string_lossy().into_owned()),
-                    ),
-                ] {
-                    engine.register_value(
-                        name,
-                        value.map_or(SteelVal::BoolV(false), |text| SteelVal::StringV(text.into())),
-                    );
-                }
-                let refusals = contracts::register(&mut engine, &native_handlers)?;
-                contracts::load(&mut engine, HOST_BRIDGE)
-                    .map_err(|error| anyhow!("the Scheme host bridge failed to load: {error}"))?;
-                deprecated::register(&mut engine)?;
-                cell::register(&mut engine, &cells)?;
-                native::register_session_tools(&mut engine, &native_handlers, &environment);
-                let cell = native::CellSignal::default();
-                let admission = &environment.admission;
-                // Before the host API, whose harness functions reach the
-                // machine library through the factory's primitive.
-                factory::register(&mut engine, factory.clone(), Arc::clone(&cell), admission);
-                host_api::load(&mut engine)?;
-                api_help::register(&mut engine, environment.on_reference_lookup.clone())?;
-                let jobs = native::register(
-                    &mut engine,
-                    native_cwd,
-                    Arc::clone(&cell),
-                    native_handlers,
-                    environment.agent_dir.clone(),
-                    &environment,
-                    refusals.clone(),
-                )?;
-                mcp::register(&mut engine, mcp_client, Arc::clone(&cell), refusals, admission)?;
-                rizin::register(&mut engine, rizin_sessions, Arc::clone(&cell), admission)?;
-                factory::load(&mut engine)?;
-                jobs::load(&mut engine)?;
-                skills.start(&mut engine);
-                contracts::load(&mut engine, SESSION_INFO)
-                    .map_err(|error| anyhow!("session-info failed to load: {error}"))?;
-                let own_globals = engine
-                    .globals()
-                    .iter()
-                    .map(|name| name.resolve().to_string())
-                    .collect();
-                anyhow::Ok(Arc::new(SessionEngine {
-                    own_globals,
-                    engine: Mutex::new(engine),
-                    cell,
-                    turn: Arc::new(tokio::sync::Mutex::new(())),
-                    cells,
-                    jobs,
-                    factory,
-                    skills,
-                }))
-            })
-            .await
-            .map_err(|error| anyhow!("the Scheme kernel's start thread failed: {error}"))
-            .and_then(std::convert::identity);
+                blocking_seam: pa_types::session_scope::var(limits::BLOCKING_SEAM_ENV)
+                    .is_ok_and(|set| set == "1"),
+            };
+            let starting = std::time::Instant::now();
+            let started = match state.environment.engine {
+                SchemeEngine::Steel => tokio::task::spawn_blocking(move || {
+                    let spare = SPARES.lock().unwrap_or_else(PoisonError::into_inner).pop();
+                    FIRST_TAKEN.store(true, std::sync::atomic::Ordering::SeqCst);
+                    let engine = spare.map_or_else(confinement::engine, Ok)?;
+                    let mut kernel = engine::steel::SteelKernel { engine };
+                    let built = build(&mut kernel, inputs)?;
+                    let own_globals = kernel
+                        .engine
+                        .globals()
+                        .iter()
+                        .map(|name| name.resolve().to_string())
+                        .collect();
+                    anyhow::Ok(built.into_session(engine::Backend::Steel {
+                        engine: Mutex::new(kernel),
+                        own_globals,
+                    }))
+                })
+                .await
+                .map_err(|error| anyhow!("the Scheme kernel's start thread failed: {error}"))
+                .and_then(std::convert::identity),
+                #[cfg(feature = "chez")]
+                SchemeEngine::Chez => chez::kernel::start(move |engine| build(engine, inputs))
+                    .await
+                    .map(|(built, kernel)| built.into_session(engine::Backend::Chez(kernel))),
+            };
             if let Some(on_started) = &state.on_started {
                 on_started(KernelStart {
                     succeeded: started.is_ok(),
@@ -940,7 +801,11 @@ impl KernelProvisioner for SchemeKernelProvisioner {
             }
             *state.session.lock().await = Some(Arc::clone(&session));
             // The spare is spent: build the next session's.
-            prewarm_scheme_kernel();
+            match state.environment.engine {
+                SchemeEngine::Steel => prewarm_scheme_kernel(),
+                #[cfg(feature = "chez")]
+                SchemeEngine::Chez => chez::kernel::prewarm(),
+            }
             Ok(Box::new(SchemeKernel { session }) as Box<dyn KernelExecutor>)
         })
     }
@@ -964,6 +829,253 @@ impl KernelProvisioner for SchemeKernelProvisioner {
             state.rizin.shutdown();
         })
     }
+}
+
+/// What a session's kernel is built from, gathered on the session's own
+/// thread and handed to the thread that builds the engine.
+struct BuildInputs {
+    /// Answers `(%host-request ...)`, the skill loader's reload wrapped in.
+    handlers: HostRequestHandlers,
+    /// What the native functions ask.
+    native_handlers: HostRequestHandlers,
+    mcp: Arc<mcp::Registry>,
+    rizin: Arc<rizin::Registry>,
+    environment: Arc<SessionEnvironment>,
+    factory: factory::Executor,
+    skills: skills::SkillLoader,
+    runtime: tokio::runtime::Handle,
+    #[cfg(debug_assertions)]
+    blocking_seam: bool,
+}
+
+/// A session's kernel as [`build`] leaves it, before it is a session.
+struct Built {
+    cell: native::CellSignal,
+    cells: Arc<cell::Cells>,
+    jobs: native::BashJobs,
+    factory: factory::Executor,
+    skills: skills::SkillLoader,
+}
+
+impl Built {
+    fn into_session(self, backend: engine::Backend) -> Arc<SessionEngine> {
+        Arc::new(SessionEngine {
+            backend,
+            cell: self.cell,
+            turn: Arc::new(tokio::sync::Mutex::new(())),
+            cells: self.cells,
+            jobs: self.jobs,
+            factory: self.factory,
+            skills: self.skills,
+        })
+    }
+}
+
+/// Define the kernel in `engine`, in its load order: the host bridge, the
+/// session's values, the call contracts, the cell API, the host API, the
+/// native tools, MCP, rizin, the factory, the job verbs, the skills, and
+/// `session-info`. Runs on the thread that runs the engine's cells, within
+/// the session's runtime.
+fn build(engine: &mut dyn engine::KernelEngine, inputs: BuildInputs) -> anyhow::Result<Built> {
+    let BuildInputs {
+        handlers,
+        native_handlers,
+        mcp,
+        rizin,
+        environment,
+        factory,
+        skills,
+        runtime,
+        #[cfg(debug_assertions)]
+        blocking_seam,
+    } = inputs;
+    let cells = cell::Cells::new(
+        Arc::clone(&environment),
+        handlers.clone(),
+        engine.interrupter(),
+    );
+    define_host_request(engine, handlers, environment.admission.clone(), runtime);
+    #[cfg(debug_assertions)]
+    if blocking_seam {
+        engine.define_primitive(
+            "%test-block",
+            engine::Arity::Exactly(1),
+            Arc::new(|arguments| {
+                let marker = std::path::PathBuf::from(arguments.text(0)?);
+                // The marker appears from inside the native call: whoever sees it
+                // knows no interrupt can reach this cell any more.
+                if std::fs::write(&marker, "blocked").is_ok() {
+                    while marker.exists() {
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                    }
+                }
+                Ok(engine::Reply::Void)
+            }),
+        );
+    }
+    engine.define_text("%session-cwd", Some(&environment.cwd.to_string_lossy()));
+    engine.define_text("%session-id", environment.session_id.as_deref());
+    engine.define_text(
+        "%session-artifact-dir",
+        environment
+            .artifact_dir
+            .as_deref()
+            .map(|dir| dir.to_string_lossy())
+            .as_deref(),
+    );
+    let refusals = contracts::Refusals::new(&native_handlers);
+    engine
+        .define_contracts(refusals.clone())
+        .map_err(|error| anyhow!("{error}"))?;
+    engine
+        .load(HOST_BRIDGE)
+        .map_err(|error| anyhow!("the Scheme host bridge failed to load: {error}"))?;
+    deprecated::register(engine)?;
+    cell::register(engine, &cells)?;
+    native::register_session_tools(engine, &native_handlers, &environment);
+    let cell = native::CellSignal::default();
+    let admission = &environment.admission;
+    // Before the host API, whose harness functions reach the
+    // machine library through the factory's primitive.
+    factory::register(engine, factory.clone(), Arc::clone(&cell), admission);
+    host_api::load(engine)?;
+    api_help::register(engine, environment.on_reference_lookup.clone())?;
+    let jobs = native::register(
+        engine,
+        environment.cwd.clone(),
+        Arc::clone(&cell),
+        native_handlers,
+        environment.agent_dir.clone(),
+        &environment,
+        refusals.clone(),
+    )?;
+    mcp::register(engine, mcp, Arc::clone(&cell), refusals, admission)?;
+    rizin::register(engine, rizin, Arc::clone(&cell), admission)?;
+    factory::load(engine)?;
+    jobs::load(engine)?;
+    skills.start(engine);
+    engine
+        .load(SESSION_INFO)
+        .map_err(|error| anyhow!("session-info failed to load: {error}"))?;
+    Ok(Built {
+        cell,
+        cells,
+        jobs,
+        factory,
+        skills,
+    })
+}
+
+/// Define `(%host-request-json type payload-json)`: the one primitive every
+/// host request goes through. It answers `rlm.end_turn` itself and asks the
+/// session's `handlers` everything else, waiting on `runtime` for the
+/// answer until the running cell is stopped.
+fn define_host_request(
+    engine: &mut dyn engine::KernelEngine,
+    handlers: HostRequestHandlers,
+    admission: crate::kernel::call_policy::Admission,
+    runtime: tokio::runtime::Handle,
+) {
+    engine.define_primitive(
+        "%host-request-json",
+        engine::Arity::Exactly(2),
+        Arc::new(move |arguments| {
+            let request_type = arguments.text(0)?;
+            let payload = arguments.text(1)?;
+            let running = cell::current();
+            let reply = match (
+                request_type == END_TURN_REQUEST_TYPE,
+                handlers.get(request_type),
+                serde_json::from_str::<Value>(payload),
+            ) {
+                // The kernel's own answer, as the Python kernel's
+                // manager gave it: the running cell is marked,
+                // and its result ends the turn.
+                // The one request answered here rather than by a handler
+                // asks the policy here.
+                (true, _, payload) => match admission
+                    .admit(CallKind::HostRequest {
+                        kind: END_TURN_REQUEST_TYPE,
+                        payload: payload.as_ref().unwrap_or(&Value::Null),
+                    })
+                    .and_then(|()| {
+                        running.ok_or_else(|| {
+                            anyhow!("rlm.end_turn has no running cell to end the turn for")
+                        })
+                    })
+                    .and_then(|cell| cell.end_turn())
+                {
+                    Ok(value) => json!({ "value": value }),
+                    Err(error) => json!({ "error": format!("{error:#}") }),
+                },
+                (false, None, _) => {
+                    json!({ "error": format!("unknown host request: {request_type}") })
+                }
+                (false, Some(_), Err(error)) => {
+                    json!({ "error": format!("{request_type}: payload is not JSON: {error}") })
+                }
+                (false, Some(handler), Ok(data)) => {
+                    // The engine cannot interrupt this wait: it
+                    // ends with the cell's signal instead, and
+                    // dropping the request withdraws it.
+                    let stopped = running.as_ref().map(cell::CellHandle::signal);
+                    let question = (request_type == "question.ask")
+                        .then(|| data.get("id").cloned())
+                        .flatten();
+                    // A question waits for the user inside the
+                    // turn: the cell's yield window stops meanwhile.
+                    if let (Some(_), Some(cell)) = (&question, &running) {
+                        cell.hold(None);
+                    }
+                    let answered = runtime.block_on(async {
+                        let request = handler(HostRequestPayload { data });
+                        match &stopped {
+                            Some(stopped) => tokio::select! {
+                                answer = request => Some(answer),
+                                () = stopped.cancelled() => None,
+                            },
+                            None => Some(request.await),
+                        }
+                    });
+                    if let (Some(_), Some(cell)) = (&question, &running) {
+                        cell.release();
+                    }
+                    match answered {
+                        Some(Ok(value)) => json!({ "value": value }),
+                        Some(Err(error)) => json!({ "error": format!("{error:#}") }),
+                        None => {
+                            // An open question must leave the
+                            // user's terminal with its cell.
+                            if let (Some(id), Some(cancel)) =
+                                (question, handlers.get("question.cancel"))
+                            {
+                                // Bounded: the cell is being
+                                // stopped and must leave the
+                                // engine whatever the host does.
+                                let withdrawn = runtime.block_on(tokio::time::timeout(
+                                    WITHDRAW_WAIT,
+                                    cancel(HostRequestPayload {
+                                        data: json!({ "type": "question.cancel", "id": id }),
+                                    }),
+                                ));
+                                match withdrawn {
+                                    Ok(Ok(_)) => {}
+                                    Ok(Err(error)) => {
+                                        tracing::warn!("the host refused question.cancel: {error:#}");
+                                    }
+                                    Err(_) => {
+                                        tracing::warn!("the host did not answer question.cancel in time");
+                                    }
+                                }
+                            }
+                            json!({ "error": format!("{request_type}: the cell was stopped while it waited") })
+                        }
+                    }
+                }
+            };
+            Ok(engine::Reply::Text(reply.to_string()))
+        }),
+    );
 }
 
 #[cfg(test)]

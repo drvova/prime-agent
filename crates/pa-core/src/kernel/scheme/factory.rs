@@ -33,8 +33,8 @@
 
 use anyhow::anyhow;
 use serde_json::{json, Value};
-use steel::steel_vm::engine::Engine;
-use steel::steel_vm::register_fn::RegisterFn;
+
+use super::engine::{Arity, KernelEngine, Reply};
 
 use super::native::CellSignal;
 
@@ -155,22 +155,25 @@ impl Executor {
 /// outlives its cell (the cell was stopped) finishes on its own, so a run is
 /// never left half started. Must be called from within a tokio runtime.
 pub(super) fn register(
-    engine: &mut Engine,
+    engine: &mut dyn KernelEngine,
     executor: Executor,
     cell: CellSignal,
     admission: &crate::kernel::call_policy::Admission,
 ) {
     let runtime = tokio::runtime::Handle::current();
     let admission = admission.clone();
-    engine.register_fn(
+    engine.define_primitive(
         "%factory-request-json",
-        move |operation: String, payload: String| -> String {
+        Arity::Exactly(2),
+        std::sync::Arc::new(move |arguments| {
+            let operation = arguments.text(0)?.to_string();
+            let payload = arguments.text(1)?;
             let signal = cell
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .clone();
             let executor = executor.clone();
-            let answered = serde_json::from_str::<Value>(&payload)
+            let answered = serde_json::from_str::<Value>(payload)
                 .map_err(|error| anyhow!("the payload is not JSON: {error}"))
                 .and_then(|payload| {
                     admission.admit(crate::kernel::call_policy::CallKind::Native {
@@ -196,8 +199,8 @@ pub(super) fn register(
                 Ok(value) => json!({ "value": value }),
                 Err(error) => json!({ "error": format!("{error:#}") }),
             };
-            reply.to_string()
-        },
+            Ok(Reply::Text(reply.to_string()))
+        }),
     );
 }
 
@@ -207,8 +210,9 @@ pub(super) fn register(
 /// # Errors
 ///
 /// The Scheme definitions failed to load.
-pub(super) fn load(engine: &mut Engine) -> anyhow::Result<()> {
-    super::contracts::load(engine, API)
+pub(super) fn load(engine: &mut dyn KernelEngine) -> anyhow::Result<()> {
+    engine
+        .load(API)
         .map_err(|error| anyhow!("the Scheme factory API failed to load: {error}"))
 }
 

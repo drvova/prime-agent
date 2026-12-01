@@ -14,9 +14,11 @@
 //! transcript read also show on the running cell's result card, recorded
 //! through `(%cell ...)` as the Python kernel's display events were.
 
+use std::sync::Arc;
+
 use anyhow::anyhow;
-use steel::steel_vm::engine::Engine;
-use steel::steel_vm::register_fn::RegisterFn;
+
+use super::engine::{Arity, KernelEngine, Reply};
 
 /// The API's Scheme sources in load order: a later file calls the earlier
 /// ones, and Steel resolves names when a file is loaded.
@@ -36,33 +38,33 @@ const SOURCES: [(&str, &str); 11] = [
 
 /// Define the host API in a session's `engine`, whose `%host-request` bridge
 /// is already loaded.
-pub(super) fn load(engine: &mut Engine) -> anyhow::Result<()> {
+pub(super) fn load(engine: &mut dyn KernelEngine) -> anyhow::Result<()> {
     // Names an open question, so an interrupt can withdraw exactly it.
-    engine.register_fn("%fresh-id", || uuid::Uuid::new_v4().simple().to_string());
+    engine.define_primitive(
+        "%fresh-id",
+        Arity::Exactly(0),
+        Arc::new(|_| Ok(Reply::Text(uuid::Uuid::new_v4().simple().to_string()))),
+    );
     // The UTC time `seconds` from now, as a scheduled job's `'at` sends a delay.
-    engine.register_fn("%utc-after", |seconds: f64| {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default();
-        crate::session::manager::format_iso(now.as_millis() as i64 + (seconds * 1000.0) as i64)
-    });
-    // Scheme's own `error` writes a message it builds as data, escaping its
-    // quotes; this raises a built message as it is.
-    engine.register_value(
-        "%raise",
-        steel::rvals::SteelVal::FuncV(|arguments| match arguments {
-            [steel::rvals::SteelVal::StringV(reason)] => Err(steel::rerrs::SteelErr::new(
-                steel::rerrs::ErrorKind::Generic,
-                reason.to_string(),
-            )),
-            _ => Err(steel::rerrs::SteelErr::new(
-                steel::rerrs::ErrorKind::ArityMismatch,
-                "%raise takes one string".to_string(),
-            )),
+    engine.define_primitive(
+        "%utc-after",
+        Arity::Exactly(1),
+        Arc::new(|arguments| {
+            let seconds = arguments.number(0)?;
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default();
+            Ok(Reply::Text(crate::session::manager::format_iso(
+                now.as_millis() as i64 + (seconds * 1000.0) as i64,
+            )))
         }),
     );
+    // Scheme's own `error` writes a message it builds as data, escaping its
+    // quotes; this raises a built message as it is.
+    super::native::define_raise(engine, "%raise");
     for (name, source) in SOURCES {
-        super::contracts::load(engine, source)
+        engine
+            .load(source)
             .map_err(|error| anyhow!("the Scheme host API ({name}) failed to load: {error}"))?;
     }
     Ok(())
@@ -873,7 +875,7 @@ mod tests {
     /// one would replace a builtin for every cell.
     #[test]
     fn no_api_name_replaces_a_steel_builtin() {
-        let mut engine = Engine::new();
+        let mut engine = steel::steel_vm::engine::Engine::new();
         let taken: Vec<&str> = SOURCES
             .iter()
             .flat_map(|(_, source)| source.lines())
