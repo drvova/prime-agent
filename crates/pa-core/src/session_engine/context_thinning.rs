@@ -85,10 +85,11 @@ const TAIL_CHARS: usize = 120;
 /// Image blocks count like the compaction estimate (~1200 tokens).
 const IMAGE_CHARS: u64 = 4_800;
 
-/// The resolved `contextThinning` settings. Off unless `enabled` is set: a
+/// The resolved `contextThinning` settings. On unless `enabled` is `false`. A
 /// crossing re-sends the request from its first newly thinned result as
-/// uncached input, and an append-only session that compacts late re-sent
-/// less uncached input than thinning saved in the measured long sessions.
+/// uncached input, so a provider whose prompt cache already holds a long
+/// append-only session can pay more for that re-send than thinning saves;
+/// `contextThinning.enabled: false` keeps such a session append-only.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ThinningSettings {
     pub enabled: bool,
@@ -103,7 +104,7 @@ pub struct ThinningSettings {
 impl Default for ThinningSettings {
     fn default() -> Self {
         Self {
-            enabled: false,
+            enabled: true,
             threshold_percent: DEFAULT_THRESHOLD_PERCENT,
             ceiling_tokens: DEFAULT_CEILING_TOKENS,
             keep_recent_rounds: DEFAULT_KEEP_RECENT_ROUNDS,

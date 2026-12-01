@@ -9,16 +9,16 @@ and the run continues after the cell and the model turn end. Use it when a
 workflow needs shape: fan-out, bounded loops (review/fix until a verdict
 approves), joins, or one child per list item.
 
-The factory is opt-in: it ships disabled, and the user turns it on with
-`/factory on` (`/factory off` disables it again, `/factory status` reports
-it; the persisted setting is `factory.enabled` in the agent dir's
-settings.json). While it is disabled, `factory-run`, the job functions on a
+The factory is on by default. The user can turn it off with `/factory off`
+(`/factory on` enables it again, `/factory status` reports it; the persisted
+setting is `factory.enabled` in the agent dir's settings.json). While it is
+disabled, `factory-run`, the job functions on a
 run (`job-status`, `job-wait`, `job-cancel`), plus every factory harness
 write, refuse with one clean error:
 "the factory is disabled; run /factory on to enable it". This guide
 (`(api-help "factory")`), the dry run (`factory-run spec #:check`) and the machine
-library answer while disabled, so a machine can be authored before opting
-in.
+library answer while disabled, so a machine can be authored before it is
+turned back on.
 
 ## Where a spec lives
 

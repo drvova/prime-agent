@@ -221,7 +221,7 @@ async fn a_thinned_result_pages_back_in_whole_from_a_live_kernel() {
     // Thinning is off by default.
     std::fs::write(
         agent_dir.join("settings.json"),
-        r#"{"contextThinning": {"enabled": true}, "spendLine": {"enabled": false}}"#,
+        r#"{"contextThinning": {"enabled": true}, "spendLine": {"enabled": false}, "contextEdits": {"enabled": false}}"#,
     )
     .expect("settings");
 

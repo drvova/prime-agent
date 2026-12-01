@@ -1,8 +1,8 @@
-//! The kernel's opt-in `model.set_effort(level)` (host request `model.set_effort`): change the
+//! The kernel's `model.set_effort(level)` (host request `model.set_effort`): change the
 //! CURRENT session's thinking level from the REPL.
 //!
 //! It changes what every later call costs, so it is gated behind the global
-//! `replCanChangeEffort` setting (off by default; a project's settings cannot turn it on). With
+//! `replCanChangeEffort` setting (on by default; a project's settings cannot change it). With
 //! the setting off the request fails with how to enable it. Reading the level is always allowed
 //! (`model.info()`, `settings.get()`).
 //!

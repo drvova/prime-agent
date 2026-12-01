@@ -23,6 +23,7 @@ pub mod compaction_refill;
 pub mod compaction_trace;
 pub mod compaction_utils;
 pub mod context_breakdown;
+mod context_edits;
 pub mod context_thinning;
 mod decision;
 pub mod effort_switch;
@@ -78,6 +79,7 @@ pub mod wire_events;
 
 mod admission;
 mod compaction_arms;
+mod compaction_stub;
 pub use compaction_arms::CompactionAbortArm;
 mod loop_guard;
 mod nested_context;

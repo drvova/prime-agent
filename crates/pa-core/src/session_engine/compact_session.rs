@@ -117,6 +117,8 @@ pub struct CompactRun {
     /// The post-compaction `ipython_state` notice, when a kernel was running:
     /// the row is already durable and in the live context; surfaces broadcast it.
     pub kernel_state: Option<pa_types::session::CustomMessage>,
+    /// What replaced the compacted turns.
+    pub strategy: super::compaction::CompactionStrategy,
 }
 
 /// What `/compact` did. `Skipped` carries the skip message; the caller
@@ -146,6 +148,9 @@ pub(crate) struct CompactionAttempt {
 pub(crate) struct PreparedCompaction {
     pub(crate) result: CompactionResult,
     pub(crate) entry: pa_types::session::CompactionEntry,
+    /// What replaced the compacted turns: a `/compact` that names instructions summarizes
+    /// under either setting.
+    pub(crate) strategy: super::compaction::CompactionStrategy,
 }
 
 /// The summarizer calls one attempt made so far, summed on the model that
@@ -364,6 +369,56 @@ pub(crate) async fn summarize_attempt(
     // A run aborted before the summarizer request never starts one.
     pa_agent::abort::throw_if_aborted_signal(options.abort)?;
 
+    // The stub strategy makes no request: the removed rows stand in for themselves. An
+    // explicit `/compact <instructions>` asks for a summary, so it still summarizes.
+    let strategy = match (options.settings.strategy, options.custom_instructions) {
+        (super::compaction::CompactionStrategy::Stub, None) => {
+            super::compaction::CompactionStrategy::Stub
+        }
+        (super::compaction::CompactionStrategy::Stub, Some(_))
+        | (super::compaction::CompactionStrategy::Summary, _) => {
+            super::compaction::CompactionStrategy::Summary
+        }
+    };
+    if strategy == super::compaction::CompactionStrategy::Stub {
+        let removed: Vec<AgentMessage> = attempt
+            .history
+            .iter()
+            .chain(&attempt.turn_prefix_messages)
+            .cloned()
+            .collect();
+        let mut summary =
+            super::compaction_stub::stub_summary(&removed, attempt.previous_summary.as_deref());
+        summary.push_str(&summary_blocks(&attempt.details));
+        if let Some(sink) = options.summary_delta.as_ref() {
+            sink(&summary);
+        }
+        let result = CompactionResult {
+            summary,
+            first_kept_entry_id: attempt.first_kept_entry.clone(),
+            tokens_before: attempt.tokens_before,
+            usage: None,
+        };
+        let (harness_digest, harness_state_fingerprint) =
+            options.harness_digest.as_ref().map_or_default(|inputs| {
+                let render =
+                    super::harness_digest::HarnessDigestInputs::render_with_fingerprint(inputs);
+                (Some(render.digest), Some(render.state_fingerprint))
+            });
+        let entry = compaction_entry_for(
+            &result,
+            &attempt.details,
+            options.custom_instructions,
+            harness_digest,
+            harness_state_fingerprint,
+        );
+        return Ok(PreparedCompaction {
+            result,
+            entry,
+            strategy,
+        });
+    }
+
     // A split-turn cut runs TWO summarizer calls concurrently — the history
     // summary and the turn-prefix summary; a non-split cut makes the single
     // history call. A split with no summarizable history stands in "No prior history.".
@@ -556,7 +611,11 @@ pub(crate) async fn summarize_attempt(
         harness_digest,
         harness_state_fingerprint,
     );
-    Ok(PreparedCompaction { result, entry })
+    Ok(PreparedCompaction {
+        result,
+        entry,
+        strategy,
+    })
 }
 
 /// COMMIT under the session lock: an aborted run never commits; the

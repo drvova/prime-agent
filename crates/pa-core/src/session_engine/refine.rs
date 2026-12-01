@@ -26,6 +26,29 @@ pub const REFINEMENT_NOTICE_CUSTOM_TYPE: &str = "refinement_notice";
 
 pub const AUTO_REFINE_COMPACT_REASON: &str = "compact";
 
+/// The review reason of a turn-triggered auto-refine.
+pub const AUTO_REFINE_TURNS_REASON: &str = "turns";
+
+/// What armed an auto-refine review: a successful compaction (gated by `autoRefine.compact`), or
+/// `autoRefine.turnInterval` settled assistant turns since the last review (every settled turn
+/// under `autoRefine.everyTurn`, which also skips the cooldown).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AutoRefineTrigger {
+    Compaction,
+    Turns,
+}
+
+impl AutoRefineTrigger {
+    /// The reason the review prompt's trigger line and the run's instructions name.
+    #[must_use]
+    pub fn reason(self) -> &'static str {
+        match self {
+            AutoRefineTrigger::Compaction => AUTO_REFINE_COMPACT_REASON,
+            AutoRefineTrigger::Turns => AUTO_REFINE_TURNS_REASON,
+        }
+    }
+}
+
 /// The resolved auto-refine gates: the settings block with the product
 /// defaults and clamps applied.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,6 +57,7 @@ pub struct AutoRefineGates {
     pub turn_interval: u64,
     pub compact: bool,
     pub cooldown_ms: u64,
+    pub every_turn: bool,
 }
 
 impl Default for AutoRefineGates {
@@ -43,6 +67,7 @@ impl Default for AutoRefineGates {
             turn_interval: 25,
             compact: true,
             cooldown_ms: 20 * 60 * 1000,
+            every_turn: false,
         }
     }
 }
@@ -60,6 +85,7 @@ impl AutoRefineGates {
             turn_interval: raw.turn_interval.unwrap_or(defaults.turn_interval).max(1),
             compact: raw.compact.unwrap_or(defaults.compact),
             cooldown_ms: raw.cooldown_ms.unwrap_or(defaults.cooldown_ms),
+            every_turn: raw.every_turn.unwrap_or(defaults.every_turn),
         }
     }
 }
@@ -784,6 +810,7 @@ async fn review_compact_refinement(
     model: &pa_types::ai::Model,
     api_key: Option<String>,
     global_harness_dir: &Path,
+    trigger: AutoRefineTrigger,
     turns_since_last_review: u32,
     branch_version: u64,
 ) -> anyhow::Result<Option<AutoRefineReview>> {
@@ -814,7 +841,7 @@ async fn review_compact_refinement(
         &history,
         model,
         &AutoRefineReviewContext {
-            reason: AUTO_REFINE_COMPACT_REASON.to_string(),
+            reason: trigger.reason().to_string(),
             turns_since_last_review,
         },
         recorded_refiner_call(
@@ -875,6 +902,7 @@ impl AgentSession {
                 model,
                 api_key,
                 global_harness_dir,
+                AutoRefineTrigger::Compaction,
                 turns_since_last_review,
                 branch_version,
             ),
@@ -883,14 +911,15 @@ impl AgentSession {
         .await?
     }
 
-    /// Review a compacted conversation and plan its refinement in the background.
-    /// The returned task follows the same disposal and full-run commit boundary
+    /// Review the conversation for what `trigger` armed and plan its refinement in the
+    /// background. The returned task follows the same disposal and full-run commit boundary
     /// as [`Self::start_refinement`].
-    pub fn start_auto_refine_after_compaction(
+    pub fn start_auto_refine(
         &self,
         model: pa_types::ai::Model,
         api_key: Option<String>,
         global_harness_dir: PathBuf,
+        trigger: AutoRefineTrigger,
         turns_since_last_review: u32,
         branch_version: u64,
     ) -> tokio::task::JoinHandle<anyhow::Result<Option<CommittedRefinement>>> {
@@ -913,6 +942,7 @@ impl AgentSession {
                     &model,
                     api_key.clone(),
                     &global_harness_dir,
+                    trigger,
                     turns_since_last_review,
                     branch_version,
                 ),
@@ -924,10 +954,7 @@ impl AgentSession {
             };
             let options = RefineOptions {
                 global: false,
-                instructions: Some(auto_refine_instructions(
-                    AUTO_REFINE_COMPACT_REASON,
-                    &review,
-                )),
+                instructions: Some(auto_refine_instructions(trigger.reason(), &review)),
                 rollback_id: None,
             };
             let session_id = session.lock().await.get_session_id().to_string();
@@ -1229,6 +1256,7 @@ mod tests {
                 turn_interval: 25,
                 compact: true,
                 cooldown_ms: 20 * 60 * 1000,
+                every_turn: false,
             }
         );
         let raw = crate::settings::AutoRefineSettings {
@@ -1236,6 +1264,7 @@ mod tests {
             turn_interval: Some(0),
             compact: Some(false),
             cooldown_ms: Some(5),
+            every_turn: Some(true),
         };
         assert_eq!(
             AutoRefineGates::from_settings(Some(&raw)),
@@ -1244,6 +1273,7 @@ mod tests {
                 turn_interval: 1,
                 compact: false,
                 cooldown_ms: 5,
+                every_turn: true,
             }
         );
     }

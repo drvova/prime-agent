@@ -109,9 +109,10 @@ async fn run_cell(
                     .content
                     .iter()
                     .map(|block| match block {
-                        // The request view's spend line is not part of what the cell returned.
+                        // The request view's spend line and result handle are not part of what the cell returned.
                         pa_agent::types::ToolResultContent::Text(text)
-                            if text.text.starts_with("[spend] ") =>
+                            if text.text.starts_with("[spend] ")
+                                || text.text.starts_with("[result ") =>
                         {
                             ""
                         }

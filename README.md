@@ -96,7 +96,7 @@ Prime Agent combines a persistent Scheme control environment with durable harnes
 
 - **Everything is programmatic:** a persistent Scheme kernel, reached through the `eval` tool, is the built-in model tool; file operations, shell commands, tool use, subagents, and context management happen through code.
 - **Subagents are built in:** `(rlm-spawn ...)` spawns real child agents for parallel or background work and returns their results programmatically.
-- **The harness can improve:** `/refine` reviews the current trajectory and can apply small, evidence-backed updates to supplemental harness state. It never rewrites the immutable base system prompt, and recorded snapshots support rollback.
+- **The harness can improve:** `/refine` reviews the current trajectory and can apply small, evidence-backed updates to supplemental harness state. It never rewrites the immutable base system prompt, and recorded snapshots support rollback. It also reviews on its own after a compaction and every `autoRefine.turnInterval` settled turns (25), with a 20-minute cooldown; `"autoRefine": {"everyTurn": true}` reviews after every turn instead (a reflection per turn, one extra model call each), and `"autoRefine": {"enabled": false}` turns automatic reviews off.
 - **Skills can be executable:** skills in your user configuration may carry Scheme source that is loaded into the kernel; repository skills provide Markdown instructions without automatic code execution.
 - **Sessions run in the background:** daemon-backed agents keep running when the terminal disconnects and can be reattached later.
 - **Agents communicate directly:** running agents can exchange messages and orchestrate one another without routing everything through the user.
@@ -217,6 +217,14 @@ For per-model early compaction, use the existing provider-scoped
 
 Use the actual model ID for your provider. This sets that model's effective context
 window; it does not change every model's global compaction percentage.
+
+`compaction.strategy` picks what stands in for the turns a compaction removes:
+`"summary"` (the default) asks a model for a summary; `"stub"` (experimental) makes no
+model call and writes a fixed stub from the removed rows instead: each prompt's first
+line, each cell's first `;` comment line with its tool call id, and each final reply's
+first line, with the previous compaction's text at its head. The removed rows stay in
+the transcript, and the agent reads them back with `history-read`. A `/compact` that
+names instructions still asks for a summary.
 
 ### Prompt cache settings
 

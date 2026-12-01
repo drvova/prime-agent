@@ -327,6 +327,9 @@ struct ActiveRun {
     error_category_counts: std::collections::BTreeMap<&'static str, u64>,
     /// Summed compaction durations inside the run.
     compaction_duration_ms: u64,
+    /// Compactions inside the run that stood a stub in for the removed turns
+    /// (`compaction.strategy: "stub"`).
+    stub_compaction_count: u64,
     /// Per-tool aggregates, keyed by the fixed tool category (built-in
     /// tools by name, every MCP and custom tool folded into `mcp` /
     /// `custom`: no raw tool names leave the machine).
@@ -1133,6 +1136,24 @@ impl SessionCounters {
         );
     }
 
+    /// One kernel `context-edit` call's facts: results dropped, restored and noted, or a refused
+    /// call. Never a handle or a note.
+    pub(crate) fn note_context_edit(&self, fact: super::context_edits::ContextEditFact) {
+        use super::context_edits::ContextEditFact;
+        match fact {
+            ContextEditFact::Dropped(count) => {
+                self.note_capability("context_edit_drop_count", count);
+            }
+            ContextEditFact::Restored(count) => {
+                self.note_capability("context_edit_restore_count", count);
+            }
+            ContextEditFact::Noted(count) => {
+                self.note_capability("context_edit_note_count", count);
+            }
+            ContextEditFact::Refused => self.note_capability("context_edit_refused_count", 1),
+        }
+    }
+
     /// One kernel `model.set_effort(...)`: applied, or refused (the setting is off or the
     /// level invalid). Never the level.
     pub(crate) fn note_effort_switch(&self, applied: bool) {
@@ -1433,12 +1454,17 @@ impl SessionTelemetry {
     /// exists, exactly like the TS subscriber — compactions outside a run
     /// never inflate session totals. The duration (measured centrally by
     /// the compaction executor) sums into the run's
-    /// `compaction_duration_ms`.
+    /// `compaction_duration_ms`; a stub compaction counts into its
+    /// `stub_compaction_count`.
     ///
     /// # Panics
     ///
     /// Panics if the telemetry state mutex is poisoned.
-    pub fn note_compaction(&self, duration_ms: Option<u64>) {
+    pub fn note_compaction(
+        &self,
+        duration_ms: Option<u64>,
+        strategy: super::compaction::CompactionStrategy,
+    ) {
         let mut state = self.state.lock().expect("telemetry state poisoned");
         if !state.recording {
             sever_off_period_run(&mut state);
@@ -1447,6 +1473,10 @@ impl SessionTelemetry {
         if let Some(run) = state.active_run.as_mut() {
             run.compaction_count += 1;
             run.compaction_duration_ms += duration_ms.unwrap_or(0);
+            match strategy {
+                super::compaction::CompactionStrategy::Stub => run.stub_compaction_count += 1,
+                super::compaction::CompactionStrategy::Summary => {}
+            }
         }
         if state.active_run.is_some() {
             state.meter.compaction();
@@ -2020,6 +2050,25 @@ impl SessionTelemetry {
         self.client.track("session archived", properties);
     }
 
+    /// One auto-refine review started, by what armed it, counted on `agent auto refine` (counts
+    /// only: never a transcript or an entry); `every_turn` is a turn review that ran under
+    /// `autoRefine.everyTurn`.
+    pub fn note_auto_refine_review(
+        &self,
+        trigger: super::refine::AutoRefineTrigger,
+        every_turn: bool,
+    ) {
+        let property = match trigger {
+            super::refine::AutoRefineTrigger::Compaction => "auto_refine_compact_review_count",
+            super::refine::AutoRefineTrigger::Turns => "auto_refine_turn_review_count",
+        };
+        self.counters.note_capability(property, 1);
+        if every_turn {
+            self.counters
+                .note_capability("auto_refine_every_turn_review_count", 1);
+        }
+    }
+
     /// A `/skill:<name>` submission expanded into its skill block (the
     /// `AgentSession::prompt_with_images` expansion seam), counted as
     /// `skill_use_count` on `agent session ended`; the skill name never
@@ -2137,6 +2186,7 @@ fn handle_event(
                 model_error_count: 0,
                 error_category_counts: std::collections::BTreeMap::new(),
                 compaction_duration_ms: 0,
+                stub_compaction_count: 0,
                 tool_summary: HashMap::new(),
                 loop_guard: LoopGuardCounts::default(),
                 cache_prefix_breaks: 0,
@@ -2372,6 +2422,10 @@ fn finalize_run_locked(client: &TelemetryClient, execution_mode: &str, state: &m
     properties.set("cache_write_tokens", Value::from(run.usage.cache_write));
     properties.set("total_tokens", Value::from(run.usage.total_tokens));
     properties.set("compaction_count", Value::from(run.compaction_count));
+    properties.set(
+        "stub_compaction_count",
+        Value::from(run.stub_compaction_count),
+    );
     properties.set("retry_count", Value::from(run.retry_count));
     properties.set("loop_guard_trip_count", Value::from(run.loop_guard.trips));
     properties.set(

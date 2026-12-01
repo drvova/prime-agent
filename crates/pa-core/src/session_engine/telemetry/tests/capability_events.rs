@@ -32,6 +32,7 @@ fn drive(counters: &SessionCounters) {
     use crate::prefetch::PrefetchFact;
     use crate::session_engine::bash_notices::{BashQuietFact, NoticeAdmission, QuietStep};
     use crate::session_engine::checkpoint_host::CheckpointFact;
+    use crate::session_engine::context_edits::ContextEditFact;
     use crate::session_engine::decision::DecideFact;
     use crate::session_engine::event_bus_host::EventRequestFact;
     use crate::session_engine::rizin_usage::RizinFact;
@@ -440,6 +441,14 @@ fn drive(counters: &SessionCounters) {
         counters.note_decision(fact);
     }
     for fact in [
+        ContextEditFact::Dropped(2),
+        ContextEditFact::Restored(1),
+        ContextEditFact::Noted(1),
+        ContextEditFact::Refused,
+    ] {
+        counters.note_context_edit(fact);
+    }
+    for fact in [
         WorktreeFact::Created,
         WorktreeFact::Created,
         WorktreeFact::Created,
@@ -690,6 +699,10 @@ const EXPECTED: &[(&str, &str)] = &[
     (
         "agent billing modes",
         r#"{"billing_pay_as_you_go_count":1,"billing_plan_count":2,"billing_flat_rate_count":1,"billing_free_count":3,"billing_unknown_count":1}"#,
+    ),
+    (
+        "agent context edits",
+        r#"{"context_edit_drop_count":2,"context_edit_restore_count":1,"context_edit_note_count":1,"context_edit_refused_count":1}"#,
     ),
     (
         "agent context paging",

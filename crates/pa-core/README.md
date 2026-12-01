@@ -44,6 +44,8 @@ Whole-session replacements (8d-2b): `session::replacement` (`ForkPoint`: where a
 
 Compaction and retry aborts (8d-2c): a `compact` whose caller passes no abort signal runs under the session's own, which `AgentSession::abort_compaction` aborts (the run is raced, so the summary request in flight is dropped and nothing commits; `/compact` reports it as `compaction_aborted`); a host that announces the run arms the abort first with `AgentSession::arm_compaction_abort` (a `CompactionAbortArm` held until the run returns), so an abort sent on seeing `compaction_start` stops a run that has not begun yet; `prompt_with_auto_retry` waits its retries under the session's retry abort, which `AgentSession::abort_retry` ends (the turn settles with `Retry cancelled`), reset as each prompt starts.
 
+Stub compaction (`session_engine::compaction_stub`): under `compaction.strategy: "stub"` (`compaction::CompactionStrategy`, default `Summary`) a compaction makes no model call; the removed rows' stub (each prompt's first line, each cell's plan note with its tool call id, each final reply's first line, the previous compaction's text at its head, capped at 12,000 characters, oldest lines dropped first) is the entry's summary, with the same file and carried-state blocks; a `/compact` that names instructions summarizes under either strategy. `CompactRun::strategy` says which ran, and the run's `stub_compaction_count` counts the stubs.
+
 Workspace checkpoints (8d-2d): `session::checkpoints` (`CheckpointStore`: the shadow git store per workspace, one index and record log per transcript; `record_turn` records a turn's opening and settled trees, `rewind` restores a navigation's target tree leaving paths changed outside the session, `RewindTarget` the record it reads; `capture`, `restore`, `diff` and `repl_log` for the kernel's `checkpoint.*`).
 
 Side runs (8d-3): `session_engine::side_runs` (`SideRuns`, the registry with the `start_side_question` admission rules and their refusal texts, the owner-only abort, the detach and close aborts and the close's settle (`SIDE_RUN_SETTLE_TIMEOUT`); `drive`, a run's event order, the terminal event sent as it leaves the registry; `run_side_run`, a `/btw` question or a `/better` rewrite on a built `SessionEngine`; `SideQuestionRequest`, `SideQuestionOutcome` and `side_question_event_value`, the `side_question_event` payload; `better_outcome`, `record_better_outcome`'s parse).
@@ -184,7 +186,7 @@ Kernel workspace checkpoints (`session_engine::checkpoint_host`): the
 over the embedding's `WorkspaceCheckpointController` (the runtime daemon's root sessions'
 `KernelCheckpoints` over their shadow-git store, `pa-runtime` `session/checkpoints.rs`). Restore
 is gated by the global-only
-`replCanRestoreCheckpoints` setting (default off), limited to the session's
+`replCanRestoreCheckpoints` setting (default on; `false` turns it off), limited to the session's
 own checkpoints, and confirmed by the user through the interaction hub's
 question flow; nobody to ask means refuse. Without a controller every
 request answers why. Adoption counts ride the `agent repl checkpoint`
@@ -412,7 +414,7 @@ handles survive resume and daemon restart; past 64 MiB per session the oldest sp
 and answer "evicted". The `ctx.page`/`ctx.grep`/`ctx.tail`/`ctx.info` host requests
 (`kernel::spill::host`) the kernel's `rlm.ctx` client reaches read a handle back in slices capped
 at 16k characters, so a read never spills again; a handle without text answers its state. The request view's context
-thinning (`session_engine::context_thinning`; off unless `contextThinning.enabled`, and then it
+thinning (`session_engine::context_thinning`; on unless `contextThinning.enabled` is `false`, and it
 rewrites already-sent results only when the view reaches its threshold: `thresholdPercent` of the window, or `ceilingTokens` (160,000 by default; 0 for none) when that comes first) pages each thinned result out the same way
 (`ThinnedRecall::Spill`; the handle is a content hash, so the view stays a pure function of the
 history), and `OutputBudget` scales a cell's output cap to the context left (an eighth of the
@@ -421,6 +423,13 @@ executor through atomics. Adoption counts ride `agent context paging`. Public su
 `ExecuteOptions::spill` slot. Non-goals: the kernel's own in-process caps (the 1 MiB result
 transit cap and `bash()`'s 2 MiB head/tail buffer bound memory before the host sees the text)
 and any cross-session sharing.
+
+Context edits (`session_engine::context_edits`, the kernel's `context-edit`; on unless
+`contextEdits.enabled` is `false`): the model drops `eval` results from its request view, restores
+them and notes corrections on them, each result addressed by `[result <handle>]` (eight hex digits
+of its tool call id's SHA-256). Each edit is a `context_edit` custom entry in the transcript, folded
+as the session is built, so the view stays a function of the stored history; the transcript,
+clients and the loop guard keep every result. Adoption counts ride `agent context edits`.
 
 Surprise-weighted previews (`kernel::spill::preview`, `kernel::spill::noise`): where a cell's cut
 output pages out (`kernel::scheme::cell`), and where a thinned tool result pages out, the text
@@ -549,8 +558,8 @@ question also takes the user's own typed answer (`allowOther`; a host confirmati
 and a timed question carries its deadline (`expiresAtMs`) for the surfaces' countdown.
 The kernel's user ping, `agent-send #:to 'user`, rides the same hub (`notify.send`: an
 `InteractionEvent::Notified` published fire-and-forget, `delivered` answered at once from the
-surface's presence). The opt-in `model.set_effort` (`session_engine::effort_switch`) is gated on
-the global-only `replCanChangeEffort` setting and hands the validated level to the embedding's
+surface's presence). The `model.set_effort` switch (`session_engine::effort_switch`) is gated on
+the global-only `replCanChangeEffort` setting (on unless set `false`) and hands the validated level to the embedding's
 `model.apply_effort` handler when one is registered (the daemon worker), else sets the agent's
 level and records the session row. Adoption counts ride `agent repl notify`.
 

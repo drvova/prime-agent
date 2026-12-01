@@ -48,7 +48,7 @@ async fn every_run_call_refuses_with_one_message_while_the_factory_is_disabled()
     let started = fixture.start("dag", json!({"nodes": [worker("a")]})).await;
     let run_id = started["run_id"].as_str().unwrap();
     fixture.settle(&started).await;
-    fixture.settings(&json!({}));
+    fixture.settings(&json!({"factory": {"enabled": false}}));
     let executor = &fixture.executor;
     let refusals = vec![
         executor.run("sw", None).await.unwrap_err().to_string(),

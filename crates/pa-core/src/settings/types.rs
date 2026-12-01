@@ -119,6 +119,19 @@ pub struct CompactionSettings {
     pub reserve_tokens: Option<u64>,
     pub keep_recent_tokens: Option<u64>,
     pub agent_callable: Option<bool>,
+    /// What replaces the compacted turns; unset means `summary`.
+    pub strategy: Option<CompactionStrategySetting>,
+}
+
+/// `compaction.strategy`: what stands in for the turns a compaction removes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CompactionStrategySetting {
+    /// A model-written summary (the default).
+    Summary,
+    /// A stub built from the removed rows, with no model call
+    /// (`session_engine::compaction_stub`).
+    Stub,
 }
 
 /// `contextThinning`: the request-view thinning of aged tool results
@@ -153,6 +166,15 @@ pub struct SpendLineSettings {
     pub max_calls_per_turn: Option<u64>,
 }
 
+/// `contextEdits`: the model's edits of its own request view (`session_engine::context_edits`,
+/// the kernel's `context-edit`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContextEditsSettings {
+    /// On when unset.
+    pub enabled: Option<bool>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BranchSummarySettings {
@@ -164,9 +186,13 @@ pub struct BranchSummarySettings {
 #[serde(rename_all = "camelCase")]
 pub struct AutoRefineSettings {
     pub enabled: Option<bool>,
+    /// Settled assistant turns between turn-triggered reviews (25 when unset).
     pub turn_interval: Option<u64>,
     pub compact: Option<bool>,
     pub cooldown_ms: Option<u64>,
+    /// Review after every settled turn, without the cooldown: a reflection per turn, at the
+    /// cost of one review call per turn (off when unset).
+    pub every_turn: Option<bool>,
 }
 
 /// Retired quota-wait settings (`retry.provider.waitForUsage`), kept so
@@ -307,9 +333,8 @@ pub struct AgentTracesSettings {
     pub enabled: Option<bool>,
 }
 
-/// `factory` (the agent factory's opt-in gate): `factory.enabled` is
-/// unset/false by default, and the `/factory on` client command persists
-/// it. Both the daemon's `factory_activity` lane advertisement and the
+/// `factory` (the agent factory's gate): `factory.enabled` unset means
+/// on, and the `/factory on|off` client command persists it. Both the daemon's `factory_activity` lane advertisement and the
 /// kernel's factory gate read the same shared settings key.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -448,6 +473,7 @@ pub struct Settings {
     pub compaction: Option<CompactionSettings>,
     pub context_thinning: Option<ContextThinningSettings>,
     pub spend_line: Option<SpendLineSettings>,
+    pub context_edits: Option<ContextEditsSettings>,
     pub auto_refine: Option<AutoRefineSettings>,
     /// Master switch for harness creation and context loading; unset preserves enabled behavior.
     pub harness_refinements: Option<bool>,
@@ -553,10 +579,10 @@ pub struct Settings {
     /// The stream loop guard (unset means on, at each model family's default sensitivity).
     pub loop_guard: Option<LoopGuardSettings>,
     /// Lets the kernel's `checkpoint.restore` put the workspace back to a checkpoint the
-    /// session took, after the user confirms (unset means off). Global settings only.
+    /// session took, after the user confirms (unset means on). Global settings only.
     pub repl_can_restore_checkpoints: Option<bool>,
     /// Lets the kernel's `model.set_effort(...)` change the session's thinking level (unset
-    /// means off: it changes cost). Read from the global scope only.
+    /// means on; `false` turns it off, since it changes cost). Read from the global scope only.
     pub repl_can_change_effort: Option<bool>,
     /// `web`: the web functions' identity settings. Read from the global
     /// scope only.

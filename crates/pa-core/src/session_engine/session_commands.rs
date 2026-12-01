@@ -272,7 +272,7 @@ async fn execute_compact(
         }
         CompactOutcome::Ran(run) => {
             if let Some(telemetry) = &engine.telemetry {
-                telemetry.note_compaction(Some(run.duration_ms));
+                telemetry.note_compaction(Some(run.duration_ms), run.strategy);
             }
             execution.compaction = Some(CompactionExecution {
                 entry: run.entry,

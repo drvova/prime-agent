@@ -40,9 +40,10 @@ pub struct TurnBoundary {
     refinement_reports: Vec<tokio::task::JoinHandle<()>>,
     /// Set by a failed `/refine` command's report: the print run exits 1.
     refine_command_failed: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    /// A successful compaction schedules the compact-trigger auto-refine
-    /// review for the next serialized checkpoint (or the disposal drain).
-    compact_auto_refine_pending: bool,
+    /// The armed auto-refine review: a successful compaction schedules one
+    /// for the next serialized checkpoint (or the disposal drain), and the
+    /// checkpoint arms one after `autoRefine.turnInterval` settled turns.
+    auto_refine_pending: Option<pa_core::session_engine::refine::AutoRefineTrigger>,
     /// (millis) Every review attempt — decline, success, or failure —
     /// stamps the cooldown window.
     last_auto_refine_review_at: Option<u64>,
@@ -67,7 +68,7 @@ impl TurnBoundary {
             recovery: OverflowRecovery::Idle,
             refinement_reports: Vec::new(),
             refine_command_failed: std::sync::Arc::default(),
-            compact_auto_refine_pending: false,
+            auto_refine_pending: None,
             last_auto_refine_review_at: None,
             assistant_turns_since_review: 0,
             entry_baseline: None,
@@ -84,7 +85,7 @@ impl TurnBoundary {
             recovery: OverflowRecovery::Idle,
             refinement_reports: Vec::new(),
             refine_command_failed: std::sync::Arc::default(),
-            compact_auto_refine_pending: false,
+            auto_refine_pending: None,
             last_auto_refine_review_at: None,
             assistant_turns_since_review: 0,
             entry_baseline: None,
