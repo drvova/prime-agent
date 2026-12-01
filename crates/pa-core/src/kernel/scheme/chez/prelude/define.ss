@@ -119,8 +119,9 @@
 (define-record-type (%struct %make-struct %struct?)
   (fields type values))
 
+;; Inside a hash (the 'debug mode) a struct still shows its fields as written: `(Some x)`.
 (define (%struct-printer instance mode recur)
-  (let ([type (%struct-type instance)])
+  (let ([type (%struct-type instance)] [mode (if (eq? mode 'debug) 'write mode)])
     (if (%struct-type-transparent? type)
         (apply string-append
                "(" (symbol->string (%struct-type-name type))

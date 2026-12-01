@@ -9,7 +9,8 @@
 ;; - 'display: Steel's `display` (print.scm's `#%top-level-display`): strings and characters
 ;;   as they are, `(1 2 . 3)`, a hash as `#hash((k . v) ...)`.
 ;; - 'debug: Steel's `Debug` (the form a hash's keys and values take inside
-;;   `#<hashmap {...}>`): a symbol or list quoted (`'a`, `'(1 2)`), the rest as 'write.
+;;   `#<hashmap {...}>`): a symbol, list or immutable vector quoted (`'a`, `'(1 2)`, `'#(1)`),
+;;   the rest as 'write.
 ;;
 ;; Extension point: `(%printer-extend! predicate writer)` registers a type the printer does
 ;; not know (a later prelude file's hash, say). For a value `predicate` accepts,
@@ -61,6 +62,8 @@
      (cond
        [(symbol? value) (string-append "'" (symbol->string value))]
        [(list? value) (string-append "'" (%print-builtin value 'write recur))]
+       ;; A Chez vector is Steel's immutable vector, which Steel quotes too (`'#(1 2)`).
+       [(vector? value) (string-append "'" (%print-builtin value 'write recur))]
        [else (%print-builtin value 'write recur)])]
     [(boolean? value) (if value "#true" "#false")]
     [(number? value) (%number->string value)]

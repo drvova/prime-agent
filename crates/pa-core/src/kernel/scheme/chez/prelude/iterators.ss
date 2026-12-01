@@ -4,9 +4,8 @@
 ;;
 ;; A transducer is the record `%transducer` holding its steps in order; a step maps a list
 ;; of items to a list of items. A reducer is `%reducer`, its fold over the final items. They
-;; print as `#<iterator>` and `#<reducer>`. The reducers that build hashes are 2B's
-;; (`into-hashmap`, `into-hashset`); `into-max` and `into-min` panic in Steel and are not
-;; provided.
+;; print as `#<iterator>` and `#<reducer>`. `into-hashmap` and `into-hashset` build hash.ss's
+;; hashes; `into-max` and `into-min` panic in Steel and are not provided.
 
 (define-record-type (%transducer %make-transducer %transducer?) (fields steps))
 (define-record-type (%reducer %make-reducer %reducer?) (fields fold))
@@ -95,6 +94,30 @@
 (%define-reducer into-count (%found-label "into_count" 0) () #t (items) (length items))
 (%define-reducer into-string (%found-label "into_string" 0) () #t (items)
   (apply string-append (%chez-map (lambda (x) (if (char? x) (string x) x)) items)))
+;; An item of `into-hashmap`: a two-item list or immutable vector, or a pair.
+(define (%hash-pair item)
+  (define (two-items items shown)
+    (if (= (length items) 2)
+        items
+        (%steel-raise 'Generic
+                      (string-append "Hashmap iterator expects an iterable with two elements, "
+                                     "found: " shown))))
+  (define (debug-items items)
+    (string-append "[" (%join (%chez-map (lambda (x) (%print x 'debug)) items) ", ") "]"))
+  (cond
+    [(list? item) (two-items item (debug-items item))]
+    [(%chez-vector? item)
+     (let ([items (%chez-vector->list item)])
+       (two-items items (string-append "Gc(" (debug-items items) ")")))]
+    [(pair? item) (list (car item) (cdr item))]
+    [else (%raise-type (string-append "Unable to convert: " (%written item)
+                                      " to pair that can be used to construct a hashmap"))]))
+
+(%define-reducer into-hashmap (%found-label "into_hashmap" 0) () #t (items)
+  (fold-left (lambda (table item)
+               (let ([pair (%hash-pair item)]) (%hash-set table (car pair) (cadr pair))))
+             %empty-hash items))
+(%define-reducer into-hashset (%found-label "into_hashset" 0) () #t (items) (%set-of items))
 (%define-reducer into-last (%found-label "into_last" 0) () #t (items)
   (if (null? items) #f (last items)))
 (%define-reducer into-nth (%only-one "nth") (n)

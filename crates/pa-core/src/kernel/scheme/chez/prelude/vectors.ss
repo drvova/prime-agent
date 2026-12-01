@@ -54,8 +54,14 @@
     (%chez-vector-set! (%mvec-buffer v) count value)
     (%mvec-count-set! v (+ count 1))))
 
+;; Steel's `Debug` quotes only the immutable vector, so a mutable one shows as written there.
 (%printer-extend! %mvec?
-  (lambda (v mode recur) (recur (%chez-list->vector (%mvec->list v)) mode)))
+  (lambda (v mode recur)
+    (recur (%chez-list->vector (%mvec->list v)) (if (eq? mode 'debug) 'write mode))))
+
+;; Steel's `equal?` compares a mutable vector by its elements, with either vector; as a hash
+;; key it hashes apart from an immutable one (hash.ss).
+(%equal-extend! %mvec? (lambda (v) (%chez-list->vector (%mvec->list v))) 37)
 
 (define (vector . items) (%mvec-from-list items))
 (define (mutable-vector . items) (%mvec-from-list items))

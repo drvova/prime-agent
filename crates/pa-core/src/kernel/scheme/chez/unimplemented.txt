@@ -74,45 +74,11 @@ gensym-sym ; the macro engine's own helpers, reachable in macro bodies only
 get-contract-struct ; contracts: Steel's contract system, not ported
 get-test-mode ; VM introspection, finalizers and test hooks: meaningless on Chez
 get-tls ; threads, channels and locks: a cell has one thread
-hash ; hashes, hash sets and JSON: Phase 2B
-hash->list ; hashes, hash sets and JSON: Phase 2B
-hash->vector ; hashes, hash sets and JSON: Phase 2B
-hash-clear ; hashes, hash sets and JSON: Phase 2B
-hash-code ; hashes, hash sets and JSON: Phase 2B
-hash-contains? ; hashes, hash sets and JSON: Phase 2B
-hash-empty? ; hashes, hash sets and JSON: Phase 2B
-hash-get ; hashes, hash sets and JSON: Phase 2B
-hash-insert ; hashes, hash sets and JSON: Phase 2B
-hash-keys->list ; hashes, hash sets and JSON: Phase 2B
-hash-keys->vector ; hashes, hash sets and JSON: Phase 2B
-hash-length ; hashes, hash sets and JSON: Phase 2B
-hash-ref ; hashes, hash sets and JSON: Phase 2B
-hash-remove ; hashes, hash sets and JSON: Phase 2B
-hash-try-get ; hashes, hash sets and JSON: Phase 2B
-hash-union ; hashes, hash sets and JSON: Phase 2B
-hash-values->list ; hashes, hash sets and JSON: Phase 2B
-hash-values->vector ; hashes, hash sets and JSON: Phase 2B
-hash? ; hashes, hash sets and JSON: Phase 2B
-hashof ; hashes, hash sets and JSON: Phase 2B
-hashset ; hashes, hash sets and JSON: Phase 2B
-hashset->immutable-vector ; hashes, hash sets and JSON: Phase 2B
-hashset->list ; hashes, hash sets and JSON: Phase 2B
-hashset->vector ; hashes, hash sets and JSON: Phase 2B
-hashset-clear ; hashes, hash sets and JSON: Phase 2B
-hashset-contains? ; hashes, hash sets and JSON: Phase 2B
-hashset-difference ; hashes, hash sets and JSON: Phase 2B
-hashset-insert ; hashes, hash sets and JSON: Phase 2B
-hashset-intersection ; hashes, hash sets and JSON: Phase 2B
-hashset-length ; hashes, hash sets and JSON: Phase 2B
-hashset-subset? ; hashes, hash sets and JSON: Phase 2B
-hashset-union ; hashes, hash sets and JSON: Phase 2B
+hashof ; contracts: Steel's contract system, not ported
 identifier? ; the macro engine's own helpers, reachable in macro bodies only
-into-hashmap ; hashes, hash sets and JSON: Phase 2B
-into-hashset ; hashes, hash sets and JSON: Phase 2B
 into-max ; panics in Steel 0.8.3 ("not yet implemented")
 into-min ; panics in Steel 0.8.3 ("not yet implemented")
 iter-next! ; VM introspection, finalizers and test hooks: meaningless on Chez
-list->hashset ; hashes, hash sets and JSON: Phase 2B
 list-chunks ; Steel-specific objects (arity objects, struct type descriptors, list nodes, chrono formats): not yet provided
 listof ; contracts: Steel's contract system, not ported
 local-time/now! ; Steel-specific objects (arity objects, struct type descriptors, list nodes, chrono formats): not yet provided
@@ -124,9 +90,9 @@ make-tls ; threads, channels and locks: a cell has one thread
 make-unreadable ; the macro engine's own helpers, reachable in macro bodies only
 make-will-executor ; VM introspection, finalizers and test hooks: meaningless on Chez
 make/c ; contracts: Steel's contract system, not ported
-md5-hasher ; hashes, hash sets and JSON: Phase 2B
-md5-hasher->bytes ; hashes, hash sets and JSON: Phase 2B
-md5-hasher-update! ; hashes, hash sets and JSON: Phase 2B
+md5-hasher ; MD5 digests: not yet provided
+md5-hasher->bytes ; MD5 digests: not yet provided
+md5-hasher-update! ; MD5 digests: not yet provided
 memory-address ; VM introspection, finalizers and test hooks: meaningless on Chez
 module->exports ; module system and expander entry points: need the Steel front end inside the sandbox (Phase 3)
 multi-arity? ; Steel-specific objects (arity objects, struct type descriptors, list nodes, chrono formats): not yet provided
@@ -165,11 +131,9 @@ set-Parameter-getter! ; the parameter struct internals of parameters.scm (make-p
 set-Parameter-value! ; the parameter struct internals of parameters.scm (make-parameter is Chez's)
 set-test-mode! ; VM introspection, finalizers and test hooks: meaningless on Chez
 set-tls! ; threads, channels and locks: a cell has one thread
-set? ; hashes, hash sets and JSON: Phase 2B
 span-file-id ; files and the process: closed by confinement
 std::env::args ; files and the process: closed by confinement
 steel-home-location ; files and the process: closed by confinement
-string->jsexpr ; hashes, hash sets and JSON: Phase 2B
 struct-impl ; the macro engine's own helpers, reachable in macro bodies only
 struct:Continuation ; delimited-continuation internals of stdlib.scm
 struct:Parameter ; the parameter struct internals of parameters.scm (make-parameter is Chez's)
@@ -188,7 +152,6 @@ thread::current/id ; threads, channels and locks: a cell has one thread
 top-level ; the macro engine's own helpers, reachable in macro bodies only
 transparent-keyword? ; the macro engine's own helpers, reachable in macro bodies only
 value->iterator ; VM introspection, finalizers and test hooks: meaningless on Chez
-value->jsexpr-string ; hashes, hash sets and JSON: Phase 2B
 will-register ; VM introspection, finalizers and test hooks: meaningless on Chez
 winders ; delimited-continuation internals of stdlib.scm
 with-finalizer ; VM introspection, finalizers and test hooks: meaningless on Chez

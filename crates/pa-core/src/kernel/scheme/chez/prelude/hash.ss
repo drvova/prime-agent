@@ -16,8 +16,17 @@
 ;; `(%hash-set map key value)`, `%empty-hash`, and `(%define-builtin (name param ...) body ...)`
 ;; for a builtin that fails a wrong argument count as Steel's natives do.
 ;;
-;; `equal?` becomes Steel's here. Chez's own builtins that compare with equality (`member`,
-;; `assoc`) keep Chez's, which compares a hash by identity.
+;; `equal?` becomes Steel's here, so every later file that calls `equal?` (lists.ss's `member`,
+;; `assoc`, `list-contains`) compares as Steel does; Chez's own builtins that compare with
+;; equality keep Chez's, which compares a hash by identity.
+;;
+;; Steel compares a struct, a vector, a hash, a set and a box by content. A struct (define.ss)
+;; is known here. A value type a later file defines registers how it compares with
+;; `(%equal-extend! predicate view tag)`, as types register with the printer: a value
+;; `predicate` accepts is `equal?` to whatever `(view value)` is equal to, and hashes as its
+;; view mixed with `tag` (vectors.ss's mutable vector: its elements as a Chez vector, so it is
+;; equal to the immutable vector of the same elements, while the two hash apart as Steel's
+;; value kinds do, and neither finds the other as a key).
 
 (define %chez-equal? equal?)
 
@@ -54,6 +63,15 @@
 ;; ---------------------------------------------------------------------------------------------
 ;; Steel's equality and a hash that agrees with it.
 
+(define %equal-extensions '())
+
+(define (%equal-extend! predicate view tag)
+  (set! %equal-extensions (append %equal-extensions (list (list predicate view tag)))))
+
+;; The registration whose predicate accepts `value`, or #f.
+(define (%equal-extension value)
+  (find (lambda (extension) ((car extension) value)) %equal-extensions))
+
 (define (%steel-equal? a b)
   (cond
     [(and (flonum? a) (flonum? b)) (= a b)]
@@ -78,6 +96,15 @@
                    (%hash-entries a)))]
     [(and (%hashset? a) (%hashset? b)) (%steel-equal? (%hashset-map a) (%hashset-map b))]
     [(and (box? a) (box? b)) (%steel-equal? (unbox a) (unbox b))]
+    ;; Two structs of one type, field by field (a mutable struct's boxes by their contents).
+    [(and (%struct? a) (%struct? b))
+     (and (eq? (%struct-type a) (%struct-type b))
+          (%steel-equal? (%struct-values a) (%struct-values b)))]
+    [(%equal-extension a)
+     => (lambda (extension)
+          (let ([other (%equal-extension b)])
+            (%steel-equal? ((cadr extension) a) (if other ((cadr other) b) b))))]
+    [(%equal-extension b) => (lambda (extension) (%steel-equal? a ((cadr extension) b)))]
     [else (%chez-equal? a b)]))
 
 (define equal? %steel-equal?)
@@ -111,6 +138,11 @@
                 23 (%hash-entries value))]
     [(%hashset? value) (%hash-mix 29 (%key-hash (%hashset-map value)))]
     [(box? value) (%hash-mix 31 (%key-hash (unbox value)))]
+    [(%struct? value)
+     (%hash-mix (symbol-hash (%struct-type-name (%struct-type value)))
+                (%key-hash (%struct-values value)))]
+    [(%equal-extension value)
+     => (lambda (extension) (%hash-mix (caddr extension) (%key-hash ((cadr extension) value))))]
     [else (bitwise-and (equal-hash value) %hash-mask)]))
 
 ;; ---------------------------------------------------------------------------------------------
@@ -258,9 +290,8 @@
                        (- (%hashmap-count table) 1))
         table)))
 
-;; Steel's `Debug` of a hash's key or value: a symbol or list quoted. (Steel quotes an
-;; immutable vector too, but `vector` makes a mutable one, which it does not; a Chez vector
-;; shows as the mutable one.)
+;; Steel's `Debug` of a hash's key or value: a symbol, list or immutable vector quoted, a
+;; mutable vector not (print.ss, vectors.ss).
 (define (%hash-debug value recur)
   (recur value 'debug))
 

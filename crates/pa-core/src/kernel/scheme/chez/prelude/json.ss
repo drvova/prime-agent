@@ -14,14 +14,17 @@
 ;; Writing.
 
 ;; The kernel's gate (`Check::Data`): its texts, and the depth it counts. A list (the empty one
-;; too), pair, hash or set is a level. A vector is not: `vector` makes Steel's mutable vector,
-;; which the gate passes over and JSON cannot carry.
+;; too), pair, immutable vector, hash or set is a level, and an immutable vector (a Chez vector,
+;; vectors.ss) is written as an array. A mutable vector (`vector`, vectors.ss's `%mvec`) is not:
+;; the gate passes over it and JSON cannot carry it. `vector?` here is still Chez's, which
+;; answers only for the immutable one.
 (define %json-depth 128)
 
 (define (%json-container-items value)
   (cond
     [(list? value) value]
     [(pair? value) (list (car value) (cdr value))]
+    [(vector? value) (vector->list value)]
     [(%hash? value)
      (fold-right (lambda (entry acc) (cons (%hentry-key entry) (cons (%hentry-value entry) acc)))
                  '() (%hash-entries value))]
@@ -38,7 +41,7 @@
 (define (%json-holds-non-finite? value)
   (cond
     [(flonum? value) (or (nan? value) (infinite? value))]
-    [(or (list? value) (%hash? value) (%hashset? value))
+    [(or (list? value) (vector? value) (%hash? value) (%hashset? value))
      (exists %json-holds-non-finite? (%json-container-items value))]
     [else #f]))
 
@@ -146,7 +149,7 @@
     [(string? value) (%json-write-string value port)]
     [(symbol? value) (%json-write-string (symbol->string value) port)]
     [(%void? value) (put-string port "null")]
-    [(or (list? value) (%hashset? value))
+    [(or (list? value) (vector? value) (%hashset? value))
      (put-char port #\[)
      (let loop ([items (%json-container-items value)] [first #t])
        (unless (null? items)
