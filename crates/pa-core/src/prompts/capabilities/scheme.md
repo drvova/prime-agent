@@ -1,12 +1,12 @@
 # scheme: the kernel, its language, and this reference
 
-The kernel is one Scheme engine per session, speaking Steel's dialect (mostly R5RS): Chez Scheme by default, Steel itself where Chez is not available. Both read, run and print a cell the same way; where they differ this reference says so. It is not Python: there are no Python packages, no `import`, no `await`. Every call blocks its cell until it returns.
+The kernel is one Chez Scheme engine per session, speaking Steel's dialect (mostly R5RS). It is not Python: there are no Python packages, no `import`, no `await`. Every call blocks its cell until it returns.
 
 Cells and values
 
 - A cell is the forms of one `eval` call, evaluated in order. Top-level `define`s persist for the session, across compaction too; they are lost only when the kernel restarts.
 - A cell that was running when its session crashed or the daemon stopped is never run again: its result says its outcome is unknown and what is known of it. Check its effects before you run it again.
-- A `define` of a name that already exists replaces it. On Chez every caller then sees the new one, functions defined in earlier cells included, and `(set! helper ...)` does the same; on Steel an earlier `(define (caller) (helper))` keeps the `helper` it was compiled against. Where it matters, define the callers again too, or keep what is meant to change in a box, which every reader sees on both: `(define handler (box f))`, `((unbox handler) x)`, `(set-box! handler g)`. Define a name once per cell: Steel refuses a cell that defines one twice.
+- A `define` of a name that already exists replaces it: every caller then sees the new one, functions defined in earlier cells included, and `(set! helper ...)` does the same. Within one cell, the later of two definitions of a name wins.
 - The cell's result is the value of its last form, printed as data: a string in quotes with escapes, a hash as `#<hashmap {...}>`. Print with `(displayln x ...)` or `(display x)` to read text as it is: `(displayln (hash-ref (fs-read "a.rs") 'text))`.
 - Numbers: `(/ 7 2)` is the exact `7/2`; use `quotient`, `exact->inexact`, `(exact (round x))`.
 - `void` is a value, not a function: write `void`, test with `(void? x)`. A JSON null from a host reply is `void` or `#f`.

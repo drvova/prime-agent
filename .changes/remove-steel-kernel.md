@@ -1,0 +1,1 @@
+- The Scheme kernel now runs on Chez Scheme on every platform, macOS included, and the Steel engine is gone; a settings file that still sets `"kernelBackend"` keeps loading, the setting is ignored, and the log says so once.

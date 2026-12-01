@@ -136,9 +136,9 @@ file fails the release until the clarification is reviewed again.
 
 ## Non-goals
 
-- No reader: cells are plain Chez source text read by Chez's reader. The Steel-compatible
-  reader, printing and error shapes, keyword arguments and the kernel's functions belong to
-  the kernel's later phases (pa-core).
+- No reader: cells are plain Chez source text read by Chez's reader. The reader of Steel's
+  dialect, its printing and error shapes, keyword arguments and the kernel's functions belong
+  to pa-core's front end (`kernel::scheme::chez`).
 - No session, kernel or wire knowledge; no policy about which names a sandbox gets (the
   embedder passes the whitelist).
 - No per-session memory accounting: Chez counts allocation for the whole process, so the cap
