@@ -564,6 +564,8 @@ pub(crate) struct SessionUi {
     /// when it lands on the same row without a drag between.
     pub(crate) pressed_click: Option<PressedClick>,
     click_adoption_emitted: bool,
+    /// Full-screen image viewer opens this run (`tui inline images rendered`).
+    pub(crate) image_viewer_opens: u64,
     /// The run's todo-tray and question-panel adoption counts (`tui todos and questions`).
     pub(crate) todo_question_counts: crate::interactive::TodoQuestionCounts,
 }
