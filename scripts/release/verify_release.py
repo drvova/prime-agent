@@ -32,6 +32,7 @@ from pathlib import Path
 # The bundled-catalog gate (same release-scripts directory).
 from bundle_catalog import validate_bundled_catalog_dir
 from native_compat import validate_compatibility_archive
+from windows_runtime import is_vc_runtime
 # The release platform alias the archive name carries (TS parity; the update
 # flow's channel manifest requires alias-named archives).
 from assemble_artifacts import (
@@ -129,6 +130,12 @@ def main() -> int:
     # 1. Deterministic tarball shape: exact top-level payload, no link entries.
     with tarfile.open(archive) as tar:
         members = tar.getmembers()
+        # The Windows archive also carries the Visual C++ runtime DLLs its
+        # binary imports (assemble_artifacts.py stages them from its imports).
+        if binary_name == "prime-agent.exe":
+            expected_top_level |= {
+                name for name in top_level_members(tar) if is_vc_runtime(name)
+            }
         if top_level_members(tar) != expected_top_level:
             fail(
                 f"tarball top-level entries {sorted(top_level_members(tar))} "

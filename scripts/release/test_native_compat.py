@@ -19,6 +19,7 @@ from assemble_artifacts import (
     write_third_party_notices,
 )
 from native_compat import validate_compatibility_archive
+from test_windows_runtime import synthetic_pe
 
 
 class NativeCompatibilityTests(unittest.TestCase):
@@ -35,12 +36,13 @@ class NativeCompatibilityTests(unittest.TestCase):
         self.binary.write_text("#!/bin/sh\nprintf '1.0.0\\n'\n")
         self.binary.chmod(0o755)
 
-    def assemble(self, target="aarch64-apple-darwin", stamp=None):
+    def assemble(self, target="aarch64-apple-darwin", stamp=None, vc_redist_dir=None):
         staging = self.root / "stage"
         staging.mkdir()
         args = argparse.Namespace(
             repo_root=self.root, target=target, binary=self.binary,
             catalog_assets=self.root, version="1.0.0", sha="a" * 40,
+            vc_redist_dir=vc_redist_dir,
         )
         # Catalog validation has its own integration suite and the notices need
         # a Cargo workspace; this test exercises packaging with a minimal
@@ -82,10 +84,24 @@ class NativeCompatibilityTests(unittest.TestCase):
             validate_compatibility_archive(archive)
 
     def test_windows_retains_common_metadata_without_posix_legacy_assets(self):
-        staging, archive, _ = self.assemble(target="x86_64-pc-windows-msvc")
+        # The /MD build imports the VC runtime: the DLL ships beside the
+        # binary, in the archive, and the notices name it.
+        self.binary.write_bytes(synthetic_pe(["KERNEL32.dll", "VCRUNTIME140.dll"]))
+        redist = self.root / "Microsoft.VC143.CRT"
+        redist.mkdir()
+        (redist / "vcruntime140.dll").write_bytes(synthetic_pe(["KERNEL32.dll"]))
+        (redist / "msvcp140.dll").write_bytes(synthetic_pe(["VCRUNTIME140.dll"]))
+        staging, archive, facts = self.assemble(
+            target="x86_64-pc-windows-msvc", vc_redist_dir=redist)
         validate_compatibility_archive(archive)
         self.assertTrue((staging / "prime-agent.exe").is_file())
         self.assertFalse((staging / "photon_rs_bg.wasm").exists())
+        with tarfile.open(archive) as tar:
+            dlls = sorted(name for name in tar.getnames() if name.endswith(".dll"))
+        self.assertEqual(dlls, ["vcruntime140.dll"])
+        self.assertIn("vcruntime140.dll", facts["payload"])
+        self.assertIn("  vcruntime140.dll\n",
+                      (staging / "THIRD-PARTY-NOTICES.txt").read_text())
 
     def test_promotion_validates_native_archives_beside_source_distribution(self):
         _, archive, _ = self.assemble()

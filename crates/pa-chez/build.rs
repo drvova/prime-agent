@@ -163,8 +163,10 @@ fn plan_for(target: &str, host: &str) -> Plan {
         // `/exe` builds the kernel as a static library (`boot/<m>/csv<ver>.lib`, compiled with
         // `SCHEME_STATIC`), `/only` builds just that, the executable and the boot files, and
         // `/as-is` skips the submodule update (the vendored tree is not a git checkout). The C
-        // runtime follows the Rust target's: with `+crt-static` (the release's Windows build)
-        // the kernel, zlib and LZ4 are `/MT`, otherwise `/MD`, so a link never mixes the two.
+        // runtime follows the Rust target's: with `+crt-static` (fork-release.yml's Windows
+        // build) the kernel, zlib and LZ4 are `/MT`, otherwise `/MD` (dev builds and the
+        // release, which ships the VC runtime DLLs beside the binary), so a link never mixes
+        // the two.
         let static_crt = env::var("CARGO_CFG_TARGET_FEATURE")
             .is_ok_and(|features| features.split(',').any(|feature| feature == "crt-static"));
         let runtime = if static_crt { "/MT" } else { "/MD" };

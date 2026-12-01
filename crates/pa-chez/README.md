@@ -82,12 +82,13 @@ Targets and their build routes:
 | `aarch64-apple-darwin` | `tarm64osx` | `configure` + `make` (native), `--cross CFLAGS+=-arch arm64` (cross) | unverified | `chez-targets` on macos-15, native | no |
 | `x86_64-apple-darwin` | `ta6osx` | `configure` + `make` (native), `--cross CFLAGS+=-arch x86_64` (cross) | unverified | `chez-targets` on macos-15 (arm64): cross-built, tests run under Rosetta 2 | no |
 | `x86_64-pc-windows-gnu` | `ta6nt` | `configure --cross --toolprefix=x86_64-w64-mingw32-` + `make` | unverified | not built: `windows-cross` type-checks with `PA_CHEZ_CHECK_ONLY=1` | no |
-| `x86_64-pc-windows-msvc` | `ta6nt` | `build.bat ta6nt /exe /MD /only /as-is` (`/MT` under `+crt-static`) | verified | `chez-targets` on windows-2022, twice: `/MD`, and the release's `+crt-static` `/MT` build, which also links `prime-agent` | yes |
+| `x86_64-pc-windows-msvc` | `ta6nt` | `build.bat ta6nt /exe /MD /only /as-is` (`/MT` under `+crt-static`) | verified | `chez-targets` on windows-2022, twice: `/MD` (the release's build), which links `prime-agent` and starts it with its VC runtime DLLs beside it in a container that has no VC runtime, and `+crt-static` `/MT` (fork-release.yml's build), which also links `prime-agent` | yes |
 
 `chez-targets` is the job in `.github/workflows/ci.yml` that builds the route's Chez and runs
 `cargo test -p pa-chez` and `cargo test -p pa-core --features chez --lib -- kernel::scheme` on
-the target; its second Windows leg does so with the release's RUSTFLAGS
-(`-C target-feature=+crt-static`) and links and starts `prime-agent`. `chez-release-linux` builds
+the target; both Windows legs also link and start `prime-agent`, the second with RUSTFLAGS
+`-C target-feature=+crt-static` (fork-release.yml's static build), the first, the release's
+`/MD` build, with release.yml's stock-machine gate (`scripts/release/windows_runtime.py`). `chez-release-linux` builds
 both Linux targets inside the release's Ubuntu 22.04 container, runs pa-chez's tests there, and
 links `prime-agent`, which must hold Chez's kernel, start, and pass the release's GLIBC_2.35
 symbol gate. The test shards run pa-core's unit tests without the `chez` feature (`-p pa-core`
