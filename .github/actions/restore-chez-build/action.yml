@@ -10,8 +10,10 @@ inputs:
   baseline:
     description: >-
       The C library baseline the build links against when it is not the runner's own (the
-      release container's `glibc235`), so a build for one baseline never restores another's: a
-      Chez kernel compiled against a newer glibc's headers can need symbols the baseline lacks.
+      release container's `glibc235`, or `crt-static` for an MSVC build with the static C
+      runtime), so a build for one baseline never restores another's: a Chez kernel compiled
+      against a newer glibc's headers can need symbols the baseline lacks, and an MSVC build's
+      `/MD` and `/MT` objects cannot link together.
     default: ''
 outputs:
   cache-hit:

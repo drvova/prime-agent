@@ -571,7 +571,18 @@ jobs:
   #                    (`configure --cross`, the boot files made through a
   #                    host build of boot/pb); the tests run under Rosetta 2,
   #                    the runtime the release's x64 livecheck boots it on.
-  #   x86_64 Windows - MSVC on the release's windows-2022 (build.bat).
+  #   x86_64 Windows - MSVC on the release's windows-2022 (build.bat), twice:
+  #                    with the dynamic C runtime (`/MD`, what a dev build
+  #                    links), and with the release build's RUSTFLAGS
+  #                    `-C target-feature=+crt-static` (release.yml
+  #                    build-windows), which pa-chez's build script maps to
+  #                    Chez's `/MT` build and its `mts` zlib and LZ4. The
+  #                    static leg also links and starts `prime-agent` with
+  #                    the `chez` feature.
+  #
+  # The Linux legs build on the runner's own glibc; the release builds Linux
+  # inside the Ubuntu 22.04 container under a GLIBC_2.35 symbol gate, which
+  # the chez-release-linux job below holds a Chez-linked binary to.
   #
   # NOT A REQUIRED CHECK while the targets are unproven: the job has its own
   # name (branch protection requires checks by name, and none names this
@@ -583,9 +594,9 @@ jobs:
   # PR waves run it only when the changes job's selection includes pa-core
   # (a change to pa-chez selects pa-core as its reverse dependent; the full
   # selection is empty): a PR that cannot change either crate's tests skips
-  # the four runners. Push and merge-queue waves always run it.
+  # its runners. Push and merge-queue waves always run it.
   chez-targets:
-    name: chez kernel (${{ matrix.target }})
+    name: chez kernel (${{ matrix.target }}${{ matrix.crt-static && ', +crt-static' || '' }})
     needs: [trust, changes]
     if: needs.trust.result == 'success' && needs.trust.outputs.allowed == 'true' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && (needs.changes.outputs.crates == '' || contains(format(',{0},', needs.changes.outputs.crates), ',pa-core,'))
     runs-on: ${{ matrix.runs-on }}
@@ -605,6 +616,9 @@ jobs:
             runs-on: macos-15
           - target: x86_64-pc-windows-msvc
             runs-on: windows-2022
+          - target: x86_64-pc-windows-msvc
+            runs-on: windows-2022
+            crt-static: true
     defaults:
       run:
         shell: bash
@@ -615,19 +629,29 @@ jobs:
       - uses: dtolnay/rust-toolchain@d5e4d57b030548f435d0befec15ff413a2c60eff # 1.100.0 action pin; the SHA selects the toolchain
         with:
           targets: ${{ matrix.target }}
+      # The release's Windows build (release.yml build-windows) sets RUSTFLAGS
+      # `-C target-feature=+crt-static` on its build step; this leg sets the
+      # same RUSTFLAGS for every cargo step, before the caches are keyed.
+      - name: Link the static C runtime, as the release's Windows build does
+        if: matrix.crt-static
+        run: echo "RUSTFLAGS=-C target-feature=+crt-static" >> "${GITHUB_ENV}"
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
-          key: chez-${{ matrix.target }}
+          key: chez-${{ matrix.target }}${{ matrix.crt-static && '-crt-static' || '' }}
           # The push wave writes the entry, PR and queue legs restore it (the
           # test-shard rule: PR-ref entries evict the release-build caches).
           save-if: ${{ github.event_name == 'push' }}
       # pa-chez's build script builds Chez Scheme into this cache when the
-      # entry is missing; the push wave saves it below.
+      # entry is missing; the push wave saves it below. The static leg's
+      # `/MT` build has its own key, so neither leg's entry hides the other's
+      # (the build script names its entries by their build.bat arguments, but
+      # one Actions cache key holds one directory).
       - name: Restore the Chez Scheme build (pa-chez)
         id: chez
         uses: ./.github/actions/restore-chez-build
         with:
           target: ${{ matrix.target }}
+          baseline: ${{ matrix.crt-static && 'crt-static' || '' }}
       - name: Ensure Rosetta 2 (the x86_64 tests run under it)
         if: matrix.target == 'x86_64-apple-darwin'
         run: /usr/bin/arch -x86_64 /usr/bin/true || sudo softwareupdate --install-rosetta --agree-to-license
@@ -635,8 +659,138 @@ jobs:
         run: cargo test --locked --target ${{ matrix.target }} -p pa-chez
       - name: Test the kernel with the chez feature (pa-core kernel::scheme)
         run: cargo test --locked --target ${{ matrix.target }} -p pa-core --features chez --lib -- kernel::scheme
+      # The release links `prime-agent` against the static C runtime: a
+      # `/MD` object anywhere in the link (Chez's kernel, zlib, LZ4, the
+      # shim) fails it with a RuntimeLibrary mismatch.
+      - name: Build prime-agent with the chez feature
+        if: matrix.crt-static
+        run: cargo build --locked --target ${{ matrix.target }} -p pa-cli --bin prime-agent --features pa-core/chez
+      - name: "Livecheck: prime-agent --version starts"
+        if: matrix.crt-static
+        run: |
+          set -euo pipefail
+          "target/${{ matrix.target }}/debug/prime-agent.exe" --version
       # A leg whose tests fail still saves a Chez build that finished, so a
       # rerun does not rebuild it; a leg whose Chez build failed has none.
+      - name: Find a finished Chez Scheme build to save
+        id: chez-built
+        if: always() && github.event_name == 'push' && steps.chez.outputs.cache-hit != 'true'
+        env:
+          CACHE: ${{ steps.chez.outputs.path }}
+        run: |
+          set -euo pipefail
+          if [ -d "${CACHE}" ] && find "${CACHE}" -maxdepth 1 -name 'chez-*' ! -name '*.tmp-*' | grep -q .; then
+            echo "present=true" >> "${GITHUB_OUTPUT}"
+          fi
+      - name: Save the Chez Scheme build (pa-chez)
+        if: always() && steps.chez-built.outputs.present == 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ steps.chez.outputs.path }}
+          key: ${{ steps.chez.outputs.key }}
+
+  # The Chez Scheme kernel in the release's Linux build configuration: the
+  # chez-targets Linux legs build Chez against the runner's glibc, but the
+  # release (and continuous) build-gnu jobs build inside the digest-pinned
+  # Ubuntu 22.04 container and refuse a binary that needs a symbol above
+  # GLIBC_2.35. This job builds in that container (the release's image,
+  # prerequisites and toolchain pin), runs pa-chez's tests there, and links
+  # `prime-agent` with the `chez` feature: the binary must hold Chez's kernel
+  # (`Sscheme_init`), start, and pass the release's GLIBC baseline gate, so
+  # Chez's objects compiled against 22.04's headers are proven to need
+  # nothing newer. A debug link imports a superset of the release link's
+  # symbols (thin LTO only drops code), so the gate here is no weaker.
+  #
+  # Not a required check, for the reasons chez-targets gives, and run on the
+  # same waves.
+  chez-release-linux:
+    name: chez kernel (${{ matrix.target }}, release container)
+    needs: [trust, changes]
+    if: needs.trust.result == 'success' && needs.trust.outputs.allowed == 'true' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && (needs.changes.outputs.crates == '' || contains(format(',{0},', needs.changes.outputs.crates), ',pa-core,'))
+    runs-on: ${{ matrix.runs-on }}
+    # release.yml build-gnu's image, pinned to the same multi-arch index
+    # digest (one reviewed image for both arches).
+    container:
+      image: mirror.gcr.io/library/ubuntu@sha256:b8b6ee6aa931ecd9d0d952abc34dc0e5f7c6a30c6bb71b079fe399fde0329c02
+    # Container jobs run `run:` steps with the image's /bin/sh (dash on
+    # ubuntu:22.04), which rejects `set -o pipefail`; pin the steps to bash.
+    defaults:
+      run:
+        shell: bash
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            runs-on: ubuntu-24.04
+          - target: aarch64-unknown-linux-gnu
+            runs-on: ubuntu-24.04-arm
+    steps:
+      # The release's prerequisites for the minimal base image (git before
+      # checkout so clones do not fall back to the REST-API download path).
+      - name: Install build prerequisites (Ubuntu 22.04 container)
+        run: |
+          set -euo pipefail
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential curl ca-certificates python3 git binutils
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d5e4d57b030548f435d0befec15ff413a2c60eff # 1.100.0 action pin; the SHA selects the toolchain
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          # The glibc235 marker keeps this container's target/ tree apart
+          # from the runner-glibc legs' (cargo fingerprints do not encode the
+          # host libc).
+          key: chez-${{ matrix.target }}-glibc235
+          save-if: ${{ github.event_name == 'push' }}
+      # The release's own cache entry: the same target and glibc235 baseline,
+      # so a Chez build this job saves is the one the release would restore.
+      - name: Restore the Chez Scheme build (pa-chez)
+        id: chez
+        uses: ./.github/actions/restore-chez-build
+        with:
+          target: ${{ matrix.target }}
+          baseline: glibc235
+      - name: Test pa-chez
+        run: cargo test --locked --target ${{ matrix.target }} -p pa-chez
+      - name: Build prime-agent with the chez feature
+        run: cargo build --locked --target ${{ matrix.target }} -p pa-cli --bin prime-agent --features pa-core/chez
+      - name: The binary links Chez Scheme
+        run: |
+          set -euo pipefail
+          bin="target/${{ matrix.target }}/debug/prime-agent"
+          # grep reads nm's whole output (no -q): under pipefail, a grep that
+          # exits at the first match fails the pipeline with nm's SIGPIPE.
+          if ! nm "${bin}" | grep -w Sscheme_init >/dev/null; then
+            echo "::error::${bin} does not link Chez Scheme (no Sscheme_init symbol)"
+            exit 1
+          fi
+      - name: "Livecheck: prime-agent --version starts on Ubuntu 22.04"
+        run: |
+          set -euo pipefail
+          "target/${{ matrix.target }}/debug/prime-agent" --version
+      # release.yml build-gnu's gate, on the Chez-linked binary.
+      - name: "GLIBC baseline gate: no symbols above GLIBC_2.35 (Ubuntu 22.04)"
+        run: |
+          set -euo pipefail
+          bin="target/${{ matrix.target }}/debug/prime-agent"
+          syms="$(objdump -T "${bin}" | grep -o 'GLIBC_[0-9.]*' || true)"
+          if [ -z "${syms}" ]; then
+            echo "::error::could not inspect ${bin} with objdump (no GLIBC symbols found) - refusing to pass the gate without evidence"
+            exit 1
+          fi
+          max_glibc="$(printf '%s\n' "${syms}" | sort -Vu | tail -1)"
+          echo "highest GLIBC symbol required: ${max_glibc}"
+          top="$(printf '%s\nGLIBC_2.35\n' "${max_glibc}" | sort -Vu | tail -1)"
+          if [ "${top}" != "GLIBC_2.35" ]; then
+            echo "::error::binary requires ${max_glibc}, above the GLIBC_2.35 (Ubuntu 22.04) release baseline"
+            exit 1
+          fi
       - name: Find a finished Chez Scheme build to save
         id: chez-built
         if: always() && github.event_name == 'push' && steps.chez.outputs.cache-hit != 'true'
