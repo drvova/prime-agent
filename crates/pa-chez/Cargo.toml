@@ -2,7 +2,10 @@
 name = "pa-chez"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+# The crate's own code is the workspace's MIT; what its build compiles in and links is not:
+# Chez Scheme (Apache-2.0, with its NOTICE), the Nanopass framework in Chez's boot files (MIT),
+# zlib (Zlib) and the LZ4 library (BSD-2-Clause). README.md "Licenses" names each file.
+license = "MIT AND Apache-2.0 AND Zlib AND BSD-2-Clause"
 description = "Chez Scheme embedded in-process: boot, thread activation, sandboxes, cells, host functions."
 # One copy of Chez per process: cargo refuses a second crate that links it.
 links = "chez"

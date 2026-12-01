@@ -74,6 +74,27 @@ Targets and their build routes:
 | `x86_64-pc-windows-gnu` | `ta6nt` | `configure --cross --toolprefix=x86_64-w64-mingw32-` + `make` | unverified |
 | `x86_64-pc-windows-msvc` | `ta6nt` | `build.bat ta6nt /exe /MD /only /as-is` | unverified |
 
+## Licenses
+
+What the build compiles into the crate's library and its embedded boot files, with the license
+texts the vendored tree keeps for each (`vendor/chez-scheme/UPSTREAM.md` has the full table):
+
+| Component | Where it ends up | License | Text |
+| --- | --- | --- | --- |
+| Chez Scheme 10.4.1 | `libkernel.a`, `petite.boot`, `scheme.boot` | Apache-2.0 | `vendor/chez-scheme/LICENSE`, and the attributions of `vendor/chez-scheme/NOTICE` |
+| Nanopass framework | the compiler in `scheme.boot` | MIT | `vendor/chez-scheme/nanopass/Copyright` |
+| zlib 1.3.2 | `libz.a`, linked into the kernel | Zlib | `vendor/chez-scheme/zlib/LICENSE` |
+| LZ4 1.10 library | `liblz4.a`, linked into the kernel | BSD-2-Clause | `vendor/chez-scheme/lz4/lib/LICENSE` |
+
+The crate's `license` field says so (`MIT AND Apache-2.0 AND Zlib AND BSD-2-Clause`), so
+`cargo deny check licenses` holds it to `deny.toml`'s allowlist like any other crate. Zuo,
+which runs the build, and stex are not compiled in. The release archives' third-party notices
+(`scripts/release/assemble_artifacts.py`, cargo-about over the shipped binary's crates) do not
+include this crate while the shipped binary does not link it (pa-core's `chez` feature is
+off); the build that ships it gives cargo-about these files for pa-chez, `NOTICE` included,
+which Apache-2.0 asks to travel with the binary. Chez's `NOTICE` also names the Unicode data
+files its character tables are derived from; their license text is not in the vendored tree.
+
 ## Non-goals
 
 - No reader: cells are plain Chez source text read by Chez's reader. The Steel-compatible
