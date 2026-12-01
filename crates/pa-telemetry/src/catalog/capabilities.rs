@@ -50,6 +50,7 @@ pub const CAPABILITY_EVENTS_AFTER_SESSION_END: &[&EventRule] = &[
     &core::AGENT_RLM_DELEGATION_DEPTH,
     &resource_reload_settings::AGENT_REPL_RELOAD,
     &mcp_session::AGENT_KERNEL_LOGIN_AND_RECALL,
+    &mcp_session::AGENT_MCP_CALLS,
     &notify_model::AGENT_REPL_NOTIFY,
     &decision::AGENT_REPL_DECIDE,
     &cells::AGENT_REPL_BACKGROUND_CELLS,

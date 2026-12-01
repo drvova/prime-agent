@@ -82,6 +82,7 @@ pub(crate) const HOST_REQUESTS: &[(&str, CallClass)] = &[
     ("goal.get", CallClass::Privileged),
     ("hypotheses.record", CallClass::Privileged),
     ("mcp.begin_login", CallClass::Privileged),
+    ("mcp.called", CallClass::KernelReport),
     ("mcp.config", CallClass::Privileged),
     ("mcp.list_connections", CallClass::Privileged),
     ("mcp.list_plugins", CallClass::Privileged),

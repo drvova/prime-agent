@@ -59,17 +59,21 @@ pub enum StateFile {
     /// The agent dir's `learned-context-windows.json`
     /// (`models::learned_window`).
     LearnedContextWindows,
+    /// The agent dir's `mcp-tool-catalog.json`: each MCP server's last tool list
+    /// (`kernel::scheme::mcp` namespaces).
+    McpToolCatalog,
 }
 
 impl StateFile {
     /// Every kind.
-    const ALL: [StateFile; 6] = [
+    const ALL: [StateFile; 7] = [
         StateFile::ScheduledJobs,
         StateFile::HarnessState,
         StateFile::ReuseLedger,
         StateFile::EventBus,
         StateFile::CrashLog,
         StateFile::LearnedContextWindows,
+        StateFile::McpToolCatalog,
     ];
 
     /// What its partitions' scopes start with.
@@ -81,6 +85,7 @@ impl StateFile {
             StateFile::EventBus => "event-bus:",
             StateFile::CrashLog => "crashes:",
             StateFile::LearnedContextWindows => "context-windows:",
+            StateFile::McpToolCatalog => "mcp-catalog:",
         }
     }
 

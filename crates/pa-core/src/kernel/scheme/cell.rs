@@ -1115,6 +1115,8 @@ pub(super) async fn execute(
             );
             // A cell that names a skill's function uses the skill.
             running.skills.note_cell(&code);
+            // A server listed or opened since the last cell has its namespace.
+            running.mcp_namespaces.apply(engine);
             let outcome = if run.0.signal.is_cancelled() {
                 Err("the cell was stopped before it started".to_string())
             } else if code.len() > super::limits::SOURCE_BYTES {

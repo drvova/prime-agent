@@ -509,6 +509,9 @@ struct SessionEngine {
     factory: factory::Executor,
     /// The session's skill sources, loaded again after a reload.
     skills: skills::SkillLoader,
+    /// The session's MCP namespaces, whose waiting changes load before each
+    /// cell.
+    mcp_namespaces: Arc<mcp::Namespaces>,
 }
 
 /// A session's running Scheme kernel.
@@ -894,6 +897,7 @@ struct BuildInputs {
 
 /// A session's kernel as [`build`] leaves it, before it is a session.
 struct Built {
+    mcp_namespaces: Arc<mcp::Namespaces>,
     cell: native::CellSignal,
     cells: Arc<cell::Cells>,
     jobs: native::BashJobs,
@@ -911,6 +915,7 @@ impl Built {
             jobs: self.jobs,
             factory: self.factory,
             skills: self.skills,
+            mcp_namespaces: self.mcp_namespaces,
         })
     }
 }
@@ -998,6 +1003,7 @@ fn build(engine: &mut dyn engine::KernelEngine, inputs: BuildInputs) -> anyhow::
         &environment,
         refusals.clone(),
     )?;
+    let mcp_namespaces = mcp.namespaces();
     mcp::register(engine, mcp, Arc::clone(&cell), refusals, admission)?;
     rizin::register(engine, rizin, Arc::clone(&cell), admission)?;
     factory::load(engine)?;
@@ -1007,6 +1013,7 @@ fn build(engine: &mut dyn engine::KernelEngine, inputs: BuildInputs) -> anyhow::
         .load(SESSION_INFO)
         .map_err(|error| anyhow!("session-info failed to load: {error}"))?;
     Ok(Built {
+        mcp_namespaces,
         cell,
         cells,
         jobs,

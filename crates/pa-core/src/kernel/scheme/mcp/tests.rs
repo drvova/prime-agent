@@ -369,6 +369,117 @@ async fn an_argument_a_tools_schema_does_not_declare_is_refused_before_the_call_
 
 #[cfg(unix)]
 on_each_engine! {
+/// A server's namespace: defined once a connection lists its tools, it calls
+/// them as `mcp-call` does and refuses an option the schema does not declare
+/// before anything is sent; the catalog keeps it for the next kernel, which
+/// calls it before opening the server; and a server the host no longer
+/// declares has its functions retired on `mcp-reload`.
+async fn a_servers_tools_are_functions_kept_across_kernels_and_retired_when_it_goes(engine) {
+    let fixture = StdioFixture::new();
+    let agent_dir = tempfile::tempdir().unwrap();
+    let config = fixture.config("files", &json!({}), &[]);
+    let kernel = SchemeKernelProvisioner::new_on(engine, configured(json!({"files": config})), "/")
+        .with_agent_dir(agent_dir.path())
+        .ensure(None, None)
+        .await
+        .unwrap();
+    let first = values(
+        kernel.as_ref(),
+        &[
+            r#"(length (mcp-list "files"))"#,
+            r#"(files/echo #:message "hi")"#,
+            r#"(equal? (files/echo #:message "x") (mcp-call "files" "echo" (hash 'message "x")))"#,
+            r#"(files/echo (hash 'message "from the hash"))"#,
+            r#"(files/echo #:mesage "x")"#,
+        ],
+    )
+    .await;
+    let calls: Vec<String> = fixture
+        .log("files")
+        .into_iter()
+        .filter(|line| line.starts_with("call "))
+        .collect();
+    // The catalog is written off the call's path: the next kernel starts once it holds the
+    // server.
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !crate::kernel::scheme::mcp::catalog::read(agent_dir.path()).contains_key("files") {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the catalog keeps the server");
+    let kept = SchemeKernelProvisioner::new_on(engine, configured(json!({"files": config})), "/")
+        .with_agent_dir(agent_dir.path())
+        .ensure(None, None)
+        .await
+        .unwrap();
+    let second = values(kept.as_ref(), &[r#"(files/echo #:message "again")"#]).await;
+    let gone = SchemeKernelProvisioner::new_on(engine, configured(json!({})), "/")
+        .with_agent_dir(agent_dir.path())
+        .ensure(None, None)
+        .await
+        .unwrap();
+    let retired = values(
+        gone.as_ref(),
+        &["(procedure? files/echo)", "(mcp-reload)", r#"(files/echo #:message "x")"#],
+    )
+    .await;
+    assert_eq!(
+        (first, calls, second, retired),
+        (
+            vec![
+                Ok(json!(7)),
+                Ok(json!("hi")),
+                Ok(json!(true)),
+                Ok(json!("from the hash")),
+                Err(
+                    "Error: Generic: files/echo: unknown option #:mesage. Did you mean #:message? files/echo accepts #:message"
+                        .to_string()
+                ),
+            ],
+            ["call echo", "call echo", "call echo", "call echo"]
+                .map(str::to_string)
+                .to_vec(),
+            vec![Ok(json!("again"))],
+            vec![
+                Ok(json!(true)),
+                Ok(Value::Null),
+                Err(
+                    "Error: Generic: files/echo: MCP server 'files' is no longer configured; see (mcp-list #:kind \"connections\")"
+                        .to_string()
+                ),
+            ],
+        )
+    );
+}
+}
+
+/// A server's entry is replaced when it opens under another configuration.
+#[test]
+fn a_changed_configuration_replaces_the_kept_tools() {
+    let agent_dir = tempfile::tempdir().unwrap();
+    let entry = |config: Value, tool: &str| super::catalog::Entry {
+        fingerprint: super::catalog::fingerprint(config.as_object().unwrap()),
+        tools: vec![json!({"name": tool})],
+    };
+    let before = entry(json!({"command": "a"}), "old");
+    let after = entry(json!({"command": "b"}), "new");
+    let recorded = [
+        super::catalog::record(agent_dir.path(), "files", before.clone()),
+        super::catalog::record(agent_dir.path(), "files", before),
+        super::catalog::record(agent_dir.path(), "files", after.clone()),
+    ];
+    assert_eq!(
+        (
+            recorded,
+            super::catalog::read(agent_dir.path()).remove("files")
+        ),
+        ([true, false, true], Some(after))
+    );
+}
+
+#[cfg(unix)]
+on_each_engine! {
 async fn a_call_the_server_never_answers_times_out_and_the_server_stays_usable(engine) {
     let fixture = StdioFixture::new();
     let handlers = configured(json!({

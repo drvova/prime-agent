@@ -1097,6 +1097,19 @@ impl SessionCounters {
         );
     }
 
+    /// One kernel MCP tool call, by the form that made it (counts only: never a server, a
+    /// tool or arguments).
+    pub(crate) fn note_mcp_call(&self, form: crate::kernel::mcp_calls::McpCallForm) {
+        use crate::kernel::mcp_calls::McpCallForm;
+        self.note_capability(
+            match form {
+                McpCallForm::Namespace => "mcp_namespace_call_count",
+                McpCallForm::McpCall => "mcp_call_count",
+            },
+            1,
+        );
+    }
+
     /// One kernel past-session recall call (counts only: never a query or a session).
     pub(crate) fn note_session_recall(&self, fact: super::session_search::SessionRecallFact) {
         use super::session_search::SessionRecallFact;

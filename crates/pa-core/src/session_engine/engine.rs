@@ -875,6 +875,15 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
                 as crate::kernel::call_refusals::RefusalObserver
         }),
     );
+    // `mcp.called`: kernel MCP tool calls by form (telemetry counts).
+    crate::kernel::mcp_calls::register_mcp_called_handler(
+        &mut handlers,
+        config.telemetry.is_some().then(|| {
+            let counters = std::sync::Arc::clone(&session_counters);
+            std::sync::Arc::new(move |form| counters.note_mcp_call(form))
+                as crate::kernel::mcp_calls::McpCallObserver
+        }),
+    );
     super::better::register_better_handler(&mut handlers, &better);
     // A delegation brief's depth follows the levels its subagent may still delegate.
     if let Some(depth) = config

@@ -48,14 +48,17 @@ use super::engine::{Arity, KernelEngine, Reply};
 use super::native::CellSignal;
 use crate::kernel::call_refusals::CallRefusal;
 
+mod catalog;
 mod connection;
 mod credentials;
 mod http;
+mod namespaces;
 mod registry;
 mod stdio;
 #[cfg(test)]
 mod tests;
 
+pub(super) use namespaces::Namespaces;
 pub(super) use registry::Registry;
 
 /// The Scheme side of the client, defined in every session engine after its
@@ -181,6 +184,8 @@ pub(super) fn register(
 ) -> anyhow::Result<()> {
     let runtime = tokio::runtime::Handle::current();
     let admission = admission.clone();
+    let namespaces = registry.namespaces();
+    registry.define_kept_namespaces();
     engine.define_primitive(
         "%mcp-call",
         Arity::Exactly(2),
@@ -229,5 +234,6 @@ pub(super) fn register(
     engine
         .load(API)
         .map_err(|error| anyhow!("the Scheme MCP API failed to load: {error}"))?;
+    namespaces.apply(engine);
     Ok(())
 }
