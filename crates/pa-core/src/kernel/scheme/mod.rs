@@ -277,20 +277,30 @@ fn spare_goal() -> usize {
 /// Whether the refill thread is running.
 static REFILLING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Keep `target` spare engines once the first session has started (one
+/// Keep `target` spare `engine`s once the first session has started (one
 /// until then), and start building. A
-/// daemon that hosts sessions calls this once at boot: several sessions
-/// starting together (a parent's fan-out of children) each take a built
-/// engine instead of building their own.
-pub fn keep_spare_scheme_kernels(target: usize) {
+/// daemon that hosts sessions calls this once at boot, with the engine the
+/// global `kernelBackend` setting selects: several sessions starting
+/// together (a parent's fan-out of children) each take a built engine
+/// instead of building their own.
+pub fn keep_spare_scheme_kernels(target: usize, engine: SchemeEngine) {
     SPARE_TARGET.store(target, std::sync::atomic::Ordering::SeqCst);
-    prewarm_scheme_kernel(SchemeEngine::Steel);
+    prewarm_scheme_kernel(engine);
 }
 
-/// How many spare engines are built and waiting: the observable "a new
-/// session's kernel will not pay for an engine build" signal.
+/// How many spare engines are built and waiting, of either engine: the
+/// observable "a new session's kernel will not pay for an engine build"
+/// signal.
 #[must_use]
 pub fn spare_scheme_kernels() -> usize {
+    let spares = steel_spares();
+    #[cfg(feature = "chez")]
+    let spares = spares + chez::kernel::spares();
+    spares
+}
+
+/// How many spare Steel engines are built and waiting.
+fn steel_spares() -> usize {
     SPARES.lock().unwrap_or_else(PoisonError::into_inner).len()
 }
 
@@ -315,7 +325,7 @@ fn prewarm_steel() {
     let spawned = std::thread::Builder::new()
         .name("scheme-spare".to_string())
         .spawn(|| {
-            while spare_scheme_kernels() < spare_goal() {
+            while steel_spares() < spare_goal() {
                 // Built outside the lock: a session starting meanwhile takes
                 // what is there, or builds its own.
                 match confinement::engine() {
@@ -336,7 +346,7 @@ fn prewarm_steel() {
             REFILLING.store(false, Ordering::SeqCst);
             // A session that took an engine after the last check found this
             // thread still marked as running: its refill is started here.
-            if spare_scheme_kernels() < spare_goal() {
+            if steel_spares() < spare_goal() {
                 prewarm_steel();
             }
         });
@@ -1371,5 +1381,21 @@ mod tests {
             assert_eq!(seen, own);
         }
     }
+    }
+
+    /// A daemon's boot keeps spares of the engine the setting selects, so a
+    /// Chez session's first cell takes a built engine.
+    #[cfg(feature = "chez")]
+    #[test]
+    fn a_daemon_keeps_spares_of_the_selected_engine() {
+        keep_spare_scheme_kernels(1, SchemeEngine::Chez);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        while chez::kernel::spares() == 0 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "no spare Chez engine was built"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
     }
 }

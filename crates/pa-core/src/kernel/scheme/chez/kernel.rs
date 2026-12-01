@@ -710,6 +710,21 @@ static SPARES: Mutex<Vec<ChezEngine>> = Mutex::new(Vec::new());
 /// Whether the refill thread is running.
 static REFILLING: AtomicBool = AtomicBool::new(false);
 
+/// How many spare engines are built and waiting.
+pub(in crate::kernel::scheme) fn spares() -> usize {
+    SPARES.lock().unwrap_or_else(PoisonError::into_inner).len()
+}
+
+/// Chez's fatal exit goes through [`fatal_exit`] from the first engine the
+/// process builds, a spare's included.
+fn install_fatal_exit() {
+    static FATAL_EXIT: std::sync::Once = std::sync::Once::new();
+    FATAL_EXIT.call_once(|| {
+        // Another embedder's hook already set stays: it was there first.
+        let _ = pa_chez::set_fatal_exit_hook(fatal_exit);
+    });
+}
+
 /// Build spare engines in the background up to the process's target (one
 /// until a session has started, then `keep_spare_scheme_kernels`'), so the
 /// next session's kernel does not pay for the sandbox and the prelude (about
@@ -720,13 +735,12 @@ pub(in crate::kernel::scheme) fn prewarm() {
     if REFILLING.swap(true, Ordering::SeqCst) {
         return;
     }
+    install_fatal_exit();
     let spawned = std::thread::Builder::new()
         .name("scheme-chez-spare".to_string())
         .spawn(|| {
             // As many as Steel's pool keeps (`keep_spare_scheme_kernels`).
-            while SPARES.lock().unwrap_or_else(PoisonError::into_inner).len()
-                < crate::kernel::scheme::spare_goal()
-            {
+            while spares() < crate::kernel::scheme::spare_goal() {
                 match Activation::enter()
                     .map_err(anyhow::Error::from)
                     .and_then(|activation| ChezEngine::new(&activation))
@@ -738,11 +752,17 @@ pub(in crate::kernel::scheme) fn prewarm() {
                     Err(error) => {
                         // Each session's own start reports the same failure.
                         tracing::error!("a spare Chez engine could not be built: {error:#}");
-                        break;
+                        REFILLING.store(false, Ordering::SeqCst);
+                        return;
                     }
                 }
             }
             REFILLING.store(false, Ordering::SeqCst);
+            // A session that took an engine after the last check found this
+            // thread still marked as running: its refill is started here.
+            if spares() < crate::kernel::scheme::spare_goal() {
+                prewarm();
+            }
         });
     if spawned.is_err() {
         REFILLING.store(false, Ordering::SeqCst);
@@ -760,11 +780,7 @@ pub(in crate::kernel::scheme) fn prewarm() {
 pub(in crate::kernel::scheme) async fn start<R: Send + 'static>(
     build: impl FnOnce(&mut dyn KernelEngine) -> anyhow::Result<R> + Send + 'static,
 ) -> anyhow::Result<(R, ChezKernel)> {
-    static FATAL_EXIT: std::sync::Once = std::sync::Once::new();
-    FATAL_EXIT.call_once(|| {
-        // Another embedder's hook already set stays: it was there first.
-        let _ = pa_chez::set_fatal_exit_hook(fatal_exit);
-    });
+    install_fatal_exit();
     let (jobs, queued) = mpsc::channel::<Job>();
     let (ending, ended) = mpsc::channel::<()>();
     let (ready, readied) = tokio::sync::oneshot::channel();
