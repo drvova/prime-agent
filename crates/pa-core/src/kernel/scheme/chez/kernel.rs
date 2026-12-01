@@ -81,16 +81,12 @@ impl ChezEngine {
             vec![call],
             &[("kernel.ss", KERNEL), ("the closed builtins", &closed)],
         )?;
-        let syntax = session.syntax();
         primitives
             .write()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(
                 "%translate-source".to_string(),
-                (
-                    Arity::Exactly(1),
-                    Arc::new(move |arguments| translate_source(&syntax, arguments)),
-                ),
+                (Arity::Exactly(1), Arc::new(translate_source)),
             );
         Ok(Self {
             session,
@@ -400,7 +396,7 @@ impl KernelEngine for ChezEngine {
 /// as the cell protocol takes it (its forms as Chez text, the names it
 /// defines, its macros, its references with the heads around each), or the
 /// kind and message of the error Steel's reader or compiler refuses it with.
-fn translate_source(syntax: &super::Syntax, arguments: &Arguments) -> Result<Reply, String> {
+fn translate_source(arguments: &Arguments) -> Result<Reply, String> {
     let source = arguments.text(0)?;
     let refused = |kind: &str, message: String| {
         Ok(Reply::Data(
@@ -411,23 +407,20 @@ fn translate_source(syntax: &super::Syntax, arguments: &Arguments) -> Result<Rep
     if let Some(refusal) = crate::kernel::scheme::limits::source_refusal(source) {
         return refused("Generic", refusal);
     }
-    match super::translate::translate_in(source, Some(&|name| syntax.names(name))) {
-        Ok(translated) => {
-            syntax.define(&translated.names.macros);
-            Ok(Reply::Data(
-                serde_json::json!({
-                    "forms": translated.forms,
-                    "defines": translated.names.defines,
-                    "macros": translated.names.macros,
-                    "references": translated.names.references.iter().map(|reference| {
-                        std::iter::once(&reference.name)
-                            .chain(&reference.heads)
-                            .collect::<Vec<_>>()
-                    }).collect::<Vec<_>>(),
-                }),
-                Shape::Tool,
-            ))
-        }
+    match super::translate::translate(source) {
+        Ok(translated) => Ok(Reply::Data(
+            serde_json::json!({
+                "forms": translated.forms,
+                "defines": translated.names.defines,
+                "macros": translated.names.macros,
+                "references": translated.names.references.iter().map(|reference| {
+                    std::iter::once(&reference.name)
+                        .chain(&reference.heads)
+                        .collect::<Vec<_>>()
+                }).collect::<Vec<_>>(),
+            }),
+            Shape::Tool,
+        )),
         Err(Untranslatable::Read(error)) => refused("Parse", error.to_string()),
         Err(Untranslatable::Refused(error)) => {
             // Rendered as `Error: <Kind>: <message>`.
@@ -446,7 +439,9 @@ fn translate_source(syntax: &super::Syntax, arguments: &Arguments) -> Result<Rep
 /// it (a gensym as `#{pretty unique}`): what a cell can reach before the
 /// session's own primitives and sources are loaded. Those add the kernel's
 /// functions, under the names they define, and nothing reserved
-/// ([`ChezEngine::load_in`]).
+/// ([`ChezEngine::load_in`]). (`environment-symbols` lists no uninterned
+/// symbol, so the one the ordered code names primitives by,
+/// `prelude/core.ss` `%primitive-form`, is not among them.)
 ///
 /// # Errors
 ///

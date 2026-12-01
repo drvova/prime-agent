@@ -10,8 +10,8 @@ use super::{canonical, run_accepting, usage, Accepted, CellRun, Sequence};
 /// counting when Chez gives its pinned result): the cells matched when it
 /// was last raised, over the corpus's cells. A ratchet: each step of the
 /// compatibility runtime (Phase 2) raised it to what it reached; with the
-/// kernel's own functions on Chez (Phase 3) it is every cell (1032 of
-/// 1032).
+/// kernel's own functions on Chez (Phase 3) it is every cell (1042 of
+/// 1042).
 const CHEZ_MATCH_RATE_FLOOR: f64 = 1.0;
 
 /// Set to `1` to write Steel's results on the corpus as the new pinned

@@ -118,7 +118,7 @@
 ;; Steel's `eval`, behind the guard as `limits.rs` puts it.
 (define (eval expression)
   (when (%nests-deeper-than? expression %source-depth) (%code-too-deep ""))
-  (%chez-eval expression))
+  (%ordered-eval expression))
 
 ;; The texts joined by `separator`.
 (define (%join texts separator)

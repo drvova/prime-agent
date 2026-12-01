@@ -1030,3 +1030,13 @@
 {"sequence":"kernel/closed/1","index":1,"steel":{"result":null,"output":"","error_output":"","error":"Error: Generic: this Steel builtin is closed in a session's kernel: read and write files with fs-read, fs-write and fs-edit, find them with fs-find and fs-grep, and run commands with bash"}}
 {"sequence":"kernel/closed/1","index":2,"steel":{"result":null,"output":"","error_output":"","error":"Error: Generic: function not serializable"}}
 {"sequence":"kernel/closed/1","index":3,"steel":{"result":"#true","output":"","error_output":"","error":null}}
+{"sequence":"kernel/order/macro","index":0,"steel":{"result":null,"output":"","error_output":"","error":null}}
+{"sequence":"kernel/order/macro","index":1,"steel":{"result":"(#<void> #<void>)","output":"21","error_output":"","error":null}}
+{"sequence":"kernel/order/macro","index":2,"steel":{"result":"(1 2)","output":"ab","error_output":"","error":null}}
+{"sequence":"kernel/order/macro","index":3,"steel":{"result":"(1 . (2 . 3))","output":"123(2 . 3)","error_output":"","error":null}}
+{"sequence":"kernel/order/forms","index":0,"steel":{"result":null,"output":"00110220","error_output":"","error":null}}
+{"sequence":"kernel/order/forms","index":1,"steel":{"result":"(2 1 0)","output":"012","error_output":"","error":null}}
+{"sequence":"kernel/order/forms","index":2,"steel":{"result":null,"output":"0-1-","error_output":"","error":null}}
+{"sequence":"kernel/order/forms","index":3,"steel":{"result":"(#<void> #<void>)","output":"ab","error_output":"","error":null}}
+{"sequence":"kernel/order/forms","index":4,"steel":{"result":"(#<void> #<void>)","output":"12","error_output":"","error":null}}
+{"sequence":"kernel/order/forms","index":5,"steel":{"result":"(#<void> #<void>)","output":"12","error_output":"","error":null}}

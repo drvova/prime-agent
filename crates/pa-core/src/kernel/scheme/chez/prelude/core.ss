@@ -111,6 +111,114 @@
 ;; cell's string literals, as Steel's compiler keeps one copy of each constant).
 (define (%cell-form form) form)
 
+;; ---------------------------------------------------------------------------------------------
+;; Evaluation order. Steel evaluates a call's arguments left to right, then the function; Chez
+;; in no set order, and the same for a `let`'s bindings and a `letrec`'s. So a form is not
+;; evaluated as it is written: it is first expanded (`expand`, in the environment it runs in,
+;; so its macros, the cell's own `define-syntax` and `syntax-rules` ones included, are
+;; expanded where they are defined), which leaves Chez's few core forms; `%in-order` then binds
+;; every call's arguments in order by nested `let`s, nests every `let`'s bindings and makes
+;; every `letrec` a `letrec*`, through every form, whatever macro or special form (`do`,
+;; named `let`, `case-lambda`, `parameterize`, `guard`) produced it; the result is evaluated
+;; in the same environment. Expanding the core forms again costs about a third more compile
+;; time per form; the code runs as fast (Chez's optimizer removes the `let`s).
+;;
+;; The expanded code names Chez's primitives as `($primitive level name)`. That form is the
+;; kernel's own and never a cell's (`%cell-name?` leaves it out of the cells' environment), so
+;; the code names them through `%primitive-form`: an uninterned symbol (no reader and no
+;; `string->symbol` gives it back) bound to a macro whose template's `$primitive` is the
+;; kernel environment's, copied into the cells' environment with the other gensyms.
+;;
+;; Chez writes the expanded code with a variable of the interaction environment as its bare
+;; name, which would make a cell's call of a variable it names `$primitive` read as a
+;; primitive. So the form is expanded with an empty, immutable interaction environment
+;; (`%expansion-environment`) and in the environment it runs in: every variable of that one is
+;; then written as a reference to its binding (`($top-level-value 'label)`), and a bare
+;; `$primitive` head is only ever Chez's own. A macro body that runs while the form expands
+;; and calls `eval` finds nothing there (Steel's `eval` in a macro body is a run-time error).
+(define %expansion-environment (copy-environment (interaction-environment) #f '()))
+
+(define %primitive-form (string->uninterned-symbol "primitive"))
+(%chez-eval (list 'define-syntax %primitive-form
+                  '(syntax-rules () [(_ form ...) ($primitive form ...)])))
+
+;; It runs once every file has loaded, so it holds Chez's procedures as this file sees them (a
+;; later file binds Steel's under some of their names) and dispatches with `cond` and `eq?`
+;; (`case` expands to a call of the `memv` a later file rebinds).
+(define %in-order
+  (let ([pair? pair?] [symbol? symbol?] [null? null?] [not not] [eq? eq?] [car car] [cdr cdr]
+        [cadr cadr] [cddr cddr] [caar caar] [cadar cadar] [caddr caddr] [cons cons]
+        [list list] [map map] [reverse reverse] [memq memq] [gensym gensym] [fx+ fx+]
+        [fx<= fx<=])
+    ;; Whether an expression is the same value wherever it is evaluated.
+    (define (constant? e)
+      (or (not (or (pair? e) (symbol? e)))
+          (and (pair? e) (memq (car e) '(quote lambda case-lambda $primitive)) #t)))
+    ;; Whether evaluating it can do something or depend on what was done: anything but a
+    ;; constant or a variable.
+    (define (works? e) (not (or (constant? e) (symbol? e))))
+    (define (in-order e)
+      (if (pair? e)
+          (let ([head (car e)])
+            (cond
+              [(eq? head 'quote) e]
+              [(eq? head '$primitive) (cons %primitive-form (cdr e))]
+              [(eq? head 'lambda) (cons 'lambda (cons (cadr e) (map in-order (cddr e))))]
+              [(eq? head 'case-lambda)
+               (cons 'case-lambda
+                     (map (lambda (clause) (cons (car clause) (map in-order (cdr clause))))
+                          (cdr e)))]
+              [(memq head '(if begin)) (cons head (map in-order (cdr e)))]
+              [(eq? head 'set!) (list 'set! (cadr e) (in-order (caddr e)))]
+              [(eq? head 'let) (nested (cadr e) (map in-order (cddr e)))]
+              [(memq head '(letrec letrec*))
+               (cons 'letrec*
+                     (cons (map (lambda (binding) (list (car binding) (in-order (cadr binding))))
+                                (cadr e))
+                           (map in-order (cddr e))))]
+              [else (call (in-order head) (cdr e))]))
+          e))
+    ;; `(let ([x e] ...) body ...)` with each binding in its own `let`, in order: the names
+    ;; are the expander's own, so no later binding's expression can refer to an earlier one.
+    (define (nested bindings body)
+      (if (or (null? bindings) (null? (cdr bindings)))
+          (cons 'let
+                (cons (map (lambda (binding) (list (car binding) (in-order (cadr binding))))
+                           bindings)
+                      body))
+          (list 'let (list (list (caar bindings) (in-order (cadar bindings))))
+                (nested (cdr bindings) body))))
+    ;; A call: each argument up to the last that does work, unless it is a constant, bound in
+    ;; order by `let`, then the call on the bound names, where the function is evaluated last.
+    (define (call function arguments)
+      (let ([last (let loop ([arguments arguments] [at 0] [last -1])
+                    (if (null? arguments)
+                        last
+                        (loop (cdr arguments) (fx+ at 1)
+                              (if (works? (car arguments)) at last))))]
+            [arguments* (map in-order arguments)])
+        (if (fx<= last 0)
+            (cons function arguments*)
+            (let loop ([raw arguments] [arguments arguments*] [at 0] [names '()])
+              (cond
+                [(null? arguments) (cons function (reverse names))]
+                [(and (fx<= at last) (not (constant? (car raw))))
+                 (let ([name (gensym "argument")])
+                   (list 'let (list (list name (car arguments)))
+                         (loop (cdr raw) (cdr arguments) (fx+ at 1) (cons name names))))]
+                [else
+                 (loop (cdr raw) (cdr arguments) (fx+ at 1) (cons (car arguments) names))])))))
+    in-order))
+
+;; Evaluates `form` in the interaction environment with Steel's evaluation order.
+(define %ordered-eval
+  (let ([eval eval] [expand expand])
+    (lambda (form)
+      (let ([environment (interaction-environment)])
+        (eval (%in-order (parameterize ([interaction-environment %expansion-environment])
+                           (expand form environment)))
+              environment)))))
+
 ;; The cell protocol. A translated cell is one call:
 ;;
 ;;   (%cell-run '(<reference> ...) '(<defined name> ...) '(<macro name> ...) '(<form> ...))
@@ -135,7 +243,7 @@
               (string->utf8 (string-append "V" (%print last 'write))))
           (loop (cdr forms)
                 (%chez-call-with-values
-                  (lambda () (%chez-eval (%cell-form (car forms))))
+                  (lambda () (%ordered-eval (%cell-form (car forms))))
                   (case-lambda
                     [() last]
                     [(value . _) (if (%void? value) last value)])))))))
@@ -145,14 +253,16 @@
 ;; procedures by the `%chez-` names, never the Steel ones a later file binds.
 
 ;; Whether a cell gets `name` of the kernel's environment: a keyword Steel has (not one of
-;; Chez's own, not a reserved one), a value Steel binds for a cell, or one of the gensyms the
-;; front end writes into a cell's code.
+;; Chez's own, not a reserved `%` one, not one of Chez's system `$` ones), a value Steel binds
+;; for a cell, or one of the symbols no source can spell that the code the kernel writes for a
+;; cell names (the front end's gensyms, `%primitive-form`).
 (define (%cell-name? name)
   (or (gensym? name)
+      (not (eq? name (%chez-string->symbol (%chez-symbol->string name))))
       (case (%binding-kind name)
         [(syntax)
          (not (or (hashtable-contains? %chez-only-syntax name)
-                  (%chez-char=? (%chez-string-ref (%chez-symbol->string name) 0) #\%)))]
+                  (%chez-memv (%chez-string-ref (%chez-symbol->string name) 0) '(#\% #\$))))]
         [(value) (hashtable-contains? %steel-names name)]
         [else #f])))
 
@@ -164,7 +274,9 @@
       [(pair? names)
        (loop (cdr names) (if (%cell-name? (car names)) (cons (car names) kept) kept))]
       [else
-       (set! %cell-environment (copy-environment (interaction-environment) #t kept))])))
+       ;; `environment-symbols` lists no uninterned symbol.
+       (set! %cell-environment
+         (copy-environment (interaction-environment) #t (cons %primitive-form kept)))])))
 
 ;; Copies the kernel's own definitions `names` (its functions, loaded after the cells'
 ;; environment was made) into the cells' environment. The kernel's sources define no syntax.

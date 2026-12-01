@@ -29,15 +29,14 @@ mod scope;
 mod tests;
 mod translate;
 
-use std::collections::HashSet;
 use std::fmt::Write as _;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use pa_chez::{Activation, CancelToken, CellOutcome, HostFunction, HostResult, Sandbox};
 
 #[cfg(test)]
-pub(crate) use translate::translate;
+use translate::translate;
 pub(crate) use translate::Untranslatable;
 
 /// The compatibility prelude: Scheme files evaluated in each sandbox before
@@ -76,85 +75,9 @@ pub(crate) fn whitelist() -> Vec<&'static str> {
         .collect()
 }
 
-/// The names that head syntax (a special form or a macro) in a session,
-/// which the front end does not write as calls
-/// ([`translate::translate_in`]).
-#[derive(Default)]
-pub(crate) struct Syntax {
-    /// The macros the session's cells and the kernel's sources defined.
-    defined: Mutex<HashSet<String>>,
-}
-
-/// The keywords every sandbox has: the whitelisted ones and the prelude's
-/// macros, found by the first sandbox built.
-static KEYWORDS: OnceLock<HashSet<String>> = OnceLock::new();
-
-impl Syntax {
-    /// Whether `name` heads syntax in the session.
-    pub(crate) fn names(&self, name: &str) -> bool {
-        KEYWORDS
-            .get()
-            .is_some_and(|keywords| keywords.contains(name))
-            || self
-                .defined
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .contains(name)
-    }
-
-    /// Note the macros a translated source defines.
-    pub(crate) fn define(&self, macros: &[String]) {
-        self.defined
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .extend(macros.iter().cloned());
-    }
-}
-
-/// The names `(define-syntax name ...)` or `(define-syntax (name ...) ...)`
-/// define in `source`.
-fn defined_macros(source: &str) -> impl Iterator<Item = &str> {
-    source.split("(define-syntax ").skip(1).filter_map(|after| {
-        let name = after.trim_start_matches('(');
-        let end = name.find(|letter: char| letter.is_whitespace() || letter == ')')?;
-        Some(&name[..end])
-    })
-}
-
-/// The keywords of a sandbox whose prelude is loaded: each candidate Chez
-/// reads as syntax there.
-fn keywords(sandbox: &mut Sandbox, activation: &Activation) -> anyhow::Result<HashSet<String>> {
-    let mut program = String::from("(let loop ([names '(");
-    for name in whitelist().into_iter().chain(
-        PRELUDE
-            .iter()
-            .flat_map(|(_, source)| defined_macros(source)),
-    ) {
-        translate::write_symbol(name, &mut program);
-        program.push(' ');
-    }
-    program.push_str(
-        ")] [found \"\"]) (if (null? names) (string->utf8 found) (loop (cdr names) \
-         (if (eq? (%binding-kind (car names)) 'syntax) \
-         (string-append found (symbol->string (car names)) \"\\n\") found))))",
-    );
-    match sandbox
-        .run_cell(activation, &program, &CancelToken::new())
-        .outcome
-    {
-        CellOutcome::Value(written) => Ok(written_bytes(&written)
-            .map_or_default(|names| names.lines().map(str::to_string).collect())),
-        CellOutcome::Raised(text) | CellOutcome::HeapCapExceeded(text) => {
-            Err(anyhow::anyhow!("the sandbox's keywords: {text}"))
-        }
-        CellOutcome::Cancelled => Err(anyhow::anyhow!("the sandbox's keywords were cancelled")),
-    }
-}
-
 /// One session's Chez sandbox, with the prelude loaded.
 pub(crate) struct ChezSession {
     sandbox: Sandbox,
-    syntax: Arc<Syntax>,
     /// The stop request of the cell running now, which `%host-sleep` watches.
     running: Arc<Mutex<Option<CancelToken>>>,
 }
@@ -229,16 +152,7 @@ impl ChezSession {
                 }
             }
         }
-        if KEYWORDS.get().is_none() {
-            let found = keywords(&mut sandbox, activation)?;
-            // Every sandbox finds the same: a race sets one of them.
-            let _ = KEYWORDS.set(found);
-        }
-        Ok(Self {
-            sandbox,
-            syntax: Arc::default(),
-            running,
-        })
+        Ok(Self { sandbox, running })
     }
 
     /// Runs one Steel cell in the session: its definitions persist for the
@@ -283,12 +197,8 @@ impl ChezSession {
                 Vec::new(),
             )
         };
-        let syntax = Arc::clone(&self.syntax);
-        let translated = match translate::translate_in(source, Some(&|name| syntax.names(name))) {
-            Ok(translated) => {
-                self.syntax.define(&translated.names.macros);
-                translated
-            }
+        let translated = match translate::translate(source) {
+            Ok(translated) => translated,
             Err(Untranslatable::Read(error)) => {
                 return Ok(refused(format!("Error: Parse: {error}")))
             }
@@ -360,11 +270,6 @@ impl Drop for ChezSession {
 }
 
 impl ChezSession {
-    /// The names that head syntax in this session.
-    pub(crate) fn syntax(&self) -> Arc<Syntax> {
-        Arc::clone(&self.syntax)
-    }
-
     /// Evaluate `program`, Chez text, in the sandbox: what the kernel
     /// defines for itself, never a cell. Runs to its end.
     pub(crate) fn run_raw(&mut self, activation: &Activation, program: &str) -> CellOutcome {

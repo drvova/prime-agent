@@ -509,3 +509,7 @@ environment-symbols
 top-level-value
 define-top-level-value
 set-top-level-value!
+; Expanding a form to Chez's core forms, which name primitives with `$primitive`, so that each
+; call's arguments are evaluated in order (prelude/core.ss `%ordered-eval`).
+expand
+$primitive

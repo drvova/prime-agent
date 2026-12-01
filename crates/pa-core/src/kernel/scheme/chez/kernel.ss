@@ -149,7 +149,7 @@
                 (loop (cdr forms)
                       (%chez-call-with-values
                         (lambda ()
-                          (%chez-eval (%cell-form (%chez-read (%chez-open-input-string (car forms))))))
+                          (%ordered-eval (%cell-form (%chez-read (%chez-open-input-string (car forms))))))
                         (case-lambda
                           [() last]
                           [(value . _) (if (%void? value) last value)])))))))))

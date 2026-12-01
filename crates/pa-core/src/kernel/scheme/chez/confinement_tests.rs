@@ -238,6 +238,10 @@ const ESCAPES: &[&str] = &[
     r#"(begin (define-syntax m (lambda (x) (syntax-case x () [(_ t) (datum->syntax #'t 'system)])))
               ((m struct) "touch MARKER"))"#,
     "(begin (define-syntax k (lambda (x) (%cell-environment) #''ok)) (k))",
+    r#"(begin (define ($primitive . _) 1) (($primitive 3 system) "touch MARKER"))"#,
+    r#"(let ([$primitive list]) (($primitive 3 system) "touch MARKER"))"#,
+    r#"(begin (define-syntax k (lambda (x) (eval '(($primitive 3 system) "touch MARKER")) #''ok))
+              (k))"#,
 ];
 
 #[test]

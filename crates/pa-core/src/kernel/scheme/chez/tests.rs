@@ -474,7 +474,9 @@ fn a_sleeping_cell_stops_when_it_is_stopped() {
 
 /// A call's arguments are evaluated left to right, as Steel evaluates them,
 /// wherever the call stands: at the top level, in a body, in another call's
-/// arguments, in a binding or a clause. A form's own order is its own.
+/// arguments, in a binding or a clause, in what a cell's own macro or a
+/// special form (`do`, a `let`'s bindings) expands to, and in `eval`. A
+/// form's own order is its own.
 #[test]
 fn a_calls_arguments_are_evaluated_left_to_right() {
     let printed: Vec<String> = session_runs(&[
@@ -486,13 +488,20 @@ fn a_calls_arguments_are_evaluated_left_to_right() {
         "(let loop ([i 0]) (when (< i 2) (list (display i) (display (+ i 5))) (loop (+ i 1))))",
         "(case 1 [(1) (vector (display 1) (display 2))])",
         "(when #t (display 1) (display 2))",
+        "(define-syntax both (syntax-rules () [(_ a b) (list a b)])) \
+         (both (display 1) (display 2))",
+        "(do ([i 0 (+ i 1)]) ((= i 2)) (list (display i) (display (+ i 5))))",
+        "(let ([a (display 1)] [b (display 2)]) a)",
+        "((lambda args args) (display 1) (display 2))",
+        "(eval '(list (display 1) (display 2)))",
     ])
     .into_iter()
     .map(|cell| cell.error.unwrap_or(cell.output))
     .collect();
     assert_eq!(
         printed,
-        ["123", "123", "12", "1234", "1234", "0516", "12", "12"].map(str::to_string)
+        ["123", "123", "12", "1234", "1234", "0516", "12", "12", "12", "0516", "12", "12", "12"]
+            .map(str::to_string)
     );
 }
 
