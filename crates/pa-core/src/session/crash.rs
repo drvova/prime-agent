@@ -150,6 +150,42 @@ pub fn daemon_crashes() -> Vec<SessionCrash> {
         .clone()
 }
 
+/// Records a fault that ends the process now (an embedded runtime's fatal
+/// exit: out of memory, an internal error), from the thread that hit it:
+/// appended to the crash log [`install_panic_hook`] named, as kind `fatal`,
+/// with the id of the session whose scope the thread runs in, if any. The
+/// session host's [`PanicSink`] is not told: the process ends before it
+/// could act, and the next daemon's revival records the death of the
+/// sessions it held (`daemon_restart`).
+pub fn record_fatal_fault(message: &str) {
+    let crash = SessionCrash::now("fatal", message.to_string());
+    let session = session_scope::current().map(|scope| scope.id().to_string());
+    let mut record = daemon_crash_record()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if let Some(path) = record.0.as_ref() {
+        let appended = crate::agent_state::append_crash_record(
+            path,
+            &serde_json::json!({
+                "sessionId": session,
+                "kind": crash.kind,
+                "message": crash.message,
+                "location": crash.location,
+                "thread": crash.thread,
+                "at": crash.at,
+            }),
+        );
+        if let Err(error) = appended {
+            use std::io::Write as _;
+            let _ = writeln!(
+                std::io::stderr(),
+                "the fatal fault was not appended to the crash log: {error:#}"
+            );
+        }
+    }
+    record.1.push(crash);
+}
+
 /// Accounts for every panic in this process. One raised on a thread whose
 /// session scope carries a [`PanicSink`] is that session's: the sink gets
 /// it, and nothing else does (its host logs it where the session's lines

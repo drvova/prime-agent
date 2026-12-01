@@ -592,6 +592,14 @@ impl ChezKernel {
     }
 }
 
+/// Chez's fatal exit (out of memory, an internal error) on a session's
+/// thread: the crash log names the session before the process aborts.
+fn fatal_exit() {
+    crate::session::crash::record_fatal_fault(
+        "Chez Scheme hit a fatal fault (out of memory, or an internal error) and ended the process",
+    );
+}
+
 /// How long a dropped kernel waits for its thread to drop the engine. The
 /// engine holds what the session's primitives hold (its rizin sessions,
 /// its MCP connections), which are let go with it, as a Steel engine's are
@@ -667,6 +675,11 @@ pub(in crate::kernel::scheme) fn prewarm() {
 pub(in crate::kernel::scheme) async fn start<R: Send + 'static>(
     build: impl FnOnce(&mut dyn KernelEngine) -> anyhow::Result<R> + Send + 'static,
 ) -> anyhow::Result<(R, ChezKernel)> {
+    static FATAL_EXIT: std::sync::Once = std::sync::Once::new();
+    FATAL_EXIT.call_once(|| {
+        // Another embedder's hook already set stays: it was there first.
+        let _ = pa_chez::set_fatal_exit_hook(fatal_exit);
+    });
     let (jobs, queued) = mpsc::channel::<Job>();
     let (ending, ended) = mpsc::channel::<()>();
     let (ready, readied) = tokio::sync::oneshot::channel();
