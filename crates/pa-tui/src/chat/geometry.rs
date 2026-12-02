@@ -32,7 +32,7 @@ pub(super) fn thinking_shown(
 ) -> bool {
     let flipped = match block {
         crate::fold::FoldBlock::Thinking(ordinal) => thinking_flips.contains(&ordinal),
-        crate::fold::FoldBlock::Diffs => false,
+        crate::fold::FoldBlock::Diffs | crate::fold::FoldBlock::McpTexts => false,
     };
     detail.show_thinking() != flipped
 }

@@ -133,6 +133,10 @@ const CELL_API: &str = r##"
     (%cell "attach-images" paths crop)))
 "##;
 
+/// The most MCP text results one cell's card keeps (`mcpTexts`): later ones only reach the
+/// model, as every result does.
+const MAX_MCP_TEXTS: usize = 8;
+
 thread_local! {
     /// The cell this thread is running.
     static CURRENT: RefCell<Option<CellHandle>> = const { RefCell::new(None) };
@@ -157,6 +161,10 @@ pub(crate) enum CellRecord {
     SentAgentMessage(KernelSentAgentMessage),
     /// One transcript read: `{returned, first, total, roles}` and `agent`.
     TranscriptRead(Value),
+    /// One MCP tool call that answered with plain text (not JSON): `{server, tool, text}`, the
+    /// text bounded, for the card to render as Markdown. Display only: the model reads the
+    /// call's value, never this.
+    McpText(Value),
     /// One image loaded into the model's context.
     Attachment(KernelAttachment),
     /// One file edit.
@@ -337,6 +345,7 @@ impl CellHandle {
                     | CellRecord::TodoList(_)
                     | CellRecord::Question(_)
                     | CellRecord::TranscriptRead(_)
+                    | CellRecord::McpText(_)
                     | CellRecord::Attachment(_)
                     | CellRecord::FileRead { .. }
                     | CellRecord::BashCommand { .. }
@@ -354,6 +363,8 @@ impl CellHandle {
             CellRecord::Question(question) => shown.questions.push(question),
             CellRecord::SentAgentMessage(message) => shown.sent_agent_messages.push(message),
             CellRecord::TranscriptRead(read) => shown.transcript_reads.push(read),
+            CellRecord::McpText(_) if shown.mcp_texts.len() >= MAX_MCP_TEXTS => {}
+            CellRecord::McpText(text) => shown.mcp_texts.push(text),
             CellRecord::Attachment(attachment)
                 if attachment.data.len() > MAX_ATTACHMENT_DATA_CHARS =>
             {

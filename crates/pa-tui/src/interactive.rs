@@ -807,6 +807,10 @@ pub struct BlockToggleCounts {
     pub thinking: u64,
     /// A cell card's edit diffs (their summary rows).
     pub diff: u64,
+    /// A cell card's MCP text results (their headers).
+    pub mcp_text: u64,
+    /// MCP text results that arrived on cell cards, rendered there as Markdown.
+    pub mcp_texts_shown: u64,
 }
 
 impl BlockToggleCounts {

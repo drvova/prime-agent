@@ -23,6 +23,20 @@ pub(crate) struct IpythonDetails {
     pub(crate) todo_list: Option<pa_types::todo::TodoList>,
     /// The cell's settled `ask(...)` questions, in order (`questions`).
     pub(crate) questions: Vec<AskedQuestion>,
+    /// The cell's MCP calls that answered with plain text, in order (`mcpTexts`): rendered as
+    /// Markdown under the cell.
+    pub(crate) mcp_texts: Vec<McpText>,
+}
+
+/// One MCP tool call that answered with plain text (not JSON).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+pub(crate) struct McpText {
+    pub(crate) server: String,
+    pub(crate) tool: String,
+    pub(crate) text: String,
+    /// The kernel cut the text to its card limit.
+    #[serde(default)]
+    pub(crate) truncated: bool,
 }
 
 /// One settled `ask(...)` question the cell card records: what was asked, how it settled
@@ -246,6 +260,7 @@ impl IpythonDetails {
             transcript_reads: Vec::new(),
             todo_list: None,
             questions: Vec::new(),
+            mcp_texts: Vec::new(),
         };
         let Some(record) = details.as_object() else {
             return empty;
@@ -305,6 +320,15 @@ impl IpythonDetails {
                     questions
                         .iter()
                         .filter_map(|question| serde_json::from_value(question.clone()).ok())
+                        .collect()
+                }),
+            mcp_texts: record
+                .get("mcpTexts")
+                .and_then(Value::as_array)
+                .map_or_default(|texts| {
+                    texts
+                        .iter()
+                        .filter_map(|text| serde_json::from_value(text.clone()).ok())
                         .collect()
                 }),
         }

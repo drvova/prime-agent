@@ -369,6 +369,40 @@ async fn an_argument_a_tools_schema_does_not_declare_is_refused_before_the_call_
 
 #[cfg(unix)]
 on_each_engine! {
+/// A tool's plain-text answer rides the cell's card for the client to render as Markdown, beside
+/// the value the cell returns: a text that is JSON and a structured result do not.
+async fn a_plain_text_answer_rides_the_cells_card_and_json_does_not(engine) {
+    let fixture = StdioFixture::new();
+    let handlers = configured(json!({"files": fixture.config("files", &json!({}), &[])}));
+    let kernel = SchemeKernelProvisioner::new_on(engine, handlers, "/")
+        .ensure(None, None)
+        .await
+        .unwrap();
+    let result = kernel
+        .execute(
+            r##"(mcp-call "files" "echo" (hash 'message "# Notes"))
+               (mcp-call "files" "echo" (hash 'message "[1,2]"))
+               (mcp-call "files" "shape")
+               (mcp-call "files" "echo" (hash 'message "- done"))"##,
+            NO_OPTIONS,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        (result.mcp_texts, result.result),
+        (
+            vec![
+                json!({"server": "files", "tool": "echo", "text": "# Notes"}),
+                json!({"server": "files", "tool": "echo", "text": "- done"}),
+            ],
+            Some("\"- done\"".to_string()),
+        )
+    );
+}
+}
+
+#[cfg(unix)]
+on_each_engine! {
 async fn a_call_the_server_never_answers_times_out_and_the_server_stays_usable(engine) {
     let fixture = StdioFixture::new();
     let handlers = configured(json!({
