@@ -448,14 +448,24 @@ fn drive(counters: &SessionCounters) {
     ] {
         counters.note_context_edit(fact);
     }
-    for form in [
-        crate::kernel::mcp_calls::McpCallForm::Namespace,
-        crate::kernel::mcp_calls::McpCallForm::Namespace,
-        crate::kernel::mcp_calls::McpCallForm::McpCall,
+    for (form, result) in [
+        (
+            crate::kernel::mcp_calls::McpCallForm::Namespace,
+            crate::kernel::mcp_calls::McpResultForm::Transformed,
+        ),
+        (
+            crate::kernel::mcp_calls::McpCallForm::Namespace,
+            crate::kernel::mcp_calls::McpResultForm::AsReturned,
+        ),
+        (
+            crate::kernel::mcp_calls::McpCallForm::McpCall,
+            crate::kernel::mcp_calls::McpResultForm::AsReturned,
+        ),
     ] {
-        counters.note_mcp_call(form);
+        counters.note_mcp_call(form, result);
     }
     counters.note_capability("mcp_prompt_listed_server_count", 3);
+    counters.note_capability("mcp_cua_driver_use_count", 1);
     for fact in [
         WorktreeFact::Created,
         WorktreeFact::Created,
@@ -770,7 +780,7 @@ const EXPECTED: &[(&str, &str)] = &[
     ),
     (
         "agent mcp calls",
-        r#"{"mcp_namespace_call_count":2,"mcp_call_count":1,"mcp_prompt_listed_server_count":3}"#,
+        r#"{"mcp_namespace_call_count":2,"mcp_call_count":1,"mcp_prompt_listed_server_count":3,"mcp_cua_driver_use_count":1,"mcp_result_transformed_count":1}"#,
     ),
     (
         "agent message waits",

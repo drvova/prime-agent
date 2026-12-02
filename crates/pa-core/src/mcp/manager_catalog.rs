@@ -479,6 +479,7 @@ fn http_config(url: &str, uses_oauth: bool) -> McpServerConfig {
         disabled_tools: None,
         startup_timeout_ms: None,
         call_timeout_ms: None,
+        result_transforms: None,
         client_id: None,
         callback_port: None,
         client_secret: None,
@@ -498,6 +499,7 @@ fn disabled_config(config: McpServerConfig) -> McpServerConfig {
             disabled_tools: None,
             startup_timeout_ms: None,
             call_timeout_ms: None,
+            result_transforms: None,
             client_id: None,
             callback_port: None,
             client_secret: None,
@@ -519,6 +521,68 @@ impl McpManager {
     /// Report a usage action (daemon-side telemetry surface).
     pub fn note_usage(&self, action: &str, server: &str) {
         self.report_usage(action, server);
+    }
+}
+
+/// The outcome of [`McpManager::connect_local_service`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LocalServiceConnect {
+    /// The service's launch is now declared in the global `mcpServers` under its id.
+    Declared,
+    /// `mcpServers` already declares the id: the entry was left as it is.
+    AlreadyDeclared,
+}
+
+impl McpManager {
+    /// The `/mcp` connect of a service that runs on this computer (a descriptor with a
+    /// `local_launch`, e.g. `cua`): declare its stdio launch in the global `mcpServers` under the
+    /// service id, so the next session's kernel starts it and serves its tools as `<id>/<tool>`
+    /// functions. Nothing runs before this: the catalog entry alone never starts the program.
+    /// `None` when `server` is not such a service (its login flow applies instead).
+    ///
+    /// # Errors
+    ///
+    /// The service's program is not on the PATH (the card's install hint), or the global
+    /// settings could not be saved.
+    pub fn connect_local_service(
+        &self,
+        settings: &mut crate::settings::SettingsManager,
+        server: &str,
+    ) -> Option<Result<LocalServiceConnect, String>> {
+        let service = self.service_descriptor(server)?;
+        let launch = service.local_launch.clone()?;
+        if (self.get_user_servers)()
+            .unwrap_or_default()
+            .contains_key(server)
+        {
+            return Some(Ok(LocalServiceConnect::AlreadyDeclared));
+        }
+        let card = super::catalog_plugin_views::not_connected_catalog_view(service);
+        if !card.connectable {
+            return Some(Err(card.setup_hint.unwrap_or_else(|| {
+                format!("{} cannot be connected on this computer.", service.label)
+            })));
+        }
+        let config = match serde_json::to_value(&launch) {
+            Ok(config) => config,
+            Err(error) => return Some(Err(error.to_string())),
+        };
+        settings
+            .global_mut()
+            .mcp_servers
+            .get_or_insert_with(serde_json::Map::new)
+            .insert(server.to_string(), config);
+        if let Err(error) = settings.save_global_scope(&["mcpServers"]) {
+            return Some(Err(format!("{error:#}")));
+        }
+        // A global settings file that failed to load is recorded, not written over.
+        let unsaved = settings
+            .drain_errors()
+            .into_iter()
+            .find(|error| error.scope == crate::settings::SettingsScope::Global);
+        Some(unsaved.map_or(Ok(LocalServiceConnect::Declared), |error| {
+            Err(error.message)
+        }))
     }
 }
 

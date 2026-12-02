@@ -98,8 +98,21 @@ impl TerminalMcpAuth {
         ui: &dyn McpLoginUi,
         http: &dyn OAuthHttp,
     ) -> Result<String> {
+        let manager = self.manager();
+        // A service that runs on this computer (Cua Driver) connects in one step: no login.
+        let mut settings = pa_core::settings::SettingsManager::create(&self.cwd, &self.agent_dir);
+        if let Some(outcome) = manager.connect_local_service(&mut settings, server) {
+            return match outcome.map_err(|message| anyhow!("{message}"))? {
+                pa_core::mcp::LocalServiceConnect::Declared => Ok(format!(
+                    "Connected {server}. Its functions ({server}/...) load in new sessions (/new)."
+                )),
+                pa_core::mcp::LocalServiceConnect::AlreadyDeclared => Ok(format!(
+                    "{server} is already in mcpServers. Remove it with `prime-agent mcp remove {server}`."
+                )),
+            };
+        }
         // Unknown and non-OAuth servers fail with the TS wording.
-        let context = self.manager().login_context(server)?;
+        let context = manager.login_context(server)?;
         context.run(ui, http).await?;
         // `Connected <name>.` (the skill gating resolves at the next
         // session build).

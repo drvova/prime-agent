@@ -108,6 +108,13 @@ Connect Slack from `/mcp` or run `/mcp login slack` inside Prime Agent to search
 your workspace and use Slack tools. See the [Slack connector guide](docs/slack-mcp.md)
 for OAuth setup and troubleshooting.
 
+## Desktop computer use (Cua Driver)
+
+Install [cua-driver](https://github.com/trycua/cua), then connect **Cua Driver**
+from `/mcp` in one step to let the agent see and operate the desktop apps on
+your computer through `cua/...` kernel functions. See the
+[Cua Driver guide](docs/cua-driver.md) for setup and safety notes.
+
 ## Google Drive and Google Sheets
 
 Connect Google's official Drive and Sheets MCP servers with your own Google
@@ -128,6 +135,26 @@ they were when it last connected) the system prompt carries:
 
 A server that connects or changes its tools during a session is announced in the output
 of the cell that connected it, with an `[mcp]` line naming its functions.
+
+## MCP result transforms
+
+A server's `mcpServers` entry can list `resultTransforms`, built-in transforms applied
+in order to each tool call's result before the agent sees it:
+
+```json
+"mcpServers": {
+  "docs": {"type": "http", "url": "https://example.com/mcp",
+           "resultTransforms": ["parse-json", {"pick": "/data/items"}, {"maxChars": 20000}]}
+}
+```
+
+- `"parse-json"`: a text result that is JSON becomes that value.
+- `"html-to-markdown"`: a text result that is HTML becomes Markdown.
+- `{"pick": "/json/pointer"}`: the value at that JSON pointer (an error when absent).
+- `{"maxChars": N}`: text longer than N characters is cut, with a note of how much.
+
+An unknown transform fails the server with an error naming the built-ins. The agent
+gets the untransformed result with `(mcp-call server tool arguments #:raw #t)`.
 
 ## Clipboard over SSH and tmux
 

@@ -110,9 +110,11 @@
 
 ;; Call `tool` with `arguments` (a hash; none by default) and return its
 ;; structured content when it has any, else its text, else its content
-;; blocks. A result the server flags as an error raises.
-(define (mcp-call server tool [arguments (hash)])
-  (%mcp "mcp-call" "call_tool" (hash 'server server 'tool tool 'arguments arguments)))
+;; blocks, reshaped by the server's `resultTransforms` unless #:raw #t asks
+;; for it as returned. A result the server flags as an error raises, and so
+;; does a transform that fails.
+(define (mcp-call server tool [arguments (hash)] #:raw [raw #f])
+  (%mcp "mcp-call" "call_tool" (hash 'server server 'tool tool 'arguments arguments 'raw raw)))
 
 ;; A server's namespace (`server/tool`, defined from its tools): the value
 ;; of an option the call did not pass, and the call the generated functions

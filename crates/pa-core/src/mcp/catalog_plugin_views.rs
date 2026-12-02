@@ -30,8 +30,8 @@ pub struct McpPluginView {
     pub service_id: String,
     pub label: String,
     pub connection_status: McpConnectionStatus,
-    /// True when the service can be connected through the host OAuth flow
-    /// right now.
+    /// True when the service can be connected right now: through the host OAuth flow, or, for a
+    /// service that runs on this computer, by declaring it once its program is on the PATH.
     pub connectable: bool,
     pub add_account_allowed: Option<bool>,
     /// Active login ownership, distinct from pending endpoint verification.
@@ -77,41 +77,62 @@ pub struct BuildViewsInputs<'a> {
     pub catalog_available: bool,
 }
 
-fn not_connected_catalog_view(service: &McpServiceDescriptor) -> McpPluginView {
+pub(crate) fn not_connected_catalog_view(service: &McpServiceDescriptor) -> McpPluginView {
     let http = service.transport.endpoint().map(str::to_string);
-    let setup_hint: Option<String> = match service.setup.status {
-        SetupStatus::RequiresSetup => Some(service.setup.reason.clone().unwrap_or_else(|| {
+    // A service that runs on this computer connects once its program is on the PATH.
+    let local_program = match &service.local_launch {
+        Some(McpServerConfig::Stdio { command, .. }) => Some((
+            command.as_str(),
+            crate::platform::process::find_program(command).is_some(),
+        )),
+        Some(McpServerConfig::Http { .. }) | None => None,
+    };
+    let setup_hint: Option<String> = match (local_program, service.setup.status) {
+        (Some((command, false)), _) => Some(
+            match service.docs_url.as_deref().or(service.homepage.as_deref()) {
+                Some(url) => format!("Install {command} first: {url}"),
+                None => format!("Install {command} first."),
+            },
+        ),
+        (None, SetupStatus::RequiresSetup) => Some(service.setup.reason.clone().unwrap_or_else(|| {
             "This service requires manual setup before it can be connected.".to_string()
         })),
-        SetupStatus::Ready if http.is_none() => Some(
+        (None, SetupStatus::Ready) if http.is_none() => Some(
             "This service uses a stdio adapter or a tenant URL template. Add it manually with /mcp add."
                 .to_string(),
         ),
-        SetupStatus::Ready if service.auth_strategy == AuthStrategy::ApiKey => Some(
+        (None, SetupStatus::Ready) if service.auth_strategy == AuthStrategy::ApiKey => Some(
             "This service requires an API key. Add it manually with /mcp add.".to_string(),
         ),
-        SetupStatus::Ready if service.auth_strategy == AuthStrategy::None => Some(
+        (None, SetupStatus::Ready) if service.auth_strategy == AuthStrategy::None => Some(
             "No login required. Add it manually with /mcp add to use it.".to_string(),
         ),
-        SetupStatus::Ready if !service.metadata_reviewed => Some(
+        (None, SetupStatus::Ready) if !service.metadata_reviewed => Some(
             "OAuth support has not been verified. Connect checks capabilities and asks for approval before login."
                 .to_string(),
         ),
-        SetupStatus::Ready => None,
+        (Some((_, true)), _) | (None, SetupStatus::Ready) => None,
     };
     McpPluginView {
         service_id: service.service_id.clone(),
         label: service.label.clone(),
-        connection_status: match (&service.setup.status, &http, service.auth_strategy) {
-            (SetupStatus::RequiresSetup, _, _) | (_, None, _)
-                if service.auth_strategy != AuthStrategy::None =>
-            {
-                McpConnectionStatus::SetupRequired
-            }
-            (_, _, AuthStrategy::ApiKey) => McpConnectionStatus::SetupRequired,
-            _ => McpConnectionStatus::NotConnected,
+        connection_status: match local_program {
+            Some((_, true)) => McpConnectionStatus::NotConnected,
+            Some((_, false)) => McpConnectionStatus::SetupRequired,
+            None => match (&service.setup.status, &http, service.auth_strategy) {
+                (SetupStatus::RequiresSetup, _, _) | (_, None, _)
+                    if service.auth_strategy != AuthStrategy::None =>
+                {
+                    McpConnectionStatus::SetupRequired
+                }
+                (_, _, AuthStrategy::ApiKey) => McpConnectionStatus::SetupRequired,
+                _ => McpConnectionStatus::NotConnected,
+            },
         },
-        connectable: fresh_mcp_login_allowed(service),
+        connectable: local_program.map_or_else(
+            || fresh_mcp_login_allowed(service),
+            |(_, installed)| installed,
+        ),
         add_account_allowed: Some(fresh_mcp_login_allowed(service)),
         login_pending: None,
         uses_oauth: matches!(
@@ -831,6 +852,7 @@ mod connection_view_tests {
                 disabled_tools: None,
                 startup_timeout_ms: None,
                 call_timeout_ms: None,
+                result_transforms: None,
             },
         );
         user_servers.insert(
@@ -845,6 +867,7 @@ mod connection_view_tests {
                 disabled_tools: None,
                 startup_timeout_ms: None,
                 call_timeout_ms: None,
+                result_transforms: None,
                 client_id: None,
                 callback_port: None,
                 client_secret: None,

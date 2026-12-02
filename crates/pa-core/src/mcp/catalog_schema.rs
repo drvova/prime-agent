@@ -566,6 +566,26 @@ pub fn compiled_builtin_services() -> Vec<McpServiceEntry> {
             "legacyBuiltin": false,
             "provenance": [{ "source": "prime" }],
             "oauth": { "kind": "oauth" }
+        },
+        {
+            "server": "cua",
+            "service": "cua",
+            "label": "Cua Driver",
+            "url": "",
+            "description": "See and operate the desktop apps on this computer: screenshots, clicks, typing, and scrolling in native windows on Windows, Linux, and macOS.",
+            "category": "Computer use",
+            "publisher": "Cua",
+            "homepage": "https://github.com/trycua/cua",
+            "aliases": ["computer-use", "cua-driver"],
+            "transport": {
+                "type": "stdio",
+                "servers": [{ "name": "cua", "command": "cua-driver", "args": ["mcp"] }]
+            },
+            "auth": { "strategy": "none", "clientRegistration": "unknown" },
+            "setup": { "status": "ready", "requirement": "local-runtime" },
+            "verification": { "status": "metadata-reviewed" },
+            "legacyBuiltin": false,
+            "provenance": [{ "source": "prime" }]
         }
     ]);
     let entries: Vec<McpServiceEntry> =

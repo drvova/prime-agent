@@ -21,8 +21,10 @@
 //!   `"connections"` with servers named (`#:timeout-ms`) per server
 //!   `'server`, `'tools` (each `'name`, `'description`) or `'error`.
 //! - `(mcp-call server tool [arguments])`: the tool's structured content
-//!   when it has any, else its text, else its content blocks. A result the
-//!   server flags as an error raises.
+//!   when it has any, else its text, else its content blocks, reshaped by
+//!   the server's `resultTransforms` unless `#:raw #t` asks for it as
+//!   returned. A result the server flags as an error raises, and so does a
+//!   transform that fails.
 //! - `(mcp-reload [server])`: close one server's connection, or all of them;
 //!   the next call opens it again. With `#:login #t` (a server named), the
 //!   user's interactive login instead: `'server`, `'status` (`"logged_in"`,
@@ -57,6 +59,7 @@ mod registry;
 mod stdio;
 #[cfg(test)]
 mod tests;
+mod transforms;
 
 pub(crate) use namespaces::prompt_docs;
 pub(super) use namespaces::Namespaces;
@@ -96,6 +99,8 @@ enum FailureKind {
     Host,
     /// The session's connections were shut down while the call ran.
     Stopped,
+    /// One of the server's result transforms failed on a tool's result.
+    Transform,
 }
 
 impl FailureKind {
@@ -112,6 +117,7 @@ impl FailureKind {
             FailureKind::Invalid | FailureKind::UndeclaredArgument => "InvalidRequest",
             FailureKind::Host => "HostError",
             FailureKind::Stopped => "Stopped",
+            FailureKind::Transform => "TransformError",
         }
     }
 }

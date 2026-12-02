@@ -129,7 +129,7 @@ async fn the_mcp_page_serves_the_catalog_the_disk_cache_holds() {
             json!([serper["label"], serper["configured"]]),
         ),
         (
-            70,
+            71,
             vec![json!("not_connected"), json!(true)],
             vec![json!("not_connected"), json!(true)],
             json!("setup_required"),

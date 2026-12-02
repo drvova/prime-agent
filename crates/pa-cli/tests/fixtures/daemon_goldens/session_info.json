@@ -268,6 +268,30 @@
             "unverified": null,
             "verifiedAt": null,
             "toolCount": null
+          },
+          {
+            "serviceId": "cua",
+            "label": "Cua Driver",
+            "connectionStatus": "setup_required",
+            "connectable": false,
+            "addAccountAllowed": false,
+            "loginPending": null,
+            "usesOauth": false,
+            "source": "catalog",
+            "connectionIds": [],
+            "pasteToken": null,
+            "aliases": [
+              "computer-use",
+              "cua-driver"
+            ],
+            "description": "See and operate the desktop apps on this computer: screenshots, clicks, typing, and scrolling in native windows on Windows, Linux, and macOS.",
+            "category": "Computer use",
+            "publisher": "Cua",
+            "docsUrl": null,
+            "setupHint": "Install cua-driver first: https://github.com/trycua/cua",
+            "unverified": null,
+            "verifiedAt": null,
+            "toolCount": null
           }
         ],
         "credentials": [
