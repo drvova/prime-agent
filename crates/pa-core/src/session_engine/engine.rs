@@ -521,6 +521,16 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
                 as crate::usage_host::UsageObserver
         }),
     );
+    // `image.attached`: one count per attached image's format and each change made to it
+    // (never a path or pixels).
+    super::image_usage::register_image_usage(
+        &mut handlers,
+        config.telemetry.is_some().then(|| {
+            let counters = std::sync::Arc::clone(&session_counters);
+            std::sync::Arc::new(move |property| counters.note_capability(property, 1))
+                as super::image_usage::ImageObserver
+        }),
+    );
     // `rizin.used`: one count per kernel `rz-*` call (never a target or a command).
     super::rizin_usage::register_rizin_usage(
         &mut handlers,

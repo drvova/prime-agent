@@ -55,6 +55,20 @@ through a session kernel.
 
 Drop it with the first steel-core release that contains `addcf6dd`.
 
+## `src/compiler/passes/analysis.rs`: no debug print in `handle_plist_get_positional_arg_list`
+
+The pass printed `plist-get-positional-arg-list start: …` to standard output
+each time it compiled a function that takes keyword options and a rest
+parameter (`(define (f #:key [k #f] . rest) …)`). The kernel compiles its own
+functions as a session starts, so the line reached the process's standard
+output: in RPC mode that is the JSON event stream, which a client then fails
+to parse. `attach-image` became the first kernel function of that shape
+(`#:crop` beside its paths), and `scripts/check_new_goal.py`'s RPC image-goal
+check failed on the line. The patch deletes the `println!`; nothing else in
+the pass changes.
+
+Drop it with the first steel-core release that no longer prints there.
+
 ## Not vendored
 
 `Cargo.toml` is the crate's published manifest without its `[[test]]` and
