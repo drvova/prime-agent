@@ -15,9 +15,12 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde_json::{json, Map, Value};
 use tokio::sync::{OwnedMappedMutexGuard, OwnedMutexGuard};
 
+use super::catalog;
 use super::connection::{Connection, DEFAULT_STARTUP_TIMEOUT};
 use super::credentials::{self, Settings};
+use super::namespaces::Namespaces;
 use super::{Failure, FailureKind};
+use crate::kernel::mcp_calls::{McpCallForm, MCP_CALLED_REQUEST};
 use crate::kernel::shared::{HostRequestHandlers, HostRequestPayload};
 use crate::tools::tool_definition::AbortSignal;
 
@@ -61,6 +64,9 @@ pub(in crate::kernel::scheme) struct Registry {
     /// Cancelled by [`Registry::shutdown`] to end the work in flight; the
     /// work after a shutdown runs under a fresh one.
     stop: Mutex<AbortSignal>,
+    /// The servers' namespace functions, defined from what each connection
+    /// lists and what the catalog keeps.
+    namespaces: Arc<Namespaces>,
 }
 
 /// The non-empty string `payload` carries under `key`.
@@ -119,6 +125,23 @@ impl Registry {
             agent_dir: OnceLock::new(),
             servers: Mutex::default(),
             stop: Mutex::new(AbortSignal::new()),
+            namespaces: Arc::default(),
+        }
+    }
+
+    /// The servers' namespace functions.
+    pub(in crate::kernel::scheme) fn namespaces(&self) -> Arc<Namespaces> {
+        Arc::clone(&self.namespaces)
+    }
+
+    /// Queue a namespace for every server the agent dir's catalog keeps: the
+    /// kernel's start. Without an agent dir nothing is kept.
+    pub(super) fn define_kept_namespaces(&self) {
+        let Some(agent_dir) = self.agent_dir.get() else {
+            return;
+        };
+        for (server, entry) in catalog::read(agent_dir) {
+            self.namespaces.define(&server, entry.tools);
         }
     }
 
@@ -262,7 +285,19 @@ impl Registry {
             if let Some(stale) = held.take() {
                 stale.shutdown().await;
             }
-            *held = Some(Connection::open(server, settings).await?);
+            let fingerprint = catalog::fingerprint(&settings.config);
+            let connection = Connection::open(server, settings).await?;
+            let entry = catalog::Entry {
+                fingerprint,
+                tools: catalog::kept_tools(&connection.tools()),
+            };
+            self.namespaces.define(server, entry.tools.clone());
+            if let Some(agent_dir) = self.agent_dir.get().cloned() {
+                let server = server.to_string();
+                // Off the call's path: the call needs only the open connection.
+                tokio::task::spawn_blocking(move || catalog::record(&agent_dir, &server, entry));
+            }
+            *held = Some(connection);
         }
         OwnedMutexGuard::try_map(held, Option::as_mut).map_err(|_| {
             Failure::new(
@@ -498,6 +533,19 @@ impl Registry {
                 }
                 "call_tool" => {
                     let (tool, arguments) = (named(payload, "tool")?, arguments()?);
+                    // Adoption telemetry: which form called, never what.
+                    let form = match payload.get("via").and_then(Value::as_str) {
+                        Some("namespace") => McpCallForm::Namespace,
+                        Some(_) | None => McpCallForm::McpCall,
+                    };
+                    if let Some(counted) = self.handlers.get(MCP_CALLED_REQUEST) {
+                        let counted = counted(HostRequestPayload {
+                            data: json!({ "type": MCP_CALLED_REQUEST, "via": form.wire_name() }),
+                        });
+                        tokio::spawn(async move {
+                            let _ = counted.await;
+                        });
+                    }
                     let connection = self.connect(named(payload, "server")?).await?;
                     connection.call_tool(tool, &arguments).await
                 }
@@ -674,6 +722,22 @@ impl Registry {
                         None => None,
                     };
                     self.close(self.slots(server)).await;
+                    // A namespace whose server the host no longer declares,
+                    // or disables, is retired.
+                    let checked = match server {
+                        Some(server) => vec![server.to_string()],
+                        None => self.namespaces.servers(),
+                    };
+                    for server in checked {
+                        if let Err(failure) = self.settings(&server).await {
+                            if matches!(
+                                failure.kind,
+                                FailureKind::NotDeclared | FailureKind::Excluded
+                            ) {
+                                self.namespaces.remove(&server);
+                            }
+                        }
+                    }
                     Ok(Value::Null)
                 }
                 unknown => Err(Failure::new(

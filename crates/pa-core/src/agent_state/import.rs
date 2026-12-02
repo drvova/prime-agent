@@ -108,7 +108,10 @@ pub(crate) fn import_state_file(
                 .map_err(|error| format!("{error:#}"))?;
             log.replace_sources(&scope, rows, origin)
         }
-        StateFile::HarnessState | StateFile::ReuseLedger | StateFile::LearnedContextWindows => {
+        StateFile::HarnessState
+        | StateFile::ReuseLedger
+        | StateFile::LearnedContextWindows
+        | StateFile::McpToolCatalog => {
             let value: serde_json::Value =
                 serde_json::from_str(&text).map_err(|error| error.to_string())?;
             if !value.is_object() {
@@ -248,12 +251,13 @@ pub(super) fn render(log: &Log, file: StateFile, path: &Path) -> anyhow::Result<
             let state = crate::cron::store::read_jobs_state_in(Some(log), path);
             Ok(format!("{}\n", serde_json::to_string_pretty(&state)?).into_bytes())
         }
-        StateFile::HarnessState | StateFile::ReuseLedger | StateFile::LearnedContextWindows => {
-            Ok(log
-                .value(&scope, DOCUMENT_KEY)?
-                .unwrap_or_default()
-                .into_bytes())
-        }
+        StateFile::HarnessState
+        | StateFile::ReuseLedger
+        | StateFile::LearnedContextWindows
+        | StateFile::McpToolCatalog => Ok(log
+            .value(&scope, DOCUMENT_KEY)?
+            .unwrap_or_default()
+            .into_bytes()),
         StateFile::EventBus => {
             let state = event_bus::held_event_bus_in(log, path)?.unwrap_or_default();
             Ok(serde_json::to_string_pretty(&state)?.into_bytes())

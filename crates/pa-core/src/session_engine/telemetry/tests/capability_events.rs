@@ -448,6 +448,13 @@ fn drive(counters: &SessionCounters) {
     ] {
         counters.note_context_edit(fact);
     }
+    for form in [
+        crate::kernel::mcp_calls::McpCallForm::Namespace,
+        crate::kernel::mcp_calls::McpCallForm::Namespace,
+        crate::kernel::mcp_calls::McpCallForm::McpCall,
+    ] {
+        counters.note_mcp_call(form);
+    }
     for fact in [
         WorktreeFact::Created,
         WorktreeFact::Created,
@@ -759,6 +766,10 @@ const EXPECTED: &[(&str, &str)] = &[
     (
         "agent kernel login and recall",
         r#"{"kernel_mcp_login_count":1,"kernel_mcp_login_failed_count":2,"kernel_mcp_login_unavailable_count":1,"session_search_count":2,"session_search_hit_count":5,"session_search_read_count":1,"session_search_failed_count":1}"#,
+    ),
+    (
+        "agent mcp calls",
+        r#"{"mcp_namespace_call_count":2,"mcp_call_count":1}"#,
     ),
     (
         "agent message waits",
