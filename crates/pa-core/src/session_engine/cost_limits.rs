@@ -78,7 +78,9 @@ pub(crate) struct CostMeterSeed {
     parent: Option<String>,
     spent: f64,
     sessions_root: PathBuf,
-    settings: SettingsManager,
+    // Boxed: the seed rides `create_session`'s future across its awaits (see
+    // `the_seed_stays_small`).
+    settings: Box<SettingsManager>,
 }
 
 impl CostMeterSeed {
@@ -98,7 +100,7 @@ impl CostMeterSeed {
             sessions_root: settings
                 .get_session_dir()
                 .unwrap_or_else(|| agent_dir.join("sessions")),
-            settings: settings.reopen(),
+            settings: Box::new(settings.reopen()),
         }
     }
 
@@ -148,7 +150,7 @@ struct CostMeter {
     /// USD: the session's own and its live descendants'.
     spent: Mutex<f64>,
     limits: Mutex<CostLimitsSettings>,
-    settings: SettingsManager,
+    settings: Box<SettingsManager>,
     sessions_root: PathBuf,
     /// The caps this session's user was warned about.
     warned: Mutex<Vec<Cap>>,

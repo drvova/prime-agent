@@ -207,3 +207,18 @@ async fn a_subagent_is_held_to_its_roots_cap() {
     let refusal = "Spending limit reached: $1.50 of $1.00 per session (costLimits.perSession). Raise it in settings to continue.".to_string();
     assert_eq!(refusals, [Some(refusal.clone()), Some(refusal)]);
 }
+
+/// The seed rides `create_session`'s future across its awaits, and a debug build keeps several
+/// copies of that future on the session thread's 2 MiB stack: a seed holding its settings
+/// manager inline overflowed it, and every session build segfaulted. The settings stay boxed.
+#[test]
+fn the_seed_stays_small() {
+    let (seed, settings) = (
+        std::mem::size_of::<CostMeterSeed>(),
+        std::mem::size_of::<SettingsManager>(),
+    );
+    assert!(
+        seed <= 128,
+        "the seed is {seed} bytes (a settings manager is {settings})"
+    );
+}
