@@ -176,6 +176,9 @@ mod tests {
 
     /// How many engines the test pool's builds started.
     static BUILDS: AtomicUsize = AtomicUsize::new(0);
+    /// How many spares the test pool keeps: none once its first build has
+    /// started, so the refill does not replace the spare the session takes.
+    static GOAL: AtomicUsize = AtomicUsize::new(1);
     /// What lets the test pool's builds finish: one message per build.
     static GATE: Mutex<Option<mpsc::Receiver<()>>> = Mutex::new(None);
 
@@ -205,10 +208,11 @@ mod tests {
         static POOL: Spares<usize> = Spares::new();
         let (open, gate) = mpsc::channel();
         *GATE.lock().unwrap_or_else(PoisonError::into_inner) = Some(gate);
-        POOL.refill(|| 1, gated_build);
+        POOL.refill(|| GOAL.load(Ordering::SeqCst), gated_build);
         until("the spare's build started", || {
             BUILDS.load(Ordering::SeqCst) == 1
         });
+        GOAL.store(0, Ordering::SeqCst);
         // The session's start: take a spare, or build its own.
         let session = std::thread::spawn(|| {
             POOL.take(&AtomicBool::new(false))
