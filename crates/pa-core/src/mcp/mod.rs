@@ -136,6 +136,15 @@ pub enum McpServerConfig {
         /// Space-separated scopes to request instead of the server's advertised ones.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         scopes: Option<String>,
+        /// Built-in transforms applied in order to each tool call's result
+        /// (`"parse-json"`, `"html-to-markdown"`, `{"pick": "/pointer"}`,
+        /// `{"maxChars": N}`); the kernel's MCP client validates them.
+        #[serde(
+            rename = "resultTransforms",
+            default,
+            skip_serializing_if = "Option::is_none"
+        )]
+        result_transforms: Option<Vec<Value>>,
     },
     #[serde(rename_all = "camelCase")]
     Stdio {
@@ -173,6 +182,15 @@ pub enum McpServerConfig {
             skip_serializing_if = "Option::is_none"
         )]
         call_timeout_ms: Option<u64>,
+        /// Built-in transforms applied in order to each tool call's result
+        /// (`"parse-json"`, `"html-to-markdown"`, `{"pick": "/pointer"}`,
+        /// `{"maxChars": N}`); the kernel's MCP client validates them.
+        #[serde(
+            rename = "resultTransforms",
+            default,
+            skip_serializing_if = "Option::is_none"
+        )]
+        result_transforms: Option<Vec<Value>>,
     },
 }
 
@@ -1092,6 +1110,7 @@ mod tests {
             disabled_tools: None,
             startup_timeout_ms: None,
             call_timeout_ms: None,
+            result_transforms: None,
             client_id: None,
             callback_port: None,
             client_secret: None,
@@ -1128,6 +1147,7 @@ mod tests {
                 disabled_tools: None,
                 startup_timeout_ms: None,
                 call_timeout_ms: None,
+                result_transforms: None,
             },
         );
         let manager = manager_with(Some(user_servers));
@@ -1211,6 +1231,7 @@ mod tests {
                 disabled_tools: None,
                 startup_timeout_ms: None,
                 call_timeout_ms: None,
+                result_transforms: None,
             },
         );
         user_servers.insert(
@@ -1283,6 +1304,7 @@ mod tests {
                 disabled_tools: None,
                 startup_timeout_ms: None,
                 call_timeout_ms: None,
+                result_transforms: None,
             },
         );
         let manager = std::sync::Arc::new(std::sync::Mutex::new(manager_with(Some(user_servers))));
@@ -1516,6 +1538,7 @@ mod tests {
                 disabled_tools: None,
                 startup_timeout_ms: None,
                 call_timeout_ms: None,
+                result_transforms: None,
             },
         );
         let manager = std::sync::Arc::new(std::sync::Mutex::new(manager_with(Some(user_servers))));

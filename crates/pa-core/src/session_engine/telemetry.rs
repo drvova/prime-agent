@@ -1097,17 +1097,28 @@ impl SessionCounters {
         );
     }
 
-    /// One kernel MCP tool call, by the form that made it (counts only: never a server, a
-    /// tool or arguments).
-    pub(crate) fn note_mcp_call(&self, form: crate::kernel::mcp_calls::McpCallForm) {
-        use crate::kernel::mcp_calls::McpCallForm;
-        self.note_capability(
-            match form {
-                McpCallForm::Namespace => "mcp_namespace_call_count",
-                McpCallForm::McpCall => "mcp_call_count",
-            },
-            1,
-        );
+    /// One kernel MCP tool call, by the form that made it and whether the server's result
+    /// transforms reshaped its result (counts only: never a server, a tool or arguments).
+    pub(crate) fn note_mcp_call(
+        &self,
+        form: crate::kernel::mcp_calls::McpCallForm,
+        result: crate::kernel::mcp_calls::McpResultForm,
+    ) {
+        use crate::kernel::mcp_calls::{McpCallForm, McpResultForm};
+        self.with(|values| {
+            let counts = &mut values.capabilities;
+            counts.add(
+                match form {
+                    McpCallForm::Namespace => "mcp_namespace_call_count",
+                    McpCallForm::McpCall => "mcp_call_count",
+                },
+                1,
+            );
+            match result {
+                McpResultForm::Transformed => counts.add("mcp_result_transformed_count", 1),
+                McpResultForm::AsReturned => {}
+            }
+        });
     }
 
     /// One kernel past-session recall call (counts only: never a query or a session).

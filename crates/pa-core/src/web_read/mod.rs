@@ -36,7 +36,7 @@ use url::Url;
 
 pub(crate) use fetch::{Accept, Fetched, Fetcher, HttpStatusError, RequestIdentity};
 pub(crate) use host::{ReadObserver, WebReadHost};
-pub(crate) use html::to_xml;
+pub(crate) use html::{render_page, to_xml};
 pub(crate) use shape::{check_nesting, on_own_thread, Shaping, MAX_SELECTOR_CHARS};
 
 use markdown::{AnchorStyle, Heading};

@@ -852,6 +852,7 @@ mod connection_view_tests {
                 disabled_tools: None,
                 startup_timeout_ms: None,
                 call_timeout_ms: None,
+                result_transforms: None,
             },
         );
         user_servers.insert(
@@ -866,6 +867,7 @@ mod connection_view_tests {
                 disabled_tools: None,
                 startup_timeout_ms: None,
                 call_timeout_ms: None,
+                result_transforms: None,
                 client_id: None,
                 callback_port: None,
                 client_secret: None,

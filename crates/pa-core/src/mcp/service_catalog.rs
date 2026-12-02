@@ -235,6 +235,7 @@ pub fn resolve_mcp_service_catalog(
                     disabled_tools: None,
                     startup_timeout_ms: None,
                     call_timeout_ms: None,
+                    result_transforms: None,
                 });
             }
         }
