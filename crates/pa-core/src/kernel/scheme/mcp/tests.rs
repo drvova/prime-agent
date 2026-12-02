@@ -465,6 +465,7 @@ async fn a_servers_tools_are_functions_kept_across_kernels_and_retired_when_it_g
 }
 
 /// What the cell that opens the fixture's `files` server prints at its end.
+#[cfg(unix)]
 const MOUNTED: &str = "[mcp] files is mounted: call its tools as functions from the next cell: (files/echo #:message), (files/pid), (files/fail), (files/hang), (files/shape), (files/ask), (files/secret)\n";
 
 #[cfg(unix)]
