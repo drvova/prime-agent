@@ -171,6 +171,7 @@ async fn golden_cell_result_group_matches_ts() {
         let options = KernelToolOptions {
             provisioner: provisioner.clone(),
             on_late_sent_agent_message: None,
+            secret_masking: None,
         };
         let result = execute_kernel_cell(
             &options,
@@ -252,6 +253,7 @@ async fn cell_details_carry_the_cell_edit_diffs() {
             kill_calls: AtomicUsize::new(0),
         }),
         on_late_sent_agent_message: None,
+        secret_masking: None,
     };
     let result = execute_kernel_cell(&options, "call-1", "edit()", None, None, None, None)
         .await

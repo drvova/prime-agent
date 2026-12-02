@@ -71,3 +71,27 @@ pub(in crate::catalog) const AGENT_KERNEL_REFERENCE_LOOKUPS: EventRule = EventRu
         ("api_search_miss_count", required(count())),
     ],
 };
+
+/// Secret masking of cell results (v2), emitted at session end beside `agent session ended`
+/// (which sits near the backend's 128-key cap) only when a cell result had secret-like values
+/// masked before the model read it: the results masked, and the values masked by kind (a
+/// credential auth.json holds, a private key block, an AWS access key id, a GitHub token, an
+/// `sk-` API key, a Slack token, a Google API key, a JSON Web Token, an env-style secret line).
+/// Counts only: never a value, a variable's name, or output.
+pub(in crate::catalog) const AGENT_SECRET_MASKING: EventRule = EventRule {
+    name: "agent secret masking",
+    since: 2,
+    properties: &[
+        ("session_id", required(uuid())),
+        ("secret_masked_result_count", required(count())),
+        ("secret_masked_credential_count", required(count())),
+        ("secret_masked_private_key_count", required(count())),
+        ("secret_masked_aws_count", required(count())),
+        ("secret_masked_github_count", required(count())),
+        ("secret_masked_api_key_count", required(count())),
+        ("secret_masked_slack_count", required(count())),
+        ("secret_masked_google_count", required(count())),
+        ("secret_masked_jwt_count", required(count())),
+        ("secret_masked_env_count", required(count())),
+    ],
+};
