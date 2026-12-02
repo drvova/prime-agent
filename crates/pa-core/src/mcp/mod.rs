@@ -27,8 +27,8 @@ pub use catalog_views::{
 pub use fetch_lane::{spawn_hourly_plugins_refresh, startup_plugins_refresh};
 pub use login::{wire_begin_login, McpLoginContext, McpOAuth};
 pub use manager_catalog::{
-    install_static_token, remove_mcp_connection, McpConnectionHandles, PasteInstallInputs,
-    StaticTokenInstall,
+    install_static_token, remove_mcp_connection, LocalServiceConnect, McpConnectionHandles,
+    PasteInstallInputs, StaticTokenInstall,
 };
 pub use oauth::{mcp_login, mcp_refresh_token, McpLoginUi, McpOAuthConfig};
 pub use oauth_http::{OAuthHttp, OAuthHttpRequest, OAuthHttpResponse, ReqwestOAuthHttp};
@@ -284,6 +284,10 @@ pub struct McpManagerOptions {
     /// handshake by default.
     pub probe_override: Option<probe::McpEndpointProbe>,
 }
+
+/// The compiled catalog id of Cua Driver (`cua-driver mcp`, the computer-use server `/mcp`
+/// connects in one step): the session counts its use for adoption telemetry.
+pub(crate) const CUA_DRIVER_SERVER: &str = "cua";
 
 /// The [`McpUsageReporter`] actions `mcp.begin_login` reports: a completed login, a failed
 /// one, and a run with no interactive login wired.

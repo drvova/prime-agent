@@ -48,6 +48,10 @@ pub struct McpServiceDescriptor {
     /// True when the service's source vanished; the descriptor is pinned to the installed record's
     /// endpoint.
     pub pinned_from_record: bool,
+    /// The stdio launch of a compiled, credential-free service that runs on this computer
+    /// (`cua`): the `/mcp` connect declares it in `mcpServers` under the service id. `None` for
+    /// every other service: stdio entries of local and remote sources stay discovery-only.
+    pub local_launch: Option<super::McpServerConfig>,
 }
 
 /// The transport the host can act on: a concrete http endpoint, or
@@ -123,6 +127,7 @@ impl McpServiceDescriptor {
             legacy_builtin: entry.legacy_builtin,
             local_source,
             pinned_from_record: false,
+            local_launch: None,
         }
     }
 
@@ -154,6 +159,7 @@ impl McpServiceDescriptor {
             legacy_builtin: false,
             local_source: false,
             pinned_from_record: true,
+            local_launch: None,
         }
     }
 }
@@ -213,6 +219,25 @@ pub fn resolve_mcp_service_catalog(
     for entry in &builtins {
         reserved.insert(entry.server.clone(), entry.label.clone());
         add_entry(entry, false, &mut by_id, &mut order, &mut diagnostics);
+        // A compiled credential-free stdio entry with one server is connectable from `/mcp`.
+        if let (super::catalog_schema::McpServiceTransport::Stdio { servers }, AuthStrategy::None) =
+            (&entry.transport, entry.auth.strategy)
+        {
+            if let ([server], Some(descriptor)) = (servers.as_slice(), by_id.get_mut(&entry.server))
+            {
+                descriptor.local_launch = Some(super::McpServerConfig::Stdio {
+                    command: server.command.clone(),
+                    args: server.args.clone(),
+                    cwd: None,
+                    env: None,
+                    enabled: None,
+                    enabled_tools: None,
+                    disabled_tools: None,
+                    startup_timeout_ms: None,
+                    call_timeout_ms: None,
+                });
+            }
+        }
     }
     // 2. Reserved ids = the COMPILED builtins only. A local id equal to a remote id wins;
     //    the dropped remote entry surfaces as a visible duplicate diagnostic.
