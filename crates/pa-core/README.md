@@ -399,6 +399,18 @@ reported through the fire-and-forget `elevation.fact` host request (`kernel::ele
 ride the `agent elevated commands` event. Public surface: `kernel::run_elevation_helper`, the
 helper mode `pa-cli` dispatches to. Non-goals: elevating the daemon or a whole session.
 
+Destructive-git guard (`kernel::scheme::native::bash_git_guard`): before a `bash` script starts,
+its text is scanned for git steps that would lose work (`reset --hard`, `checkout -- .`,
+`restore`, `rebase` over uncommitted changes; `clean -f` over untracked files; `branch -D` of
+unmerged commits; `stash drop`/`clear`; a forced or deleting push to `main`, `master` or the
+remote's default branch), each judged by asking git in its directory; one that would lose
+something refuses the call. On the built-in shell each git program is judged again as it
+starts (`Programs::spawn`). `#:allow-destructive #t` runs it after pinning the working tree
+(through a scratch index) or the dropped commits under `refs/prime-agent/snapshots/`, and
+prints the recovery command. Refusals and overrides are counted through the fire-and-forget
+`git_guard.fact` host request (`kernel::git_guard_runs`) on the `agent elevated commands`
+event. Non-goals: a full shell parser for the system shell (its text scan is conservative).
+
 Session-boot admission (`kernel::boot_admission`): `admitted_boot(source, priority, boot)` runs one
 session boot (a kernel's interpreter start here; the daemon's child worker spawns and
 crash-recovery adoption) under a permit of the session-boot budget

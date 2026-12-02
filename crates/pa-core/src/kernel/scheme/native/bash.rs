@@ -30,7 +30,9 @@
 //!   `'command`, `'running`, `'queued`, `'persistent`), `#:persistent` (`#t`:
 //!   a shell that outlives the kernel, see `bash_persistent.rs`),
 //!   `#:elevated` (`#t`: run with administrator or root rights once the
-//!   user consents through the system's prompt, see `bash_elevated.rs`).
+//!   user consents through the system's prompt, see `bash_elevated.rs`),
+//!   `#:allow-destructive` (`#t`: run a git command that would lose work,
+//!   after a snapshot of it, see `bash_git_guard.rs`).
 //!
 //! A job is read, waited for, killed and listed with the job verbs
 //! (`jobs.rs`), which send the operations below; the deprecated `bash-wait`,
@@ -80,6 +82,8 @@ mod cache;
 mod elevated;
 #[path = "bash_engine.rs"]
 mod engine;
+#[path = "bash_git_guard.rs"]
+mod git_guard;
 #[path = "bash_job.rs"]
 mod job;
 #[path = "bash_persistent.rs"]
@@ -126,7 +130,8 @@ pub(super) const SCHEME: &str = r#"
         [(and (hash? job) (hash-contains? job 'job) (string? (hash-ref job 'job))) (hash-ref job 'job)]
         [else (%native-raise (string-append who ": expected a job id or a hash with a 'job"))]))
 
-;; A newly parsed test summary prints with the cell's output.
+;; A newly parsed test summary, and the git guard's recovery note, print
+;; with the cell's output.
 (define (%bash-settled result)
   (if (and (hash? result) (hash-contains? result 'announce))
       (begin (displayln (hash-ref result 'announce)) (hash-remove result 'announce))
@@ -135,13 +140,15 @@ pub(super) const SCHEME: &str = r#"
 (define (bash command [legacy-options #f]
               #:timeout-ms [timeout-ms void] #:wait-ms [wait-ms void]
               #:background [background void] #:persistent [persistent void]
-              #:elevated [elevated void])
+              #:elevated [elevated void]
+              #:allow-destructive [allow-destructive void])
   (%bash-settled
    (%native "bash"
             (hash-insert (%tool-options "bash" "command" legacy-options
                                    'timeout-ms timeout-ms 'wait-ms wait-ms
                                    'background background 'persistent persistent
-                                   'elevated elevated)
+                                   'elevated elevated
+                                   'allow-destructive allow-destructive)
                          'command command))))
 "#;
 
@@ -931,6 +938,7 @@ pub(super) fn call(
             "background",
             "persistent",
             "elevated",
+            "allow-destructive",
         ],
         "bash-wait" => &["seconds"],
         "bash-output" => &["lines"],
@@ -964,6 +972,11 @@ pub(super) fn call(
             };
             let (background, persistent, elevated) =
                 (flag("background")?, flag("persistent")?, flag("elevated")?);
+            let guard = if flag("allow-destructive")? {
+                git_guard::Guard::Overridden
+            } else {
+                git_guard::Guard::Armed
+            };
             if elevated && persistent {
                 bail!(
                     "a persistent shell cannot be elevated: run each elevated command on its own"
@@ -998,6 +1011,10 @@ pub(super) fn call(
             if cell::current().is_some_and(|cell| cell.signal().is_cancelled()) {
                 bail!("the cell was stopped before the command started");
             }
+            // A git command that would lose work is refused before anything
+            // of the script runs; under `#:allow-destructive` its snapshot
+            // is saved and the cell prints how to get it back.
+            let recovery = git_guard::check(session, script, guard)?;
             // An allowlisted read-only command whose inputs are unchanged
             // answers from the cache; a waited one is remembered when its
             // inputs held while it ran.
@@ -1059,9 +1076,9 @@ pub(super) fn call(
             let job = if persistent {
                 persistent::spawn(session, script)?
             } else if elevated {
-                elevated::spawn(session, script, call.as_deref())?
+                elevated::spawn(session, script, call.as_deref(), guard)?
             } else {
-                job::spawn(session, script, on_finished, call.as_deref())?
+                job::spawn(session, script, on_finished, call.as_deref(), guard)?
             };
             show(CellRecord::BashCommand {
                 command: script.to_string(),
@@ -1072,17 +1089,25 @@ pub(super) fn call(
             session
                 .runtime
                 .spawn(announce(Arc::clone(session), Arc::clone(&job), live));
-            if background {
-                return Ok(handle(&job));
-            }
-            // A command its call waits for never queues behind background jobs.
-            session.start_now(&job);
-            let ownership = if persistent {
-                Ownership::Shared
+            let mut value = if background {
+                handle(&job)
             } else {
-                Ownership::Owned
+                // A command its call waits for never queues behind background jobs.
+                session.start_now(&job);
+                let ownership = if persistent {
+                    Ownership::Shared
+                } else {
+                    Ownership::Owned
+                };
+                wait(session, &job, session.window(&requested), limit, ownership)?
             };
-            wait(session, &job, session.window(&requested), limit, ownership)
+            if let Some(recovery) = recovery {
+                value["announce"] = match value.get("announce").and_then(Value::as_str) {
+                    Some(tests) => Value::String(format!("{recovery}\n{tests}")),
+                    None => Value::String(recovery),
+                };
+            }
+            Ok(value)
         }
         "bash-wait" => {
             let job = session.job(fields)?;

@@ -11,11 +11,15 @@ use std::sync::Arc;
 use serde_json::json;
 
 mod diff;
+mod secret_mask;
 use crate::tools::tool_definition::{
     AbortSignal, OnUpdate, ToolContentBlock, ToolExecutionResult, ToolUpdate,
 };
 pub(crate) use diff::diff_lines;
 use diff::generate_diff_string;
+#[cfg(test)]
+pub(crate) use secret_mask::SecretKind;
+pub use secret_mask::{MaskCounts, MaskObserver, SecretMasking};
 
 /// Mime types the model context accepts as images.
 pub const IMAGE_MIME_TYPES: [&str; 4] = ["image/jpeg", "image/png", "image/gif", "image/webp"];
@@ -267,6 +271,9 @@ pub struct KernelToolOptions {
     /// Shared provisioner owning the kernel lifecycle.
     pub provisioner: Arc<dyn KernelProvisioner>,
     pub on_late_sent_agent_message: Option<LateSentAgentMessageHandler>,
+    /// Masks secret-like values in what each cell hands back to the model;
+    /// `None` when the user turned it off (`"maskSecrets": false`).
+    pub secret_masking: Option<SecretMasking>,
 }
 
 /// The largest per-call `timeout` the model may pass, in seconds (Nodecode
@@ -333,7 +340,13 @@ pub async fn execute_kernel_cell(
 
     // The full context chain, not just the outermost layer: a bare top-level
     // message hides the actual cause of kernel failures.
-    let r = result.map_err(|err| anyhow::anyhow!("{err:#}"))?;
+    let mut r = result.map_err(|err| anyhow::anyhow!("{err:#}"))?;
+    // Masked before the text and the details are composed, so the stored
+    // result holds what the model saw.
+    let masked = options
+        .secret_masking
+        .as_ref()
+        .map_or_else(MaskCounts::default, |masking| masking.apply(&mut r));
 
     let mut text = format_execute_text(&r, r.background_output.as_deref());
     // The sanctioned turn-end confirmation: short, and it lands in the
@@ -341,6 +354,16 @@ pub async fn execute_kernel_cell(
     if r.ended_turn {
         let separator = if text.is_empty() { "" } else { "\n" };
         let _ = write!(text, "{separator}turn ended");
+    }
+    let total = masked.total();
+    if total > 0 {
+        let separator = if text.is_empty() { "" } else { "\n" };
+        let values = if total == 1 { "value" } else { "values" };
+        let _ = write!(
+            text,
+            "{separator}[{total} secret-like {values} masked as [REDACTED:<kind>] in this result; \
+files and commands are unchanged]"
+        );
     }
 
     let image_blocks = image_blocks_from_attachments(&r.attachments);
@@ -521,6 +544,92 @@ mod tests {
         );
     }
 
+    /// What a cell printing an env line with a secret and a credential the
+    /// session holds hands the model, and keeps in `details.stdout`.
+    async fn printed_secrets(
+        masking: Option<SecretMasking>,
+    ) -> (Option<String>, serde_json::Value) {
+        let options = KernelToolOptions {
+            provisioner: Arc::new(crate::kernel::scheme::SchemeKernelProvisioner::new(
+                crate::kernel::shared::HostRequestHandlers::new(),
+                "/",
+            )),
+            on_late_sent_agent_message: None,
+            secret_masking: masking,
+        };
+        // Put together at run time: no token-shaped literal in the source.
+        let code = format!(
+            "(displayln \"HOME=/root\") (displayln \"OPENAI_API_KEY={}\") (display \"held {}\")",
+            ["sk-", "proj-", "Ab3dEf6hIj9kLm2nOp5q"].concat(),
+            ["held-", "credential-", "value-42"].concat(),
+        );
+        let result = execute_kernel_cell(&options, "call-1", &code, None, None, None, None)
+            .await
+            .unwrap();
+        (
+            result.content[0].as_text().map(str::to_string),
+            result.details.unwrap()["stdout"].take(),
+        )
+    }
+
+    /// Masking on: the model reads, and the transcript keeps, the markers and
+    /// a note saying how many values were masked; the observer gets the counts.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_cells_printed_secrets_reach_the_model_masked_with_a_note() {
+        let mut data = crate::auth::AuthStorageData::default();
+        data.insert(
+            "anthropic",
+            &crate::auth::AuthCredential::ApiKey {
+                key: ["held-", "credential-", "value-42"].concat(),
+                prime_team: None,
+            },
+        );
+        let storage =
+            crate::auth::AuthStorage::in_memory_without_env(&data, Arc::new(crate::auth::NoOAuth));
+        let observed = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = Arc::clone(&observed);
+        let masking = SecretMasking::new(
+            Some(Arc::new(tokio::sync::Mutex::new(storage))),
+            Some(Arc::new(move |counts: &MaskCounts| {
+                seen.lock()
+                    .unwrap()
+                    .push(counts.by_kind().collect::<Vec<_>>());
+            })),
+        );
+        let stdout = "HOME=/root\nOPENAI_API_KEY=[REDACTED:env]\nheld [REDACTED:credential]";
+        assert_eq!(
+            (
+                printed_secrets(Some(masking)).await,
+                observed.lock().unwrap().clone()
+            ),
+            (
+                (
+                    Some(format!(
+                        "{stdout}\n[2 secret-like values masked as [REDACTED:<kind>] in this \
+result; files and commands are unchanged]"
+                    )),
+                    json!(stdout),
+                ),
+                vec![vec![(SecretKind::Credential, 1), (SecretKind::Env, 1)]],
+            )
+        );
+    }
+
+    /// Masking off (`"maskSecrets": false`): the cell's output reaches the
+    /// model as it printed it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn with_masking_off_a_cells_output_is_unchanged() {
+        let stdout = format!(
+            "HOME=/root\nOPENAI_API_KEY={}\nheld {}",
+            ["sk-", "proj-", "Ab3dEf6hIj9kLm2nOp5q"].concat(),
+            ["held-", "credential-", "value-42"].concat(),
+        );
+        assert_eq!(
+            printed_secrets(None).await,
+            (Some(stdout.clone()), json!(stdout))
+        );
+    }
+
     /// The `details.diffs` of one cell run through a real session kernel in
     /// `dir`.
     async fn cell_diffs(dir: &std::path::Path, code: &str) -> serde_json::Value {
@@ -530,6 +639,7 @@ mod tests {
                 dir,
             )),
             on_late_sent_agent_message: None,
+            secret_masking: None,
         };
         let result = execute_kernel_cell(&options, "call-1", code, None, None, None, None)
             .await

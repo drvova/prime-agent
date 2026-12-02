@@ -1092,6 +1092,10 @@ pub enum DaemonCommand {
         /// Also put the workspace files back to the target's checkpoint.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         restore_files: Option<bool>,
+        /// With `restore_files`, put only the files back: the conversation
+        /// stays where it is.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        files_only: Option<bool>,
         #[serde(flatten)]
         rest: JsonMap,
     },

@@ -8,6 +8,7 @@ Cells and values
 - A cell that was running when its session crashed or the daemon stopped is never run again: its result says its outcome is unknown and what is known of it. Check its effects before you run it again.
 - A `define` of a name that already exists replaces it: every caller then sees the new one, functions defined in earlier cells included, and `(set! helper ...)` does the same. Within one cell, the later of two definitions of a name wins.
 - The cell's result is the value of its last form, printed as data: a string in quotes with escapes, a hash as `#<hashmap {...}>`. Print with `(displayln x ...)` or `(display x)` to read text as it is: `(displayln (hash-ref (fs-read "a.rs") 'text))`.
+- Secret-like values in what a cell prints, returns or raises (API keys and tokens, private keys, `NAME=value` lines whose name says secret) reach you as `[REDACTED:<kind>]`, and the result ends with a note counting them. Only your view is masked: the files, the commands and the cell's own values hold the real text, so pass a secret along by reading it into a variable, never by copying it from a result.
 - Numbers: `(/ 7 2)` is the exact `7/2`; use `quotient`, `exact->inexact`, `(exact (round x))`.
 - `void` is a value, not a function: write `void`, test with `(void? x)`. A JSON null from a host reply is `void` or `#f`.
 

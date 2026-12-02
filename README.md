@@ -207,6 +207,16 @@ prime-agent update [--force]         # Update Prime Agent
 prime-agent shutdown [--force]       # Stop every agent, worker, and background service
 ```
 
+### Rewind and code checkpoints
+
+Press Esc twice with an empty editor (or run `/tree`) to open the session tree, pick a point, and choose what to put back:
+
+- **Restore code and conversation** (the default): the conversation returns to that point and the files the agent changed since go back too, new files removed and deleted ones restored.
+- **Restore conversation only**: the conversation moves and the files stay as they are.
+- **Restore code only**: the files go back and the conversation stays.
+
+Every turn checkpoints the working directory in a shadow git store under the agent directory (`checkpoints/`), never touching your own repository. A point inside a turn (a tool call, a reply) restores the workspace as it was before that turn. Files you changed outside the session since the agent's last turn are left alone and counted in the note; files your `.gitignore` excludes are not checkpointed. The note after a rewind says how many files were restored, that there was nothing to restore, or why the code could not be restored (for example, the directory is your home directory or too large to checkpoint). Navigating back to the point you left restores the abandoned files.
+
 ## Built for Long-Running Work
 Prime Agent is built for long-running work, especially for evaluations in research. These features are available in the TUI, and when run autonomously.
 
@@ -352,6 +362,18 @@ break on every new screenshot. `images.maxInContext` lowers the count further, f
 example `"images": {"maxInContext": 10}` sends at most the newest ten. Automatic
 compaction counts each image the request sends at the provider's token cost (on Claude,
 `width * height / 750`).
+
+### Secret masking
+
+What a cell hands back to the model (its output, value and error) has secret-like
+values replaced with `[REDACTED:<kind>]` before the model reads it, and the
+transcript stores the masked text: AWS access key ids, GitHub, Slack and `sk-` API
+tokens, Google API keys, private key blocks, JSON Web Tokens, the value of an
+env-style `NAME=value` line whose name says secret (`GITHUB_TOKEN=...`,
+`export DB_PASSWORD=...`), and the credentials `auth.json` holds. A masked result
+ends with a note counting the values masked. Files and commands are unchanged. To
+turn it off, set `"maskSecrets": false` in the global settings (a project's settings
+cannot).
 
 ### Provider auth descriptors
 
@@ -542,3 +564,36 @@ Fields:
   and `expiresInPath` (default `/expires_in`, optional in the response) or
   `expiresAtPath`: JSON pointers into the token response, as for `token-exchange`.
 - `header`, `sessionHeader`, and `timeoutMs`: as for `token-exchange`.
+
+### Provider request limits and API key pools
+
+Many sessions and subagents in one daemon share each provider's rate limits. Requests
+already wait for a permit that adapts to the provider's rate-limit headers and to 429/529
+answers; two settings and an environment variable add to that.
+
+A global `providerLimits` setting caps how many requests to one provider run at once
+across the whole process (every session and subagent). Requests beyond the cap wait their
+turn, first come first served; a request stopped while it waits leaves the queue. Unset
+(the default) means no cap:
+
+```json
+{
+  "providerLimits": {
+    "anthropic": { "maxConcurrent": 4 },
+    "openai": { "maxConcurrent": 8 }
+  }
+}
+```
+
+To use several API keys for one provider, list them comma-separated in the provider's key
+variable with an `S` added: `ANTHROPIC_API_KEYS`, `OPENAI_API_KEYS`, `OPENROUTER_API_KEYS`,
+and so on. Requests take the keys in turn. When a key is answered with 429 (or 529 with a
+requested wait), it rests until the provider's reset (`retry-after`, or the reset of the
+exhausted `x-ratelimit-*` / `anthropic-ratelimit-*` window), and the request is sent again
+at once with another key; only when every key is resting do requests wait, up to a minute,
+for the first to come back. A key answered with 401 or 403 is skipped until the process
+restarts, and the daemon log names the provider and the key's position in the list (never
+the key). Rotation applies when the key a request resolves to is one of the listed keys:
+a key from the single-key variable (`ANTHROPIC_API_KEY`) or from `auth.json` takes part
+only when it is also in the list. A session created with its own API key, a `--api-key`,
+or a named credential pinned to the session always uses that key alone.

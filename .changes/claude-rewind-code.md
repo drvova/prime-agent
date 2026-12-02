@@ -1,0 +1,1 @@
+- Esc Esc rewind now undoes the agent's code changes reliably and asks what to restore: code and conversation (the default), conversation only, or code only; picking a reply or tool call restores the files as they were before that turn, and the note always says how many files were restored or why they could not be.

@@ -784,7 +784,9 @@ pub(super) fn enlist(
 /// Start `command` as a job of `session`. It runs at once when a job slot
 /// is free; over the session's limit it is held at its gate (`queued`) until
 /// one frees or a caller starts it. `on_finished` runs with its result;
-/// `call` is the model's tool call that waits for it, when one does.
+/// `call` is the model's tool call that waits for it, when one does. On the
+/// built-in shell an armed `guard` also judges each git program the script
+/// starts (`bash_git_guard.rs`).
 ///
 /// # Errors
 ///
@@ -796,6 +798,7 @@ pub(super) fn spawn(
     command: &str,
     on_finished: Option<FinishHook>,
     call: Option<&str>,
+    guard: super::git_guard::Guard,
 ) -> anyhow::Result<Arc<Job>> {
     if !session.cwd.is_dir() {
         bail!(
@@ -806,7 +809,7 @@ pub(super) fn spawn(
     let settings = &session.host.settings;
     match settings.engine {
         platform::KernelShell::BuiltIn => {
-            return super::engine::spawn(session, command, on_finished, call);
+            return super::engine::spawn(session, command, on_finished, call, guard);
         }
         platform::KernelShell::System => {}
     }

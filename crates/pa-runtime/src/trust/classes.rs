@@ -77,6 +77,7 @@ pub(crate) const HOST_REQUESTS: &[(&str, CallClass)] = &[
     ("fs.read", CallClass::WorkspaceRead),
     ("fs.symbol", CallClass::Privileged),
     ("fs.write", CallClass::Privileged),
+    ("git_guard.fact", CallClass::KernelReport),
     ("goal.complete", CallClass::Privileged),
     ("goal.create", CallClass::Privileged),
     ("goal.get", CallClass::Privileged),

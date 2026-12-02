@@ -272,6 +272,16 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
             );
         });
     }
+    // `providerLimits` caps each provider's requests in flight across the process; every
+    // session's start applies the global settings as they read now.
+    pa_ai::admission::set_provider_limits(
+        settings
+            .global_settings()
+            .provider_limits
+            .iter()
+            .flatten()
+            .filter_map(|(provider, limits)| Some((provider.clone(), limits.max_concurrent?))),
+    );
     // TS injects the prefix only when truthy (an empty string stays unset).
     let kernel_command_prefix = settings
         .settings()
@@ -344,6 +354,7 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
     // Captured before `settings` moves into the resource loader: the cell
     // yield window the user set (`0` disables; unset, it is learned).
     let cell_timeout_ms = settings.get_cell_timeout_ms();
+    let mask_secrets = settings.get_mask_secrets();
     // The prompt-cache policy (`cacheRetention`, `cacheWarming`).
     let (cache_retention, cache_warming) =
         (settings.get_cache_retention(), settings.get_cache_warming());
@@ -902,6 +913,16 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
                 as crate::kernel::elevation_runs::ElevationObserver
         }),
     );
+    // `git_guard.fact`: destructive git commands refused or run under
+    // `#:allow-destructive` (telemetry counts).
+    crate::kernel::git_guard_runs::register_git_guard_handler(
+        &mut handlers,
+        config.telemetry.is_some().then(|| {
+            let counters = std::sync::Arc::clone(&session_counters);
+            std::sync::Arc::new(move |outcome| counters.note_git_guard(outcome))
+                as crate::kernel::git_guard_runs::GitGuardObserver
+        }),
+    );
     // `edit.fact`: how each `edit` matched, or why it did not (telemetry counts).
     crate::kernel::edit_matches::register_edit_match_handler(
         &mut handlers,
@@ -1153,6 +1174,22 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
                         provisioner: Arc::clone(&provisioner)
                             as Arc<dyn crate::tools::kernel_cell::KernelProvisioner>,
                         on_late_sent_agent_message: config.on_late_sent_agent_message.clone(),
+                        // The credentials this process holds are masked
+                        // exactly; what was masked counts into the session.
+                        secret_masking: mask_secrets.then(|| {
+                            crate::tools::kernel_cell::SecretMasking::new(
+                                Some(mcp_manager.lock().unwrap().auth_storage_handle()),
+                                config.telemetry.as_ref().map(|_| {
+                                    let counters = Arc::clone(&session_counters);
+                                    Arc::new(
+                                        move |counts: &crate::tools::kernel_cell::MaskCounts| {
+                                            counters.note_secret_masks(counts);
+                                        },
+                                    )
+                                        as crate::tools::kernel_cell::MaskObserver
+                                }),
+                            )
+                        }),
                     },
                 ),
             ),

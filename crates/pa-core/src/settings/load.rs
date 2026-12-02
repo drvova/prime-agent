@@ -81,6 +81,8 @@ const KNOWN_FIELDS: &[&str] = &[
     "cacheWarming",
     "loopGuard",
     "replCanChangeEffort",
+    "providerLimits",
+    "maskSecrets",
     "web",
 ];
 

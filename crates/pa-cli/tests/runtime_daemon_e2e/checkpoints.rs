@@ -135,3 +135,59 @@ async fn the_kernel_takes_and_lists_a_workspace_checkpoint() {
         (Ok(json!("before")), Ok(json!(["before"])))
     );
 }
+
+/// A rewind onto a point with no record of its own lands on the nearest
+/// one before it: the session's first prompt, behind the harness row its
+/// turn appended first, rewinds to the workspace before that turn, and the
+/// second turn's tool call (inside the turn) to the workspace before the
+/// second turn.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rewind_inside_a_turn_or_behind_its_first_row_restores_the_files() {
+    let bed = Bed::new();
+    let workspace = bed.dir.path().join("nearest-project");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let _daemon = bed.runtime_daemon_with(&json!({ "responses": responses() }), OFFLINE);
+    let mut session = Attached::open(&bed, &workspace).await;
+    for prompt in ["first", "second"] {
+        let accepted = session.publish(prompt, None).await;
+        session.done(&accepted["task"]).await;
+    }
+    let id = session.id.clone();
+    let (mut client, _) = super::Client::connect(&bed.runtime_socket()).await;
+    let read = runtime_answers(
+        &mut client,
+        &id,
+        vec![
+            json!({ "type": "get_session_tree" }),
+            json!({ "type": "get_user_messages_for_forking" }),
+        ],
+    )
+    .await;
+    let call = read[0]["data"]["flatNodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|node| node["entry"]["message"]["content"][0]["text"] == "Writing two.")
+        .unwrap_or_else(|| panic!("no tool call row in {}", read[0]))["entry"]["id"]
+        .clone();
+    let mut inside = back_onto(&read[1]["data"], "second");
+    inside["targetId"] = call;
+    let rewound = runtime_answers(&mut client, &id, vec![inside]).await;
+    let at_call = files(&workspace);
+    let first = runtime_answers(&mut client, &id, vec![back_onto(&read[1]["data"], "first")]).await;
+    let restored = |count: u64| json!({ "restored": count, "conflicts": [] });
+    assert_eq!(
+        (
+            rewound[0]["data"]["files"].clone(),
+            at_call,
+            first[0]["data"]["files"].clone(),
+            files(&workspace),
+        ),
+        (
+            restored(2),
+            json!({ "a.txt": "one\n", "b.txt": null }),
+            restored(1),
+            json!({ "a.txt": null, "b.txt": null }),
+        )
+    );
+}

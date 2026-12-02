@@ -1256,6 +1256,23 @@ const TUI_TOOLBAR_PICKERS_USED: EventRule = EventRule {
     ],
 };
 
+/// One interactive run rewound with the Esc Esc / `/tree` selector (v2), emitted at the run's
+/// exit when it did: the rewinds by choice (code and conversation, conversation only, code only),
+/// the files they restored, and the code restores that found no checkpoint or failed. Standalone
+/// because `tui exit` sits at the backend's 128-key cap. Counts only, never a path or an entry.
+const TUI_REWINDS_USED: EventRule = EventRule {
+    name: "tui rewinds used",
+    since: 2,
+    properties: &[
+        ("code_and_conversation_count", required(count())),
+        ("conversation_only_count", required(count())),
+        ("code_only_count", required(count())),
+        ("files_restored_count", required(count())),
+        ("no_checkpoint_count", required(count())),
+        ("failed_count", required(count())),
+    ],
+};
+
 /// One interactive run showed inline transcript images (v2), emitted at the run's exit when
 /// any image was shown: the distinct images drawn per protocol, the protocol the terminal
 /// resolved to, and how many times an image was opened full-screen with a click. Standalone because `tui exit` sits at the backend's 128-key cap. Counts only,
@@ -1695,8 +1712,10 @@ const WEB_SEARCH_PROVIDER_CHANGED: EventRule = EventRule {
 /// Provider request admission for one session's process (v2), emitted at session close beside
 /// `agent session ended` (which sits at the 128-key cap) when any request waited for a permit or
 /// a provider pushed back: requests that waited, their summed wait, throttled/overloaded
-/// responses seen, and the adaptive controller's multiplicative decreases. Counts only: never a
-/// provider URL, model, or credential.
+/// responses seen, the adaptive controller's multiplicative decreases, requests queued for a
+/// slot under a configured `providerLimits` cap, waits for a pooled API key's cooldown, requests
+/// sent again with another pooled key, and pooled keys the provider rejected. Counts only: never
+/// a provider URL, model, key, or key index.
 const AGENT_PROVIDER_ADMISSION: EventRule = EventRule {
     name: "agent provider admission",
     since: 2,
@@ -1706,6 +1725,10 @@ const AGENT_PROVIDER_ADMISSION: EventRule = EventRule {
         ("admission_wait_ms", required(duration())),
         ("provider_throttled_count", required(count())),
         ("admission_decrease_count", required(count())),
+        ("provider_slot_queued_count", required(count())),
+        ("provider_key_cooldown_wait_count", required(count())),
+        ("provider_key_rotation_count", required(count())),
+        ("provider_bad_key_count", required(count())),
     ],
 };
 
@@ -1999,6 +2022,7 @@ pub fn catalog() -> Vec<&'static EventRule> {
         &TUI_MODEL_PICKER_CLOSED,
         &TUI_INLINE_IMAGES_RENDERED,
         &TUI_TOOLBAR_PICKERS_USED,
+        &TUI_REWINDS_USED,
         &TUI_TODOS_AND_QUESTIONS,
         &TUI_BLOCKS_TOGGLED,
         &AGENT_SESSIONS_IMPORTED,

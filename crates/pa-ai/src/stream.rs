@@ -285,11 +285,17 @@ pub fn stream(
     let watches = options
         .as_mut()
         .map(|options| StreamWatches::arm(provider.as_ref(), model, options));
+    let rotation = crate::admission::Rotation::for_request(
+        &model.provider,
+        crate::env_api_keys::get_env_api_key_pool(&model.provider),
+        options.as_ref(),
+    );
     let stream = crate::admission::admitted_stream(
         provider,
         model,
         context,
         crate::admission::CallOptions::Native(options),
+        rotation,
     );
     if let Some(watches) = watches {
         watches.attach(&stream, model);
@@ -337,11 +343,17 @@ pub fn stream_simple(
     declare_session_identity(Some(&mut simple.base));
     crate::providers::responses_websocket::note_dispatch(&model.api, Some(&simple.base));
     let watches = StreamWatches::arm(provider.as_ref(), model, &mut simple.base);
+    let rotation = crate::admission::Rotation::for_request(
+        &model.provider,
+        crate::env_api_keys::get_env_api_key_pool(&model.provider),
+        Some(&simple.base),
+    );
     let stream = crate::admission::admitted_stream(
         provider,
         model,
         context,
         crate::admission::CallOptions::Simple(simple),
+        rotation,
     );
     watches.attach(&stream, model);
     Ok(stream)

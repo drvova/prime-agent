@@ -261,6 +261,16 @@ pub struct RetrySettings {
     pub provider: Option<ProviderRetrySettings>,
 }
 
+/// `providerLimits.<provider-id>`: one provider's request limits across the process.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderLimitSettings {
+    /// The most requests to the provider in flight at once, over every session and subagent
+    /// in the process; more wait their turn, first come first served. Unset (or `0`) means no
+    /// cap beyond the adaptive admission controller.
+    pub max_concurrent: Option<u32>,
+}
+
 /// `loopGuard`: the stream loop guard, which cuts a model stream that starts repeating itself
 /// and nudges a model that re-runs the same tool call round after round.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -621,6 +631,13 @@ pub struct Settings {
     /// Lets the kernel's `model.set_effort(...)` change the session's thinking level (unset
     /// means on; `false` turns it off, since it changes cost). Read from the global scope only.
     pub repl_can_change_effort: Option<bool>,
+    /// `providerLimits`: per-provider request limits, keyed by provider id (see
+    /// [`ProviderLimitSettings`]). Read from the global scope only, as each session starts.
+    pub provider_limits: Option<std::collections::BTreeMap<String, ProviderLimitSettings>>,
+    /// Masks secret-like values (tokens, keys, env-style `NAME=value` secrets, the
+    /// credentials in auth.json) in what a cell hands back to the model (unset means on).
+    /// Read from the global scope only.
+    pub mask_secrets: Option<bool>,
     /// `web`: the web functions' identity settings. Read from the global
     /// scope only.
     pub web: Option<WebSettings>,

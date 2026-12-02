@@ -1,6 +1,8 @@
-//! The `/tree` selector surface: the bordered pane over the tree list,
-//! its label-edit input, and the post-selection "Summarize branch?"
-//! choice (TS `TreeSelectorComponent`).
+//! The `/tree` selector surface (also the Esc Esc rewind): the bordered pane
+//! over the tree list, its label-edit input, the post-selection "Rewind to
+//! here?" choice (code and conversation, conversation only, code only), and
+//! the "Summarize branch?" choice a conversation move asks next (TS
+//! `TreeSelectorComponent`).
 
 use crate::keybindings::KeybindingsManager;
 use crate::menu_chrome::{title_row, EscVerb, Footer, HintRank};
@@ -17,9 +19,11 @@ use serde_json::Value;
 pub enum TreeSelectorAction {
     /// Nothing emitted; the view re-renders from the component state.
     None,
-    /// Navigate to the entry (the daemon `navigate_tree` call).
+    /// Rewind to the entry (the daemon `navigate_tree` call): the
+    /// conversation, the workspace files, or both, by `scope`.
     Navigate {
         target_id: String,
+        scope: RewindScope,
         summarize: bool,
         custom_instructions: Option<String>,
     },
@@ -29,6 +33,54 @@ pub enum TreeSelectorAction {
         entry_id: String,
         label: Option<String>,
     },
+}
+
+/// What a rewind puts back, in the order the choice lists them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RewindScope {
+    /// The conversation moves to the point and the files go back to its
+    /// checkpoint (the default).
+    CodeAndConversation,
+    /// The conversation moves; the files stay as they are.
+    ConversationOnly,
+    /// The files go back to the point's checkpoint; the conversation stays.
+    CodeOnly,
+}
+
+impl RewindScope {
+    const ALL: [RewindScope; 3] = [
+        RewindScope::CodeAndConversation,
+        RewindScope::ConversationOnly,
+        RewindScope::CodeOnly,
+    ];
+
+    /// The choice's row text.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            RewindScope::CodeAndConversation => "Restore code and conversation",
+            RewindScope::ConversationOnly => "Restore conversation only",
+            RewindScope::CodeOnly => "Restore code only",
+        }
+    }
+
+    /// Whether the conversation moves.
+    #[must_use]
+    pub fn moves_conversation(self) -> bool {
+        match self {
+            RewindScope::CodeAndConversation | RewindScope::ConversationOnly => true,
+            RewindScope::CodeOnly => false,
+        }
+    }
+
+    /// Whether the workspace files are restored.
+    #[must_use]
+    pub fn restores_code(self) -> bool {
+        match self {
+            RewindScope::CodeAndConversation | RewindScope::CodeOnly => true,
+            RewindScope::ConversationOnly => false,
+        }
+    }
 }
 
 /// The interactive modes inside the selector pane.
@@ -42,11 +94,19 @@ enum Mode {
         entry_id: String,
         input: SearchInput,
     },
-    /// "Summarize branch?" (the TS three-option selector).
-    Summarize { target_id: String, selected: usize },
+    /// "Rewind to here?": what goes back (code, conversation, or both).
+    Restore { target_id: String, selected: usize },
+    /// "Summarize branch?" (the TS three-option selector), for a rewind
+    /// that moves the conversation.
+    Summarize {
+        target_id: String,
+        scope: RewindScope,
+        selected: usize,
+    },
     /// Custom summarization instructions (the TS inline editor).
     CustomPrompt {
         target_id: String,
+        scope: RewindScope,
         input: SearchInput,
     },
 }
@@ -116,7 +176,7 @@ impl TreeSelector {
         match &mut self.mode {
             Mode::Tree => self.list.paste(text),
             Mode::LabelInput { input, .. } | Mode::CustomPrompt { input, .. } => input.paste(text),
-            Mode::Summarize { .. } => {}
+            Mode::Restore { .. } | Mode::Summarize { .. } => {}
         }
     }
 
@@ -125,19 +185,11 @@ impl TreeSelector {
         match &mut self.mode {
             Mode::Tree => match self.list.handle_key(kb, id) {
                 TreeListAction::Select(target_id) => {
-                    if self.skip_summarize_prompt {
-                        TreeSelectorAction::Navigate {
-                            target_id,
-                            summarize: false,
-                            custom_instructions: None,
-                        }
-                    } else {
-                        self.mode = Mode::Summarize {
-                            target_id,
-                            selected: 0,
-                        };
-                        TreeSelectorAction::None
-                    }
+                    self.mode = Mode::Restore {
+                        target_id,
+                        selected: 0,
+                    };
+                    TreeSelectorAction::None
                 }
                 TreeListAction::Cancel => TreeSelectorAction::Cancel,
                 TreeListAction::EditLabel(entry_id) => {
@@ -171,34 +223,74 @@ impl TreeSelector {
                     TreeSelectorAction::None
                 }
             }
-            Mode::Summarize {
+            Mode::Restore {
                 target_id,
                 selected,
             } => {
+                let options = RewindScope::ALL.len();
                 if kb.matches(id, "tui.select.confirm") {
+                    let target_id = target_id.clone();
+                    let scope = RewindScope::ALL[*selected];
+                    // Only a conversation move leaves a branch to summarize.
+                    if scope.moves_conversation() && !self.skip_summarize_prompt {
+                        self.mode = Mode::Summarize {
+                            target_id,
+                            scope,
+                            selected: 0,
+                        };
+                        return TreeSelectorAction::None;
+                    }
+                    self.mode = Mode::Tree;
+                    TreeSelectorAction::Navigate {
+                        target_id,
+                        scope,
+                        summarize: false,
+                        custom_instructions: None,
+                    }
+                } else if kb.matches(id, "tui.select.up") {
+                    *selected = (*selected + options - 1) % options;
+                    TreeSelectorAction::None
+                } else if kb.matches(id, "tui.select.down") {
+                    *selected = (*selected + 1) % options;
+                    TreeSelectorAction::None
+                } else if kb.matches(id, "tui.select.cancel") {
+                    // Escape re-opens the tree with the same selection.
+                    self.mode = Mode::Tree;
+                    TreeSelectorAction::None
+                } else {
+                    TreeSelectorAction::None
+                }
+            }
+            Mode::Summarize {
+                target_id,
+                scope,
+                selected,
+            } => {
+                if kb.matches(id, "tui.select.confirm") {
+                    let (target_id, scope) = (target_id.clone(), *scope);
                     match *selected {
                         0 => {
-                            let target_id = target_id.clone();
                             self.mode = Mode::Tree;
                             TreeSelectorAction::Navigate {
                                 target_id,
+                                scope,
                                 summarize: false,
                                 custom_instructions: None,
                             }
                         }
                         1 => {
-                            let target_id = target_id.clone();
                             self.mode = Mode::Tree;
                             TreeSelectorAction::Navigate {
                                 target_id,
+                                scope,
                                 summarize: true,
                                 custom_instructions: None,
                             }
                         }
                         _ => {
-                            let target_id = target_id.clone();
                             self.mode = Mode::CustomPrompt {
                                 target_id,
+                                scope,
                                 input: SearchInput::new(),
                             };
                             TreeSelectorAction::None
@@ -211,20 +303,33 @@ impl TreeSelector {
                     *selected = (*selected + 1) % SUMMARIZE_OPTIONS.len();
                     TreeSelectorAction::None
                 } else if kb.matches(id, "tui.select.cancel") {
-                    // Escape re-opens the tree with the same selection.
-                    self.mode = Mode::Tree;
+                    // Escape goes back to the rewind choice it came from.
+                    let selected = RewindScope::ALL
+                        .iter()
+                        .position(|option| option == scope)
+                        .unwrap_or(0);
+                    self.mode = Mode::Restore {
+                        target_id: target_id.clone(),
+                        selected,
+                    };
                     TreeSelectorAction::None
                 } else {
                     TreeSelectorAction::None
                 }
             }
-            Mode::CustomPrompt { target_id, input } => {
+            Mode::CustomPrompt {
+                target_id,
+                scope,
+                input,
+            } => {
                 if kb.matches(id, "tui.select.confirm") {
                     let instructions = input.value().trim().to_string();
                     let target_id = target_id.clone();
+                    let scope = *scope;
                     self.mode = Mode::Tree;
                     TreeSelectorAction::Navigate {
                         target_id,
+                        scope,
                         summarize: true,
                         custom_instructions: (!instructions.is_empty()).then_some(instructions),
                     }
@@ -233,6 +338,7 @@ impl TreeSelector {
                     let target_id = target_id.clone();
                     self.mode = Mode::Summarize {
                         target_id,
+                        scope: *scope,
                         selected: 2,
                     };
                     TreeSelectorAction::None
@@ -271,12 +377,39 @@ impl TreeSelector {
         ));
         lines.push(Vec::new());
         match &self.mode {
-            Mode::Tree | Mode::Summarize { .. } | Mode::CustomPrompt { .. } => {
+            Mode::Tree
+            | Mode::Restore { .. }
+            | Mode::Summarize { .. }
+            | Mode::CustomPrompt { .. } => {
                 lines.extend(self.list.render(theme, width, kb));
                 match &self.mode {
+                    Mode::Restore {
+                        selected,
+                        target_id,
+                    } => {
+                        lines.push(Vec::new());
+                        let jump = self.list.branch_jump(target_id);
+                        let consequence = match jump.turns_left {
+                            0 => "no turn after this point on the branch".to_string(),
+                            1 => "undoes 1 turn after this point".to_string(),
+                            n => format!("undoes {n} turns after this point"),
+                        };
+                        let options = RewindScope::ALL.map(RewindScope::label);
+                        lines.extend(render_choice(
+                            theme,
+                            width,
+                            Choice {
+                                consequence: &consequence,
+                                question: "Rewind to here?",
+                                options: &options,
+                                selected: *selected,
+                            },
+                        ));
+                    }
                     Mode::Summarize {
                         selected,
                         target_id,
+                        ..
                     } => {
                         lines.push(Vec::new());
                         let jump = self.list.branch_jump(target_id);
@@ -290,7 +423,16 @@ impl TreeSelector {
                             1 => format!("{head}; 1 turn stays as a branch"),
                             n => format!("{head}; {n} turns stay as a branch"),
                         };
-                        lines.extend(render_choice(theme, width, *selected, &consequence));
+                        lines.extend(render_choice(
+                            theme,
+                            width,
+                            Choice {
+                                consequence: &consequence,
+                                question: "Summarize branch?",
+                                options: &SUMMARIZE_OPTIONS,
+                                selected: *selected,
+                            },
+                        ));
                     }
                     Mode::CustomPrompt { input, .. } => {
                         lines.push(Vec::new());
@@ -304,7 +446,7 @@ impl TreeSelector {
                         ));
                         lines.push(input_row(theme, width, input));
                     }
-                    _ => {}
+                    Mode::Tree | Mode::LabelInput { .. } => {}
                 }
             }
             Mode::LabelInput { input, .. } => {
@@ -387,7 +529,7 @@ impl TreeSelector {
                 }
                 .esc(kb, EscVerb::Close)
             }
-            Mode::Summarize { .. } => Footer::new()
+            Mode::Restore { .. } | Mode::Summarize { .. } => Footer::new()
                 .navigate(kb)
                 .bound(kb, &["tui.select.confirm"], "select", HintRank::Core)
                 .esc(kb, EscVerb::Back),
@@ -412,30 +554,38 @@ fn input_row(theme: &Theme, width: usize, input: &SearchInput) -> Line {
     truncate_line(&row, width, "")
 }
 
-/// Render the summarize choice list (the three TS options; row one is
-/// "No summary").
-/// The summarize choice under one fixed consequence line (what the navigation does to the
-/// session), which never wraps, so the options never move.
-fn render_choice(theme: &Theme, width: usize, selected: usize, consequence: &str) -> Vec<Line> {
+/// One post-selection choice: its consequence line, its question, and its rows.
+#[derive(Clone, Copy)]
+struct Choice<'a> {
+    /// What the move does to the session.
+    consequence: &'a str,
+    question: &'a str,
+    options: &'a [&'a str],
+    selected: usize,
+}
+
+/// A post-selection choice (the rewind's scope, the summarize options) under one fixed
+/// consequence line, which never wraps, so the options never move.
+fn render_choice(theme: &Theme, width: usize, choice: Choice<'_>) -> Vec<Line> {
     let mut lines = vec![
         truncate_line(
-            &vec![theme.fg_span(ThemeColor::Text, format!("  {consequence}"))],
+            &vec![theme.fg_span(ThemeColor::Text, format!("  {}", choice.consequence))],
             width,
             "\u{2026}",
         ),
         truncate_line(
-            &vec![theme.fg_span(ThemeColor::Muted, "  Summarize branch?".to_string())],
+            &vec![theme.fg_span(ThemeColor::Muted, format!("  {}", choice.question))],
             width,
             "",
         ),
     ];
-    for (index, option) in SUMMARIZE_OPTIONS.iter().enumerate() {
+    for (index, option) in choice.options.iter().enumerate() {
         lines.push(crate::menu_panel::menu_row(
             theme,
             width,
             vec![crate::Span::raw(option.to_string())],
             &[],
-            index == selected,
+            index == choice.selected,
         ));
     }
     lines
@@ -579,8 +729,9 @@ mod tests {
         let theme = Theme::builtin("prime", ColorMode::TrueColor);
         let kb = KeybindingsManager::new();
         let mut sel = selector();
-        // Enter opens the summarize choice; its third option opens the
-        // custom-prompt editor.
+        // Enter opens the rewind choice, Enter on its default the summarize
+        // choice; its third option opens the custom-prompt editor.
+        sel.handle_key(&kb, "enter");
         sel.handle_key(&kb, "enter");
         sel.handle_key(&kb, "down");
         sel.handle_key(&kb, "down");
@@ -602,6 +753,7 @@ mod tests {
             action,
             TreeSelectorAction::Navigate {
                 target_id: "n0".to_string(),
+                scope: RewindScope::CodeAndConversation,
                 summarize: true,
                 custom_instructions: Some("sum".to_string()),
             }
@@ -612,6 +764,7 @@ mod tests {
         // hint rows would swallow a plain substring check, so the
         // submitted instructions carry the proof).
         let mut sel = selector();
+        sel.handle_key(&kb, "enter");
         sel.handle_key(&kb, "enter");
         sel.handle_key(&kb, "down");
         sel.handle_key(&kb, "down");
@@ -627,6 +780,7 @@ mod tests {
             action,
             TreeSelectorAction::Navigate {
                 target_id: "n0".to_string(),
+                scope: RewindScope::CodeAndConversation,
                 summarize: true,
                 custom_instructions: Some("b".to_string()),
             },
@@ -636,7 +790,7 @@ mod tests {
 
     /// A paste lands in the active input (TS routes the raw data to the
     /// open `Input`): the label editor takes it, the tree search appends
-    /// it, and the summarize choice list consumes it.
+    /// it, and the rewind choice list consumes it.
     #[test]
     fn a_paste_reaches_the_open_input() {
         let kb = KeybindingsManager::new();
@@ -653,11 +807,11 @@ mod tests {
         // The tree search appends it.
         sel.paste("chain");
         assert_eq!(sel.list.search_query(), "chain");
-        // The summarize choice list consumes it (a fresh selector, the
+        // The rewind choice list consumes it (a fresh selector, the
         // search-filtered list above has no confirm target).
         let mut sel = selector();
         sel.handle_key(&kb, "enter");
-        assert!(matches!(sel.mode, Mode::Summarize { .. }));
+        assert!(matches!(sel.mode, Mode::Restore { .. }));
         sel.paste("ignored");
         assert_eq!(sel.list.search_query(), "");
     }
@@ -674,6 +828,7 @@ mod tests {
         sel.handle_key(&kb, "up");
         sel.handle_key(&kb, "up");
         sel.handle_key(&kb, "enter");
+        sel.handle_key(&kb, "enter");
         let text: Vec<String> = sel
             .render(&theme, 80, &kb)
             .iter()
@@ -686,6 +841,75 @@ mod tests {
         assert_eq!(
             text[at - 1].trim_end(),
             "  the head moves before this message; 3 turns stay as a branch"
+        );
+    }
+
+    /// A selected point asks what to rewind, code and conversation first:
+    /// each choice hands out its scope (a conversation move goes on to the
+    /// summarize choice unless the setting skips it, and Esc there comes
+    /// back to the scope it chose); the code-only rewind never asks to
+    /// summarize, since the conversation stays.
+    #[test]
+    fn a_selected_point_asks_what_to_rewind() {
+        let theme = Theme::builtin("prime", ColorMode::TrueColor);
+        let kb = KeybindingsManager::new();
+        let skipping = || {
+            TreeSelector::new(&wire_chain(3), 40, true, FilterMode::Default)
+                .expect("a selector over the chain")
+        };
+        let navigate = |scope| TreeSelectorAction::Navigate {
+            target_id: "n2".to_string(),
+            scope,
+            summarize: false,
+            custom_instructions: None,
+        };
+        let choose = |sel: &mut TreeSelector, downs: usize| {
+            sel.handle_key(&kb, "enter");
+            for _ in 0..downs {
+                sel.handle_key(&kb, "down");
+            }
+            sel.handle_key(&kb, "enter")
+        };
+        let mut sel = skipping();
+        sel.handle_key(&kb, "enter");
+        let text = frame_text(&sel.render(&theme, 80, &kb));
+        let at = text.find("Rewind to here?").expect("the choice renders");
+        let rows: Vec<&str> = text[at..]
+            .lines()
+            .skip(1)
+            .take(3)
+            .map(str::trim_end)
+            .collect();
+        let picked: Vec<TreeSelectorAction> =
+            (0..3).map(|downs| choose(&mut skipping(), downs)).collect();
+        // Asked to summarize: code only skips the question; Esc on it goes
+        // back to the conversation-only row, which Enter picks again.
+        let mut asking = TreeSelector::new(&wire_chain(3), 40, false, FilterMode::Default)
+            .expect("a selector over the chain");
+        let code_only = choose(&mut asking, 2);
+        let mut asking = TreeSelector::new(&wire_chain(3), 40, false, FilterMode::Default)
+            .expect("a selector over the chain");
+        choose(&mut asking, 1);
+        asking.handle_key(&kb, "escape");
+        let again = asking.handle_key(&kb, "enter");
+        let summarized = asking.handle_key(&kb, "enter");
+        assert_eq!(
+            (rows, picked, code_only, again, summarized),
+            (
+                vec![
+                    "\u{203a} Restore code and conversation",
+                    "  Restore conversation only",
+                    "  Restore code only"
+                ],
+                vec![
+                    navigate(RewindScope::CodeAndConversation),
+                    navigate(RewindScope::ConversationOnly),
+                    navigate(RewindScope::CodeOnly),
+                ],
+                navigate(RewindScope::CodeOnly),
+                TreeSelectorAction::None,
+                navigate(RewindScope::ConversationOnly),
+            )
         );
     }
 
