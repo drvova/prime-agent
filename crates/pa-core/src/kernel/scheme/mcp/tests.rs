@@ -1040,7 +1040,10 @@ async fn an_http_server_is_sent_the_refreshed_bearer_its_session_and_a_cancellat
             "url": url,
             "oauth": true,
             "headers": {"X-Api-Key": "k-1", "Authorization": "Bearer configured"},
-            "callTimeoutMs": 2000,
+            // The `hang` call ends at this budget, which every request shares:
+            // `initialize` too, which a loaded or emulated runner can take
+            // seconds to answer.
+            "callTimeoutMs": 10_000,
         },
     }));
     let fresh = credential("fresh", 4_102_444_800_000);
@@ -1075,7 +1078,7 @@ async fn an_http_server_is_sent_the_refreshed_bearer_its_session_and_a_cancellat
                 Ok(json!("over http")),
                 Err(
                     "Error: Generic: mcp-call: MCP server 'web' did not answer tools/call \
-                     within 2000 ms"
+                     within 10000 ms"
                         .to_string()
                 ),
             ],
