@@ -270,8 +270,26 @@ jobs:
             --home-prefix "${PRIME_AGENT_DIST_HOME_PREFIX}" --variant "${PRIME_AGENT_DIST_VARIANT}" \
             --command "${PRIME_AGENT_DIST_COMMAND}" --out-dir "${RUNNER_TEMP}/fork-render"
           cp "${RUNNER_TEMP}/fork-render/install.sh" install-rust.sh
+      # pa-chez's build script builds Chez Scheme into this cache when the
+      # entry is missing (about 5 minutes). The glibc235 baseline is
+      # release.yml's build-gnu entry and ci.yml's chez-release-linux one:
+      # the same container, and the distribution stamp never reaches Chez.
+      - name: Restore the Chez Scheme build (pa-chez)
+        id: chez
+        uses: ./.github/actions/restore-chez-build
+        with:
+          target: ${{ matrix.target }}
+          baseline: glibc235
       - name: Build (release, locked, distribution-stamped)
         run: cargo build --release --locked --target ${{ matrix.target }} -j 4 -p pa-cli --bin prime-agent
+      # Every trigger here is a tag, a dispatch on main or a run after ci on
+      # main (never a pull request), so every miss saves its build.
+      - name: Save the Chez Scheme build (pa-chez)
+        if: steps.chez.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ steps.chez.outputs.path }}
+          key: ${{ steps.chez.outputs.key }}
       - name: Split the shipped binary + split-debug decoder
         run: |
           set -euo pipefail
@@ -391,10 +409,25 @@ jobs:
             --home-prefix "${PRIME_AGENT_DIST_HOME_PREFIX}" --variant "${PRIME_AGENT_DIST_VARIANT}" \
             --command "${PRIME_AGENT_DIST_COMMAND}" --out-dir "${RUNNER_TEMP}/fork-render"
           cp "${RUNNER_TEMP}/fork-render/install.sh" install-rust.sh
+      # The static C runtime's entry (`/MT`, ci.yml's +crt-static
+      # chez-targets leg), never release.yml's `/MD` one: the two kinds of
+      # object cannot link together.
+      - name: Restore the Chez Scheme build (pa-chez)
+        id: chez
+        uses: ./.github/actions/restore-chez-build
+        with:
+          target: x86_64-pc-windows-msvc
+          baseline: crt-static
       - name: Build (release, locked, static CRT, distribution-stamped)
         env:
           RUSTFLAGS: -C target-feature=+crt-static
         run: cargo build --release --locked --target x86_64-pc-windows-msvc -j 4 -p pa-cli --bin prime-agent
+      - name: Save the Chez Scheme build (pa-chez)
+        if: steps.chez.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ steps.chez.outputs.path }}
+          key: ${{ steps.chez.outputs.key }}
       - name: Generate bundled catalog assets (live catalog)
         shell: bash
         env:

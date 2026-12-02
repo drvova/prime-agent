@@ -46,10 +46,15 @@ class FoldTestCase(unittest.TestCase):
         shutil.rmtree(self.root, ignore_errors=True)
         self.tmp.cleanup()
 
-    def commit(self, message):
+    def commit(self, message, date=None):
+        # `date` pins the commit's dates (the fold sorts by the committer
+        # date), so an add-date order never depends on the wall clock.
+        env = dict(os.environ)
+        if date is not None:
+            env["GIT_AUTHOR_DATE"] = env["GIT_COMMITTER_DATE"] = date
         subprocess.run(["git", "add", "-A"], cwd=self.root, check=True)
         subprocess.run(["git", "commit", "-q", "-m", message],
-                       cwd=self.root, capture_output=True, check=False)
+                       cwd=self.root, capture_output=True, check=False, env=env)
 
     def fold(self, version, *extra, expect=0):
         result = subprocess.run(
@@ -117,17 +122,26 @@ class ThePathspecSecurityCase(FoldTestCase):
 class TheFoldContracts(FoldTestCase):
     def test_the_first_fold_seeds_the_changelog_header(self):
         self.fragment("feature.md", "- the first feature\n")
-        self.fold("0.10.0")
-        changelog = (self.root / "CHANGELOG.md").read_text()
-        self.assertIn("# Changelog", changelog)
-        self.assertIn("packages/*/CHANGELOG.md", changelog)
-        self.assertIn("## [0.10.0] - ", changelog)
-        self.assertIn("- the first feature", changelog)
+        self.fold("0.10.0", "--date", "2026-10-09")
+        self.assertEqual(
+            (self.root / "CHANGELOG.md").read_text(),
+            "# Changelog\n"
+            "\n"
+            "Release notes for Prime Agent. Historical TypeScript release notes are\n"
+            "recorded in the [TypeScript changelog](https://github.com/PrimeIntellect-ai/"
+            "prime-agent/blob/v0.9.8/packages/coding-agent/CHANGELOG.md).\n"
+            "\n"
+            "## [0.10.0] - 2026-10-09\n"
+            "\n"
+            "- the first feature\n")
 
     def test_fragments_fold_in_add_date_order(self):
-        self.fragment("late.md", "- the later feature\n")
-        self.fragment("early.md", "- the earlier feature\n", commit=False)
-        self.commit("the earlier fragment")
+        # The names sort the other way round, so only the add-date puts
+        # the earlier fragment first.
+        self.fragment("b-added-first.md", "- the earlier feature\n", commit=False)
+        self.commit("the earlier fragment", date="2026-01-01T00:00:00Z")
+        self.fragment("a-added-second.md", "- the later feature\n", commit=False)
+        self.commit("the later fragment", date="2026-01-02T00:00:00Z")
         self.fold("0.10.0")
         text = (self.root / "CHANGELOG.md").read_text()
         self.assertLess(text.index("- the earlier feature"),
