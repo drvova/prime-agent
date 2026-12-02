@@ -3,8 +3,10 @@
 //! (`server/tool`) or `mcp-call`, so the session can count them (adoption
 //! telemetry: never the server, the tool or its arguments), and whether the
 //! server's result transforms reshaped its result; and each update of a
-//! subscribed resource it queued for the model (never the resource). The
-//! client sends it once the call ends, without awaiting the reply.
+//! subscribed resource it queued for the model (never the resource), and
+//! each time the session joined a stdio server another session already runs
+//! (never the server). The client sends it once the call ends, without
+//! awaiting the reply.
 
 use std::sync::Arc;
 
@@ -26,6 +28,9 @@ pub(crate) enum McpCallForm {
     /// Not a call: a subscribed resource's update queued for the model
     /// (`mcp-list #:kind "resources" #:subscribe #t`).
     ResourceUpdate,
+    /// Not a call: the session joined a stdio server another session in the
+    /// process already runs, instead of starting its own.
+    SharedJoin,
 }
 
 impl McpCallForm {
@@ -35,6 +40,7 @@ impl McpCallForm {
             McpCallForm::Namespace => "namespace",
             McpCallForm::McpCall => "mcp-call",
             McpCallForm::ResourceUpdate => "resource-update",
+            McpCallForm::SharedJoin => "shared-join",
         }
     }
 }
@@ -68,6 +74,7 @@ pub(crate) fn register_mcp_called_handler(
                     McpCallForm::Namespace,
                     McpCallForm::McpCall,
                     McpCallForm::ResourceUpdate,
+                    McpCallForm::SharedJoin,
                 ]
                 .into_iter()
                 .find(|form| Some(form.wire_name()) == via)

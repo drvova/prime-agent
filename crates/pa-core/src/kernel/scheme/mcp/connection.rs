@@ -2,6 +2,7 @@
 //! at startup, and the requests made of it afterwards.
 
 use std::collections::HashSet;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use serde_json::{json, Map, Value};
@@ -52,7 +53,9 @@ pub(super) struct Connection {
     settings: Settings,
     transport: Transport,
     /// The server's complete tool inventory, by name, in the server's order.
-    tools: Map<String, Value>,
+    /// Behind a lock: a shared connection is listed again by any session
+    /// that holds it.
+    tools: Mutex<Map<String, Value>>,
     call_timeout: Duration,
     /// The configuration's `resultTransforms`, applied to each call's result
     /// in order.
@@ -127,7 +130,18 @@ impl Connection {
                 on_notice,
             )?),
             Some("stdio") => {
-                Transport::Stdio(StdioTransport::start(server, &settings.config, on_notice)?)
+                let launch = settings.launch.as_ref().ok_or_else(|| {
+                    Failure::new(
+                        FailureKind::Invalid,
+                        format!("MCP server '{server}' has no stdio launch"),
+                    )
+                })?;
+                Transport::Stdio(StdioTransport::start(
+                    server,
+                    &settings.config,
+                    launch,
+                    on_notice,
+                )?)
             }
             Some(_) | None => {
                 return Err(Failure::new(
@@ -140,7 +154,7 @@ impl Connection {
             server: server.to_string(),
             settings,
             transport,
-            tools: Map::new(),
+            tools: Mutex::default(),
             call_timeout,
             transforms,
             subscribable: false,
@@ -185,7 +199,7 @@ impl Connection {
                 if let Transport::Stdio(stdio) = transport {
                     stdio.started();
                 }
-                connection.tools = described(listed);
+                *connection.inventory() = described(listed);
                 Ok(connection)
             }
             // Dropping the connection kills the server that failed to start.
@@ -209,9 +223,15 @@ impl Connection {
     /// # Errors
     ///
     /// The listing failed; the tools listed before stay.
-    pub(super) async fn relist(&mut self) -> Result<(), Failure> {
-        self.tools = described(self.list("tools/list", "tools").await?);
+    pub(super) async fn relist(&self) -> Result<(), Failure> {
+        let listed = described(self.list("tools/list", "tools").await?);
+        *self.inventory() = listed;
         Ok(())
+    }
+
+    /// The tool inventory, held.
+    fn inventory(&self) -> MutexGuard<'_, Map<String, Value>> {
+        self.tools.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Start or end the subscription to updates of the resource at `uri`.
@@ -255,7 +275,7 @@ impl Connection {
 
     /// The tools policy allows, each `{name, description, inputSchema}`.
     pub(super) fn tools(&self) -> Vec<Value> {
-        self.tools
+        self.inventory()
             .iter()
             .filter(|(name, _)| self.allows(name))
             .map(|(_, tool)| tool.clone())
@@ -267,8 +287,8 @@ impl Connection {
     /// # Errors
     ///
     /// The server has no such tool, or policy excludes it.
-    pub(super) fn tool(&self, tool: &str) -> Result<&Value, Failure> {
-        let described = self.tools.get(tool).ok_or_else(|| {
+    pub(super) fn tool(&self, tool: &str) -> Result<Value, Failure> {
+        let described = self.inventory().get(tool).cloned().ok_or_else(|| {
             Failure::new(
                 FailureKind::NotDeclared,
                 format!("MCP server '{}' has no tool '{tool}'", self.server),
@@ -301,7 +321,8 @@ impl Connection {
         // A schema that lists its properties and opens no other door is the
         // whole of what the tool reads: an argument outside it would be
         // dropped by the server, so the call is refused before it is sent.
-        let schema = &self.tool(tool)?["inputSchema"];
+        let described = self.tool(tool)?;
+        let schema = &described["inputSchema"];
         let declared = schema["properties"].as_object().filter(|properties| {
             match &schema["additionalProperties"] {
                 Value::Bool(open) => !open,

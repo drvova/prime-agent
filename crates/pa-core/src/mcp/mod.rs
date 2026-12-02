@@ -191,6 +191,10 @@ pub enum McpServerConfig {
             skip_serializing_if = "Option::is_none"
         )]
         result_transforms: Option<Vec<Value>>,
+        /// `false` gives each session its own server process; by default the
+        /// sessions of one daemon that resolve the server alike share one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shared: Option<bool>,
     },
 }
 
@@ -1148,6 +1152,7 @@ mod tests {
                 startup_timeout_ms: None,
                 call_timeout_ms: None,
                 result_transforms: None,
+                shared: None,
             },
         );
         let manager = manager_with(Some(user_servers));
@@ -1232,6 +1237,7 @@ mod tests {
                 startup_timeout_ms: None,
                 call_timeout_ms: None,
                 result_transforms: None,
+                shared: None,
             },
         );
         user_servers.insert(
@@ -1305,6 +1311,7 @@ mod tests {
                 startup_timeout_ms: None,
                 call_timeout_ms: None,
                 result_transforms: None,
+                shared: None,
             },
         );
         let manager = std::sync::Arc::new(std::sync::Mutex::new(manager_with(Some(user_servers))));
@@ -1539,6 +1546,7 @@ mod tests {
                 startup_timeout_ms: None,
                 call_timeout_ms: None,
                 result_transforms: None,
+                shared: None,
             },
         );
         let manager = std::sync::Arc::new(std::sync::Mutex::new(manager_with(Some(user_servers))));

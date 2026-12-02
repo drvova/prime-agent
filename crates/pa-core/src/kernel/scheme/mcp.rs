@@ -44,9 +44,12 @@
 //!
 //! A call blocks its cell. It ends when the server answers, when the server's
 //! call timeout passes, or when the cell is aborted or times out; the
-//! connection stays open for the next call either way. Calls to one server
-//! run one at a time. `kill` on the session's kernel closes every server and
-//! reaps the stdio ones.
+//! connection stays open for the next call either way. A session's calls to
+//! one server run one at a time. Sessions in one process share a stdio
+//! server they resolve to the same configuration, environment and working
+//! directory ([`pool`]); `"shared": false` in its entry gives each session
+//! its own. `kill` on the session's kernel closes its servers and reaps the
+//! stdio ones, a shared one once no other session holds it.
 
 use std::sync::{Arc, PoisonError};
 
@@ -62,6 +65,7 @@ mod connection;
 mod credentials;
 mod http;
 mod namespaces;
+mod pool;
 mod registry;
 mod stdio;
 #[cfg(test)]

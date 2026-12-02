@@ -156,6 +156,15 @@ in order to each tool call's result before the agent sees it:
 An unknown transform fails the server with an error naming the built-ins. The agent
 gets the untransformed result with `(mcp-call server tool arguments #:raw #t)`.
 
+## Shared MCP servers
+
+Sessions and subagents running in one daemon share a stdio MCP server instead of each
+starting its own copy, as long as they resolve it to the same configuration, environment
+and working directory. Each session keeps its own calls, cancellations, resource
+subscriptions and tool namespace; the server stops when the last session using it ends.
+Set `"shared": false` in a stdio server's `mcpServers` entry to give every session its own
+process. HTTP servers and servers an ACP client supplies are never shared.
+
 ## Clipboard over SSH and tmux
 
 Prime Agent uses the local clipboard tool (such as `pbcopy`) when available. In tmux it asks the attached tmux client to forward a clipboard buffer if that client advertises the `Ms` capability. This works with tmux's default `set-clipboard external`, unlike application-origin OSC 52. Without tmux, remote copies request delivery using OSC 52. Terminal requests cannot confirm that your local clipboard changed, so Prime Agent reports them as unconfirmed.
