@@ -42,6 +42,8 @@ pub(super) struct StreamingEntryRows {
     pub(super) index: usize,
     pub(super) width: usize,
     pub(super) detail: crate::chat::Detail,
+    /// The thinking blocks a click flipped when these rows rendered.
+    pub(super) thinking_flips: Vec<u16>,
     pub(super) spacing: bool,
     pub(super) preceded_by_tool: bool,
     pub(super) message: crate::chat::AssistantMessage,

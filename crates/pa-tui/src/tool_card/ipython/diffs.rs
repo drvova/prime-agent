@@ -35,6 +35,16 @@ pub(crate) fn count_changes(diff: &str) -> (usize, usize) {
     (added, removed)
 }
 
+/// How a file's summary line opens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SummaryMark {
+    /// `╰─ path +N -M`: a summary with nothing to toggle (the session changes panel).
+    Tree,
+    /// `▸ path +N -M` (`▾` expanded), marked as the card's diffs header: a click on it toggles
+    /// the cell's diffs.
+    Fold,
+}
+
 /// Edits grouped by path in first-seen order, after a spacer row when code is shown. The
 /// session changes panel renders one file's combined diff through it too.
 pub(crate) fn render_diffs(
@@ -42,6 +52,7 @@ pub(crate) fn render_diffs(
     diffs: &[Value],
     has_code: bool,
     expanded: bool,
+    mark: SummaryMark,
     theme: &Theme,
     width: usize,
 ) {
@@ -65,7 +76,7 @@ pub(crate) fn render_diffs(
         lines.push(|| vec![Span::raw(" ")]);
     }
     for (path, edits) in &by_path {
-        render_file(lines, path, edits, expanded, theme, width);
+        render_file(lines, path, edits, expanded, mark, theme, width);
     }
 }
 
@@ -75,6 +86,7 @@ fn render_file(
     path: &str,
     edits: &[&str],
     expanded: bool,
+    mark: SummaryMark,
     theme: &Theme,
     width: usize,
 ) {
@@ -84,7 +96,25 @@ fn render_file(
         .fold((0, 0), |(added, removed), (more, fewer)| {
             (added + more, removed + fewer)
         });
-    lines.push(|| summary_line(path, added, removed, theme, width));
+    lines.push(|| {
+        let prefix = match mark {
+            SummaryMark::Tree => SUMMARY_PREFIX.to_string(),
+            SummaryMark::Fold => format!(
+                "    {} ",
+                if expanded {
+                    crate::fold::EXPANDED
+                } else {
+                    crate::fold::COLLAPSED
+                }
+            ),
+        };
+        let mut row = summary_line(&prefix, path, added, removed, theme, width);
+        match mark {
+            SummaryMark::Tree => {}
+            SummaryMark::Fold => crate::fold::mark(&mut row, crate::fold::FoldBlock::Diffs),
+        }
+        row
+    });
     if !expanded {
         return;
     }
@@ -112,18 +142,25 @@ fn render_file(
     }
 }
 
-/// The raw path, truncated with `…` so the counts stay visible.
-fn summary_line(path: &str, added: usize, removed: usize, theme: &Theme, width: usize) -> Line {
+/// The raw path after `prefix`, truncated with `…` so the counts stay visible.
+fn summary_line(
+    prefix: &str,
+    path: &str,
+    added: usize,
+    removed: usize,
+    theme: &Theme,
+    width: usize,
+) -> Line {
     let dim = theme.fg_style(ThemeColor::Dim);
     let added = format!("+{added}");
     let removed = format!("-{removed}");
     let counts_width = 1 + str_width(&added) + 1 + str_width(&removed);
     let width = width.max(1);
     let available = width
-        .saturating_sub(str_width(SUMMARY_PREFIX) + counts_width)
+        .saturating_sub(str_width(prefix) + counts_width)
         .max(1);
     let row: Line = vec![
-        Span::styled(SUMMARY_PREFIX, dim),
+        Span::styled(prefix.to_string(), dim),
         Span::styled(
             truncate_to_width(path, available, "\u{2026}"),
             theme.fg_style(ThemeColor::Muted),

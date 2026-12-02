@@ -136,14 +136,20 @@ fn cell_code(card: &ToolCallCard) -> &str {
 
 /// Render the ipython cell card: the fixed summary line, the edit
 /// summaries, then the expanded code and output rows when the card's
-/// `detail` is `all`. Edit diff rows and the sent agent messages' bodies
-/// follow the conversation `level`, never a card's own click toggle.
+/// `detail` is `all`. The sent agent messages' bodies follow the conversation
+/// `level`; the edit diff rows follow `diff_level`, the level a click on the
+/// diffs' own header flips.
 #[must_use]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the card's three levels and the render inputs are independent"
+)]
 pub fn render(
     card: &ToolCallCard,
     frame: usize,
     detail: Detail,
     level: Detail,
+    diff_level: Detail,
     theme: &Theme,
     width: usize,
     show_images: bool,
@@ -154,6 +160,7 @@ pub fn render(
         frame,
         detail,
         level,
+        diff_level,
         theme,
         width,
         show_images,
@@ -171,11 +178,16 @@ pub fn render(
     rows
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the count mirrors the render's inputs"
+)]
 pub(super) fn count(
     card: &ToolCallCard,
     frame: usize,
     detail: Detail,
     level: Detail,
+    diff_level: Detail,
     theme: &Theme,
     width: usize,
     show_images: bool,
@@ -186,6 +198,7 @@ pub(super) fn count(
         frame,
         detail,
         level,
+        diff_level,
         theme,
         width,
         show_images,
@@ -203,6 +216,7 @@ fn layout(
     frame: usize,
     detail: Detail,
     level: Detail,
+    diff_level: Detail,
     theme: &Theme,
     width: usize,
     show_images: bool,
@@ -246,7 +260,8 @@ fn layout(
         lines,
         &details.diffs,
         has_code,
-        level.edit_diffs_expanded(),
+        diff_level.edit_diffs_expanded(),
+        diffs::SummaryMark::Fold,
         theme,
         width,
     );

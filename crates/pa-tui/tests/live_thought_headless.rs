@@ -1,6 +1,6 @@
 //! Headless e2e for the live thought: while the model thinks, its newest closed sentence shows
 //! as one row under the loader (nc's thought under the live bar); once the turn ends only the
-//! folded `• Thought` row stays in the transcript.
+//! folded `▸ Thinking` header row stays in the transcript.
 #![cfg(unix)]
 
 mod support;
@@ -87,7 +87,10 @@ fn the_latest_thought_shows_under_the_loader_until_the_turn_ends() {
         .iter()
         .filter_map(|frame| {
             let lines: Vec<&str> = frame.lines().collect();
-            let loader = lines.iter().position(|line| line.contains("Thinking"))?;
+            // The loader line, not the message's own `▸ Thinking` header row.
+            let loader = lines.iter().position(|line| {
+                line.contains("Thinking") && !line.contains("\u{25b8} Thinking")
+            })?;
             Some(lines.get(loader + 1)?.trim().to_string()).filter(|row| !row.is_empty())
         })
         .fold(Vec::new(), |mut seen, thought| {
@@ -107,7 +110,7 @@ fn the_latest_thought_shows_under_the_loader_until_the_turn_ends() {
     let last = outcome.frames.last().expect("a frame painted");
     assert!(
         last.lines()
-            .any(|line| line.trim().starts_with("\u{2022} Thought")),
+            .any(|line| line.trim().starts_with("\u{25b8} Thinking")),
         "the folded thought row stays:\n{last}"
     );
     assert!(!last.contains("Split the tokenizer out."), "{last}");

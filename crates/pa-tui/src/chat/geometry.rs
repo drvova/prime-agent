@@ -23,20 +23,39 @@ pub(super) fn visible_blocks(message: &AssistantMessage) -> Vec<&MessageBlock> {
         .collect()
 }
 
-/// The folded thinking row: ` • Thought · ~1.2k tokens` (chars / 4, the loader's estimate).
-pub(super) fn folded_thinking_row(text: &str, theme: &Theme) -> crate::Line {
+/// Whether a thinking block shows its content: the level shows thinking, flipped when a click
+/// toggled this block.
+pub(super) fn thinking_shown(
+    detail: Detail,
+    thinking_flips: &[u16],
+    block: crate::fold::FoldBlock,
+) -> bool {
+    let flipped = match block {
+        crate::fold::FoldBlock::Thinking(ordinal) => thinking_flips.contains(&ordinal),
+        crate::fold::FoldBlock::Diffs => false,
+    };
+    detail.show_thinking() != flipped
+}
+
+/// A thinking block's header row, ` ▸ Thinking · ~1.2k tokens` (chars / 4, the loader's
+/// estimate; `▾` when its content shows), marked so a click on it toggles the block.
+pub(super) fn thinking_header(
+    text: &str,
+    shown: bool,
+    block: crate::fold::FoldBlock,
+    theme: &Theme,
+) -> crate::Line {
     let tokens =
         crate::chrome::format_token_count((text.trim().chars().count() as u64).div_ceil(4));
-    let dim = theme.fg_style(ThemeColor::Dim);
-    vec![
-        crate::Span::raw(" "),
-        crate::Span::styled("\u{2022} ".to_string(), dim),
-        crate::Span::styled(
-            "Thought".to_string(),
-            theme.fg_style(ThemeColor::ThinkingText),
-        ),
-        crate::Span::styled(format!(" \u{b7} ~{tokens} tokens"), dim),
-    ]
+    let mut row = crate::fold::header(
+        shown,
+        "Thinking",
+        ThemeColor::ThinkingText,
+        &format!("~{tokens} tokens"),
+        theme,
+    );
+    crate::fold::mark(&mut row, block);
+    row
 }
 
 pub(super) fn trailing_space(
@@ -85,9 +104,14 @@ pub(crate) fn user_block_row_count(
     markdown_row_count(&mask.text, width.saturating_sub(4).max(1), &md).max(1) + 2
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the count mirrors the render's independent inputs"
+)]
 pub(crate) fn assistant_row_count(
     message: &AssistantMessage,
     detail: Detail,
+    thinking_flips: &[u16],
     theme: &Theme,
     code_block_indent: &str,
     width: usize,
@@ -99,22 +123,26 @@ pub(crate) fn assistant_row_count(
     let mut md = MarkdownStyle::from_theme(theme).for_replies(theme);
     code_block_indent.clone_into(&mut md.code_block_indent);
     let content_width = width.saturating_sub(2).max(1);
+    let mut thinking_ordinal: u16 = 0;
     for (index, block) in blocks.iter().enumerate() {
         match block {
             MessageBlock::Text(text) => {
                 count += markdown_row_count_tagged(text.trim(), content_width, &md, "", cache);
             }
-            MessageBlock::Thinking(_) if !detail.show_thinking() => {
-                count += 1 + usize::from(index + 1 < blocks.len());
-            }
             MessageBlock::Thinking(text) => {
-                count += markdown_row_count_tagged(
-                    text.trim(),
-                    content_width,
-                    &thinking_style(&md, theme),
-                    THINKING_CACHE_TAG,
-                    cache,
-                );
+                let fold = crate::fold::FoldBlock::Thinking(thinking_ordinal);
+                thinking_ordinal += 1;
+                // The header row, then the content when it shows.
+                count += 1;
+                if thinking_shown(detail, thinking_flips, fold) {
+                    count += markdown_row_count_tagged(
+                        text.trim(),
+                        content_width,
+                        &thinking_style(&md, theme),
+                        THINKING_CACHE_TAG,
+                        cache,
+                    );
+                }
                 count += usize::from(index + 1 < blocks.len());
             }
         }
