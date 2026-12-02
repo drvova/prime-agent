@@ -19,12 +19,13 @@
   ;; The collection policy (src/collection.rs). Called only from the collect-request handler,
   ;; while every other thread waits at the rendezvous; none blocks.
   ;; The generation to collect at this trip, each into the next, or -1 to move everything young
-  ;; into the oldest generation; given the bytes in the young generations above 0 and the oldest.
-  (define collect-young (foreign-procedure "pa_chez_collect_young" (uptr uptr) iptr))
-  ;; Whether the oldest generation, holding this many bytes, is due a collection.
-  (define collect-major-due? (foreign-procedure "pa_chez_collect_major_due" (uptr) boolean))
-  ;; Records a collection of the oldest generation that left it holding this many bytes.
-  (define collect-major-done (foreign-procedure "pa_chez_collect_major_done" (uptr) void))
+  ;; into the old generation; given the bytes in the young generations above 0.
+  (define collect-young (foreign-procedure "pa_chez_collect_young" (uptr) iptr))
+  ;; What the old generations are due, given the bytes in the old generation and the oldest:
+  ;; 0 nothing, 1 a collection of the old generation into the oldest, 2 a full collection.
+  (define collect-old (foreign-procedure "pa_chez_collect_old" (uptr uptr) int))
+  ;; Records a full collection that left the oldest generation holding this many bytes.
+  (define collect-full-done (foreign-procedure "pa_chez_collect_full_done" (uptr) void))
   (define collect-trip (foreign-procedure "pa_chez_collect_trip_bytes" () uptr))
   (define max-generation (foreign-procedure "pa_chez_collect_max_generation" () uptr))
 
@@ -202,36 +203,54 @@
                                   (heap-cap) before)))
               (finish (car result) (cdr result)))))))
 
+  ;; The lowest generation whose survivors a collection marks in place rather than copies:
+  ;; above every generation, so all are copied. Copying a dense live set costs less than marking
+  ;; it, but needs room for the copy.
+  (define copy-every-generation (fx+ (max-generation) 1))
+
   ;; A collection of every generation into the oldest, recorded with the policy.
-  (define (collect-major)
+  (define (collect-full)
     (let ([g (collect-maximum-generation)])
       (collect g g)
-      (collect-major-done (bytes-allocated g))))
+      (collect-full-done (bytes-allocated g))))
+
+  ;; The heap cap's full collection: the oldest generation's survivors are marked in place, so
+  ;; it needs no room for a copy of the live data while the heap is over the cap.
+  (define (collect-full-in-place)
+    (in-place-minimum-generation (collect-maximum-generation))
+    (collect-full)
+    (in-place-minimum-generation copy-every-generation))
 
   ;; Runs in whichever thread takes the collection, with the other threads paused, so it only
   ;; records the heap cap's verdict; the running cells stop themselves. It is the only place
   ;; the runtime collects: `collect` refuses to run while more than one thread is active
   ;; anywhere else. What it collects is the policy's (src/collection.rs): young generations at
-  ;; each trip, everything young into the oldest generation once the young ones are large, and
-  ;; the oldest generation only once it has grown, or when the heap is over the cap; or
-  ;; everything, when a cell the cap stopped asked for it.
+  ;; each trip, everything young into the old generation once the young ones are large, the
+  ;; old generation into the oldest once it is large, and the oldest generation only once it
+  ;; has grown; or everything, in place, when the heap is over the cap or a cell the cap
+  ;; stopped asked for it.
   (collect-maximum-generation (max-generation))
+  (in-place-minimum-generation copy-every-generation)
   (collect-trip-bytes (collect-trip))
   (collect-request-handler
     (lambda ()
       (if full-collection-requested?
           (begin
             (set! full-collection-requested? #f)
-            (collect-major))
-          (let* ([old (collect-maximum-generation)]
+            (collect-full-in-place))
+          (let* ([oldest (collect-maximum-generation)]
+                 [old (fx- oldest 1)]
                  [young (let loop ([g 1] [n 0])
                           (if (fx= g old) n (loop (fx+ g 1) (+ n (bytes-allocated g)))))]
-                 [g (collect-young young (bytes-allocated old))])
+                 [g (collect-young young)])
             (if (fx< g 0)
                 (collect (fx- old 1) old old)
                 (collect g 1 (fx+ g 1)))
-            (when (or (collect-major-due? (bytes-allocated old)) (heap-over-cap?))
-              (collect-major))))
+            (let ([due (collect-old (bytes-allocated old) (bytes-allocated oldest))])
+              (cond
+                [(heap-over-cap?) (collect-full-in-place)]
+                [(fx= due 2) (collect-full)]
+                [(fx= due 1) (collect old 1 oldest)]))))
       (set! over-cap? (heap-over-cap?))))
 
   ;; What the compiler does for every sandbox's code, set here on the base thread that every
