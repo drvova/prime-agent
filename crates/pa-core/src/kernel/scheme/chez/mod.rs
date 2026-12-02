@@ -27,6 +27,7 @@ mod confinement_tests;
 mod hash_tests;
 pub(super) mod kernel;
 mod scope;
+mod spares;
 #[cfg(test)]
 mod tests;
 mod translate;

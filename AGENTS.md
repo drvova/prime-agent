@@ -112,8 +112,12 @@ Rules:
   benchmark's mock hides the POST). The regression test with a hanging
   sink is the required verifier.
 - A session never waits to build its kernel. Building a Scheme engine
-  costs about 0.5 s, so the daemon keeps spare engines built ahead of
-  time and refills them in the background; engines are built
+  costs about 0.3 s, so the daemon keeps spare engines built ahead of
+  time, from its boot and off the boot path, and refills them in the
+  background. A session that starts while the spare it would take is
+  still being built waits for that build instead of racing it with a
+  second one (one session per build in progress; any other builds its
+  own), and a failed build leaves it to its own. Engines are built
   independently, never copied (copies share interpreter state between
   sessions). `first-eval` and `warm-first-eval` in `crates/pa-perf`
   measure this.

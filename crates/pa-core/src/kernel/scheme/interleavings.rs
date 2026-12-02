@@ -16,7 +16,7 @@
 //! others over every schedule.
 
 use loom::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use loom::sync::{Arc, Mutex};
+use loom::sync::{Arc, Condvar, Mutex};
 use loom::thread;
 
 /// How many times a schedule of the spare-pool model may take a thread off
@@ -55,7 +55,7 @@ fn a_hook_registered_while_its_lifetime_ends_runs_once() {
 }
 
 /// The process's spare engines (`SPARE_TARGET` and `FIRST_TAKEN` in
-/// `mod.rs`, `SPARES` and `REFILLING` in `chez/kernel.rs`). The two flags are sequentially consistent
+/// `mod.rs`, the pool's length and `refilling` in `chez/spares.rs`). The two flags are sequentially consistent
 /// atomics there, and the hand-off needs that order (each side writes its
 /// flag, then reads the other's). `loom` orders such an atomic no more
 /// strictly than an acquire/release one, so here each is a locked word.
@@ -127,6 +127,59 @@ fn a_spare_taken_while_the_pool_refills_is_always_replaced() {
         }
         assert_eq!(*spares.built.lock().unwrap(), 2);
     });
+}
+
+/// What the pool holds under its lock (`State` in `chez/spares.rs`), its
+/// engines counted.
+#[derive(Default)]
+struct PoolState {
+    spares: usize,
+    building: bool,
+    claimed: bool,
+}
+
+/// A session starts while the refill thread builds the spare
+/// (`Spares::take` against the build in `Spares::refill`, whose end is
+/// marked under the lock and signalled after it): the session waits for that
+/// build only, and is woken by its end, whether the build succeeded (the
+/// session has the engine) or failed (it builds its own).
+#[test]
+fn a_session_waiting_for_the_spares_build_is_woken_by_its_end() {
+    for succeeds in [true, false] {
+        loom::model(move || {
+            let pool = Arc::new((Mutex::new(PoolState::default()), Condvar::new()));
+            pool.0.lock().unwrap().building = true;
+            let refill = {
+                let pool = Arc::clone(&pool);
+                thread::spawn(move || {
+                    let mut state = pool.0.lock().unwrap();
+                    if succeeds {
+                        state.spares += 1;
+                    }
+                    state.building = false;
+                    drop(state);
+                    pool.1.notify_all();
+                })
+            };
+            let taken = {
+                let mut state = pool.0.lock().unwrap();
+                if state.spares == 0 && state.building && !state.claimed {
+                    state.claimed = true;
+                    while state.spares == 0 && state.building {
+                        state = pool.1.wait(state).unwrap();
+                    }
+                    state.claimed = false;
+                }
+                let taken = state.spares > 0;
+                if taken {
+                    state.spares -= 1;
+                }
+                taken
+            };
+            refill.join().unwrap();
+            assert_eq!(taken, succeeds);
+        });
+    }
 }
 
 /// Where a completion notice stands (`cell::Notice`).
