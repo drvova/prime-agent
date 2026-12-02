@@ -690,6 +690,10 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
         }),
     ));
     super::decision::register_decide_handler(&mut handlers, &decision_host);
+    // `image.describe`: `attach-image #:ask` and the text-only session's image description, one
+    // standalone call billed to the session; the asker binds once the agent exists.
+    let image_ask_host = std::sync::Arc::new(super::image_ask::ImageAskHost::default());
+    super::image_ask::register_image_ask_handler(&mut handlers, &image_ask_host);
     // `rlm.session.tool_result`: the recall path a thinned result's pointer names.
     super::context_thinning::register_tool_result_recall(&mut handlers, &wiring.session);
     // The daemon worker owns persistence outside the session manager, so
@@ -1715,6 +1719,13 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
         Arc::downgrade(&agent),
         std::sync::Arc::clone(&side_question_stream_fn),
         wiring.rlm_usage.store(),
+    ));
+    image_ask_host.bind(super::image_ask::ImageAsker::new(
+        Arc::downgrade(&agent),
+        std::sync::Arc::clone(&side_question_stream_fn),
+        wiring.rlm_usage.store(),
+        cwd.clone(),
+        config.agent_dir.clone(),
     ));
     let telemetry_agent = std::sync::Arc::clone(&agent);
     let mut session = AgentSession::from_session_arc(

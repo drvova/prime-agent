@@ -797,6 +797,68 @@ fn the_fork_workflow_releases_after_green_ci_on_main() {
     );
 }
 
+/// The fork's builds restore the Chez Scheme build before they compile and
+/// save it after a miss, as release.yml's do: the Linux builds the glibc235
+/// container's entry, the Windows build the static C runtime's (`/MT`, its
+/// `+crt-static` link), never release.yml's `/MD` one.
+#[test]
+fn the_fork_builds_restore_and_save_their_chez_build() {
+    let path = repo_root().join(".github/workflows/fork-release.yml");
+    let text = std::fs::read_to_string(&path).expect("read the workflow");
+    let workflow: serde_yaml::Value = serde_yaml::from_str(&text).expect("the workflow parses");
+    for (job, inputs) in [
+        (
+            "build-gnu",
+            "{target: '${{ matrix.target }}', baseline: glibc235}",
+        ),
+        (
+            "build-windows",
+            "{target: x86_64-pc-windows-msvc, baseline: crt-static}",
+        ),
+    ] {
+        let steps = workflow["jobs"][job]["steps"]
+            .as_sequence()
+            .expect("job steps");
+        let position = |name: &str| {
+            steps
+                .iter()
+                .position(|step| step["name"].as_str() == Some(name))
+                .unwrap_or_else(|| panic!("{job} runs {name:?}"))
+        };
+        let restore = position("Restore the Chez Scheme build (pa-chez)");
+        let build = steps
+            .iter()
+            .position(|step| {
+                step["run"]
+                    .as_str()
+                    .is_some_and(|run| run.starts_with("cargo build --release"))
+            })
+            .unwrap_or_else(|| panic!("{job} builds"));
+        let save = position("Save the Chez Scheme build (pa-chez)");
+        assert!(
+            restore < build && build < save,
+            "{job} restores, builds, then saves"
+        );
+        let expected: serde_yaml::Value = serde_yaml::from_str(&format!(
+            "{{id: chez, uses: ./.github/actions/restore-chez-build, with: {inputs}, \
+             name: Restore the Chez Scheme build (pa-chez)}}"
+        ))
+        .expect("the expected restore step parses");
+        assert_eq!(steps[restore], expected, "{job}'s restore step");
+        assert_eq!(
+            [
+                steps[save]["with"]["path"].as_str(),
+                steps[save]["with"]["key"].as_str()
+            ],
+            [
+                Some("${{ steps.chez.outputs.path }}"),
+                Some("${{ steps.chez.outputs.key }}")
+            ],
+            "{job} saves the entry it restored"
+        );
+    }
+}
+
 /// A fork binary bundles install-rust.sh for `update --rollback` and
 /// `--archive`: every build job renders the fork knobs into it BEFORE it
 /// compiles, with the same distribution arguments as the published

@@ -26,7 +26,14 @@
 //! and how its coordinates map back to the file (`multiply coordinates by N`,
 //! or the region's offset), so a measurement or a click position read off the
 //! attachment is right. Decoding and encoding are the `image` crate's.
+//!
+//! The images can go elsewhere than the context ([`Delivery`]): with `#:ask`
+//! they and the question go to a model that sees images in a request of their
+//! own (the `image.describe` host request) and its answer is the cell's value;
+//! on a session whose model takes no images they are described as text by the
+//! `imageModel` setting's model instead.
 
+use std::fmt::Write as _;
 use std::io::Cursor;
 use std::path::PathBuf;
 
@@ -126,6 +133,10 @@ pub(super) enum ImageFact {
     Resized,
     Cropped,
     Padded,
+    /// Shown to a model with `#:ask`'s question instead of attached (one per call).
+    Asked,
+    /// Described as text for a session whose model takes no images (one per call).
+    Described,
 }
 
 impl ImageFact {
@@ -138,7 +149,123 @@ impl ImageFact {
             ImageFact::Resized => "resized",
             ImageFact::Cropped => "cropped",
             ImageFact::Padded => "padded",
+            ImageFact::Asked => "asked",
+            ImageFact::Described => "described",
         }
+    }
+}
+
+/// Where `attach-image` sends the images it prepared.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Delivery {
+    /// Into the model's context, as attachments of the cell.
+    Attach,
+    /// With `#:ask`'s question to a model that sees images (the session's
+    /// own when it does, else the `imageModel` setting's); the answer is the
+    /// cell's value.
+    Ask {
+        question: String,
+        session_sees: bool,
+    },
+    /// To the `imageModel` setting's model, whose description is the cell's
+    /// value: the session's model takes no images.
+    Describe,
+}
+
+impl Delivery {
+    /// The delivery of `#:ask` (a question, or `#f`) on a session whose model
+    /// does or does not take images (`session_sees`).
+    ///
+    /// # Errors
+    ///
+    /// A question that is not a string.
+    pub(super) fn parse(ask: &Value, session_sees: bool) -> anyhow::Result<Self> {
+        match (ask, session_sees) {
+            (Value::Null | Value::Bool(false), true) => Ok(Delivery::Attach),
+            (Value::Null | Value::Bool(false), false) => Ok(Delivery::Describe),
+            (Value::String(question), _) => Ok(Delivery::Ask {
+                question: question.clone(),
+                session_sees,
+            }),
+            (other, _) => bail!(
+                "attach-image: #:ask takes a question string: (attach-image path #:ask \"what does \
+                 the error say?\"), not {other}"
+            ),
+        }
+    }
+
+    /// The `image.describe` request for `prepared`; `None` for [`Delivery::Attach`].
+    pub(super) fn request(&self, prepared: &[Prepared]) -> Option<Value> {
+        let images: Vec<Value> = prepared
+            .iter()
+            .map(|one| json!({"mimeType": one.attachment.mime_type, "data": one.attachment.data}))
+            .collect();
+        match self {
+            Delivery::Attach => None,
+            Delivery::Ask {
+                question,
+                session_sees,
+            } => Some(json!({
+                "type": "image.describe",
+                "images": images,
+                "question": question,
+                "viewer": if *session_sees { "session" } else { "imageModel" },
+            })),
+            Delivery::Describe => Some(json!({
+                "type": "image.describe",
+                "images": images,
+                "question": null,
+                "viewer": "imageModel",
+            })),
+        }
+    }
+
+    /// The cell's value from the `image.describe` `reply` about `prepared`,
+    /// and its fact; the coordinate lines follow when an image was changed.
+    ///
+    /// # Errors
+    ///
+    /// A reply without its text.
+    pub(super) fn answered(
+        &self,
+        prepared: &[Prepared],
+        reply: &Value,
+    ) -> anyhow::Result<(Value, ImageFact)> {
+        let text = reply
+            .get("text")
+            .and_then(Value::as_str)
+            .ok_or_else(|| anyhow!("attach-image: the image model's reply has no text"))?;
+        let model = reply
+            .get("model")
+            .and_then(Value::as_str)
+            .unwrap_or("the image model");
+        let named: Vec<&str> = prepared.iter().map(|one| one.shown.as_str()).collect();
+        let (mut message, fact) = match self {
+            Delivery::Ask { .. } | Delivery::Attach => (text.to_string(), ImageFact::Asked),
+            Delivery::Describe => (
+                format!(
+                    "Described {} image(s) as text with {model}, since this session's model does \
+                     not take images: {}. This is {model}'s description, not the image \
+                     itself:\n\n{text}",
+                    named.len(),
+                    named.join(", ")
+                ),
+                ImageFact::Described,
+            ),
+        };
+        let notes: Vec<&str> = prepared
+            .iter()
+            .filter_map(|one| one.note.as_deref())
+            .collect();
+        if !notes.is_empty() {
+            let _ = write!(
+                message,
+                "\n\nAs {model} was shown them (map coordinates back to the file as each line \
+                 says):\n- {}",
+                notes.join("\n- ")
+            );
+        }
+        Ok((json!(message), fact))
     }
 }
 
@@ -210,9 +337,11 @@ fn padded(content: &DynamicImage) -> Option<DynamicImage> {
     Some(DynamicImage::ImageRgba8(canvas))
 }
 
-/// One image as it is sent: its attachment, the reply's line about it (none
-/// when it is sent as the file is), and its facts.
-struct Prepared {
+/// One image as it is sent: its path as the cell gave it, its attachment,
+/// the reply's line about it (none when it is sent as the file is), and its
+/// facts.
+pub(super) struct Prepared {
+    shown: String,
     attachment: KernelAttachment,
     note: Option<String>,
     facts: Vec<ImageFact>,
@@ -357,6 +486,7 @@ fn encode_fitted(
         parts.push("transparent pixels laid over #888888 to fit".to_string());
     }
     Ok(Prepared {
+        shown: shown.to_string(),
         attachment: KernelAttachment {
             mime_type: encoded.mime_type.to_string(),
             data: encoded.data,
@@ -366,26 +496,24 @@ fn encode_fitted(
     })
 }
 
-/// Attach each of `paths` to `cell` (the one path's `crop` region when
-/// given): a line naming what was loaded and how each changed image maps
-/// back to its file, and the images' facts.
+/// Prepare each of `paths` (the one path's `crop` region when given) as it
+/// is sent, every one before any is delivered.
 ///
 /// # Errors
 ///
 /// A path that is not a string, not a regular file, too large, not one of
 /// the four formats, not decodable, or not compressible to the limit; a crop
-/// with more than one path, or outside its image. Nothing is attached then.
-pub(super) fn attach(
+/// with more than one path, or outside its image.
+pub(super) fn prepare(
     cell: &CellHandle,
     paths: &[Value],
     crop: Option<Crop>,
-) -> anyhow::Result<(Value, Vec<ImageFact>)> {
+) -> anyhow::Result<Vec<Prepared>> {
     if crop.is_some() && paths.len() != 1 {
         bail!("attach-image: #:crop takes exactly one image path");
     }
     let cwd = cell.session().cwd.to_string_lossy().into_owned();
     let mut prepared = Vec::new();
-    let mut named = Vec::new();
     for path in paths {
         let shown = path
             .as_str()
@@ -467,6 +595,7 @@ Resize it first.",
             && bytes.len().div_ceil(3) * 4 <= MAX_DATA_CHARS;
         let one = if crop.is_none() && within {
             Prepared {
+                shown: shown.to_string(),
                 attachment: KernelAttachment {
                     mime_type: format.to_mime_type().to_string(),
                     data: base64(&bytes),
@@ -499,13 +628,20 @@ Resize it first.",
             encode_fitted(shown, &image, original, crop, animated)?
         };
         prepared.push(one);
-        named.push(shown);
     }
+    Ok(prepared)
+}
+
+/// Attach each of `prepared` to `cell`: a line naming what was loaded and how
+/// each changed image maps back to its file, and the images' facts.
+pub(super) fn attach(cell: &CellHandle, prepared: Vec<Prepared>) -> (Value, Vec<ImageFact>) {
     let count = prepared.len();
+    let mut named = Vec::new();
     let mut notes = Vec::new();
     let mut facts = Vec::new();
     for one in prepared {
         cell.record(CellRecord::Attachment(one.attachment));
+        named.push(one.shown);
         notes.extend(one.note);
         facts.extend(one.facts);
     }
@@ -514,11 +650,13 @@ Resize it first.",
         message.push_str("\nAs sent (map coordinates back to the file as each line says):\n- ");
         message.push_str(&notes.join("\n- "));
     }
-    Ok((json!(message), facts))
+    (json!(message), facts)
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, Mutex};
+
     use base64::Engine as _;
     use image::{GenericImageView, ImageFormat, Rgba, RgbaImage};
     use serde_json::json;
@@ -531,7 +669,18 @@ mod tests {
 
     /// One cell in a kernel working in `dir` whose model takes `input`.
     async fn run(dir: &std::path::Path, input: &[&str], code: &str) -> ExecuteResult {
+        run_asking(dir, input, code).await.0
+    }
+
+    /// [`run`], and the `image.describe` requests the cell sent, each answered
+    /// "A red square." by `v/see`.
+    async fn run_asking(
+        dir: &std::path::Path,
+        input: &[&str],
+        code: &str,
+    ) -> (ExecuteResult, Vec<serde_json::Value>) {
         let model = json!({"id": "p/m", "input": input});
+        let asked = Arc::new(Mutex::new(Vec::new()));
         let mut handlers = HostRequestHandlers::new();
         handlers.register(
             "model.info",
@@ -540,7 +689,15 @@ mod tests {
                 async move { Ok(model) }
             }),
         );
-        SchemeKernelProvisioner::new(handlers, dir)
+        let requests = Arc::clone(&asked);
+        handlers.register(
+            "image.describe",
+            host_handler(move |payload: HostRequestPayload| {
+                requests.lock().unwrap().push(payload.data);
+                async move { Ok(json!({"text": "A red square.", "model": "v/see"})) }
+            }),
+        );
+        let result = SchemeKernelProvisioner::new(handlers, dir)
             .ensure(None, None)
             .await
             .unwrap()
@@ -555,7 +712,9 @@ mod tests {
                 },
             )
             .await
-            .unwrap()
+            .unwrap();
+        let asked = asked.lock().unwrap().clone();
+        (result, asked)
     }
 
     /// The decoded pixels and format of `attachment`.
@@ -599,7 +758,7 @@ mod tests {
     /// fitted and sent as PNG and a large photo as JPEG; a large translucent
     /// one stays PNG with its transparency; a tiny one is scaled up and
     /// padded; each changed one says how its coordinates map back. A file
-    /// that is not an image, or a model that takes none, attaches nothing.
+    /// that is not an image attaches nothing.
     #[tokio::test(flavor = "multi_thread")]
     async fn images_are_fitted_encoded_padded_and_described() {
         let dir = tempfile::tempdir().unwrap();
@@ -640,7 +799,6 @@ mod tests {
             r#"(attach-image "within.png" "notes.txt")"#,
         )
         .await;
-        let blind = run(dir.path(), &["text"], r#"(attach-image "within.png")"#).await;
 
         let shapes: Vec<((u32, u32), ImageFormat)> = all.attachments[1..]
             .iter()
@@ -669,7 +827,6 @@ mod tests {
                     .iter()
                     .all(|attachment| attachment.data.len() <= crate::kernel::scheme::attach::MAX_DATA_CHARS),
                 refused(mixed, "notes.txt is not a supported image"),
-                refused(blind, "p/m does not take images"),
             ),
             (
                 "Loaded 5 image(s) into context: within.png, screen.png, photo.png, wide.png, tiny.png\n\
@@ -694,7 +851,65 @@ mod tests {
                 0,
                 true,
                 (true, Vec::new()),
-                (true, Vec::new()),
+            )
+        );
+    }
+
+    /// `#:ask` sends the prepared image and the question to the model that
+    /// sees images (the session's own here) and returns its answer; on a model
+    /// that takes no images a plain call has the image model describe it and
+    /// returns the description, marked as one. Neither attaches the image.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_ask_returns_the_answer_and_a_blind_model_gets_a_description() {
+        let dir = tempfile::tempdir().unwrap();
+        let within = dir.path().join("within.png");
+        screenshot(400, 300)
+            .save_with_format(&within, ImageFormat::Png)
+            .unwrap();
+        let data =
+            base64::engine::general_purpose::STANDARD.encode(std::fs::read(&within).unwrap());
+        let (asked, ask_requests) = run_asking(
+            dir.path(),
+            &["text", "image"],
+            r#"(display (attach-image "within.png" #:ask "What color is it?"))"#,
+        )
+        .await;
+        let (described, describe_requests) = run_asking(
+            dir.path(),
+            &["text"],
+            r#"(display (attach-image "within.png"))"#,
+        )
+        .await;
+        let image = json!([{"mimeType": "image/png", "data": data}]);
+        assert_eq!(
+            (
+                (asked.stdout, asked.attachments, ask_requests),
+                (described.stdout, described.attachments, describe_requests),
+            ),
+            (
+                (
+                    "A red square.".to_string(),
+                    Vec::new(),
+                    vec![json!({
+                        "type": "image.describe",
+                        "images": image,
+                        "question": "What color is it?",
+                        "viewer": "session",
+                    })],
+                ),
+                (
+                    "Described 1 image(s) as text with v/see, since this session's model does not \
+                     take images: within.png. This is v/see's description, not the image \
+                     itself:\n\nA red square."
+                        .to_string(),
+                    Vec::new(),
+                    vec![json!({
+                        "type": "image.describe",
+                        "images": image,
+                        "question": null,
+                        "viewer": "imageModel",
+                    })],
+                ),
             )
         );
     }

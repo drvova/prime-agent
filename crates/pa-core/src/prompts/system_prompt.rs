@@ -368,7 +368,7 @@ fn environment_section(options: &BuildSystemPromptOptions) -> String {
 const IMAGE_INPUT_SEEN: &str = "Image input: this model can see images; to look at an image file (a screenshot, diagram, chart, or photo), call `(attach-image path)`: reading its bytes with `fs-read` or `bash` does not show it to you.";
 /// The environment line of a session whose model is text-only.
 const IMAGE_INPUT_UNSEEN: &str =
-    "Image input: this model cannot see images; `attach-image` raises for it.";
+    "Image input: this model cannot see images; `(attach-image path)` returns a text description of an image from the `imageModel` setting's model, and `#:ask question` its answer about it, when that setting is set, and raises otherwise.";
 
 /// `prompt` with its environment image-input line stating `vision_capable`:
 /// a model switch changes what the session model can see, and
