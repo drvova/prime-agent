@@ -49,7 +49,21 @@ does not show): the first page by default, or those `#:pages` names, at most
 10 in a call. Each is named `report.pdf page N of M`. Rendering needs poppler
 (`pdftoppm` and `pdfinfo`) on PATH; the error says how to install it.
 
+To read one fact off an image without loading it into your context, ask a
+vision model about it instead; the answer is the call's value:
+
+```scheme
+(attach-image "screenshot.png" #:ask "What does the error dialog say?")
+(attach-image "screenshot.png" #:crop (list 0 0 800 200) #:ask "Which tab is selected?")
+(attach-image "report.pdf" #:pages 3 #:ask "What is the Q3 total in the chart?")
+```
+
+It asks your own model when it takes images, else the `imageModel` setting's.
+On a model that takes no images, a plain `(attach-image path)` returns the
+`imageModel`'s description of the image as text, marked as a description.
+
 Supported formats: PNG, JPEG, GIF, WebP, and PDF pages. It raises if a file is not a
-supported image, or if the current model is not vision-capable; in that case
-spawn a child on a model whose `(session-info "models")` row has `image_input` `#t`
+supported image, or if no model that sees images is available (the current
+model is not vision-capable and no `imageModel` is set); in that case spawn a
+child on a model whose `(session-info "models")` row has `image_input` `#t`
 and ask it to attach the file and describe it.

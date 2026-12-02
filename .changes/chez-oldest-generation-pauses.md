@@ -1,0 +1,1 @@
+- A session that keeps a large heap while it builds and drops data stalls the other sessions' Scheme cells far less often and for less long: data that dies after it was tenured is reclaimed without tracing the long-lived data, and a collection of all old data, now rare, copies it instead of marking it in place.

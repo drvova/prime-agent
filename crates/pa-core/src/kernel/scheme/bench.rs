@@ -235,13 +235,17 @@ async fn compute(runs: usize) -> anyhow::Result<Vec<Series>> {
 }
 
 /// The allocating session's cells: keep `retained` list cells live, then
-/// build and drop lists of 300,000 until stopped.
+/// build lists of 300,000 until stopped, each kept until the next cell
+/// replaces it. Data that outlives a few collections reaches the oldest
+/// generation and dies there, so the oldest generation is collected while
+/// the quiet sessions are measured, and that collection traces the
+/// `retained` cells unless they are kept out of it.
 fn allocating_cells(retained: usize) -> (String, &'static str) {
     (
         format!(
-            "(define build (lambda (n acc) (if (= n 0) acc (build (- n 1) (cons (list n n n) acc)))))\n(define kept (build {retained} '()))\n(length kept)"
+            "(define build (lambda (n acc) (if (= n 0) acc (build (- n 1) (cons (list n n n) acc)))))\n(define kept (build {retained} '()))\n(define recent '())\n(length kept)"
         ),
-        "(length (build 300000 '()))",
+        "(set! recent (build 300000 '()))\n(length recent)",
     )
 }
 

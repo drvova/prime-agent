@@ -95,48 +95,44 @@ const CELL_API: &str = r##"
 ;; coordinates map back to the file. #:crop (list x y w h) loads that region
 ;; of one image, in its pixels, at full detail. A PDF loads its pages rendered
 ;; as images: the first, or those #:pages names (a number, a list of them, or
-;; a string such as "2-5"), at most 10 in a call. The files are not changed.
-;; Raises when the session's model does not take images, a path is not a
-;; readable image or PDF, a page is past the PDF's last, or the region is not
-;; inside its image.
+;; a string such as "2-5"), at most 10 in a call. #:ask question shows the
+;; images and the question to a model that sees images in a request of their
+;; own and returns its answer instead of loading them. On a session whose
+;; model takes no images, the imageModel setting's model describes them as
+;; text instead. The files are not changed. Raises when no model that sees
+;; images is available, a path is not a readable image or PDF, a page is past
+;; the PDF's last, or the region is not inside its image.
 (define (%attach-option? value)
   (and (symbol? value) (starts-with? (symbol->string value) "#:")))
-;; Steel binds #:crop and #:pages and also leaves the options in the rest
-;; list, where this loop drops them from the paths and refuses any other
-;; option, or one given twice (a contract does not check a function with a
-;; rest parameter).
-(define (attach-image #:crop [crop #f] #:pages [pages #f] . arguments)
-  (let loop ([rest arguments] [paths '()] [seen '()])
+;; #:crop, #:pages and #:ask are bound and also left in the rest list,
+;; where this loop drops them from the paths and refuses any other option, or
+;; one given twice (a contract does not check a function with a rest
+;; parameter).
+(define (attach-image #:crop [crop #f] #:pages [pages #f] #:ask [ask #f] . arguments)
+  (let loop ([rest arguments] [paths '()] [given '()])
     (cond
-      [(null? rest) (%attach-images (reverse paths) crop pages)]
+      [(null? rest) (%attach-images (reverse paths) crop pages ask)]
       [(%attach-option? (car rest))
        (let ([name (symbol->string (car rest))])
-         (unless (member name '("#:crop" "#:pages"))
+         (unless (member name '("#:crop" "#:pages" "#:ask"))
            (error (string-append "attach-image: unknown option " name
-                                 "; its options are #:crop and #:pages: (attach-image path #:crop (list x y w h)), (attach-image \"doc.pdf\" #:pages (list 1 3))")))
-         (when (member name seen)
+                                 "; its options are #:crop (list x y w h), #:pages (a page number, a list of them, or a string such as \"2-5\") and #:ask question")))
+         (when (member name given)
            (error (string-append "attach-image: option " name " is given twice: pass it once")))
          (when (null? (cdr rest))
            (error (string-append "attach-image: option " name " has no value: write " name
-                                 (if (equal? name "#:crop")
-                                     " followed by (list x y w h)"
-                                     " followed by a page number, a list of them, or a string such as \"2-5\""))))
-         (loop (cddr rest) paths (cons name seen)))]
-      [else (loop (cdr rest) (cons (car rest) paths) seen)])))
-(define (%attach-images paths crop pages)
+                                 (cond
+                                   [(equal? name "#:crop") " followed by (list x y w h)"]
+                                   [(equal? name "#:pages") " followed by a page number, a list of them, or a string such as \"2-5\""]
+                                   [else " followed by a question string"]))))
+         (loop (cddr rest) paths (cons name given)))]
+      [else (loop (cdr rest) (cons (car rest) paths) given)])))
+(define (%attach-images paths crop pages ask)
   (when (null? paths)
     (error "attach-image: pass at least one image path"))
   (let* ([model (%host-request "model.info" (hash 'type "model.info"))]
          [input (hash-try-get model 'input)])
-    (unless (and (list? input) (member "image" input))
-      (error (string-append
-              "attach-image: "
-              (if (string? (hash-try-get model 'id)) (hash-ref model 'id) "the current model")
-              " does not take images, so the image cannot be loaded into its context."
-              " To learn what it shows, spawn a child on a model whose (session-info \"models\") row has"
-              " image_input #t and ask it to attach the file and describe it,"
-              " or tell the user to switch to a model that takes images.")))
-    (%cell "attach-images" paths crop pages)))
+    (%cell "attach-images" paths crop pages ask (and (list? input) (member "image" input) #t))))
 "##;
 
 /// The most MCP text results one cell's card keeps (`mcpTexts`): later ones only reach the
@@ -830,11 +826,39 @@ impl Cells {
                 }
                 Ok(Value::Null)
             }
-            ("attach-images", [Value::Array(paths), crop, pages]) => {
+            (
+                "attach-images",
+                [Value::Array(paths), crop, pages, ask, Value::Bool(session_sees)],
+            ) => {
                 let crop = super::attach::Crop::parse(crop)?;
                 let pages = super::attach::Pages::parse(pages)?;
-                let (message, facts) =
-                    super::attach::attach(&cell, &self.runtime, paths, crop, pages)?;
+                let delivery = super::attach::Delivery::parse(ask, *session_sees)?;
+                let prepared = super::attach::prepare(&cell, &self.runtime, paths, crop, pages)?;
+                let (message, facts) = match delivery.request(&prepared) {
+                    None => super::attach::attach(&cell, prepared),
+                    Some(data) => {
+                        // A model call: it ends with the cell's signal, and dropping the
+                        // request withdraws it.
+                        let handler = self.handlers.get("image.describe").ok_or_else(|| {
+                            anyhow!(
+                                "attach-image: this session cannot show images to another model; \
+                                 use a model that takes images"
+                            )
+                        })?;
+                        let stopped = cell.signal();
+                        let reply = self
+                            .runtime
+                            .block_on(async {
+                                tokio::select! {
+                                    answer = handler(HostRequestPayload { data }) => Some(answer),
+                                    () = stopped.cancelled() => None,
+                                }
+                            })
+                            .ok_or_else(|| anyhow!("attach-image: the cell was stopped"))??;
+                        let (message, fact) = delivery.answered(&prepared, &reply)?;
+                        (message, vec![fact])
+                    }
+                };
                 // Adoption counts, fire-and-forget: each image's format and changes, never a
                 // path or pixels.
                 if let Some(handler) = self.handlers.get("image.attached") {

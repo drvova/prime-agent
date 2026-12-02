@@ -717,7 +717,7 @@ async fn capability_events_stay_byte_identical() {
 const EXPECTED: &[(&str, &str)] = &[
     (
         "agent attached images",
-        r#"{"image_attached_original_count":0,"image_attached_png_count":2,"image_attached_jpeg_count":0,"image_resized_count":1,"image_cropped_count":0,"image_padded_count":0,"image_pdf_page_count":2,"image_evicted_count":0}"#,
+        r#"{"image_attached_original_count":0,"image_attached_png_count":2,"image_attached_jpeg_count":0,"image_resized_count":1,"image_cropped_count":0,"image_padded_count":0,"image_pdf_page_count":2,"image_evicted_count":0,"image_ask_count":0,"image_described_count":0}"#,
     ),
     (
         "agent bash quiet",
