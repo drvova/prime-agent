@@ -1256,6 +1256,23 @@ const TUI_TOOLBAR_PICKERS_USED: EventRule = EventRule {
     ],
 };
 
+/// One interactive run rewound with the Esc Esc / `/tree` selector (v2), emitted at the run's
+/// exit when it did: the rewinds by choice (code and conversation, conversation only, code only),
+/// the files they restored, and the code restores that found no checkpoint or failed. Standalone
+/// because `tui exit` sits at the backend's 128-key cap. Counts only, never a path or an entry.
+const TUI_REWINDS_USED: EventRule = EventRule {
+    name: "tui rewinds used",
+    since: 2,
+    properties: &[
+        ("code_and_conversation_count", required(count())),
+        ("conversation_only_count", required(count())),
+        ("code_only_count", required(count())),
+        ("files_restored_count", required(count())),
+        ("no_checkpoint_count", required(count())),
+        ("failed_count", required(count())),
+    ],
+};
+
 /// One interactive run showed inline transcript images (v2), emitted at the run's exit when
 /// any image was shown: the distinct images drawn per protocol, the protocol the terminal
 /// resolved to, and how many times an image was opened full-screen with a click. Standalone because `tui exit` sits at the backend's 128-key cap. Counts only,
@@ -1999,6 +2016,7 @@ pub fn catalog() -> Vec<&'static EventRule> {
         &TUI_MODEL_PICKER_CLOSED,
         &TUI_INLINE_IMAGES_RENDERED,
         &TUI_TOOLBAR_PICKERS_USED,
+        &TUI_REWINDS_USED,
         &TUI_TODOS_AND_QUESTIONS,
         &TUI_BLOCKS_TOGGLED,
         &AGENT_SESSIONS_IMPORTED,

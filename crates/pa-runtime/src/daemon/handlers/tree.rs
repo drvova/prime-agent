@@ -23,9 +23,13 @@
 //!   `{cancelled: true, aborted: true}`; the target being the leaf already,
 //!   `{cancelled: false}`. With `restoreFiles`, the workspace goes back to
 //!   the target's checkpoint (`crate::session` checkpoints: the one before a
-//!   re-entered prompt's turn, else the one its turn settled at), the files
-//!   changed outside the session left alone: `files` is `{restored,
-//!   conflicts}` (or `{error}`), absent when the target has none.
+//!   re-entered prompt's turn, else the one its turn settled at, else the
+//!   nearest one before it), the files changed outside the session left
+//!   alone: `files` is `{restored, conflicts}` (or `{error}`, the reason the
+//!   workspace cannot be checkpointed), absent when nothing at or before the
+//!   target was recorded. With `filesOnly` (and `restoreFiles`), only the
+//!   files go back: the leaf stays, the target may be the leaf itself, and
+//!   the answer is `{cancelled: false, files?}`.
 //! - `session.abort_branch_summary {session}` (`abort_branch_summary`): aborts
 //!   the summary a navigation of the session runs, if one does.
 //! - `session.export_html {session, outputPath?}` (`export_html`): `{path}`,
@@ -43,7 +47,7 @@ use std::sync::Arc;
 use anyhow::Context as _;
 use pa_agent::abort::AbortController;
 use pa_core::session::branch_export;
-use pa_core::session::navigation::{self, NavigateRequest};
+use pa_core::session::navigation::{self, FileRestore, NavigateRequest};
 use pa_core::session_engine::branch_summarization::{
     collect_entries_for_branch_summary, run_branch_summary, BranchSummaryOutcome,
     BranchSummaryRequest,
@@ -157,7 +161,7 @@ impl<B: SessionBuilder> RuntimeHandlers<B> {
         let live = self.runtime.built_engine(&id).await?;
         let persistence = live.engine.session.shared_persistence();
         let target_id = request.target_id.clone();
-        let (target, old_leaf, entries, session_id) = live
+        let (target, ancestors, old_leaf, entries, session_id) = live
             .runtime
             .spawn(async move {
                 let mut manager = persistence.lock().await;
@@ -166,6 +170,15 @@ impl<B: SessionBuilder> RuntimeHandlers<B> {
                     .get_entry_by_id(&target_id)
                     .with_context(|| format!("Entry {target_id} not found"))?;
                 let target = serde_json::to_value(target)?;
+                // The target's ancestors, its parent first: where its files
+                // rewind to when it has no checkpoint of its own.
+                let ancestors: Vec<String> = manager
+                    .get_branch(Some(&target_id))
+                    .iter()
+                    .rev()
+                    .skip(1)
+                    .filter_map(|entry| entry.id().map(str::to_string))
+                    .collect();
                 let entries: Vec<FileEntry> = manager
                     .get_all_entries()
                     .iter()
@@ -174,6 +187,7 @@ impl<B: SessionBuilder> RuntimeHandlers<B> {
                     .collect();
                 anyhow::Ok((
                     target,
+                    ancestors,
                     manager.get_leaf_id().map(str::to_string),
                     entries,
                     manager.get_session_id().to_string(),
@@ -181,6 +195,25 @@ impl<B: SessionBuilder> RuntimeHandlers<B> {
             })
             .await
             .context("the session's runtime ended during the read")??;
+        if request.files == FileRestore::Only {
+            // The workspace alone goes back; the leaf keeps its place and its
+            // record becomes the restored state, the baseline of a later rewind.
+            let hold = self.hold_for_move(&id, "restore").await?;
+            let files = match &live.checkpoints {
+                Some(checkpoints) => {
+                    checkpoints
+                        .rewind(session_id, &target, ancestors, old_leaf.clone(), old_leaf)
+                        .await
+                }
+                None => None,
+            };
+            drop(hold);
+            let mut data = json!({ "cancelled": false });
+            if let Some(files) = files {
+                data["files"] = files;
+            }
+            return Ok(data);
+        }
         if old_leaf.as_deref() == Some(request.target_id.as_str()) {
             return Ok(json!({ "cancelled": false }));
         }
@@ -317,13 +350,13 @@ impl<B: SessionBuilder> RuntimeHandlers<B> {
             .context("the session's runtime ended during the move")??;
         // The files follow the committed move, while the lane is still held:
         // a failed restore leaves a conversation-only rewind and says why.
-        let files = match (&live.checkpoints, request.restore_files) {
-            (Some(checkpoints), true) => {
+        let files = match (&live.checkpoints, request.files) {
+            (Some(checkpoints), FileRestore::WithMove | FileRestore::Only) => {
                 checkpoints
-                    .rewind(transcript_id, &target, old_leaf, moved_to)
+                    .rewind(transcript_id, &target, ancestors, old_leaf, moved_to)
                     .await
             }
-            (Some(_), false) | (None, _) => None,
+            (Some(_), FileRestore::Keep) | (None, _) => None,
         };
         drop(hold);
         if let Some(goal) = goal {

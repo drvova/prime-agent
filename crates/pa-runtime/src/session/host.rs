@@ -1448,7 +1448,16 @@ impl<B: SessionBuilder> Lifetime<B> {
             .classify_session_command(&task.prompt);
         if let Some(command) = command {
             self.node.stream.session_command_started();
+            // A command's turns (a `/goal` start's continuation) are
+            // recorded as a prompt's are.
+            let opening = match &session.checkpoints {
+                Some(checkpoints) => checkpoints.begin(&session.built.engine).await,
+                None => None,
+            };
             let end = Self::run_session_command(session, &command, &images).await;
+            if let Some(opening) = opening {
+                Checkpoints::settle(opening, &session.built.engine).await;
+            }
             let error = match &end.outcome {
                 TaskOutcome::Failed(error) => Some(error.as_str()),
                 TaskOutcome::Done | TaskOutcome::Cancelled => None,
@@ -1471,6 +1480,12 @@ impl<B: SessionBuilder> Lifetime<B> {
         // (a subagent's task, a message to it): they run as its quiescence
         // drive runs them, below. An input of images alone is a prompt.
         let wake = task.prompt.is_empty() && images.is_empty();
+        // The workspace before the task's turns, recorded with the workspace
+        // as each stretch of them settled on the entries it appended.
+        let mut stretch = match checkpoints {
+            Some(checkpoints) => checkpoints.begin(engine).await,
+            None => None,
+        };
         if !wake {
             if let Err(error) = boundary
                 .run_pre_turn(engine, &built.model, built.api_key.clone())
@@ -1500,12 +1515,6 @@ impl<B: SessionBuilder> Lifetime<B> {
                 }
             }
             let publish = self.publisher();
-            // The workspace before the turn, recorded with the workspace as
-            // it settled on the entries the turn appended.
-            let opening = match checkpoints {
-                Some(checkpoints) => checkpoints.begin(engine).await,
-                None => None,
-            };
             let prompted = engine
                 .session
                 .prompt_with_auto_retry(
@@ -1524,8 +1533,8 @@ impl<B: SessionBuilder> Lifetime<B> {
                 turn.steerable = false;
                 (turn.cancelled, turn.steered)
             };
-            if let Some(opening) = opening {
-                Checkpoints::settle(opening, engine).await;
+            if let Some(opening) = stretch {
+                stretch = Checkpoints::settle(opening, engine).await;
             }
             if cancelled {
                 return TaskEnd::CANCELLED;
@@ -1611,6 +1620,11 @@ impl<B: SessionBuilder> Lifetime<B> {
                     break;
                 }
             }
+        }
+        // What ran after the prompt's turn settled (a steer read late, the
+        // continuations), or the wake's turns.
+        if let Some(opening) = stretch {
+            Checkpoints::settle(opening, engine).await;
         }
         match latest_assistant_error(engine).await {
             Some(error) => TaskEnd::failed(

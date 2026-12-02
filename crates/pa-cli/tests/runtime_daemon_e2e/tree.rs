@@ -254,9 +254,14 @@ async fn the_tree_moves_answer_and_record_as_their_golden() {
         bed.dir.path(),
         "0199a000-0000-7000-8000-00000000000a",
     );
+    // The runtime daemon's session works in a project directory of its own
+    // (the bed's directory is the daemon's temp dir, which no checkpoint
+    // covers): its moves restore files only where a turn recorded them.
+    let project = bed.dir.path().join("project");
+    std::fs::create_dir_all(&project).unwrap();
     let runtime_path = seed(
         &bed.agent_dir(),
-        bed.dir.path(),
+        &project,
         "0199a000-0000-7000-8000-00000000000b",
     );
     let export = bed.dir.path().join("export.html");

@@ -6,6 +6,7 @@ use super::{
     SessionSelection, SessionUi, TreeSelector, TreeSelectorAction, UserMessageSelector,
     UserMessageSelectorAction, Value, UI_REQUEST_TIMEOUT_MS,
 };
+use crate::tree_selector::RewindScope;
 use pa_types::daemon::DaemonSessionLifecycle;
 
 impl SessionUi {
@@ -95,21 +96,29 @@ impl SessionUi {
             }
             TreeSelectorAction::Navigate {
                 target_id,
+                scope,
                 summarize,
                 custom_instructions,
             } => {
-                // Selecting the current leaf is a no-op.
                 let leaf = view
                     .tree_selector
                     .as_ref()
                     .and_then(|selector| selector.current_leaf_id().map(str::to_string));
                 view.tree_selector = None;
-                if leaf.as_deref() == Some(target_id.as_str()) {
-                    self.note("Already at this point", view);
-                    self.dirty = true;
-                    return Ok(());
-                }
-                self.navigate_tree(&target_id, summarize, custom_instructions, view)
+                // At the current leaf the conversation has nowhere to move:
+                // only the files can go back, to the leaf's checkpoint.
+                let scope = match (leaf.as_deref() == Some(target_id.as_str()), scope) {
+                    (false, scope) => scope,
+                    (true, RewindScope::ConversationOnly) => {
+                        self.note("Already at this point", view);
+                        self.dirty = true;
+                        return Ok(());
+                    }
+                    (true, RewindScope::CodeAndConversation | RewindScope::CodeOnly) => {
+                        RewindScope::CodeOnly
+                    }
+                };
+                self.navigate_tree(&target_id, scope, summarize, custom_instructions, view)
                     .await?;
             }
         }
@@ -117,13 +126,21 @@ impl SessionUi {
         Ok(())
     }
 
+    /// Rewind to `target_id`: the conversation, the files, or both, by `scope`;
+    /// the notes say what happened to each.
     async fn navigate_tree(
         &mut self,
         target_id: &str,
+        scope: RewindScope,
         summarize: bool,
         custom_instructions: Option<String>,
         view: &mut AgentView,
     ) -> Result<()> {
+        match scope {
+            RewindScope::CodeAndConversation => self.rewind_counts.code_and_conversation += 1,
+            RewindScope::ConversationOnly => self.rewind_counts.conversation_only += 1,
+            RewindScope::CodeOnly => self.rewind_counts.code_only += 1,
+        }
         let result = self
             .bounded_request(
                 Duration::from_millis(UI_REQUEST_TIMEOUT_MS * 3),
@@ -135,8 +152,8 @@ impl SessionUi {
                     custom_instructions,
                     replace_instructions: None,
                     label: None,
-                    // The daemon restores the files only where a checkpoint exists.
-                    restore_files: Some(true),
+                    restore_files: Some(scope.restores_code()),
+                    files_only: (!scope.moves_conversation()).then_some(true),
                     rest: Map::default(),
                 },
             )
@@ -157,34 +174,50 @@ impl SessionUi {
             self.note("Navigation cancelled", view);
             return Ok(());
         }
-        self.rebuild_transcript(view).await;
-        // A user-message target re-enters its text in the editor when it is empty.
-        if let Some(editor_text) = data.get("editorText").and_then(Value::as_str) {
-            if view.editor.get_text().trim().is_empty() {
-                view.editor.set_text(editor_text);
+        if scope.moves_conversation() {
+            self.rebuild_transcript(view).await;
+            // A user-message target re-enters its text in the editor when it is empty.
+            if let Some(editor_text) = data.get("editorText").and_then(Value::as_str) {
+                if view.editor.get_text().trim().is_empty() {
+                    view.editor.set_text(editor_text);
+                }
             }
+            self.note("Navigated to selected point", view);
         }
-        self.note("Navigated to selected point", view);
-        // A rewind that touched and kept no file stays quiet.
-        let files = data.get("files");
-        let kept = files
-            .and_then(|files| files["conflicts"].as_array())
-            .map_or(0, Vec::len);
-        if let Some(files) = files.filter(|files| files["restored"] != 0 || kept > 0) {
-            let note = match files["error"].as_str() {
-                Some(error) => format!("Files not restored: {error}"),
-                None => format!(
-                    "Files restored: {}; kept {kept} changed outside this session",
-                    files["restored"]
-                ),
+        if scope.restores_code() {
+            // What happened to the files, every time: restored, nothing to
+            // restore, no checkpoint, or why not.
+            let note = match data.get("files") {
+                None => {
+                    self.rewind_counts.no_checkpoint += 1;
+                    "No code checkpoint at or before this point; files unchanged".to_string()
+                }
+                Some(files) => {
+                    if let Some(error) = files["error"].as_str() {
+                        self.rewind_counts.failed += 1;
+                        self.track_feature_outcome("rewind", "failed", None);
+                        format!("Code not restored: {error}")
+                    } else {
+                        let restored = files["restored"].as_u64().unwrap_or(0);
+                        let kept = files["conflicts"].as_array().map_or(0, Vec::len);
+                        self.rewind_counts.files_restored += restored;
+                        self.track_feature_outcome("rewind", "completed", None);
+                        let plural = |count: u64| if count == 1 { "" } else { "s" };
+                        match (restored, kept) {
+                            (0, 0) => "No code changes to restore".to_string(),
+                            (restored, 0) => {
+                                format!("Restored {restored} file{}", plural(restored))
+                            }
+                            (restored, kept) => format!(
+                                "Restored {restored} file{}; kept {kept} changed outside this \
+                                 session",
+                                plural(restored)
+                            ),
+                        }
+                    }
+                }
             };
             self.note(&note, view);
-            let outcome = if files["error"].is_null() {
-                "completed"
-            } else {
-                "failed"
-            };
-            self.track_feature_outcome("rewind", outcome, None);
         }
         self.dirty = true;
         Ok(())

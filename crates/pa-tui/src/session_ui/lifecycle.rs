@@ -278,6 +278,7 @@ impl SessionUi {
             toolbar_picker_counts: crate::interactive::ToolbarPickerCounts::default(),
             todo_question_counts: crate::interactive::TodoQuestionCounts::default(),
             block_toggles: crate::interactive::BlockToggleCounts::default(),
+            rewind_counts: crate::interactive::RewindCounts::default(),
         };
         session
             .attach_session(&active_session_id, DockFold::FirstFrame)

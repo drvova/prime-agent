@@ -11,7 +11,11 @@
 //! subagent keeps none (a subagent's writes land in its parent turn's
 //! record), and a workspace that cannot be checkpointed (not a project
 //! directory, git missing, a capture past its timeout) turns them off for
-//! the lifetime, said once. Every git call runs on a blocking thread.
+//! the lifetime, its reason kept for the rewind's reply. A task records each
+//! stretch of turns it runs: the prompt's turn, then whatever ran after it
+//! settled (a steer read late, the goal's and autonomous continuations), and
+//! a wake's turns over the rows delivered to the session. Every git call runs
+//! on a blocking thread.
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -33,10 +37,13 @@ use crate::lock;
 pub(crate) struct Checkpoints {
     agent_dir: PathBuf,
     cwd: PathBuf,
-    /// The transcript the store was opened for and the store; `None` after a
-    /// failed open or capture.
-    slot: Mutex<Option<(String, Option<Arc<CheckpointStore>>)>>,
+    /// The transcript the store was opened for and the store, or why the
+    /// workspace cannot be checkpointed after a failed open or capture.
+    slot: Mutex<Option<(String, Opened)>>,
 }
+
+/// A transcript's store, or why the workspace cannot be checkpointed.
+type Opened = Result<Arc<CheckpointStore>, String>;
 
 /// A turn's opening capture, recorded by [`Checkpoints::settle`].
 pub(crate) struct TurnOpening {
@@ -54,22 +61,22 @@ impl Checkpoints {
         }
     }
 
-    /// The store of the transcript `session_id`, opened on first use.
-    /// Blocking (git).
-    fn store(&self, session_id: &str) -> Option<Arc<CheckpointStore>> {
+    /// The store of the transcript `session_id`, opened on first use, or
+    /// why the workspace cannot be checkpointed. Blocking (git).
+    fn store(&self, session_id: &str) -> Opened {
         let mut slot = lock(&self.slot);
         if let Some((_, opened)) = slot.as_ref().filter(|(id, _)| id == session_id) {
             return opened.clone();
         }
         let opened = CheckpointStore::open(&self.agent_dir, &self.cwd, session_id)
+            .map(Arc::new)
             .map_err(|error| {
                 tracing::info!(
                     "workspace checkpoints off for {}: {error:#}",
                     self.cwd.display()
                 );
-            })
-            .ok()
-            .map(Arc::new);
+                format!("workspace checkpoints are off: {error:#}")
+            });
         *slot = Some((session_id.to_string(), opened.clone()));
         opened
     }
@@ -77,7 +84,10 @@ impl Checkpoints {
     /// Turns the checkpoints off for transcript `session_id` after `error`.
     fn off(&self, session_id: &str, error: &anyhow::Error) {
         tracing::info!("workspace checkpoints off for this session: {error:#}");
-        *lock(&self.slot) = Some((session_id.to_string(), None));
+        *lock(&self.slot) = Some((
+            session_id.to_string(),
+            Err(format!("workspace checkpoints are off: {error:#}")),
+        ));
     }
 
     /// Captures the workspace before a turn of `engine` runs.
@@ -93,7 +103,7 @@ impl Checkpoints {
         };
         let checkpoints = Arc::clone(self);
         tokio::task::spawn_blocking(move || {
-            let store = checkpoints.store(&session_id)?;
+            let store = checkpoints.store(&session_id).ok()?;
             match store.capture() {
                 Ok(tree) => Some(TurnOpening {
                     store,
@@ -111,9 +121,14 @@ impl Checkpoints {
         .flatten()
     }
 
-    /// Records the turn `opening` began on its first appended entry and its
-    /// new leaf; a turn that appended nothing records nothing.
-    pub(crate) async fn settle(opening: TurnOpening, engine: &SessionEngine) {
+    /// Records the turns since `opening` on their first appended entry and
+    /// their new leaf, and answers the opening of the next stretch (the
+    /// workspace as these settled); turns that appended nothing record
+    /// nothing and the stretch goes on from `opening`.
+    pub(crate) async fn settle(
+        opening: TurnOpening,
+        engine: &SessionEngine,
+    ) -> Option<TurnOpening> {
         let (first, leaf) = {
             let manager = engine.session.shared_persistence();
             let manager = manager.lock().await;
@@ -132,24 +147,43 @@ impl Checkpoints {
             (first, manager.get_leaf_id().map(str::to_string))
         };
         let (Some(first), Some(leaf)) = (first, leaf) else {
-            return;
+            return Some(opening);
         };
+        let store = Arc::clone(&opening.store);
         let recorded = tokio::task::spawn_blocking(move || {
-            opening.store.record_turn(&opening.tree, &first, &leaf)
+            opening
+                .store
+                .record_turn(&opening.tree, &first, &leaf)
+                .map(|tree| (leaf, tree))
         })
         .await;
-        if let Ok(Err(error)) = recorded {
-            tracing::info!("workspace checkpoint skipped: {error:#}");
+        match recorded {
+            Ok(Ok((leaf, tree))) => Some(TurnOpening {
+                store,
+                leaf_before: Some(leaf),
+                tree,
+            }),
+            Ok(Err(error)) => {
+                tracing::info!("workspace checkpoint skipped: {error:#}");
+                None
+            }
+            Err(error) => {
+                tracing::info!("workspace checkpoint's thread failed: {error}");
+                None
+            }
         }
     }
 
     /// Rewinds the files for a navigation of transcript `session_id` that
-    /// moved its leaf from `old_leaf` to `new_leaf` onto `target`: the reply's
-    /// `files`, or `None` when the target has no record.
+    /// moved its leaf from `old_leaf` to `new_leaf` onto `target` (with
+    /// `ancestors`, its parent first): the reply's `files`, `{error}` when
+    /// the workspace cannot be checkpointed, or `None` when nothing at or
+    /// before the target was recorded.
     pub(crate) async fn rewind(
         self: &Arc<Self>,
         session_id: String,
         target: &Value,
+        ancestors: Vec<String>,
         old_leaf: Option<String>,
         new_leaf: Option<String>,
     ) -> Option<Value> {
@@ -160,17 +194,19 @@ impl Checkpoints {
             || target["type"] == "custom_message";
         let checkpoints = Arc::clone(self);
         tokio::task::spawn_blocking(move || {
-            let store = checkpoints.store(&session_id)?;
+            let store = match checkpoints.store(&session_id) {
+                Ok(store) => store,
+                Err(reason) => return Some(serde_json::json!({ "error": reason })),
+            };
             let target = if prompt {
                 RewindTarget::BeforePrompt(&id)
             } else {
                 RewindTarget::At(&id)
             };
-            store.rewind(target, old_leaf.as_deref(), new_leaf.as_deref())
+            store.rewind(target, &ancestors, old_leaf.as_deref(), new_leaf.as_deref())
         })
         .await
-        .ok()
-        .flatten()
+        .unwrap_or_else(|error| Some(serde_json::json!({ "error": format!("{error}") })))
     }
 }
 
@@ -219,13 +255,16 @@ impl KernelCheckpoints {
     fn store(&self) -> anyhow::Result<Arc<CheckpointStore>> {
         self.adopted
             .get()
-            .and_then(|(checkpoints, transcript)| checkpoints.store(&transcript()?))
+            .and_then(|(checkpoints, transcript)| {
+                transcript().map(|transcript| checkpoints.store(&transcript))
+            })
             .ok_or_else(|| {
                 anyhow!(
-                    "this session's workspace cannot be checkpointed (an unsaved session, a \
-                     subagent, or a directory that is not a project workspace)"
+                    "this session's workspace cannot be checkpointed (an unsaved session or a \
+                     subagent)"
                 )
-            })
+            })?
+            .map_err(|reason| anyhow!(reason))
     }
 
     /// This session's rows, oldest first (a torn last line is skipped).

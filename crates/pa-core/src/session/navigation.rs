@@ -22,8 +22,22 @@ pub struct NavigateRequest {
     pub replace_instructions: bool,
     /// A label for the summary entry, or for the target when there is none.
     pub label: Option<String>,
-    /// Put the workspace files back to the target's checkpoint too.
-    pub restore_files: bool,
+    /// What happens to the workspace files (`restoreFiles`, `filesOnly`).
+    pub files: FileRestore,
+}
+
+/// What a `navigate_tree` does to the workspace files.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum FileRestore {
+    /// The files stay as they are.
+    #[default]
+    Keep,
+    /// The files go back to the target's checkpoint as the leaf moves
+    /// (`restoreFiles`).
+    WithMove,
+    /// Only the files go back; the leaf stays (`restoreFiles` with
+    /// `filesOnly`).
+    Only,
 }
 
 impl NavigateRequest {
@@ -38,7 +52,11 @@ impl NavigateRequest {
             custom_instructions: text("customInstructions"),
             replace_instructions: flag("replaceInstructions"),
             label: text("label"),
-            restore_files: flag("restoreFiles"),
+            files: match (flag("restoreFiles"), flag("filesOnly")) {
+                (false, _) => FileRestore::Keep,
+                (true, false) => FileRestore::WithMove,
+                (true, true) => FileRestore::Only,
+            },
         }
     }
 }
