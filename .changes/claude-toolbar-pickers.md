@@ -1,0 +1,1 @@
+- Clicking the model name in the status tray opens the model picker and clicking its thinking level opens the effort picker, which now also lists the standard levels the model's catalog entry doesn't (such as `max` before the catalog catches up) and applies one as asked; `/effort <level>` does the same for any standard level.

@@ -658,6 +658,9 @@ fn the_setting_switches_call_and_their_replies_round_trip() {
         json!({ "type": "set_follow_up_mode", "activeSessionId": "s1", "mode": "all" }),
         json!({ "type": "set_auto_compaction", "activeSessionId": "s1", "enabled": false }),
         json!({ "type": "set_auto_retry", "activeSessionId": "s1", "enabled": true }),
+        json!({ "type": "set_thinking_level", "activeSessionId": "s1", "level": "high" }),
+        json!({ "type": "set_thinking_level", "activeSessionId": "s1", "level": "max",
+                "unlisted": true }),
     ]
     .into_iter()
     .map(
@@ -708,6 +711,14 @@ fn the_setting_switches_call_and_their_replies_round_trip() {
             call(
                 "session.set_auto_retry",
                 json!({ "session": "s1", "enabled": true })
+            ),
+            call(
+                "session.set_effort",
+                json!({ "session": "s1", "level": "high" })
+            ),
+            call(
+                "session.set_effort",
+                json!({ "session": "s1", "level": "max", "unlisted": true })
             ),
         ]
     );

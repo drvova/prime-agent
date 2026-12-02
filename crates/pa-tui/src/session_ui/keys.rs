@@ -434,7 +434,15 @@ impl SessionUi {
                 view.choice_picker = None;
                 self.dirty = true;
                 match purpose {
-                    ChoicePurpose::Effort => self.apply_thinking_level(&key, view).await,
+                    ChoicePurpose::Effort => {
+                        let (level, request) = match key
+                            .strip_prefix(crate::effort_picker::UNLISTED_KEY_PREFIX)
+                        {
+                            Some(level) => (level, crate::effort_picker::EffortRequest::Unlisted),
+                            None => (key.as_str(), crate::effort_picker::EffortRequest::Listed),
+                        };
+                        self.apply_thinking_level(level, request, view).await;
+                    }
                 }
             }
         }

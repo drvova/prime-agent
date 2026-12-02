@@ -1089,6 +1089,16 @@ async fn tui_model_picker_applies_and_effort_reports() {
             pa_tui::interactive::HeadlessStep::Type("mock".to_string()),
             pa_tui::interactive::HeadlessStep::Type("\n".to_string()),
             pa_tui::interactive::HeadlessStep::Submit("/effort".to_string()),
+            // A model without thinking still opens the effort picker: `off`, then the standard
+            // levels it does not list, sent as asked. Esc closes it.
+            pa_tui::interactive::HeadlessStep::WaitRender {
+                needle: "Not listed for this model; sent as asked".to_string(),
+                timeout_ms: 30_000,
+            },
+            pa_tui::interactive::HeadlessStep::Key(crossterm::event::KeyEvent::new(
+                crossterm::event::KeyCode::Esc,
+                crossterm::event::KeyModifiers::NONE,
+            )),
             // ctrl+l opens the picker over the user's own text: the pick must keep it.
             pa_tui::interactive::HeadlessStep::Type("keep me".to_string()),
             pa_tui::interactive::HeadlessStep::Key(crossterm::event::KeyEvent::new(
@@ -1120,8 +1130,8 @@ async fn tui_model_picker_applies_and_effort_reports() {
         "picking the model showed the TS confirm row:\n{rendered}"
     );
     assert!(
-        rendered.contains("Current model does not support thinking"),
-        "the /effort command reported the TS unsupported-model note:\n{rendered}"
+        rendered.contains("No reasoning") && rendered.contains("Not listed for this model"),
+        "the /effort command opened the picker with off and the unlisted levels:\n{rendered}"
     );
 
     // The durable rows persisted: the creation-prefix `model_change` plus the

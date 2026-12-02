@@ -566,6 +566,11 @@ pub(crate) struct SessionUi {
     click_adoption_emitted: bool,
     /// Full-screen image viewer opens this run (`tui inline images rendered`).
     pub(crate) image_viewer_opens: u64,
+    /// A picker a tray click asked for: the click dispatch is synchronous, so the interactive
+    /// loop opens it right after the mouse report ([`SessionUi::open_toolbar_picker`]).
+    pub(crate) toolbar_picker: Option<ToolbarPicker>,
+    /// The tray pickers' adoption counts this run (`tui toolbar pickers used`).
+    pub(crate) toolbar_picker_counts: crate::interactive::ToolbarPickerCounts,
     /// The run's todo-tray and question-panel adoption counts (`tui todos and questions`).
     pub(crate) todo_question_counts: crate::interactive::TodoQuestionCounts,
     /// The run's block toggles by kind (`tui blocks toggled` at exit).
@@ -574,6 +579,15 @@ pub(crate) struct SessionUi {
 
 /// The reattach outcome for `reattach_after_recovery`: the budget expiry (a queued attach waiting
 /// out a slow restore, §10.4) is a RETRY outcome; only a true attach error is an `Err`.
+/// The picker a click on the tray's model id or thinking level asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ToolbarPicker {
+    /// The model id: the `/model` picker.
+    Model,
+    /// The thinking level: the `/effort` picker.
+    Effort,
+}
+
 pub(crate) enum ReattachOutcome {
     Attached,
     AttachBudgetExceeded,
