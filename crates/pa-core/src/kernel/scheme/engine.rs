@@ -150,6 +150,25 @@ impl Interrupter {
     }
 }
 
+/// One step of a session's build that is the same in every session
+/// (`super::layout`): what a spare engine does ahead of the session, which
+/// the session's build then only binds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Step {
+    /// [`KernelEngine::define_primitive`]: the name is bound in a spare,
+    /// the primitive's body only by the session that takes it.
+    Primitive(&'static str),
+    /// A primitive of the engine's own environment, which no cell reaches
+    /// ([`KernelEngine::define_contracts`]' `%contract-refusal`,
+    /// [`KernelEngine::define_output`]'s `%cell-write`).
+    Own(&'static str),
+    /// [`KernelEngine::define_text`]: `#f` in a spare, the session's value
+    /// once the session binds it.
+    Text(&'static str),
+    /// [`KernelEngine::load`] of one of the kernel's own sources.
+    Source(&'static str),
+}
+
 /// The engine a session's kernel is built on, and the cells it runs.
 ///
 /// An implementation binds what the kernel defines in it: a source loaded

@@ -88,7 +88,7 @@ const DEFAULT_WAIT_SECONDS: f64 = 10.0;
 
 /// The Scheme side of the cell API, defined in every session engine after
 /// its `%cell` primitive is registered and the host bridge is loaded.
-const CELL_API: &str = r##"
+pub(super) const CELL_API: &str = r##"
 ;; Load image files (PNG, JPEG, GIF, WebP) into the model's context so it can
 ;; see them; a line saying what was loaded and, for each image that was
 ;; changed to fit (scaled, re-encoded as PNG or JPEG, padded), how its

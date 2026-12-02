@@ -172,6 +172,14 @@ const TOOLS: &str = r#"
                      'max-results max-results)))
 "#;
 
+/// The native tools' Scheme sources in load order, after `%native-call`
+/// and `%native-raise`.
+pub(super) const SOURCES: [(&str, &str); 3] = [
+    ("native", TOOLS),
+    ("file", files::TOOLS),
+    ("bash", bash::SCHEME),
+];
+
 /// Define the native tools in a session's engine. They work in `cwd` and
 /// watch `cell` to end with the cell that called them; commands run as
 /// `session` says. Returns the kernel's hold on the session's commands. Must
@@ -246,11 +254,7 @@ pub(super) fn register(
     // Scheme's own `error` prints its message as written data, escaping the
     // line breaks of a reason that spans lines; this raises it as it is.
     define_raise(engine, "%native-raise");
-    for (name, source) in [
-        ("native", TOOLS),
-        ("file", files::TOOLS),
-        ("bash", bash::SCHEME),
-    ] {
+    for (name, source) in SOURCES {
         engine
             .load(source)
             .map_err(|error| anyhow!("the Scheme {name} tools failed to load: {error}"))?;

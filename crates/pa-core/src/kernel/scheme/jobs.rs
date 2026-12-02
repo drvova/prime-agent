@@ -33,10 +33,10 @@ use anyhow::anyhow;
 mod tests;
 
 /// The verbs, loaded after every source whose operations they route to.
-const API: &str = include_str!("jobs/api.scm");
+pub(super) const API: &str = include_str!("jobs/api.scm");
 
 /// The deprecated aliases: the next release deletes this file.
-const DEPRECATED: &str = include_str!("jobs/deprecated.scm");
+pub(super) const DEPRECATED: &str = include_str!("jobs/deprecated.scm");
 
 /// Define the job verbs and the deprecated aliases in a session's `engine`,
 /// whose cell, bash, host and factory APIs are already loaded.

@@ -30,7 +30,7 @@ const ALIASES: &str = include_str!("deprecated/aliases.txt");
 /// `(%deprecated name)`: print the notice for `name` the first time.
 /// `(%deprecated-options name form)`: print the notice for `name`'s options
 /// hash, naming `form`, the call's keyword form, the first time.
-const SCHEME: &str = r"
+pub(super) const SCHEME: &str = r"
 (define (%deprecated name)
   (let ([notice (%deprecation-notice name)])
     (when (> (string-length notice) 0) (displayln notice))))
