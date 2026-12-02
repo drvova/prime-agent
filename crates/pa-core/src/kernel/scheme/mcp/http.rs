@@ -5,9 +5,10 @@
 //! The configured headers and the bearer token ride on every request and
 //! redirects are never followed, so a redirecting endpoint is not sent them.
 //! The session id the server assigns at `initialize` is sent back on every
-//! later request and released with a DELETE when the connection closes. The
-//! standalone GET stream for server-initiated messages is not opened: this
-//! client subscribes to nothing.
+//! later request and released with a DELETE when the connection closes. A
+//! notification the server sends on a request's stream goes to the
+//! connection's listener; the standalone GET stream for server-initiated
+//! messages is not opened, so one the server sends only there is not heard.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
@@ -16,7 +17,7 @@ use std::time::Duration;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use serde_json::{json, Map, Value};
 
-use super::{reply_outcome, server_request_answer, Failure, FailureKind};
+use super::{reply_outcome, server_request_answer, Failure, FailureKind, OnNotice};
 
 /// How long a connection to the server may take to be made.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -40,6 +41,8 @@ pub(super) struct HttpTransport {
     next_id: AtomicU64,
     /// Set once the server has forgotten the session.
     closed: AtomicBool,
+    /// Hears the notifications that ride a request's stream.
+    on_notice: OnNotice,
 }
 
 /// A request in flight. Dropped before its exchange ended (its cell was
@@ -86,6 +89,7 @@ impl HttpTransport {
         server: &str,
         config: &Map<String, Value>,
         bearer: Option<&str>,
+        on_notice: OnNotice,
     ) -> Result<Self, Failure> {
         let invalid = |reason: String| Failure::new(FailureKind::Invalid, reason);
         let url = config
@@ -143,6 +147,7 @@ impl HttpTransport {
             protocol: Mutex::new(None),
             next_id: AtomicU64::new(1),
             closed: AtomicBool::new(false),
+            on_notice,
         })
     }
 
@@ -257,6 +262,8 @@ impl HttpTransport {
                         // A server that cannot take the answer times its own
                         // request out; this call is not affected.
                         let _ = self.post(&answer).timeout(COURTESY_TIMEOUT).send().await;
+                    } else if message.get("id").is_none_or(Value::is_null) {
+                        (self.on_notice)(&message);
                     } else if message.get("id").and_then(Value::as_u64) == Some(id) {
                         reply = Some(reply_outcome(message));
                     }

@@ -16,10 +16,11 @@ use serde_json::{json, Map, Value};
 use tokio::sync::{OwnedMappedMutexGuard, OwnedMutexGuard};
 
 use super::catalog;
-use super::connection::{Connection, DEFAULT_STARTUP_TIMEOUT};
+use super::connection::{Connection, Subscription, DEFAULT_STARTUP_TIMEOUT};
 use super::credentials::{self, Settings};
 use super::namespaces::Namespaces;
-use super::{Failure, FailureKind};
+use super::updates::Heard;
+use super::{Failure, FailureKind, OnNotice};
 use crate::kernel::mcp_calls::{McpCallForm, MCP_CALLED_REQUEST};
 use crate::kernel::shared::{HostRequestHandlers, HostRequestPayload};
 use crate::tools::tool_definition::AbortSignal;
@@ -264,9 +265,10 @@ impl Registry {
 
     /// The open connection to `server`, with its lock held: reused when the
     /// host still resolves the server to what it was opened with, else
-    /// closed and opened again.
+    /// closed and opened again. A reused connection whose server said its
+    /// tools changed lists them again first.
     async fn connect(
-        &self,
+        self: &Arc<Self>,
         server: &str,
     ) -> Result<OwnedMappedMutexGuard<Option<Connection>, Connection>, Failure> {
         let slot = Arc::clone(
@@ -278,18 +280,35 @@ impl Registry {
         );
         let mut held = slot.lock_owned().await;
         let settings = self.settings(server).await?;
-        if !held
-            .as_ref()
-            .is_some_and(|connection| connection.serves(&settings))
+        let fingerprint = catalog::fingerprint(&settings.config);
+        let updates = self.namespaces.updates();
+        let listed = match held
+            .as_mut()
+            .filter(|connection| connection.serves(&settings))
         {
-            if let Some(stale) = held.take() {
-                stale.shutdown().await;
+            Some(connection) if updates.take_stale_tools(server) => {
+                if let Err(failure) = connection.relist().await {
+                    updates.tools_changed(server);
+                    return Err(failure);
+                }
+                Some(connection.tools())
             }
-            let fingerprint = catalog::fingerprint(&settings.config);
-            let connection = Connection::open(server, settings).await?;
+            Some(_) => None,
+            None => {
+                if let Some(stale) = held.take() {
+                    stale.shutdown().await;
+                }
+                updates.connected(server);
+                let connection = Connection::open(server, settings, self.on_notice(server)).await?;
+                let tools = connection.tools();
+                *held = Some(connection);
+                Some(tools)
+            }
+        };
+        if let Some(tools) = listed {
             let entry = catalog::Entry {
                 fingerprint,
-                tools: catalog::kept_tools(&connection.tools()),
+                tools: catalog::kept_tools(&tools),
             };
             self.namespaces.define(server, entry.tools.clone());
             if let Some(agent_dir) = self.agent_dir.get().cloned() {
@@ -297,7 +316,6 @@ impl Registry {
                 // Off the call's path: the call needs only the open connection.
                 tokio::task::spawn_blocking(move || catalog::record(&agent_dir, &server, entry));
             }
-            *held = Some(connection);
         }
         OwnedMutexGuard::try_map(held, Option::as_mut).map_err(|_| {
             Failure::new(
@@ -335,6 +353,48 @@ impl Registry {
             .clone()
     }
 
+    /// Report one MCP use for adoption telemetry, without waiting for it.
+    fn count(&self, form: McpCallForm) {
+        if let Some(counted) = self.handlers.get(MCP_CALLED_REQUEST) {
+            let counted = counted(HostRequestPayload {
+                data: json!({ "type": MCP_CALLED_REQUEST, "via": form.wire_name() }),
+            });
+            tokio::spawn(async move {
+                let _ = counted.await;
+            });
+        }
+    }
+
+    /// What hears `server`'s notifications: a subscribed resource's update
+    /// or a changed resource list waits for the next cell, and a changed
+    /// tool list is listed again at once, off the reading task, so the
+    /// namespace follows it. Apart from [`Registry::connect`], which it is
+    /// made in, so that the listing it starts can be typed.
+    fn on_notice(self: &Arc<Self>, server: &str) -> OnNotice {
+        let (registry, server) = (Arc::downgrade(self), server.to_string());
+        Arc::new(move |message| {
+            let Some(registry) = registry.upgrade() else {
+                return;
+            };
+            match registry.namespaces.updates().hear(&server, message) {
+                Heard::ResourceUpdated => registry.count(McpCallForm::ResourceUpdate),
+                Heard::ToolsChanged => {
+                    let server = server.clone();
+                    tokio::spawn(async move {
+                        let stop = registry.stopping();
+                        tokio::select! {
+                            biased;
+                            () = stop.cancelled() => {}
+                            // A listing that fails is tried again on the next call.
+                            _ = registry.connect(&server) => {}
+                        }
+                    });
+                }
+                Heard::Nothing => {}
+            }
+        })
+    }
+
     /// Open each of `servers` (those not open yet) and list its tools, all at
     /// once, each bounded by `per_server_timeout_ms`: one
     /// `{server, tools, error}` per server, where `tools` is a list of
@@ -342,7 +402,7 @@ impl Registry {
     /// with. This is what settles a session's servers in the background; a
     /// call that arrives meanwhile joins the open in flight.
     pub(in crate::kernel::scheme) async fn tool_listing(
-        &self,
+        self: &Arc<Self>,
         servers: &[String],
         per_server_timeout_ms: u64,
     ) -> Vec<Value> {
@@ -415,7 +475,7 @@ impl Registry {
     /// The operation's own failure, or [`FailureKind::Stopped`] when the
     /// client was shut down while it ran.
     pub(super) async fn dispatch(
-        &self,
+        self: &Arc<Self>,
         operation: &str,
         payload: &Value,
     ) -> Result<Value, Failure> {
@@ -538,14 +598,7 @@ impl Registry {
                         Some("namespace") => McpCallForm::Namespace,
                         Some(_) | None => McpCallForm::McpCall,
                     };
-                    if let Some(counted) = self.handlers.get(MCP_CALLED_REQUEST) {
-                        let counted = counted(HostRequestPayload {
-                            data: json!({ "type": MCP_CALLED_REQUEST, "via": form.wire_name() }),
-                        });
-                        tokio::spawn(async move {
-                            let _ = counted.await;
-                        });
-                    }
+                    self.count(form);
                     let connection = self.connect(named(payload, "server")?).await?;
                     connection.call_tool(tool, &arguments).await
                 }
@@ -560,6 +613,23 @@ impl Registry {
                     connection
                         .request("resources/read", json!({ "uri": uri }))
                         .await
+                }
+                // Subscribed before it is read, so no update falls between.
+                "subscribe_resource" => {
+                    let (server, uri) = (named(payload, "server")?, named(payload, "uri")?);
+                    let connection = self.connect(server).await?;
+                    connection.subscription(uri, Subscription::Start).await?;
+                    self.namespaces.updates().subscribe(server, uri);
+                    connection
+                        .request("resources/read", json!({ "uri": uri }))
+                        .await
+                }
+                "unsubscribe_resource" => {
+                    let (server, uri) = (named(payload, "server")?, named(payload, "uri")?);
+                    self.namespaces.updates().unsubscribe(server, uri);
+                    let connection = self.connect(server).await?;
+                    connection.subscription(uri, Subscription::End).await?;
+                    Ok(Value::Null)
                 }
                 "get_prompt" => {
                     let (name, arguments) = (named(payload, "name")?, arguments()?);

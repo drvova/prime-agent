@@ -18,6 +18,9 @@
 ;;   one, in up to 8 connections the host reports as connected (a failing one
 ;;   is listed under `unavailable`); at most #:limit (default 20).
 ;; - "resources": the server's resources; with #:uri one resource's {contents}.
+;;   With #:uri and #:subscribe #t, subscribe to its updates (a server that
+;;   offers subscriptions) and read it: each update is an [mcp] line the next
+;;   cell prints. #:remove #t beside #:subscribe ends the subscription instead.
 ;; - "templates": the server's resource templates.
 ;; - "prompts": the server's prompts; with #:name one prompt rendered with
 ;;   #:arguments (a hash of strings; none by default): {description, messages}.
@@ -41,11 +44,13 @@
                   #:arguments [arguments #f]
                   #:cursor [cursor #f]
                   #:connection-status [connection-status #f]
-                  #:timeout-ms [timeout-ms #f])
+                  #:timeout-ms [timeout-ms #f]
+                  #:subscribe [subscribe #f]
+                  #:remove [remove #f])
   (let* ([kind (if (symbol? kind) (symbol->string kind) kind)]
          [takes (cond
                   [(equal? kind "tools") (list "#:tool" "#:search" "#:limit")]
-                  [(equal? kind "resources") (list "#:uri")]
+                  [(equal? kind "resources") (list "#:uri" "#:subscribe" "#:remove")]
                   [(equal? kind "templates") (list)]
                   [(equal? kind "prompts") (list "#:name" "#:arguments")]
                   [(equal? kind "connections") (list "#:timeout-ms")]
@@ -61,7 +66,9 @@
                       (cons "#:arguments" arguments)
                       (cons "#:cursor" cursor)
                       (cons "#:connection-status" connection-status)
-                      (cons "#:timeout-ms" timeout-ms))]
+                      (cons "#:timeout-ms" timeout-ms)
+                      (cons "#:subscribe" subscribe)
+                      (cons "#:remove" remove))]
          [stray (filter (lambda (option) (and (cdr option) (not (member (car option) takes)))) given)])
     (cond
       [(not (null? stray))
@@ -82,9 +89,13 @@
          [tool (%mcp "mcp-list" "describe_tool" (hash 'server server 'tool tool))]
          [else (%mcp "mcp-list" "list_tools" (hash 'server server))])]
       [(equal? kind "resources")
-       (if uri
-           (%mcp "mcp-list" "read_resource" (hash 'server server 'uri uri))
-           (%mcp "mcp-list" "list_resources" (hash 'server server)))]
+       (cond
+         [(and remove (not subscribe)) (error "mcp-list: #:remove ends a #:subscribe")]
+         [(and subscribe (not uri)) (error "mcp-list: #:subscribe names its resource by #:uri")]
+         [remove (%mcp "mcp-list" "unsubscribe_resource" (hash 'server server 'uri uri))]
+         [subscribe (%mcp "mcp-list" "subscribe_resource" (hash 'server server 'uri uri))]
+         [uri (%mcp "mcp-list" "read_resource" (hash 'server server 'uri uri))]
+         [else (%mcp "mcp-list" "list_resources" (hash 'server server))])]
       [(equal? kind "templates") (%mcp "mcp-list" "list_resource_templates" (hash 'server server))]
       [(equal? kind "prompts")
        (cond
