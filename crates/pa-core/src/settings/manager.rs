@@ -10,8 +10,8 @@ use super::load::from_value_lenient;
 use super::merge::{deep_merge, migrate};
 use super::storage::{SettingsScope, SettingsStorage};
 use super::types::{
-    CacheRetentionSetting, CacheWarmingSetting, LoopGuardSensitivity, QueueModeSetting, Settings,
-    ThinkingLevelSetting, TransportSetting, UpdateChannel,
+    CacheRetentionSetting, CacheWarmingSetting, LoopGuardSensitivity, McpPromptDocsSetting,
+    QueueModeSetting, Settings, ThinkingLevelSetting, TransportSetting, UpdateChannel,
 };
 
 pub const RECENT_MODELS_LIMIT: usize = 20;
@@ -861,6 +861,14 @@ impl SettingsManager {
         self.merged
             .cache_retention
             .unwrap_or(CacheRetentionSetting::Short)
+    }
+
+    /// `mcpPromptDocs`: unset means `catalog` (see [`McpPromptDocsSetting`]).
+    #[must_use]
+    pub(crate) fn get_mcp_prompt_docs(&self) -> McpPromptDocsSetting {
+        self.merged
+            .mcp_prompt_docs
+            .unwrap_or(McpPromptDocsSetting::Catalog)
     }
 
     /// `cacheWarming`: unset means `active` (warm only while the next

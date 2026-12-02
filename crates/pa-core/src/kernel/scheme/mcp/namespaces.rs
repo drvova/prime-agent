@@ -50,9 +50,20 @@ enum Change {
     Remove,
 }
 
+/// A change waiting for the engine, and whether a cell has told the model of
+/// it yet.
+#[derive(Debug)]
+struct Waiting {
+    change: Change,
+    announced: bool,
+}
+
 /// The tools a server's namespace was defined from, and the functions it
 /// defined.
 type Defined = (Vec<Value>, Vec<String>);
+
+/// The most functions a mount notice names; [`prompt_docs`] lists as many.
+const LISTED_FUNCTIONS: usize = 40;
 
 /// A session's namespaces: the functions defined per server, and the
 /// changes waiting for the engine.
@@ -61,7 +72,7 @@ pub(in crate::kernel::scheme) struct Namespaces {
     /// Per server: the tools its namespace was defined from, and the
     /// functions it defined.
     defined: Mutex<BTreeMap<String, Defined>>,
-    pending: Mutex<BTreeMap<String, Change>>,
+    pending: Mutex<BTreeMap<String, Waiting>>,
 }
 
 impl Namespaces {
@@ -78,7 +89,13 @@ impl Namespaces {
         if unchanged {
             pending.remove(server);
         } else {
-            pending.insert(server.to_string(), Change::Define(tools));
+            pending.insert(
+                server.to_string(),
+                Waiting {
+                    change: Change::Define(tools),
+                    announced: false,
+                },
+            );
         }
     }
 
@@ -93,7 +110,13 @@ impl Namespaces {
             self.pending
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .insert(server.to_string(), Change::Remove);
+                .insert(
+                    server.to_string(),
+                    Waiting {
+                        change: Change::Remove,
+                        announced: false,
+                    },
+                );
         }
     }
 
@@ -107,13 +130,41 @@ impl Namespaces {
             .collect()
     }
 
+    /// The mount notice of every waiting change no cell has told the model
+    /// of yet, which then counts as told: what the cell that opened, changed
+    /// or retired a server prints at its end, so the model learns the
+    /// functions it can call from the next cell on.
+    pub(in crate::kernel::scheme) fn notice(&self) -> Option<String> {
+        let defined = self.defined.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+        let lines: Vec<String> = pending
+            .iter_mut()
+            .filter(|(_, waiting)| !waiting.announced)
+            .filter_map(|(server, waiting)| {
+                waiting.announced = true;
+                notice_line(server, &waiting.change, defined.get(server))
+            })
+            .collect();
+        (!lines.is_empty()).then(|| lines.join(""))
+    }
+
     /// Load every waiting change into `engine`. Runs on the engine's thread
     /// between cells; a change that fails to load is logged and dropped.
-    pub(in crate::kernel::scheme) fn apply(&self, engine: &mut dyn KernelEngine) {
+    /// Answers the mount notice of the changes no cell has told the model of
+    /// (a server a background listing opened between cells), for the cell
+    /// about to run to print; a kernel's start has none to tell, since the
+    /// system prompt names what the catalog keeps.
+    pub(in crate::kernel::scheme) fn apply(&self, engine: &mut dyn KernelEngine) -> Option<String> {
         let pending =
             std::mem::take(&mut *self.pending.lock().unwrap_or_else(PoisonError::into_inner));
-        for (server, change) in pending {
+        let mut lines = String::new();
+        for (server, Waiting { change, announced }) in pending {
             let mut defined = self.defined.lock().unwrap_or_else(PoisonError::into_inner);
+            if !announced {
+                if let Some(line) = notice_line(&server, &change, defined.get(&server)) {
+                    lines.push_str(&line);
+                }
+            }
             let source = match &change {
                 Change::Define(tools) => {
                     let (source, names) = source(&server, tools);
@@ -142,7 +193,107 @@ impl Namespaces {
                 tracing::warn!("the MCP namespace of '{server}' failed to load: {error}");
             }
         }
+        (!lines.is_empty()).then_some(lines)
     }
+}
+
+/// How a function is called: `(server/tool #:a #:b)`.
+fn call_form(function: &Function<'_>) -> String {
+    let mut form = format!("({}", function.name);
+    for keyword in &function.keywords {
+        let _ = write!(form, " #:{keyword}");
+    }
+    form.push(')');
+    form
+}
+
+/// The forms of `functions`, at most [`LISTED_FUNCTIONS`], and how to list the rest.
+fn listed(
+    server: &str,
+    functions: &[Function<'_>],
+    form: fn(&Function<'_>) -> String,
+) -> Vec<String> {
+    let mut listed: Vec<String> = functions.iter().take(LISTED_FUNCTIONS).map(form).collect();
+    if functions.len() > LISTED_FUNCTIONS {
+        listed.push(format!(
+            "and {} more: (mcp-list {})",
+            functions.len() - LISTED_FUNCTIONS,
+            string_literal(server)
+        ));
+    }
+    listed
+}
+
+/// One line telling the model what `change` does to `server`'s functions,
+/// given what its namespace defined before; `None` when it changes no name.
+fn notice_line(server: &str, change: &Change, before: Option<&Defined>) -> Option<String> {
+    match change {
+        Change::Define(tools) => {
+            let functions = functions(server, tools);
+            if functions.is_empty() {
+                return None;
+            }
+            let forms = listed(server, &functions, call_form).join(", ");
+            Some(match before {
+                None => format!(
+                    "[mcp] {server} is mounted: call its tools as functions from the next cell: {forms}\n"
+                ),
+                Some(_) => format!(
+                    "[mcp] {server} changed its tools; from the next cell its functions are: {forms}\n"
+                ),
+            })
+        }
+        Change::Remove => before
+            .map(|_| format!("[mcp] {server} is no longer configured: its functions now raise\n")),
+    }
+}
+
+/// The MCP part of the system prompt the catalog in `agent_dir` gives
+/// `servers` (the session's enabled ones) under `detail`: one line per
+/// server the catalog keeps, naming its functions (`catalog`) or their
+/// keywords and descriptions too (`full`); nothing when `off`.
+pub(crate) fn prompt_docs(
+    agent_dir: &std::path::Path,
+    servers: &[String],
+    detail: crate::settings::types::McpPromptDocsSetting,
+) -> Vec<String> {
+    use crate::settings::types::McpPromptDocsSetting;
+    let form: fn(&Function<'_>) -> String = match detail {
+        McpPromptDocsSetting::Off => return Vec::new(),
+        McpPromptDocsSetting::Catalog => |function| function.name.clone(),
+        McpPromptDocsSetting::Full => |function| {
+            let summary = function
+                .description
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .trim();
+            let summary: String = summary.chars().take(120).collect();
+            if summary.is_empty() {
+                call_form(function)
+            } else {
+                format!("{}: {summary}", call_form(function))
+            }
+        },
+    };
+    let kept = super::catalog::read(agent_dir);
+    servers
+        .iter()
+        .filter_map(|server| {
+            let entry = kept.get(server)?;
+            let functions = functions(server, &entry.tools);
+            (!functions.is_empty()).then(|| match detail {
+                McpPromptDocsSetting::Full => format!(
+                    "`{server}`:\n  - {}",
+                    listed(server, &functions, form).join("\n  - ")
+                ),
+                McpPromptDocsSetting::Off | McpPromptDocsSetting::Catalog => format!(
+                    "`{server}`: {}",
+                    listed(server, &functions, form).join(", ")
+                ),
+            })
+        })
+        .collect()
 }
 
 /// `name` as one part of a namespace function's name: `None` when nothing of
@@ -175,14 +326,25 @@ fn string_literal(text: &str) -> String {
     serde_json::to_string(text).unwrap_or_else(|_| "\"\"".to_string())
 }
 
-/// The definitions of `server`'s namespace from `tools`, and the names they
-/// define.
-pub(super) fn source(server: &str, tools: &[Value]) -> (String, Vec<String>) {
+/// One function of a server's namespace.
+struct Function<'a> {
+    /// `server/tool`.
+    name: String,
+    /// The tool it calls.
+    tool: &'a str,
+    /// Its keyword options, in the schema's order.
+    keywords: Vec<&'a str>,
+    /// The tool's description.
+    description: &'a str,
+}
+
+/// The functions of `server`'s namespace from `tools`: one per tool whose
+/// name keeps a character, the first of colliding names only.
+fn functions<'a>(server: &str, tools: &'a [Value]) -> Vec<Function<'a>> {
     let Some(prefix) = symbol_part(server) else {
-        return (String::new(), Vec::new());
+        return Vec::new();
     };
-    let mut source = String::new();
-    let mut names = Vec::new();
+    let mut functions: Vec<Function<'a>> = Vec::new();
     for tool in tools {
         let Some(tool_name) = tool.get("name").and_then(Value::as_str) else {
             continue;
@@ -190,11 +352,11 @@ pub(super) fn source(server: &str, tools: &[Value]) -> (String, Vec<String>) {
         let Some(part) = symbol_part(tool_name) else {
             continue;
         };
-        let function = format!("{prefix}/{part}");
-        if names.contains(&function) {
+        let name = format!("{prefix}/{part}");
+        if functions.iter().any(|function| function.name == name) {
             continue;
         }
-        let properties: Vec<&str> = tool
+        let keywords = tool
             .pointer("/inputSchema/properties")
             .and_then(Value::as_object)
             .map_or_default(|properties| {
@@ -205,20 +367,40 @@ pub(super) fn source(server: &str, tools: &[Value]) -> (String, Vec<String>) {
                     .take(MAX_KEYWORDS)
                     .collect()
             });
+        functions.push(Function {
+            name,
+            tool: tool_name,
+            keywords,
+            description: tool
+                .get("description")
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
+        });
+    }
+    functions
+}
+
+/// The definitions of `server`'s namespace from `tools`, and the names they
+/// define.
+pub(super) fn source(server: &str, tools: &[Value]) -> (String, Vec<String>) {
+    let mut source = String::new();
+    let mut names = Vec::new();
+    for function in functions(server, tools) {
         let mut parameters = String::from("[%arguments #f]");
         let mut pairs = String::new();
-        for (index, property) in properties.iter().enumerate() {
+        for (index, property) in function.keywords.iter().enumerate() {
             let _ = write!(parameters, " #:{property} [%a{index} %mcp-absent]");
             let _ = write!(pairs, " (cons '{property} %a{index})");
         }
         let _ = writeln!(
             source,
-            "({DEFINE} ({function} {parameters})\n  (%mcp-namespace {who} {server} {tool} %arguments (list{pairs})))",
-            who = string_literal(&function),
+            "({DEFINE} ({name} {parameters})\n  (%mcp-namespace {who} {server} {tool} %arguments (list{pairs})))",
+            name = function.name,
+            who = string_literal(&function.name),
             server = string_literal(server),
-            tool = string_literal(tool_name),
+            tool = string_literal(function.tool),
         );
-        names.push(function);
+        names.push(function.name);
     }
     (source, names)
 }
@@ -267,6 +449,44 @@ mod tests {
                     "my-server/list-repos".to_string()
                 ],
             )
+        );
+    }
+
+    /// The prompt lists each enabled server the catalog keeps: its functions'
+    /// names under `catalog`, their keywords and first description line under
+    /// `full`, nothing under `off`.
+    #[test]
+    fn the_prompt_lists_each_kept_servers_functions_at_its_detail() {
+        use crate::settings::types::McpPromptDocsSetting;
+        let agent_dir = tempfile::tempdir().unwrap();
+        super::super::catalog::record(
+            agent_dir.path(),
+            "files",
+            super::super::catalog::Entry {
+                fingerprint: "f".to_string(),
+                tools: vec![
+                    json!({"name": "echo", "description": "Echo it back.\nMore.",
+                           "inputSchema": {"properties": {"message": {}}}}),
+                    json!({"name": "pid"}),
+                ],
+            },
+        );
+        let servers = ["files".to_string(), "uncatalogued".to_string()];
+        let docs = |detail| prompt_docs(agent_dir.path(), &servers, detail);
+        assert_eq!(
+            [
+                docs(McpPromptDocsSetting::Off),
+                docs(McpPromptDocsSetting::Catalog),
+                docs(McpPromptDocsSetting::Full),
+            ],
+            [
+                Vec::new(),
+                vec!["`files`: files/echo, files/pid".to_string()],
+                vec![
+                    "`files`:\n  - (files/echo #:message): Echo it back.\n  - (files/pid)"
+                        .to_string()
+                ],
+            ]
         );
     }
 }

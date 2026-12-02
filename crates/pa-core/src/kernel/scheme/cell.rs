@@ -528,6 +528,26 @@ pub(super) struct Cells {
 }
 
 impl Cells {
+    /// Print `notice` (whole lines) to the running cell's output, starting a
+    /// line of its own after output that ended mid-line.
+    fn print_notice(&self, notice: &str) {
+        let running = self
+            .running
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let mid_line = running.is_some_and(|cell| {
+            let state = cell.0.state.lock().unwrap_or_else(PoisonError::into_inner);
+            state.output.dropped > 0 || state.output.kept.last().is_some_and(|byte| *byte != b'\n')
+        });
+        let notice = if mid_line {
+            format!("\n{notice}")
+        } else {
+            notice.to_string()
+        };
+        self.print(Stream::Output, notice.as_bytes());
+    }
+
     /// What Scheme printed to one of the session's two ports: the running
     /// cell's output.
     fn print(&self, stream: Stream, bytes: &[u8]) {
@@ -1162,8 +1182,11 @@ pub(super) async fn execute(
             );
             // A cell that names a skill's function uses the skill.
             running.skills.note_cell(&code);
-            // A server listed or opened since the last cell has its namespace.
-            running.mcp_namespaces.apply(engine);
+            // A server listed or opened since the last cell has its namespace,
+            // and the cell says so when no cell has yet.
+            if let Some(notice) = running.mcp_namespaces.apply(engine) {
+                cells.print_notice(&notice);
+            }
             let outcome = if run.0.signal.is_cancelled() {
                 Err("the cell was stopped before it started".to_string())
             } else if code.len() > super::limits::SOURCE_BYTES {
@@ -1178,6 +1201,11 @@ pub(super) async fn execute(
             } else {
                 engine.run_cell(&code)
             };
+            // A server this cell opened, changed or retired: the cell ends by
+            // naming the functions the next cell can call.
+            if let Some(notice) = running.mcp_namespaces.notice() {
+                cells.print_notice(&notice);
+            }
             CURRENT.with(|current| current.borrow_mut().take());
             running.jobs.cell_finished();
             // Under the lock an interrupt takes: one that came for this cell is

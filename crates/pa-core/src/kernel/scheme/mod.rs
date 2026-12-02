@@ -65,6 +65,7 @@ use crate::tools::kernel_cell::{
 use crate::tools::tool_definition::AbortSignal;
 
 mod mcp;
+pub(crate) use mcp::prompt_docs as mcp_prompt_docs;
 mod native;
 mod reader;
 mod rizin;

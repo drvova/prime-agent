@@ -97,7 +97,11 @@ async fn values(kernel: &dyn KernelExecutor, expressions: &[&str]) -> Vec<Result
         let cell = format!("(display (value->jsexpr-string {expression}))");
         let result = kernel.execute(&cell, NO_OPTIONS).await.unwrap();
         values.push(match result.error {
-            None => Ok(serde_json::from_str(&result.stdout).unwrap()),
+            // A mount notice is the cell's own line after the value.
+            None => Ok(serde_json::from_str(
+                result.stdout.split("\n[mcp] ").next().unwrap_or_default(),
+            )
+            .unwrap()),
             Some(error) => Err(error.evalue),
         });
     }
@@ -263,7 +267,13 @@ async fn the_old_names_answer_as_mcp_list_and_a_kind_refuses_an_option_it_does_n
     assert_eq!(
         returned,
         vec![
-            told("mcp-tools", r#"(mcp-list [server] #:kind "tools")"#),
+            Ok((
+                format!(
+                    "mcp-tools is deprecated and goes away in the next release: use {}\n{MOUNTED}",
+                    r#"(mcp-list [server] #:kind "tools")"#
+                ),
+                Some("#true".to_string())
+            )),
             Ok((String::new(), Some("#true".to_string()))),
             told(
                 "mcp-resources",
@@ -451,6 +461,40 @@ async fn a_servers_tools_are_functions_kept_across_kernels_and_retired_when_it_g
             ],
         )
     );
+}
+}
+
+/// What the cell that opens the fixture's `files` server prints at its end.
+const MOUNTED: &str = "[mcp] files is mounted: call its tools as functions from the next cell: (files/echo #:message), (files/pid), (files/fail), (files/hang), (files/shape), (files/ask), (files/secret)\n";
+
+#[cfg(unix)]
+on_each_engine! {
+/// The cell that opens a server ends by naming the functions its tools became, once: a later
+/// cell, and a kernel that starts with the server in the catalog, print nothing.
+async fn the_cell_that_mounts_a_server_names_its_functions_once(engine) {
+    let fixture = StdioFixture::new();
+    let agent_dir = tempfile::tempdir().unwrap();
+    let config = fixture.config("files", &json!({}), &[]);
+    let mut printed = Vec::new();
+    for _ in 0..2 {
+        let kernel =
+            SchemeKernelProvisioner::new_on(engine, configured(json!({"files": config})), "/")
+                .with_agent_dir(agent_dir.path())
+                .ensure(None, None)
+                .await
+                .unwrap();
+        for cell in [r#"(mcp-call "files" "echo" (hash 'message "a"))"#, r#"(files/echo #:message "b")"#] {
+            printed.push(kernel.execute(cell, NO_OPTIONS).await.unwrap().stdout);
+        }
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !crate::kernel::scheme::mcp::catalog::read(agent_dir.path()).contains_key("files") {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the catalog keeps the server");
+    }
+    assert_eq!(printed, vec![MOUNTED.to_string(), String::new(), String::new(), String::new()]);
 }
 }
 

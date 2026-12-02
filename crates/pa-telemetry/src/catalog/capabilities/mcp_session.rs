@@ -25,9 +25,10 @@ pub(in crate::catalog) const AGENT_KERNEL_LOGIN_AND_RECALL: EventRule = EventRul
 };
 
 /// Kernel MCP tool calls for one session (v2), emitted at session end beside `agent session
-/// ended` only when the session called an MCP tool: calls made through a server's namespace
-/// function (`server/tool`) and through `mcp-call`. Counts only: never a server, a tool, or
-/// arguments.
+/// ended` only when the session called an MCP tool or its prompt named a server's functions:
+/// calls made through a server's namespace function (`server/tool`) and through `mcp-call`, and
+/// how many servers the system prompt listed with their functions (`mcpPromptDocs`). Counts
+/// only: never a server, a tool, or arguments.
 pub(in crate::catalog) const AGENT_MCP_CALLS: EventRule = EventRule {
     name: "agent mcp calls",
     since: 2,
@@ -35,5 +36,6 @@ pub(in crate::catalog) const AGENT_MCP_CALLS: EventRule = EventRule {
         ("session_id", required(uuid())),
         ("mcp_namespace_call_count", required(count())),
         ("mcp_call_count", required(count())),
+        ("mcp_prompt_listed_server_count", required(count())),
     ],
 };

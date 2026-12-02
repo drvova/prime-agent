@@ -13,4 +13,5 @@ event = "agent mcp calls"
 properties = [
   "mcp_namespace_call_count",
   "mcp_call_count",
+  "mcp_prompt_listed_server_count",
 ]
