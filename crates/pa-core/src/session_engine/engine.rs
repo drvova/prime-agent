@@ -903,7 +903,7 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
         &mut handlers,
         config.telemetry.is_some().then(|| {
             let counters = std::sync::Arc::clone(&session_counters);
-            std::sync::Arc::new(move |form| counters.note_mcp_call(form))
+            std::sync::Arc::new(move |form, result| counters.note_mcp_call(form, result))
                 as crate::kernel::mcp_calls::McpCallObserver
         }),
     );

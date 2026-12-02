@@ -136,6 +136,26 @@ they were when it last connected) the system prompt carries:
 A server that connects or changes its tools during a session is announced in the output
 of the cell that connected it, with an `[mcp]` line naming its functions.
 
+## MCP result transforms
+
+A server's `mcpServers` entry can list `resultTransforms`, built-in transforms applied
+in order to each tool call's result before the agent sees it:
+
+```json
+"mcpServers": {
+  "docs": {"type": "http", "url": "https://example.com/mcp",
+           "resultTransforms": ["parse-json", {"pick": "/data/items"}, {"maxChars": 20000}]}
+}
+```
+
+- `"parse-json"`: a text result that is JSON becomes that value.
+- `"html-to-markdown"`: a text result that is HTML becomes Markdown.
+- `{"pick": "/json/pointer"}`: the value at that JSON pointer (an error when absent).
+- `{"maxChars": N}`: text longer than N characters is cut, with a note of how much.
+
+An unknown transform fails the server with an error naming the built-ins. The agent
+gets the untransformed result with `(mcp-call server tool arguments #:raw #t)`.
+
 ## Clipboard over SSH and tmux
 
 Prime Agent uses the local clipboard tool (such as `pbcopy`) when available. In tmux it asks the attached tmux client to forward a clipboard buffer if that client advertises the `Ms` capability. This works with tmux's default `set-clipboard external`, unlike application-origin OSC 52. Without tmux, remote copies request delivery using OSC 52. Terminal requests cannot confirm that your local clipboard changed, so Prime Agent reports them as unconfirmed.

@@ -1,0 +1,1 @@
+- MCP servers can list `resultTransforms` in their `mcpServers` entry (`"parse-json"`, `"html-to-markdown"`, `{"pick": "/pointer"}`, `{"maxChars": N}`) to reshape noisy tool results before the agent reads them; `mcp-call` takes `#:raw #t` for the untransformed result.

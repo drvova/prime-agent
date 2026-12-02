@@ -20,7 +20,7 @@ use super::connection::{Connection, DEFAULT_STARTUP_TIMEOUT};
 use super::credentials::{self, Settings};
 use super::namespaces::Namespaces;
 use super::{Failure, FailureKind};
-use crate::kernel::mcp_calls::{McpCallForm, MCP_CALLED_REQUEST};
+use crate::kernel::mcp_calls::{McpCallForm, McpResultForm, MCP_CALLED_REQUEST};
 use crate::kernel::shared::{HostRequestHandlers, HostRequestPayload};
 use crate::tools::tool_definition::AbortSignal;
 
@@ -533,21 +533,34 @@ impl Registry {
                 }
                 "call_tool" => {
                     let (tool, arguments) = (named(payload, "tool")?, arguments()?);
-                    // Adoption telemetry: which form called, never what.
+                    let requested = match given("raw") {
+                        Some(_) => McpResultForm::AsReturned,
+                        None => McpResultForm::Transformed,
+                    };
+                    let called = async {
+                        let connection = self.connect(named(payload, "server")?).await?;
+                        connection.call_tool(tool, &arguments, requested).await
+                    }
+                    .await;
+                    // Adoption telemetry: which form called and whether a transform
+                    // reshaped the result, never what.
                     let form = match payload.get("via").and_then(Value::as_str) {
                         Some("namespace") => McpCallForm::Namespace,
                         Some(_) | None => McpCallForm::McpCall,
                     };
                     if let Some(counted) = self.handlers.get(MCP_CALLED_REQUEST) {
                         let counted = counted(HostRequestPayload {
-                            data: json!({ "type": MCP_CALLED_REQUEST, "via": form.wire_name() }),
+                            data: json!({
+                                "type": MCP_CALLED_REQUEST,
+                                "via": form.wire_name(),
+                                "transformed": matches!(called, Ok((_, McpResultForm::Transformed))),
+                            }),
                         });
                         tokio::spawn(async move {
                             let _ = counted.await;
                         });
                     }
-                    let connection = self.connect(named(payload, "server")?).await?;
-                    connection.call_tool(tool, &arguments).await
+                    called.map(|(value, _)| value)
                 }
                 "list_resources" => listing("resources/list", "resources").await,
                 "list_resource_templates" => {
@@ -614,7 +627,8 @@ impl Registry {
                                     | FailureKind::Invalid
                                     | FailureKind::UndeclaredArgument
                                     | FailureKind::Host
-                                    | FailureKind::Stopped => "the connection could not be opened or searched",
+                                    | FailureKind::Stopped
+                                    | FailureKind::Transform => "the connection could not be opened or searched",
                                 };
                                 unavailable.push(json!({
                                     "connectionId": id,

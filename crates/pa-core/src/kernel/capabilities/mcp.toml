@@ -15,4 +15,5 @@ properties = [
   "mcp_call_count",
   "mcp_prompt_listed_server_count",
   "mcp_cua_driver_use_count",
+  "mcp_result_transformed_count",
 ]
