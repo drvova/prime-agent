@@ -1,1 +1,1 @@
-- With `"kernelBackend": "chez"`, a session that keeps a large heap no longer stalls the other sessions' cells for hundreds of milliseconds at a time: its live data is traced once on its way to the oldest generation, and the oldest generation is collected only once it has grown.
+- A session that keeps a large heap no longer stalls the other sessions' Scheme cells for hundreds of milliseconds at a time: its live data is traced once on its way to the oldest generation, and the oldest generation is collected only once it has grown.

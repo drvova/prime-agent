@@ -1,5 +1,5 @@
 ;; strings.ss: Steel's string, character and symbol builtins
-;; (vendor/steel-core/src/primitives/strings.rs, symbols.rs).
+;; (steel-core 0.8.3 src/primitives/strings.rs, symbols.rs).
 ;;
 ;; Steel's strings are Rust strings: a bound or an index is checked against the string's
 ;; length in UTF-8 bytes before it is counted in characters (`bounds` in strings.rs), and a

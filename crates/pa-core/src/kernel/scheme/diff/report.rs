@@ -1,4 +1,4 @@
-//! The harness's aggregate: how many cells matched, and which builtins the
+//! The replay's aggregate: how many cells matched, and which builtins the
 //! others call.
 
 use std::collections::BTreeMap;
@@ -8,14 +8,14 @@ use serde::Serialize;
 
 use super::{CellDiff, Outcome};
 
-/// What a harness run found, cell by cell and in aggregate. Its JSON form
-/// (`serde`) carries every cell with its code and both engines' results;
-/// [`Report::summary`] is the human digest.
+/// What a replay found, cell by cell and in aggregate. Its JSON form
+/// (`serde`) carries every cell with its code, its recorded result and the
+/// kernel's; [`Report::summary`] is the human digest.
 #[derive(Debug, Clone, Serialize)]
 pub struct Report {
     pub(crate) cells: usize,
     pub(crate) matched: usize,
-    /// Accepted divergences that gave their pinned Chez result.
+    /// Accepted divergences that gave their pinned result.
     pub(crate) accepted: usize,
     pub(crate) differed: usize,
     /// `(matched + accepted) / cells`; 0 for no cells.
@@ -92,7 +92,7 @@ impl Report {
     }
 
     /// The share of cells whose result, output and error matched (an
-    /// accepted divergence's, its pinned Chez result).
+    /// accepted divergence's, its pinned result).
     #[must_use]
     pub fn match_rate(&self) -> f64 {
         self.match_rate

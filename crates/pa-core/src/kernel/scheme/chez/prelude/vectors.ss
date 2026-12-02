@@ -1,4 +1,4 @@
-;; vectors.ss: Steel's vectors and bytevectors (vendor/steel-core/src/primitives/vectors.rs,
+;; vectors.ss: Steel's vectors and bytevectors (steel-core 0.8.3 src/primitives/vectors.rs,
 ;; bytevectors.rs).
 ;;
 ;; Steel has two vectors. An immutable vector (a literal `#(1 2)`, `list->vector`,

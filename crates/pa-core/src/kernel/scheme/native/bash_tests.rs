@@ -5,13 +5,12 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-use steel::steel_vm::engine::Engine;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
 
 use super::{summary, SCHEME};
 use crate::kernel::cell_window::{CellWindow, CellWindowConfig};
 use crate::kernel::error_context::ErrorContext;
-use crate::kernel::scheme::{SchemeEngine, SchemeKernelOptions, SchemeKernelProvisioner};
+use crate::kernel::scheme::{SchemeKernelOptions, SchemeKernelProvisioner};
 use crate::kernel::shared::{
     host_handler, HostRequestHandlers, HostRequestPayload, KernelBashCommands, KernelBashWaits,
 };
@@ -22,66 +21,41 @@ use crate::tools::kernel_cell::{
 };
 
 /// A behaviour both shells share is tested on each of them: a shell
-/// process per command, and the built-in shell; each on Steel and, with the
-/// `chez` feature, on Chez.
+/// process per command, and the built-in shell.
 macro_rules! on_each_shell {
-    ($(#[$doc:meta])* async fn $name:ident($shell:ident, $engine:ident) $body:block) => {
+    ($(#[$doc:meta])* async fn $name:ident($shell:ident) $body:block) => {
         mod $name {
             use super::*;
 
             $(#[$doc])*
-            async fn checked($shell: KernelShell, $engine: SchemeEngine) $body
+            async fn checked($shell: KernelShell) $body
 
             #[tokio::test(flavor = "multi_thread")]
             async fn on_a_shell_process() {
-                checked(KernelShell::System, SchemeEngine::Steel).await;
+                checked(KernelShell::System).await;
             }
 
             #[tokio::test(flavor = "multi_thread")]
             async fn on_the_built_in_shell() {
-                checked(KernelShell::BuiltIn, SchemeEngine::Steel).await;
-            }
-
-            #[cfg(feature = "chez")]
-            #[tokio::test(flavor = "multi_thread")]
-            async fn on_chez_with_a_shell_process() {
-                checked(KernelShell::System, SchemeEngine::Chez).await;
-            }
-
-            #[cfg(feature = "chez")]
-            #[tokio::test(flavor = "multi_thread")]
-            async fn on_chez_with_the_built_in_shell() {
-                checked(KernelShell::BuiltIn, SchemeEngine::Chez).await;
+                checked(KernelShell::BuiltIn).await;
             }
         }
     };
-    ($(#[$doc:meta])* fn $name:ident($shell:ident, $engine:ident) $body:block) => {
+    ($(#[$doc:meta])* fn $name:ident($shell:ident) $body:block) => {
         mod $name {
             use super::*;
 
             $(#[$doc])*
-            fn checked($shell: KernelShell, $engine: SchemeEngine) $body
+            fn checked($shell: KernelShell) $body
 
             #[test]
             fn on_a_shell_process() {
-                checked(KernelShell::System, SchemeEngine::Steel);
+                checked(KernelShell::System);
             }
 
             #[test]
             fn on_the_built_in_shell() {
-                checked(KernelShell::BuiltIn, SchemeEngine::Steel);
-            }
-
-            #[cfg(feature = "chez")]
-            #[test]
-            fn on_chez_with_a_shell_process() {
-                checked(KernelShell::System, SchemeEngine::Chez);
-            }
-
-            #[cfg(feature = "chez")]
-            #[test]
-            fn on_chez_with_the_built_in_shell() {
-                checked(KernelShell::BuiltIn, SchemeEngine::Chez);
+                checked(KernelShell::BuiltIn);
             }
         }
     };
@@ -201,13 +175,11 @@ pub(super) async fn kernel_with(
 }
 
 async fn kernel_in(
-    engine: SchemeEngine,
     shell: KernelShell,
     handlers: HostRequestHandlers,
     cwd: &Path,
 ) -> (SchemeKernelProvisioner, Box<dyn KernelExecutor>) {
     kernel_with(SchemeKernelOptions {
-        engine,
         shell,
         host_handlers: handlers,
         cwd: cwd.to_path_buf(),
@@ -218,12 +190,10 @@ async fn kernel_in(
 
 /// A kernel whose cells move to the background after 100 ms.
 async fn windowed_kernel_in(
-    engine: SchemeEngine,
     shell: KernelShell,
     cwd: &Path,
 ) -> (SchemeKernelProvisioner, Box<dyn KernelExecutor>) {
     kernel_with(SchemeKernelOptions {
-        engine,
         shell,
         cwd: cwd.to_path_buf(),
         cell_window: CellWindow::for_session(CellWindowConfig {
@@ -239,10 +209,10 @@ async fn windowed_kernel_in(
 }
 
 on_each_shell! {
-async fn a_background_job_is_tailed_polled_waited_and_listed(shell, engine) {
+async fn a_background_job_is_tailed_polled_waited_and_listed(shell) {
     let dir = tempfile::tempdir().unwrap();
     let (started, gate) = (pipe_in(dir.path(), "started"), pipe_in(dir.path(), "gate"));
-    let (_provisioner, kernel) = kernel_in(engine, shell, HostRequestHandlers::new(), dir.path()).await;
+    let (_provisioner, kernel) = kernel_in(shell, HostRequestHandlers::new(), dir.path()).await;
     let begun = value(
         kernel.as_ref(),
         "(define job (bash \"echo first; echo up > started; read -r line < gate; echo \\\"got $line\\\"\"
@@ -282,10 +252,10 @@ async fn a_background_job_is_tailed_polled_waited_and_listed(shell, engine) {
 
 on_each_shell! {
 /// The keyword form of the job above: the same job.
-async fn a_background_job_started_by_keyword_is_tailed_polled_waited_and_listed(shell, engine) {
+async fn a_background_job_started_by_keyword_is_tailed_polled_waited_and_listed(shell) {
     let dir = tempfile::tempdir().unwrap();
     let (started, gate) = (pipe_in(dir.path(), "started"), pipe_in(dir.path(), "gate"));
-    let (_provisioner, kernel) = kernel_in(engine, shell, HostRequestHandlers::new(), dir.path()).await;
+    let (_provisioner, kernel) = kernel_in(shell, HostRequestHandlers::new(), dir.path()).await;
     let begun = value(
         kernel.as_ref(),
         "(define job (bash \"echo first; echo up > started; read -r line < gate; echo \\\"got $line\\\"\"
@@ -324,10 +294,10 @@ async fn a_background_job_started_by_keyword_is_tailed_polled_waited_and_listed(
 }
 
 on_each_shell! {
-async fn killing_a_job_ends_every_process_of_its_group(shell, engine) {
+async fn killing_a_job_ends_every_process_of_its_group(shell) {
     let dir = tempfile::tempdir().unwrap();
     let started = pipe_in(dir.path(), "started");
-    let (_provisioner, kernel) = kernel_in(engine, shell, HostRequestHandlers::new(), dir.path()).await;
+    let (_provisioner, kernel) = kernel_in(shell, HostRequestHandlers::new(), dir.path()).await;
     let shell = value(
         kernel.as_ref(),
         "(define job (bash \"sh -c 'sleep 300' & echo $! > child.pid; echo up > started; wait\"
@@ -359,12 +329,12 @@ on_each_shell! {
 /// A command that outlives its wait window keeps running as a job; its end
 /// is announced once, and reading its result withdraws the announcement. A
 /// job its own cell waited to its end is never announced.
-async fn a_command_that_outlives_its_window_runs_on_and_is_announced_when_it_ends(shell, engine) {
+async fn a_command_that_outlives_its_window_runs_on_and_is_announced_when_it_ends(shell) {
     let dir = tempfile::tempdir().unwrap();
     let gate = pipe_in(dir.path(), "gate");
     let (handlers, mut received) =
         recording(&[("bash.completed", json!({})), ("bash.consumed", json!({}))]);
-    let (_provisioner, kernel) = kernel_in(engine, shell, handlers, dir.path()).await;
+    let (_provisioner, kernel) = kernel_in(shell, handlers, dir.path()).await;
     let command = "echo begun; read -r line < gate; echo \\\"got $line\\\"; exit 4";
     let yielded = value(
         kernel.as_ref(),
@@ -422,9 +392,9 @@ async fn a_command_that_outlives_its_window_runs_on_and_is_announced_when_it_end
 on_each_shell! {
 /// The call returns with the command's own end, not with the end of what
 /// the command left running, which stays the job's to kill.
-async fn a_command_returns_at_its_own_end_while_what_it_started_runs_on(shell, engine) {
+async fn a_command_returns_at_its_own_end_while_what_it_started_runs_on(shell) {
     let dir = tempfile::tempdir().unwrap();
-    let (_provisioner, kernel) = kernel_in(engine, shell, HostRequestHandlers::new(), dir.path()).await;
+    let (_provisioner, kernel) = kernel_in(shell, HostRequestHandlers::new(), dir.path()).await;
     let called = Instant::now();
     let returned = value(
         kernel.as_ref(),
@@ -451,9 +421,9 @@ on_each_shell! {
 /// A program's standard error and exit code are in the result, in order
 /// with its output: how a failed program says why (a refused elevation's
 /// `Start-Process` error is one).
-async fn a_programs_standard_error_and_exit_code_are_in_its_result(shell, engine) {
+async fn a_programs_standard_error_and_exit_code_are_in_its_result(shell) {
     let dir = tempfile::tempdir().unwrap();
-    let (_provisioner, kernel) = kernel_in(engine, shell, HostRequestHandlers::new(), dir.path()).await;
+    let (_provisioner, kernel) = kernel_in(shell, HostRequestHandlers::new(), dir.path()).await;
     let returned = value(
         kernel.as_ref(),
         "(define result (bash \"/bin/sh -c 'echo out; echo refused >&2; exit 7'\"))
@@ -467,9 +437,9 @@ async fn a_programs_standard_error_and_exit_code_are_in_its_result(shell, engine
 on_each_shell! {
 /// A progress bar's frames reach the result as the terminal would show them: its last frame, with
 /// a longer earlier frame's tail under a shorter later one; lines without one are unchanged.
-async fn a_progress_bars_frames_collapse_to_what_the_terminal_shows(shell, engine) {
+async fn a_progress_bars_frames_collapse_to_what_the_terminal_shows(shell) {
     let dir = tempfile::tempdir().unwrap();
-    let (_provisioner, kernel) = kernel_in(engine, shell, HostRequestHandlers::new(), dir.path()).await;
+    let (_provisioner, kernel) = kernel_in(shell, HostRequestHandlers::new(), dir.path()).await;
     let returned = value(
         kernel.as_ref(),
         "(hash-ref (bash \"printf 'fetch  10%%\\rfetch  55%%\\rfetch 100%%\\ndone\\r\\nab12\\rxy\\n'\") 'output)",
@@ -482,7 +452,7 @@ async fn a_progress_bars_frames_collapse_to_what_the_terminal_shows(shell, engin
 on_each_shell! {
 /// Killing a kernel, and dropping one, each end every job it has: a
 /// background job with its children and a command that yielded.
-async fn a_killed_or_dropped_kernel_leaves_no_job_running(shell, engine) {
+async fn a_killed_or_dropped_kernel_leaves_no_job_running(shell) {
     let cell =
         "(define held (bash \"sh -c 'sleep 300' & echo $! > child.pid; echo up > held.started; wait\"
                              (hash 'background #t)))
@@ -495,7 +465,7 @@ async fn a_killed_or_dropped_kernel_leaves_no_job_running(shell, engine) {
             pipe_in(dir.path(), "held.started"),
             pipe_in(dir.path(), "yielded.started"),
         ];
-        let (provisioner, kernel) = kernel_in(engine, shell, HostRequestHandlers::new(), dir.path()).await;
+        let (provisioner, kernel) = kernel_in(shell, HostRequestHandlers::new(), dir.path()).await;
         let mut pids = numbers(&value(kernel.as_ref(), cell).await);
         for pipe in &pipes {
             read(pipe).await;
@@ -525,13 +495,7 @@ async fn a_killed_or_dropped_kernel_leaves_no_job_running(shell, engine) {
 async fn the_built_in_shell_runs_utilities_itself_and_counts_them() {
     let dir = tempfile::tempdir().unwrap();
     let (handlers, mut received) = recording(&[("shell.fact", json!({}))]);
-    let (_provisioner, kernel) = kernel_in(
-        SchemeEngine::Steel,
-        KernelShell::BuiltIn,
-        handlers,
-        dir.path(),
-    )
-    .await;
+    let (_provisioner, kernel) = kernel_in(KernelShell::BuiltIn, handlers, dir.path()).await;
     let ran = value(
         kernel.as_ref(),
         "(define without (bash \"PATH=/nonexistent-bin; printf 'b\\na\\n' > f; sort f | head -n 1; echo $PRIME_AGENT_SHELL; ls --zero\"))
@@ -587,13 +551,8 @@ fn a_program_of_the_built_in_shell_is_journaled_while_it_runs() {
             .collect()
     };
     let seen = runtime.block_on(async {
-        let (_provisioner, kernel) = kernel_in(
-            SchemeEngine::Steel,
-            KernelShell::BuiltIn,
-            HostRequestHandlers::new(),
-            dir.path(),
-        )
-        .await;
+        let (_provisioner, kernel) =
+            kernel_in(KernelShell::BuiltIn, HostRequestHandlers::new(), dir.path()).await;
         value(
             kernel.as_ref(),
             "(define job (bash \"/bin/sleep 300 & echo $! > child.pid; echo up > started; wait\"
@@ -623,11 +582,11 @@ fn a_program_of_the_built_in_shell_is_journaled_while_it_runs() {
 on_each_shell! {
 /// A read-only command whose inputs are unchanged answers from the cache;
 /// a changed input, or a command that is more than one read, runs again.
-async fn an_unchanged_read_only_command_is_answered_from_the_cache(shell, engine) {
+async fn an_unchanged_read_only_command_is_answered_from_the_cache(shell) {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("note.txt"), "one\n").unwrap();
     let (handlers, mut received) = recording(&[("command_cache.fact", json!({}))]);
-    let (_provisioner, kernel) = kernel_in(engine, shell, handlers, dir.path()).await;
+    let (_provisioner, kernel) = kernel_in(shell, handlers, dir.path()).await;
     let first = value(
         kernel.as_ref(),
         "(define (seen command)
@@ -730,13 +689,13 @@ fn every_captured_test_run_summarizes_to_its_counts_and_failures() {
 on_each_shell! {
 /// A waited test run returns its summary with the handles the host gave its
 /// outputs, and prints it with the cell's output.
-async fn a_waited_test_run_returns_and_prints_its_summary_with_handles(shell, engine) {
+async fn a_waited_test_run_returns_and_prints_its_summary_with_handles(shell) {
     let dir = tempfile::tempdir().unwrap();
     let (handlers, mut received) = recording(&[(
         "tests.summary",
         json!({ "output": "out:00000000ff", "failures": ["out:00000000a1", "out:00000000a2"] }),
     )]);
-    let (_provisioner, kernel) = kernel_in(engine, shell, handlers, dir.path()).await;
+    let (_provisioner, kernel) = kernel_in(shell, handlers, dir.path()).await;
     let captured = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/src/kernel/scheme/native/fixtures/test_runs/cargo_test.txt"
@@ -780,11 +739,10 @@ async fn a_waited_test_run_returns_and_prints_its_summary_with_handles(shell, en
 on_each_shell! {
 /// A large output is kept whole in the session's spill store under the
 /// handle its result names; a small one has no handle.
-async fn a_large_output_is_spilled_under_the_handle_its_result_names(shell, engine) {
+async fn a_large_output_is_spilled_under_the_handle_its_result_names(shell) {
     let dir = tempfile::tempdir().unwrap();
     let artifacts = dir.path().join("session-a");
     let (_provisioner, kernel) = kernel_with(SchemeKernelOptions {
-        engine,
         shell,
         cwd: dir.path().to_path_buf(),
         artifact_dir: Some(artifacts.clone()),
@@ -825,11 +783,10 @@ async fn a_large_output_is_spilled_under_the_handle_its_result_names(shell, engi
 on_each_shell! {
 /// Over the session's job limit a background command is held until a slot
 /// frees, unless the cell that started it waits for it.
-async fn a_command_over_the_job_limit_is_queued_until_a_slot_frees(shell, engine) {
+async fn a_command_over_the_job_limit_is_queued_until_a_slot_frees(shell) {
     let dir = tempfile::tempdir().unwrap();
     let (started, gate) = (pipe_in(dir.path(), "started"), pipe_in(dir.path(), "gate"));
     let (_provisioner, kernel) = kernel_with(SchemeKernelOptions {
-        engine,
         shell,
         cwd: dir.path().to_path_buf(),
         env: vec![("PRIME_AGENT_BASH_MAX_JOBS".to_string(), "1".to_string())],
@@ -862,7 +819,7 @@ async fn a_command_over_the_job_limit_is_queued_until_a_slot_frees(shell, engine
 on_each_shell! {
 /// What a cell's commands leave on its result: the commands it started, how
 /// its waits ended, and the source lines a failed command's output names.
-async fn a_cells_commands_waits_and_failures_show_on_its_result(shell, engine) {
+async fn a_cells_commands_waits_and_failures_show_on_its_result(shell) {
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir(dir.path().join("src")).unwrap();
     std::fs::write(
@@ -874,7 +831,6 @@ async fn a_cells_commands_waits_and_failures_show_on_its_result(shell, engine) {
     std::fs::write(dir.path().join("build.log"), build).unwrap();
     let (handlers, _received) = recording(&[("bash.completed", json!({}))]);
     let (_provisioner, kernel) = kernel_with(SchemeKernelOptions {
-        engine,
         shell,
         host_handlers: handlers,
         cwd: dir.path().to_path_buf(),
@@ -1014,10 +970,10 @@ async fn a_persistent_shell_outlives_its_kernel_and_is_reattached_by_the_next() 
 on_each_shell! {
 /// A cell that moves to the background while it waits for a command keeps
 /// that command: it runs on, and its result reaches the cell.
-async fn a_backgrounded_cell_keeps_the_command_it_waits_for(shell, engine) {
+async fn a_backgrounded_cell_keeps_the_command_it_waits_for(shell) {
     let dir = tempfile::tempdir().unwrap();
     let (started, gate) = (pipe_in(dir.path(), "started"), pipe_in(dir.path(), "gate"));
-    let (_provisioner, kernel) = windowed_kernel_in(engine, shell, dir.path()).await;
+    let (_provisioner, kernel) = windowed_kernel_in(shell, dir.path()).await;
     let moved = run_within(
         kernel.as_ref(),
         "(hash-ref (bash \"echo up > started; read -r line < gate; echo \\\"got $line\\\"\") 'output)",
@@ -1048,10 +1004,10 @@ async fn a_backgrounded_cell_keeps_the_command_it_waits_for(shell, engine) {
 on_each_shell! {
 /// Cancelling a background cell kills the command it waits for, with what
 /// that command started, and leaves the jobs it started in the background.
-async fn cancelling_a_background_cell_kills_its_command_and_keeps_its_jobs(shell, engine) {
+async fn cancelling_a_background_cell_kills_its_command_and_keeps_its_jobs(shell) {
     let dir = tempfile::tempdir().unwrap();
     let started = pipe_in(dir.path(), "started");
-    let (_provisioner, kernel) = windowed_kernel_in(engine, shell, dir.path()).await;
+    let (_provisioner, kernel) = windowed_kernel_in(shell, dir.path()).await;
     let moved = run_within(
         kernel.as_ref(),
         "(define kept (bash \"sleep 300\" (hash 'background #t)))
@@ -1085,16 +1041,16 @@ async fn cancelling_a_background_cell_kills_its_command_and_keeps_its_jobs(shell
 }
 }
 
-/// Steel's prelude binds hundreds of names; a definition here that reused
-/// one would replace a builtin for every cell.
+/// The dialect binds hundreds of builtins; a definition here that reused
+/// one would replace it for every cell.
 #[test]
-fn no_bash_name_replaces_a_steel_builtin() {
-    let mut engine = Engine::new();
+fn no_bash_name_replaces_a_builtin() {
+    let builtins = crate::kernel::scheme::chez::open_globals();
     let taken: Vec<&str> = SCHEME
         .lines()
         .filter_map(|line| line.strip_prefix("(define "))
         .filter_map(|rest| rest.trim_start_matches('(').split([' ', ')']).next())
-        .filter(|name| engine.run((*name).to_string()).is_ok())
+        .filter(|name| builtins.contains(name))
         .collect();
     assert_eq!(taken, Vec::<&str>::new());
 }
@@ -1110,7 +1066,7 @@ on_each_shell! {
 /// A session thread that panics drops its runtime, and with it the task
 /// that watches each job. That alone ends each job's whole group, even
 /// while something of the session still holds the kernel.
-fn a_runtime_dropped_by_a_panic_kills_every_process_of_its_jobs(shell, engine) {
+fn a_runtime_dropped_by_a_panic_kills_every_process_of_its_jobs(shell) {
     let dir = tempfile::tempdir().unwrap();
     let started = pipe_in(dir.path(), "started");
     let (kept, keep) = std::sync::mpsc::channel();
@@ -1120,7 +1076,7 @@ fn a_runtime_dropped_by_a_panic_kills_every_process_of_its_jobs(shell, engine) {
             .enable_all()
             .build()
             .unwrap();
-        let (provisioner, kernel) = runtime.block_on(kernel_in(engine, shell, HostRequestHandlers::new(), &cwd));
+        let (provisioner, kernel) = runtime.block_on(kernel_in(shell, HostRequestHandlers::new(), &cwd));
         runtime.block_on(async {
             value(kernel.as_ref(), HELD_JOB).await;
             read(&started).await;
@@ -1148,7 +1104,7 @@ on_each_shell! {
 /// A session whose thread is stuck never runs a destructor: its host ends
 /// the lifetime from outside, and that kills every job's whole group while
 /// the stuck thread still holds the kernel and its runtime.
-fn ending_a_lifetime_kills_the_jobs_of_a_thread_that_never_lets_go(shell, engine) {
+fn ending_a_lifetime_kills_the_jobs_of_a_thread_that_never_lets_go(shell) {
     let dir = tempfile::tempdir().unwrap();
     let started = pipe_in(dir.path(), "started");
     let scope = pa_types::session_scope::SessionScope::new(
@@ -1167,7 +1123,7 @@ fn ending_a_lifetime_kills_the_jobs_of_a_thread_that_never_lets_go(shell, engine
             .on_thread_start(pa_types::session_scope::inherit())
             .build()
             .unwrap();
-        let (_provisioner, kernel) = runtime.block_on(kernel_in(engine, shell, HostRequestHandlers::new(), &cwd));
+        let (_provisioner, kernel) = runtime.block_on(kernel_in(shell, HostRequestHandlers::new(), &cwd));
         told.send(runtime.block_on(async {
             let job = value(kernel.as_ref(), HELD_JOB).await;
             read(&started).await;
@@ -1199,12 +1155,11 @@ fn ending_a_lifetime_kills_the_jobs_of_a_thread_that_never_lets_go(shell, engine
 on_each_shell! {
 /// A command still running when its kernel ends is killed with it, and the
 /// session's next kernel says so once; a command that ended is not named.
-async fn a_command_killed_with_its_kernel_is_announced_as_lost_by_the_next_kernel(shell, engine) {
+async fn a_command_killed_with_its_kernel_is_announced_as_lost_by_the_next_kernel(shell) {
     let dir = tempfile::tempdir().unwrap();
     let started = pipe_in(dir.path(), "started");
     let artifacts = dir.path().join("artifacts");
     let saved = |handlers| SchemeKernelOptions {
-        engine,
         shell,
         host_handlers: handlers,
         cwd: dir.path().to_path_buf(),
@@ -1251,12 +1206,11 @@ on_each_shell! {
 /// first line, written before it can start: a kernel that ends at any moment
 /// once the command has started leaves it listed as the call's own, and the
 /// next kernel names the call in its notice.
-async fn a_waited_command_is_listed_as_its_calls_before_it_starts(shell, engine) {
+async fn a_waited_command_is_listed_as_its_calls_before_it_starts(shell) {
     let dir = tempfile::tempdir().unwrap();
     let started = pipe_in(dir.path(), "started");
     let artifacts = dir.path().join("artifacts");
     let saved = |handlers| SchemeKernelOptions {
-        engine,
         shell,
         host_handlers: handlers,
         cwd: dir.path().to_path_buf(),
@@ -1306,7 +1260,7 @@ on_each_shell! {
 /// A command's environment: prompts and pagers off over everything, quiet
 /// defaults under the session's and its settings' own values, and a UTF-8
 /// character type only where the session names no locale.
-fn a_command_gets_quiet_defaults_under_the_sessions_own_values(shell, engine) {
+fn a_command_gets_quiet_defaults_under_the_sessions_own_values(shell) {
     let dir = tempfile::tempdir().unwrap();
     let seen = |scope_env: &[(&str, &str)], hidden: &[&str]| -> String {
         let scope = pa_types::session_scope::SessionScope::new(
@@ -1326,7 +1280,6 @@ fn a_command_gets_quiet_defaults_under_the_sessions_own_values(shell, engine) {
             .unwrap();
         runtime.block_on(async {
             let (_provisioner, kernel) = kernel_with(SchemeKernelOptions {
-                engine,
                 shell,
                 cwd: dir.path().to_path_buf(),
                 env: vec![("PIP_PROGRESS_BAR".to_string(), "on".to_string())],
@@ -1361,14 +1314,13 @@ on_each_shell! {
 /// prints; a cell waiting on it still stops at once, and once it is killed
 /// only its `[bash-done]` follows, while a new quiet command is reported
 /// alone.
-async fn a_background_command_that_goes_quiet_is_reported_on_a_backoff(shell, engine) {
+async fn a_background_command_that_goes_quiet_is_reported_on_a_backoff(shell) {
     const FIRST: u64 = 1000;
     let dir = tempfile::tempdir().unwrap();
     let (waiting, gate) = (pipe_in(dir.path(), "waiting"), pipe_in(dir.path(), "gate"));
     let (handlers, mut received) =
         recording(&[("bash.quiet", json!({})), ("bash.completed", json!({}))]);
     let (_provisioner, kernel) = kernel_with(SchemeKernelOptions {
-        engine,
         shell,
         host_handlers: handlers,
         cwd: dir.path().to_path_buf(),

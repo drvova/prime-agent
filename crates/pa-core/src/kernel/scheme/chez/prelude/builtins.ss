@@ -1,7 +1,7 @@
 ;; builtins.ss: the rest of Steel's cell-callable builtins outside its collections: identity
 ;; and equality, options and results, streams, time, the platform constants, and the
-;; introspection a cell can do on a function (vendor/steel-core/src/primitives/{time,meta_ops,
-;; streams}.rs, vendor/steel-core/src/scheme/modules/{option,result}.scm).
+;; introspection a cell can do on a function (steel-core 0.8.3 src/primitives/{time,meta_ops,
+;; streams}.rs, steel-core 0.8.3 src/scheme/modules/{option,result}.scm).
 ;;
 ;; `time/sleep-ms` waits in the host (`%host-sleep`, src/kernel/scheme/chez/mod.rs), which
 ;; returns early when the cell is stopped.

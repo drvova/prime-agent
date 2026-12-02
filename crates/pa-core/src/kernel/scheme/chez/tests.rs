@@ -531,28 +531,3 @@ fn a_calls_arguments_are_evaluated_left_to_right() {
             .map(str::to_string)
     );
 }
-
-/// `closed_globals.txt` names exactly the globals a session's Steel engine
-/// binds to the refusal (`confinement.rs`), by the names a cell writes: a
-/// Steel upgrade that closes or opens one fails here until the Chez kernel
-/// closes the same.
-#[test]
-fn chez_closes_the_builtins_steel_closes() {
-    let engine = super::super::confinement::engine().unwrap();
-    let refusal = super::super::confinement::refusal as steel::rvals::FunctionSignature;
-    let closed: std::collections::BTreeSet<String> = engine
-        .globals()
-        .iter()
-        .map(|global| global.resolve().to_string())
-        .filter(|global| !global.starts_with("#%prim.") && !global.contains("__%#__"))
-        .filter(|global| {
-            matches!(engine.extract_value(global),
-                Ok(steel::rvals::SteelVal::FuncV(function)) if std::ptr::fn_addr_eq(function, refusal))
-        })
-        .collect();
-    let listed: std::collections::BTreeSet<String> = include_str!("closed_globals.txt")
-        .lines()
-        .map(str::to_string)
-        .collect();
-    assert_eq!(closed, listed);
-}

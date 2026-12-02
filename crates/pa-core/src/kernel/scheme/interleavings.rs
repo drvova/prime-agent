@@ -2,7 +2,7 @@
 //! threads (`loom`).
 //!
 //! `loom` runs a closure once per schedule, on its own locks, atomics and
-//! threads, so it cannot run the kernel itself (a Steel engine, a tokio
+//! threads, so it cannot run the kernel itself (a Chez engine, a tokio
 //! runtime). Each test here is the hand-off alone: the same shared words,
 //! written and read in the same order and under the same locks as the code
 //! it names, with everything that is not shared left out. A change to the
@@ -11,99 +11,17 @@
 //! A model that can stop making progress fails: `loom` reports the
 //! deadlock, or a thread that would have to run forever for the others.
 //!
-//! The two larger models are checked over every schedule with at most
-//! [`PREEMPTIONS`] preemptions, which keeps them to about a second; the
+//! The spare-pool model is checked over every schedule with at most
+//! [`PREEMPTIONS`] preemptions, which keeps it to about a second; the
 //! others over every schedule.
 
-use loom::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
-use loom::sync::{Arc, Mutex};
+use loom::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use loom::sync::{Arc, Condvar, Mutex};
 use loom::thread;
 
-/// How many times a schedule of the two larger models may take a thread off
+/// How many times a schedule of the spare-pool model may take a thread off
 /// the processor while it could go on.
 const PREEMPTIONS: usize = 4;
-
-/// Steel's states of an engine's thread (`ThreadState`).
-const RUNNING: u8 = 0;
-const INTERRUPTED: u8 = 1;
-const PAUSED_AT_SAFEPOINT: u8 = 2;
-
-/// Steel's `ThreadStateController`: two words, each call writing one after
-/// the other.
-struct Controller {
-    paused: AtomicBool,
-    state: AtomicU8,
-}
-
-impl Controller {
-    fn write(&self, paused: bool, state: u8) {
-        self.paused.store(paused, Ordering::Relaxed);
-        self.state.store(state, Ordering::SeqCst);
-    }
-}
-
-/// `cell::interrupt_on_engine` over `cell::interrupt_engine`: under the
-/// lock, the interrupt's two writes and then the unpark, for a cell still on
-/// the engine.
-fn interrupt_on_engine(running: &Mutex<Option<thread::Thread>>, controller: &Controller) -> bool {
-    let running = running.lock().unwrap();
-    if let Some(engine_thread) = running.as_ref() {
-        controller.write(/*paused*/ true, INTERRUPTED);
-        engine_thread.unpark();
-    }
-    running.is_some()
-}
-
-/// A cell is stopped while its engine collects and returns from a host
-/// function: `cell::Cells::interrupt` (the first raise and its repeats)
-/// against Steel's `stop_threads`/`resume_threads` and the wait at the end
-/// of `SteelThread::enter_safepoint`, then the cell's end in
-/// `cell::execute`. Whatever the two threads read of each other's writes,
-/// the cell leaves the engine, and leaves it resumed for the next cell.
-/// Without the unpark it does not: a cell that read the engine as paused but
-/// not interrupted parks, and no later raise brings it back.
-#[test]
-fn a_stopped_cell_leaves_the_engine_however_its_interrupt_lands() {
-    let mut schedules = loom::model::Builder::new();
-    schedules.preemption_bound = Some(PREEMPTIONS);
-    schedules.check(|| {
-        let controller = Arc::new(Controller {
-            paused: AtomicBool::new(false),
-            state: AtomicU8::new(RUNNING),
-        });
-        let running = Arc::new(Mutex::new(None));
-        let (on_engine, engine) = (Arc::clone(&running), Arc::clone(&controller));
-        let cell = thread::spawn(move || {
-            *on_engine.lock().unwrap() = Some(thread::current());
-            // A collection, on the engine's own thread.
-            engine.write(/*paused*/ true, PAUSED_AT_SAFEPOINT);
-            engine.write(/*paused*/ false, RUNNING);
-            // A host function returns: a paused engine waits here unless it
-            // was interrupted.
-            while engine.paused.load(Ordering::Relaxed) {
-                if engine.state.load(Ordering::SeqCst) == INTERRUPTED {
-                    break;
-                }
-                thread::park();
-            }
-            // The cell's end, under the lock its interrupt takes.
-            let mut on_engine = on_engine.lock().unwrap();
-            *on_engine = None;
-            engine.write(/*paused*/ false, RUNNING);
-        });
-        while interrupt_on_engine(&running, &controller) {
-            thread::yield_now();
-        }
-        cell.join().unwrap();
-        assert_eq!(
-            (
-                controller.paused.load(Ordering::Relaxed),
-                controller.state.load(Ordering::SeqCst)
-            ),
-            (false, RUNNING)
-        );
-    });
-}
 
 /// `SessionScope::end` against `SessionScope::at_end` (`pa-types`
 /// `session_scope`), as a kernel that starts while its session's lifetime
@@ -136,8 +54,8 @@ fn a_hook_registered_while_its_lifetime_ends_runs_once() {
     });
 }
 
-/// The process's spare engines (`SPARES`, `SPARE_TARGET`, `FIRST_TAKEN`,
-/// `REFILLING` in `mod.rs`). The two flags are sequentially consistent
+/// The process's spare engines (`SPARE_TARGET` and `FIRST_TAKEN` in
+/// `mod.rs`, the pool's length and `refilling` in `chez/spares.rs`). The two flags are sequentially consistent
 /// atomics there, and the hand-off needs that order (each side writes its
 /// flag, then reads the other's). `loom` orders such an atomic no more
 /// strictly than an acquire/release one, so here each is a locked word.
@@ -209,6 +127,59 @@ fn a_spare_taken_while_the_pool_refills_is_always_replaced() {
         }
         assert_eq!(*spares.built.lock().unwrap(), 2);
     });
+}
+
+/// What the pool holds under its lock (`State` in `chez/spares.rs`), its
+/// engines counted.
+#[derive(Default)]
+struct PoolState {
+    spares: usize,
+    building: bool,
+    claimed: bool,
+}
+
+/// A session starts while the refill thread builds the spare
+/// (`Spares::take` against the build in `Spares::refill`, whose end is
+/// marked under the lock and signalled after it): the session waits for that
+/// build only, and is woken by its end, whether the build succeeded (the
+/// session has the engine) or failed (it builds its own).
+#[test]
+fn a_session_waiting_for_the_spares_build_is_woken_by_its_end() {
+    for succeeds in [true, false] {
+        loom::model(move || {
+            let pool = Arc::new((Mutex::new(PoolState::default()), Condvar::new()));
+            pool.0.lock().unwrap().building = true;
+            let refill = {
+                let pool = Arc::clone(&pool);
+                thread::spawn(move || {
+                    let mut state = pool.0.lock().unwrap();
+                    if succeeds {
+                        state.spares += 1;
+                    }
+                    state.building = false;
+                    drop(state);
+                    pool.1.notify_all();
+                })
+            };
+            let taken = {
+                let mut state = pool.0.lock().unwrap();
+                if state.spares == 0 && state.building && !state.claimed {
+                    state.claimed = true;
+                    while state.spares == 0 && state.building {
+                        state = pool.1.wait(state).unwrap();
+                    }
+                    state.claimed = false;
+                }
+                let taken = state.spares > 0;
+                if taken {
+                    state.spares -= 1;
+                }
+                taken
+            };
+            refill.join().unwrap();
+            assert_eq!(taken, succeeds);
+        });
+    }
 }
 
 /// Where a completion notice stands (`cell::Notice`).

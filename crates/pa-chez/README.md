@@ -4,7 +4,7 @@ Chez Scheme 10.4.1 embedded in-process: the one crate that owns the unsafe FFI t
 unmodified Chez (`vendor/chez-scheme`, see its `UPSTREAM.md`) is built by `build.rs`, linked
 statically, and booted from boot files embedded in the binary. A leaf crate: no workspace
 dependencies. pa-core's kernel front end (`kernel::scheme::chez`) and its differential harness
-(`kernel::scheme::diff`) use it; the `eval` kernel itself moves onto it in a later phase.
+(`kernel::scheme::diff`) use it; it is the `eval` kernel's engine on every target.
 
 ## Scope
 
@@ -75,30 +75,32 @@ dependencies. pa-core's kernel front end (`kernel::scheme::chez`) and its differ
 
 Targets and their build routes:
 
-| Rust target | Chez machine | Route | Status | CI-tested | In the shipped binary |
+| Rust target | Chez machine | Route | Status | CI-tested | Shipped |
 | --- | --- | --- | --- | --- | --- |
-| `x86_64-unknown-linux-gnu` | `ta6le` | `configure` + `make` | verified | `chez-targets` on ubuntu-24.04, the test shards (pa-chez only), and `chez-release-linux` in the release's Ubuntu 22.04 container | yes |
+| `x86_64-unknown-linux-gnu` | `ta6le` | `configure` + `make` | verified | the test shards on ubuntu-24.04 (pa-chez's and pa-core's tests), and `chez-release-linux` in the release's Ubuntu 22.04 container | yes |
 | `aarch64-unknown-linux-gnu` | `tarm64le` | `configure` + `make` (native), `--cross CC= AR= RANLIB=` from the `cc` crate (cross) | verified (native) | `chez-targets` on ubuntu-24.04-arm, native; `chez-release-linux` in the release's Ubuntu 22.04 container | yes |
-| `aarch64-apple-darwin` | `tarm64osx` | `configure` + `make` (native), `--cross CFLAGS+=-arch arm64` (cross) | unverified | `chez-targets` on macos-15, native | no |
-| `x86_64-apple-darwin` | `ta6osx` | `configure` + `make` (native), `--cross CFLAGS+=-arch x86_64` (cross) | unverified | `chez-targets` on macos-15 (arm64): cross-built, tests run under Rosetta 2 | no |
-| `x86_64-pc-windows-gnu` | `ta6nt` | `configure --cross --toolprefix=x86_64-w64-mingw32-` + `make` | unverified | not built: `windows-cross` type-checks with `PA_CHEZ_CHECK_ONLY=1` | no |
+| `aarch64-apple-darwin` | `tarm64osx` | `configure` + `make` (native), `--cross CFLAGS+=-arch arm64` (cross) | unverified | `chez-targets` on macos-15, native | yes |
+| `x86_64-apple-darwin` | `ta6osx` | `configure` + `make` (native), `--cross CFLAGS+=-arch x86_64` (cross) | unverified | `chez-targets` on macos-15 (arm64): cross-built, tests run under Rosetta 2 | yes |
+| `x86_64-pc-windows-gnu` | `ta6nt` | `configure --cross --toolprefix=x86_64-w64-mingw32-` + `make` | unverified | not built: `windows-cross` type-checks with `PA_CHEZ_CHECK_ONLY=1` | no (not a release target) |
 | `x86_64-pc-windows-msvc` | `ta6nt` | `build.bat ta6nt /exe /MD /only /as-is` (`/MT` under `+crt-static`) | verified | `chez-targets` on windows-2022, twice: `/MD` (the release's build), which links `prime-agent` and starts it with its VC runtime DLLs beside it in a container that has no VC runtime, and `+crt-static` `/MT` (fork-release.yml's build), which also links `prime-agent` | yes |
 
 `chez-targets` is the job in `.github/workflows/ci.yml` that builds the route's Chez and runs
-`cargo test -p pa-chez` and `cargo test -p pa-core --features chez --lib -- kernel::scheme` on
-the target; both Windows legs also link and start `prime-agent`, the second with RUSTFLAGS
-`-C target-feature=+crt-static` (fork-release.yml's static build), the first, the release's
-`/MD` build, with release.yml's stock-machine gate (`scripts/release/windows_runtime.py`). `chez-release-linux` builds
-both Linux targets inside the release's Ubuntu 22.04 container, runs pa-chez's tests there, and
-links `prime-agent`, which must hold Chez's kernel, start, and pass the release's GLIBC_2.35
-symbol gate. The test shards run pa-core's unit tests without the `chez` feature (`-p pa-core`
-enables only pa-core's own), so pa-core's Chez kernel tests run in `chez-targets` alone. Verified
-means those jobs' legs for the target have passed in a real run. The `prime-agent` binary links
-Chez only where it is verified: pa-cli enables pa-core's `chez` feature by target
-(`crates/pa-cli/Cargo.toml`: x86_64 and aarch64 Linux, Windows MSVC), and elsewhere the
-`kernelBackend` setting's `"chez"` runs on Steel with a notice. Both macOS routes stay out until
-their legs run (the release builds them on an arm64 runner, x86_64 as a `--cross` build, which
-makes its boot files through a host build of `boot/pb`); windows-gnu is only type-checked.
+`cargo test -p pa-chez` and `cargo test -p pa-core --lib -- kernel::scheme` on the targets no
+other job tests the kernel on; both Windows legs also link and start `prime-agent`, the second
+with RUSTFLAGS `-C target-feature=+crt-static` (fork-release.yml's static build), the first, the
+release's `/MD` build, with release.yml's stock-machine gate (`scripts/release/windows_runtime.py`).
+`chez-release-linux` builds both Linux targets inside the release's Ubuntu 22.04 container, runs
+pa-chez's tests there, and links `prime-agent`, which must hold Chez's kernel, start, and pass the
+release's GLIBC_2.35 symbol gate. The test shards run pa-chez's and pa-core's tests on x86_64
+Linux in every wave. Verified means those jobs' legs for the target have passed in a real run.
+
+pa-core depends on this crate on every target, so every `prime-agent` binary links Chez and its
+kernel runs on it. The release builds each target with the restored Chez build cache
+(`.github/actions/restore-chez-build`), macOS on an arm64 runner, x86_64 as a `--cross` build,
+which makes its boot files through a host build of `boot/pb`. Both macOS routes are unverified:
+the `chez-targets` macOS legs, which rarely get a runner, are the only place the kernel's tests
+run on macOS, and their result is what a macOS release's kernel rests on. windows-gnu is only
+type-checked; a windows-gnu binary needs a Chez cross-build no job makes.
 
 On macOS the kernel is compiled for the binary's minimum release (`MACOSX_DEPLOYMENT_TARGET`, or
 rustc's default for the target), and on MSVC the shim is compiled with `SCHEME_STATIC`, as the
@@ -134,9 +136,9 @@ file fails the release until the clarification is reviewed again.
 
 ## Non-goals
 
-- No reader: cells are plain Chez source text read by Chez's reader. The Steel-compatible
-  reader, printing and error shapes, keyword arguments and the kernel's functions belong to
-  the kernel's later phases (pa-core).
+- No reader: cells are plain Chez source text read by Chez's reader. The reader of Steel's
+  dialect, its printing and error shapes, keyword arguments and the kernel's functions belong
+  to pa-core's front end (`kernel::scheme::chez`).
 - No session, kernel or wire knowledge; no policy about which names a sandbox gets (the
   embedder passes the whitelist).
 - No per-session memory accounting: Chez counts allocation for the whole process, so the cap

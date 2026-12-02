@@ -43,11 +43,30 @@ pub trait TransportListener: Send + Sync {
     fn accept(&self) -> AcceptFuture<'_>;
 }
 
+/// A bound `AF_UNIX` listener that refuses connections from the moment it is
+/// dropped. Closing the descriptor alone does not: a child this process is
+/// starting holds a copy of every descriptor between its fork and its exec,
+/// and while it does the socket still listens, so the exit cleanup's probe
+/// (`unix_listener_definitely_closed`) finds it answering and leaves the
+/// socket file behind. A shutdown acts on the socket itself, every copy
+/// included.
 #[cfg(unix)]
-impl TransportListener for tokio::net::UnixListener {
+struct UnixTransportListener(tokio::net::UnixListener);
+
+#[cfg(unix)]
+impl Drop for UnixTransportListener {
+    fn drop(&mut self) {
+        // The descriptor closes right after either way; a refused shutdown
+        // (off Linux, on a listening socket) leaves only the probe's caution.
+        let _ = socket2::SockRef::from(&self.0).shutdown(std::net::Shutdown::Both);
+    }
+}
+
+#[cfg(unix)]
+impl TransportListener for UnixTransportListener {
     fn accept(&self) -> AcceptFuture<'_> {
         Box::pin(async move {
-            let (stream, _address) = self.accept().await?;
+            let (stream, _address) = self.0.accept().await?;
             Ok(Box::new(stream) as Box<dyn TransportStream>)
         })
     }
@@ -150,7 +169,7 @@ impl UnixSocketAddress {
 pub async fn bind_transport(path: &Path) -> Result<Box<dyn TransportListener>> {
     let address = UnixSocketAddress::new(path)?;
     let listener = tokio::net::UnixListener::bind(address.effective())?;
-    Ok(Box::new(listener))
+    Ok(Box::new(UnixTransportListener(listener)))
 }
 
 /// Connect to the endpoint at `path` asynchronously.

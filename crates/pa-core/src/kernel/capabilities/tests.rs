@@ -25,8 +25,6 @@ const NON_CAPABILITY_SESSION_EVENTS: &[&str] = &[
     "agent web search engines",
     // Session-boot admission paces worker spawns and kernel starts (no kernel capability).
     "agent session boot admission",
-    // The engine the kernel booted on is the kernelBackend setting's adoption (no capability).
-    "agent kernel backend",
     // The turn-start provider connection re-warm is provider plumbing, not a kernel capability.
     "agent connection rewarm",
     // The opt-in quota fallback is request-auth plumbing, not a kernel capability.

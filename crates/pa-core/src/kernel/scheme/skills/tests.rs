@@ -7,8 +7,7 @@ use std::sync::{Arc, Mutex};
 use serde_json::{json, Value};
 
 use super::{notice_content, notice_message, SkillSource, UnavailableSchemeSkills};
-use crate::kernel::scheme::engine::on_each_engine;
-use crate::kernel::scheme::{SchemeEngine, SchemeKernelOptions, SchemeKernelProvisioner};
+use crate::kernel::scheme::{SchemeKernelOptions, SchemeKernelProvisioner};
 use crate::kernel::shared::{host_handler, HostRequestHandlers, HostRequestPayload};
 use crate::skills::{create_synthetic_source_info, Skill, SkillKind, SourceScope};
 use crate::tools::kernel_cell::{KernelExecuteOptions, KernelExecutor, KernelProvisioner};
@@ -46,7 +45,7 @@ impl Skills {
     }
 
     /// A kernel that loads these skills and answers `rlm.reload`.
-    async fn kernel(&self, engine: SchemeEngine) -> Box<dyn KernelExecutor> {
+    async fn kernel(&self) -> Box<dyn KernelExecutor> {
         let mut handlers = HostRequestHandlers::new();
         handlers.register(
             "rlm.reload",
@@ -54,7 +53,6 @@ impl Skills {
         );
         let (listed, reports) = (Arc::clone(&self.listed), Arc::clone(&self.reports));
         SchemeKernelProvisioner::with_options(SchemeKernelOptions {
-            engine,
             host_handlers: handlers,
             cwd: PathBuf::from("/"),
             skill_sources: Some(Arc::new(move || listed.lock().unwrap().clone())),
@@ -95,8 +93,8 @@ async fn value(kernel: &dyn KernelExecutor, expression: &str) -> Result<Value, S
     }
 }
 
-on_each_engine! {
-async fn a_skills_scheme_source_is_loaded_at_kernel_start_and_a_markdown_skill_is_left_alone(engine) {
+#[tokio::test(flavor = "multi_thread")]
+async fn a_skills_scheme_source_is_loaded_at_kernel_start_and_a_markdown_skill_is_left_alone() {
     let skills = Skills::new();
     // The `scheme/` files load first, in name order, then `skill.scm`.
     skills.write(
@@ -125,7 +123,7 @@ async fn a_skills_scheme_source_is_loaded_at_kernel_start_and_a_markdown_skill_i
         "---\nname: notes\ndescription: Documentation only.\n---\n",
     );
     skills.write("notes", "reference.md", "(this is not Scheme source");
-    let kernel = skills.kernel(engine).await;
+    let kernel = skills.kernel().await;
     let kernel = kernel.as_ref();
     assert_eq!(
         (
@@ -136,12 +134,11 @@ async fn a_skills_scheme_source_is_loaded_at_kernel_start_and_a_markdown_skill_i
         (Ok(json!([144, 1])), Ok(json!([])), Vec::new())
     );
 }
-}
 
-on_each_engine! {
 /// A skill's functions get the kernel's call contracts; one that takes a
 /// rest list reads it as it likes.
-async fn a_skills_function_refuses_an_option_it_does_not_declare(engine) {
+#[tokio::test(flavor = "multi_thread")]
+async fn a_skills_function_refuses_an_option_it_does_not_declare() {
     let skills = Skills::new();
     skills.write(
         "lint",
@@ -149,7 +146,7 @@ async fn a_skills_function_refuses_an_option_it_does_not_declare(engine) {
         "(define (lint-run path #:fix [fix #f]) (list path fix))
          (define (lint-all . paths) paths)",
     );
-    let kernel = skills.kernel(engine).await;
+    let kernel = skills.kernel().await;
     let kernel = kernel.as_ref();
     assert_eq!(
         (
@@ -167,10 +164,9 @@ async fn a_skills_function_refuses_an_option_it_does_not_declare(engine) {
         )
     );
 }
-}
 
-on_each_engine! {
-async fn a_skill_whose_source_fails_is_reported_by_name_and_the_other_skills_still_load(engine) {
+#[tokio::test(flavor = "multi_thread")]
+async fn a_skill_whose_source_fails_is_reported_by_name_and_the_other_skills_still_load() {
     let skills = Skills::new();
     skills.write(
         "first",
@@ -180,7 +176,7 @@ async fn a_skill_whose_source_fails_is_reported_by_name_and_the_other_skills_sti
     skills.write("torn", "scheme/10-open.scm", "(define (torn-open");
     skills.write("torn", "skill.scm", "(define (torn-never-loaded) 1)");
     skills.write("last", "skill.scm", "(define (last-ready) \"yes\")");
-    let kernel = skills.kernel(engine).await;
+    let kernel = skills.kernel().await;
     let kernel = kernel.as_ref();
     let reports = skills.reports();
     let unavailable = reports.first().cloned().unwrap_or_default();
@@ -223,13 +219,12 @@ async fn a_skill_whose_source_fails_is_reported_by_name_and_the_other_skills_sti
         )
     );
 }
-}
 
-on_each_engine! {
 /// A source that never returns holds no cell, so no cell's stop reaches it:
 /// it is interrupted at the loader's limit, its skill is reported, and the
 /// kernel starts with the skills after it.
-async fn a_skill_source_that_never_returns_is_stopped_and_the_kernel_still_starts(engine) {
+#[tokio::test(flavor = "multi_thread")]
+async fn a_skill_source_that_never_returns_is_stopped_and_the_kernel_still_starts() {
     let skills = Skills::new();
     skills.write(
         "endless",
@@ -247,7 +242,7 @@ async fn a_skill_source_that_never_returns_is_stopped_and_the_kernel_still_start
         )]),
         std::collections::BTreeSet::new(),
     )));
-    let kernel = skills.kernel(engine).await;
+    let kernel = skills.kernel().await;
     let unavailable: Vec<String> = skills
         .reports()
         .into_iter()
@@ -259,14 +254,13 @@ async fn a_skill_source_that_never_returns_is_stopped_and_the_kernel_still_start
         (vec!["endless".to_string()], Ok(json!("yes")))
     );
 }
-}
 
-on_each_engine! {
-async fn a_reload_loads_new_and_changed_sources_after_its_cell_and_reports_what_still_fails(engine) {
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reload_loads_new_and_changed_sources_after_its_cell_and_reports_what_still_fails() {
     let skills = Skills::new();
     skills.write("greet", "skill.scm", "(define (greet-word) \"hello\")");
     skills.write("torn", "skill.scm", "(define (torn-open");
-    let kernel = skills.kernel(engine).await;
+    let kernel = skills.kernel().await;
     let kernel = kernel.as_ref();
     let before = value(kernel, "(greet-word)").await;
     // Changed, fixed, and new since the kernel started.
@@ -312,7 +306,6 @@ async fn a_reload_loads_new_and_changed_sources_after_its_cell_and_reports_what_
             vec![vec!["torn".to_string()], vec!["added".to_string()]],
         )
     );
-}
 }
 
 #[test]

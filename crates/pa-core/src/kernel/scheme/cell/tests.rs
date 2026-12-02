@@ -9,8 +9,7 @@ use serde_json::{json, Value};
 #[cfg(unix)]
 use crate::interaction::InteractionHub;
 use crate::kernel::cell_window::{CellWindow, CellWindowConfig};
-use crate::kernel::scheme::engine::on_each_engine;
-use crate::kernel::scheme::{SchemeEngine, SchemeKernelOptions, SchemeKernelProvisioner};
+use crate::kernel::scheme::{SchemeKernelOptions, SchemeKernelProvisioner};
 use crate::kernel::shared::{
     host_handler, BackgroundCellFact, HostRequestHandlers, HostRequestPayload,
     KernelSentAgentMessage, ReceiverRole, SentAgentMessageTarget, SentDeliveryStatus,
@@ -92,7 +91,6 @@ fn reporting() -> (
 /// A kernel whose cells move to the background after 100 ms, and the facts
 /// its background cells report.
 async fn windowed_kernel(
-    engine: SchemeEngine,
     handlers: HostRequestHandlers,
     dir: &std::path::Path,
     window_ms: u64,
@@ -100,7 +98,6 @@ async fn windowed_kernel(
     let facts = Arc::new(Mutex::new(Vec::new()));
     let noted = Arc::clone(&facts);
     let kernel = SchemeKernelProvisioner::with_options(SchemeKernelOptions {
-        engine,
         host_handlers: handlers,
         cwd: dir.to_path_buf(),
         cell_window: CellWindow::for_session(CellWindowConfig {
@@ -128,10 +125,10 @@ async fn windowed_kernel(
 }
 
 #[cfg(unix)]
-on_each_engine! {
 /// Everything a cell's host calls show lands on its result as the Python
 /// kernel's display events did, and `end-turn` marks the cell.
-async fn a_cells_host_calls_show_on_its_result_and_end_turn_marks_it(engine) {
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cells_host_calls_show_on_its_result_and_end_turn_marks_it() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("notes.txt"), "one\ntwo\n").unwrap();
     let session = Arc::new(tokio::sync::Mutex::new(SessionManager::in_memory(
@@ -167,7 +164,7 @@ async fn a_cells_host_calls_show_on_its_result_and_end_turn_marks_it(engine) {
             }))
         }),
     );
-    let kernel = SchemeKernelProvisioner::new_on(engine, handlers, dir.path())
+    let kernel = SchemeKernelProvisioner::new(handlers, dir.path())
         .ensure(None, None)
         .await
         .unwrap();
@@ -238,11 +235,10 @@ async fn a_cells_host_calls_show_on_its_result_and_end_turn_marks_it(engine) {
         )
     );
 }
-}
 
-on_each_engine! {
-async fn a_cell_has_one_id_and_the_next_cell_another(engine) {
-    let kernel = SchemeKernelProvisioner::new_on(engine, HostRequestHandlers::new(), "/")
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cell_has_one_id_and_the_next_cell_another() {
+    let kernel = SchemeKernelProvisioner::new(HostRequestHandlers::new(), "/")
         .ensure(None, None)
         .await
         .unwrap();
@@ -258,17 +254,16 @@ async fn a_cell_has_one_id_and_the_next_cell_another(engine) {
         (true, 32, false)
     );
 }
-}
 
-on_each_engine! {
 /// The cell prints, then waits in the host until the stream has delivered
 /// what it printed: output that only arrived with the result would leave
 /// the cell waiting.
-async fn output_reaches_the_stream_while_the_cell_runs(engine) {
+#[tokio::test(flavor = "multi_thread")]
+async fn output_reaches_the_stream_while_the_cell_runs() {
     let streamed = Arc::new(tokio::sync::Notify::new());
     let mut handlers = HostRequestHandlers::new();
     handlers.register("stream.seen", held(&streamed));
-    let kernel = SchemeKernelProvisioner::new_on(engine, handlers, "/")
+    let kernel = SchemeKernelProvisioner::new(handlers, "/")
         .ensure(None, None)
         .await
         .unwrap();
@@ -307,12 +302,11 @@ async fn output_reaches_the_stream_while_the_cell_runs(engine) {
         )
     );
 }
-}
 
-on_each_engine! {
 /// The engine cannot interrupt a host request: the bridge ends the wait with
 /// the cell, and an open question is withdrawn from the user.
-async fn an_abort_ends_a_waiting_host_request_and_withdraws_its_question(engine) {
+#[tokio::test(flavor = "multi_thread")]
+async fn an_abort_ends_a_waiting_host_request_and_withdraws_its_question() {
     let (asked, mut was_asked) = tokio::sync::mpsc::unbounded_channel();
     let (cancel, mut cancelled) = reporting();
     let mut handlers = HostRequestHandlers::new();
@@ -324,7 +318,7 @@ async fn an_abort_ends_a_waiting_host_request_and_withdraws_its_question(engine)
         }),
     );
     handlers.register("question.cancel", cancel);
-    let kernel = SchemeKernelProvisioner::new_on(engine, handlers, "/")
+    let kernel = SchemeKernelProvisioner::new(handlers, "/")
         .ensure(None, None)
         .await
         .unwrap();
@@ -360,16 +354,15 @@ async fn an_abort_ends_a_waiting_host_request_and_withdraws_its_question(engine)
         )
     );
 }
-}
 
-on_each_engine! {
 /// A cell that outlives its window keeps the engine: the call returns with
 /// its id, another cell is refused, the control forms are answered without
 /// the engine, and its end is announced once and withdrawn when read. The
 /// call shows what the cell printed before its window ended and the notice
 /// and status what it printed after, nothing lost or repeated: a slow
 /// machine may end the window before the cell printed anything.
-async fn a_cell_that_outlives_its_window_goes_on_in_the_background_and_holds_the_engine(engine) {
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cell_that_outlives_its_window_goes_on_in_the_background_and_holds_the_engine() {
     let dir = tempfile::tempdir().unwrap();
     let release = Arc::new(tokio::sync::Notify::new());
     let (completed, mut completions) = reporting();
@@ -378,7 +371,7 @@ async fn a_cell_that_outlives_its_window_goes_on_in_the_background_and_holds_the
     handlers.register("gate.wait", held(&release));
     handlers.register("cell.completed", completed);
     handlers.register("cell.consumed", consumed);
-    let (kernel, facts) = windowed_kernel(engine, handlers, dir.path(), 100).await;
+    let (kernel, facts) = windowed_kernel(handlers, dir.path(), 100).await;
     let long = run(
         kernel.as_ref(),
         r#"(displayln "before") (%host-request "gate.wait" (hash)) (displayln "after") (* 6 7)"#,
@@ -439,17 +432,16 @@ async fn a_cell_that_outlives_its_window_goes_on_in_the_background_and_holds_the
         )
     );
 }
-}
 
-on_each_engine! {
-async fn cancelling_a_background_cell_stops_it_and_frees_the_engine(engine) {
+#[tokio::test(flavor = "multi_thread")]
+async fn cancelling_a_background_cell_stops_it_and_frees_the_engine() {
     let dir = tempfile::tempdir().unwrap();
     let mut handlers = HostRequestHandlers::new();
     handlers.register(
         "never.answers",
         host_handler(|_payload: HostRequestPayload| std::future::pending()),
     );
-    let (kernel, facts) = windowed_kernel(engine, handlers, dir.path(), 100).await;
+    let (kernel, facts) = windowed_kernel(handlers, dir.path(), 100).await;
     let long = run(kernel.as_ref(), r#"(%host-request "never.answers" (hash))"#).await;
     let id = long.backgrounded_cell.unwrap();
     let cancelled = run_to_its_end(kernel.as_ref(), &format!("(job-cancel \"{id}\")")).await;
@@ -469,62 +461,11 @@ async fn cancelling_a_background_cell_stops_it_and_frees_the_engine(engine) {
         )
     );
 }
-}
 
-/// Steel parks the engine's thread when a host function returns to an
-/// engine it reads as paused but not interrupted (an interrupt is two
-/// writes), and never unparks it: a stop that only raised the interrupt left
-/// such a cell on the engine for good. The host call here parks the cell's
-/// thread as that safepoint does.
-///
-/// Steel only: the parking is Steel's safepoint; a Chez cell's thread never
-/// parks inside the engine.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_stop_wakes_a_cell_whose_thread_is_parked() {
-    let (parking, mut parked) = tokio::sync::mpsc::unbounded_channel();
-    let mut handlers = HostRequestHandlers::new();
-    handlers.register(
-        "thread.park",
-        host_handler(move |_payload: HostRequestPayload| {
-            // The test may have stopped listening.
-            let _ = parking.send(std::thread::current());
-            std::thread::park();
-            async move { Ok(json!({})) }
-        }),
-    );
-    let kernel = SchemeKernelProvisioner::new(handlers, "/")
-        .ensure(None, None)
-        .await
-        .unwrap();
-    let signal = AbortSignal::new();
-    let stop = signal.clone();
-    let cell = kernel.execute(
-        r#"(%host-request "thread.park" (hash))"#,
-        KernelExecuteOptions {
-            signal: Some(signal),
-            timeout_ms: None,
-            on_stream: None,
-            on_late_sent_agent_message: None,
-            tool_call_id: None,
-        },
-    );
-    let (stopped, thread) = tokio::join!(tokio::time::timeout(PATIENCE, cell), async {
-        let thread = parked.recv().await.unwrap();
-        stop.cancel();
-        thread
-    });
-    // Let go of a thread the stop left parked, so that failure ends.
-    thread.unpark();
-    assert_eq!(
-        stopped.ok().map(|result| result.unwrap().status),
-        Some(ExecuteStatus::Aborted)
-    );
-}
-
-on_each_engine! {
 /// A message a cell sends after its call returned cannot ride that call's
 /// result: it goes to the call's late-message handler.
-async fn a_background_cells_agent_message_reaches_the_late_handler(engine) {
+#[tokio::test(flavor = "multi_thread")]
+async fn a_background_cells_agent_message_reaches_the_late_handler() {
     let dir = tempfile::tempdir().unwrap();
     let release = Arc::new(tokio::sync::Notify::new());
     let mut handlers = HostRequestHandlers::new();
@@ -540,7 +481,7 @@ async fn a_background_cells_agent_message_reaches_the_late_handler(engine) {
             }))
         }),
     );
-    let (kernel, _facts) = windowed_kernel(engine, handlers, dir.path(), 100).await;
+    let (kernel, _facts) = windowed_kernel(handlers, dir.path(), 100).await;
     let (late, mut arrived) = tokio::sync::mpsc::unbounded_channel();
     let result = kernel
         .execute(
@@ -577,33 +518,31 @@ async fn a_background_cells_agent_message_reaches_the_late_handler(engine) {
         )
     );
 }
-}
 
-/// Steel's prelude binds hundreds of names; a kernel function that reused
-/// one would replace a builtin for every cell.
+/// The dialect binds hundreds of builtins; a kernel function that reused
+/// one would replace it for every cell.
 #[test]
-fn no_kernel_function_replaces_a_steel_builtin() {
-    let mut engine = steel::steel_vm::engine::Engine::new();
+fn no_kernel_function_replaces_a_builtin() {
+    let builtins = crate::kernel::scheme::chez::open_globals();
     let taken: Vec<&str> = [crate::kernel::scheme::HOST_BRIDGE, super::CELL_API]
         .iter()
         .flat_map(|source| source.lines())
         .filter_map(|line| line.strip_prefix("(define ("))
         .filter_map(|rest| rest.split([' ', ')']).next())
-        .filter(|name| engine.run((*name).to_string()).is_ok())
+        .filter(|name| builtins.contains(name))
         .collect();
     assert_eq!(taken, Vec::<&str>::new());
 }
 
 #[cfg(unix)]
-on_each_engine! {
 /// The session's shell, command prefix and environment reach every command.
 /// A shell process is asked for, as a `shellPath` setting asks for one: the
 /// program a command runs under (`$0`) is what the setting is for.
-async fn commands_run_under_the_sessions_shell_prefix_and_environment(engine) {
+#[tokio::test(flavor = "multi_thread")]
+async fn commands_run_under_the_sessions_shell_prefix_and_environment() {
     let dir = tempfile::tempdir().unwrap();
     let artifacts = dir.path().join("session-7");
     let kernel = SchemeKernelProvisioner::with_options(SchemeKernelOptions {
-        engine,
         cwd: dir.path().to_path_buf(),
         shell: crate::platform::KernelShell::System,
         shell_path: Some("/bin/sh".into()),
@@ -636,13 +575,12 @@ async fn commands_run_under_the_sessions_shell_prefix_and_environment(engine) {
         )
     );
 }
-}
 
 #[cfg(unix)]
-on_each_engine! {
 /// A cell's edits after its call returned have no card to show on: the
 /// cell's completion notice names their files.
-async fn a_background_cells_later_edits_are_named_by_its_completion_notice(engine) {
+#[tokio::test(flavor = "multi_thread")]
+async fn a_background_cells_later_edits_are_named_by_its_completion_notice() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("words.txt"), "alpha\nbeta\n").unwrap();
     let release = Arc::new(tokio::sync::Notify::new());
@@ -650,7 +588,7 @@ async fn a_background_cells_later_edits_are_named_by_its_completion_notice(engin
     let mut handlers = HostRequestHandlers::new();
     handlers.register("gate.wait", held(&release));
     handlers.register("cell.completed", completed);
-    let (kernel, _facts) = windowed_kernel(engine, handlers, dir.path(), 100).await;
+    let (kernel, _facts) = windowed_kernel(handlers, dir.path(), 100).await;
     let long = run(
         kernel.as_ref(),
         r#"(%host-request "gate.wait" (hash)) (fs-edit "words.txt" (hash 'old "beta" 'new "BETA")) (displayln "edited")"#,
@@ -684,12 +622,11 @@ async fn a_background_cells_later_edits_are_named_by_its_completion_notice(engin
         )
     );
 }
-}
 
-on_each_engine! {
 /// A host call that does not watch the cell's signal cannot be stopped: the
 /// session's host is told, with the cell still on the engine.
-async fn a_cell_that_outlives_its_interrupt_is_reported_to_the_sessions_host(engine) {
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cell_that_outlives_its_interrupt_is_reported_to_the_sessions_host() {
     let (stuck, mut reported) = tokio::sync::mpsc::unbounded_channel();
     let scope = pa_types::session_scope::SessionScope::new(
         "stuck-cell".to_string(),
@@ -708,12 +645,14 @@ async fn a_cell_that_outlives_its_interrupt_is_reported_to_the_sessions_host(eng
         ]),
         std::collections::BTreeSet::new(),
     );
-    scope.set_slot(Arc::new(super::super::StuckCellSink(Box::new(move |detail| {
-        let _ = stuck.send(detail.to_string());
-    }))));
+    scope.set_slot(Arc::new(super::super::StuckCellSink(Box::new(
+        move |detail| {
+            let _ = stuck.send(detail.to_string());
+        },
+    ))));
     // This test's future stays on this thread, where the interrupt is raised.
     let _scope = pa_types::session_scope::enter(Some(scope));
-    let kernel = SchemeKernelProvisioner::new_on(engine, HostRequestHandlers::new(), "/")
+    let kernel = SchemeKernelProvisioner::new(HostRequestHandlers::new(), "/")
         .ensure(None, None)
         .await
         .unwrap();
@@ -757,14 +696,13 @@ async fn a_cell_that_outlives_its_interrupt_is_reported_to_the_sessions_host(eng
         Some("a kernel cell did not stop within 100 ms of its interrupt: a host call is not observing the cell's cancellation")
     );
 }
-}
 
-on_each_engine! {
 /// After a stop a cell leaves the engine at once, whatever it was waiting
 /// in: a sleep ends with its cell, standard input is an empty port, and the
 /// builtins that wait for another thread are closed.
-async fn a_stopped_cell_leaves_the_engine_whatever_it_was_waiting_in(engine) {
-    let kernel = SchemeKernelProvisioner::new_on(engine, HostRequestHandlers::new(), "/")
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stopped_cell_leaves_the_engine_whatever_it_was_waiting_in() {
+    let kernel = SchemeKernelProvisioner::new(HostRequestHandlers::new(), "/")
         .ensure(None, None)
         .await
         .unwrap();
@@ -816,13 +754,12 @@ async fn a_stopped_cell_leaves_the_engine_whatever_it_was_waiting_in(engine) {
         )
     );
 }
-}
 
-on_each_engine! {
 /// A hosted session's lifetime can end without anyone stopping its kernel
 /// (the host drops the session's runtime). The cell on the engine is
 /// stopped all the same, and what is left of the lifetime writes nothing.
-async fn a_lifetime_that_ends_under_a_running_cell_stops_it_and_its_writes(engine) {
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lifetime_that_ends_under_a_running_cell_stops_it_and_its_writes() {
     let dir = tempfile::tempdir().unwrap();
     let scope = pa_types::session_scope::SessionScope::new(
         "ending".to_string(),
@@ -833,7 +770,6 @@ async fn a_lifetime_that_ends_under_a_running_cell_stops_it_and_its_writes(engin
     // This test's future stays on this thread, where the kernel is started.
     let _scope = pa_types::session_scope::enter(Some(Arc::clone(&scope)));
     let kernel = SchemeKernelProvisioner::with_options(SchemeKernelOptions {
-        engine,
         cwd: dir.path().to_path_buf(),
         agent_dir: Some(dir.path().join("agent")),
         ..SchemeKernelOptions::default()
@@ -877,15 +813,14 @@ async fn a_lifetime_that_ends_under_a_running_cell_stops_it_and_its_writes(engin
         (ExecuteStatus::Error, true, false)
     );
 }
-}
 
-on_each_engine! {
 /// What is left of an ended lifetime does not touch the workspace either.
 /// The engine's stop reaches a cell between its steps, but a thread that is
 /// already past it (inside a native call, or one that wakes into one) reaches
 /// the file and command functions directly: each refuses, and the user's file
 /// is as the rebuilt session finds it.
-fn a_thread_left_over_from_an_ended_lifetime_cannot_change_the_workspace(engine) {
+#[test]
+fn a_thread_left_over_from_an_ended_lifetime_cannot_change_the_workspace() {
     let dir = tempfile::tempdir().unwrap();
     let scope = pa_types::session_scope::SessionScope::new(
         "ending".to_string(),
@@ -911,7 +846,6 @@ fn a_thread_left_over_from_an_ended_lifetime_cannot_change_the_workspace(engine)
     let kernel = runtime
         .block_on(
             SchemeKernelProvisioner::with_options(SchemeKernelOptions {
-                engine,
                 cwd: dir.path().to_path_buf(),
                 ..SchemeKernelOptions::default()
             })
@@ -970,12 +904,10 @@ fn a_thread_left_over_from_an_ended_lifetime_cannot_change_the_workspace(engine)
         )
     );
 }
-}
 
 /// A kernel of a saved session: its cut output pages out to the store under
 /// `dir`, which the `output-*` functions read.
 async fn paging_kernel(
-    engine: SchemeEngine,
     dir: &std::path::Path,
 ) -> (Box<dyn KernelExecutor>, crate::kernel::spill::SpillStore) {
     let store = crate::kernel::spill::SpillStore::for_session_dir(dir);
@@ -986,7 +918,6 @@ async fn paging_kernel(
         /*observer*/ None,
     );
     let kernel = SchemeKernelProvisioner::with_options(SchemeKernelOptions {
-        engine,
         host_handlers: handlers,
         cwd: dir.to_path_buf(),
         artifact_dir: Some(dir.to_path_buf()),
@@ -998,17 +929,17 @@ async fn paging_kernel(
     (kernel, store)
 }
 
-on_each_engine! {
 /// A cell whose long, noisy output is cut returns the lines that carry
 /// information (its ends, the error and its location, each run of the
 /// repeated progress line once with its count) instead of its first
 /// screenfuls, then the handle; the handle still pages everything the cell
 /// printed.
-async fn a_cut_cells_output_is_previewed_by_information_and_pages_back_whole(engine) {
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cut_cells_output_is_previewed_by_information_and_pages_back_whole() {
     use crate::kernel::spill::{content_id, group_digits, SpillLookup, StoredSpill};
 
     let dir = tempfile::tempdir().unwrap();
-    let (kernel, store) = paging_kernel(engine, dir.path()).await;
+    let (kernel, store) = paging_kernel(dir.path()).await;
     let first = "   Compiling app v0.1.0 (/work/app)";
     let progress = "    Building [=======>                 ] 8/24: serde_derive";
     let error = "error[E0308]: mismatched types";
@@ -1056,14 +987,13 @@ async fn a_cut_cells_output_is_previewed_by_information_and_pages_back_whole(eng
         )
     );
 }
-}
 
-on_each_engine! {
 /// A cell keeps the first 262,144 bytes of what it prints: the preview and
 /// the handle cover those, and the result says how much came after them.
-async fn output_printed_past_what_a_cell_keeps_is_named_after_its_preview(engine) {
+#[tokio::test(flavor = "multi_thread")]
+async fn output_printed_past_what_a_cell_keeps_is_named_after_its_preview() {
     let dir = tempfile::tempdir().unwrap();
-    let (kernel, _store) = paging_kernel(engine, dir.path()).await;
+    let (kernel, _store) = paging_kernel(dir.path()).await;
     let kept = "x".repeat(262_144);
     let cut = run(kernel.as_ref(), "(display (make-string 300000 #\\x))").await;
     assert_eq!(
@@ -1075,114 +1005,12 @@ async fn output_printed_past_what_a_cell_keeps_is_named_after_its_preview(engine
         )
     );
 }
-}
 
-/// A long session redefines its functions cell after cell, and a closure
-/// it kept in a vector goes on calling the definitions it was compiled
-/// against. Steel collects the slots of redefined globals once a hundred
-/// are shadowed, and it kept the slot such a closure calls without visiting
-/// the function in it: the globals that function calls were freed, and the
-/// kept closure called `#<void>` or whatever was defined into the slot next
-/// (steel #735, fixed in `vendor/steel-core`).
-///
-/// Steel only: on Chez a redefinition reaches every caller
-/// (`diff/corpus/accepted.jsonl`, `divergence/redefinition`).
-#[tokio::test(flavor = "multi_thread")]
-async fn a_kept_closure_keeps_calling_what_it_was_compiled_against() {
-    let kernel = SchemeKernelProvisioner::new(HostRequestHandlers::new(), "/")
-        .ensure(None, None)
-        .await
-        .unwrap();
-    // The padding keeps `inner` from being inlined, so `outer` calls it
-    // through its global slot.
-    let padding = "(set! sink (+ sink 1)) ".repeat(40);
-    let definitions = |round: usize| {
-        format!(
-            "(define (inner x) (begin {padding} (+ x {round})))
-             (define (outer x) (begin {padding} (inner x)))"
-        )
-    };
-    run_to_its_end(
-        kernel.as_ref(),
-        &format!(
-            "(define sink 0) (define kept (mutable-vector #f)) {}
-             (vector-set! kept 0 (lambda (x) (outer x)))",
-            definitions(0)
-        ),
-    )
-    .await;
-    let mut wrong = Vec::new();
-    for round in 1..=300 {
-        run_to_its_end(kernel.as_ref(), &definitions(round)).await;
-        let called = run_to_its_end(kernel.as_ref(), "((vector-ref kept 0) 1)").await;
-        if called.result.as_deref() != Some("1") {
-            wrong.push((round, called.result, called.error.map(|error| error.evalue)));
-        }
-    }
-    assert_eq!(wrong, Vec::new());
-}
-
-/// What the reference tells the model about redefinition (`scheme.md`),
-/// cell by cell: a later `define` is a new binding that functions compiled
-/// earlier do not see, until they are defined again; `set!` reaches them
-/// only where the compiler had not inlined the old value into its caller;
-/// what sits in a box changes for every reader.
-///
-/// Steel only: on Chez a redefinition reaches every caller
-/// (`diff/corpus/accepted.jsonl`, `divergence/redefinition`).
-#[tokio::test(flavor = "multi_thread")]
-async fn a_later_definition_does_not_change_what_earlier_functions_call() {
-    let kernel = SchemeKernelProvisioner::new(HostRequestHandlers::new(), "/")
-        .ensure(None, None)
-        .await
-        .unwrap();
-    let mut answers = Vec::new();
-    for code in [
-        "(define (helper x) (list 'old x))
-         (define (caller x) (helper x))
-         (define settings (hash 'mode 'old))
-         (define (mode) (hash-ref settings 'mode))
-         (define handler (box helper))
-         (define (handle x) ((unbox handler) x))
-         (define (small x) (list 'old x))
-         (define (uses-small x) (small x))
-         (list (caller 1) (mode) (handle 1))",
-        "(define (helper x) (list 'new x))
-         (define settings (hash 'mode 'new))
-         (list (helper 1) (caller 1) (mode))",
-        "(define (caller x) (helper x))
-         (define (mode) (hash-ref settings 'mode))
-         (list (caller 1) (mode))",
-        // A small function is inlined into a caller of its own cell. The
-        // caller defined in a later cell, and the reader of a hash built at
-        // run time, read the global.
-        "(set! helper (lambda (x) (list 'set x)))
-         (set! small (lambda (x) (list 'set x)))
-         (set! settings (hash 'mode 'set))
-         (list (caller 1) (uses-small 1) (mode))",
-        "(set-box! handler (lambda (x) (list 'boxed x)))
-         (handle 1)",
-    ] {
-        answers.push(run_to_its_end(kernel.as_ref(), code).await.result);
-    }
-    assert_eq!(
-        answers,
-        [
-            "((old 1) old (old 1))",
-            "((new 1) (old 1) old)",
-            "((new 1) new)",
-            "((set 1) (old 1) set)",
-            "(boxed 1)",
-        ]
-        .map(|answer| Some(answer.to_string()))
-    );
-}
-
-on_each_engine! {
 /// A question waits for the user inside its cell's call: the yield window
 /// does not run while it is open, so an answer that comes after the window
 /// still comes back in the same call instead of in a background cell.
-async fn a_question_answered_after_the_window_returns_in_its_own_call(engine) {
+#[tokio::test(flavor = "multi_thread")]
+async fn a_question_answered_after_the_window_returns_in_its_own_call() {
     let dir = tempfile::tempdir().unwrap();
     let release = Arc::new(tokio::sync::Notify::new());
     let (opened, mut asked) = tokio::sync::mpsc::unbounded_channel();
@@ -1202,7 +1030,7 @@ async fn a_question_answered_after_the_window_returns_in_its_own_call(engine) {
     );
     // The window runs from the call's start until the question holds it: 1 s
     // is long enough for a slow build to reach `ask` inside it.
-    let (kernel, facts) = windowed_kernel(engine, handlers, dir.path(), 1000).await;
+    let (kernel, facts) = windowed_kernel(handlers, dir.path(), 1000).await;
     let call = run(
         kernel.as_ref(),
         r#"(hash-ref (ask "Approve the prompt, then pick one" (list "done" "it failed")) 'answer)"#,
@@ -1237,18 +1065,17 @@ async fn a_question_answered_after_the_window_returns_in_its_own_call(engine) {
         )
     );
 }
-}
 
-on_each_engine! {
 /// `job-wait #:until` checks until its condition holds and returns its value, in
 /// the cell's own call however long past the window that takes. What it
 /// prints names the check that held, never the time it took: checks of
 /// 400 ms each take the wait well past the 1 s window here. The window runs
 /// from the call's start until the wait holds it, so it is long enough for a
 /// slow build to reach the wait inside it.
-async fn job_wait_until_returns_when_its_condition_holds_inside_the_call(engine) {
+#[tokio::test(flavor = "multi_thread")]
+async fn job_wait_until_returns_when_its_condition_holds_inside_the_call() {
     let dir = tempfile::tempdir().unwrap();
-    let (kernel, facts) = windowed_kernel(engine, HostRequestHandlers::new(), dir.path(), 1000).await;
+    let (kernel, facts) = windowed_kernel(HostRequestHandlers::new(), dir.path(), 1000).await;
     let result = run(
         kernel.as_ref(),
         "(define checked 0)
@@ -1274,14 +1101,13 @@ async fn job_wait_until_returns_when_its_condition_holds_inside_the_call(engine)
         )
     );
 }
-}
 
-on_each_engine! {
 /// A condition that never holds ends the wait at its timeout, with a result
 /// that says so. What it prints is the timeout, never the time it took: a
 /// check of 250 ms takes the wait past half a second here.
-async fn job_wait_until_times_out_with_a_result_that_says_so(engine) {
-    let kernel = SchemeKernelProvisioner::new_on(engine, HostRequestHandlers::new(), "/")
+#[tokio::test(flavor = "multi_thread")]
+async fn job_wait_until_times_out_with_a_result_that_says_so() {
+    let kernel = SchemeKernelProvisioner::new(HostRequestHandlers::new(), "/")
         .ensure(None, None)
         .await
         .unwrap();
@@ -1301,13 +1127,12 @@ async fn job_wait_until_times_out_with_a_result_that_says_so(engine) {
         )
     );
 }
-}
 
-on_each_engine! {
 /// `#:until` waits on its own condition, so a handle or a message wait's
 /// keyword beside it is refused before anything is checked.
-async fn job_wait_until_refuses_a_handle_or_a_message_keyword(engine) {
-    let kernel = SchemeKernelProvisioner::new_on(engine, HostRequestHandlers::new(), "/")
+#[tokio::test(flavor = "multi_thread")]
+async fn job_wait_until_refuses_a_handle_or_a_message_keyword() {
+    let kernel = SchemeKernelProvisioner::new(HostRequestHandlers::new(), "/")
         .ensure(None, None)
         .await
         .unwrap();
@@ -1323,15 +1148,14 @@ async fn job_wait_until_refuses_a_handle_or_a_message_keyword(engine) {
     }
     assert_eq!(refused, vec![(String::new(), Some(refusal.to_string())); 3]);
 }
-}
 
 #[cfg(unix)]
-on_each_engine! {
 /// A shell command is a condition too: it holds once it exits 0, here once
 /// a background command has written its file.
-async fn job_wait_until_takes_a_shell_command_that_holds_when_it_exits_0(engine) {
+#[tokio::test(flavor = "multi_thread")]
+async fn job_wait_until_takes_a_shell_command_that_holds_when_it_exits_0() {
     let dir = tempfile::tempdir().unwrap();
-    let (kernel, _facts) = windowed_kernel(engine, HostRequestHandlers::new(), dir.path(), 100).await;
+    let (kernel, _facts) = windowed_kernel(HostRequestHandlers::new(), dir.path(), 100).await;
     let result = run_to_its_end(
         kernel.as_ref(),
         r#"(bash "sleep 0.3 && echo ready > flag" #:background #t)
@@ -1341,13 +1165,12 @@ async fn job_wait_until_takes_a_shell_command_that_holds_when_it_exits_0(engine)
     .await;
     assert_eq!(result.result, Some("(\"met\" 0)".to_string()));
 }
-}
 
-on_each_engine! {
 /// A stopped cell stops its wait at once and frees the engine.
-async fn a_stop_ends_job_wait_until_at_once(engine) {
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_ends_job_wait_until_at_once() {
     let started = Arc::new(tokio::sync::Notify::new());
-    let kernel = SchemeKernelProvisioner::new_on(engine, HostRequestHandlers::new(), "/")
+    let kernel = SchemeKernelProvisioner::new(HostRequestHandlers::new(), "/")
         .ensure(None, None)
         .await
         .unwrap();
@@ -1381,5 +1204,4 @@ async fn a_stop_ends_job_wait_until_at_once(engine) {
         (result.status, after.result),
         (ExecuteStatus::Aborted, Some("3".to_string()))
     );
-}
 }

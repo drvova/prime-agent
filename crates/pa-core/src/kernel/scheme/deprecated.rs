@@ -3,7 +3,7 @@
 //!
 //! [`ALIASES`] (`deprecated/aliases.txt`) is the one list of them: each old
 //! name with the call that replaces it. An alias is an ordinary definition in
-//! its topic's Scheme source, loaded through `contracts::load` with the old
+//! its topic's Scheme source, loaded through `KernelEngine::load` with the old
 //! parameter list, whose body first calls `%deprecated` with its old name and then
 //! the new function. The first call of each alias in a kernel prints one line
 //! to the cell's output naming the replacement; later calls print nothing.

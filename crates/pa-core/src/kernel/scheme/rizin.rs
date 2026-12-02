@@ -32,9 +32,6 @@
 use std::sync::{Arc, PoisonError};
 
 use anyhow::anyhow;
-use serde_json::Value;
-use steel::gc::Gc;
-use steel::rvals::SteelVal;
 
 use super::engine::{Arity, KernelEngine, Reply, Shape};
 use super::native::CellSignal;
@@ -60,39 +57,6 @@ const NOT_INSTALLED: &str = "rizin is not installed: there is no `rizin` on this
      Ask the user to install it (https://rizin.re: `brew install rizin`, `pacman -S rizin`, \
      `apt install rizin` on Kali, or a release archive from the rizinorg/rizin releases page \
      unpacked onto PATH), then call again";
-
-/// A reply as a Scheme value: objects become hashes keyed by symbols of
-/// rizin's own names (`'PC` stays `'PC`), arrays lists, null `#f`. Every
-/// unsigned 64-bit integer stays exact: a register that holds a negative
-/// number, or an address in a kernel's half of the space, is over 2^63 - 1.
-pub(super) fn scheme_value(value: Value) -> SteelVal {
-    match value {
-        Value::Null => SteelVal::BoolV(false),
-        Value::Bool(flag) => SteelVal::BoolV(flag),
-        Value::Number(number) => number
-            .as_i64()
-            .and_then(|whole| isize::try_from(whole).ok())
-            .map(SteelVal::IntV)
-            .or_else(|| {
-                number
-                    .as_u64()
-                    .map(|whole| SteelVal::from(u128::from(whole)))
-            })
-            .or_else(|| number.as_f64().map(SteelVal::NumV))
-            .unwrap_or(SteelVal::Void),
-        Value::String(text) => SteelVal::StringV(text.into()),
-        Value::Array(items) => SteelVal::ListV(items.into_iter().map(scheme_value).collect()),
-        Value::Object(fields) => SteelVal::HashMapV(
-            Gc::new(
-                fields
-                    .into_iter()
-                    .map(|(key, value)| (SteelVal::SymbolV(key.into()), scheme_value(value)))
-                    .collect::<steel::HashMap<_, _>>(),
-            )
-            .into(),
-        ),
-    }
-}
 
 /// Define the `rz-*` functions in a session's engine. Their calls reach
 /// `registry` and watch `cell` to end with the cell that made them. Must be

@@ -443,6 +443,37 @@ mod tests {
         assert!(!socket.exists(), "the dead still-ours file is unlinked");
     }
 
+    /// A child this process is starting holds a copy of the listener's
+    /// descriptor until its exec. The owner's close still refuses connects,
+    /// so the close cleanup unlinks the file while the copy lives.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn exit_cleanup_after_close_unlinks_while_a_forked_child_holds_the_listener() {
+        use std::io::Write;
+        use std::os::fd::AsRawFd;
+        let dir = tempfile::TempDir::new().unwrap();
+        let socket = dir.path().join("daemon.sock");
+        let owner = bind_transport(&socket).await.unwrap();
+        let identity = socket_identity(&socket).unwrap();
+        let (release, mut released) = std::io::pipe().unwrap();
+        // SAFETY: the child makes only async-signal-safe calls (`read`,
+        // `_exit`): it holds the copies until released, then ends.
+        let child = match unsafe { nix::unistd::fork() }.unwrap() {
+            nix::unistd::ForkResult::Child => unsafe {
+                let mut byte = 0_u8;
+                libc::read(release.as_raw_fd(), (&raw mut byte).cast(), 1);
+                libc::_exit(0)
+            },
+            nix::unistd::ForkResult::Parent { child } => child,
+        };
+        drop(owner);
+        cleanup_socket_path_after_close(&socket, Some(identity));
+        let unlinked = !socket.exists();
+        released.write_all(b"x").unwrap();
+        nix::sys::wait::waitpid(child, None).unwrap();
+        assert!(unlinked, "a forked child's copy does not keep the file");
+    }
+
     /// Off Linux the refused probe is ambiguous (a saturated backlog
     /// also refuses), so the close cleanup preserves the dead still-ours
     /// file; the next bind's stale-socket prepare clears it instead.

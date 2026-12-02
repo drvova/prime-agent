@@ -34,9 +34,8 @@ pub use rlm_runtime::{
     normalize_requested_rlm_subagent_thinking_level, RlmModelInfo, RlmModelMatch, THINKING_LEVELS,
 };
 pub use scheme::{
-    keep_spare_scheme_kernels, pin_scheme_home, prewarm_scheme_kernel, run_elevation_helper,
-    spare_scheme_kernels, SchemeKernel, SchemeKernelOptions, SchemeKernelProvisioner,
-    StuckCellSink,
+    keep_spare_scheme_kernels, prewarm_scheme_kernel, run_elevation_helper, spare_scheme_kernels,
+    SchemeKernel, SchemeKernelOptions, SchemeKernelProvisioner, StuckCellSink,
 };
 pub use shared::{
     HostRequestHandler, HostRequestHandlers, HostRequestPayload, KernelDiffDisplay,

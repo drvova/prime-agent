@@ -1,19 +1,19 @@
-//! Each engine's side: a session kernel built as a session's is, on that
-//! engine, which may touch nothing.
+//! The replay's side: a session kernel built as a session's is, which may
+//! touch nothing.
 
 use std::path::Path;
 use std::sync::Arc;
 
 use super::{CellRun, CELL_LIMIT};
 use crate::kernel::call_policy::{CallKind, CallPolicy, CallRefused};
-use crate::kernel::scheme::{SchemeEngine, SchemeKernelOptions, SchemeKernelProvisioner};
+use crate::kernel::scheme::{SchemeKernelOptions, SchemeKernelProvisioner};
 use crate::kernel::shared::HostRequestHandlers;
 use crate::tools::kernel_cell::{ExecuteStatus, KernelExecuteOptions, KernelProvisioner};
 
 /// Refuses every call a policy is asked about: every host request (the
 /// network, subagents, the session's own state) and every side-effecting
-/// native (files, commands, worktrees). Both engines then meet the same
-/// refusal, and a cell changes nothing outside itself.
+/// native (files, commands, worktrees): a cell changes nothing outside
+/// itself, and its result does not depend on the machine.
 struct RefuseEverything;
 
 impl CallPolicy for RefuseEverything {
@@ -28,8 +28,8 @@ impl CallPolicy for RefuseEverything {
     }
 }
 
-/// Runs `cells` in order in one new session kernel on `engine` working in
-/// `dir`, and stops it.
+/// Runs `cells` in order in one new session kernel working in `dir`, and
+/// stops it.
 ///
 /// # Errors
 /// The kernel could not start, or a cell's run failed outside the cell.
@@ -37,13 +37,11 @@ impl CallPolicy for RefuseEverything {
 pub(in crate::kernel::scheme) async fn run(
     cells: &[String],
     dir: &Path,
-    engine: SchemeEngine,
 ) -> anyhow::Result<Vec<CellRun>> {
     let provisioner = SchemeKernelProvisioner::with_options(SchemeKernelOptions {
         host_handlers: HostRequestHandlers::new(),
         cwd: dir.to_path_buf(),
         call_policy: Some(Arc::new(RefuseEverything)),
-        engine,
         ..SchemeKernelOptions::default()
     });
     let kernel = provisioner.ensure(None, None).await?;
@@ -66,7 +64,7 @@ pub(in crate::kernel::scheme) async fn run(
             .await?;
         let error = match result.status {
             ExecuteStatus::Ok => None,
-            // A timed-out cell is stopped, as Chez's is.
+            // A timed-out cell is stopped.
             ExecuteStatus::Aborted => Some("the cell was stopped".to_string()),
             ExecuteStatus::Error => Some(match result.error {
                 Some(error) if error.ename == "SchemeError" => error.evalue,

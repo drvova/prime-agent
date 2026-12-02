@@ -11,17 +11,16 @@
 //! ends when the session's kernel is dropped, with the sandbox (whose drop
 //! frees what the session's definitions held).
 //!
-//! What stops a cell is the session's token slot ([`Interrupter::Chez`]):
-//! a run takes the token in the slot, and the run's end leaves a fresh one,
-//! so an interrupt raised for a cell before its run started still stops it,
-//! and one raised after it left stops nothing. A cell stops at its next
-//! timer slice; a primitive that blocks watches the cell's signal, as on
-//! Steel.
+//! What stops a cell is the session's token slot ([`Interrupter`]): a run
+//! takes the token in the slot, and the run's end leaves a fresh one, so an
+//! interrupt raised for a cell before its run started still stops it, and
+//! one raised after it left stops nothing. A cell stops at its next timer
+//! slice; a primitive that blocks watches the cell's signal.
 //!
-//! Building a sandbox with the prelude and `kernel.ss` takes about half a
-//! second, so the process keeps spares built ahead ([`prewarm`]): the
-//! session-specific part (the primitives, the kernel's sources) is built by
-//! each session on its own thread.
+//! Building a sandbox with the prelude and `kernel.ss` takes about a third
+//! of a second, so the process keeps spares built ahead ([`prewarm`],
+//! `spares.rs`): the session-specific part (the primitives, the kernel's
+//! sources) is built by each session on its own thread.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
@@ -32,6 +31,7 @@ use anyhow::anyhow;
 use pa_chez::{Activation, CancelToken, CellOutcome, HostFunction};
 use serde_json::Value;
 
+use super::spares::Spares;
 use super::{translate, written_bytes, ChezCell, ChezSession, Untranslatable};
 use crate::kernel::scheme::contracts;
 use crate::kernel::scheme::engine::{
@@ -114,8 +114,8 @@ impl ChezEngine {
         self.define(&program);
     }
 
-    /// Copy the kernel's binding of `name` into the cells' environment, as
-    /// Steel's engine binds the session's primitives and values for a cell.
+    /// Copy the kernel's binding of `name` into the cells' environment: the
+    /// session's primitives and values are bound for a cell.
     fn publish(&mut self, name: &str) {
         let mut program = String::from("(%publish! '(");
         translate::write_symbol(name, &mut program);
@@ -197,9 +197,9 @@ impl ChezEngine {
     /// binding is replaced in place by the function behind its check, so
     /// every caller, the kernel's own included, reaches the check. What the
     /// kernel's own source defines is then copied into the cells'
-    /// environment (what Steel's engine binds for a cell too, its `%`
-    /// helpers included): a cell that rebinds one rebinds its own copy, and
-    /// the kernel's functions keep calling the kernel's.
+    /// environment (its `%` helpers included): a cell that rebinds one
+    /// rebinds its own copy, and the kernel's functions keep calling the
+    /// kernel's.
     fn load_in(&mut self, source: &str, place: Place) -> Result<(), String> {
         if let Some(failed) = self.failed.take() {
             return Err(failed);
@@ -369,7 +369,7 @@ impl KernelEngine for ChezEngine {
     }
 
     fn interrupter(&mut self) -> Interrupter {
-        Interrupter::Chez(Arc::clone(&self.next))
+        Interrupter(Arc::clone(&self.next))
     }
 
     fn run_cell(&mut self, code: &str) -> Result<Option<String>, String> {
@@ -464,19 +464,23 @@ pub(super) fn cell_environment_names() -> anyhow::Result<std::collections::BTree
     }
 }
 
-/// Steel's builtins a session's kernel closes (`confinement.rs`), by the
-/// names a cell writes: each bound on Chez to a procedure raising the same
-/// refusal.
+/// The dialect's builtins a session's kernel closes (files, processes, the
+/// loader, the environment, threads, blocking calls and the interpreter's own
+/// state), by the names a cell writes: each bound to a procedure raising
+/// [`CLOSED_REFUSAL`].
 const CLOSED_GLOBALS: &str = include_str!("closed_globals.txt");
+
+/// The Generic error a closed builtin raises.
+const CLOSED_REFUSAL: &str =
+    "this Steel builtin is closed in a session's kernel: read and write files with \
+     fs-read, fs-write and fs-edit, find them with fs-find and fs-grep, and run \
+     commands with bash";
 
 /// The program that binds [`CLOSED_GLOBALS`] (`kernel.ss`).
 fn closed_builtins() -> String {
     let mut program = String::from("(define (%closed-builtin . arguments) (%steel-raise 'Generic ");
-    write_string(
-        crate::kernel::scheme::confinement::CLOSED_REFUSAL,
-        &mut program,
-    );
-    // Steel's refusal is a native function no name was registered for.
+    write_string(CLOSED_REFUSAL, &mut program);
+    // The refusal prints as a native function no name was registered for.
     program.push_str("))\n(%procedure-name! %closed-builtin \"#<function>\")\n");
     let mut names = String::new();
     for name in CLOSED_GLOBALS.lines() {
@@ -530,9 +534,9 @@ fn dispatch(primitives: &Primitives, request: &str) -> String {
     }
 }
 
-/// `value` as the Chez datum `kernel.ss` reads back as the value
-/// `native::scheme_value` (or, for [`Shape::Rizin`], `rizin::scheme_value`)
-/// builds on Steel: an object is a vector of alternating keys and values.
+/// `value` as the Chez datum `kernel.ss` reads back as the value `shape`
+/// describes ([`Shape`]): an object is a vector of alternating keys and
+/// values.
 fn write_datum(value: &Value, shape: Shape, out: &mut String) {
     match value {
         Value::Null | Value::Bool(false) => out.push_str("#f"),
@@ -612,6 +616,18 @@ fn write_string(text: &str, out: &mut String) {
 /// One piece of work for a session's thread.
 type Job = Box<dyn FnOnce(&mut ChezEngine) + Send>;
 
+/// Set and signalled when a kernel's start is dropped (its session stopped),
+/// so its thread stops waiting for a spare.
+#[derive(Default)]
+struct Abandoned(Arc<AtomicBool>);
+
+impl Drop for Abandoned {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+        SPARES.wake();
+    }
+}
+
 /// A session's Chez kernel: the thread that holds its engine.
 pub(in crate::kernel::scheme) struct ChezKernel {
     /// Taken when the kernel is dropped: the thread ends once it has none.
@@ -684,9 +700,8 @@ fn fatal_exit() {
 
 /// How long a dropped kernel waits for its thread to drop the engine. The
 /// engine holds what the session's primitives hold (its rizin sessions,
-/// its MCP connections), which are let go with it, as a Steel engine's are
-/// when it is dropped; a thread still inside a cell nobody waits for any
-/// more is not waited for past this.
+/// its MCP connections), which are let go with it; a thread still inside a
+/// cell nobody waits for any more is not waited for past this.
 const ENGINE_DROP_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 impl Drop for ChezKernel {
@@ -705,14 +720,17 @@ impl Drop for ChezKernel {
 }
 
 /// The process's spare engines, taken by the next sessions to start.
-static SPARES: Mutex<Vec<ChezEngine>> = Mutex::new(Vec::new());
-
-/// Whether the refill thread is running.
-static REFILLING: AtomicBool = AtomicBool::new(false);
+static SPARES: Spares<ChezEngine> = Spares::new();
 
 /// How many spare engines are built and waiting.
 pub(in crate::kernel::scheme) fn spares() -> usize {
-    SPARES.lock().unwrap_or_else(PoisonError::into_inner).len()
+    SPARES.len()
+}
+
+/// A spare engine's build, on the refill thread.
+fn build_spare() -> anyhow::Result<ChezEngine> {
+    let activation = Activation::enter()?;
+    ChezEngine::new(&activation)
 }
 
 /// Chez's fatal exit goes through [`fatal_exit`] from the first engine the
@@ -728,50 +746,23 @@ fn install_fatal_exit() {
 /// Build spare engines in the background up to the process's target (one
 /// until a session has started, then `keep_spare_scheme_kernels`'), so the
 /// next session's kernel does not pay for the sandbox and the prelude (about
-/// half a second in a release build, where the session's own part, its
-/// primitives and kernel sources, takes about 150 ms). The builds run on a
-/// thread of the process's own: no session waits on it.
+/// 0.3 s in a release build, after Chez's one-time boot of about 60 ms; the
+/// session's own part, its primitives and kernel sources, takes about
+/// 100 ms). The builds run on a
+/// thread of the process's own: no daemon boot or accept waits on it, and a
+/// session that starts meanwhile waits only for the build it would take
+/// ([`Spares::take`]).
 pub(in crate::kernel::scheme) fn prewarm() {
-    if REFILLING.swap(true, Ordering::SeqCst) {
-        return;
-    }
     install_fatal_exit();
-    let spawned = std::thread::Builder::new()
-        .name("scheme-chez-spare".to_string())
-        .spawn(|| {
-            // As many as Steel's pool keeps (`keep_spare_scheme_kernels`).
-            while spares() < crate::kernel::scheme::spare_goal() {
-                match Activation::enter()
-                    .map_err(anyhow::Error::from)
-                    .and_then(|activation| ChezEngine::new(&activation))
-                {
-                    Ok(engine) => SPARES
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .push(engine),
-                    Err(error) => {
-                        // Each session's own start reports the same failure.
-                        tracing::error!("a spare Chez engine could not be built: {error:#}");
-                        REFILLING.store(false, Ordering::SeqCst);
-                        return;
-                    }
-                }
-            }
-            REFILLING.store(false, Ordering::SeqCst);
-            // A session that took an engine after the last check found this
-            // thread still marked as running: its refill is started here.
-            if spares() < crate::kernel::scheme::spare_goal() {
-                prewarm();
-            }
-        });
-    if spawned.is_err() {
-        REFILLING.store(false, Ordering::SeqCst);
-    }
+    SPARES.refill(crate::kernel::scheme::spare_goal, build_spare);
 }
 
-/// Start a session's Chez kernel: its thread takes the spare engine (or
-/// builds one), runs `build` on it, and then serves the session's cells.
-/// The thread runs in the calling session's scope and runtime.
+/// Start a session's Chez kernel: its thread takes the spare engine (the
+/// one being built when no other session waits for it, or else builds its
+/// own), runs `build` on it, and then serves the session's cells. The
+/// thread runs in the calling session's scope and runtime. A start that is
+/// dropped stops the thread's wait for a spare, and a spare it took unused
+/// goes back to the pool.
 ///
 /// # Errors
 ///
@@ -786,6 +777,8 @@ pub(in crate::kernel::scheme) async fn start<R: Send + 'static>(
     let (ready, readied) = tokio::sync::oneshot::channel();
     let defined = Arc::new(Mutex::new(Vec::new()));
     let busy = Arc::new(AtomicBool::new(false));
+    let abandoned = Abandoned::default();
+    let stopped = Arc::clone(&abandoned.0);
     let scope = pa_types::session_scope::current();
     let runtime = tokio::runtime::Handle::current();
     let thread = std::thread::Builder::new()
@@ -797,9 +790,15 @@ pub(in crate::kernel::scheme) async fn start<R: Send + 'static>(
             let _scope = pa_types::session_scope::enter(scope);
             let _runtime = runtime.enter();
             let started = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let activation = Activation::enter()?;
-                let spare = SPARES.lock().unwrap_or_else(PoisonError::into_inner).pop();
+                let spare = SPARES.take(&stopped);
+                if ready.is_closed() {
+                    if let Some(spare) = spare {
+                        SPARES.give_back(spare);
+                    }
+                    return Err(anyhow!("the Chez kernel's start was dropped"));
+                }
                 crate::kernel::scheme::FIRST_TAKEN.store(true, Ordering::SeqCst);
+                let activation = Activation::enter()?;
                 let mut engine = spare.map_or_else(|| ChezEngine::new(&activation), Ok)?;
                 let done = build(&mut engine)?;
                 engine.own = engine.defined();

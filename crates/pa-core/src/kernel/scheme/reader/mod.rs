@@ -1,13 +1,13 @@
-//! A reader of Steel's surface syntax, independent of the engine that runs
-//! what it reads.
+//! The reader of the dialect cells speak: Steel's surface syntax,
+//! independent of the engine that runs what it reads.
 //!
 //! [`read`] turns source text into datums, each with the byte span of its
 //! text ([`Span::line_column`] gives its line and column), and accepts and
-//! refuses exactly what Steel's own reader (`steel-parser` 0.8.3, the
-//! version the vendored `steel-core` builds on) does, with the same
-//! messages: the same tokens (lexer.rs), numbers (number.rs) and list
+//! refuses exactly what Steel's own reader (`steel-parser` 0.8.3) did, with
+//! the same messages (`tests.rs` holds it to what Steel's reader read, as
+//! recorded in `steels_reads.jsonl`): the same tokens (lexer.rs), numbers (number.rs) and list
 //! structure, datum comments, dots and doc comments (parser.rs). Where Steel
-//! reads oddly, it reads the same way; lexer.rs lists those quirks.
+//! read oddly, it reads the same way; lexer.rs lists those quirks.
 //!
 //! What it does not do is Steel's lowering: turning a list headed by
 //! `define`, `lambda` or `if` into a special form, and the errors that can
@@ -30,7 +30,6 @@ use std::fmt;
 
 pub(crate) use datum::{Datum, DatumKind, ReadAs, Span, SyntaxWord};
 // Read by the Chez front end only (`kernel::scheme::chez`).
-#[cfg(feature = "chez")]
 pub(crate) use datum::Prefix;
 pub(crate) use parser::read;
 

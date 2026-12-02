@@ -117,11 +117,17 @@ impl pa_shell::Children for Programs {
 impl Programs {
     /// Whether anything of program `pid` still runs.
     fn alive(pid: u32) -> bool {
+        // macOS refuses a probe of a group whose members are all zombies
+        // with `EPERM`, as a killed program is until it is reaped: there
+        // the group leader's own state answers, a zombie counting as ended.
         #[cfg(unix)]
-        return !matches!(
-            platform::process::process_group_exists(pid as i32),
-            Ok(false)
-        );
+        return match platform::process::process_group_exists(pid as i32) {
+            Ok(exists) => exists,
+            Err(error) if error.raw_os_error() == Some(libc::EPERM) => {
+                pa_types::platform::process::is_process_alive(pid).unwrap_or(true)
+            }
+            Err(_) => true,
+        };
         #[cfg(not(unix))]
         return pa_types::platform::process::is_process_alive(pid).unwrap_or(true);
     }

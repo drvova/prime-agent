@@ -3,7 +3,7 @@
 ;; The front end lowers what has to be seen whole (src/kernel/scheme/chez/translate.rs):
 ;; `define` and `lambda` with keyword and optional arguments into a rest list read by the
 ;; `%plist-*` procedures below, exactly as Steel's expander does
-;; (vendor/steel-core/src/parser/expand_visitor.rs), and `set!` into `%set!`. The rest are
+;; (steel-core 0.8.3 src/parser/expand_visitor.rs), and `set!` into `%set!`. The rest are
 ;; Steel forms and values defined here: `void`, `values`, `define-values`, `struct`.
 
 ;; Steel's void is a value; `(void)` applies a non-procedure.
@@ -38,7 +38,7 @@
              (set! %define-values-list expr)
              (define name (list-ref %define-values-list index)) ...))])))
 
-;; The lowered keyword and optional arguments (vendor/steel-core/src/primitives/lists.rs). A
+;; The lowered keyword and optional arguments (steel-core 0.8.3 src/primitives/lists.rs). A
 ;; function's rest list holds its arguments after its plain ones; a keyword (a symbol whose
 ;; name starts with `#:`) takes the value after it.
 (define (%keyword? value)
@@ -111,7 +111,7 @@
 (define (%optional-arity-error function)
   (%steel-raise 'Generic (string-append " Optional args - arity mismatch: " function)))
 
-;; Steel's structs (vendor/steel-core/src/scheme/kernel.scm `struct-impl`).
+;; Steel's structs (steel-core 0.8.3 src/scheme/kernel.scm `struct-impl`).
 ;; `(struct name (field ...) option ...)` defines the constructor `name`, the predicate
 ;; `name?`, an accessor `name-field` per field and, with `#:mutable`, a setter
 ;; `set-name-field!` per field. An instance prints as `(name)`, or with `#:transparent` as

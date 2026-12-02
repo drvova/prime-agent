@@ -1,5 +1,5 @@
-;; ports.ss: Steel's ports over strings and bytevectors (vendor/steel-core/src/primitives/
-;; ports.rs, vendor/steel-core/src/scheme/modules/ports.scm), on Chez's in-memory ports. File
+;; ports.ss: Steel's ports over strings and bytevectors (steel-core 0.8.3 src/primitives/
+;; ports.rs, steel-core 0.8.3 src/scheme/modules/ports.scm), on Chez's in-memory ports. File
 ;; ports stay closed: no builtin here opens anything but a string or a bytevector.
 ;;
 ;; A port prints as Steel names it: `#<input-port:string>`, `#<output-port:string>`, a

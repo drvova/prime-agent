@@ -693,15 +693,13 @@ pub(super) fn register(
 mod tests {
     use super::super::worktree::tests::evaluate;
     use super::*;
-    use crate::kernel::scheme::engine::on_each_engine;
-    use crate::kernel::scheme::{SchemeEngine, SchemeKernelOptions, SchemeKernelProvisioner};
+    use crate::kernel::scheme::{SchemeKernelOptions, SchemeKernelProvisioner};
     use crate::kernel::shared::HostRequestHandlers;
     use crate::tools::kernel_cell::{KernelExecuteOptions, KernelExecutor, KernelProvisioner};
 
     /// A kernel for the saved session `s1` under `root`.
-    async fn kernel_under(engine: SchemeEngine, root: &Path) -> Box<dyn KernelExecutor> {
+    async fn kernel_under(root: &Path) -> Box<dyn KernelExecutor> {
         SchemeKernelProvisioner::with_options(SchemeKernelOptions {
-            engine,
             cwd: root.to_path_buf(),
             agent_dir: Some(root.join("agent")),
             artifact_dir: Some(root.join("sessions").join("s1")),
@@ -743,17 +741,17 @@ mod tests {
   "refinements": []
 }"#;
 
-    on_each_engine! {
     /// `harness-put` is an upsert: an entry the Python kernel wrote is
     /// updated in place (its omitted fields kept), new entries land in the
     /// store their scope names, and the file stays the one `/refine`'s
     /// loader reads.
-    async fn entries_are_written_to_the_store_the_other_writers_share(engine) {
+    #[tokio::test(flavor = "multi_thread")]
+    async fn entries_are_written_to_the_store_the_other_writers_share() {
         let dir = tempfile::tempdir().unwrap();
         let global = dir.path().join("agent").join("harness");
         std::fs::create_dir_all(&global).unwrap();
         std::fs::write(get_harness_state_path(&global), PYTHON_WRITTEN).unwrap();
-        let kernel = kernel_under(engine, dir.path()).await;
+        let kernel = kernel_under(dir.path()).await;
         let seen = |expression: &str| {
             format!(
                 "(let ([entry {expression}]) (map (lambda (field) (hash-ref entry field)) '(id kind path scope source version created_at)))"
@@ -842,22 +840,20 @@ mod tests {
             )
         );
     }
-    }
 
-    on_each_engine! {
     /// A write that would break the store or its contract is refused with
     /// the entry and the reason, and leaves the file as it was.
-    async fn invalid_writes_are_refused_and_change_nothing(engine) {
+    #[tokio::test(flavor = "multi_thread")]
+    async fn invalid_writes_are_refused_and_change_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let global = dir.path().join("agent").join("harness");
         std::fs::create_dir_all(&global).unwrap();
         std::fs::write(get_harness_state_path(&global), PYTHON_WRITTEN).unwrap();
-        let kernel = kernel_under(engine, dir.path()).await;
-        let unsaved =
-            SchemeKernelProvisioner::new_on(engine, HostRequestHandlers::new(), dir.path())
-                .ensure(None, None)
-                .await
-                .unwrap();
+        let kernel = kernel_under(dir.path()).await;
+        let unsaved = SchemeKernelProvisioner::new(HostRequestHandlers::new(), dir.path())
+            .ensure(None, None)
+            .await
+            .unwrap();
         let mut refused = Vec::new();
         for expression in [
             r#"(harness-put "memory" "title" (list "not" "text") #:global #t)"#,
@@ -893,14 +889,13 @@ mod tests {
             )
         );
     }
-    }
 
-    on_each_engine! {
     /// Search ranks by the query's words (a rare word outweighs a common
     /// one, punctuation is no word), and the overview lists what is stored.
-    async fn entries_are_searched_by_term_overlap_and_summarized(engine) {
+    #[tokio::test(flavor = "multi_thread")]
+    async fn entries_are_searched_by_term_overlap_and_summarized() {
         let dir = tempfile::tempdir().unwrap();
-        let kernel = kernel_under(engine, dir.path()).await;
+        let kernel = kernel_under(dir.path()).await;
         let mut returned = Vec::new();
         for expression in [
             r#"(begin
@@ -954,14 +949,13 @@ mod tests {
             )
         );
     }
-    }
 
-    on_each_engine! {
     /// `harness-put "refinement"` records the pass `refine-record` recorded,
     /// and refuses an entry's options for it and its options for an entry.
-    async fn a_refinement_put_records_what_refine_record_recorded(engine) {
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_refinement_put_records_what_refine_record_recorded() {
         let dir = tempfile::tempdir().unwrap();
-        let kernel = kernel_under(engine, dir.path()).await;
+        let kernel = kernel_under(dir.path()).await;
         // The alias prints its notice, so its record is read back by name.
         kernel
             .execute(
@@ -1011,6 +1005,5 @@ mod tests {
                 Err(r#"Error: Generic: harness-put: #:trigger, #:changes, #:evidence and #:outcome record a refinement; pass the kind "refinement""#.to_string()),
             ]
         );
-    }
     }
 }

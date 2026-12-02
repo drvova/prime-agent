@@ -94,7 +94,7 @@ impl SchemeKernelProvisioner {
     #[must_use]
     pub fn defined_names(&self) -> Option<Vec<String>> {
         let session = self.state.session.try_lock().ok()?.clone()?;
-        session.backend.defined_names()
+        session.kernel.defined_names()
     }
 
     /// The session's live background jobs: shell commands whose completion

@@ -1,5 +1,5 @@
-;; print.ss: Steel's printer (vendor/steel-core/src/rvals/cycles.rs and
-;; vendor/steel-core/src/scheme/print.scm), as text.
+;; print.ss: Steel's printer (steel-core 0.8.3 src/rvals/cycles.rs and
+;; steel-core 0.8.3 src/scheme/print.scm), as text.
 ;;
 ;; `(%print value mode)` is the text of `value` in one of three modes:
 ;;

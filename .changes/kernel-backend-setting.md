@@ -1,1 +1,0 @@
-- Added the `kernelBackend` global setting, `"steel"` (the default) or `"chez"`, which chooses the engine the Scheme kernel runs on; Chez ships in the Linux (x86_64 and arm64) and Windows builds, and on macOS the setting runs on Steel and says so once.

@@ -49,7 +49,7 @@ use anyhow::{anyhow, bail};
 use serde_json::{json, Value};
 
 use super::engine::{Arity, Interrupter, KernelEngine, Reply, Shape, Stream};
-use super::{native, SessionEngine, SessionEnvironment};
+use super::{SessionEngine, SessionEnvironment};
 use crate::kernel::shared::{
     parse_sent_agent_message, BackgroundCellFact, CellWaitFact, HostRequestHandlers,
     HostRequestPayload, KernelBashCommands, KernelCommandFailure, KernelDiffDisplay,
@@ -193,9 +193,6 @@ struct Cell {
     /// What the cell prints, for the call's stream, in pieces of whole characters.
     stream: tokio::sync::mpsc::UnboundedSender<(Stream, String)>,
     state: Mutex<CellState>,
-    /// The thread the cell runs on, set before the cell is on the engine: an
-    /// interrupt wakes it ([`Interrupter::interrupt`]).
-    thread: std::sync::OnceLock<std::thread::Thread>,
     /// Set when the cell was reported as not leaving the engine
     /// ([`StuckCellSink`]): its session's end does not wait for it.
     stuck: AtomicBool,
@@ -592,6 +589,63 @@ impl Cells {
     }
 }
 
+/// How [`written`] prints a value: as a cell's result shows it, or as a
+/// hash's key or value inside it, where a list is quoted.
+#[derive(Clone, Copy)]
+enum PrintMode {
+    Write,
+    Debug,
+}
+
+/// A control form's answer as the cell's result shows it, without the
+/// engine (which a background cell holds): the value [`Shape::Tool`] makes
+/// of it, written as the dialect's printer writes it (`chez/prelude/print.ss`
+/// and `hash.ss`): `#true`, a list as `(a b)`, a hash as `#<hashmap {...}>`
+/// with an entry per line and each key a kebab-case symbol.
+fn written(value: &Value, printed: PrintMode) -> String {
+    match value {
+        Value::Null | Value::Bool(false) => "#false".to_string(),
+        Value::Bool(true) => "#true".to_string(),
+        // Rust's `{:?}` of a float is the dialect's: the shortest digits,
+        // `.0` on a whole number, an exponent outside 1e-4..1e16.
+        Value::Number(number) => number.as_i64().map_or_else(
+            || format!("{:?}", number.as_f64().unwrap_or(0.0)),
+            |whole| whole.to_string(),
+        ),
+        // The dialect writes a string with Rust's escapes.
+        Value::String(text) => format!("{text:?}"),
+        Value::Array(items) => {
+            let items: Vec<String> = items
+                .iter()
+                .map(|item| written(item, PrintMode::Write))
+                .collect();
+            let list = format!("({})", items.join(" "));
+            match printed {
+                PrintMode::Write => list,
+                PrintMode::Debug => format!("'{list}"),
+            }
+        }
+        Value::Object(fields) if fields.is_empty() => "#<hashmap {}>".to_string(),
+        Value::Object(fields) => {
+            let mut text = String::from("#<hashmap {\n");
+            for (key, value) in fields {
+                let mut name = String::with_capacity(key.len() + 2);
+                for letter in key.chars() {
+                    if letter.is_ascii_uppercase() {
+                        name.push('-');
+                    }
+                    name.push(letter.to_ascii_lowercase());
+                }
+                // An entry's lines are nested one indentation deeper.
+                let entry = format!("'{name}: {}", written(value, PrintMode::Debug));
+                let _ = writeln!(text, "    {},", entry.replace('\n', "\n    "));
+            }
+            text.push_str("}>");
+            text
+        }
+    }
+}
+
 /// Interrupt the engine if `cell` is the one on it; whether it was. Under the
 /// lock the cell's end takes to clear the interrupt: none is raised for a
 /// cell that has left the engine, where it would stop the next one.
@@ -601,14 +655,13 @@ fn interrupt_on_engine(
     cell: &CellHandle,
 ) -> bool {
     let running = running.lock().unwrap_or_else(PoisonError::into_inner);
-    let thread = running
+    let on_engine = running
         .as_ref()
-        .filter(|running| Arc::ptr_eq(&running.0, &cell.0))
-        .and_then(|running| running.0.thread.get());
-    if let Some(thread) = thread {
-        interrupter.interrupt(thread);
+        .is_some_and(|running| Arc::ptr_eq(&running.0, &cell.0));
+    if on_engine {
+        interrupter.interrupt();
     }
-    thread.is_some()
+    on_engine
 }
 
 impl Cells {
@@ -644,9 +697,8 @@ impl Cells {
             move || interrupt_on_engine(&running, &interrupter, &cell)
         };
         if raise() {
-            // Steel resumes its threads after a collection, which drops an
-            // interrupt still pending: it is raised again until the cell has
-            // left the engine.
+            // Raised again until the cell has left the engine: the loop is
+            // also what reports a cell that does not leave.
             // The interrupt stops Scheme code and every host function that
             // watches the cell's signal. One that does not can only be
             // reported: the session's host decides what to do with a thread
@@ -732,7 +784,7 @@ impl Cells {
                 let until = Instant::now() + END_WATCH;
                 while Instant::now() < until {
                     std::thread::sleep(Duration::from_millis(20));
-                    // Steel drops a pending interrupt after a collection.
+                    // Raised again until the cell has left the engine.
                     if !interrupt_on_engine(&cells.running, &cells.interrupter, &cell) {
                         return;
                     }
@@ -1094,7 +1146,7 @@ pub(super) async fn execute(
             };
             return Ok(match answer {
                 Ok(answer) => ExecuteResult {
-                    result: Some(native::scheme_value(answer).to_string()),
+                    result: Some(written(&answer, PrintMode::Write)),
                     duration_ms: elapsed(),
                     ..ExecuteResult::default()
                 },
@@ -1150,7 +1202,6 @@ pub(super) async fn execute(
         session: Arc::clone(&cells.session),
         stream,
         state: Mutex::new(CellState::default()),
-        thread: std::sync::OnceLock::new(),
         stuck: AtomicBool::new(false),
         hold: Mutex::new(Hold::default()),
         hold_changed: tokio::sync::Notify::new(),
@@ -1168,8 +1219,6 @@ pub(super) async fn execute(
             let _runtime = running.cells.runtime.enter();
             let cells = &running.cells;
             *running.cell.lock().unwrap_or_else(PoisonError::into_inner) = run.signal();
-            // Set once, here: a cell has one thread.
-            let _ = run.0.thread.set(std::thread::current());
             *cells.running.lock().unwrap_or_else(PoisonError::into_inner) = Some(run.clone());
             CURRENT.with(|current| *current.borrow_mut() = Some(run.clone()));
             // Only a cell without a window is stopped at its limit: a command it
@@ -1219,10 +1268,7 @@ pub(super) async fn execute(
             running.skills.load_if_reloaded(engine);
             outcome
         };
-        session
-            .backend
-            .run_cells(on_cell_thread)
-            .unwrap_or_else(Err)
+        session.kernel.run(on_cell_thread).unwrap_or_else(Err)
     });
 
     let report = |(stream, text): (Stream, String)| {

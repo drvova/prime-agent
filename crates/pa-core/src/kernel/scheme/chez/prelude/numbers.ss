@@ -1,4 +1,4 @@
-;; numbers.ss: Steel's numeric builtins (vendor/steel-core/src/primitives/numbers.rs).
+;; numbers.ss: Steel's numeric builtins (steel-core 0.8.3 src/primitives/numbers.rs).
 ;;
 ;; Chez's numeric tower is Steel's (fixnums and bignums, exact rationals, flonums, complex
 ;; numbers), so most builtins are Chez's with Steel's checks and error texts in front. Steel

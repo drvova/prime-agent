@@ -1,24 +1,7 @@
-//! The `kernel-bench` command's choices: the engines and scenarios of
-//! pa-core's in-process kernel benchmarks (`kernel::scheme::bench`).
+//! The `kernel-bench` command's choices: the scenarios of pa-core's
+//! in-process kernel benchmarks (`kernel::scheme::bench`).
 
 use pa_core::kernel::scheme::bench;
-use pa_core::kernel::scheme::SchemeEngine;
-
-/// An engine the benchmarks run on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
-pub enum Engine {
-    Steel,
-    Chez,
-}
-
-impl From<Engine> for SchemeEngine {
-    fn from(engine: Engine) -> Self {
-        match engine {
-            Engine::Steel => SchemeEngine::Steel,
-            Engine::Chez => SchemeEngine::Chez,
-        }
-    }
-}
 
 /// A kernel benchmark.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
@@ -50,11 +33,10 @@ mod tests {
 
     use super::*;
 
-    /// Every scenario yields its series on each engine, each with samples.
+    /// Every scenario yields its series, each with samples.
     #[test]
-    fn every_scenario_measures_each_engine() {
+    fn every_scenario_measures_the_kernel() {
         let options = bench::Options {
-            engines: vec![SchemeEngine::Steel, SchemeEngine::Chez],
             scenarios: vec![
                 bench::Scenario::FirstEval,
                 bench::Scenario::WarmFirstEval,
@@ -66,12 +48,12 @@ mod tests {
             window: Duration::from_millis(200),
             retained_cells: 1000,
         };
-        let measured: Vec<(SchemeEngine, bench::Scenario, String, bool)> = bench::run(&options)
+        let measured: Vec<(bench::Scenario, String, bool)> = bench::run(&options)
             .unwrap()
             .into_iter()
             .map(|series| {
                 let measure = series.measure.split(' ').next().unwrap().to_string();
-                (series.engine, series.scenario, measure, series.samples > 0)
+                (series.scenario, measure, series.samples > 0)
             })
             .collect();
         let mut expected = Vec::new();
@@ -90,10 +72,8 @@ mod tests {
                 &["quiet-cell-alone", "quiet-cell-beside-allocator"][..],
             ),
         ] {
-            for engine in [SchemeEngine::Steel, SchemeEngine::Chez] {
-                for measure in measures {
-                    expected.push((engine, scenario, (*measure).to_string(), true));
-                }
+            for measure in measures {
+                expected.push((scenario, (*measure).to_string(), true));
             }
         }
         assert_eq!(measured, expected);

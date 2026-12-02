@@ -163,15 +163,16 @@ package:
 catalog-assets-gates:
 	python3 scripts/release/test_catalog_assets.py
 
-# The kernel's differential harness over real cells: every `eval` cell of the
-# sessions at SESSIONS (JSONL files, directories of them, or an agent.db) run
-# on Steel and on Chez, with the report printed (crates/pa-perf/src/kernel_cells.rs).
-# OUT=<path> writes the JSON report there instead of printing it.
+# The kernel's differential corpus: every corpus cell replayed on the kernel
+# and compared with its recorded result (Steel's, the dialect's reference), with
+# the report printed; it fails under the match-rate floor of every cell
+# (crates/pa-core/src/kernel/scheme/diff/). BLESS=1 first rewrites the record
+# (diff/corpus/expected.jsonl) from the kernel's results, keeping Steel's for
+# the accepted divergences: review the record's diff before committing it.
 kernel-diff:
-	@test -n "$(SESSIONS)" || { echo "usage: make kernel-diff SESSIONS=<path> [OUT=<report.json>]"; exit 2; }
-	cargo run --locked -p pa-perf --bin pa-perf -- kernel-cells --sessions $(SESSIONS) $(if $(OUT),--out $(OUT),)
+	$(if $(filter 1,$(BLESS)),PA_KERNEL_DIFF_BLESS=1,) cargo test --locked -p pa-core --lib -- kernel::scheme::diff::tests::the_kernel_gives_the_corpus_recorded_results --exact --nocapture
 
-# The session kernel measured in process on Steel and on Chez
+# The session kernel measured in process
 # (crates/pa-core/src/kernel/scheme/bench.rs): first cells with and without
 # a spare engine, compute-heavy cells, and quiet sessions' cell latency beside
 # a session that allocates. ARGS passes options (`pa-perf kernel-bench --help`).

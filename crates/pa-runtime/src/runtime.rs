@@ -183,16 +183,10 @@ impl<B: SessionBuilder> Runtime<B> {
         let log = tokio::task::spawn_blocking(move || {
             pa_log::Log::open(database, pa_log::DEFAULT_EVENT_RETENTION)
         });
-        // Of the engine the global settings select, read on the blocking
-        // pool: nothing of the boot waits on the settings file or a build.
+        // Started from the blocking pool: nothing of the boot waits on a build.
         let spare_kernels = options.spare_kernels;
-        let settings_dir = agent_dir.to_path_buf();
         drop(tokio::task::spawn_blocking(move || {
-            let settings = pa_core::settings::SettingsManager::create(&settings_dir, &settings_dir);
-            pa_core::kernel::keep_spare_scheme_kernels(
-                spare_kernels,
-                pa_core::kernel::scheme::SchemeEngine::from_settings(&settings),
-            );
+            pa_core::kernel::keep_spare_scheme_kernels(spare_kernels);
         }));
         // The sessions' events wait in the outbox until the bus is up.
         let (outbox, outgoing) = Outbox::channel();
