@@ -274,6 +274,8 @@ impl SessionUi {
             pressed_click: None,
             click_adoption_emitted: false,
             image_viewer_opens: 0,
+            toolbar_picker: None,
+            toolbar_picker_counts: crate::interactive::ToolbarPickerCounts::default(),
             todo_question_counts: crate::interactive::TodoQuestionCounts::default(),
             block_toggles: crate::interactive::BlockToggleCounts::default(),
         };

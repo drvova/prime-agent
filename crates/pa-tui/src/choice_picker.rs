@@ -42,11 +42,33 @@ impl ChoicePicker {
     /// as the secondary filter field), the current level checked.
     #[must_use]
     pub fn effort(levels: &[String], current: Option<&str>) -> Self {
-        let rows = levels
+        use crate::effort_picker::{standard_levels, UNLISTED_DESCRIPTION, UNLISTED_KEY_PREFIX};
+        let mut rows: Vec<(String, String, &str)> = levels
             .iter()
             .map(|level| (level.clone(), level.clone(), level_description(level)))
             .collect();
-        Self::new(ChoicePurpose::Effort, rows, current)
+        // The standard levels the model does not list follow its own (`/effort`'s module
+        // documentation): each applies as asked.
+        rows.extend(
+            standard_levels()
+                .filter(|level| !levels.iter().any(|listed| listed == level))
+                .map(|level| {
+                    (
+                        format!("{UNLISTED_KEY_PREFIX}{level}"),
+                        level.to_string(),
+                        UNLISTED_DESCRIPTION,
+                    )
+                }),
+        );
+        // A level applied unlisted is the current one under its unlisted key.
+        let current_key = current.map(|current| {
+            if levels.iter().any(|listed| listed == current) {
+                current.to_string()
+            } else {
+                format!("{UNLISTED_KEY_PREFIX}{current}")
+            }
+        });
+        Self::new(ChoicePurpose::Effort, rows, current_key.as_deref())
     }
 
     fn new(
@@ -201,5 +223,38 @@ mod tests {
         let text = frame_text(&ChoicePicker::effort(&levels(), None));
         assert!(text.iter().any(|row| row.contains("Effort")));
         assert!(text.iter().any(|row| row.contains("Moderate reasoning")));
+    }
+
+    /// The model's own levels come first; the standard ones it does not list follow, each
+    /// applying under its unlisted key.
+    #[test]
+    fn the_unlisted_levels_follow_the_models_own() {
+        let mut picker = ChoicePicker::effort(&levels(), Some("high"));
+        let rows: Vec<String> = frame_text(&picker)
+            .iter()
+            .filter(|row| row.contains('('))
+            .map(|row| row.split_whitespace().collect::<Vec<_>>().join(" "))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                "( ) off No reasoning",
+                "( ) low Light reasoning",
+                "( ) medium Moderate reasoning",
+                "\u{203a} (\u{2022}) high Deep reasoning",
+                "( ) minimal Not listed for this model; sent as asked",
+                "( ) xhigh Not listed for this model; sent as asked",
+                "( ) max Not listed for this model; sent as asked",
+            ]
+        );
+        picker.handle_key("down", &kb());
+        picker.handle_key("down", &kb());
+        assert_eq!(
+            picker.handle_key("enter", &kb()),
+            ChoicePickerAction::Apply {
+                purpose: ChoicePurpose::Effort,
+                key: "unlisted:xhigh".to_string()
+            }
+        );
     }
 }

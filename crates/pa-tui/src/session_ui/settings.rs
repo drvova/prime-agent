@@ -615,7 +615,8 @@ impl SessionUi {
                 )?;
             }
             "thinking" => {
-                self.apply_thinking_level(value, view).await;
+                self.apply_thinking_level(value, crate::effort_picker::EffortRequest::Listed, view)
+                    .await;
             }
             "theme" => {
                 if let Some(settings) = &self.client_settings {

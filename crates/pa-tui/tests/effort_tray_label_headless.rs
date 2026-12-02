@@ -109,9 +109,17 @@ impl MockSupervisor {
                         write_json(writer, &self.state_data(id, kind));
                     }
                 }
+                // The daemon's clamp: a level the model does not list lands on its strongest one,
+                // unless the request asks for it unlisted.
                 "set_thinking_level" => {
                     if let Some(level) = command.get("level").and_then(Value::as_str) {
-                        self.session.level = level.to_string();
+                        let listed = self.session.levels.iter().any(|known| known == level);
+                        let unlisted = command.get("unlisted") == Some(&Value::Bool(true));
+                        self.session.level = if listed || unlisted {
+                            level.to_string()
+                        } else {
+                            self.session.levels.last().cloned().unwrap_or_default()
+                        };
                     }
                     state_reads_fail = self.session.fail_state_after_switch;
                     write_json(
@@ -228,7 +236,19 @@ impl MockSupervisor {
     }
 }
 
+/// Mouse tracking is process-global state that each headless run turns on as it starts and off
+/// as it ends, so this file's runs serialize (as `dock_click_headless`'s do): a parallel run's
+/// teardown would turn tracking off under another's click.
+static RUN_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn serialized() -> std::sync::MutexGuard<'static, ()> {
+    RUN_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 fn run_plan(session: MockSession, steps: Vec<HeadlessStep>) -> Vec<String> {
+    let _serialized = serialized();
     let outcome = run_headless(
         HeadlessPlan {
             steps,
@@ -360,6 +380,7 @@ fn menu_frame(typed: &str, needle: &str) -> Vec<String> {
     ];
     let mut session = reasoning_session();
     session.catalog = vec![reasoning_catalog_entry()];
+    let _serialized = serialized();
     let outcome = run_headless(
         HeadlessPlan {
             steps,
@@ -499,4 +520,136 @@ fn shift_tab_without_reasoning_says_the_model_cannot_think() {
         "the null answer leaves the unsupported note:\n{all}"
     );
     assert!(!all.contains("gpt-4o-mini:"), "the tray stays bare:\n{all}");
+}
+
+/// The SGR left press and release a terminal sends for a click at the 1-based cell.
+fn click(col: usize, row: usize) -> [HeadlessStep; 2] {
+    [
+        HeadlessStep::Mouse(format!("\x1b[<0;{col};{row}M")),
+        HeadlessStep::Mouse(format!("\x1b[<0;{col};{row}m")),
+    ]
+}
+
+/// The tray row's 1-based cell of `needle`'s first character in a frame (the tray's cells are
+/// one wide before the label).
+fn tray_cell(frame: &str, needle: &str) -> (usize, usize) {
+    let rows: Vec<&str> = frame.split('\n').collect();
+    let row = rows
+        .iter()
+        .rposition(|row| row.contains(needle))
+        .unwrap_or_else(|| panic!("no row shows {needle:?}:\n{frame}"));
+    let byte = rows[row].find(needle).expect("the needle's row");
+    let col: usize = rows[row][..byte]
+        .chars()
+        .map(pa_tui::width::char_width)
+        .sum();
+    (col + 1, row + 1)
+}
+
+/// Run the reasoning session with the catalog seeded.
+fn run_seeded(steps: Vec<HeadlessStep>) -> Vec<String> {
+    let mut session = reasoning_session();
+    session.catalog = vec![reasoning_catalog_entry()];
+    run_headless(
+        HeadlessPlan {
+            steps,
+            width: 100,
+            height: 30,
+        },
+        |socket| InteractiveOptions {
+            model_catalog: vec![
+                serde_json::from_value(reasoning_catalog_entry()).expect("catalog model")
+            ],
+            ..options(socket)
+        },
+        |socket| {
+            let supervisor = session.bind(socket);
+            move || supervisor.serve()
+        },
+    )
+    .frames
+}
+
+/// Click `offset` cells into the tray's `needle` (located by a probe run of the same session),
+/// then run `after`.
+fn run_clicked(needle: &str, offset: usize, after: Vec<HeadlessStep>) -> Vec<String> {
+    let _serialized = serialized();
+    let opened = vec![HeadlessStep::WaitRender {
+        needle: "glm-5.3:medium".to_string(),
+        timeout_ms: 30_000,
+    }];
+    let probe = run_seeded(opened.clone());
+    let (col, row) = tray_cell(probe.last().expect("a frame"), needle);
+    let mut steps = opened;
+    steps.extend(click(col + offset, row));
+    steps.extend(after);
+    run_seeded(steps)
+}
+
+/// A click on the tray's model id opens the model picker over the catalog.
+#[test]
+fn a_click_on_the_tray_model_opens_the_model_picker() {
+    let frames = run_clicked(
+        "glm-5.3:medium",
+        1,
+        vec![HeadlessStep::WaitRender {
+            needle: "GLM 5.3".to_string(),
+            timeout_ms: 30_000,
+        }],
+    );
+    let last = frames.last().expect("a frame after the click");
+    assert!(
+        last.contains("GLM 5.3"),
+        "the click opened the model picker:\n{last}"
+    );
+}
+
+/// A click on the tray's thinking level opens the effort picker: the model's levels, then the
+/// standard ones it does not list; picking an unlisted one applies it as asked (the mock clamps
+/// it to `high` without the request's `unlisted`).
+#[test]
+fn a_click_on_the_tray_level_opens_the_effort_picker_and_applies_an_unlisted_level() {
+    let mut after = vec![HeadlessStep::WaitRender {
+        needle: "Not listed for this model".to_string(),
+        timeout_ms: 30_000,
+    }];
+    after.extend(
+        (0..3).map(|_| HeadlessStep::Key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE))),
+    );
+    after.push(HeadlessStep::Key(KeyEvent::new(
+        KeyCode::Enter,
+        KeyModifiers::NONE,
+    )));
+    after.push(HeadlessStep::WaitRender {
+        needle: "Thinking level: max".to_string(),
+        timeout_ms: 30_000,
+    });
+    after.push(HeadlessStep::WaitMs(200));
+    let frames = run_clicked(":medium", 1, after);
+    let picker = frames
+        .iter()
+        .find(|frame| frame.contains("Not listed for this model"))
+        .expect("the effort picker opened");
+    let rows: Vec<String> = picker
+        .lines()
+        .filter(|row| row.contains("( )") || row.contains("(\u{2022})"))
+        .map(|row| {
+            row.split_whitespace()
+                .find(|word| {
+                    ["off", "minimal", "low", "medium", "high", "xhigh", "max"].contains(word)
+                })
+                .unwrap_or_default()
+                .to_string()
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
+        "the model's levels, then the unlisted ones:\n{picker}"
+    );
+    let last = frames.last().expect("a frame after the pick");
+    assert!(
+        last.contains("glm-5.3:max"),
+        "the unlisted level applied as asked:\n{last}"
+    );
 }
