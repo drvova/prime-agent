@@ -22,7 +22,7 @@ Scheme functions (`namespaces.rs`), from what a connection lists and from the
 tool catalog it keeps per agent dir (`catalog.rs`, the agent state store's
 `McpToolCatalog`: tools' `name`, `description`, `inputSchema` and the
 configuration's SHA-256, never the configuration). Each tool call is reported
-by form on `mcp.called` (`kernel::mcp_calls`), counted into `agent mcp calls`. Tools (python_repl + internal rename/stdout), rendering rules, RLM kernel lifecycle (IPython spawn/execute/revive), skills loading, system prompt assembly, compaction, harness refinement, settings/config, package manager (npm/git/local source install/remove/list/update against settings), session manager (persist/resume). Autonomous mode
+by form on `mcp.called` (`kernel::mcp_calls`), as is each subscribed resource update queued for the model, counted into `agent mcp calls`. Tools (python_repl + internal rename/stdout), rendering rules, RLM kernel lifecycle (IPython spawn/execute/revive), skills loading, system prompt assembly, compaction, harness refinement, settings/config, package manager (npm/git/local source install/remove/list/update against settings), session manager (persist/resume). Autonomous mode
 (`autonomous`): runtime state with limit normalization, continuation and
 gate-failure texts, shell quality gates with retry windows and git
 worktree snapshotting, and the `AutonomousDriver` policy trait a turn

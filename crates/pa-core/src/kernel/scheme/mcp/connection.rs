@@ -10,7 +10,7 @@ use super::credentials::Settings;
 use super::http::HttpTransport;
 use super::stdio::StdioTransport;
 use super::transforms::{self, Transform};
-use super::{Failure, FailureKind, PROTOCOL_VERSION};
+use super::{Failure, FailureKind, OnNotice, PROTOCOL_VERSION};
 use crate::kernel::mcp_calls::McpResultForm;
 use crate::kernel::scheme::contracts::{undeclared, Spelling};
 
@@ -57,18 +57,52 @@ pub(super) struct Connection {
     /// The configuration's `resultTransforms`, applied to each call's result
     /// in order.
     transforms: Vec<Transform>,
+    /// Whether the server's `initialize` offered resource subscriptions.
+    subscribable: bool,
+}
+
+/// How a resource subscription changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Subscription {
+    Start,
+    End,
+}
+
+/// A listing's tools by name, each as `{name, description, inputSchema}`; a
+/// tool listed twice keeps its last description.
+fn described(listed: Vec<Value>) -> Map<String, Value> {
+    listed
+        .into_iter()
+        .filter_map(|mut tool| {
+            let name = tool.get("name")?.as_str()?.to_string();
+            let described = json!({
+                "name": name,
+                "description": tool.get("description").and_then(Value::as_str).unwrap_or_default(),
+                "inputSchema": tool
+                    .get_mut("inputSchema")
+                    .filter(|schema| schema.is_object())
+                    .map_or_else(|| json!({}), Value::take),
+            });
+            Some((name, described))
+        })
+        .collect()
 }
 
 impl Connection {
     /// Open `server` as `settings` describes: start or reach it, complete the
     /// handshake, and take its tool inventory, all within its startup
-    /// timeout. A stdio server that fails here is killed.
+    /// timeout. A stdio server that fails here is killed. `on_notice` hears
+    /// every notification the server sends.
     ///
     /// # Errors
     ///
     /// The configuration is malformed, or the server did not start, answer
     /// the handshake, or list its tools in time.
-    pub(super) async fn open(server: &str, settings: Settings) -> Result<Self, Failure> {
+    pub(super) async fn open(
+        server: &str,
+        settings: Settings,
+        on_notice: OnNotice,
+    ) -> Result<Self, Failure> {
         let millis = |name: &str, default: Duration| match settings.config.get(name) {
             None | Some(Value::Null) => Ok(default),
             Some(value) => value
@@ -90,8 +124,11 @@ impl Connection {
                 server,
                 &settings.config,
                 settings.bearer.as_deref(),
+                on_notice,
             )?),
-            Some("stdio") => Transport::Stdio(StdioTransport::start(server, &settings.config)?),
+            Some("stdio") => {
+                Transport::Stdio(StdioTransport::start(server, &settings.config, on_notice)?)
+            }
             Some(_) | None => {
                 return Err(Failure::new(
                     FailureKind::Invalid,
@@ -106,6 +143,7 @@ impl Connection {
             tools: Map::new(),
             call_timeout,
             transforms,
+            subscribable: false,
         };
         let handshake = async {
             let hello = connection
@@ -118,6 +156,8 @@ impl Connection {
                     }),
                 )
                 .await?;
+            connection.subscribable =
+                hello.pointer("/capabilities/resources/subscribe") == Some(&Value::Bool(true));
             match &connection.transport {
                 Transport::Stdio(stdio) => stdio.notify("notifications/initialized")?,
                 Transport::Http(http) => {
@@ -145,22 +185,7 @@ impl Connection {
                 if let Transport::Stdio(stdio) = transport {
                     stdio.started();
                 }
-                // A tool listed twice keeps its last description.
-                connection.tools = listed
-                    .into_iter()
-                    .filter_map(|mut tool| {
-                        let name = tool.get("name")?.as_str()?.to_string();
-                        let described = json!({
-                            "name": name,
-                            "description": tool.get("description").and_then(Value::as_str).unwrap_or_default(),
-                            "inputSchema": tool
-                                .get_mut("inputSchema")
-                                .filter(|schema| schema.is_object())
-                                .map_or_else(|| json!({}), Value::take),
-                        });
-                        Some((name, described))
-                    })
-                    .collect();
+                connection.tools = described(listed);
                 Ok(connection)
             }
             // Dropping the connection kills the server that failed to start.
@@ -177,6 +202,42 @@ impl Connection {
                 Transport::Stdio(stdio) => stdio.is_closed(),
                 Transport::Http(http) => http.is_closed(),
             }
+    }
+
+    /// List the server's tools again: it said they changed.
+    ///
+    /// # Errors
+    ///
+    /// The listing failed; the tools listed before stay.
+    pub(super) async fn relist(&mut self) -> Result<(), Failure> {
+        self.tools = described(self.list("tools/list", "tools").await?);
+        Ok(())
+    }
+
+    /// Start or end the subscription to updates of the resource at `uri`.
+    ///
+    /// # Errors
+    ///
+    /// The server offers no resource subscriptions, or the request failed.
+    pub(super) async fn subscription(
+        &self,
+        uri: &str,
+        change: Subscription,
+    ) -> Result<(), Failure> {
+        if !self.subscribable {
+            return Err(Failure::new(
+                FailureKind::Invalid,
+                format!(
+                    "MCP server '{}' offers no resource subscriptions",
+                    self.server
+                ),
+            ));
+        }
+        let method = match change {
+            Subscription::Start => "resources/subscribe",
+            Subscription::End => "resources/unsubscribe",
+        };
+        self.request(method, json!({ "uri": uri })).await.map(drop)
     }
 
     /// Whether the server's `enabledTools` / `disabledTools` let `tool` be
