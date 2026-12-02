@@ -46,6 +46,10 @@
 //!   `'start-line`, `'matched-by`, `'check`, `'text`.
 //! - `(fs-find #:glob pattern ...)` lists the paths matching a glob
 //!   (`"**/*.rs"`) instead of matching file names.
+//! - `fs-edit` and `fs-write` refuse a generated file (a lockfile, or a
+//!   generator's marker in its header: [`generated`]) unless the call passes
+//!   `#:force #t`, and an `'old`/`'new` edit of lines the kernel has not seen in
+//!   the file's current state gains a line saying so ([`seen_lines`]).
 
 use std::path::{Path, PathBuf};
 
@@ -61,6 +65,8 @@ use crate::kernel::shared::{HostRequestHandlers, HostRequestPayload, KernelDiffD
 use crate::symbol_index::{register_symbol_handler, SymbolIndex};
 use crate::tools::path_utils::resolve_to_cwd;
 use crate::tools::tool_definition::AbortSignal;
+use generated::Generated;
+use seen_lines::{Change, SeenLines, Stamp};
 
 /// The Scheme side of the file tools, defined in every session engine after
 /// the native tools' `%native`.
@@ -71,13 +77,18 @@ pub(super) const TOOLS: &str = r#"
                                   'max-references max-references)
                         'name name)))
 ;; `edits` is the patch, data rather than options: it stays a hash or a list.
-(define (fs-edit path edits [legacy-options #f] #:view [view void] #:on-stale [on-stale void])
+(define (fs-edit path edits [legacy-options #f]
+                 #:view [view void] #:on-stale [on-stale void] #:force [force void])
   (%native "fs-edit"
            (hash-insert (hash-insert (%tool-options "fs-edit" "path edits" legacy-options
-                                               'view view 'on-stale on-stale)
+                                               'view view 'on-stale on-stale 'force force)
                                      'path path)
                         'edits edits)))
-(define (fs-write path text) (%native "fs-write" (hash 'path path 'text text)))
+(define (fs-write path text #:force [force void])
+  (%native "fs-write"
+           (hash-insert (hash-insert (%tool-options "fs-write" "path text" #f 'force force)
+                                     'path path)
+                        'text text)))
 "#;
 
 /// The options a tool accepts besides `path`: each one's Scheme name and the
@@ -225,6 +236,8 @@ pub(super) struct Files {
     /// for each request the session registers none for.
     handlers: HostRequestHandlers,
     checks: EditChecks,
+    /// The lines this kernel has seen of each file in its current state.
+    seen: SeenLines,
 }
 
 impl Files {
@@ -265,7 +278,28 @@ impl Files {
             checks: EditChecks::new(runtime.clone(), session, state_dir),
             runtime,
             handlers,
+            seen: SeenLines::default(),
         }
+    }
+
+    /// Report one `edit.fact` outcome to the session's count, if it keeps
+    /// one: nothing waits for the count, and one the host refuses changes
+    /// nothing here.
+    fn count_edit(&self, outcome: &str) {
+        let Some(handler) = self
+            .handlers
+            .get(crate::kernel::edit_matches::EDIT_FACT_REQUEST_TYPE)
+        else {
+            return;
+        };
+        let counted = handler(HostRequestPayload {
+            data: json!({ "outcome": outcome }),
+        });
+        self.runtime.spawn(async move {
+            if let Err(error) = counted.await {
+                tracing::debug!("edit fact was refused: {error:#}");
+            }
+        });
     }
 
     /// Send one `fs.*` host request and wait for its reply, or for `cell` to
@@ -310,10 +344,22 @@ impl Files {
                 let payload = payload("fs-read", options, READ, "path", &self.cwd)?;
                 let file = PathBuf::from(payload["path"].as_str().unwrap_or_default());
                 let reply = self.request("fs.read", Value::Object(payload), cell)?;
+                let path = pa_types::platform::canonicalize(&file).unwrap_or(file);
+                if let (Some(stamp), Some(first), Some(last)) = (
+                    Stamp::of(&path),
+                    reply["start"].as_u64(),
+                    reply["end"].as_u64(),
+                ) {
+                    self.seen.read(
+                        &path,
+                        stamp,
+                        usize::try_from(first).unwrap_or(usize::MAX),
+                        usize::try_from(last).unwrap_or(usize::MAX),
+                    );
+                }
                 // The read rides the cell's result, as an edit's diff does:
                 // a compaction reads the session's latest files from them.
                 if let Some(kernel) = crate::kernel::scheme::cell::current() {
-                    let path = pa_types::platform::canonicalize(&file).unwrap_or(file);
                     kernel.record(crate::kernel::scheme::cell::CellRecord::FileRead {
                         path: path.to_string_lossy().into_owned(),
                     });
@@ -343,15 +389,58 @@ impl Files {
                 cell,
             ),
             "fs-symbol" => self.symbol(cell, options),
-            "fs-edit" if options["edits"].get("old").is_some() => self.replace(cell, options),
-            "fs-edit" => self.edit(cell, options),
-            "fs-write" => {
-                let payload = payload("fs-write", options, WRITE, "path", &self.cwd)?;
-                let file = PathBuf::from(payload["path"].as_str().unwrap_or_default());
-                let mut reply = self.request("fs.write", Value::Object(payload), cell)?;
-                show_rewrite(&mut reply, &file);
-                self.attach_check(&mut reply, &file, cell);
-                Ok(reply)
+            "fs-edit" | "fs-write" => {
+                // `force` is this layer's option: the edits below never see it.
+                let unforced;
+                let (options, force) = match options.get("force") {
+                    None => (options, false),
+                    Some(force) => {
+                        let force = force
+                            .as_bool()
+                            .ok_or_else(|| anyhow!("force must be #t or #f"))?;
+                        let mut fields = options.clone();
+                        if let Some(fields) = fields.as_object_mut() {
+                            fields.remove("force");
+                        }
+                        unforced = fields;
+                        (&unforced, force)
+                    }
+                };
+                if let Some(path) = options["path"].as_str().filter(|path| !path.is_empty()) {
+                    let file = resolve_to_cwd(path, &self.cwd.to_string_lossy());
+                    if let Some(generated) = Generated::of(Path::new(&file)) {
+                        if !force {
+                            self.count_edit("generated-refused");
+                            bail!("{}", generated.refusal(operation, path));
+                        }
+                        self.count_edit("forced");
+                    }
+                }
+                match operation {
+                    "fs-edit" if options["edits"].get("old").is_some() => {
+                        self.replace(cell, options)
+                    }
+                    "fs-edit" => self.edit(cell, options),
+                    _ => {
+                        let payload = payload("fs-write", options, WRITE, "path", &self.cwd)?;
+                        let file = PathBuf::from(payload["path"].as_str().unwrap_or_default());
+                        let mut reply = self.request("fs.write", Value::Object(payload), cell)?;
+                        let path = pa_types::platform::canonicalize(&file)
+                            .unwrap_or_else(|_| file.clone());
+                        if let (Some(stamp), Some(lines)) =
+                            (Stamp::of(&path), reply["totalLines"].as_u64())
+                        {
+                            self.seen.written(
+                                &path,
+                                stamp,
+                                usize::try_from(lines).unwrap_or(usize::MAX),
+                            );
+                        }
+                        show_rewrite(&mut reply, &file);
+                        self.attach_check(&mut reply, &file, cell);
+                        Ok(reply)
+                    }
+                }
             }
             unknown => Err(anyhow!("unknown file tool: {unknown}")),
         }
@@ -380,10 +469,14 @@ impl Files {
         wire.insert("path".to_string(), options["path"].clone());
         wire.insert("old-str".to_string(), edit["old"].clone());
         wire.insert("new-str".to_string(), edit["new"].clone());
+        let before = options["path"].as_str().and_then(|path| {
+            Stamp::of(Path::new(&resolve_to_cwd(
+                path,
+                &self.cwd.to_string_lossy(),
+            )))
+        });
         let replaced = edit_replace::replace(&self.cwd, &Value::Object(wire));
-        // How it matched, or why nothing did (adoption telemetry):
-        // nothing waits for the count, and one the host refuses
-        // changes nothing here.
+        // How it matched, or why nothing did (adoption telemetry).
         let outcome = match &replaced {
             Ok(replaced) => replaced.reply["matchedBy"].as_str(),
             Err(error) => {
@@ -397,19 +490,8 @@ impl Files {
                     })
             }
         };
-        if let (Some(outcome), Some(handler)) = (
-            outcome,
-            self.handlers
-                .get(crate::kernel::edit_matches::EDIT_FACT_REQUEST_TYPE),
-        ) {
-            let counted = handler(HostRequestPayload {
-                data: json!({ "outcome": outcome }),
-            });
-            self.runtime.spawn(async move {
-                if let Err(error) = counted.await {
-                    tracing::debug!("edit fact was refused: {error:#}");
-                }
-            });
+        if let Some(outcome) = outcome {
+            self.count_edit(outcome);
         }
         let edit_replace::Replaced {
             file,
@@ -417,6 +499,29 @@ impl Files {
             old,
             new,
         } = replaced?;
+        // The lines it replaced, as the file was: each `\n` of the text
+        // replaced or put in its place is one more line.
+        let first = reply["startLine"]
+            .as_u64()
+            .and_then(|line| usize::try_from(line).ok())
+            .unwrap_or(1);
+        let change = Change {
+            first,
+            removed: old.matches('\n').count() + 1,
+            added: new.matches('\n').count() + 1,
+            checked_last: first + old.strip_suffix('\n').unwrap_or(&old).matches('\n').count(),
+        };
+        if let Some(after) = Stamp::of(&file) {
+            if let Some(unread) = self.seen.edited(&file, before, after, change) {
+                self.count_edit("unread-lines");
+                let shown = options["path"].as_str().unwrap_or_default();
+                reply["text"] = json!(format!(
+                    "{}\n{}",
+                    reply["text"].as_str().unwrap_or_default(),
+                    unread.warning(shown, change.first, change.checked_last)
+                ));
+            }
+        }
         // The edit shows on the running cell's card, as the Python
         // kernel's `edit` skill displayed it: the text that was
         // replaced, which a normalized match spells differently from
@@ -617,7 +722,32 @@ impl Files {
         }
         payload.insert("edits".to_string(), Value::Array(wire));
         let file = PathBuf::from(payload["path"].as_str().unwrap_or_default());
+        let before = Stamp::of(&file);
         let mut reply = self.request("fs.edit", Value::Object(payload), cell)?;
+        // What the patch changed, by line, for the lines this kernel has
+        // seen: its anchors proved the lines it replaced were read, so it is
+        // never warned.
+        let path = pa_types::platform::canonicalize(&file).unwrap_or_else(|_| file.clone());
+        if let (Some(rewrite), Some(after)) = (reply.get(REWRITE_KEY), Stamp::of(&path)) {
+            let lines = |side: &str| -> Vec<&str> {
+                rewrite[side].as_str().unwrap_or_default().lines().collect()
+            };
+            let (old, new) = (lines("before"), lines("after"));
+            let same = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+            let tail = old[same..]
+                .iter()
+                .rev()
+                .zip(new[same..].iter().rev())
+                .take_while(|(a, b)| a == b)
+                .count();
+            let change = Change {
+                first: same + 1,
+                removed: old.len() - same - tail,
+                added: new.len() - same - tail,
+                checked_last: same + 1,
+            };
+            let _ = self.seen.edited(&path, before, after, change);
+        }
         show_rewrite(&mut reply, &file);
         if reply["applied"] == json!(false) {
             if return_stale {
@@ -661,5 +791,7 @@ fn show_rewrite(reply: &mut Value, file: &Path) {
     }
 }
 
+mod generated;
+mod seen_lines;
 #[cfg(test)]
 mod tests;

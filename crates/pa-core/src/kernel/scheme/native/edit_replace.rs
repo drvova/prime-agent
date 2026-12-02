@@ -4,13 +4,15 @@
 //! The file is read and written as UTF-8, byte for byte. An exact match is
 //! tried first. Only when it finds nothing, and `old-str` is not text pasted
 //! from `fs-read` with its `LINE:abc|` anchors still on, does a ladder of
-//! normalizations try in turn, each on its own: trailing whitespace ignored
+//! normalizations try in turn, each on its own: CRLF and LF line endings read
+//! alike (the replacement takes the matched text's), trailing whitespace ignored
 //! per line, then leading and trailing whitespace ignored per line (the
 //! replacement re-indented by the difference), then Unicode punctuation
 //! folded to ASCII, then the literal `\n`/`\t`/`\"`/`\\` escapes a model
 //! wrote into a Scheme string by mistake read as what they stand for. The
 //! first step that finds anything must find exactly one match, or the edit
-//! fails as ambiguous; the reply's `matchedBy` names the step. Whatever step
+//! fails as ambiguous, naming the lines it found it on; the reply's `matchedBy`
+//! names the step, and a normalized match's text says where it matched. Whatever step
 //! matched, only the matched text is replaced (whole lines for the two
 //! whitespace steps). A miss says where `old-str` stops matching and shows
 //! the file's lines where it most likely meant ([`closest`]), so the next
@@ -37,19 +39,24 @@ const SPLIT_CONTEXT: usize = 60;
 /// one turns up by chance.
 const ALREADY_APPLIED_MIN_CHARS: usize = 20;
 
+/// The lines an ambiguous refusal lists at most; more are counted.
+const LISTED_LINES: usize = 10;
+
 /// How `old-str` was found in the file: the ladder's steps, in the order they
 /// are tried.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Matched {
     Exact,
+    LineEnding,
     TrailingWhitespace,
     Indentation,
     UnicodePunctuation,
     Unescaped,
 }
 
-const LADDER: [Matched; 5] = [
+const LADDER: [Matched; 6] = [
     Matched::Exact,
+    Matched::LineEnding,
     Matched::TrailingWhitespace,
     Matched::Indentation,
     Matched::UnicodePunctuation,
@@ -62,6 +69,7 @@ impl Matched {
     fn words(self) -> (&'static str, &'static str) {
         match self {
             Matched::Exact => ("exact", "exactly"),
+            Matched::LineEnding => ("line-ending", "with CRLF and LF line endings read alike"),
             Matched::TrailingWhitespace => (
                 "trailing-whitespace",
                 "ignoring trailing whitespace on each line",
@@ -157,6 +165,47 @@ pub(super) fn replace(cwd: &Path, options: &Value) -> anyhow::Result<Replaced> {
     for step in LADDER {
         let candidates = match step {
             Matched::Exact => substring_matches(&content, old, new),
+            Matched::LineEnding => {
+                // The file with each CRLF read as LF, and for each of its
+                // bytes the file's byte it came from (one past the end too).
+                let mut folded = String::with_capacity(content.len());
+                let mut origin = Vec::with_capacity(content.len() + 1);
+                for (at, ch) in content.char_indices() {
+                    if ch == '\r' && content[at + 1..].starts_with('\n') {
+                        continue;
+                    }
+                    origin.extend(std::iter::repeat_n(at, ch.len_utf8()));
+                    folded.push(ch);
+                }
+                origin.push(content.len());
+                let needle = old.replace("\r\n", "\n");
+                let unified = new.replace("\r\n", "\n");
+                folded
+                    .match_indices(needle.as_str())
+                    .map(|(at, _)| {
+                        let mut start = origin[at];
+                        // A match opening on a CRLF's LF takes its CR too,
+                        // and one ending before a CRLF's LF leaves its CR.
+                        if content[start..].starts_with('\n') && content[..start].ends_with('\r') {
+                            start -= 1;
+                        }
+                        let mut end = origin[at + needle.len()];
+                        if end > start
+                            && content[end..].starts_with('\n')
+                            && content[..end].ends_with('\r')
+                        {
+                            end -= 1;
+                        }
+                        let range = start..end;
+                        let new = if content[range.clone()].contains("\r\n") {
+                            unified.replace('\n', "\r\n")
+                        } else {
+                            unified.clone()
+                        };
+                        Candidate { range, new }
+                    })
+                    .collect()
+            }
             Matched::TrailingWhitespace => line_matches(&content, old, new, str::trim_end),
             Matched::Indentation => line_matches(&content, old, new, str::trim),
             Matched::UnicodePunctuation => {
@@ -231,15 +280,37 @@ pub(super) fn replace(cwd: &Path, options: &Value) -> anyhow::Result<Replaced> {
                 let (_, how) = step.words();
                 let how = match step {
                     Matched::Exact => String::new(),
-                    Matched::TrailingWhitespace
+                    Matched::LineEnding
+                    | Matched::TrailingWhitespace
                     | Matched::Indentation
                     | Matched::UnicodePunctuation
                     | Matched::Unescaped => format!(" {how}"),
                 };
+                // The lines the places start on, each once (candidates come
+                // in file order).
+                let (mut at, mut line) = (0, 1);
+                let mut lines: Vec<usize> = Vec::new();
+                for candidate in &candidates {
+                    line += content[at..candidate.range.start].matches('\n').count();
+                    at = candidate.range.start;
+                    if lines.last() != Some(&line) {
+                        lines.push(line);
+                    }
+                }
+                let mut listed: Vec<String> = lines
+                    .iter()
+                    .take(LISTED_LINES)
+                    .map(ToString::to_string)
+                    .collect();
+                if lines.len() > LISTED_LINES {
+                    listed.push(format!("{} more", lines.len() - LISTED_LINES));
+                }
+                let noun = if lines.len() == 1 { "line" } else { "lines" };
+                let listed = listed.join(", ");
                 return Err(Miss {
                     outcome: MissOutcome::Ambiguous,
                     message: format!(
-                        "found {count} occurrences in {path}{how}, need exactly 1 — widen the snippet to make it unique"
+                        "found {count} occurrences in {path} (on {noun} {listed}){how}, need exactly 1 — widen the snippet to make it unique"
                     ),
                 }
                 .into());
@@ -296,11 +367,12 @@ pub(super) fn replace(cwd: &Path, options: &Value) -> anyhow::Result<Replaced> {
     let (matched_by, how) = matched.words();
     let text = match matched {
         Matched::Exact => format!("Edited {}", file.display()),
-        Matched::TrailingWhitespace
+        Matched::LineEnding
+        | Matched::TrailingWhitespace
         | Matched::Indentation
         | Matched::UnicodePunctuation
         | Matched::Unescaped => format!(
-            "Edited {} (old-str matched {how}; check the result)",
+            "Edited {} (old-str matched {how} at line {start_line}; check the result)",
             file.display()
         ),
     };

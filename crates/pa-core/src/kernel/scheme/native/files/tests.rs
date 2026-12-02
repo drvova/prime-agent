@@ -342,13 +342,19 @@ async fn a_unique_string_is_replaced_and_a_miss_says_where_it_diverges(engine) {
                 "start-line": 2,
                 "matched-by": "exact",
                 "check": false,
-                "text": format!("Edited {}", shown.display()),
+                "text": format!(
+                    "Edited {}\nnote: edited line 2 of words.txt, which this session has not read in its \
+                     current state: read it to check the edit",
+                    shown.display()
+                ),
             })),
             Err("Error: Generic: fs-edit: string not found in words.txt: old-str matches its first 3 of 4 characters \
                  and diverges at line 2, column 4:\n  file continues    \"A\\r\\ngamma\\r\\n\"\n  \
                  old-str continues \"x\""
                 .to_string()),
-            Err("Error: Generic: fs-edit: found 4 occurrences in words.txt, need exactly 1 — widen the snippet to make it unique".to_string()),
+            Err("Error: Generic: fs-edit: found 4 occurrences in words.txt (on lines 1, 3), need exactly 1 — widen \
+                 the snippet to make it unique"
+                .to_string()),
             "alpha\r\nBETA\r\ngamma\r\n".to_string(),
         )
     );
@@ -446,14 +452,24 @@ async fn a_near_miss_edit_matches_by_the_first_normalization_that_finds_one_plac
         let outcome = value(kernel.as_ref(), cell).await;
         outcomes.push((outcome, std::fs::read_to_string(&file).unwrap()));
     }
-    let edited = |name: &str, line: u64, by: &str, how: &str| {
+    // None of the files was read first, so each edit is also noted.
+    let edited = |name: &str, lines: (u64, u64), by: &str, how: &str| {
         let shown = pa_types::platform::canonicalize(dir.path().join(name)).unwrap();
+        let (line, last) = lines;
+        let note = if line == last {
+            format!("line {line} of {name}, which this session has not read in its current state: read it")
+        } else {
+            format!("lines {line}-{last} of {name}, which this session has not read in its current state: read them")
+        };
         Ok(json!({
             "path": shown.to_string_lossy(),
             "start-line": line,
             "matched-by": by,
             "check": false,
-            "text": format!("Edited {} (old-str matched {how}; check the result)", shown.display()),
+            "text": format!(
+                "Edited {} (old-str matched {how} at line {line}; check the result)\nnote: edited {note} to check the edit",
+                shown.display()
+            ),
         }))
     };
     let trailing = "ignoring trailing whitespace on each line";
@@ -461,17 +477,22 @@ async fn a_near_miss_edit_matches_by_the_first_normalization_that_finds_one_plac
         outcomes,
         vec![
             (
-                edited("trailing.txt", 1, "trailing-whitespace", trailing),
+                edited("trailing.txt", (1, 2), "trailing-whitespace", trailing),
                 "def f():\n    return 2\n".to_string(),
             ),
             (
-                edited("crlf.txt", 1, "trailing-whitespace", trailing),
+                edited(
+                    "crlf.txt",
+                    (1, 2),
+                    "line-ending",
+                    "with CRLF and LF line endings read alike",
+                ),
                 "ALPHA\r\nBETA\r\ngamma\r\n".to_string(),
             ),
             (
                 edited(
                     "indented.txt",
-                    2,
+                    (2, 3),
                     "indentation",
                     "ignoring indentation (new-str re-indented to match)",
                 ),
@@ -480,7 +501,7 @@ async fn a_near_miss_edit_matches_by_the_first_normalization_that_finds_one_plac
             (
                 edited(
                     "quotes.txt",
-                    1,
+                    (1, 1),
                     "unicode-punctuation",
                     "with curly quotes, dashes and non-breaking spaces read as ASCII",
                 ),
@@ -489,15 +510,15 @@ async fn a_near_miss_edit_matches_by_the_first_normalization_that_finds_one_plac
             (
                 edited(
                     "escaped.txt",
-                    1,
+                    (1, 2),
                     "unescaped",
                     "with old-str's literal \\n, \\t, \\\" and \\\\ escapes unescaped (new-str too)",
                 ),
                 "a = 2\nb = \"y\"\n".to_string(),
             ),
             (
-                Err("Error: Generic: fs-edit: found 2 occurrences in twice.txt ignoring indentation \
-                     (new-str re-indented to match), need exactly 1 — widen the snippet to make it unique"
+                Err("Error: Generic: fs-edit: found 2 occurrences in twice.txt (on lines 2, 4) ignoring \
+                     indentation (new-str re-indented to match), need exactly 1 — widen the snippet to make it unique"
                     .to_string()),
                 "if a:\n    go()\nif b:\n    go()\n".to_string(),
             ),
@@ -639,6 +660,9 @@ async fn each_edit_is_counted_by_how_it_matched(engine) {
         ("f.txt", "the quick brown fox jumps\n"),
     ] {
         std::fs::write(dir.path().join(name), text).unwrap();
+        value(kernel.as_ref(), &format!("(fs-read {name:?})"))
+            .await
+            .unwrap();
     }
     let mut outcomes = Vec::new();
     for cell in [
@@ -681,6 +705,125 @@ async fn each_edit_is_counted_by_how_it_matched(engine) {
             EditMatch::AlreadyApplied,
             EditMatch::Exact,
         ]
+    );
+}
+}
+
+on_each_engine! {
+/// An `'old`/`'new` edit of lines the kernel has not read is applied with a
+/// note: lines outside what `fs-read` showed, and any line of a file changed
+/// on disk since it was read. An edit of lines it read is not noted, and the
+/// lines below an edit move with it.
+async fn an_edit_of_unread_lines_is_applied_with_a_note(engine) {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("long.txt");
+    let lines: Vec<String> = (1..=30).map(|number| format!("line {number}\n")).collect();
+    std::fs::write(&file, lines.concat()).unwrap();
+    let kernel = kernel_over(engine, HostRequestHandlers::new(), dir.path()).await;
+    let text = |old: &str, new: &str| {
+        format!(r#"(hash-ref (fs-edit "long.txt" (hash 'old "{old}" 'new "{new}")) 'text)"#)
+    };
+    let mut texts = vec![
+        value(kernel.as_ref(), r#"(hash-ref (fs-read "long.txt" #:start 1 #:end 10) 'end)"#).await,
+        // Unread: noted.
+        value(kernel.as_ref(), &text("line 20\\n", "line 20\\nline 20b\\n")).await,
+        // Read before the edit above, which moved nothing above it.
+        value(kernel.as_ref(), &text("line 5\\n", "line five\\n")).await,
+    ];
+    std::fs::write(&file, std::fs::read_to_string(&file).unwrap() + "line 31\n").unwrap();
+    // Read, but the file changed on disk since.
+    texts.push(value(kernel.as_ref(), &text("line 6\\n", "line six\\n")).await);
+    let shown = pa_types::platform::canonicalize(&file).unwrap();
+    let edited = format!("Edited {}", shown.display());
+    assert_eq!(
+        texts,
+        vec![
+            Ok(json!(10)),
+            Ok(json!(format!(
+                "{edited}\nnote: edited line 20 of long.txt, which this session has not read in its \
+                 current state: read it to check the edit"
+            ))),
+            Ok(json!(edited)),
+            Ok(json!(format!(
+                "{edited}\nnote: long.txt changed on disk since this session last read it; edited line 6, \
+                 which may not be what was read: read it to check the edit"
+            ))),
+        ]
+    );
+}
+}
+
+on_each_engine! {
+/// `fs-edit` and `fs-write` refuse a generated file (a generator's header
+/// marker, a lockfile by name) and write nothing; `#:force #t` changes it
+/// anyway. Both the refusals and the forced calls are counted.
+async fn a_generated_file_is_refused_unless_forced(engine) {
+    use crate::kernel::edit_matches::{register_edit_match_handler, EditMatch};
+    let dir = tempfile::tempdir().unwrap();
+    let (heard, mut received) = tokio::sync::mpsc::unbounded_channel();
+    let mut handlers = HostRequestHandlers::new();
+    register_edit_match_handler(
+        &mut handlers,
+        Some(Arc::new(move |outcome| {
+            // A test that has ended no longer listens.
+            let _ = heard.send(outcome);
+        })),
+    );
+    let kernel = kernel_over(engine, handlers, dir.path()).await;
+    let header = "// Code generated by stringer. DO NOT EDIT.\n\nconst A = 1\n";
+    std::fs::write(dir.path().join("kinds.go"), header).unwrap();
+    std::fs::write(dir.path().join("Cargo.lock"), "version = 4\n").unwrap();
+    let mut outcomes = Vec::new();
+    for cell in [
+        r#"(fs-edit "kinds.go" (hash 'old "A = 1" 'new "A = 2"))"#,
+        r#"(fs-write "Cargo.lock" "version = 3\n")"#,
+        r#"(hash-ref (fs-edit "kinds.go" (hash 'old "A = 1" 'new "A = 2") #:force #t) 'matched-by)"#,
+        r#"(hash-ref (fs-write "Cargo.lock" "version = 3\n" #:force #t) 'created)"#,
+    ] {
+        outcomes.push(value(kernel.as_ref(), cell).await);
+    }
+    let mut facts = Vec::new();
+    for _ in 0..6 {
+        facts.push(
+            tokio::time::timeout(Duration::from_secs(10), received.recv())
+                .await
+                .unwrap()
+                .unwrap(),
+        );
+    }
+    // Each fact is counted on its own task, in no set order.
+    facts.sort_by_key(|fact| format!("{fact:?}"));
+    assert_eq!(
+        (
+            outcomes,
+            facts,
+            std::fs::read_to_string(dir.path().join("kinds.go")).unwrap(),
+            std::fs::read_to_string(dir.path().join("Cargo.lock")).unwrap(),
+        ),
+        (
+            vec![
+                Err("Error: Generic: fs-edit: kinds.go is a generated file (its header says \"DO NOT EDIT\"), \
+                     so a hand edit is lost the next time it is generated: change what it is generated from \
+                     and run its generator, or pass #:force #t to fs-edit to change it anyway; nothing was written"
+                    .to_string()),
+                Err("Error: Generic: fs-write: Cargo.lock is a lockfile (Cargo.lock), so a hand edit is lost the \
+                     next time it is generated: change its manifest and let the package manager regenerate it, \
+                     or pass #:force #t to fs-write to change it anyway; nothing was written"
+                    .to_string()),
+                Ok(json!("exact")),
+                Ok(json!(false)),
+            ],
+            vec![
+                EditMatch::Exact,
+                EditMatch::Forced,
+                EditMatch::Forced,
+                EditMatch::GeneratedRefused,
+                EditMatch::GeneratedRefused,
+                EditMatch::UnreadLines,
+            ],
+            header.replace("A = 1", "A = 2"),
+            "version = 3\n".to_string(),
+        )
     );
 }
 }
