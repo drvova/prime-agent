@@ -1,9 +1,10 @@
 //! The `mcp.called` host request: the kernel's MCP client reports each tool
 //! call by the form that made it, a server's namespace function
-//! (`server/tool`) or `mcp-call`, and each update of a subscribed resource
-//! it queued for the model, so the session can count them (adoption
-//! telemetry: never the server, the tool, the resource or its arguments). The
-//! client sends it without awaiting the reply.
+//! (`server/tool`) or `mcp-call`, so the session can count them (adoption
+//! telemetry: never the server, the tool or its arguments), and whether the
+//! server's result transforms reshaped its result; and each update of a
+//! subscribed resource it queued for the model (never the resource). The
+//! client sends it once the call ends, without awaiting the reply.
 
 use std::sync::Arc;
 
@@ -38,8 +39,19 @@ impl McpCallForm {
     }
 }
 
+/// What a tool call returned: its result reshaped by the server's
+/// `resultTransforms`, or as the server's reply has it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum McpResultForm {
+    /// The server's transforms ran on the result.
+    Transformed,
+    /// No transform ran: the server lists none, the call asked for the raw
+    /// result, or the call failed.
+    AsReturned,
+}
+
 /// Hears each reported call.
-pub(crate) type McpCallObserver = Arc<dyn Fn(McpCallForm) + Send + Sync>;
+pub(crate) type McpCallObserver = Arc<dyn Fn(McpCallForm, McpResultForm) + Send + Sync>;
 
 /// Register `mcp.called` (a session without telemetry counts nothing).
 pub(crate) fn register_mcp_called_handler(
@@ -60,8 +72,12 @@ pub(crate) fn register_mcp_called_handler(
                 .into_iter()
                 .find(|form| Some(form.wire_name()) == via)
                 .ok_or_else(|| anyhow::anyhow!("mcp.called: unknown form {via:?}"))?;
+                let result = match payload.data.get("transformed").and_then(Value::as_bool) {
+                    Some(true) => McpResultForm::Transformed,
+                    Some(false) | None => McpResultForm::AsReturned,
+                };
                 if let Some(observer) = observer {
-                    observer(form);
+                    observer(form, result);
                 }
                 Ok(json!({}))
             })

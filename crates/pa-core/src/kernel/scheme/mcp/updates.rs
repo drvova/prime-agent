@@ -96,11 +96,6 @@ impl Updates {
         self.state().stale_tools.remove(server)
     }
 
-    /// `server`'s tool list is to be listed again.
-    pub(super) fn tools_changed(&self, server: &str) {
-        self.state().stale_tools.insert(server.to_string());
-    }
-
     /// Take in one notification `server` sent.
     pub(super) fn hear(&self, server: &str, message: &Value) -> Heard {
         let mut state = self.state();

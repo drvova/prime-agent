@@ -9,7 +9,9 @@ use serde_json::{json, Map, Value};
 use super::credentials::Settings;
 use super::http::HttpTransport;
 use super::stdio::StdioTransport;
+use super::transforms::{self, Transform};
 use super::{Failure, FailureKind, OnNotice, PROTOCOL_VERSION};
+use crate::kernel::mcp_calls::McpResultForm;
 use crate::kernel::scheme::contracts::{undeclared, Spelling};
 
 /// How long a server has to start and list its tools when its configuration
@@ -52,6 +54,9 @@ pub(super) struct Connection {
     /// The server's complete tool inventory, by name, in the server's order.
     tools: Map<String, Value>,
     call_timeout: Duration,
+    /// The configuration's `resultTransforms`, applied to each call's result
+    /// in order.
+    transforms: Vec<Transform>,
     /// Whether the server's `initialize` offered resource subscriptions.
     subscribable: bool,
 }
@@ -113,6 +118,7 @@ impl Connection {
         };
         let startup = millis("startupTimeoutMs", DEFAULT_STARTUP_TIMEOUT)?;
         let call_timeout = millis("callTimeoutMs", DEFAULT_CALL_TIMEOUT)?;
+        let transforms = transforms::configured(server, &settings.config)?;
         let transport = match settings.config.get("type").and_then(Value::as_str) {
             Some("http") => Transport::Http(HttpTransport::start(
                 server,
@@ -136,6 +142,7 @@ impl Connection {
             transport,
             tools: Map::new(),
             call_timeout,
+            transforms,
             subscribable: false,
         };
         let handshake = async {
@@ -277,13 +284,20 @@ impl Connection {
     }
 
     /// Call `tool` and return its structured content when it has any, else
-    /// its text, else its content blocks.
+    /// its text, else its content blocks, reshaped by the server's result
+    /// transforms unless `requested` is [`McpResultForm::AsReturned`]; with
+    /// the form it was returned in.
     ///
     /// # Errors
     ///
-    /// The tool is unknown or excluded, the request failed, or the server
-    /// flagged the result as an error.
-    pub(super) async fn call_tool(&self, tool: &str, arguments: &Value) -> Result<Value, Failure> {
+    /// The tool is unknown or excluded, the request failed, the server
+    /// flagged the result as an error, or a result transform failed.
+    pub(super) async fn call_tool(
+        &self,
+        tool: &str,
+        arguments: &Value,
+        requested: McpResultForm,
+    ) -> Result<(Value, McpResultForm), Failure> {
         // A schema that lists its properties and opens no other door is the
         // whole of what the tool reads: an argument outside it would be
         // dropped by the server, so the call is refused before it is sent.
@@ -331,23 +345,39 @@ impl Connection {
             ));
         }
         // An empty structured result is still the result.
-        if let Some(structured) = result
-            .get_mut("structuredContent")
-            .filter(|structured| !structured.is_null())
-        {
-            return Ok(structured.take());
-        }
-        if let Some(text) = text {
-            return Ok(Value::String(text));
-        }
-        // Images and embedded resources come back as the server's blocks.
-        match result
-            .get("content")
-            .and_then(Value::as_array)
-            .filter(|blocks| !blocks.is_empty())
-        {
-            Some(blocks) => Ok(Value::Array(blocks.clone())),
-            None => Ok(result),
+        let returned = match (
+            result
+                .get_mut("structuredContent")
+                .filter(|structured| !structured.is_null()),
+            text,
+        ) {
+            (Some(structured), _) => structured.take(),
+            (None, Some(text)) => Value::String(text),
+            // Images and embedded resources come back as the server's blocks.
+            (None, None) => match result
+                .get("content")
+                .and_then(Value::as_array)
+                .filter(|blocks| !blocks.is_empty())
+            {
+                Some(blocks) => Value::Array(blocks.clone()),
+                None => result,
+            },
+        };
+        match (requested, self.transforms.is_empty()) {
+            (McpResultForm::Transformed, false) => transforms::apply(&self.transforms, returned)
+                .map(|transformed| (transformed, McpResultForm::Transformed))
+                .map_err(|reason| {
+                    Failure::new(
+                        FailureKind::Transform,
+                        format!(
+                            "MCP server '{}' tool '{tool}': result transform {reason}",
+                            self.server
+                        ),
+                    )
+                }),
+            (McpResultForm::Transformed, true) | (McpResultForm::AsReturned, _) => {
+                Ok((returned, McpResultForm::AsReturned))
+            }
         }
     }
 

@@ -21,7 +21,7 @@ use super::credentials::{self, Settings};
 use super::namespaces::Namespaces;
 use super::updates::Heard;
 use super::{Failure, FailureKind, OnNotice};
-use crate::kernel::mcp_calls::{McpCallForm, MCP_CALLED_REQUEST};
+use crate::kernel::mcp_calls::{McpCallForm, McpResultForm, MCP_CALLED_REQUEST};
 use crate::kernel::shared::{HostRequestHandlers, HostRequestPayload};
 use crate::tools::tool_definition::AbortSignal;
 
@@ -266,7 +266,7 @@ impl Registry {
     /// The open connection to `server`, with its lock held: reused when the
     /// host still resolves the server to what it was opened with, else
     /// closed and opened again. A reused connection whose server said its
-    /// tools changed lists them again first.
+    /// tools changed lists them again first, and is closed when that fails.
     async fn connect(
         self: &Arc<Self>,
         server: &str,
@@ -288,7 +288,10 @@ impl Registry {
         {
             Some(connection) if updates.take_stale_tools(server) => {
                 if let Err(failure) = connection.relist().await {
-                    updates.tools_changed(server);
+                    // The next call opens the server again, and so lists its tools.
+                    if let Some(unlisted) = held.take() {
+                        unlisted.shutdown().await;
+                    }
                     return Err(failure);
                 }
                 Some(connection.tools())
@@ -353,11 +356,17 @@ impl Registry {
             .clone()
     }
 
-    /// Report one MCP use for adoption telemetry, without waiting for it.
-    fn count(&self, form: McpCallForm) {
+    /// Report one MCP use for adoption telemetry, without waiting for it:
+    /// its form, and whether the server's result transforms reshaped its
+    /// result.
+    fn count(&self, form: McpCallForm, result: McpResultForm) {
         if let Some(counted) = self.handlers.get(MCP_CALLED_REQUEST) {
             let counted = counted(HostRequestPayload {
-                data: json!({ "type": MCP_CALLED_REQUEST, "via": form.wire_name() }),
+                data: json!({
+                    "type": MCP_CALLED_REQUEST,
+                    "via": form.wire_name(),
+                    "transformed": result == McpResultForm::Transformed,
+                }),
             });
             tokio::spawn(async move {
                 let _ = counted.await;
@@ -377,7 +386,9 @@ impl Registry {
                 return;
             };
             match registry.namespaces.updates().hear(&server, message) {
-                Heard::ResourceUpdated => registry.count(McpCallForm::ResourceUpdate),
+                Heard::ResourceUpdated => {
+                    registry.count(McpCallForm::ResourceUpdate, McpResultForm::AsReturned);
+                }
                 Heard::ToolsChanged => {
                     let server = server.clone();
                     tokio::spawn(async move {
@@ -593,14 +604,29 @@ impl Registry {
                 }
                 "call_tool" => {
                     let (tool, arguments) = (named(payload, "tool")?, arguments()?);
-                    // Adoption telemetry: which form called, never what.
+                    let requested = match given("raw") {
+                        Some(_) => McpResultForm::AsReturned,
+                        None => McpResultForm::Transformed,
+                    };
+                    let called = async {
+                        let connection = self.connect(named(payload, "server")?).await?;
+                        connection.call_tool(tool, &arguments, requested).await
+                    }
+                    .await;
+                    // Adoption telemetry: which form called and whether a transform
+                    // reshaped the result, never what.
                     let form = match payload.get("via").and_then(Value::as_str) {
                         Some("namespace") => McpCallForm::Namespace,
                         Some(_) | None => McpCallForm::McpCall,
                     };
-                    self.count(form);
-                    let connection = self.connect(named(payload, "server")?).await?;
-                    connection.call_tool(tool, &arguments).await
+                    self.count(
+                        form,
+                        match &called {
+                            Ok((_, result)) => *result,
+                            Err(_) => McpResultForm::AsReturned,
+                        },
+                    );
+                    called.map(|(value, _)| value)
                 }
                 "list_resources" => listing("resources/list", "resources").await,
                 "list_resource_templates" => {
@@ -684,7 +710,8 @@ impl Registry {
                                     | FailureKind::Invalid
                                     | FailureKind::UndeclaredArgument
                                     | FailureKind::Host
-                                    | FailureKind::Stopped => "the connection could not be opened or searched",
+                                    | FailureKind::Stopped
+                                    | FailureKind::Transform => "the connection could not be opened or searched",
                                 };
                                 unavailable.push(json!({
                                     "connectionId": id,

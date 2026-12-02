@@ -645,6 +645,43 @@ async fn a_changed_tool_list_is_listed_again_and_its_namespace_follows(engine) {
 }
 }
 
+#[cfg(unix)]
+on_each_engine! {
+/// A server's `resultTransforms` reshape what `mcp-call` returns, `#:raw #t` returns the result as
+/// the server sent it, and a transform that fails is the call's error.
+async fn a_servers_result_transforms_apply_unless_the_call_asks_for_the_raw_result(engine) {
+    let fixture = StdioFixture::new();
+    let handlers = configured(json!({
+        "files": fixture.config(
+            "files",
+            &json!({"resultTransforms": ["parse-json", {"pick": "/1"}]}),
+            &[],
+        ),
+    }));
+    let kernel = SchemeKernelProvisioner::new_on(engine, handlers, "/")
+        .ensure(None, None)
+        .await
+        .unwrap();
+    let returned = values(
+        kernel.as_ref(),
+        &[
+            r#"(mcp-call "files" "echo" (hash 'message "[1,2]"))"#,
+            r#"(mcp-call "files" "echo" (hash 'message "[1,2]") #:raw #t)"#,
+            r#"(mcp-call "files" "shape")"#,
+        ],
+    )
+    .await;
+    assert_eq!(
+        returned,
+        [
+            Ok(json!(2)),
+            Ok(json!("[1,2]")),
+            Err(r#"Error: Generic: mcp-call: MCP server 'files' tool 'shape': result transform {"pick": "/1"} found no value at "/1""#.to_string()),
+        ]
+    );
+}
+}
+
 /// A server's entry is replaced when it opens under another configuration.
 #[test]
 fn a_changed_configuration_replaces_the_kept_tools() {
