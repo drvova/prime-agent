@@ -208,10 +208,19 @@
   ;; it, but needs room for the copy.
   (define copy-every-generation (fx+ (max-generation) 1))
 
-  ;; A collection of every generation into the oldest, recorded with the policy.
+  ;; A weak pair whose car is an object only it refers to, kept in the oldest generation: any
+  ;; collection of the oldest generation empties it, the runtime's own and one it did not make
+  ;; (a sandbox given `collect`), and nothing else does. The handler checks it before each of
+  ;; its collections, so the policy's record of the oldest generation's live data, which only
+  ;; a full collection measures, never misses one.
+  (define oldest-witness (weak-cons #f '()))
+
+  ;; A collection of every generation into the oldest, recorded with the policy. The new
+  ;; witness's object is live across the collection, which moves it to the oldest generation.
   (define (collect-full)
-    (let ([g (collect-maximum-generation)])
+    (let ([g (collect-maximum-generation)] [witness (list 'oldest)])
       (collect g g)
+      (set! oldest-witness (weak-cons witness '()))
       (collect-full-done (bytes-allocated g))))
 
   ;; The heap cap's full collection: the oldest generation's survivors are marked in place, so
@@ -223,35 +232,43 @@
 
   ;; Runs in whichever thread takes the collection, with the other threads paused, so it only
   ;; records the heap cap's verdict; the running cells stop themselves. It is the only place
-  ;; the runtime collects: `collect` refuses to run while more than one thread is active
-  ;; anywhere else. What it collects is the policy's (src/collection.rs): young generations at
-  ;; each trip, everything young into the old generation once the young ones are large, the
-  ;; old generation into the oldest once it is large, and the oldest generation only once it
-  ;; has grown; or everything, in place, when the heap is over the cap or a cell the cap
-  ;; stopped asked for it.
+  ;; the runtime collects once threads run cells (besides the one collection at boot below):
+  ;; `collect` refuses to run while more than one thread is active anywhere else. What it
+  ;; collects is the policy's (src/collection.rs): young generations at each trip, everything
+  ;; young into the old generation once the young ones are large, the old generation into the
+  ;; oldest once it is large, and the oldest generation only once it has grown; or everything,
+  ;; in place, when the heap is over the cap or a cell the cap stopped asked for it; or
+  ;; everything, when a collection the runtime did not make collected the oldest generation
+  ;; and its live data has to be measured again.
   (collect-maximum-generation (max-generation))
   (in-place-minimum-generation copy-every-generation)
   (collect-trip-bytes (collect-trip))
   (collect-request-handler
     (lambda ()
-      (if full-collection-requested?
-          (begin
-            (set! full-collection-requested? #f)
-            (collect-full-in-place))
-          (let* ([oldest (collect-maximum-generation)]
-                 [old (fx- oldest 1)]
-                 [young (let loop ([g 1] [n 0])
-                          (if (fx= g old) n (loop (fx+ g 1) (+ n (bytes-allocated g)))))]
-                 [g (collect-young young)])
-            (if (fx< g 0)
-                (collect (fx- old 1) old old)
-                (collect g 1 (fx+ g 1)))
-            (let ([due (collect-old (bytes-allocated old) (bytes-allocated oldest))])
-              (cond
-                [(heap-over-cap?) (collect-full-in-place)]
-                [(fx= due 2) (collect-full)]
-                [(fx= due 1) (collect old 1 oldest)]))))
+      (cond
+        [full-collection-requested?
+         (set! full-collection-requested? #f)
+         (collect-full-in-place)]
+        [(bwp-object? (car oldest-witness))
+         (if (heap-over-cap?) (collect-full-in-place) (collect-full))]
+        [else
+         (let* ([oldest (collect-maximum-generation)]
+                [old (fx- oldest 1)]
+                [young (let loop ([g 1] [n 0])
+                         (if (fx= g old) n (loop (fx+ g 1) (+ n (bytes-allocated g)))))]
+                [g (collect-young young)])
+           (if (fx< g 0)
+               (collect (fx- old 1) old old)
+               (collect g 1 (fx+ g 1)))
+           (let ([due (collect-old (bytes-allocated old) (bytes-allocated oldest))])
+             (cond
+               [(heap-over-cap?) (collect-full-in-place)]
+               [(fx= due 2) (collect-full)]
+               [(fx= due 1) (collect old 1 oldest)])))])
       (set! over-cap? (heap-over-cap?))))
+  ;; At boot, while this is the only thread that runs Scheme: places the first witness and
+  ;; measures the oldest generation, so no collection of it goes unrecorded from the start.
+  (collect-full)
 
   ;; What the compiler does for every sandbox's code, set here on the base thread that every
   ;; thread activated later copies its parameters from. A session's engine compiles its whole

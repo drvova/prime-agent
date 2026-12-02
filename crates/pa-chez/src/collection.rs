@@ -36,7 +36,10 @@
 //!   place, Chez's default for the oldest generation. The heap cap's full collection marks the
 //!   oldest generation in place instead, so it needs no room for a copy of the live data.
 //!
-//! The runtime makes the heap cap's full collection whenever the heap is over the cap.
+//! The runtime makes the heap cap's full collection whenever the heap is over the cap. The
+//! policy's record of the oldest generation's live data is measured by every full collection,
+//! and a full collection the runtime did not make (a sandbox given `collect`) is noticed at the
+//! next trip, which then makes one of its own to measure it again.
 
 use std::ffi::c_int;
 use std::sync::{Mutex, PoisonError};
