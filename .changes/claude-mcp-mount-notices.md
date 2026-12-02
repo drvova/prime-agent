@@ -1,0 +1,1 @@
+- MCP: the system prompt now names each enabled server's tool functions from the kept catalog (`mcpPromptDocs`: `"catalog"` by default, `"full"` adds keywords and descriptions, `"off"` lists only server names), and the cell that connects a new server or sees its tools change ends with an `[mcp]` line naming the functions it can call.

@@ -455,6 +455,7 @@ fn drive(counters: &SessionCounters) {
     ] {
         counters.note_mcp_call(form);
     }
+    counters.note_capability("mcp_prompt_listed_server_count", 3);
     for fact in [
         WorktreeFact::Created,
         WorktreeFact::Created,
@@ -769,7 +770,7 @@ const EXPECTED: &[(&str, &str)] = &[
     ),
     (
         "agent mcp calls",
-        r#"{"mcp_namespace_call_count":2,"mcp_call_count":1}"#,
+        r#"{"mcp_namespace_call_count":2,"mcp_call_count":1,"mcp_prompt_listed_server_count":3}"#,
     ),
     (
         "agent message waits",

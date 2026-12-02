@@ -49,6 +49,7 @@ const KNOWN_FIELDS: &[&str] = &[
     "npmCommand",
     "mcpServers",
     "mcpCatalogSources",
+    "mcpPromptDocs",
     "packages",
     "skills",
     "prompts",

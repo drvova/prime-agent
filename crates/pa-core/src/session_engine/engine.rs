@@ -365,6 +365,11 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
         }
     }
     let reload_skill_overrides = extra_builtin_skill_overrides.clone();
+    let mcp_functions = crate::kernel::scheme::mcp_prompt_docs(
+        &config.agent_dir,
+        &generic_mcp_servers,
+        settings.get_mcp_prompt_docs(),
+    );
     let resources = load_resources(ResourceLoaderOptions {
         cwd: cwd.clone(),
         agent_dir: config.agent_dir.clone(),
@@ -410,6 +415,8 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
     // child usage, feature outcomes) ride `agent session ended`; the seams
     // below count into them instead of emitting their own events.
     let session_counters = std::sync::Arc::new(super::telemetry::SessionCounters::default());
+    // Adoption telemetry: how many servers the prompt named with their functions.
+    session_counters.note_capability("mcp_prompt_listed_server_count", mcp_functions.len() as u64);
     // The counters gate from the very creation: the MCP and kernel setup
     // below starts counting (prewarm boots, connector use) long before
     // the first turn installs the session telemetry, so an off switch
@@ -1229,6 +1236,7 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
             daemonless: config.daemonless,
             can_spawn: config.rlm_subagent_host.is_some(),
             generic_mcp_servers: generic_mcp_servers.clone(),
+            mcp_functions: mcp_functions.clone(),
             project_card: project_card_text.clone(),
             host: Some(crate::prompts::HostAccess::current()),
             web_crawl_identity: crawl_identity.clone(),
@@ -1256,6 +1264,7 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
                 daemonless: config.daemonless,
                 can_spawn: config.rlm_subagent_host.is_some(),
                 generic_mcp_servers,
+                mcp_functions,
                 project_card: project_card_text,
                 web_crawl_identity: crawl_identity,
             },

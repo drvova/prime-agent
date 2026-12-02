@@ -446,6 +446,18 @@ pub enum CacheWarmingSetting {
     Idle,
 }
 
+/// How much of the MCP tool catalog the system prompt carries
+/// (`mcpPromptDocs`): `off` names the enabled servers only, `catalog` (the
+/// default) also each kept server's functions, `full` their keywords and a
+/// line of each tool's description too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum McpPromptDocsSetting {
+    Off,
+    Catalog,
+    Full,
+}
+
 /// The yield window for the model's kernel cells before a project's window
 /// is learned (and the previous fixed default): 60 seconds.
 pub const DEFAULT_CELL_TIMEOUT_MS: u64 = 60_000;
@@ -540,6 +552,9 @@ pub struct Settings {
     /// compiled built-ins; first source wins per id, and no bundled id can be shadowed.
     /// Read from global settings only, like executable MCP server configuration.
     pub mcp_catalog_sources: Option<Vec<String>>,
+    /// How much of the MCP tool catalog the system prompt carries
+    /// (see [`McpPromptDocsSetting`]); unset means `catalog`.
+    pub mcp_prompt_docs: Option<McpPromptDocsSetting>,
     pub packages: Option<Vec<serde_json::Value>>,
     pub skills: Option<Vec<String>>,
     pub prompts: Option<Vec<String>>,

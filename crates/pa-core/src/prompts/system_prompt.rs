@@ -103,6 +103,9 @@ pub struct BuildSystemPromptOptions<'a> {
     pub can_spawn: bool,
     /// Enabled user-configured generic MCP servers.
     pub generic_mcp_servers: Vec<String>,
+    /// Per enabled server the MCP tool catalog keeps, a line naming its
+    /// kernel functions (`mcpPromptDocs`): "`server`: server/tool, ...".
+    pub mcp_functions: Vec<String>,
     /// The project card (build/test commands, key dirs, learned commands),
     /// as the session read it at start.
     pub project_card: Option<String>,
@@ -269,7 +272,7 @@ pub fn system_prompt_breakdown(options: &BuildSystemPromptOptions) -> SystemProm
     }
 
     if has_kernel {
-        let mcp = format_generic_mcp_guidance(&options.generic_mcp_servers);
+        let mcp = format_generic_mcp_guidance(&options.generic_mcp_servers, &options.mcp_functions);
         if !mcp.is_empty() {
             segments.push(PromptSegment::dynamic_segment(
                 "mcp-servers",
@@ -464,7 +467,7 @@ fn today() -> String {
     format!("{y:04}-{m:02}-{d:02}")
 }
 
-fn format_generic_mcp_guidance(servers: &[String]) -> String {
+fn format_generic_mcp_guidance(servers: &[String], functions: &[String]) -> String {
     let mut enabled: Vec<&String> = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for server in servers {
@@ -489,10 +492,21 @@ fn format_generic_mcp_guidance(servers: &[String]) -> String {
                 .join(", ")
         ),
     ];
-    for server in &enabled {
+    let listed = |server: &str| {
+        functions
+            .iter()
+            .any(|line| line.starts_with(&format!("`{server}`:")))
+    };
+    for server in enabled.iter().filter(|server| !listed(server)) {
         lines.push(format!(
             "For `{server}`, first discover its tools with `(mcp-list \"{server}\")`, then call one with `(mcp-call \"{server}\" \"<tool>\" arguments)`."
         ));
+    }
+    if !functions.is_empty() {
+        lines.push(
+            "These servers' tools are kernel functions, called with the tool's arguments as keywords: `(server/tool #:argument value ...)`; `(mcp-list \"server\")` gives a tool's schema, and a server mounted or changed later is announced by an `[mcp]` line in the cell's output.".to_string(),
+        );
+        lines.extend(functions.iter().map(|line| format!("- {line}")));
     }
     lines.join("\n")
 }
@@ -664,6 +678,29 @@ mod tests {
         assert!(breakdown
             .assembled
             .contains("Enabled generic MCP servers: `t`."));
+    }
+
+    /// A server the catalog lists is named with its functions instead of the
+    /// discovery steps an unlisted one keeps.
+    #[test]
+    fn a_catalogued_server_is_listed_with_its_functions() {
+        let guidance = format_generic_mcp_guidance(
+            &["files".to_string(), "web".to_string()],
+            &["`files`: files/echo, files/pid".to_string()],
+        );
+        assert_eq!(
+            guidance,
+            [
+                "# Generic MCP Connections",
+                "",
+                "Generic MCP connections are accessed through the `mcp-*` functions of the Scheme kernel, not as top-level native tool namespaces or installed skills.",
+                "Enabled generic MCP servers: `files`, `web`.",
+                "For `web`, first discover its tools with `(mcp-list \"web\")`, then call one with `(mcp-call \"web\" \"<tool>\" arguments)`.",
+                "These servers' tools are kernel functions, called with the tool's arguments as keywords: `(server/tool #:argument value ...)`; `(mcp-list \"server\")` gives a tool's schema, and a server mounted or changed later is announced by an `[mcp]` line in the cell's output.",
+                "- `files`: files/echo, files/pid",
+            ]
+            .join("\n")
+        );
     }
 
     #[test]
