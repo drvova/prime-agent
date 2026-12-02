@@ -30,7 +30,7 @@ pub(in crate::catalog) const AGENT_WEB_READS: EventRule = EventRule {
 /// archive, crawls with a `#:format`/`#:transform` and with `#:extract`, rendered crawls and
 /// captures that started with cookies the session's jar held for the site, crawls with
 /// `#:automate` and the model calls it made, the slowest crawl,
-/// `web-read #:save` png / pdf captures and their failures, `web-read #:select` calls and their
+/// `web-read #:save` png / pdf captures (png ones with a `#:marks` overlay) and their failures, `web-read #:select` calls and their
 /// failures, and `web-automate` runs (failed, refused because `web.crawl.ai` is off, the steps
 /// they ran and the model calls they made).
 /// Counts only: never a URL, a pattern, a selector, a title, a setting's value, or content.
@@ -55,6 +55,7 @@ pub(in crate::catalog) const AGENT_WEB_CRAWLS: EventRule = EventRule {
         ("web_crawl_max_ms", required(duration())),
         ("web_screenshot_count", required(count())),
         ("web_pdf_count", required(count())),
+        ("web_screenshot_marked_count", required(count())),
         ("web_capture_failed_count", required(count())),
         ("web_capture_session_cookie_count", required(count())),
         ("web_extract_count", required(count())),

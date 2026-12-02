@@ -2,6 +2,10 @@
 //! PNG screenshot or a PDF. The kernel's `(web-read url #:save path
 //! #:format "png"|"pdf" ...)` reaches it.
 //!
+//! With `marks`, a screenshot also carries a set-of-marks overlay: the
+//! page's visible interactive elements numbered on the PNG, and their
+//! legend in the reply ([`super::marks`]).
+//!
 //! The browser is started as a rendered crawl's is ([`super::browser`]):
 //! its own process group, in the orphan journal, killed when the capture
 //! ends for any reason (a stopped cell drops the request's future, which
@@ -25,11 +29,13 @@ use spider::chromiumoxide::cdp::browser_protocol::network::{
 use spider::chromiumoxide::cdp::browser_protocol::page::{
     CaptureScreenshotFormat, PrintToPdfParams,
 };
+use spider::chromiumoxide::cdp::js_protocol::runtime::EvaluateParams;
 use spider::chromiumoxide::page::ScreenshotParams;
 use url::Url;
 
 use super::browser;
 use super::identity::Identity;
+use super::marks::{self, Mark};
 use super::{CookieJar, CookieScope};
 
 /// A capture's default deadline.
@@ -47,6 +53,8 @@ pub(crate) enum CaptureKind {
     Screenshot {
         /// The whole page, not only the viewport.
         full_page: bool,
+        /// Number the page's interactive elements on it ([`super::marks`]).
+        marks: bool,
     },
     Pdf {
         landscape: bool,
@@ -99,6 +107,7 @@ pub(crate) fn parse_request(data: &Value) -> anyhow::Result<CaptureRequest> {
     let kind = match data.get("kind").and_then(Value::as_str) {
         Some("png") => CaptureKind::Screenshot {
             full_page: flag("fullPage"),
+            marks: flag("marks"),
         },
         Some("pdf") => CaptureKind::Pdf {
             landscape: flag("landscape"),
@@ -294,7 +303,9 @@ pub(crate) async fn with_page<T>(
 /// Load `request.url` in a fresh headless browser with `identity` and the
 /// cookies `jar` holds for it, and write what `request.kind` asks for to
 /// `request.path`; the page's cookies then go back into `jar`. Replies
-/// `{url, finalUrl, title, path, bytes}`.
+/// `{url, finalUrl, title, path, bytes}`, and a marked screenshot's legend
+/// as `marks`: `[{mark, tag, role, name, href, selector, x, y}]`, `x` and
+/// `y` its box's centre in screenshot pixels.
 ///
 /// # Errors
 ///
@@ -315,35 +326,61 @@ pub(crate) async fn capture(
         timeout: request.timeout,
         doing: "capturing",
     };
-    let (bytes, title, final_url) = with_page(setup, async |page| {
+    let (bytes, marked, title, final_url) = with_page(setup, async |page| {
         if let Some(wait) = request.wait {
             tokio::time::sleep(wait).await;
         }
-        let bytes = match request.kind {
-            CaptureKind::Screenshot { full_page } => page
-                .screenshot(
-                    ScreenshotParams::builder()
-                        .format(CaptureScreenshotFormat::Png)
-                        .full_page(full_page)
-                        .build(),
-                )
-                .await
-                .context("taking the screenshot")?,
+        let (bytes, marked) = match request.kind {
+            CaptureKind::Screenshot { full_page, marks } => {
+                let marked = if marks {
+                    let expression =
+                        format!("({})({full_page}, {})", marks::COLLECT, marks::MAX_MARKS);
+                    let params = EvaluateParams::builder()
+                        .expression(expression)
+                        .return_by_value(true)
+                        .build()
+                        .map_err(|error| anyhow!("listing the page's elements: {error}"))?;
+                    let listed: Vec<Mark> = page
+                        .evaluate_expression(params)
+                        .await
+                        .context("listing the page's elements")?
+                        .into_value()
+                        .context("reading the page's elements")?;
+                    Some(listed)
+                } else {
+                    None
+                };
+                let shot = page
+                    .screenshot(
+                        ScreenshotParams::builder()
+                            .format(CaptureScreenshotFormat::Png)
+                            .full_page(full_page)
+                            .build(),
+                    )
+                    .await
+                    .context("taking the screenshot")?;
+                match marked {
+                    Some(listed) => (marks::overlay(&shot, &listed)?, Some(listed)),
+                    None => (shot, None),
+                }
+            }
             CaptureKind::Pdf {
                 landscape,
                 background,
-            } => page
-                .pdf(PrintToPdfParams {
+            } => (
+                page.pdf(PrintToPdfParams {
                     landscape: Some(landscape),
                     print_background: Some(background),
                     ..PrintToPdfParams::default()
                 })
                 .await
                 .context("printing to PDF")?,
+                None,
+            ),
         };
         let title = page.get_title().await.ok().flatten();
         let final_url = page.url().await.ok().flatten();
-        anyhow::Ok((bytes, title, final_url))
+        anyhow::Ok((bytes, marked, title, final_url))
     })
     .await?;
     pa_types::session_scope::ensure_live()?;
@@ -353,11 +390,29 @@ pub(crate) async fn capture(
     }
     std::fs::write(&request.path, &bytes)
         .with_context(|| format!("writing {}", request.path.display()))?;
-    Ok(json!({
+    let mut reply = json!({
         "url": request.url.as_str(),
         "finalUrl": final_url.unwrap_or_else(|| request.url.to_string()),
         "title": title,
         "path": request.path.display().to_string(),
         "bytes": bytes.len(),
-    }))
+    });
+    if let Some(marked) = marked {
+        reply["marks"] = (1..)
+            .zip(marked)
+            .map(|(number, mark): (u32, Mark)| {
+                json!({
+                    "mark": number,
+                    "tag": mark.tag,
+                    "role": mark.role,
+                    "name": mark.name,
+                    "href": mark.href,
+                    "selector": mark.selector,
+                    "x": (mark.left + mark.width / 2.0).round(),
+                    "y": (mark.top + mark.height / 2.0).round(),
+                })
+            })
+            .collect();
+    }
+    Ok(reply)
 }

@@ -729,14 +729,13 @@ impl SessionCounters {
     pub(crate) fn note_web_capture(&self, outcome: crate::web_crawl::CaptureOutcome) {
         self.with(|values| {
             let counts = &mut values.capabilities;
-            counts.add(
-                if outcome.pdf {
-                    "web_pdf_count"
-                } else {
-                    "web_screenshot_count"
-                },
-                1,
-            );
+            match outcome.kind {
+                crate::web_crawl::CaptureKind::Screenshot { marks, .. } => {
+                    counts.add("web_screenshot_count", 1);
+                    counts.add("web_screenshot_marked_count", u64::from(marks));
+                }
+                crate::web_crawl::CaptureKind::Pdf { .. } => counts.add("web_pdf_count", 1),
+            }
             counts.add("web_capture_failed_count", u64::from(!outcome.ok));
             counts.add(
                 "web_capture_session_cookie_count",
