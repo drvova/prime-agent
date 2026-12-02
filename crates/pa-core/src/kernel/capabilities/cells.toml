@@ -34,3 +34,18 @@ properties = [
 [[telemetry]]
 event = "agent kernel reference lookups"
 properties = ["api_help_count", "api_search_count", "api_search_miss_count"]
+
+[[telemetry]]
+event = "agent secret masking"
+properties = [
+  "secret_masked_result_count",
+  "secret_masked_credential_count",
+  "secret_masked_private_key_count",
+  "secret_masked_aws_count",
+  "secret_masked_github_count",
+  "secret_masked_api_key_count",
+  "secret_masked_slack_count",
+  "secret_masked_google_count",
+  "secret_masked_jwt_count",
+  "secret_masked_env_count",
+]

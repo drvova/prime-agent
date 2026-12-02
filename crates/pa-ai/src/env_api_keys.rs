@@ -72,15 +72,32 @@ pub fn get_api_key_env_vars(provider: &str) -> Option<Vec<&'static str>> {
     }
 }
 
-/// Find configured env vars for a provider. Ambient credential sources (AWS profiles, Google ADC)
-/// are intentionally excluded; see `get_env_api_key`.
+/// The variable that holds a key pool for the key variable `name`: the same name with an `S`
+/// (`OPENAI_API_KEYS` beside `OPENAI_API_KEY`), comma-separated keys served in rotation.
+fn pool_var(name: &str) -> String {
+    format!("{name}S")
+}
+
+/// Find configured env vars for a provider: its single-key variables, else the key-pool variables
+/// ([`get_env_api_key_pool`]). Ambient credential sources (AWS profiles, Google ADC) are
+/// intentionally excluded; see `get_env_api_key`.
 pub fn find_env_keys(provider: &str) -> Option<Vec<String>> {
     let env_vars = get_api_key_env_vars(provider)?;
+    let set = |name: &str| pa_types::session_scope::var_os(name).is_some_and(|v| !v.is_empty());
     let found: Vec<String> = env_vars
-        .into_iter()
-        .filter(|env_var| pa_types::session_scope::var_os(env_var).is_some_and(|v| !v.is_empty()))
+        .iter()
+        .filter(|env_var| set(env_var))
         .map(std::string::ToString::to_string)
         .collect();
+    let found = if found.is_empty() {
+        env_vars
+            .iter()
+            .map(|env_var| pool_var(env_var))
+            .filter(|env_var| set(env_var))
+            .collect()
+    } else {
+        found
+    };
     if found.is_empty() {
         None
     } else {
@@ -88,18 +105,43 @@ pub fn find_env_keys(provider: &str) -> Option<Vec<String>> {
     }
 }
 
+/// The provider's key pool: the first of its key variables whose pool variable (the name plus
+/// `S`, e.g. `ANTHROPIC_API_KEYS`) holds keys, split on commas, trimmed, empty entries and
+/// repeats dropped. Empty when no pool is set. Request admission serves a pool's keys in
+/// rotation ([`crate::admission`]).
+#[must_use]
+pub fn get_env_api_key_pool(provider: &str) -> Vec<String> {
+    for env_var in get_api_key_env_vars(provider).into_iter().flatten() {
+        let Ok(raw) = pa_types::session_scope::var(pool_var(env_var)) else {
+            continue;
+        };
+        let mut keys: Vec<String> = Vec::new();
+        for key in raw.split(',').map(str::trim).filter(|key| !key.is_empty()) {
+            if !keys.iter().any(|kept| kept == key) {
+                keys.push(key.to_string());
+            }
+        }
+        if !keys.is_empty() {
+            return keys;
+        }
+    }
+    Vec::new()
+}
+
 /// Get an API key for a provider from known environment variables. Returns the sentinel
 /// "<authenticated>" for ambient credential sources (Google Vertex ADC, Amazon Bedrock profiles).
 #[must_use]
 pub fn get_env_api_key(provider: &str) -> Option<String> {
-    if let Some(keys) = find_env_keys(provider) {
-        if let Some(first) = keys.first() {
-            if let Ok(value) = pa_types::session_scope::var(first) {
-                if !value.is_empty() {
-                    return Some(value);
-                }
+    for env_var in get_api_key_env_vars(provider).into_iter().flatten() {
+        if let Ok(value) = pa_types::session_scope::var(env_var) {
+            if !value.is_empty() {
+                return Some(value);
             }
         }
+    }
+    // A provider with only a key pool sends the pool's first key; admission rotates from it.
+    if let Some(first) = get_env_api_key_pool(provider).into_iter().next() {
+        return Some(first);
     }
 
     if provider == "google-vertex" {

@@ -62,8 +62,10 @@ pub(in crate::catalog) const AGENT_BUILTIN_SHELL: EventRule = EventRule {
 /// administrator or root rights (`'elevated #t`): commands asked for, by how their consent step
 /// ended (the user approved or no consent was needed, the user declined, or no consent prompt
 /// could be shown) and by the route that asked (UAC, `sudo` with a graphical askpass, `pkexec`,
-/// `sudo -n`, or a session already elevated). Counts only: never a command, output, or anything
-/// the user typed.
+/// `sudo -n`, or a session already elevated), and the destructive git commands (`reset --hard`,
+/// `clean -f`, a forced push to the default branch, ...) the `bash` guard refused or ran under
+/// `#:allow-destructive` after saving a snapshot. Counts only: never a command, output, or
+/// anything the user typed.
 pub(in crate::catalog) const AGENT_ELEVATED_COMMANDS: EventRule = EventRule {
     name: "agent elevated commands",
     since: 2,
@@ -78,6 +80,8 @@ pub(in crate::catalog) const AGENT_ELEVATED_COMMANDS: EventRule = EventRule {
         ("elevated_pkexec_count", required(count())),
         ("elevated_sudo_noninteractive_count", required(count())),
         ("elevated_already_elevated_count", required(count())),
+        ("git_guard_refused_count", required(count())),
+        ("git_guard_overridden_count", required(count())),
     ],
 };
 

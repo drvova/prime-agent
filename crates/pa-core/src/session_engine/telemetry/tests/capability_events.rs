@@ -23,6 +23,7 @@ fn drive(counters: &SessionCounters) {
     use crate::kernel::edit_matches::EditMatch;
     use crate::kernel::elevation_runs::{ConsentRoute, ElevationOutcome, ElevationRun};
     use crate::kernel::error_context::EnrichmentFact;
+    use crate::kernel::git_guard_runs::GitGuardOutcome;
     use crate::kernel::hypotheses::HypothesesRun;
     use crate::kernel::shared::{BackgroundCellFact, CellWaitFact, ReferenceLookupFact};
     use crate::kernel::shell_runs::ShellRun;
@@ -40,6 +41,7 @@ fn drive(counters: &SessionCounters) {
     use crate::session_engine::runtime::ScheduleFact;
     use crate::session_engine::session_search::SessionRecallFact;
     use crate::symbol_index::SymbolFact;
+    use crate::tools::kernel_cell::{MaskCounts, SecretKind};
     use crate::web_read::{ReadKind, ReadOutcome};
     use crate::worktree_host::WorktreeFact;
     use pa_types::billing::{BillingMode, CostSource};
@@ -386,6 +388,13 @@ fn drive(counters: &SessionCounters) {
     ] {
         counters.note_elevation(ElevationRun { outcome, route });
     }
+    for outcome in [
+        GitGuardOutcome::Refused,
+        GitGuardOutcome::Refused,
+        GitGuardOutcome::Overridden,
+    ] {
+        counters.note_git_guard(outcome);
+    }
     for (admission, jobs, step) in [
         (NoticeAdmission::Taken, 2, Some(QuietStep::First)),
         (NoticeAdmission::Taken, 1, Some(QuietStep::Second)),
@@ -479,6 +488,10 @@ fn drive(counters: &SessionCounters) {
     }
     counters.note_capability("mcp_prompt_listed_server_count", 3);
     counters.note_capability("mcp_cua_driver_use_count", 1);
+    // Two PDF pages attached as PNG, one of them fitted.
+    counters.note_capability("image_attached_png_count", 2);
+    counters.note_capability("image_resized_count", 1);
+    counters.note_capability("image_pdf_page_count", 2);
     for fact in [
         WorktreeFact::Created,
         WorktreeFact::Created,
@@ -657,6 +670,16 @@ fn drive(counters: &SessionCounters) {
     ] {
         counters.note_agent_message_wait(outcome);
     }
+    for kinds in [
+        &[(SecretKind::Env, 2), (SecretKind::Github, 1)][..],
+        &[(SecretKind::Credential, 1), (SecretKind::Jwt, 3)][..],
+    ] {
+        let mut counts = MaskCounts::default();
+        for (kind, count) in kinds {
+            counts.add(*kind, *count);
+        }
+        counters.note_secret_masks(&counts);
+    }
 }
 
 /// Each emitted event's own properties, serialized in emission order: the platform base every
@@ -712,6 +735,10 @@ async fn capability_events_stay_byte_identical() {
 /// against the Scheme-kernel branch's counters, before the generic counter replaced them).
 const EXPECTED: &[(&str, &str)] = &[
     (
+        "agent attached images",
+        r#"{"image_attached_original_count":0,"image_attached_png_count":2,"image_attached_jpeg_count":0,"image_resized_count":1,"image_cropped_count":0,"image_padded_count":0,"image_pdf_page_count":2,"image_evicted_count":0,"image_ask_count":0,"image_described_count":0}"#,
+    ),
+    (
         "agent bash quiet",
         r#"{"bash_quiet_delivered_count":2,"bash_quiet_dropped_busy_count":2,"bash_quiet_job_count":8,"bash_quiet_step_1_count":2,"bash_quiet_step_2_count":1,"bash_quiet_step_3_count":1}"#,
     ),
@@ -721,7 +748,7 @@ const EXPECTED: &[(&str, &str)] = &[
     ),
     (
         "agent elevated commands",
-        r#"{"elevated_command_count":6,"elevated_approved_count":3,"elevated_declined_count":1,"elevated_unavailable_count":2,"elevated_uac_count":1,"elevated_sudo_askpass_count":2,"elevated_pkexec_count":1,"elevated_sudo_noninteractive_count":1,"elevated_already_elevated_count":1}"#,
+        r#"{"elevated_command_count":6,"elevated_approved_count":3,"elevated_declined_count":1,"elevated_unavailable_count":2,"elevated_uac_count":1,"elevated_sudo_askpass_count":2,"elevated_pkexec_count":1,"elevated_sudo_noninteractive_count":1,"elevated_already_elevated_count":1,"git_guard_refused_count":2,"git_guard_overridden_count":1}"#,
     ),
     (
         "agent better prompt",
@@ -810,6 +837,10 @@ const EXPECTED: &[(&str, &str)] = &[
     (
         "agent previews",
         r#"{"preview_count":2,"preview_kept_line_count":17,"preview_dropped_line_count":31,"preview_repeat_collapsed_count":5,"preview_noise_line_count":11,"preview_noise_pattern_learned_count":2,"preview_followup_read_count":2}"#,
+    ),
+    (
+        "agent secret masking",
+        r#"{"secret_masked_result_count":2,"secret_masked_credential_count":1,"secret_masked_private_key_count":0,"secret_masked_aws_count":0,"secret_masked_github_count":1,"secret_masked_api_key_count":0,"secret_masked_slack_count":0,"secret_masked_google_count":0,"secret_masked_jwt_count":3,"secret_masked_env_count":2}"#,
     ),
     (
         "agent readonly cache",

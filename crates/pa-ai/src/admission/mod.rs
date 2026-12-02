@@ -7,7 +7,10 @@
 //! provider's own rate-limit headers when it sends them ([`headers`]), and
 //! by AIMD from outcomes (429 / overload / latency rise) when it does not.
 //! Nothing is configured: the starting point is the conservative
-//! [`provider_controller_config`].
+//! [`provider_controller_config`]. A user may cap a provider's requests in
+//! flight across the process ([`set_provider_limits`], the `providerLimits`
+//! setting), and a provider's key pool is served in rotation, a throttled key
+//! cooling until its reset and a rejected key skipped ([`keys`]).
 //!
 //! The permit source is pluggable ([`AdmissionSource`]). A process starts
 //! with its own [`LocalAdmission`]; the daemon worker installs a source
@@ -17,10 +20,14 @@
 //! [`crate::stream`] / [`crate::stream_simple`]); nothing on paint,
 //! startup or first render waits on it.
 
+mod caps;
 mod gate;
 mod headers;
+mod keys;
 mod pool;
 
+#[cfg(test)]
+mod limits_tests;
 #[cfg(test)]
 mod tests;
 
@@ -34,8 +41,10 @@ use std::sync::{Arc, OnceLock, RwLock};
 use pa_types::control::{ControllerConfig, Observation, Outcome};
 use serde::{Deserialize, Serialize};
 
+pub use caps::set_provider_limits;
 pub(crate) use gate::{admitted_stream, CallOptions};
 pub use headers::parse_limit_report;
+pub(crate) use keys::Rotation;
 pub use pool::LocalAdmission;
 
 /// The independently limited unit: one provider account's budget for one
@@ -363,12 +372,24 @@ pub struct AdmissionStats {
     pub throttled_count: u64,
     /// Multiplicative decreases the controller made.
     pub decrease_count: u64,
+    /// Requests that queued for a slot under a configured provider cap.
+    pub slot_queued_count: u64,
+    /// Waits for a pool key to come out of its cooldown.
+    pub cooldown_wait_count: u64,
+    /// Requests sent again with another pool key after theirs was throttled or rejected.
+    pub key_rotation_count: u64,
+    /// Pool keys the provider rejected (401/403), skipped from then on.
+    pub bad_key_count: u64,
 }
 
 static WAITED: AtomicU64 = AtomicU64::new(0);
 static WAIT_MS: AtomicU64 = AtomicU64::new(0);
 static THROTTLED: AtomicU64 = AtomicU64::new(0);
 static DECREASES: AtomicU64 = AtomicU64::new(0);
+static SLOT_QUEUED: AtomicU64 = AtomicU64::new(0);
+static COOLDOWN_WAITS: AtomicU64 = AtomicU64::new(0);
+static ROTATIONS: AtomicU64 = AtomicU64::new(0);
+static BAD_KEYS: AtomicU64 = AtomicU64::new(0);
 
 /// Take (and reset) the counts since the last take.
 #[must_use]
@@ -378,6 +399,10 @@ pub fn take_stats() -> AdmissionStats {
         wait_ms: WAIT_MS.swap(0, Ordering::Relaxed),
         throttled_count: THROTTLED.swap(0, Ordering::Relaxed),
         decrease_count: DECREASES.swap(0, Ordering::Relaxed),
+        slot_queued_count: SLOT_QUEUED.swap(0, Ordering::Relaxed),
+        cooldown_wait_count: COOLDOWN_WAITS.swap(0, Ordering::Relaxed),
+        key_rotation_count: ROTATIONS.swap(0, Ordering::Relaxed),
+        bad_key_count: BAD_KEYS.swap(0, Ordering::Relaxed),
     }
 }
 
