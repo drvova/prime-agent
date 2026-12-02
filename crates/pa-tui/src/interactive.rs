@@ -418,6 +418,12 @@ pub trait InteractionTelemetry: Send + Sync {
     ) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
         Box::pin(std::future::ready(()))
     }
+    /// The run rewound with the Esc Esc / `/tree` selector (`tui rewinds used`, emitted at the
+    /// run's exit when it did): counts by choice and of files restored only. A sink that reports
+    /// nothing keeps the default.
+    fn rewinds_used(&self, _counts: RewindCounts) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        Box::pin(std::future::ready(()))
+    }
     /// The run used the todo tray or the question panel (`tui todos and questions`, emitted at
     /// the run's exit when any count is nonzero) — counts only, never item text, a question, or
     /// an answer.
@@ -741,6 +747,32 @@ impl ToolbarPickerCounts {
     #[must_use]
     pub fn any(&self) -> bool {
         self.model_picker_opens + self.effort_picker_opens + self.unlisted_efforts > 0
+    }
+}
+
+/// One run's rewinds (`tui rewinds used`): each choice taken, the files they restored, and how
+/// many found no checkpoint or failed to restore.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RewindCounts {
+    /// "Restore code and conversation" rewinds.
+    pub code_and_conversation: u64,
+    /// "Restore conversation only" rewinds.
+    pub conversation_only: u64,
+    /// "Restore code only" rewinds.
+    pub code_only: u64,
+    /// Files written or removed by the rewinds that restored code.
+    pub files_restored: u64,
+    /// Code restores that found no checkpoint at or before their point.
+    pub no_checkpoint: u64,
+    /// Code restores that failed (the workspace cannot be checkpointed, a git error).
+    pub failed: u64,
+}
+
+impl RewindCounts {
+    /// Whether the run rewound at all.
+    #[must_use]
+    pub fn any(&self) -> bool {
+        self.code_and_conversation + self.conversation_only + self.code_only > 0
     }
 }
 

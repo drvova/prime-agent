@@ -569,8 +569,12 @@ async fn tui_session_tree_navigates_forks_and_clones() {
             pa_tui::interactive::HeadlessStep::WaitIdle { timeout_ms: 30_000 },
             pa_tui::interactive::HeadlessStep::Submit("second question".to_string()),
             pa_tui::interactive::HeadlessStep::WaitIdle { timeout_ms: 30_000 },
-            // `/tree` opens the selector; Enter on the leaf is the TS no-op.
+            // `/tree` opens the selector; Enter on the leaf opens the rewind
+            // choice, and its default (code and conversation) leaves the
+            // conversation where it is (the TS no-op).
             pa_tui::interactive::HeadlessStep::Submit("/tree".to_string()),
+            pa_tui::interactive::HeadlessStep::SettleIdle,
+            enter.clone(),
             pa_tui::interactive::HeadlessStep::SettleIdle,
             enter.clone(),
             pa_tui::interactive::HeadlessStep::SettleIdle,
@@ -582,11 +586,14 @@ async fn tui_session_tree_navigates_forks_and_clones() {
             // The fork re-entered the user message; submit runs it on the forked session.
             enter.clone(),
             pa_tui::interactive::HeadlessStep::WaitIdle { timeout_ms: 30_000 },
-            // `/tree` again, then two rows up (the first answer) cuts the branch back.
+            // `/tree` again, then two rows up (the first answer) and the
+            // rewind choice's default cut the branch back.
             pa_tui::interactive::HeadlessStep::Submit("/tree".to_string()),
             pa_tui::interactive::HeadlessStep::SettleIdle,
             up.clone(),
             up.clone(),
+            enter.clone(),
+            pa_tui::interactive::HeadlessStep::SettleIdle,
             enter.clone(),
             pa_tui::interactive::HeadlessStep::SettleIdle,
         ],

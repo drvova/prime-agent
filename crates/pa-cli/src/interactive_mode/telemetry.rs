@@ -654,6 +654,32 @@ impl pa_tui::interactive::InteractionTelemetry for CliInteractionTelemetry {
         })
     }
 
+    fn rewinds_used(
+        &self,
+        counts: pa_tui::interactive::RewindCounts,
+    ) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        // Standalone like `tui toolbar pickers used`: `tui exit` sits at the backend's 128-key
+        // cap. Counts only.
+        Box::pin(async move {
+            let Some(client) = self.client() else {
+                return;
+            };
+            let mut properties = pa_telemetry::base_properties("interactive");
+            for (key, count) in [
+                ("code_and_conversation_count", counts.code_and_conversation),
+                ("conversation_only_count", counts.conversation_only),
+                ("code_only_count", counts.code_only),
+                ("files_restored_count", counts.files_restored),
+                ("no_checkpoint_count", counts.no_checkpoint),
+                ("failed_count", counts.failed),
+            ] {
+                properties.set(key, serde_json::Value::from(count));
+            }
+            client.track("tui rewinds used", properties);
+            let _ = client.shutdown().await;
+        })
+    }
+
     fn blocks_toggled(
         &self,
         counts: pa_tui::interactive::BlockToggleCounts,

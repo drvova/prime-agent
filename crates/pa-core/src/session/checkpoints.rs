@@ -9,7 +9,10 @@
 //! `at:<new leaf>` (the conflict baseline and the redo target)
 //! ([`CheckpointStore::record_turn`]). A rewind ([`CheckpointStore::rewind`])
 //! writes only the differing paths and leaves any path changed outside the
-//! session. Every failure degrades to a conversation-only rewind.
+//! session. A point with no record of its own (a tool call or steer inside a
+//! turn, a prompt behind the turn's harness row) rewinds to the nearest
+//! record before it. Every failure degrades to a conversation-only rewind,
+//! its reason in the reply.
 //!
 //! The kernel's `checkpoint.*` snapshots share the store: their trees sit in a
 //! separate per-session log ([`CheckpointStore::repl_log`]), so they never mix
@@ -42,34 +45,49 @@ pub enum RewindTarget<'a> {
 impl CheckpointStore {
     /// Records a turn: `opening`, the tree captured before it ran, under its
     /// first appended entry `first`, and the workspace as it settled under
-    /// its new leaf `leaf`. Blocking (git).
+    /// its new leaf `leaf`. Answers the settled tree (the opening of the
+    /// task's next stretch of turns). Blocking (git).
     ///
     /// # Errors
     ///
     /// The capture or a record failed.
-    pub fn record_turn(&self, opening: &str, first: &str, leaf: &str) -> Result<()> {
+    pub fn record_turn(&self, opening: &str, first: &str, leaf: &str) -> Result<String> {
         self.record(&format!("before:{first}"), opening)?;
         let settled = self.capture()?;
-        self.record(&format!("at:{leaf}"), &settled)
+        self.record(&format!("at:{leaf}"), &settled)?;
+        Ok(settled)
     }
 
     /// Restores the files for a navigation that already moved the leaf from
     /// `old_leaf` to `new_leaf` onto `target`, recording the abandoned state
-    /// at `old_leaf` so navigating back restores it. Answers the navigation
-    /// reply's `files` (`{restored, conflicts}`, or `{error}` when the
-    /// restore failed), or `None` when the target has no checkpoint.
-    /// Blocking (git).
+    /// at `old_leaf` so navigating back restores it. The workspace goes to
+    /// the nearest record at or before the target: the target's own, else
+    /// the newest along `ancestors` (the target's ancestors, its parent
+    /// first), so a point inside a turn (a tool call, a steer, a prompt
+    /// behind a harness row) lands on the workspace before that turn.
+    /// Answers the navigation reply's `files` (`{restored, conflicts}`, or
+    /// `{error}` when the restore failed), or `None` when nothing at or
+    /// before the target was recorded. Blocking (git).
     #[must_use]
     pub fn rewind(
         &self,
         target: RewindTarget<'_>,
+        ancestors: &[String],
         old_leaf: Option<&str>,
         new_leaf: Option<&str>,
     ) -> Option<Value> {
-        let tree = self.lookup(&match target {
-            RewindTarget::BeforePrompt(id) => format!("before:{id}"),
-            RewindTarget::At(id) => format!("at:{id}"),
-        })?;
+        let own = match target {
+            RewindTarget::BeforePrompt(id) => vec![format!("before:{id}")],
+            RewindTarget::At(id) => vec![format!("at:{id}"), format!("before:{id}")],
+        };
+        let tree = own
+            .into_iter()
+            .chain(
+                ancestors
+                    .iter()
+                    .flat_map(|id| [format!("at:{id}"), format!("before:{id}")]),
+            )
+            .find_map(|key| self.lookup(&key))?;
         let baseline = old_leaf.and_then(|leaf| self.lookup(&format!("at:{leaf}")));
         let result =
             self.restore(&tree, baseline.as_deref())
@@ -443,10 +461,10 @@ mod tests {
         std::fs::write(workspace.join("user.txt"), "changed outside\n").unwrap();
         std::fs::write(workspace.join("main.rs"), "outside too\n").unwrap();
 
-        let rewound = store.rewind(RewindTarget::BeforePrompt("u1"), Some("a1"), None);
+        let rewound = store.rewind(RewindTarget::BeforePrompt("u1"), &[], Some("a1"), None);
         let files = |name: &str| std::fs::read_to_string(workspace.join(name)).ok();
         let after_rewind = (files("main.rs"), files("added.rs"), files("user.txt"));
-        let redone = store.rewind(RewindTarget::At("a1"), None, Some("a1"));
+        let redone = store.rewind(RewindTarget::At("a1"), &[], None, Some("a1"));
         assert_eq!(
             (
                 rewound,
@@ -465,6 +483,72 @@ mod tests {
                 Some(json!({ "restored": 1, "conflicts": [] })),
                 Some("outside too\n".to_string()),
                 Some("new\n".to_string()),
+            )
+        );
+    }
+
+    /// A point with no record of its own lands on the nearest record before
+    /// it: a prompt whose turn opened with a harness row (`d1`, the turn's
+    /// first appended entry) and a tool call inside the turn both rewind to
+    /// the workspace before the turn, new files removed and deleted ones
+    /// back; a point before every record has nothing to restore.
+    #[test]
+    fn a_point_without_its_own_record_rewinds_to_the_nearest_before_it() {
+        let root = tempfile::tempdir().unwrap();
+        let workspace = root.path().join("project");
+        std::fs::create_dir_all(&workspace).unwrap();
+        std::fs::write(workspace.join("main.rs"), "v1\n").unwrap();
+        std::fs::write(workspace.join("old.rs"), "old\n").unwrap();
+        let store = CheckpointStore::open(&root.path().join("agent"), &workspace, "s").unwrap();
+        let opening = store.capture().unwrap();
+        std::fs::write(workspace.join("main.rs"), "v2\n").unwrap();
+        std::fs::write(workspace.join("added.rs"), "new\n").unwrap();
+        std::fs::remove_file(workspace.join("old.rs")).unwrap();
+        store.record_turn(&opening, "d1", "a1").unwrap();
+        let files = || {
+            ["main.rs", "added.rs", "old.rs"]
+                .map(|name| std::fs::read_to_string(workspace.join(name)).ok())
+        };
+        let before = [Some("v1\n".to_string()), None, Some("old\n".to_string())];
+        let after = [Some("v2\n".to_string()), Some("new\n".to_string()), None];
+        let lineage = |ids: &[&str]| ids.iter().map(ToString::to_string).collect::<Vec<_>>();
+
+        let prompt = store.rewind(
+            RewindTarget::BeforePrompt("u1"),
+            &lineage(&["d1", "a0"]),
+            Some("a1"),
+            Some("a0"),
+        );
+        let at_prompt = files();
+        let _ = store.rewind(RewindTarget::At("a1"), &[], None, Some("a1"));
+        let redone = files();
+        let call = store.rewind(
+            RewindTarget::At("t1"),
+            &lineage(&["c1", "u1", "d1", "a0"]),
+            Some("a1"),
+            Some("t1"),
+        );
+        let at_call = files();
+        let unrecorded = store.rewind(RewindTarget::At("z1"), &lineage(&["z0"]), None, None);
+        let restored = json!({ "restored": 3, "conflicts": [] });
+        assert_eq!(
+            (
+                prompt,
+                at_prompt,
+                redone,
+                call,
+                at_call,
+                unrecorded,
+                files()
+            ),
+            (
+                Some(restored.clone()),
+                before.clone(),
+                after,
+                Some(restored),
+                before.clone(),
+                None,
+                before,
             )
         );
     }

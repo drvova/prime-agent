@@ -207,6 +207,16 @@ prime-agent update [--force]         # Update Prime Agent
 prime-agent shutdown [--force]       # Stop every agent, worker, and background service
 ```
 
+### Rewind and code checkpoints
+
+Press Esc twice with an empty editor (or run `/tree`) to open the session tree, pick a point, and choose what to put back:
+
+- **Restore code and conversation** (the default): the conversation returns to that point and the files the agent changed since go back too, new files removed and deleted ones restored.
+- **Restore conversation only**: the conversation moves and the files stay as they are.
+- **Restore code only**: the files go back and the conversation stays.
+
+Every turn checkpoints the working directory in a shadow git store under the agent directory (`checkpoints/`), never touching your own repository. A point inside a turn (a tool call, a reply) restores the workspace as it was before that turn. Files you changed outside the session since the agent's last turn are left alone and counted in the note; files your `.gitignore` excludes are not checkpointed. The note after a rewind says how many files were restored, that there was nothing to restore, or why the code could not be restored (for example, the directory is your home directory or too large to checkpoint). Navigating back to the point you left restores the abandoned files.
+
 ## Built for Long-Running Work
 Prime Agent is built for long-running work, especially for evaluations in research. These features are available in the TUI, and when run autonomously.
 
