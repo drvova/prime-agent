@@ -217,6 +217,8 @@ fn drive(counters: &SessionCounters) {
     for _ in 0..3 {
         counters.note_usage_read();
     }
+    counters.note_capability("cost_limit_warning_count", 1);
+    counters.note_capability("cost_limit_stop_count", 2);
     for outcome in [
         Some(RlmAbortOutcome::Aborted),
         Some(RlmAbortOutcome::Idle),
@@ -875,7 +877,10 @@ const EXPECTED: &[(&str, &str)] = &[
         "agent todos and questions",
         r#"{"todo_list_set_count":1,"todo_item_done_count":2,"question_asked_count":6,"question_answered_count":2,"question_declined_count":1,"question_timed_out_count":1,"question_no_user_count":1,"question_cancelled_count":1}"#,
     ),
-    ("agent usage reads", r#"{"usage_read_count":3}"#),
+    (
+        "agent usage reads",
+        r#"{"usage_read_count":3,"cost_limit_warning_count":1,"cost_limit_stop_count":2}"#,
+    ),
     (
         "agent web reads",
         r#"{"web_read_count":5,"web_read_failed_count":1,"web_read_site_count":1,"web_read_pdf_count":1,"web_read_page_count":2,"web_read_transformed_count":0,"web_read_truncated_count":1,"web_read_max_ms":70}"#,

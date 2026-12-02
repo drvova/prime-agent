@@ -90,7 +90,7 @@ struct ScanMessage {
 }
 
 /// The local date (`YYYY-MM-DD`) of `epoch_ms`; UTC where the platform has no zone binding.
-fn date_key(epoch_ms: i64) -> String {
+pub(super) fn date_key(epoch_ms: i64) -> String {
     match pa_types::platform::local_civil(epoch_ms) {
         Some(civil) => format!("{:04}-{:02}-{:02}", civil.year, civil.month, civil.day),
         None => {

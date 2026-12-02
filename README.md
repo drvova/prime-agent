@@ -308,6 +308,27 @@ static layers from the cache instead of writing them again.
   refreshes, never delays a real request, and is cancelled the moment one starts.
   Requests that think on a fixed token budget are never warmed.
 
+### Spending limits
+
+`costLimits` in the global settings (`~/.prime/agent/settings.json`; a project's
+settings cannot lift it) puts a hard stop on spend, in USD:
+
+```json
+{ "costLimits": { "perSession": 5, "perDay": 20 } }
+```
+
+- `perSession`: a session's spend, its subagents' included.
+- `perDay`: the spend of every session in the sessions folder on the local calendar
+  day, the `today` total the `/usage` page shows.
+
+Each is optional; unset means no limit. Once spend reaches a limit, the next model
+request is refused before it starts: the turn ends with "Spending limit reached: $X of
+$Y per session (costLimits.perSession)", the session stays open, and the session's
+subagents stop at their next request too. Raise the limit in settings and send the next
+prompt to continue. A notice warns once when spend passes 80% of a limit. Spend counts
+the replies of the agent loop as they arrive; a limit is checked before each request,
+never mid-reply, so one request can carry spend past it.
+
 ### Image budget settings
 
 Providers cap the images one request carries: 100 on Anthropic, 20 on Bedrock, 500 on

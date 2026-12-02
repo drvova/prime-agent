@@ -587,3 +587,24 @@ async fn each_named_credential_gets_its_own_quota_card() {
         }
     );
 }
+
+/// `costLimits.perDay` reads today's spend of every session file (another session's included,
+/// an older day's left out) and counts what this process bills on top.
+#[test]
+fn spent_today_counts_every_sessions_spend_and_the_live_calls() {
+    let root = tempfile::tempdir().unwrap();
+    let folder = root.path().join("--home-dev-project--");
+    std::fs::create_dir_all(&folder).unwrap();
+    let now = super::now_ms();
+    let other = [
+        json!({"type": "session", "version": 3, "id": "s9", "timestamp": "2026-01-01T00:00:00.000Z", "cwd": "/home/dev/project"}).to_string(),
+        assistant("a1", now - 2 * DAY_MS, "claude-opus", 10, 1, 5.0),
+        assistant("a2", now, "claude-opus", 10, 1, 3.0),
+    ];
+    std::fs::write(folder.join("other.jsonl"), other.join("\n")).unwrap();
+
+    let scanned = super::spent_today(root.path());
+    super::record_spend(root.path(), 1.0);
+
+    assert_eq!((scanned, super::spent_today(root.path())), (3.0, 4.0));
+}

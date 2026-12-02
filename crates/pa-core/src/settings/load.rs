@@ -28,6 +28,7 @@ const KNOWN_FIELDS: &[&str] = &[
     "compaction",
     "contextThinning",
     "spendLine",
+    "costLimits",
     "contextEdits",
     "autoRefine",
     "harnessRefinements",

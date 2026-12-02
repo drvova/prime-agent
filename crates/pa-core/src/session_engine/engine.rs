@@ -297,6 +297,8 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
         settings.settings().context_edits.as_ref(),
         session_manager.get_branch(None),
     );
+    let cost_meter =
+        super::cost_limits::CostMeterSeed::of(&session_manager, &settings, &config.agent_dir);
     let wiring = super::runtime_wiring::wire_session_runtime(
         session_manager,
         &config.agent_dir,
@@ -1529,6 +1531,12 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
             counters: std::sync::Arc::clone(&session_counters),
             warm_stream_fn,
         },
+        agent_stream_fn,
+    );
+    // Outermost: `costLimits` refuses a request before anything of it is sent.
+    let agent_stream_fn = cost_meter.gate(
+        std::sync::Arc::clone(&wiring.interaction),
+        std::sync::Arc::clone(&session_counters),
         agent_stream_fn,
     );
     // A subdirectory's AGENTS.md joins the conversation after the first cell that works there.
