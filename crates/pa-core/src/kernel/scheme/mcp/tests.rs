@@ -1077,11 +1077,11 @@ async fn server_pid(kernel: &dyn KernelExecutor) -> Value {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-on_each_engine! {
 /// Two sessions that resolve a stdio server alike share one server process: the second joins
 /// it (counted for adoption telemetry), killing the first's kernel leaves it serving the
 /// second, and killing the last reaps it.
-async fn two_kernels_share_one_stdio_server_until_the_last_lets_it_go(engine) {
+#[tokio::test(flavor = "multi_thread")]
+async fn two_kernels_share_one_stdio_server_until_the_last_lets_it_go() {
     let fixture = StdioFixture::new();
     let config = fixture.config("files", &json!({}), &[]);
     let counted = Arc::new(Mutex::new(Vec::new()));
@@ -1100,13 +1100,16 @@ async fn two_kernels_share_one_stdio_server_until_the_last_lets_it_go(engine) {
         );
         handlers
     };
-    let first = SchemeKernelProvisioner::new_on(engine, handlers(), "/");
-    let second = SchemeKernelProvisioner::new_on(engine, handlers(), "/");
+    let first = SchemeKernelProvisioner::new(handlers(), "/");
+    let second = SchemeKernelProvisioner::new(handlers(), "/");
     let (one, two) = (
         first.ensure(None, None).await.unwrap(),
         second.ensure(None, None).await.unwrap(),
     );
-    let pids = [server_pid(one.as_ref()).await, server_pid(two.as_ref()).await];
+    let pids = [
+        server_pid(one.as_ref()).await,
+        server_pid(two.as_ref()).await,
+    ];
     first.kill().await;
     let after = server_pid(two.as_ref()).await;
     // The join is counted off the call's path.
@@ -1138,17 +1141,16 @@ async fn two_kernels_share_one_stdio_server_until_the_last_lets_it_go(engine) {
         (&pids[0], &pids[0], 1, 1, true)
     );
 }
-}
 
 #[cfg(unix)]
-on_each_engine! {
 /// A server resolved to another configuration, or one whose entry says `"shared": false`, gets
 /// its own process; a session resolving it as another already does joins that one.
-async fn a_server_resolved_otherwise_or_not_shared_gets_its_own_process(engine) {
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_resolved_otherwise_or_not_shared_gets_its_own_process() {
     let fixture = &StdioFixture::new();
     let kernel = |extra: Value| async move {
         let handlers = configured(json!({"files": fixture.config("files", &extra, &[])}));
-        let provisioner = SchemeKernelProvisioner::new_on(engine, handlers, "/");
+        let provisioner = SchemeKernelProvisioner::new(handlers, "/");
         let kernel = provisioner.ensure(None, None).await.unwrap();
         (server_pid(kernel.as_ref()).await, provisioner, kernel)
     };
@@ -1161,18 +1163,17 @@ async fn a_server_resolved_otherwise_or_not_shared_gets_its_own_process(engine) 
         [false, false, true]
     );
 }
-}
 
 #[cfg(unix)]
-on_each_engine! {
 /// A resource update a shared server sends reaches only the session subscribed to that
 /// resource, while a changed resource list reaches every session holding the server; the server
 /// is asked to subscribe once.
-async fn a_shared_servers_resource_update_reaches_only_the_subscribed_session(engine) {
+#[tokio::test(flavor = "multi_thread")]
+async fn a_shared_servers_resource_update_reaches_only_the_subscribed_session() {
     let fixture = StdioFixture::new();
     let config = fixture.config("files", &json!({}), &[]);
     let open = || async {
-        SchemeKernelProvisioner::new_on(engine, configured(json!({"files": config})), "/")
+        SchemeKernelProvisioner::new(configured(json!({"files": config})), "/")
             .ensure(None, None)
             .await
             .unwrap()
@@ -1208,7 +1209,6 @@ async fn a_shared_servers_resource_update_reaches_only_the_subscribed_session(en
             1,
         )
     );
-}
 }
 
 /// What the HTTP fixture saw of one request.
