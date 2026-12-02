@@ -52,6 +52,9 @@ pub struct CompactionSettings {
     pub keep_recent_tokens: u64,
     /// What replaces the compacted turns (`compaction.strategy`).
     pub strategy: CompactionStrategy,
+    /// `compaction.backgroundPercent`: the percentage of the effective threshold past which
+    /// the summary starts in the background ([`background_compaction_due`]); `None` is off.
+    pub background_percent: Option<f64>,
 }
 
 /// What stands in for the turns a compaction removes.
@@ -84,6 +87,7 @@ impl Default for CompactionSettings {
             reserve_tokens: DEFAULT_RESERVE_TOKENS,
             keep_recent_tokens: DEFAULT_KEEP_RECENT_TOKENS,
             strategy: CompactionStrategy::Summary,
+            background_percent: None,
         }
     }
 }
@@ -332,6 +336,57 @@ pub fn threshold_compaction_due(
     if !settings.enabled || context_window == 0 {
         return false;
     }
+    live_context_tokens(messages).is_some_and(|context_tokens| {
+        should_compact(context_tokens, context_window, max_output_tokens, settings)
+    })
+}
+
+/// The soft threshold past which a summary starts in the background: the
+/// `compaction.backgroundPercent` share of the effective threshold
+/// ([`compaction_threshold`]). `None` when automatic compaction is off, the
+/// window is unknown, the setting is unset, or the stub strategy makes no
+/// model call worth starting early.
+#[must_use]
+pub fn background_threshold(
+    context_window: u64,
+    max_output_tokens: u64,
+    settings: &CompactionSettings,
+) -> Option<u64> {
+    let percent = settings.background_percent?;
+    let summarizes = match settings.strategy {
+        CompactionStrategy::Summary => true,
+        CompactionStrategy::Stub => false,
+    };
+    if !settings.enabled || context_window == 0 || !summarizes {
+        return None;
+    }
+    let threshold = compaction_threshold(context_window, max_output_tokens, settings);
+    Some((threshold as f64 * (percent / 100.0)) as u64)
+}
+
+/// Whether the live context sits past the soft threshold
+/// ([`background_threshold`]) but not yet past the effective one: a summary
+/// can start in the background, and the compaction that comes due adopts it.
+#[must_use]
+pub fn background_compaction_due(
+    messages: &[AgentMessage],
+    context_window: u64,
+    max_output_tokens: u64,
+    settings: &CompactionSettings,
+) -> bool {
+    let Some(soft) = background_threshold(context_window, max_output_tokens, settings) else {
+        return false;
+    };
+    live_context_tokens(messages).is_some_and(|context_tokens| {
+        context_tokens > soft
+            && !should_compact(context_tokens, context_window, max_output_tokens, settings)
+    })
+}
+
+/// The live context's tokens for the automatic triggers: `None` when nothing
+/// measured it since the newest `CompactionSummary` (usage from before a
+/// compaction never re-triggers) or the last turn failed.
+fn live_context_tokens(messages: &[AgentMessage]) -> Option<u64> {
     let compaction_timestamp = messages.iter().rev().find_map(|message| match message {
         AgentMessage::CompactionSummary(summary) => Some(summary.timestamp),
         _ => None,
@@ -342,7 +397,7 @@ pub fn threshold_compaction_due(
         if compaction_timestamp
             .is_some_and(|timestamp| message_timestamp(&messages[index]) <= timestamp)
         {
-            return false;
+            return None;
         }
         estimate.tokens
     }
@@ -354,17 +409,17 @@ pub fn threshold_compaction_due(
             .rev()
             .find(|message| matches!(message, AgentMessage::Assistant(_)))
         else {
-            return false;
+            return None;
         };
         if assistant.stop_reason == pa_types::ai::StopReason::Error {
-            return false;
+            return None;
         }
         if compaction_timestamp.is_some_and(|timestamp| assistant.timestamp <= timestamp) {
-            return false;
+            return None;
         }
         calculate_context_tokens(&assistant.usage)
     };
-    should_compact(context_tokens, context_window, max_output_tokens, settings)
+    Some(context_tokens)
 }
 
 /// Valid cut point indices: user/assistant/custom/branch/compaction-summary
@@ -695,6 +750,7 @@ mod tests {
             reserve_tokens: 127_500,
             keep_recent_tokens: 10,
             strategy: CompactionStrategy::Summary,
+            background_percent: None,
         };
         let messages = vec![
             user_message("f14 auto seed turn", 1),
@@ -714,6 +770,7 @@ mod tests {
             reserve_tokens: 127_500,
             keep_recent_tokens: 10,
             strategy: CompactionStrategy::Summary,
+            background_percent: None,
         };
         assert!(!threshold_compaction_due(&messages, 128_000, 0, &disabled));
         assert!(!threshold_compaction_due(&messages, 0, 0, &settings));
@@ -783,6 +840,7 @@ mod tests {
             reserve_tokens: 1,
             keep_recent_tokens: 10,
             strategy: CompactionStrategy::Summary,
+            background_percent: None,
         };
         assert_eq!(compaction_threshold(131_072, 32_768, &settings), 94_208);
         // An output budget that cannot fit any context disables the
@@ -807,6 +865,7 @@ mod tests {
             reserve_tokens: 127_500,
             keep_recent_tokens: 10,
             strategy: CompactionStrategy::Summary,
+            background_percent: None,
         };
         let messages = vec![
             compaction_summary(10),

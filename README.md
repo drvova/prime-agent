@@ -275,6 +275,18 @@ first line, with the previous compaction's text at its head. The removed rows st
 the transcript, and the agent reads them back with `history-read`. A `/compact` that
 names instructions still asks for a summary.
 
+`compaction.backgroundPercent` (off by default) starts the summary early, in the
+background: once the context passes that percentage of the point where compaction fires
+(for example `80`), the summary is written while the agent keeps working, and the
+compaction that comes due commits it at once instead of waiting for a summary call.
+The summary covers the conversation as it was when it started; everything after that
+stays verbatim behind it. A summary that no longer fits (the branch moved or was
+compacted meanwhile, its call failed or was aborted, a `/compact` names instructions,
+or what it would leave is still past that percentage) is thrown away and the
+compaction summarizes as before. It is off by default because a summary thrown away
+is a model call spent for nothing, and the turns written while it ran stay whole
+after the compaction, so the compacted context starts larger.
+
 ### Prompt cache settings
 
 On providers with explicit cache markers (Anthropic, and Claude on Bedrock), the

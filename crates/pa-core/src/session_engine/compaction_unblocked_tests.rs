@@ -334,3 +334,89 @@ async fn repeated_branch_conflicts_fail_the_compaction_after_three_attempts() {
     assert!(!committed, "the capped compaction never committed");
     summarizer.registration.unregister();
 }
+
+/// The session's context as a compaction rebuilds it.
+async fn rebuilt_context(engine: &AgentSession) -> Vec<SessionAgentMessage> {
+    let persistence = engine.shared_persistence();
+    let session = persistence.lock().await;
+    crate::session_engine::compact_session::rebuilt_context_after_compaction(&session)
+}
+
+/// A summary started in the background is adopted by the compaction that
+/// comes due, with no second summary call, and the rows appended after the
+/// run started stay verbatim behind it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_background_summary_is_adopted_and_keeps_the_rows_appended_since() {
+    let (engine, _tmp) = held_engine(false, 3).await;
+    let mut summarizer = held_summarizer(1, Vec::new());
+    engine.start_background_compaction(&summarizer.model, None);
+    wait_for_held_summarizer(&mut summarizer).await;
+    let appended = vec![
+        user_turn("asked while the summary ran"),
+        assistant_turn("answered while the summary ran"),
+    ];
+    {
+        let persistence = engine.shared_persistence();
+        let mut session = persistence.lock().await;
+        for message in &appended {
+            let (_, write_error) = session.append_message_retained(message.clone());
+            assert!(write_error.is_none(), "the row appended: {write_error:?}");
+        }
+    }
+
+    release(&summarizer);
+    let outcome = engine
+        .compact(None, &summarizer.model, None, None)
+        .await
+        .expect("the compaction ran");
+    let CompactOutcome::Ran(run) = outcome else {
+        panic!("the compaction was skipped: {outcome:?}");
+    };
+    assert_eq!(
+        summarizer.registration.call_count(),
+        1,
+        "the compaction adopted the background summary"
+    );
+    assert!(run.result.summary.starts_with("## Goal\nsummarized goal"));
+    let context = rebuilt_context(&engine).await;
+    assert_eq!(
+        context[context.len() - appended.len()..],
+        appended[..],
+        "the rows appended since the run started are kept verbatim"
+    );
+    summarizer.registration.unregister();
+}
+
+/// A background summary whose prefix left the active branch is discarded:
+/// the compaction that comes due summarizes the moved-to branch itself.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stale_background_summary_is_discarded_for_a_foreground_one() {
+    let (engine, _tmp) = held_engine(false, 6).await;
+    let mut summarizer = held_summarizer(1, vec![follow_up("## Goal\nforeground summary")]);
+    engine.start_background_compaction(&summarizer.model, None);
+    wait_for_held_summarizer(&mut summarizer).await;
+    let entries = engine.entries().await;
+    engine
+        .rebuild_branch_context(entries[..entries.len() - 4].to_vec())
+        .await
+        .expect("the branch context rebuilt");
+
+    release(&summarizer);
+    let outcome = engine
+        .compact(None, &summarizer.model, None, None)
+        .await
+        .expect("the compaction ran");
+    let CompactOutcome::Ran(run) = outcome else {
+        panic!("the compaction was skipped: {outcome:?}");
+    };
+    assert_eq!(
+        summarizer.registration.call_count(),
+        2,
+        "the stale background summary was discarded and the foreground summarized"
+    );
+    assert!(run
+        .result
+        .summary
+        .starts_with("## Goal\nforeground summary"));
+    summarizer.registration.unregister();
+}
