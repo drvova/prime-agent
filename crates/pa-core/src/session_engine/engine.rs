@@ -455,11 +455,17 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
             .lock()
             .unwrap()
             .set_usage_report(Some(std::sync::Arc::new(
-                move |action, _server| match action {
+                move |action, server| match action {
                     crate::mcp::LOGIN_ACTION => counters.note_kernel_mcp_login(Some(true)),
                     crate::mcp::LOGIN_FAILED_ACTION => counters.note_kernel_mcp_login(Some(false)),
                     crate::mcp::LOGIN_UNAVAILABLE_ACTION => counters.note_kernel_mcp_login(None),
-                    _ => counters.note_mcp_connector_use(),
+                    _ => {
+                        counters.note_mcp_connector_use();
+                        // Adoption of the `/mcp` Cua Driver entry: a count, never the server.
+                        if server == crate::mcp::CUA_DRIVER_SERVER {
+                            counters.note_capability("mcp_cua_driver_use_count", 1);
+                        }
+                    }
                 },
             )));
     }

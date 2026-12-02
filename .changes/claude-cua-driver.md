@@ -1,0 +1,1 @@
+- `/mcp` lists **Cua Driver**: with `cua-driver` installed, one step connects it as a local MCP server, so the agent can see and operate the desktop apps on your computer through `cua/...` functions (see `docs/cua-driver.md`).

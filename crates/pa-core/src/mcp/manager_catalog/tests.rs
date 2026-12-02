@@ -620,13 +620,13 @@ fn real_github_entry_is_pasteable_with_one_aliased_credential() {
     );
 }
 
-/// The full real catalog flows through the manager: 68 descriptors
+/// The full real catalog flows through the manager: 70 descriptors
 /// resolve (builtins first, discovery rows connected-first).
 #[test]
 fn the_real_catalog_resolves_through_the_manager() {
     let agent_dir = tempfile::tempdir().expect("tempdir");
     let manager = manager_with_remote(agent_dir.path().to_path_buf(), real_catalog().entries);
-    assert_eq!(manager.service_descriptors().len(), 69);
+    assert_eq!(manager.service_descriptors().len(), 70);
     assert!(manager.is_reserved_server_name("linear"));
     assert!(manager.is_reserved_server_name("notion"));
     assert!(!manager.is_reserved_server_name("github"));
@@ -776,4 +776,155 @@ fn api_key_credential_views_see_a_cross_instance_write_after_the_reload() {
             .configured,
         "the reload sees the cross-instance write"
     );
+}
+
+/// Enter a session scope whose PATH is `bin` alone: the program lookups below read the
+/// session's PATH, never the machine's.
+fn path_scope(bin: &std::path::Path) -> pa_types::session_scope::ScopeGuard {
+    pa_types::session_scope::enter(Some(pa_types::session_scope::SessionScope::new(
+        "cua-driver-test".to_string(),
+        bin.to_path_buf(),
+        std::collections::BTreeMap::from([("PATH".to_string(), bin.display().to_string())]),
+        std::collections::BTreeSet::new(),
+    )))
+}
+
+/// Put an executable `cua-driver` in `bin`.
+fn install_cua_driver(bin: &std::path::Path) {
+    let program = bin.join("cua-driver");
+    std::fs::write(&program, "#!/bin/sh\n").expect("write the program");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
+            .expect("make the program executable");
+    }
+}
+
+/// The Cua Driver card asks for the install until `cua-driver` is on the PATH, then connects.
+#[test]
+fn cua_driver_is_connectable_once_its_program_is_on_the_path() {
+    let agent_dir = tempfile::tempdir().expect("tempdir");
+    let bin = tempfile::tempdir().expect("tempdir");
+    let _scope = path_scope(bin.path());
+    let manager = manager_with_remote(agent_dir.path().to_path_buf(), Vec::new());
+    let card = || {
+        manager
+            .service_catalog_views()
+            .into_iter()
+            .find(|view| view.service_id == "cua")
+            .expect("the cua card")
+    };
+    let missing = McpPluginView {
+        service_id: "cua".to_string(),
+        label: "Cua Driver".to_string(),
+        connection_status: crate::mcp::catalog_status_views::McpConnectionStatus::SetupRequired,
+        connectable: false,
+        add_account_allowed: Some(false),
+        login_pending: None,
+        uses_oauth: false,
+        source: crate::mcp::catalog_plugin_views::ViewSource::Catalog,
+        connection_ids: Vec::new(),
+        paste_token: None,
+        aliases: Some(vec!["computer-use".to_string(), "cua-driver".to_string()]),
+        description: Some(
+            "See and operate the desktop apps on this computer: screenshots, clicks, typing, and scrolling in native windows on Windows, Linux, and macOS."
+                .to_string(),
+        ),
+        category: Some("Computer use".to_string()),
+        publisher: Some("Cua".to_string()),
+        docs_url: None,
+        setup_hint: Some("Install cua-driver first: https://github.com/trycua/cua".to_string()),
+        unverified: None,
+        verified_at: None,
+        tool_count: None,
+    };
+    assert_eq!(card(), missing);
+    install_cua_driver(bin.path());
+    assert_eq!(
+        card(),
+        McpPluginView {
+            connection_status: crate::mcp::catalog_status_views::McpConnectionStatus::NotConnected,
+            connectable: true,
+            setup_hint: None,
+            ..missing
+        }
+    );
+}
+
+/// Connecting Cua Driver declares `cua-driver mcp` in the global `mcpServers`, which the
+/// manager then serves as the enabled stdio server `cua`; a second connect keeps the entry.
+#[test]
+fn connecting_cua_driver_declares_its_stdio_server() {
+    let agent_dir = tempfile::tempdir().expect("tempdir");
+    let cwd = tempfile::tempdir().expect("tempdir");
+    let bin = tempfile::tempdir().expect("tempdir");
+    install_cua_driver(bin.path());
+    let _scope = path_scope(bin.path());
+    let (settings_cwd, settings_agent_dir) =
+        (cwd.path().to_path_buf(), agent_dir.path().to_path_buf());
+    let mut manager = McpManager::new(McpManagerOptions {
+        auth_storage: crate::auth::AuthStorage::create(agent_dir.path()),
+        get_user_servers: Box::new(move || {
+            let settings =
+                crate::settings::SettingsManager::create(&settings_cwd, &settings_agent_dir);
+            settings
+                .global_settings()
+                .mcp_servers
+                .clone()
+                .map(|servers| {
+                    servers
+                        .into_iter()
+                        .filter_map(|(name, config)| {
+                            serde_json::from_value(config)
+                                .ok()
+                                .map(|config| (name, config))
+                        })
+                        .collect()
+                })
+        }),
+        begin_login: None,
+        agent_dir: Some(agent_dir.path().to_path_buf()),
+        get_catalog_sources: None,
+        remote_source: None,
+        probe_override: None,
+    });
+    assert!(
+        !manager.integrations.contains_key("cua"),
+        "nothing runs before the connect"
+    );
+    let mut settings = crate::settings::SettingsManager::create(cwd.path(), agent_dir.path());
+    assert_eq!(
+        manager.connect_local_service(&mut settings, "cua"),
+        Some(Ok(LocalServiceConnect::Declared))
+    );
+    manager.refresh();
+    let integration = manager
+        .integrations
+        .get("cua")
+        .expect("the cua integration");
+    assert_eq!(
+        integration.config,
+        McpServerConfig::Stdio {
+            command: "cua-driver".to_string(),
+            args: Some(vec!["mcp".to_string()]),
+            cwd: None,
+            env: None,
+            enabled: None,
+            enabled_tools: None,
+            disabled_tools: None,
+            startup_timeout_ms: None,
+            call_timeout_ms: None,
+        }
+    );
+    assert!(
+        manager.is_authed(integration),
+        "the connected server is enabled"
+    );
+    let mut settings = crate::settings::SettingsManager::create(cwd.path(), agent_dir.path());
+    assert_eq!(
+        manager.connect_local_service(&mut settings, "cua"),
+        Some(Ok(LocalServiceConnect::AlreadyDeclared))
+    );
+    assert_eq!(manager.connect_local_service(&mut settings, "linear"), None);
 }

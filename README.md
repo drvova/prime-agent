@@ -108,6 +108,13 @@ Connect Slack from `/mcp` or run `/mcp login slack` inside Prime Agent to search
 your workspace and use Slack tools. See the [Slack connector guide](docs/slack-mcp.md)
 for OAuth setup and troubleshooting.
 
+## Desktop computer use (Cua Driver)
+
+Install [cua-driver](https://github.com/trycua/cua), then connect **Cua Driver**
+from `/mcp` in one step to let the agent see and operate the desktop apps on
+your computer through `cua/...` kernel functions. See the
+[Cua Driver guide](docs/cua-driver.md) for setup and safety notes.
+
 ## Google Drive and Google Sheets
 
 Connect Google's official Drive and Sheets MCP servers with your own Google
