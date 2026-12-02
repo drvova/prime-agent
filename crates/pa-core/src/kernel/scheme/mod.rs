@@ -39,6 +39,7 @@ mod host_api;
 #[cfg(test)]
 mod interleavings;
 mod jobs;
+mod layout;
 mod limits;
 pub(crate) mod literal_reads;
 
@@ -431,6 +432,51 @@ struct ProvisionerState {
     starting: tokio::sync::Mutex<()>,
 }
 
+impl ProvisionerState {
+    /// What the session's kernel is built from ([`build`]). Called from
+    /// within the session's runtime, on the session's own thread.
+    fn build_inputs(&self) -> BuildInputs {
+        let mut handlers = self.handlers.clone();
+        let skills = skills::SkillLoader::new(
+            self.skill_sources.clone(),
+            self.on_unavailable_skills.clone(),
+            &mut handlers,
+            self.environment.reuse.clone(),
+        );
+        let factory = factory::Executor::new(
+            self.handlers.clone(),
+            self.environment.agent_dir.clone().map_or_else(
+                FactoryEnvironment::default,
+                |agent_dir| {
+                    FactoryEnvironment::for_session(
+                        agent_dir,
+                        crate::refinement::get_local_harness_state_dir(
+                            self.environment.artifact_dir.as_deref(),
+                        ),
+                    )
+                },
+            ),
+            self.environment.cwd.clone(),
+        );
+        BuildInputs {
+            handlers,
+            native_handlers: self.handlers.clone(),
+            mcp: Arc::clone(&self.mcp),
+            rizin: Arc::clone(&self.rizin),
+            environment: Arc::clone(&self.environment),
+            factory,
+            skills,
+            runtime: tokio::runtime::Handle::current(),
+            // Read here, on the session's own thread.
+            // Debug builds only: a session's launch environment is its user's, and no
+            // shipped binary may hold a function a cell cannot be stopped in.
+            #[cfg(debug_assertions)]
+            blocking_seam: pa_types::session_scope::var(limits::BLOCKING_SEAM_ENV)
+                .is_ok_and(|set| set == "1"),
+        }
+    }
+}
+
 /// Owns one session's Scheme kernel: started on the first `ensure` from the
 /// process's spare engine (or built on the spot), reused afterwards, and
 /// dropped by `kill`.
@@ -599,48 +645,12 @@ impl KernelProvisioner for SchemeKernelProvisioner {
             }
             // The learned window's stored state loads while the engine starts.
             state.environment.cell_window.prime();
-            let mut handlers = state.handlers.clone();
-            let skills = skills::SkillLoader::new(
-                state.skill_sources.clone(),
-                state.on_unavailable_skills.clone(),
-                &mut handlers,
-                state.environment.reuse.clone(),
-            );
-            let factory = factory::Executor::new(
-                state.handlers.clone(),
-                state.environment.agent_dir.clone().map_or_else(
-                    FactoryEnvironment::default,
-                    |agent_dir| {
-                        FactoryEnvironment::for_session(
-                            agent_dir,
-                            crate::refinement::get_local_harness_state_dir(
-                                state.environment.artifact_dir.as_deref(),
-                            ),
-                        )
-                    },
-                ),
-                state.environment.cwd.clone(),
-            );
-            let inputs = BuildInputs {
-                handlers,
-                native_handlers: state.handlers.clone(),
-                mcp: Arc::clone(&state.mcp),
-                rizin: Arc::clone(&state.rizin),
-                environment: Arc::clone(&state.environment),
-                factory,
-                skills,
-                runtime: tokio::runtime::Handle::current(),
-                // Read here, on the session's own thread.
-                // Debug builds only: a session's launch environment is its user's, and no
-                // shipped binary may hold a function a cell cannot be stopped in.
-                #[cfg(debug_assertions)]
-                blocking_seam: pa_types::session_scope::var(limits::BLOCKING_SEAM_ENV)
-                    .is_ok_and(|set| set == "1"),
-            };
+            let inputs = state.build_inputs();
             let starting = std::time::Instant::now();
-            let started = chez::kernel::start(move |engine| build(engine, inputs))
-                .await
-                .map(|(built, kernel)| built.into_session(kernel));
+            let started =
+                chez::kernel::start(&chez::kernel::SPARES, move |engine| build(engine, inputs))
+                    .await
+                    .map(|(built, kernel)| built.into_session(kernel));
             if let Some(on_started) = &state.on_started {
                 on_started(KernelStart {
                     succeeded: started.is_ok(),

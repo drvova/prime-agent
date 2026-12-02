@@ -76,7 +76,7 @@ pub(super) const BRIDGE: &str = include_str!("factory/bridge.scm");
 
 /// The Scheme side of the factory API, defined in every session engine
 /// after the host API is loaded ([`load`]).
-const API: &str = include_str!("factory/api.scm");
+pub(super) const API: &str = include_str!("factory/api.scm");
 
 /// The agent-facing guide `(api-help "factory")` prints after the topic's
 /// reference: authoring rules, guards, joins, cycles, foreach, budgets, and

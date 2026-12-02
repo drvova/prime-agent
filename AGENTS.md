@@ -119,8 +119,13 @@ Rules:
   second one (one session per build in progress; any other builds its
   own), and a failed build leaves it to its own. Engines are built
   independently, never copied (copies share interpreter state between
-  sessions). `first-eval` and `warm-first-eval` in `crates/pa-perf`
-  measure this.
+  sessions). A spare also holds the kernel's layout
+  (`crates/pa-core/src/kernel/scheme/layout.rs`: the kernel's own sources
+  compiled, its primitives bound by name) and nothing of a session: the
+  session that takes it puts its primitives' bodies (its handlers and call
+  policy) in the engine's table, binds its values and loads only its own
+  sources (MCP servers, skills). `first-eval` and `warm-first-eval` in
+  `crates/pa-perf` measure this.
 - A daemon's boot imports (`pa_core::session::boot_import`: a
   distribution build's history import, then the
   transcript and agent-state imports) run on their own task and the
