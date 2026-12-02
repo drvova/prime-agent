@@ -57,7 +57,9 @@
 ;; {url, finalUrl, title, path, bytes}. #:format is then the file's format,
 ;; "png" (the default, a screenshot) or "pdf" (the page printed), and a read
 ;; format is refused, as a capture format is without #:save. #:full-page #t
-;; captures the whole page (png only); #:landscape #t and #:background #t
+;; captures the whole page (png only); #:marks #t numbers the page's
+;; visible interactive elements on the screenshot and adds their legend as
+;; 'marks (png only); #:landscape #t and #:background #t
 ;; print it so (pdf only); #:viewport (width height); #:wait (seconds after
 ;; the load); #:init-script; #:timeout (seconds, default 30); #:cookies as
 ;; for web-crawl. Those apply with #:save only, and the reading options are
@@ -74,6 +76,7 @@
                   #:cookies [cookies 'default]
                   #:save [save #f]
                   #:full-page [full-page #f]
+                  #:marks [marks #f]
                   #:landscape [landscape #f]
                   #:background [background #f]
                   #:viewport [viewport #f]
@@ -88,6 +91,7 @@
          [capture-format (member kind (list "png" "pdf"))]
          [capture-option (cond
                            [full-page "#:full-page"]
+                           [marks "#:marks"]
                            [landscape "#:landscape"]
                            [background "#:background"]
                            [viewport "#:viewport"]
@@ -127,7 +131,7 @@
       [refusal (%raise (string-append "web-read: " refusal))]
       [save
        (%capture "web-read" source save (or kind "png")
-                 full-page landscape background viewport wait init-script timeout
+                 full-page marks landscape background viewport wait init-script timeout
                  (if (eq? cookies 'default) 'session cookies))]
       [select
        (%host-call "web.extract"
@@ -331,11 +335,12 @@
 ;; Load `source` in a local headless Chrome and save it at `path` as `kind`
 ;; ("png" or "pdf"), its refusals worded for `who`: the capture
 ;; `web-read #:save` makes (`web-read` documents the options).
-(define (%capture who source path kind full-page landscape background viewport wait init-script timeout cookies)
+(define (%capture who source path kind full-page marks landscape background viewport wait init-script timeout cookies)
   (let ([misplaced (cond
                      [(and (equal? kind "png") landscape) "#:landscape"]
                      [(and (equal? kind "png") background) "#:background"]
                      [(and (equal? kind "pdf") full-page) "#:full-page"]
+                     [(and (equal? kind "pdf") marks) "#:marks"]
                      [else #f])])
     (cond
       [(not (member kind (list "png" "pdf")))
@@ -346,6 +351,7 @@
        (%host-call "web.capture"
                    (%options (hash 'url (%capture-url who source) 'path path 'kind kind)
                              'fullPage full-page
+                             'marks marks
                              'landscape landscape
                              'background background
                              'viewport viewport
@@ -402,7 +408,7 @@
                      #:cookies [cookies 'session])
   (%deprecated "web-capture")
   (%capture "web-capture" source path (%capture-kind format)
-            full-page landscape background viewport wait init-script timeout cookies))
+            full-page #f landscape background viewport wait init-script timeout cookies))
 
 (define (web-screenshot source path
                         #:full-page [full-page #f]
