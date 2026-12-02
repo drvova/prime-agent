@@ -1,0 +1,1 @@
+- A cell's MCP tool results that come back as plain text now render as Markdown on its card, under a `server · tool` header that a click opens and closes; JSON and structured results show as before, and what the model reads is unchanged.

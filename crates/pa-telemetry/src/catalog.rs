@@ -1292,7 +1292,8 @@ const TUI_TODOS_AND_QUESTIONS: EventRule = EventRule {
 
 /// One interactive run opened or closed transcript blocks with a click (v2), emitted at the
 /// run's exit when any count is nonzero: a tool card's output, an assistant thinking block, a
-/// cell card's edit diffs. Standalone because `tui exit` sits at the backend's 128-key cap.
+/// cell card's edit diffs, a cell card's MCP text results; and how many MCP text results its
+/// cell cards rendered as Markdown. Standalone because `tui exit` sits at the backend's 128-key cap.
 /// Counts only: never a block's content.
 const TUI_BLOCKS_TOGGLED: EventRule = EventRule {
     name: "tui blocks toggled",
@@ -1301,6 +1302,8 @@ const TUI_BLOCKS_TOGGLED: EventRule = EventRule {
         ("card_toggle_count", required(count())),
         ("thinking_toggle_count", required(count())),
         ("diff_toggle_count", required(count())),
+        ("mcp_text_toggle_count", optional(count())),
+        ("mcp_text_shown_count", optional(count())),
     ],
 };
 

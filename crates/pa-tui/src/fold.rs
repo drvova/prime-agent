@@ -1,6 +1,7 @@
 //! Collapsible transcript blocks: one header look for every block a click opens and closes on
-//! its own (an assistant thinking block, a cell card's edit diffs), and the zero-width marker a
-//! block's header row carries so a click on that row reaches the block.
+//! its own (an assistant thinking block, a cell card's edit diffs, a cell card's MCP text
+//! results), and the zero-width marker a block's header row carries so a click on that row
+//! reaches the block.
 //!
 //! A collapsed block is one header row, `▸ Title · summary`; an expanded one is `▾ Title`
 //! followed by its content. Whether a block shows expanded is the conversation level (Ctrl+O)
@@ -33,6 +34,8 @@ pub(crate) enum FoldBlock {
     Thinking(u16),
     /// A cell card's edit diffs (every edited file of the cell together).
     Diffs,
+    /// A cell card's MCP text results (every one of the cell together), rendered as Markdown.
+    McpTexts,
 }
 
 impl FoldBlock {
@@ -40,6 +43,7 @@ impl FoldBlock {
         match self {
             FoldBlock::Thinking(ordinal) => format!("t{ordinal}"),
             FoldBlock::Diffs => "d".to_string(),
+            FoldBlock::McpTexts => "m".to_string(),
         }
     }
 
@@ -47,6 +51,7 @@ impl FoldBlock {
         match text.split_at_checked(1)? {
             ("t", ordinal) => ordinal.parse().ok().map(FoldBlock::Thinking),
             ("d", "") => Some(FoldBlock::Diffs),
+            ("m", "") => Some(FoldBlock::McpTexts),
             _ => None,
         }
     }
@@ -121,21 +126,29 @@ mod tests {
     /// zero-width.
     #[test]
     fn a_marked_header_row_names_its_block_and_strips_clean() {
-        let rows: Vec<Line> = [FoldBlock::Thinking(3), FoldBlock::Diffs]
-            .into_iter()
-            .map(|block| {
-                let mut row = vec![Span::raw("head")];
-                mark(&mut row, block);
-                row
-            })
-            .chain([vec![Span::raw("body")]])
-            .collect();
+        let rows: Vec<Line> = [
+            FoldBlock::Thinking(3),
+            FoldBlock::Diffs,
+            FoldBlock::McpTexts,
+        ]
+        .into_iter()
+        .map(|block| {
+            let mut row = vec![Span::raw("head")];
+            mark(&mut row, block);
+            row
+        })
+        .chain([vec![Span::raw("body")]])
+        .collect();
         let mut stripped = rows[0].clone();
         strip(&mut stripped);
         assert_eq!(
             (marks(&rows), stripped, crate::width::line_width(&rows[0])),
             (
-                vec![(0, FoldBlock::Thinking(3)), (1, FoldBlock::Diffs)],
+                vec![
+                    (0, FoldBlock::Thinking(3)),
+                    (1, FoldBlock::Diffs),
+                    (2, FoldBlock::McpTexts),
+                ],
                 vec![Span::raw("head")],
                 4
             )

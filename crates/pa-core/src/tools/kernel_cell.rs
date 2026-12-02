@@ -73,6 +73,10 @@ pub struct ExecuteResult {
     /// The cell's `rlm.session.messages` reads (`transcriptReads` on the
     /// tool-result details).
     pub transcript_reads: Vec<serde_json::Value>,
+    /// The cell's MCP calls that answered with plain text, `{server, tool, text}` each
+    /// (`mcpTexts` on the tool-result details, which the card renders as Markdown; the model
+    /// reads the call's value, never this).
+    pub mcp_texts: Vec<serde_json::Value>,
     /// The todo list the cell's last `todo.set`/`todo.update` left (`todoList` on the
     /// tool-result details).
     pub todo_list: Option<serde_json::Value>,
@@ -384,6 +388,9 @@ pub async fn execute_kernel_cell(
     }
     if !r.transcript_reads.is_empty() {
         details["transcriptReads"] = json!(r.transcript_reads);
+    }
+    if !r.mcp_texts.is_empty() {
+        details["mcpTexts"] = json!(r.mcp_texts);
     }
     if !r.file_reads.is_empty() {
         details["fileReads"] = json!(r.file_reads);

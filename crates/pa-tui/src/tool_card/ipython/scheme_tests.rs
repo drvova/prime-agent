@@ -29,16 +29,25 @@ fn cell(code: &str, details: Value) -> ToolCallCard {
 
 /// The card's rows as text, trailing padding dropped.
 fn rows(card: &ToolCallCard, detail: Detail, width: usize) -> Vec<String> {
-    crate::tool_card::render_tool_card(card, 0, detail, detail, detail, &theme(), width, true)
-        .iter()
-        .map(|row| {
-            // The view drops a block header's click marker before the rows paint.
-            let mut row = row.clone();
-            crate::fold::strip(&mut row);
-            let text: String = row.iter().map(|span| span.content.as_str()).collect();
-            text.trim_end().to_string()
-        })
-        .collect()
+    crate::tool_card::render_tool_card(
+        card,
+        0,
+        detail,
+        detail,
+        crate::tool_card::BlockLevels::at(detail),
+        &theme(),
+        width,
+        true,
+    )
+    .iter()
+    .map(|row| {
+        // The view drops a block header's click marker before the rows paint.
+        let mut row = row.clone();
+        crate::fold::strip(&mut row);
+        let text: String = row.iter().map(|span| span.content.as_str()).collect();
+        text.trim_end().to_string()
+    })
+    .collect()
 }
 
 /// A hash as the kernel prints it: one `'key: value,` row per field.
@@ -331,15 +340,15 @@ proptest! {
             }),
             ..cell(&code, Value::Null)
         };
-        let painted = crate::tool_card::render_tool_card(&card, 1, detail, detail, detail, &theme, width, true);
+        let painted = crate::tool_card::render_tool_card(&card, 1, detail, detail, crate::tool_card::BlockLevels::at(detail), &theme, width, true);
         let widest = painted.iter().map(|row| crate::width::line_width(row)).max().unwrap_or(0);
         prop_assert!(widest <= width, "a row is {widest} columns in a {width}-column terminal");
         prop_assert_eq!(
-            crate::tool_card::count_tool_card(&card, 1, detail, detail, detail, &theme, width, true),
+            crate::tool_card::count_tool_card(&card, 1, detail, detail, crate::tool_card::BlockLevels::at(detail), &theme, width, true),
             painted.len()
         );
         prop_assert_eq!(
-            crate::tool_card::render_tool_card(&card, 1, detail, detail, detail, &theme, width, true),
+            crate::tool_card::render_tool_card(&card, 1, detail, detail, crate::tool_card::BlockLevels::at(detail), &theme, width, true),
             painted
         );
     }

@@ -165,6 +165,37 @@ fn server_request_answer(message: &Value) -> Option<Value> {
     })
 }
 
+/// The most characters of one MCP text result a cell's card keeps.
+const MCP_TEXT_SHOWN_CHARS: usize = 16_000;
+
+/// The card record of a `call_tool` (its `payload` as sent) that answered with `text`:
+/// `{server, tool, text}`, the text cut to [`MCP_TEXT_SHOWN_CHARS`] (`truncated` set when it
+/// was). `None` for text that is JSON (an object or array the server sent as text renders as it
+/// does today, not as Markdown) and for empty text.
+fn markdown_record(payload: &str, text: &str) -> Option<Value> {
+    let trimmed = text.trim();
+    if trimmed.is_empty()
+        || ((trimmed.starts_with('{') || trimmed.starts_with('['))
+            && serde_json::from_str::<Value>(trimmed).is_ok())
+    {
+        return None;
+    }
+    let payload: Value = serde_json::from_str(payload).ok()?;
+    let (shown, truncated) = match text.char_indices().nth(MCP_TEXT_SHOWN_CHARS) {
+        Some((end, _)) => (&text[..end], true),
+        None => (text, false),
+    };
+    let mut record = json!({
+        "server": payload.get("server")?.as_str()?,
+        "tool": payload.get("tool")?.as_str()?,
+        "text": shown,
+    });
+    if truncated {
+        record["truncated"] = json!(true);
+    }
+    Some(record)
+}
+
 /// Define the `mcp-*` functions in a session's engine. Their calls reach
 /// `registry` and watch `cell` to end with the cell that made them. Must be
 /// called from within a tokio runtime: calls are awaited on it.
@@ -214,6 +245,15 @@ pub(super) fn register(
                     }
                 }),
             };
+            // A tool's plain-text answer also rides the cell's card, which renders it as
+            // Markdown; the model reads the value below either way.
+            if let (true, Ok(Value::String(text))) = (operation == "call_tool", &outcome) {
+                if let Some(record) = markdown_record(payload, text) {
+                    if let Some(kernel) = super::cell::current() {
+                        kernel.record(super::cell::CellRecord::McpText(record));
+                    }
+                }
+            }
             Ok(Reply::Text(
                 match outcome {
                     Ok(value) => json!({ "value": value }),
