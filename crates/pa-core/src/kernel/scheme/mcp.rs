@@ -58,6 +58,7 @@ mod stdio;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use namespaces::prompt_docs;
 pub(super) use namespaces::Namespaces;
 pub(super) use registry::Registry;
 

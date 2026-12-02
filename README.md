@@ -116,6 +116,19 @@ OAuth client: add them to `mcpServers` with `clientId`, `clientSecret`,
 [Google Drive and Google Sheets guide](docs/google-workspace-mcp.md) for the
 Google Cloud setup and the tool mapping.
 
+## MCP tools in the system prompt
+
+The agent calls each MCP server's tools as kernel functions, `(server/tool #:argument value)`.
+The `mcpPromptDocs` setting chooses how much of the tool catalog (each server's tools as
+they were when it last connected) the system prompt carries:
+
+- `"catalog"` (default): each enabled server's function names.
+- `"full"`: also each function's keywords and the first line of its tool's description.
+- `"off"`: only the enabled servers' names; the agent lists a server's tools itself.
+
+A server that connects or changes its tools during a session is announced in the output
+of the cell that connected it, with an `[mcp]` line naming its functions.
+
 ## Clipboard over SSH and tmux
 
 Prime Agent uses the local clipboard tool (such as `pbcopy`) when available. In tmux it asks the attached tmux client to forward a clipboard buffer if that client advertises the `Ms` capability. This works with tmux's default `set-clipboard external`, unlike application-origin OSC 52. Without tmux, remote copies request delivery using OSC 52. Terminal requests cannot confirm that your local clipboard changed, so Prime Agent reports them as unconfirmed.

@@ -48,6 +48,8 @@ pub(crate) struct PromptInputs {
     pub(crate) daemonless: bool,
     pub(crate) can_spawn: bool,
     pub(crate) generic_mcp_servers: Vec<String>,
+    /// The MCP catalog's function lines the session started with.
+    pub(crate) mcp_functions: Vec<String>,
     /// The project card the session started with (a reload keeps it).
     pub(crate) project_card: Option<String>,
     /// What the user's `web.crawl` settings changed when the session started.
@@ -292,6 +294,7 @@ impl ResourceReload {
                 daemonless: prompt.daemonless,
                 can_spawn: prompt.can_spawn,
                 generic_mcp_servers: prompt.generic_mcp_servers.clone(),
+                mcp_functions: prompt.mcp_functions.clone(),
                 project_card: prompt.project_card.clone(),
                 host: Some(crate::prompts::HostAccess::current()),
                 web_crawl_identity: prompt.web_crawl_identity.clone(),
