@@ -342,6 +342,7 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
     // Captured before `settings` moves into the resource loader: the cell
     // yield window the user set (`0` disables; unset, it is learned).
     let cell_timeout_ms = settings.get_cell_timeout_ms();
+    let mask_secrets = settings.get_mask_secrets();
     // The prompt-cache policy (`cacheRetention`, `cacheWarming`).
     let (cache_retention, cache_warming) =
         (settings.get_cache_retention(), settings.get_cache_warming());
@@ -688,6 +689,10 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
         }),
     ));
     super::decision::register_decide_handler(&mut handlers, &decision_host);
+    // `image.describe`: `attach-image #:ask` and the text-only session's image description, one
+    // standalone call billed to the session; the asker binds once the agent exists.
+    let image_ask_host = std::sync::Arc::new(super::image_ask::ImageAskHost::default());
+    super::image_ask::register_image_ask_handler(&mut handlers, &image_ask_host);
     // `rlm.session.tool_result`: the recall path a thinned result's pointer names.
     super::context_thinning::register_tool_result_recall(&mut handlers, &wiring.session);
     // The daemon worker owns persistence outside the session manager, so
@@ -894,6 +899,16 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
             let counters = std::sync::Arc::clone(&session_counters);
             std::sync::Arc::new(move |run| counters.note_elevation(run))
                 as crate::kernel::elevation_runs::ElevationObserver
+        }),
+    );
+    // `git_guard.fact`: destructive git commands refused or run under
+    // `#:allow-destructive` (telemetry counts).
+    crate::kernel::git_guard_runs::register_git_guard_handler(
+        &mut handlers,
+        config.telemetry.is_some().then(|| {
+            let counters = std::sync::Arc::clone(&session_counters);
+            std::sync::Arc::new(move |outcome| counters.note_git_guard(outcome))
+                as crate::kernel::git_guard_runs::GitGuardObserver
         }),
     );
     // `edit.fact`: how each `edit` matched, or why it did not (telemetry counts).
@@ -1147,6 +1162,22 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
                         provisioner: Arc::clone(&provisioner)
                             as Arc<dyn crate::tools::kernel_cell::KernelProvisioner>,
                         on_late_sent_agent_message: config.on_late_sent_agent_message.clone(),
+                        // The credentials this process holds are masked
+                        // exactly; what was masked counts into the session.
+                        secret_masking: mask_secrets.then(|| {
+                            crate::tools::kernel_cell::SecretMasking::new(
+                                Some(mcp_manager.lock().unwrap().auth_storage_handle()),
+                                config.telemetry.as_ref().map(|_| {
+                                    let counters = Arc::clone(&session_counters);
+                                    Arc::new(
+                                        move |counts: &crate::tools::kernel_cell::MaskCounts| {
+                                            counters.note_secret_masks(counts);
+                                        },
+                                    )
+                                        as crate::tools::kernel_cell::MaskObserver
+                                }),
+                            )
+                        }),
                     },
                 ),
             ),
@@ -1707,6 +1738,13 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
         Arc::downgrade(&agent),
         std::sync::Arc::clone(&side_question_stream_fn),
         wiring.rlm_usage.store(),
+    ));
+    image_ask_host.bind(super::image_ask::ImageAsker::new(
+        Arc::downgrade(&agent),
+        std::sync::Arc::clone(&side_question_stream_fn),
+        wiring.rlm_usage.store(),
+        cwd.clone(),
+        config.agent_dir.clone(),
     ));
     let telemetry_agent = std::sync::Arc::clone(&agent);
     let mut session = AgentSession::from_session_arc(

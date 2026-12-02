@@ -205,6 +205,7 @@ pub(super) fn spawn(
     session: &Arc<Session>,
     command: &str,
     call: Option<&str>,
+    guard: super::git_guard::Guard,
 ) -> anyhow::Result<Arc<Job>> {
     if !session.cwd.is_dir() {
         bail!(
@@ -226,7 +227,7 @@ pub(super) fn spawn(
             ElevationOutcome::Approved,
             ConsentRoute::AlreadyElevated,
         );
-        return job::spawn(session, command, /*on_finished*/ None, call);
+        return job::spawn(session, command, /*on_finished*/ None, call, guard);
     }
     #[cfg(windows)]
     return windows::spawn(session, command, call);

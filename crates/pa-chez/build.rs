@@ -272,12 +272,23 @@ fn build_chez(vendor: &Path, out_dir: &Path, plan: &Plan) -> PathBuf {
                 .args(&plan.args)
                 .envs(plan.env.iter().cloned())
                 .current_dir(&src));
-            let mut make = Command::new(env::var("MAKE").unwrap_or_else(|_| "make".to_owned()));
-            // Share cargo's jobserver with upstream's zuo-driven build.
-            if let Ok(flags) = env::var("CARGO_MAKEFLAGS") {
-                make.env("MAKEFLAGS", flags);
-            }
-            run(make.envs(plan.env.iter().cloned()).current_dir(&src));
+            // The build never sees cargo's jobserver: Zuo's client for one loses its implicit
+            // token (once a job is handed the token of one that finished while a request is
+            // still out, a later job waits on the jobserver though no job holds the implicit
+            // token, `zuo/lib/zuo/jobserver.zuo`), and cargo keeps every other token while it
+            // has crates to compile, so the build sat with no job running until cargo ran out
+            // of work. Zuo runs `NUM_JOBS` jobs of its own instead (`ZUO_JOBS`), and neither
+            // `make` nor Zuo finds a jobserver in `MAKEFLAGS` (cargo run under `make` passes
+            // the outer one down).
+            let jobs = env::var("NUM_JOBS").unwrap_or_else(|_| "1".to_owned());
+            run(
+                Command::new(env::var("MAKE").unwrap_or_else(|_| "make".to_owned()))
+                    .env_remove("MAKEFLAGS")
+                    .env_remove("MFLAGS")
+                    .env("ZUO_JOBS", jobs)
+                    .envs(plan.env.iter().cloned())
+                    .current_dir(&src),
+            );
             (
                 workarea.join("boot").join(plan.machine).join("libkernel.a"),
                 workarea.join("zlib/libz.a"),

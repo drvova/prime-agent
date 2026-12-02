@@ -122,15 +122,15 @@ fn boot_once() -> Result<Runtime, BootError> {
             ),
             (
                 c"pa_chez_collect_young",
-                collection::young as extern "C" fn(usize, usize) -> isize as *mut c_void,
+                collection::young as extern "C" fn(usize) -> isize as *mut c_void,
             ),
             (
-                c"pa_chez_collect_major_due",
-                collection::major_due as extern "C" fn(usize) -> c_int as *mut c_void,
+                c"pa_chez_collect_old",
+                collection::old as extern "C" fn(usize, usize) -> c_int as *mut c_void,
             ),
             (
-                c"pa_chez_collect_major_done",
-                collection::major_done as extern "C" fn(usize) as *mut c_void,
+                c"pa_chez_collect_full_done",
+                collection::full_done as extern "C" fn(usize) as *mut c_void,
             ),
             (
                 c"pa_chez_collect_trip_bytes",

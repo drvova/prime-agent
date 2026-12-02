@@ -1,6 +1,6 @@
 //! The collection policy keeps a large live set out of the young generations: once they are
-//! large, it moves to the oldest generation in one collection, so later collections of the
-//! young generations (every session's pauses) no longer trace it.
+//! large, it leaves them in one collection and goes on to the oldest generation, so later
+//! collections of the young and old generations (every session's pauses) no longer trace it.
 
 mod support;
 

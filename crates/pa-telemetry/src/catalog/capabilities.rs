@@ -75,4 +75,5 @@ pub const CAPABILITY_EVENTS_AFTER_SESSION_END: &[&EventRule] = &[
     &refine::AGENT_AUTO_REFINE,
     &context_edit::AGENT_CONTEXT_EDITS,
     &images::AGENT_ATTACHED_IMAGES,
+    &cells::AGENT_SECRET_MASKING,
 ];

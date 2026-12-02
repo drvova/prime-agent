@@ -25,6 +25,7 @@ mod capture;
 mod extract;
 mod host;
 mod identity;
+mod marks;
 mod options;
 #[cfg(test)]
 mod tests;
@@ -40,6 +41,7 @@ use spider::fetch_engine::{EngineError, EngineRequest, EngineResponse, HttpFetch
 use url::Url;
 
 pub(crate) use automate::AutomateOutcome;
+pub(crate) use capture::CaptureKind;
 pub(crate) use host::{
     AutomateObserver, CaptureObserver, CrawlObserver, CrawlSettings, ExtractObserver, WebCrawlHost,
 };
@@ -198,8 +200,8 @@ pub(crate) struct ExtractOutcome {
 /// What adoption telemetry learns of one `web-read #:save` capture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct CaptureOutcome {
-    /// A PDF rather than a screenshot.
-    pub(crate) pdf: bool,
+    /// A screenshot (with or without a set-of-marks overlay) or a PDF.
+    pub(crate) kind: capture::CaptureKind,
     pub(crate) ok: bool,
     /// The browser started with cookies the session's jar held for the page.
     pub(crate) session_cookies: bool,

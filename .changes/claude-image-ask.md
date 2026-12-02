@@ -1,0 +1,1 @@
+- `attach-image` can ask a vision model a question about an image with `#:ask`, and on a model that takes no images it describes the image as text through the `imageModel` setting.

@@ -13,6 +13,9 @@
 //!   the user consented to through UAC is the exception: it lands in the
 //!   job but is beyond this process's reach, so the job spares it
 //!   (`bash_winjob.rs`).
+//! - Under an armed git guard each git program is judged as it starts, on
+//!   its real arguments and directory, and one that would lose work is not
+//!   started (`bash_git_guard.rs`).
 //! - A program is listed in the orphan journal as it starts, so the next
 //!   host reaps one that a dying process leaves behind, and taken out within
 //!   [`JOURNAL_SWEEP`] of its end. Its records are not synced to disk, as a
@@ -36,10 +39,11 @@ use std::time::Duration;
 use anyhow::{bail, Context};
 use serde_json::json;
 
+use super::git_guard::{self, Guard};
 use super::job::{self, lock, FinishHook, GroupHold, Job};
 use super::Session;
 use crate::kernel::orphan_journal::{note_orphan_process_state, OrphanState};
-use crate::kernel::shared::HostRequestPayload;
+use crate::kernel::shared::{HostHandlerFn, HostRequestPayload};
 use crate::platform::{self, Signal};
 
 /// Where the job numbers of the built-in shell's commands start: above
@@ -69,12 +73,24 @@ pub(super) struct Programs {
     /// The session the job belongs to: the shell's threads carry no scope,
     /// and the orphan journal is the session's.
     scope: Option<Arc<pa_types::session_scope::SessionScope>>,
+    /// The session's `git_guard.fact` count and the runtime that sends it,
+    /// while the git guard is armed for the job; `None` under
+    /// `#:allow-destructive`.
+    git_guard: Option<(Option<HostHandlerFn>, tokio::runtime::Handle)>,
     #[cfg(windows)]
     container: super::winjob::JobObject,
 }
 
 impl pa_shell::Children for Programs {
     fn spawn(&self, mut command: std::process::Command) -> std::io::Result<tokio::process::Child> {
+        if let Some((counter, runtime)) = &self.git_guard {
+            let _scope = pa_types::session_scope::enter(self.scope.clone());
+            git_guard::admit(
+                &command,
+                &|| self.stop.requested(),
+                counter.as_ref().map(|counter| (counter, runtime)),
+            )?;
+        }
         #[cfg(unix)]
         platform::process::set_new_session(&mut command);
         #[cfg(not(unix))]
@@ -216,6 +232,7 @@ pub(super) fn spawn(
     command: &str,
     on_finished: Option<FinishHook>,
     call: Option<&str>,
+    guard: Guard,
 ) -> anyhow::Result<Arc<Job>> {
     if !session.cwd.is_dir() {
         bail!(
@@ -251,6 +268,13 @@ pub(super) fn spawn(
         stopped_with: std::sync::OnceLock::new(),
         running: Mutex::new(Running::default()),
         scope: pa_types::session_scope::current(),
+        git_guard: match guard {
+            Guard::Armed => Some((
+                session.host.handlers.get("git_guard.fact").cloned(),
+                session.runtime.clone(),
+            )),
+            Guard::Overridden => None,
+        },
         #[cfg(windows)]
         container: super::winjob::JobObject::create()
             .ok_or_else(|| anyhow::anyhow!("Windows job containment could not be established"))?,
@@ -446,6 +470,7 @@ mod tests {
                 ended: false,
             }),
             scope: Some(scope),
+            git_guard: None,
         };
         // The end's own kill has been sent: the program dies, and its
         // waiter reaps it before the end confirms the kill.

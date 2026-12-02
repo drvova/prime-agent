@@ -133,6 +133,7 @@ mod tests {
         let tool = create_scheme_tool_definition(KernelToolOptions {
             provisioner: Arc::new(SchemeKernelProvisioner::new(handlers, "/")),
             on_late_sent_agent_message: None,
+            secret_masking: None,
         });
         let updates = Arc::new(std::sync::Mutex::new(Vec::new()));
         let seen = Arc::clone(&updates);
@@ -188,6 +189,7 @@ mod tests {
                 ..SchemeKernelOptions::default()
             })),
             on_late_sent_agent_message: None,
+            secret_masking: None,
         });
         let result = (tool.execute)(
             "call-1",

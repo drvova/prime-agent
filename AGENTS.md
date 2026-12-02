@@ -266,10 +266,13 @@ below. A change that weakens one of them needs the same scrutiny as a change to 
   session's kernel shares its one heap, each on its own long-lived thread with its own
   sandbox. Chez's collector stops every running cell while it runs, so the collection policy
   (`crates/pa-chez/src/collection.rs`) keeps a pause about the size of recent allocation, not
-  of the heap: a large live set is traced once on its way to the oldest generation, and the
-  oldest generation is collected only once it has grown. A cell runs in timer slices (about
-  0.1 ms of work) and checks its cancellation at the end of each, which is how a stopped cell
-  leaves the engine; one blocked in a host function stops when that returns, so the
+  of the heap: a large live set is traced once on its way out of the young generations, data
+  that dies after that is reclaimed in an old generation without tracing the oldest, and the
+  oldest generation is collected only once it holds three times its live data, or when the
+  heap is over the cap, the one collection that marks the oldest generation's survivors in
+  place rather than copying them, so it needs no room for a copy. A cell runs in timer slices
+  (about 0.1 ms of work) and checks its cancellation at the end of each, which is how a stopped
+  cell leaves the engine; one blocked in a host function stops when that returns, so the
   host-function rule above binds Chez's too. A fatal fault inside Chez (out of memory, an
   internal error) ends the daemon as any abort-class fault does, after its fatal-exit hook
   appends it to the crash log as kind `fatal` with the id of the session whose thread hit it

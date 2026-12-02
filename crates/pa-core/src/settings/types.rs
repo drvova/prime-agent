@@ -609,6 +609,10 @@ pub struct Settings {
     /// Lets the kernel's `model.set_effort(...)` change the session's thinking level (unset
     /// means on; `false` turns it off, since it changes cost). Read from the global scope only.
     pub repl_can_change_effort: Option<bool>,
+    /// Masks secret-like values (tokens, keys, env-style `NAME=value` secrets, the
+    /// credentials in auth.json) in what a cell hands back to the model (unset means on).
+    /// Read from the global scope only.
+    pub mask_secrets: Option<bool>,
     /// `web`: the web functions' identity settings. Read from the global
     /// scope only.
     pub web: Option<WebSettings>,

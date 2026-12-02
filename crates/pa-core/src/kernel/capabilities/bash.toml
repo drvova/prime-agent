@@ -1,4 +1,4 @@
-internal_host_requests = ["bash.completed", "bash.consumed", "bash.quiet", "tests.summary", "command_cache.fact", "shell.fact", "elevation.fact"]
+internal_host_requests = ["bash.completed", "bash.consumed", "bash.quiet", "tests.summary", "command_cache.fact", "shell.fact", "elevation.fact", "git_guard.fact"]
 
 [[telemetry]]
 event = "agent test summaries"
@@ -41,6 +41,8 @@ properties = [
   "elevated_pkexec_count",
   "elevated_sudo_noninteractive_count",
   "elevated_already_elevated_count",
+  "git_guard_refused_count",
+  "git_guard_overridden_count",
 ]
 
 [[telemetry]]
