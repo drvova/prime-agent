@@ -16,6 +16,7 @@ mod decision;
 mod events;
 mod fs;
 mod hypothesis;
+mod images;
 mod mcp_session;
 mod notify_model;
 mod refine;
@@ -73,4 +74,5 @@ pub const CAPABILITY_EVENTS_AFTER_SESSION_END: &[&EventRule] = &[
     &events::AGENT_KERNEL_EVENTS,
     &refine::AGENT_AUTO_REFINE,
     &context_edit::AGENT_CONTEXT_EDITS,
+    &images::AGENT_ATTACHED_IMAGES,
 ];

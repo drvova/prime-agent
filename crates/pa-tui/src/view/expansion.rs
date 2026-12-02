@@ -53,25 +53,31 @@ impl AgentView {
     #[must_use]
     pub(super) fn thinking_flips(&self, index: usize) -> Vec<u16> {
         self.toggled_blocks
-            .range((index, FoldBlock::Thinking(0))..=(index, FoldBlock::Diffs))
+            .range((index, FoldBlock::Thinking(0))..=(index, FoldBlock::McpTexts))
             .filter_map(|(_, block)| match block {
                 FoldBlock::Thinking(ordinal) => Some(*ordinal),
-                FoldBlock::Diffs => None,
+                FoldBlock::Diffs | FoldBlock::McpTexts => None,
             })
             .collect()
     }
 
-    /// The level a cell card's edit diffs follow: the conversation level, flipped when a click
-    /// on the diffs' header toggled them.
+    /// The levels a cell card's own blocks follow: the conversation level, flipped for each
+    /// block (the edit diffs, the MCP text results) whose header a click toggled. Both open
+    /// where `edit_diffs_expanded`.
     #[must_use]
-    pub(super) fn diff_level(&self, index: usize) -> Detail {
-        if !self.block_flipped(index, FoldBlock::Diffs) {
-            return self.detail;
-        }
-        if self.detail.edit_diffs_expanded() {
-            Detail::Overview
-        } else {
-            Detail::Details
+    pub(super) fn block_levels(&self, index: usize) -> crate::tool_card::BlockLevels {
+        let level = |block| {
+            if !self.block_flipped(index, block) {
+                self.detail
+            } else if self.detail.edit_diffs_expanded() {
+                Detail::Overview
+            } else {
+                Detail::Details
+            }
+        };
+        crate::tool_card::BlockLevels {
+            diffs: level(FoldBlock::Diffs),
+            mcp_texts: level(FoldBlock::McpTexts),
         }
     }
 

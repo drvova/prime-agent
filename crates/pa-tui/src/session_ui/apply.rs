@@ -655,6 +655,10 @@ impl SessionUi {
                     result.pointer("/details/status").and_then(Value::as_str) == Some("aborted");
                 if self.apply_tool_result(&tool_call_id, &result, is_error, false, view) {
                     self.tool_aborted |= aborted;
+                    self.block_toggles.mcp_texts_shown += result
+                        .pointer("/details/mcpTexts")
+                        .and_then(Value::as_array)
+                        .map_or(0, |texts| texts.len() as u64);
                     // A parallel call still executing keeps the live line on it (its title, the
                     // tool activity); only the last call's end falls back to waiting.
                     let pending = &self.pending_tools;

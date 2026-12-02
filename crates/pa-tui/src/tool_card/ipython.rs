@@ -137,8 +137,8 @@ fn cell_code(card: &ToolCallCard) -> &str {
 /// Render the ipython cell card: the fixed summary line, the edit
 /// summaries, then the expanded code and output rows when the card's
 /// `detail` is `all`. The sent agent messages' bodies follow the conversation
-/// `level`; the edit diff rows follow `diff_level`, the level a click on the
-/// diffs' own header flips.
+/// `level`; the edit diff rows and the MCP text results follow `blocks`, the levels a click on
+/// each block's own header flips.
 #[must_use]
 #[expect(
     clippy::too_many_arguments,
@@ -149,7 +149,7 @@ pub fn render(
     frame: usize,
     detail: Detail,
     level: Detail,
-    diff_level: Detail,
+    blocks: super::BlockLevels,
     theme: &Theme,
     width: usize,
     show_images: bool,
@@ -160,7 +160,7 @@ pub fn render(
         frame,
         detail,
         level,
-        diff_level,
+        blocks,
         theme,
         width,
         show_images,
@@ -187,7 +187,7 @@ pub(super) fn count(
     frame: usize,
     detail: Detail,
     level: Detail,
-    diff_level: Detail,
+    blocks: super::BlockLevels,
     theme: &Theme,
     width: usize,
     show_images: bool,
@@ -198,7 +198,7 @@ pub(super) fn count(
         frame,
         detail,
         level,
-        diff_level,
+        blocks,
         theme,
         width,
         show_images,
@@ -216,7 +216,7 @@ fn layout(
     frame: usize,
     detail: Detail,
     level: Detail,
-    diff_level: Detail,
+    blocks: super::BlockLevels,
     theme: &Theme,
     width: usize,
     show_images: bool,
@@ -260,7 +260,7 @@ fn layout(
         lines,
         &details.diffs,
         has_code,
-        diff_level.edit_diffs_expanded(),
+        blocks.diffs.edit_diffs_expanded(),
         diffs::SummaryMark::Fold,
         theme,
         width,
@@ -269,6 +269,13 @@ fn layout(
     render_transcript_reads(lines, &details, expanded, theme, width);
     render_todo_list(lines, &details, theme, width);
     render_questions(lines, &details, theme, width);
+    render_mcp_texts(
+        lines,
+        &details.mcp_texts,
+        blocks.mcp_texts.edit_diffs_expanded(),
+        theme,
+        width,
+    );
     if expanded {
         render_output(card, &details, lines, has_code, show_images, theme, width);
     }
@@ -827,6 +834,52 @@ fn render_sent_agent_messages(
 
 /// One summary row for the cell's `rlm.session.messages` reads, shaped like
 /// the sent agent-message rows; the expanded view sets it off from the code.
+/// The columns an MCP text result's Markdown body is indented by, under its header's title.
+const MCP_TEXT_INDENT: &str = "   ";
+
+/// The cell's MCP text results: each a collapsible block (`server · tool · N lines`) whose body,
+/// expanded, is the text rendered as Markdown. Every header toggles the cell's MCP results
+/// together (`FoldBlock::McpTexts`), as the diff summaries toggle its diffs.
+fn render_mcp_texts(
+    lines: &mut RowOutput,
+    texts: &[super::ipython_details::McpText],
+    expanded: bool,
+    theme: &Theme,
+    width: usize,
+) {
+    for text in texts {
+        let line_count = text.text.lines().count();
+        lines.push(|| {
+            let summary = format!(
+                "{line_count} {}{}",
+                if line_count == 1 { "line" } else { "lines" },
+                if text.truncated { ", cut" } else { "" }
+            );
+            let mut row = crate::fold::header(
+                expanded,
+                &format!("{} \u{b7} {}", text.server, text.tool),
+                ThemeColor::Muted,
+                &summary,
+                theme,
+            );
+            crate::fold::mark(&mut row, crate::fold::FoldBlock::McpTexts);
+            truncate_line(&row, width, "\u{2026}")
+        });
+        if !expanded {
+            continue;
+        }
+        let body_width = width.saturating_sub(MCP_TEXT_INDENT.len()).max(1);
+        let style = crate::markdown::MarkdownStyle::from_theme(theme);
+        for row in crate::markdown::render_markdown(text.text.trim_end(), body_width, &style) {
+            lines.push(|| {
+                let mut indented: Line = vec![Span::raw(MCP_TEXT_INDENT)];
+                indented.extend(row);
+                indented
+            });
+        }
+    }
+}
+
 fn render_transcript_reads(
     lines: &mut RowOutput,
     details: &IpythonDetails,

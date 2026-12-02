@@ -1,0 +1,1 @@
+- `attach-image` sends images at up to 1568 pixels a side as PNG or JPEG, whichever is smaller (screenshots and text stay sharp), pads tiny ones, tells the agent how to map coordinates back to the file, and takes `#:crop (list x y w h)` to look at one region at full detail.

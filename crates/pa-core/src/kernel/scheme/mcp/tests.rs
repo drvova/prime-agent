@@ -454,6 +454,40 @@ async fn a_servers_tools_are_functions_kept_across_kernels_and_retired_when_it_g
 }
 }
 
+#[cfg(unix)]
+on_each_engine! {
+/// A tool's plain-text answer rides the cell's card for the client to render as Markdown, beside
+/// the value the cell returns: a text that is JSON and a structured result do not.
+async fn a_plain_text_answer_rides_the_cells_card_and_json_does_not(engine) {
+    let fixture = StdioFixture::new();
+    let handlers = configured(json!({"files": fixture.config("files", &json!({}), &[])}));
+    let kernel = SchemeKernelProvisioner::new_on(engine, handlers, "/")
+        .ensure(None, None)
+        .await
+        .unwrap();
+    let result = kernel
+        .execute(
+            r##"(mcp-call "files" "echo" (hash 'message "# Notes"))
+               (mcp-call "files" "echo" (hash 'message "[1,2]"))
+               (mcp-call "files" "shape")
+               (mcp-call "files" "echo" (hash 'message "- done"))"##,
+            NO_OPTIONS,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        (result.mcp_texts, result.result),
+        (
+            vec![
+                json!({"server": "files", "tool": "echo", "text": "# Notes"}),
+                json!({"server": "files", "tool": "echo", "text": "- done"}),
+            ],
+            Some("\"- done\"".to_string()),
+        )
+    );
+}
+}
+
 /// A server's entry is replaced when it opens under another configuration.
 #[test]
 fn a_changed_configuration_replaces_the_kept_tools() {
