@@ -272,6 +272,16 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
             );
         });
     }
+    // `providerLimits` caps each provider's requests in flight across the process; every
+    // session's start applies the global settings as they read now.
+    pa_ai::admission::set_provider_limits(
+        settings
+            .global_settings()
+            .provider_limits
+            .iter()
+            .flatten()
+            .filter_map(|(provider, limits)| Some((provider.clone(), limits.max_concurrent?))),
+    );
     // TS injects the prefix only when truthy (an empty string stays unset).
     let kernel_command_prefix = settings
         .settings()

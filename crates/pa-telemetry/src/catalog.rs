@@ -1695,8 +1695,10 @@ const WEB_SEARCH_PROVIDER_CHANGED: EventRule = EventRule {
 /// Provider request admission for one session's process (v2), emitted at session close beside
 /// `agent session ended` (which sits at the 128-key cap) when any request waited for a permit or
 /// a provider pushed back: requests that waited, their summed wait, throttled/overloaded
-/// responses seen, and the adaptive controller's multiplicative decreases. Counts only: never a
-/// provider URL, model, or credential.
+/// responses seen, the adaptive controller's multiplicative decreases, requests queued for a
+/// slot under a configured `providerLimits` cap, waits for a pooled API key's cooldown, requests
+/// sent again with another pooled key, and pooled keys the provider rejected. Counts only: never
+/// a provider URL, model, key, or key index.
 const AGENT_PROVIDER_ADMISSION: EventRule = EventRule {
     name: "agent provider admission",
     since: 2,
@@ -1706,6 +1708,10 @@ const AGENT_PROVIDER_ADMISSION: EventRule = EventRule {
         ("admission_wait_ms", required(duration())),
         ("provider_throttled_count", required(count())),
         ("admission_decrease_count", required(count())),
+        ("provider_slot_queued_count", required(count())),
+        ("provider_key_cooldown_wait_count", required(count())),
+        ("provider_key_rotation_count", required(count())),
+        ("provider_bad_key_count", required(count())),
     ],
 };
 

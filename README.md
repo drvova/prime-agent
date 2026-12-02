@@ -533,3 +533,36 @@ Fields:
   and `expiresInPath` (default `/expires_in`, optional in the response) or
   `expiresAtPath`: JSON pointers into the token response, as for `token-exchange`.
 - `header`, `sessionHeader`, and `timeoutMs`: as for `token-exchange`.
+
+### Provider request limits and API key pools
+
+Many sessions and subagents in one daemon share each provider's rate limits. Requests
+already wait for a permit that adapts to the provider's rate-limit headers and to 429/529
+answers; two settings and an environment variable add to that.
+
+A global `providerLimits` setting caps how many requests to one provider run at once
+across the whole process (every session and subagent). Requests beyond the cap wait their
+turn, first come first served; a request stopped while it waits leaves the queue. Unset
+(the default) means no cap:
+
+```json
+{
+  "providerLimits": {
+    "anthropic": { "maxConcurrent": 4 },
+    "openai": { "maxConcurrent": 8 }
+  }
+}
+```
+
+To use several API keys for one provider, list them comma-separated in the provider's key
+variable with an `S` added: `ANTHROPIC_API_KEYS`, `OPENAI_API_KEYS`, `OPENROUTER_API_KEYS`,
+and so on. Requests take the keys in turn. When a key is answered with 429 (or 529 with a
+requested wait), it rests until the provider's reset (`retry-after`, or the reset of the
+exhausted `x-ratelimit-*` / `anthropic-ratelimit-*` window), and the request is sent again
+at once with another key; only when every key is resting do requests wait, up to a minute,
+for the first to come back. A key answered with 401 or 403 is skipped until the process
+restarts, and the daemon log names the provider and the key's position in the list (never
+the key). Rotation applies when the key a request resolves to is one of the listed keys:
+a key from the single-key variable (`ANTHROPIC_API_KEY`) or from `auth.json` takes part
+only when it is also in the list. A session created with its own API key, a `--api-key`,
+or a named credential pinned to the session always uses that key alone.

@@ -1910,6 +1910,13 @@ impl SessionTelemetry {
                 ("admission_wait_ms", admission.wait_ms),
                 ("provider_throttled_count", admission.throttled_count),
                 ("admission_decrease_count", admission.decrease_count),
+                ("provider_slot_queued_count", admission.slot_queued_count),
+                (
+                    "provider_key_cooldown_wait_count",
+                    admission.cooldown_wait_count,
+                ),
+                ("provider_key_rotation_count", admission.key_rotation_count),
+                ("provider_bad_key_count", admission.bad_key_count),
             ] {
                 admission_properties.set(key, Value::from(value));
             }
