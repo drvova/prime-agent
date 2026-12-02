@@ -1,0 +1,1 @@
+- New `compaction.backgroundPercent` setting (off by default): past that share of the compaction point the summary is written in the background while the agent keeps working, so the compaction that comes due commits it at once instead of waiting for a summary call; a summary that no longer fits the conversation is discarded and compaction runs as before.

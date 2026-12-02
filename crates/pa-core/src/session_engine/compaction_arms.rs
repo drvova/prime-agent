@@ -58,26 +58,36 @@ impl AgentSession {
     /// the live loop context over the model's context window against the
     /// effective threshold; usage before the latest compaction never re-triggers.
     pub async fn auto_compaction_due(&self, model: &pa_types::ai::Model) -> bool {
+        let (messages, max_output_tokens) = self.live_compaction_context(model).await;
+        compaction::threshold_compaction_due(
+            &messages,
+            model.context_window,
+            max_output_tokens,
+            &self.compaction_settings(),
+        )
+    }
+
+    /// What the automatic compaction triggers read: the live loop context
+    /// (the agent's message list, through the same JSON round-trip `compact`
+    /// uses) and the next request's output budget for `model`.
+    pub(super) async fn live_compaction_context(
+        &self,
+        model: &pa_types::ai::Model,
+    ) -> (Vec<SessionAgentMessage>, u64) {
         let state = self.agent.state().await;
-        // The live loop context is the agent's message list (the same
-        // JSON round-trip `compact` uses).
-        let messages: Vec<SessionAgentMessage> = state
+        let messages = state
             .messages
             .iter()
             .filter_map(|message| serde_json::to_value(message).ok())
             .filter_map(|value| serde_json::from_value(value).ok())
             .collect();
-        compaction::threshold_compaction_due(
-            &messages,
-            model.context_window,
-            // The live thinking level decides whether the request folds a
-            // thinking budget on top of the base output budget.
-            compaction::request_output_budget(
-                model,
-                provider_adapter::model_thinking_level(state.thinking_level),
-            ),
-            &self.compaction_settings(),
-        )
+        // The live thinking level decides whether the request folds a
+        // thinking budget on top of the base output budget.
+        let max_output_tokens = compaction::request_output_budget(
+            model,
+            provider_adapter::model_thinking_level(state.thinking_level),
+        );
+        (messages, max_output_tokens)
     }
 
     /// Remove the trailing assistant message from the loop context, so a
@@ -333,12 +343,14 @@ impl AgentSession {
     }
 
     /// Aborts the compaction the session runs under its own signal (one
-    /// whose caller brought none, [`Self::compact`]); nothing when none runs.
+    /// whose caller brought none, [`Self::compact`]), and discards a summary
+    /// prepared or running in the background; nothing when none runs.
     ///
     /// # Panics
     ///
     /// Panics when the compaction abort slot's mutex is poisoned.
     pub fn abort_compaction(&self) {
+        self.discard_background_compaction();
         let running = self
             .compaction_abort
             .lock()
@@ -361,6 +373,14 @@ impl AgentSession {
         /// The conflict-retry bound: a branch that keeps changing under
         /// the compaction fails instead of re-summarizing forever.
         const MAX_COMPACTION_ATTEMPTS: usize = 3;
+        // A summary prepared in the background commits at once while its prefix holds;
+        // otherwise it is discarded and the compaction summarizes as before.
+        if let Some(outcome) = self
+            .adopt_background_compaction(options, started_at)
+            .await?
+        {
+            return Ok(outcome);
+        }
         for _ in 0..MAX_COMPACTION_ATTEMPTS {
             let mut attempt = {
                 let session = self.session.lock().await;
@@ -619,10 +639,10 @@ impl AgentSession {
 /// `compaction_attempts` moves on. What is left when this drops belongs to a
 /// compaction future the caller dropped mid-flight, recorded from here, in
 /// the session the attempt started in.
-struct UncommittedSummaries {
-    store: std::sync::Arc<dyn super::rlm_usage::RlmChildUsageStore>,
-    session_id: String,
-    bill: crate::session_engine::compact_session::SummaryBill,
+pub(super) struct UncommittedSummaries {
+    pub(super) store: std::sync::Arc<dyn super::rlm_usage::RlmChildUsageStore>,
+    pub(super) session_id: String,
+    pub(super) bill: crate::session_engine::compact_session::SummaryBill,
 }
 
 impl Drop for UncommittedSummaries {

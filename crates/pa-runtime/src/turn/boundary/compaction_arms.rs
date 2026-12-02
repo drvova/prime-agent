@@ -188,6 +188,10 @@ impl TurnBoundary {
                             .await;
                         }
                     }
+                } else if engine.session.background_compaction_due(model).await {
+                    // Past the soft threshold: the summary starts on the session's runtime and
+                    // the boundary goes on; the threshold arm adopts it when it comes due.
+                    engine.session.start_background_compaction(model, api_key);
                 }
             }
         }
