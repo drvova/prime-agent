@@ -174,11 +174,14 @@ impl Programs {
         let mut running = lock(&self.running);
         running.ended = true;
         // What could not be confirmed gone stays in the journal for the
-        // host to reap.
+        // host to reap. A program the stop's kill ended between the first
+        // look and the signal is a zombie by then, which macOS refuses to
+        // signal (`EPERM`): the second look sees it ended.
         running.programs.retain(|pid| {
             let gone = !Self::alive(*pid)
                 || cfg!(windows)
-                || platform::process::signal_process_group(*pid as i32, Signal::Kill);
+                || platform::process::signal_process_group(*pid as i32, Signal::Kill)
+                || !Self::alive(*pid);
             if gone {
                 note_orphan_process_state(*pid as i32, OrphanState::Ended);
             }
