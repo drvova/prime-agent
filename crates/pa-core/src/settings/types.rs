@@ -290,6 +290,9 @@ pub struct TerminalSettings {
 pub struct ImageSettings {
     pub auto_resize: Option<bool>,
     pub block_images: Option<bool>,
+    /// `maxInContext`: the most images one request carries, below the provider's own limit; the
+    /// oldest beyond it stand as a placeholder in the request (the transcript keeps them).
+    pub max_in_context: Option<u64>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

@@ -101,7 +101,8 @@ async fn rebuilt_live_context_prevents_repeat_auto_compaction_until_new_usage() 
         &session.active_context().messages,
         128_000,
         0,
-        &settings
+        &settings,
+        super::super::compaction::ImageCosting::Flat
     ));
     let outcome = execute_compaction(
         &mut session,
@@ -162,12 +163,20 @@ async fn rebuilt_live_context_prevents_repeat_auto_compaction_until_new_usage() 
         }));
     }
     assert!(!super::super::compaction::threshold_compaction_due(
-        &live, 128_000, 0, &settings
+        &live,
+        128_000,
+        0,
+        &settings,
+        super::super::compaction::ImageCosting::Flat
     ));
     assistant.timestamp = summary_timestamp + 2;
     live.push(AgentMessage::Assistant(assistant));
     assert!(super::super::compaction::threshold_compaction_due(
-        &live, 128_000, 0, &settings
+        &live,
+        128_000,
+        0,
+        &settings,
+        super::super::compaction::ImageCosting::Flat
     ));
     registration.unregister();
 }

@@ -87,6 +87,11 @@ impl AgentSession {
             model.context_window,
             max_output_tokens,
             &self.compaction_settings(),
+            // The images the request view keeps, as the provider sizes them.
+            compaction::ImageCosting::Request {
+                model,
+                max_in_context: self.max_images_in_context,
+            },
         )
     }
 
@@ -231,6 +236,10 @@ impl AgentSession {
             let leaf = session.get_leaf_id().map(str::to_string);
             let tokens_before = compaction::estimate_context_tokens(
                 &crate::session::build_session_context(&entries, leaf.as_deref()).messages,
+                compaction::ImageCosting::Request {
+                    model: &options.model,
+                    max_in_context: self.max_images_in_context,
+                },
             )
             .tokens;
             prepared.result.tokens_before = tokens_before;

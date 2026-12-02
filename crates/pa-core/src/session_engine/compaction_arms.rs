@@ -64,6 +64,11 @@ impl AgentSession {
             model.context_window,
             max_output_tokens,
             &self.compaction_settings(),
+            // The images the request view keeps, as the provider sizes them.
+            compaction::ImageCosting::Request {
+                model,
+                max_in_context: self.max_images_in_context,
+            },
         )
     }
 

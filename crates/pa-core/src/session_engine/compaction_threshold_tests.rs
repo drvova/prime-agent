@@ -160,7 +160,7 @@ fn background_compaction_is_due_between_the_soft_and_the_effective_threshold() {
         (100_000, stub, false),
     ] {
         assert_eq!(
-            background_compaction_due(&context(tokens), 128_000, 0, &settings),
+            background_compaction_due(&context(tokens), 128_000, 0, &settings, ImageCosting::Flat),
             due,
             "{tokens} tokens under {settings:?}"
         );

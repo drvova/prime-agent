@@ -103,7 +103,7 @@ fn message_from_entry(entry: &FileEntry) -> Option<AgentMessage> {
 /// that trail it — error and aborted usage is not a real measurement.
 fn context_tokens(entries: &[FileEntry], leaf_id: Option<&str>) -> u64 {
     let context = crate::session::build_session_context(entries, leaf_id);
-    estimate_context_tokens(&context.messages).tokens
+    estimate_context_tokens(&context.messages, super::compaction::ImageCosting::Flat).tokens
 }
 
 /// One completed compaction run: the result plus the entry to persist.

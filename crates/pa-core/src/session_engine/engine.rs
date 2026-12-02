@@ -321,6 +321,11 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
         settings.settings().context_thinning.as_ref(),
     );
     let spend_line = super::spend_line::SpendLine::resolve(settings.settings().spend_line.as_ref());
+    let max_images_in_context = settings
+        .settings()
+        .images
+        .as_ref()
+        .and_then(|images| images.max_in_context);
     let auto_refine_gates =
         super::refine::AutoRefineGates::from_settings(settings.settings().auto_refine.as_ref());
     // Request timing: the settings half of the flag is read once here
@@ -1433,25 +1438,22 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
     // The request view thins aged tool results under context pressure (the
     // stored transcript stays whole). One transform serves the loop and the
     // goal judge, so a judge fork sends the view the loop's cache entry holds.
+    // The model the request goes to: a run's routed override, else the session
+    // model (in-memory reads; the slot binds once the agent exists).
+    let request_model = super::image_budget::model_probe(std::sync::Arc::clone(&agent_slot), {
+        super::image_budget::RequestModel {
+            api: model.api.clone(),
+            context_window: model_context_window,
+        }
+    });
     let thinning = spend_line.view(
         context_edits.view(super::context_thinning::thinning_transform(
             thinning_settings,
             {
-                // The window of the model the request goes to: a run's routed
-                // override, else the session model (in-memory reads; the slot
-                // binds once the agent exists).
-                let slot = std::sync::Arc::clone(&agent_slot);
+                let request_model = std::sync::Arc::clone(&request_model);
                 std::sync::Arc::new(move || {
-                    let slot = std::sync::Arc::clone(&slot);
-                    Box::pin(async move {
-                        let Some(agent) = slot.get().and_then(std::sync::Weak::upgrade) else {
-                            return model_context_window;
-                        };
-                        match agent.model_override() {
-                            Some(routed) => routed.model.context_window,
-                            None => agent.state().await.model.context_window,
-                        }
-                    })
+                    let request_model = std::sync::Arc::clone(&request_model);
+                    Box::pin(async move { request_model().await.context_window })
                 })
             },
             // A persistent session pages thinned results out to its spill store,
@@ -1468,6 +1470,19 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
             }),
         )),
         spend_budget,
+    );
+    // Outermost: the request carries the newest images its provider (and
+    // `images.maxInContext`) takes; the older ones stand as placeholders.
+    let thinning = super::image_budget::view(
+        thinning,
+        request_model,
+        max_images_in_context,
+        config.telemetry.is_some().then(|| {
+            let counters = std::sync::Arc::clone(&session_counters);
+            std::sync::Arc::new(move |evicted| {
+                counters.note_capability("image_evicted_count", evicted);
+            }) as super::image_budget::EvictionObserver
+        }),
     );
     // The goal judge forks the session's requests outside the cache seam;
     // it takes the same cache hints so its system blocks match the loop's.
@@ -1728,6 +1743,7 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
     // Keep the context descriptor even while disabled, so re-enabling can load it.
     session.harness_digest = Some(digest_context);
     session.refinement_settings = Some(refinement_settings);
+    session.max_images_in_context = max_images_in_context;
     // A disabled startup has never delivered its filtered digest. Defer that
     // first delivery without re-arming digests already consumed in a live session.
     if !session.harness_refinements_enabled() {
