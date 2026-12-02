@@ -168,11 +168,18 @@ impl Programs {
         let mut running = lock(&self.running);
         running.ended = true;
         // What could not be confirmed gone stays in the journal for the
-        // host to reap.
+        // host to reap. A kill that finds no group is checked again: the
+        // program the stop killed may have been reaped in between.
         running.programs.retain(|pid| {
-            let gone = !Self::alive(*pid)
-                || cfg!(windows)
-                || platform::process::signal_process_group(*pid as i32, Signal::Kill);
+            #[cfg(test)]
+            tests::BEFORE_CONFIRMING_KILL.with_borrow_mut(|hook| {
+                if let Some(hook) = hook {
+                    hook();
+                }
+            });
+            let gone = cfg!(windows)
+                || platform::process::signal_process_group(*pid as i32, Signal::Kill)
+                || !Self::alive(*pid);
             if gone {
                 note_orphan_process_state(*pid as i32, OrphanState::Ended);
             }
@@ -380,4 +387,76 @@ async fn supervise(
     // A command that never started still holds its end of the output.
     drop(lock(&job.start).take());
     job::retire(&session, &job);
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+
+    thread_local! {
+        /// Runs in [`Programs::end`] just before it confirms a program's
+        /// kill: where a program the stop killed is reaped by whoever waits
+        /// on it.
+        pub(super) static BEFORE_CONFIRMING_KILL: RefCell<Option<Box<dyn FnMut()>>> =
+            RefCell::new(None);
+    }
+
+    /// A program the job's stop killed and that is reaped before its kill
+    /// is confirmed has ended: it is taken out of the orphan journal, not
+    /// left there for the next host to reap.
+    #[cfg(unix)]
+    #[test]
+    fn a_program_reaped_as_its_job_ends_leaves_the_journal() {
+        use super::{Programs, Running};
+        use crate::kernel::orphan_journal::{
+            note_orphan_process_state, read_active_orphan_processes, OrphanState,
+            ORPHAN_PROCESS_JOURNAL_ENV,
+        };
+        use std::sync::{Arc, Mutex};
+
+        let dir = tempfile::tempdir().unwrap();
+        let journal = dir.path().join("orphans.jsonl");
+        let scope = pa_types::session_scope::SessionScope::new(
+            "journal".to_string(),
+            dir.path().to_path_buf(),
+            std::collections::BTreeMap::from([(
+                ORPHAN_PROCESS_JOURNAL_ENV.to_string(),
+                journal.to_string_lossy().into_owned(),
+            )]),
+            std::collections::BTreeSet::new(),
+        );
+        let _scope = pa_types::session_scope::enter(Some(Arc::clone(&scope)));
+        let mut command = std::process::Command::new("/bin/sleep");
+        command.arg("300");
+        crate::platform::process::set_new_session(&mut command);
+        let mut child = command.spawn().unwrap();
+        let pid = child.id();
+        note_orphan_process_state(pid as i32, OrphanState::Active);
+        let programs = Programs {
+            stop: pa_shell::Stop::default(),
+            stopped_with: std::sync::OnceLock::new(),
+            running: Mutex::new(Running {
+                programs: vec![pid],
+                ended: false,
+            }),
+            scope: Some(scope),
+        };
+        // The end's own kill has been sent: the program dies, and its
+        // waiter reaps it before the end confirms the kill.
+        BEFORE_CONFIRMING_KILL.set(Some(Box::new(move || {
+            child.wait().unwrap();
+        })));
+        programs.end();
+        BEFORE_CONFIRMING_KILL.set(None);
+        let journaled: Vec<i32> =
+            read_active_orphan_processes(&journal, i64::from(std::process::id()))
+                .unwrap()
+                .into_iter()
+                .map(|orphan| orphan.pid)
+                .collect();
+        assert_eq!(
+            (journaled, super::lock(&programs.running).programs.clone()),
+            (Vec::new(), Vec::new())
+        );
+    }
 }
