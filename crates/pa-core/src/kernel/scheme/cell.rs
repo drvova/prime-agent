@@ -93,31 +93,37 @@ const CELL_API: &str = r##"
 ;; see them; a line saying what was loaded and, for each image that was
 ;; changed to fit (scaled, re-encoded as PNG or JPEG, padded), how its
 ;; coordinates map back to the file. #:crop (list x y w h) loads that region
-;; of one image, in its pixels, at full detail. The files are not changed.
+;; of one image, in its pixels, at full detail. A PDF loads its pages rendered
+;; as images: the first, or those #:pages names (a number, a list of them, or
+;; a string such as "2-5"), at most 10 in a call. The files are not changed.
 ;; Raises when the session's model does not take images, a path is not a
-;; readable image, or the region is not inside it.
+;; readable image or PDF, a page is past the PDF's last, or the region is not
+;; inside its image.
 (define (%attach-option? value)
   (and (symbol? value) (starts-with? (symbol->string value) "#:")))
-;; Steel binds #:crop and also leaves the options in the rest list, where
-;; this loop drops them from the paths and refuses any other option, or
-;; #:crop given twice (a contract does not check a function with a rest
-;; parameter).
-(define (attach-image #:crop [crop #f] . arguments)
-  (let loop ([rest arguments] [paths '()] [cropped #f])
+;; Steel binds #:crop and #:pages and also leaves the options in the rest
+;; list, where this loop drops them from the paths and refuses any other
+;; option, or one given twice (a contract does not check a function with a
+;; rest parameter).
+(define (attach-image #:crop [crop #f] #:pages [pages #f] . arguments)
+  (let loop ([rest arguments] [paths '()] [seen '()])
     (cond
-      [(null? rest) (%attach-images (reverse paths) crop)]
+      [(null? rest) (%attach-images (reverse paths) crop pages)]
       [(%attach-option? (car rest))
        (let ([name (symbol->string (car rest))])
-         (unless (equal? name "#:crop")
+         (unless (member name '("#:crop" "#:pages"))
            (error (string-append "attach-image: unknown option " name
-                                 "; its one option is #:crop: (attach-image path #:crop (list x y w h))")))
-         (when cropped
-           (error "attach-image: option #:crop is given twice: pass it once"))
+                                 "; its options are #:crop and #:pages: (attach-image path #:crop (list x y w h)), (attach-image \"doc.pdf\" #:pages (list 1 3))")))
+         (when (member name seen)
+           (error (string-append "attach-image: option " name " is given twice: pass it once")))
          (when (null? (cdr rest))
-           (error "attach-image: option #:crop has no value: write #:crop followed by (list x y w h)"))
-         (loop (cddr rest) paths #t))]
-      [else (loop (cdr rest) (cons (car rest) paths) cropped)])))
-(define (%attach-images paths crop)
+           (error (string-append "attach-image: option " name " has no value: write " name
+                                 (if (equal? name "#:crop")
+                                     " followed by (list x y w h)"
+                                     " followed by a page number, a list of them, or a string such as \"2-5\""))))
+         (loop (cddr rest) paths (cons name seen)))]
+      [else (loop (cdr rest) (cons (car rest) paths) seen)])))
+(define (%attach-images paths crop pages)
   (when (null? paths)
     (error "attach-image: pass at least one image path"))
   (let* ([model (%host-request "model.info" (hash 'type "model.info"))]
@@ -130,7 +136,7 @@ const CELL_API: &str = r##"
               " To learn what it shows, spawn a child on a model whose (session-info \"models\") row has"
               " image_input #t and ask it to attach the file and describe it,"
               " or tell the user to switch to a model that takes images.")))
-    (%cell "attach-images" paths crop)))
+    (%cell "attach-images" paths crop pages)))
 "##;
 
 /// The most MCP text results one cell's card keeps (`mcpTexts`): later ones only reach the
@@ -824,9 +830,11 @@ impl Cells {
                 }
                 Ok(Value::Null)
             }
-            ("attach-images", [Value::Array(paths), crop]) => {
+            ("attach-images", [Value::Array(paths), crop, pages]) => {
                 let crop = super::attach::Crop::parse(crop)?;
-                let (message, facts) = super::attach::attach(&cell, paths, crop)?;
+                let pages = super::attach::Pages::parse(pages)?;
+                let (message, facts) =
+                    super::attach::attach(&cell, &self.runtime, paths, crop, pages)?;
                 // Adoption counts, fire-and-forget: each image's format and changes, never a
                 // path or pixels.
                 if let Some(handler) = self.handlers.get("image.attached") {

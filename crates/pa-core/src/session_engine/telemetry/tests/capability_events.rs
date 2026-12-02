@@ -479,6 +479,10 @@ fn drive(counters: &SessionCounters) {
     }
     counters.note_capability("mcp_prompt_listed_server_count", 3);
     counters.note_capability("mcp_cua_driver_use_count", 1);
+    // Two PDF pages attached as PNG, one of them fitted.
+    counters.note_capability("image_attached_png_count", 2);
+    counters.note_capability("image_resized_count", 1);
+    counters.note_capability("image_pdf_page_count", 2);
     for fact in [
         WorktreeFact::Created,
         WorktreeFact::Created,
@@ -711,6 +715,10 @@ async fn capability_events_stay_byte_identical() {
 /// Captured from the per-feature counter structs (the pre-refactor emission: this test run
 /// against the Scheme-kernel branch's counters, before the generic counter replaced them).
 const EXPECTED: &[(&str, &str)] = &[
+    (
+        "agent attached images",
+        r#"{"image_attached_original_count":0,"image_attached_png_count":2,"image_attached_jpeg_count":0,"image_resized_count":1,"image_cropped_count":0,"image_padded_count":0,"image_pdf_page_count":2,"image_evicted_count":0}"#,
+    ),
     (
         "agent bash quiet",
         r#"{"bash_quiet_delivered_count":2,"bash_quiet_dropped_busy_count":2,"bash_quiet_job_count":8,"bash_quiet_step_1_count":2,"bash_quiet_step_2_count":1,"bash_quiet_step_3_count":1}"#,

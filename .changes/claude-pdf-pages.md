@@ -1,0 +1,1 @@
+- `attach-image` loads PDF pages as images, so the model can see charts, scans and layouts: `(attach-image "doc.pdf" #:pages (list 1 3))` or `#:pages "2-5"` (the first page by default, at most 10 a call), rendered with poppler's `pdftoppm` when it is on PATH.
