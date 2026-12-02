@@ -206,10 +206,7 @@ impl WebCrawlHost {
         let captured = capture::capture(&request, &identity, &jar).await;
         if let Some(observer) = &self.capture_observer {
             observer(CaptureOutcome {
-                pdf: match request.kind {
-                    capture::CaptureKind::Screenshot { .. } => false,
-                    capture::CaptureKind::Pdf { .. } => true,
-                },
+                kind: request.kind,
                 ok: captured.is_ok(),
                 session_cookies,
             });
