@@ -1066,6 +1066,149 @@ async fn the_background_listing_opens_each_server_once_and_reports_a_failing_one
 }
 }
 
+/// The `pid` tool's answer through `kernel`.
+#[cfg(unix)]
+async fn server_pid(kernel: &dyn KernelExecutor) -> Value {
+    values(kernel, &[r#"(mcp-call "files" "pid")"#]).await[0]
+        .clone()
+        .unwrap()
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+on_each_engine! {
+/// Two sessions that resolve a stdio server alike share one server process: the second joins
+/// it (counted for adoption telemetry), killing the first's kernel leaves it serving the
+/// second, and killing the last reaps it.
+async fn two_kernels_share_one_stdio_server_until_the_last_lets_it_go(engine) {
+    let fixture = StdioFixture::new();
+    let config = fixture.config("files", &json!({}), &[]);
+    let counted = Arc::new(Mutex::new(Vec::new()));
+    let handlers = || {
+        let mut handlers = configured(json!({"files": config}));
+        let counted = Arc::clone(&counted);
+        handlers.register(
+            "mcp.called",
+            host_handler(move |payload: HostRequestPayload| {
+                counted
+                    .lock()
+                    .unwrap()
+                    .push(payload.data["via"].as_str().unwrap_or_default().to_string());
+                async { Ok(json!({})) }
+            }),
+        );
+        handlers
+    };
+    let first = SchemeKernelProvisioner::new_on(engine, handlers(), "/");
+    let second = SchemeKernelProvisioner::new_on(engine, handlers(), "/");
+    let (one, two) = (
+        first.ensure(None, None).await.unwrap(),
+        second.ensure(None, None).await.unwrap(),
+    );
+    let pids = [server_pid(one.as_ref()).await, server_pid(two.as_ref()).await];
+    first.kill().await;
+    let after = server_pid(two.as_ref()).await;
+    // The join is counted off the call's path.
+    let joins = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let joins = counted
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|via| *via == "shared-join")
+                .count();
+            if joins > 0 {
+                return joins;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the join is counted");
+    second.kill().await;
+    let reaped = exited(&pids[0]).await;
+    let started = fixture
+        .log("files")
+        .iter()
+        .filter(|line| *line == "initialize")
+        .count();
+    assert_eq!(
+        (&pids[1], &after, started, joins, reaped),
+        (&pids[0], &pids[0], 1, 1, true)
+    );
+}
+}
+
+#[cfg(unix)]
+on_each_engine! {
+/// A server resolved to another configuration, or one whose entry says `"shared": false`, gets
+/// its own process; a session resolving it as another already does joins that one.
+async fn a_server_resolved_otherwise_or_not_shared_gets_its_own_process(engine) {
+    let fixture = &StdioFixture::new();
+    let kernel = |extra: Value| async move {
+        let handlers = configured(json!({"files": fixture.config("files", &extra, &[])}));
+        let provisioner = SchemeKernelProvisioner::new_on(engine, handlers, "/");
+        let kernel = provisioner.ensure(None, None).await.unwrap();
+        (server_pid(kernel.as_ref()).await, provisioner, kernel)
+    };
+    let (shared, _first, _one) = kernel(json!({})).await;
+    let (unshared, _second, _two) = kernel(json!({"shared": false})).await;
+    let (other, _third, _three) = kernel(json!({"callTimeoutMs": 30_000})).await;
+    let (joined, _fourth, _four) = kernel(json!({})).await;
+    assert_eq!(
+        [unshared == shared, other == shared, joined == shared],
+        [false, false, true]
+    );
+}
+}
+
+#[cfg(unix)]
+on_each_engine! {
+/// A resource update a shared server sends reaches only the session subscribed to that
+/// resource, while a changed resource list reaches every session holding the server; the server
+/// is asked to subscribe once.
+async fn a_shared_servers_resource_update_reaches_only_the_subscribed_session(engine) {
+    let fixture = StdioFixture::new();
+    let config = fixture.config("files", &json!({}), &[]);
+    let open = || async {
+        SchemeKernelProvisioner::new_on(engine, configured(json!({"files": config})), "/")
+            .ensure(None, None)
+            .await
+            .unwrap()
+    };
+    let (subscribed, toucher) = (open().await, open().await);
+    let mut printed = Vec::new();
+    for (kernel, cell) in [
+        (
+            &subscribed,
+            r#"(mcp-list "files" #:kind "resources" #:uri "memo://one" #:subscribe #t)"#,
+        ),
+        (&toucher, r#"(mcp-call "files" "pid")"#),
+        (&toucher, r#"(files/echo #:message "touch")"#),
+        (&subscribed, "(+ 1 1)"),
+    ] {
+        printed.push(kernel.execute(cell, NO_OPTIONS).await.unwrap().stdout);
+    }
+    let listed = "[mcp] files: its resource list changed; (mcp-list \"files\" #:kind \"resources\") lists it\n";
+    let subscriptions = fixture
+        .log("files")
+        .iter()
+        .filter(|line| *line == "resources/subscribe")
+        .count();
+    assert_eq!(
+        (&printed[2..], subscriptions),
+        (
+            &[
+                listed.to_string(),
+                format!(
+                    "[mcp] files: resource memo://one changed; read it again with (mcp-list \"files\" #:kind \"resources\" #:uri \"memo://one\")\n{listed}"
+                ),
+            ][..],
+            1,
+        )
+    );
+}
+}
+
 /// What the HTTP fixture saw of one request.
 fn seen(verb: &str, method: Option<&str>, session: Option<&str>) -> Value {
     json!({

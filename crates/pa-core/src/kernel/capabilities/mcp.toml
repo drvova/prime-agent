@@ -17,4 +17,5 @@ properties = [
   "mcp_cua_driver_use_count",
   "mcp_result_transformed_count",
   "mcp_resource_update_count",
+  "mcp_shared_join_count",
 ]

@@ -465,6 +465,10 @@ fn drive(counters: &SessionCounters) {
             crate::kernel::mcp_calls::McpCallForm::ResourceUpdate,
             crate::kernel::mcp_calls::McpResultForm::AsReturned,
         ),
+        (
+            crate::kernel::mcp_calls::McpCallForm::SharedJoin,
+            crate::kernel::mcp_calls::McpResultForm::AsReturned,
+        ),
     ] {
         counters.note_mcp_call(form, result);
     }
@@ -784,7 +788,7 @@ const EXPECTED: &[(&str, &str)] = &[
     ),
     (
         "agent mcp calls",
-        r#"{"mcp_namespace_call_count":2,"mcp_call_count":1,"mcp_prompt_listed_server_count":3,"mcp_cua_driver_use_count":1,"mcp_result_transformed_count":1,"mcp_resource_update_count":1}"#,
+        r#"{"mcp_namespace_call_count":2,"mcp_call_count":1,"mcp_prompt_listed_server_count":3,"mcp_cua_driver_use_count":1,"mcp_result_transformed_count":1,"mcp_resource_update_count":1,"mcp_shared_join_count":1}"#,
     ),
     (
         "agent message waits",
