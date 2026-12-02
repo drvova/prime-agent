@@ -83,6 +83,21 @@ impl AgentView {
                 action: ClickAction::OpenContextView,
             });
         }
+        // The model id opens the model picker and the thinking level the effort picker.
+        if let Some(model) = tray.model {
+            self.click.record_dock_region(DockClickRegion {
+                dock_row: tray_row,
+                cols: model,
+                action: ClickAction::OpenModelPicker,
+            });
+        }
+        for effort in tray.effort {
+            self.click.record_dock_region(DockClickRegion {
+                dock_row: tray_row,
+                cols: effort,
+                action: ClickAction::OpenEffortPicker,
+            });
+        }
         // The activity dock's group segments are click regions too: the
         // dock frame starts right under the tray.
         if let Some(dock) = &self.chrome.activity {

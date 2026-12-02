@@ -4,7 +4,7 @@ use super::{
     create_session, effort_picker, info_commands, terminal_columns, AgentView, AuthSelectorKind,
     ChatEntry, CommandCatalogUpdate, DaemonCommand, DockFold, Duration, InfoContent, Map,
     PendingConfirm, RebuildKind, Result, SessionUi, SlashCommandExecution, SlashCommandRegistry,
-    StatusKind, SubmitBehavior, Value, UI_REQUEST_TIMEOUT_MS,
+    StatusKind, SubmitBehavior, ToolbarPicker, Value, UI_REQUEST_TIMEOUT_MS,
 };
 
 impl SessionUi {
@@ -233,9 +233,6 @@ impl SessionUi {
                         view.choice_picker = Some(picker);
                         self.track_feature_outcome("effort", "initiated", None);
                     }
-                    effort_picker::EffortCommandOutcome::Unsupported => {
-                        self.note("Current model does not support thinking", view);
-                    }
                     effort_picker::EffortCommandOutcome::Unknown { requested, levels } => {
                         // The ⚠ Error row, not the muted note.
                         view.push_entry(ChatEntry::Status {
@@ -247,8 +244,8 @@ impl SessionUi {
                         });
                         self.dirty = true;
                     }
-                    effort_picker::EffortCommandOutcome::Apply { level } => {
-                        self.apply_thinking_level(&level, view).await;
+                    effort_picker::EffortCommandOutcome::Apply { level, request } => {
+                        self.apply_thinking_level(&level, request, view).await;
                     }
                 }
             }
@@ -981,6 +978,36 @@ impl SessionUi {
 
     /// Report a menu surface opening (`tui menu opened`), fire-and-forget;
     /// `menu` names the surface, `source` how it opened.
+    /// Open the picker a tray click asked for ([`SessionUi::toolbar_picker`]), as `/model` or
+    /// `/effort` would; a failed open is the error row.
+    pub(crate) async fn open_toolbar_picker(&mut self, view: &mut AgentView) {
+        let Some(picker) = self.toolbar_picker.take() else {
+            return;
+        };
+        let (menu, opened) = match picker {
+            ToolbarPicker::Model => ("model", self.open_model_picker(view, "").await),
+            ToolbarPicker::Effort => (
+                "effort",
+                self.handle_slash("/effort", SubmitBehavior::Steer, view)
+                    .await,
+            ),
+        };
+        match opened {
+            Ok(()) => {
+                self.track_menu_opened(menu, "click");
+                match picker {
+                    ToolbarPicker::Model => {
+                        self.toolbar_picker_counts.model_picker_opens += 1;
+                        self.track_feature_outcome("model", "initiated", None);
+                    }
+                    ToolbarPicker::Effort => self.toolbar_picker_counts.effort_picker_opens += 1,
+                }
+            }
+            Err(error) => self.error_row(&format!("{error:#}"), view),
+        }
+        self.dirty = true;
+    }
+
     pub(super) fn track_menu_opened(&self, menu: &'static str, source: &'static str) {
         if let Some(telemetry) = self.telemetry.clone() {
             tokio::spawn(async move {

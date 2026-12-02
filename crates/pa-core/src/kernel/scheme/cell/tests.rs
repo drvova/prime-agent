@@ -609,9 +609,14 @@ async fn a_background_cells_later_edits_are_named_by_its_completion_notice() {
         (
             Vec::new(),
             json!("ok"),
+            // The notice names the file by its canonical path (macOS's temp dir is a link
+            // into /private).
             json!(format!(
                 "[files edited after the call returned: {}]\nedited",
-                dir.path().join("words.txt").display()
+                pa_types::platform::canonicalize(dir.path())
+                    .unwrap()
+                    .join("words.txt")
+                    .display()
             )),
             "alpha\nBETA\n".to_string(),
         )

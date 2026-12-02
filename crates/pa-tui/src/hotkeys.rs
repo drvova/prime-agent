@@ -205,6 +205,7 @@ pub fn hotkeys_guide(kb: &KeybindingsManager) -> String {
 | mouse double-click / triple-click | Copy a word / a row |
 | mouse click on link | Open link in browser |
 | mouse click on image | View it full-screen (Esc, q or a click closes) |
+| mouse click on the tray's model / thinking level | Open the model / effort picker |
 
 **Model picker (`/model`)**
 | Key | Action |

@@ -571,9 +571,10 @@ below. A change that weakens one of them needs the same scrutiny as a change to 
   aborted); `session.wait_idle` with `"subagents": false` waits for the session's own run
   (`wait_for_headless_completion`) and answers the autonomous accounting and the live
   background jobs; `session.model` answers the model, level and supported levels
-  (`get_connection_state`), and `session.set_effort` clamps the level to the model, records
-  the row only on a change and lets the settings' default follow, the old daemon's
-  `set_thinking_level`; `session.children`/`session.cancel_child` answer the subagent roster
+  (`get_connection_state`), and `session.set_effort` clamps the level to the model (unless the
+  call asks for an `unlisted` standard level, which the session's live provider target then
+  lists until a rebuild), records the row only on a change and lets the settings' default
+  follow, the old daemon's `set_thinking_level`; `session.children`/`session.cancel_child` answer the subagent roster
   (`get_rlm_children`/`cancel_rlm_child`).
   The ACP mode lives in pa-runtime (`crates/pa-runtime/src/acp/`, phase 7g-4) and sends its
   commands through a command-level transport

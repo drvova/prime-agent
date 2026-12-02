@@ -568,7 +568,12 @@ impl SessionUi {
         match self.try_set_model(&provider, &model_id, view).await {
             SetModelOutcome::Switched => {
                 if let Some(level) = &effort {
-                    self.apply_thinking_level(level, view).await;
+                    self.apply_thinking_level(
+                        level,
+                        crate::effort_picker::EffortRequest::Listed,
+                        view,
+                    )
+                    .await;
                 }
             }
             // The provider still refuses the switch after login: the post-login

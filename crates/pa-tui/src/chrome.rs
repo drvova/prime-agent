@@ -772,6 +772,12 @@ pub struct TrayRow {
     /// The context gauge and its `tokens/window %` label (oh-my-pi's clickable context meter):
     /// `None` while the session reports no context usage or the label shrank away.
     pub context: Option<std::ops::Range<usize>>,
+    /// The model id's cells (the local-host mark included): a click opens the model picker.
+    /// `None` while no model shows.
+    pub model: Option<std::ops::Range<usize>>,
+    /// The thinking level's cells (its glyph and the `:level` suffix): a click opens the effort
+    /// picker. Empty while no level shows.
+    pub effort: Vec<std::ops::Range<usize>>,
 }
 
 /// The tray's lanes at one shrink step, with the click spans inside them.
@@ -782,6 +788,10 @@ struct TrayLanes {
     hint: Option<std::ops::Range<usize>>,
     /// The context label's width at the right lane's start (0 when it is not shown).
     context_label: usize,
+    /// The model id's cells within the right lane.
+    model: Option<std::ops::Range<usize>>,
+    /// The thinking level's cells within the right lane.
+    effort: Vec<std::ops::Range<usize>>,
 }
 
 /// The tray row plus its click regions: a plain click on the hint's cells performs the hinted
@@ -800,6 +810,8 @@ pub fn render_tray_with_hint(state: &ChromeState, theme: &Theme, width: usize) -
         right,
         hint,
         context_label,
+        model,
+        effort,
     } = TRAY_SHRINK
         .iter()
         .map(|shrink| lanes(*shrink))
@@ -862,11 +874,18 @@ pub fn render_tray_with_hint(state: &ChromeState, theme: &Theme, width: usize) -
         };
         start.min(width)..(label_start + context_label).min(width)
     });
+    // The right lane's spans move to the row's columns, clipped like the row.
+    let placed = |span: &std::ops::Range<usize>| {
+        let span = (label_start + span.start).min(width)..(label_start + span.end).min(width);
+        (!span.is_empty()).then_some(span)
+    };
     TrayRow {
         // Only an override label wider than the row itself can still overflow: clip it.
         line: truncate_line(&line, width, ""),
         manage: hint,
         context: context.filter(|span| !span.is_empty()),
+        model: model.as_ref().and_then(placed),
+        effort: effort.iter().filter_map(placed).collect(),
     }
 }
 
@@ -964,23 +983,26 @@ fn tray_lanes(state: &ChromeState, theme: &Theme, shrink: TrayShrink) -> TrayLan
         }
     }
     let context_label = line_width(&right);
+    let mut model_span = None;
+    let mut effort_spans = Vec::new();
     if let Some(model) = state
         .model_id
         .as_ref()
         .filter(|_| shrink < TrayShrink::NoModel)
     {
         let mut label = model.clone();
-        if let Some(suffix) = state
+        let suffix = state
             .thinking_suffix
             .as_ref()
-            .filter(|_| shrink < TrayShrink::NoEffort)
-        {
+            .filter(|_| shrink < TrayShrink::NoEffort);
+        if let Some(suffix) = suffix {
             label.push(':');
             label.push_str(suffix);
         }
         if !right.is_empty() {
             right.push(separator());
         }
+        let glyph_start = line_width(&right);
         // The thinking level as a circle that fills with effort, in the level's theme color. It
         // is the effort segment's glyph, so it leaves with the effort suffix.
         let level = state
@@ -999,7 +1021,9 @@ fn tray_lanes(state: &ChromeState, theme: &Theme, shrink: TrayShrink) -> TrayLan
                 L::Xhigh | L::Max => ("\u{25c9}", ThemeColor::ThinkingXhigh),
             };
             right.push(Span::styled(format!("{glyph} "), theme.fg_style(color)));
+            effort_spans.push(glyph_start..line_width(&right));
         }
+        let model_start = line_width(&right);
         match state.model_host {
             ModelHost::Local => {
                 let success = theme.fg_style(ThemeColor::Success);
@@ -1007,6 +1031,12 @@ fn tray_lanes(state: &ChromeState, theme: &Theme, shrink: TrayShrink) -> TrayLan
                 right.push(Span::styled(label, success));
             }
             ModelHost::Remote => right.push(Span::styled(label, dim)),
+        }
+        let label_end = line_width(&right);
+        let suffix_width = suffix.map_or(0, |suffix| 1 + crate::width::str_width(suffix));
+        model_span = Some(model_start..label_end - suffix_width);
+        if suffix_width > 0 {
+            effort_spans.push(label_end - suffix_width..label_end);
         }
     }
     let tier_badge = match state.service_tier.as_deref() {
@@ -1025,6 +1055,8 @@ fn tray_lanes(state: &ChromeState, theme: &Theme, shrink: TrayShrink) -> TrayLan
         right,
         hint,
         context_label,
+        model: model_span,
+        effort: effort_spans,
     }
 }
 
