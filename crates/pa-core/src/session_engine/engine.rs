@@ -901,6 +901,16 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
                 as crate::kernel::elevation_runs::ElevationObserver
         }),
     );
+    // `git_guard.fact`: destructive git commands refused or run under
+    // `#:allow-destructive` (telemetry counts).
+    crate::kernel::git_guard_runs::register_git_guard_handler(
+        &mut handlers,
+        config.telemetry.is_some().then(|| {
+            let counters = std::sync::Arc::clone(&session_counters);
+            std::sync::Arc::new(move |outcome| counters.note_git_guard(outcome))
+                as crate::kernel::git_guard_runs::GitGuardObserver
+        }),
+    );
     // `edit.fact`: how each `edit` matched, or why it did not (telemetry counts).
     crate::kernel::edit_matches::register_edit_match_handler(
         &mut handlers,
