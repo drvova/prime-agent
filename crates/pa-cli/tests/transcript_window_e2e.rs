@@ -253,12 +253,26 @@ fn turn_markers(frame: &str) -> Vec<usize> {
     seen
 }
 
-/// `batches` repetitions of `key`, pausing between batches so arrived pages apply
-/// between keystrokes as they do for a user.
+/// `batches` repetitions of the page key `code`, each followed by one wheel turn back, pausing
+/// between batches so arrived pages apply between keystrokes as they do for a user.
+///
+/// A page moves the window by its height less one row, so pages alone share one row with the
+/// frame before, and a row at the window's edge (under the pinned prompt) can show in no frame.
+/// The wheel turn back (3 to 12 rows) makes each page share several rows with the one before, so
+/// every row of the transcript shows away from the window's edges in some frame.
 fn paced_keys(code: crossterm::event::KeyCode, batches: usize) -> Vec<HeadlessStep> {
+    // SGR wheel reports over the transcript: button 64 turns the wheel up, 65 down.
+    let back = if code == crossterm::event::KeyCode::PageUp {
+        "\x1b[<65;10;10M"
+    } else {
+        "\x1b[<64;10;10M"
+    };
     let mut steps = Vec::new();
     for _ in 0..batches {
-        steps.extend((0..5).map(|_| key(code)));
+        for _ in 0..5 {
+            steps.push(key(code));
+            steps.push(HeadlessStep::Mouse(back.to_string()));
+        }
         steps.push(HeadlessStep::WaitMs(60));
     }
     steps
@@ -312,8 +326,8 @@ async fn the_compaction_summary_renders_once_across_eviction_and_refetch() {
     // Climb far enough above the compaction that its chunk is evicted, then descend
     // past it again so it is refetched.
     let mut steps = attached();
-    steps.extend(paced_keys(crossterm::event::KeyCode::PageUp, 140));
-    steps.extend(paced_keys(crossterm::event::KeyCode::PageDown, 110));
+    steps.extend(paced_keys(crossterm::event::KeyCode::PageUp, 180));
+    steps.extend(paced_keys(crossterm::event::KeyCode::PageDown, 140));
     let frames = run_plan(&session, steps, 40).await;
     let highest = frames
         .iter()
@@ -342,12 +356,11 @@ async fn the_compaction_summary_renders_once_across_eviction_and_refetch() {
         }
     }
     // The summary sits once between the last compacted turn and the first later one, on the way
-    // up and again on the way back down. A page moves the window by its height less one row, so
-    // the summary shows in a single frame per pass and lands wherever that page's alignment puts
-    // it, which depends on when the older pages arrived: at a frame's edge one neighbour is
-    // outside the frame. Each frame showing the summary is checked against the turns it does
-    // show: the nearest one above is the last compacted turn and the nearest one below the first
-    // later one.
+    // up and again on the way back down. Consecutive paging frames share several rows
+    // (`paced_keys`), so the summary shows in some frame of each pass, at a row that depends on
+    // when the older pages arrived: at a frame's edge one neighbour is outside the frame. Each
+    // frame showing the summary is checked against the turns it does show: the nearest one above
+    // is the last compacted turn and the nearest one below the first later one.
     let placed = |frame: &str| {
         let lines: Vec<&str> = frame.lines().collect();
         let Some(at) = lines.iter().position(|line| line.contains(SUMMARY_ROW)) else {
