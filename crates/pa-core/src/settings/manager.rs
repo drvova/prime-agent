@@ -903,7 +903,12 @@ impl SettingsManager {
     #[must_use]
     pub fn get_cost_limits(&self) -> CostLimitsSettings {
         let positive = |cap: Option<f64>| cap.filter(|cap| cap.is_finite() && *cap > 0.0);
-        let raw = self.global.cost_limits.unwrap_or_default();
+        let raw = self
+            .global
+            .cost_limits
+            .as_deref()
+            .copied()
+            .unwrap_or_default();
         CostLimitsSettings {
             per_session: positive(raw.per_session),
             per_day: positive(raw.per_day),

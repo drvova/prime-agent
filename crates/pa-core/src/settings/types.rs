@@ -516,7 +516,10 @@ pub struct Settings {
     pub compaction: Option<CompactionSettings>,
     pub context_thinning: Option<ContextThinningSettings>,
     pub spend_line: Option<SpendLineSettings>,
-    pub cost_limits: Option<CostLimitsSettings>,
+    // Boxed: a settings manager keeps five `Settings`, and a session build's future carries
+    // several managers on the session thread's stack (see
+    // `create_session_stays_within_its_stack_budget`).
+    pub cost_limits: Option<Box<CostLimitsSettings>>,
     pub context_edits: Option<ContextEditsSettings>,
     pub auto_refine: Option<AutoRefineSettings>,
     /// Master switch for harness creation and context loading; unset preserves enabled behavior.

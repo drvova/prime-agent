@@ -78,18 +78,19 @@ pub(crate) struct CostMeterSeed {
     parent: Option<String>,
     spent: f64,
     sessions_root: PathBuf,
-    // Boxed: the seed rides `create_session`'s future across its awaits (see
-    // `the_seed_stays_small`).
-    settings: Box<SettingsManager>,
+    settings: SettingsManager,
 }
 
 impl CostMeterSeed {
+    /// Boxed: the seed rides `create_session`'s future across its awaits, and a debug build keeps
+    /// several copies of that future on the session thread's stack (see
+    /// `create_session_stays_within_its_stack_budget`).
     pub(crate) fn of(
         session: &SessionManager,
         settings: &SettingsManager,
         agent_dir: &Path,
-    ) -> Self {
-        Self {
+    ) -> Box<Self> {
+        Box::new(Self {
             transcript: session
                 .get_session_file()
                 .map(|path| path.display().to_string()),
@@ -100,30 +101,37 @@ impl CostMeterSeed {
             sessions_root: settings
                 .get_session_dir()
                 .unwrap_or_else(|| agent_dir.join("sessions")),
-            settings: Box::new(settings.reopen()),
-        }
+            settings: settings.reopen(),
+        })
     }
 
     /// `inner` behind the session's meter: each request is admitted against the caps first and
     /// each reply's cost is counted. Warnings go to `notices`; `counters` counts them and the
     /// refusals.
     pub(crate) fn gate(
-        self,
+        self: Box<Self>,
         notices: Arc<InteractionHub>,
         counters: Arc<SessionCounters>,
         inner: StreamFn,
     ) -> StreamFn {
+        let Self {
+            transcript,
+            parent,
+            spent,
+            sessions_root,
+            settings,
+        } = *self;
         let meter = Arc::new(CostMeter {
-            parent: self.parent,
-            spent: Mutex::new(self.spent),
-            limits: Mutex::new(self.settings.get_cost_limits()),
-            settings: self.settings,
-            sessions_root: self.sessions_root,
+            parent,
+            spent: Mutex::new(spent),
+            limits: Mutex::new(settings.get_cost_limits()),
+            settings,
+            sessions_root,
             warned: Mutex::new(Vec::new()),
             notices,
             counters,
         });
-        if let Some(transcript) = self.transcript {
+        if let Some(transcript) = transcript {
             let mut meters = lock(meters());
             meters.retain(|_, meter| meter.strong_count() > 0);
             meters.insert(transcript, Arc::downgrade(&meter));
@@ -150,7 +158,7 @@ struct CostMeter {
     /// USD: the session's own and its live descendants'.
     spent: Mutex<f64>,
     limits: Mutex<CostLimitsSettings>,
-    settings: Box<SettingsManager>,
+    settings: SettingsManager,
     sessions_root: PathBuf,
     /// The caps this session's user was warned about.
     warned: Mutex<Vec<Cap>>,

@@ -208,17 +208,18 @@ async fn a_subagent_is_held_to_its_roots_cap() {
     assert_eq!(refusals, [Some(refusal.clone()), Some(refusal)]);
 }
 
-/// The seed rides `create_session`'s future across its awaits, and a debug build keeps several
-/// copies of that future on the session thread's 2 MiB stack: a seed holding its settings
-/// manager inline overflowed it, and every session build segfaulted. The settings stay boxed.
+/// A session builds on its thread's 2 MiB stack, and a debug build keeps several copies of
+/// `create_session`'s future there, deepest under the daemon's subagent build: the meter's seed
+/// carried inline across its awaits grew each copy past what that stack holds, and a subagent's
+/// build overflowed it. The seed rides the future as one box. Raising this budget needs a
+/// subagent's build measured on its session thread (`scripts/check_ledger_liveness.py`).
 #[test]
-fn the_seed_stays_small() {
-    let (seed, settings) = (
-        std::mem::size_of::<CostMeterSeed>(),
-        std::mem::size_of::<SettingsManager>(),
-    );
+fn create_session_stays_within_its_stack_budget() {
+    const BUDGET: usize = 62 * 1024;
+    let future = create_session(SessionEngineConfig::default());
+    let size = std::mem::size_of_val(&future);
     assert!(
-        seed <= 128,
-        "the seed is {seed} bytes (a settings manager is {settings})"
+        size <= BUDGET,
+        "create_session's future is {size} bytes, over its {BUDGET}"
     );
 }
