@@ -10,4 +10,6 @@ properties = [
   "image_cropped_count",
   "image_padded_count",
   "image_evicted_count",
+  "image_ask_count",
+  "image_described_count",
 ]

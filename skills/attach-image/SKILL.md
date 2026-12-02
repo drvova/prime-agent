@@ -42,7 +42,20 @@ compression are composited onto a neutral gray background. Extremely large
 images are rejected by size and pixel count before full processing. The
 original file is left untouched.
 
+To read one fact off an image without loading it into your context, ask a
+vision model about it instead; the answer is the call's value:
+
+```scheme
+(attach-image "screenshot.png" #:ask "What does the error dialog say?")
+(attach-image "screenshot.png" #:crop (list 0 0 800 200) #:ask "Which tab is selected?")
+```
+
+It asks your own model when it takes images, else the `imageModel` setting's.
+On a model that takes no images, a plain `(attach-image path)` returns the
+`imageModel`'s description of the image as text, marked as a description.
+
 Supported formats: PNG, JPEG, GIF, WebP. It raises if a file is not a
-supported image, or if the current model is not vision-capable; in that case
-spawn a child on a model whose `(session-info "models")` row has `image_input` `#t`
+supported image, or if no model that sees images is available (the current
+model is not vision-capable and no `imageModel` is set); in that case spawn a
+child on a model whose `(session-info "models")` row has `image_input` `#t`
 and ask it to attach the file and describe it.

@@ -308,6 +308,18 @@ static layers from the cache instead of writing them again.
   refreshes, never delays a real request, and is cancelled the moment one starts.
   Requests that think on a fixed token budget are never warmed.
 
+### Images on any model
+
+`(attach-image path #:ask "question")` shows an image and a question to a model that sees
+images in a request of its own and returns its answer, without putting the image in the
+session's context; it combines with `#:crop`. It asks the session's model when that takes
+images, else the `imageModel` setting's (`"imageModel": "anthropic/claude-sonnet-4-5"` in
+settings.json). On a session whose model takes no images, a plain `(attach-image path)` has
+the `imageModel` describe the image as text (all visible text verbatim, the layout, notable
+details) and puts that description in the context instead. Both calls are billed to the
+session. Without an image-capable model either way, `attach-image` says how to set
+`imageModel`.
+
 ### Image budget settings
 
 Providers cap the images one request carries: 100 on Anthropic, 20 on Bedrock, 500 on

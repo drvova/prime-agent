@@ -82,6 +82,8 @@ pub(crate) const HOST_REQUESTS: &[(&str, CallClass)] = &[
     ("goal.get", CallClass::Privileged),
     ("hypotheses.record", CallClass::Privileged),
     ("image.attached", CallClass::KernelReport),
+    // Sends a file's pixels and a question to a model provider, like a turn.
+    ("image.describe", CallClass::Privileged),
     ("mcp.begin_login", CallClass::Privileged),
     ("mcp.called", CallClass::KernelReport),
     ("mcp.config", CallClass::Privileged),

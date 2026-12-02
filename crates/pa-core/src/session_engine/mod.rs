@@ -39,6 +39,7 @@ mod goal_verification;
 pub mod harness_digest;
 pub mod headless;
 pub mod host_requests;
+mod image_ask;
 mod image_budget;
 pub mod image_model_routing;
 mod image_usage;
