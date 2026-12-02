@@ -1,0 +1,1 @@
+- A new session's first Scheme cell on a running daemon starts about 0.1 s sooner: the spare kernel engine the daemon keeps now has the kernel's own sources compiled ahead of time.

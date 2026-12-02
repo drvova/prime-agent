@@ -46,7 +46,7 @@ pub(crate) use registry::Registry;
 
 /// The Scheme side, defined in every session engine after its `%rz-call`
 /// primitive and the native tools are registered.
-const API: &str = include_str!("rizin/api.scm");
+pub(super) const API: &str = include_str!("rizin/api.scm");
 
 /// The oldest rizin the pipe protocol was run against: it has the `echo`
 /// and `verj` commands every session starts with.

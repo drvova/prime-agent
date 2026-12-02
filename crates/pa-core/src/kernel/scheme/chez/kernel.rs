@@ -18,9 +18,13 @@
 //! slice; a primitive that blocks watches the cell's signal.
 //!
 //! Building a sandbox with the prelude and `kernel.ss` takes about a third
-//! of a second, so the process keeps spares built ahead ([`prewarm`],
-//! `spares.rs`): the session-specific part (the primitives, the kernel's
-//! sources) is built by each session on its own thread.
+//! of a second, and compiling the kernel's own sources about a tenth more,
+//! so the process keeps spares built ahead ([`prewarm`], `spares.rs`) with
+//! both done: a spare holds the kernel's layout (`super::super::layout`),
+//! whose primitives are names the session that takes it binds. That
+//! session's build, on its own thread, binds what is its own (each
+//! primitive's body, its values, its MCP servers' and skills' sources) and
+//! takes no listed step again ([`build_spare`]).
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
@@ -35,7 +39,8 @@ use super::spares::Spares;
 use super::{translate, written_bytes, ChezCell, ChezSession, Untranslatable};
 use crate::kernel::scheme::contracts;
 use crate::kernel::scheme::engine::{
-    Arguments, Arity, Interrupter, KernelEngine, OutputSink, PrimitiveCall, Reply, Shape, Stream,
+    Arguments, Arity, Interrupter, KernelEngine, OutputSink, PrimitiveCall, Reply, Shape, Step,
+    Stream,
 };
 
 /// The kernel's own Scheme, evaluated after the prelude.
@@ -60,6 +65,55 @@ pub(in crate::kernel::scheme) struct ChezEngine {
     /// The names the kernel defined itself: any other the cell protocol
     /// recorded is one the session's cells defined.
     own: HashSet<String>,
+    /// What of the kernel's layout a spare holds, until the build of the
+    /// session that took it ends.
+    prebuilt: Option<Prebuilt>,
+    /// What the session's build did here.
+    #[cfg(test)]
+    record: BuildRecord,
+}
+
+/// The layout's steps a spare took ([`build_spare`]) that the
+/// build of the session taking it has not reached yet, and what that build
+/// bound meanwhile.
+#[derive(Default)]
+struct Prebuilt {
+    /// The primitives bound for the cells too, by name.
+    primitives: HashSet<&'static str>,
+    /// The kernel's own primitives, by name.
+    own: HashSet<&'static str>,
+    /// The sources run, each with the names it defines.
+    sources: HashMap<&'static str, Vec<String>>,
+    /// The names the session's build bound in the kernel's environment.
+    kernel_bound: HashSet<String>,
+    /// The names the session's build bound in the cells' environment.
+    cells_bound: HashSet<String>,
+    /// Whether a source of the session's build failed part way, binding
+    /// names no one knows.
+    unknown: bool,
+}
+
+impl Prebuilt {
+    /// Mark `names` bound by the session's build in `place`; one bound in
+    /// the kernel's environment is published to the cells' too.
+    fn bound<'a>(&mut self, names: impl IntoIterator<Item = &'a str>, place: Place) {
+        for name in names {
+            if place == Place::Kernel {
+                self.kernel_bound.insert(name.to_string());
+            }
+            self.cells_bound.insert(name.to_string());
+        }
+    }
+}
+
+/// What a session's build did in its engine, as a test reads it.
+#[cfg(test)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct BuildRecord {
+    /// How many of the kernel's own sources it compiled and ran.
+    pub(super) compiled: usize,
+    /// Each step it took itself, by kind and name (a source by its text).
+    pub(super) steps: Vec<(&'static str, String)>,
 }
 
 impl ChezEngine {
@@ -95,17 +149,24 @@ impl ChezEngine {
             sink: None,
             failed: None,
             own: HashSet::new(),
+            prebuilt: None,
+            #[cfg(test)]
+            record: BuildRecord::default(),
         })
     }
 
-    /// Bind `name` in the kernel's own environment to the primitive `call`:
-    /// one of the Chez kernel's own (its contract checks, its cell ports),
-    /// which no cell reaches.
-    fn own_primitive(&mut self, name: &str, arity: Arity, call: PrimitiveCall) {
+    /// Put `call` in the engine's table under `name`: what the procedure
+    /// bound to `name` calls.
+    fn bind_call(&self, name: &str, arity: Arity, call: PrimitiveCall) {
         self.primitives
             .write()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(name.to_string(), (arity, call));
+    }
+
+    /// Bind `name` in the kernel's own environment to the procedure that
+    /// calls whatever the table holds under `name` when it is called.
+    fn bind_name(&mut self, name: &str) {
         let mut program = String::from("(define ");
         translate::write_symbol(name, &mut program);
         program.push_str(" (%primitive ");
@@ -114,11 +175,50 @@ impl ChezEngine {
         self.define(&program);
     }
 
+    /// Bind `name` in the kernel's own environment to the primitive `call`:
+    /// one of the Chez kernel's own (its contract checks, its cell ports),
+    /// which no cell reaches.
+    fn own_primitive(&mut self, name: &str, arity: Arity, call: PrimitiveCall) {
+        self.bind_call(name, arity, call);
+        if let Some(prebuilt) = &mut self.prebuilt {
+            if prebuilt.own.remove(name) {
+                return;
+            }
+            prebuilt.bound([name], Place::Kernel);
+        }
+        #[cfg(test)]
+        self.record.steps.push(("own", name.to_string()));
+        self.bind_name(name);
+    }
+
+    /// Bind `name` to `value`, or to `#f`, in the kernel's environment and
+    /// the cells'.
+    fn text(&mut self, name: &str, value: Option<&str>) {
+        let mut program = String::from("(define ");
+        translate::write_symbol(name, &mut program);
+        program.push(' ');
+        match value {
+            Some(text) => write_string(text, &mut program),
+            None => program.push_str("#f"),
+        }
+        program.push(')');
+        self.define(&program);
+        self.publish(name);
+    }
+
     /// Copy the kernel's binding of `name` into the cells' environment: the
     /// session's primitives and values are bound for a cell.
     fn publish(&mut self, name: &str) {
+        self.publish_all([name]);
+    }
+
+    /// [`Self::publish`] each of `names`.
+    fn publish_all<'a>(&mut self, names: impl IntoIterator<Item = &'a str>) {
         let mut program = String::from("(%publish! '(");
-        translate::write_symbol(name, &mut program);
+        for name in names {
+            translate::write_symbol(name, &mut program);
+            program.push(' ');
+        }
         program.push_str("))");
         self.define(&program);
     }
@@ -199,10 +299,14 @@ impl ChezEngine {
     /// kernel's own source defines is then copied into the cells'
     /// environment (its `%` helpers included): a cell that rebinds one
     /// rebinds its own copy, and the kernel's functions keep calling the
-    /// kernel's.
-    fn load_in(&mut self, source: &str, place: Place) -> Result<(), String> {
+    /// kernel's. The names the source defines.
+    fn load_in(&mut self, source: &str, place: Place) -> Result<Vec<String>, String> {
         if let Some(failed) = self.failed.take() {
             return Err(failed);
+        }
+        #[cfg(test)]
+        if place == Place::Kernel {
+            self.record.compiled += 1;
         }
         let runner = match place {
             Place::Kernel => "%cell-run",
@@ -258,7 +362,46 @@ impl ChezEngine {
         if !program.is_empty() {
             self.define(&program);
         }
-        self.failed.take().map_or(Ok(()), Err)
+        self.failed.take().map_or(Ok(defines), Err)
+    }
+
+    /// [`Self::load_in`] a source of the session's build. A source the
+    /// spare ran (the layout's) is not run again, unless a step of the
+    /// session's build has since bound a name it defines in the kernel's
+    /// environment, or failed part way: then it runs, so its definitions
+    /// win as the build's order has them. A name the build bound only in
+    /// the cells' environment (a skill's) is copied there from the
+    /// kernel's again.
+    fn load_session(&mut self, source: &str, place: Place) -> Result<(), String> {
+        if let (Some(prebuilt), Place::Kernel) = (&mut self.prebuilt, place) {
+            if let Some(defines) = prebuilt.sources.remove(source) {
+                if !prebuilt.unknown
+                    && !defines
+                        .iter()
+                        .any(|name| prebuilt.kernel_bound.contains(name))
+                {
+                    let shadowed: Vec<String> = defines
+                        .into_iter()
+                        .filter(|name| prebuilt.cells_bound.contains(name))
+                        .collect();
+                    if !shadowed.is_empty() {
+                        self.publish_all(shadowed.iter().map(String::as_str));
+                    }
+                    return self.failed.take().map_or(Ok(()), Err);
+                }
+            }
+        }
+        #[cfg(test)]
+        self.record.steps.push(("source", source.to_string()));
+        let loaded = self.load_in(source, place);
+        if let Some(prebuilt) = &mut self.prebuilt {
+            match &loaded {
+                Ok(defines) => prebuilt.bound(defines.iter().map(String::as_str), place),
+                // What it bound before it failed is not known.
+                Err(_) => prebuilt.unknown = true,
+            }
+        }
+        loaded.map(drop)
     }
 }
 
@@ -273,21 +416,27 @@ enum Place {
 
 impl KernelEngine for ChezEngine {
     fn define_primitive(&mut self, name: &str, arity: Arity, call: PrimitiveCall) {
-        self.own_primitive(name, arity, call);
+        self.bind_call(name, arity, call);
+        if let Some(prebuilt) = &mut self.prebuilt {
+            if prebuilt.primitives.remove(name) {
+                return;
+            }
+            prebuilt.bound([name], Place::Kernel);
+        }
+        #[cfg(test)]
+        self.record.steps.push(("primitive", name.to_string()));
+        self.bind_name(name);
         self.publish(name);
     }
 
     fn define_text(&mut self, name: &str, value: Option<&str>) {
-        let mut program = String::from("(define ");
-        translate::write_symbol(name, &mut program);
-        program.push(' ');
-        match value {
-            Some(text) => write_string(text, &mut program),
-            None => program.push_str("#f"),
+        // A spare bound it to `#f`: the session's value is bound either way.
+        if let Some(prebuilt) = &mut self.prebuilt {
+            prebuilt.bound([name], Place::Kernel);
         }
-        program.push(')');
-        self.define(&program);
-        self.publish(name);
+        #[cfg(test)]
+        self.record.steps.push(("text", name.to_string()));
+        self.text(name, value);
     }
 
     fn define_contracts(&mut self, refusals: contracts::Refusals) -> Result<(), String> {
@@ -355,11 +504,11 @@ impl KernelEngine for ChezEngine {
     }
 
     fn load(&mut self, source: &str) -> Result<(), String> {
-        self.load_in(source, Place::Kernel)
+        self.load_session(source, Place::Kernel)
     }
 
     fn load_skill(&mut self, source: &str) -> Result<(), String> {
-        self.load_in(source, Place::Cells)
+        self.load_session(source, Place::Cells)
     }
 
     fn discard_output(&mut self) -> Result<(), String> {
@@ -617,14 +766,16 @@ fn write_string(text: &str, out: &mut String) {
 type Job = Box<dyn FnOnce(&mut ChezEngine) + Send>;
 
 /// Set and signalled when a kernel's start is dropped (its session stopped),
-/// so its thread stops waiting for a spare.
-#[derive(Default)]
-struct Abandoned(Arc<AtomicBool>);
+/// so its thread stops waiting for a spare of `pool`.
+struct Abandoned {
+    stopped: Arc<AtomicBool>,
+    pool: &'static Spares<ChezEngine>,
+}
 
 impl Drop for Abandoned {
     fn drop(&mut self) {
-        self.0.store(true, Ordering::SeqCst);
-        SPARES.wake();
+        self.stopped.store(true, Ordering::SeqCst);
+        self.pool.wake();
     }
 }
 
@@ -640,6 +791,9 @@ pub(in crate::kernel::scheme) struct ChezKernel {
     defined: Arc<Mutex<Vec<String>>>,
     /// Whether a job holds the engine.
     busy: Arc<AtomicBool>,
+    /// What the session's build did in the engine.
+    #[cfg(test)]
+    pub(super) record: BuildRecord,
 }
 
 impl ChezKernel {
@@ -720,17 +874,60 @@ impl Drop for ChezKernel {
 }
 
 /// The process's spare engines, taken by the next sessions to start.
-static SPARES: Spares<ChezEngine> = Spares::new();
+pub(in crate::kernel::scheme) static SPARES: Spares<ChezEngine> = Spares::new();
 
 /// How many spare engines are built and waiting.
 pub(in crate::kernel::scheme) fn spares() -> usize {
     SPARES.len()
 }
 
-/// A spare engine's build, on the refill thread.
+/// A spare engine's build, on the refill thread: the sandbox, then the
+/// kernel's layout (`super::super::layout`) taken ahead of any session.
+/// Every primitive is bound by name with no body (a call before a session
+/// binds one is refused), every session value is `#f`, and every source is
+/// run behind its contracts. The build of the session that takes the
+/// engine binds the bodies and values and runs no listed source again.
+///
+/// # Errors
+///
+/// Chez could not build the sandbox, a step failed, or the build panicked:
+/// the session that would have taken the engine builds its own.
 fn build_spare() -> anyhow::Result<ChezEngine> {
-    let activation = Activation::enter()?;
-    ChezEngine::new(&activation)
+    std::panic::catch_unwind(|| {
+        let activation = Activation::enter()?;
+        let mut engine = ChezEngine::new(&activation)?;
+        let mut prebuilt = Prebuilt::default();
+        for step in crate::kernel::scheme::layout::steps() {
+            match step {
+                Step::Primitive(name) => {
+                    engine.bind_name(name);
+                    engine.publish(name);
+                    prebuilt.primitives.insert(name);
+                }
+                Step::Own(name) => {
+                    engine.bind_name(name);
+                    prebuilt.own.insert(name);
+                }
+                Step::Text(name) => engine.text(name, None),
+                Step::Source(source) => {
+                    let defines = engine
+                        .load_in(source, Place::Kernel)
+                        .map_err(|error| anyhow!("a kernel source failed to load: {error}"))?;
+                    prebuilt.sources.insert(source, defines);
+                }
+            }
+        }
+        if let Some(failed) = engine.failed.take() {
+            return Err(anyhow!(failed));
+        }
+        #[cfg(test)]
+        {
+            engine.record = BuildRecord::default();
+        }
+        engine.prebuilt = Some(prebuilt);
+        Ok(engine)
+    })
+    .unwrap_or_else(|_| Err(anyhow!("the spare Chez engine's build panicked")))
 }
 
 /// Chez's fatal exit goes through [`fatal_exit`] from the first engine the
@@ -745,11 +942,10 @@ fn install_fatal_exit() {
 
 /// Build spare engines in the background up to the process's target (one
 /// until a session has started, then `keep_spare_scheme_kernels`'), so the
-/// next session's kernel does not pay for the sandbox and the prelude (about
-/// 0.3 s in a release build, after Chez's one-time boot of about 60 ms; the
-/// session's own part, its primitives and kernel sources, takes about
-/// 100 ms). The builds run on a
-/// thread of the process's own: no daemon boot or accept waits on it, and a
+/// next session's kernel does not pay for the sandbox, the prelude and the
+/// kernel's sources (about 0.3 s in a release build, after Chez's one-time
+/// boot of about 60 ms, and about 0.1 s more for the sources). The builds
+/// run on a thread of the process's own: no daemon boot or accept waits on it, and a
 /// session that starts meanwhile waits only for the build it would take
 /// ([`Spares::take`]).
 pub(in crate::kernel::scheme) fn prewarm() {
@@ -757,18 +953,19 @@ pub(in crate::kernel::scheme) fn prewarm() {
     SPARES.refill(crate::kernel::scheme::spare_goal, build_spare);
 }
 
-/// Start a session's Chez kernel: its thread takes the spare engine (the
-/// one being built when no other session waits for it, or else builds its
-/// own), runs `build` on it, and then serves the session's cells. The
-/// thread runs in the calling session's scope and runtime. A start that is
-/// dropped stops the thread's wait for a spare, and a spare it took unused
-/// goes back to the pool.
+/// Start a session's Chez kernel: its thread takes a spare engine of `pool`
+/// (the process's is [`SPARES`]; the one being built when no other session
+/// waits for it, or else builds its own), runs `build` on it, and then
+/// serves the session's cells. The thread runs in the calling session's
+/// scope and runtime. A start that is dropped stops the thread's wait for a
+/// spare, and a spare it took unused goes back to the pool.
 ///
 /// # Errors
 ///
 /// The thread could not start, the engine could not be built, or `build`
 /// failed.
 pub(in crate::kernel::scheme) async fn start<R: Send + 'static>(
+    pool: &'static Spares<ChezEngine>,
     build: impl FnOnce(&mut dyn KernelEngine) -> anyhow::Result<R> + Send + 'static,
 ) -> anyhow::Result<(R, ChezKernel)> {
     install_fatal_exit();
@@ -777,8 +974,15 @@ pub(in crate::kernel::scheme) async fn start<R: Send + 'static>(
     let (ready, readied) = tokio::sync::oneshot::channel();
     let defined = Arc::new(Mutex::new(Vec::new()));
     let busy = Arc::new(AtomicBool::new(false));
-    let abandoned = Abandoned::default();
-    let stopped = Arc::clone(&abandoned.0);
+    #[cfg(test)]
+    let recorded = Arc::new(Mutex::new(BuildRecord::default()));
+    #[cfg(test)]
+    let recording = Arc::clone(&recorded);
+    let abandoned = Abandoned {
+        stopped: Arc::default(),
+        pool,
+    };
+    let stopped = Arc::clone(&abandoned.stopped);
     let scope = pa_types::session_scope::current();
     let runtime = tokio::runtime::Handle::current();
     let thread = std::thread::Builder::new()
@@ -790,10 +994,10 @@ pub(in crate::kernel::scheme) async fn start<R: Send + 'static>(
             let _scope = pa_types::session_scope::enter(scope);
             let _runtime = runtime.enter();
             let started = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let spare = SPARES.take(&stopped);
+                let spare = pool.take(&stopped);
                 if ready.is_closed() {
                     if let Some(spare) = spare {
-                        SPARES.give_back(spare);
+                        pool.give_back(spare);
                     }
                     return Err(anyhow!("the Chez kernel's start was dropped"));
                 }
@@ -801,7 +1005,29 @@ pub(in crate::kernel::scheme) async fn start<R: Send + 'static>(
                 let activation = Activation::enter()?;
                 let mut engine = spare.map_or_else(|| ChezEngine::new(&activation), Ok)?;
                 let done = build(&mut engine)?;
+                // The build is over: every later step is taken in full.
+                if let Some(left) = engine.prebuilt.take() {
+                    if !(left.primitives.is_empty()
+                        && left.own.is_empty()
+                        && left.sources.is_empty())
+                    {
+                        // A listed step the build no longer takes stays in
+                        // every spare (`a_session_on_a_spare_compiles_no_kernel_source` fails for it).
+                        tracing::warn!(
+                            "the kernel's layout lists steps the session's build did not take: \
+                             primitives {:?}, own primitives {:?}, {} sources",
+                            left.primitives,
+                            left.own,
+                            left.sources.len()
+                        );
+                    }
+                }
                 engine.own = engine.defined();
+                #[cfg(test)]
+                {
+                    *recording.lock().unwrap_or_else(PoisonError::into_inner) =
+                        std::mem::take(&mut engine.record);
+                }
                 anyhow::Ok((engine, done))
             }))
             .unwrap_or_else(|_| Err(anyhow!("the Chez kernel's build panicked")));
@@ -829,6 +1055,8 @@ pub(in crate::kernel::scheme) async fn start<R: Send + 'static>(
     let done = readied
         .await
         .map_err(|_| anyhow!("the Chez kernel's thread ended before it was built"))??;
+    #[cfg(test)]
+    let record = std::mem::take(&mut *recorded.lock().unwrap_or_else(PoisonError::into_inner));
     Ok((
         done,
         ChezKernel {
@@ -837,6 +1065,108 @@ pub(in crate::kernel::scheme) async fn start<R: Send + 'static>(
             thread: thread.thread().id(),
             defined,
             busy,
+            #[cfg(test)]
+            record,
         },
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::hash::{Hash as _, Hasher as _};
+
+    use super::*;
+    use crate::kernel::scheme::{build, layout, SchemeKernelOptions, SchemeKernelProvisioner};
+
+    /// A record's steps as one line each, a source by a hash of its text and
+    /// its first line.
+    fn shown(steps: impl IntoIterator<Item = (&'static str, String)>) -> Vec<String> {
+        steps
+            .into_iter()
+            .map(|(kind, name)| {
+                if kind != "source" {
+                    return format!("{kind} {name}");
+                }
+                let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                name.hash(&mut hasher);
+                let first = name.trim().lines().next().unwrap_or_default();
+                format!("source {:016x} {first}", hasher.finish())
+            })
+            .collect()
+    }
+
+    /// A kernel for `provisioner`'s session on an engine of `pool`: what its
+    /// build compiled, its steps, and what its first cells answer.
+    async fn session_on(
+        pool: &'static Spares<ChezEngine>,
+        provisioner: &SchemeKernelProvisioner,
+    ) -> (usize, Vec<String>, Vec<Result<Option<String>, String>>) {
+        let inputs = provisioner.state.build_inputs();
+        let (_built, kernel) = start(pool, move |engine| build(engine, inputs))
+            .await
+            .unwrap();
+        let answers = kernel
+            .run(|engine| {
+                [
+                    // A session value, behind its contract.
+                    "(session-info \"cwd\")",
+                    // A contract's refusal: the kernel's own primitive.
+                    "(fs-read \"a.txt\" #:nope 1)",
+                    // A primitive's body, behind the call policy.
+                    "(fs-read \"a.txt\")",
+                ]
+                .map(|cell| engine.run_cell(cell))
+                .to_vec()
+            })
+            .unwrap();
+        (
+            kernel.record.compiled,
+            shown(kernel.record.steps.clone()),
+            answers,
+        )
+    }
+
+    /// A session that takes a spare compiles none of the kernel's sources
+    /// and binds only its own values, and its kernel answers as one built
+    /// on its own engine; that one takes exactly the layout's steps, so the
+    /// layout lists the build as it is.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_session_on_a_spare_compiles_no_kernel_source() {
+        /// Never filled: the session builds its own engine.
+        static EMPTY: Spares<ChezEngine> = Spares::new();
+        /// Holds one spare.
+        static BUILT: Spares<ChezEngine> = Spares::new();
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.txt"), "read\n").unwrap();
+        let provisioner = SchemeKernelProvisioner::with_options(SchemeKernelOptions {
+            cwd: dir.path().to_path_buf(),
+            ..SchemeKernelOptions::default()
+        });
+        let layout = layout::steps();
+        let sources = layout
+            .iter()
+            .filter(|step| matches!(step, Step::Source(_)))
+            .count();
+        let (compiled, steps, answers) = session_on(&EMPTY, &provisioner).await;
+        let listed = shown(layout.into_iter().map(|step| match step {
+            Step::Primitive(name) => ("primitive", name.to_string()),
+            Step::Own(name) => ("own", name.to_string()),
+            Step::Text(name) => ("text", name.to_string()),
+            Step::Source(source) => ("source", source.to_string()),
+        }));
+        assert_eq!((compiled, steps), (sources, listed));
+        BUILT.give_back(build_spare().unwrap());
+        assert_eq!(
+            session_on(&BUILT, &provisioner).await,
+            (
+                0,
+                vec![
+                    "text %session-cwd".to_string(),
+                    "text %session-id".to_string(),
+                    "text %session-artifact-dir".to_string(),
+                ],
+                answers
+            )
+        );
+    }
 }

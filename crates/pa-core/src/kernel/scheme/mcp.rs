@@ -79,7 +79,7 @@ pub(super) use registry::Registry;
 
 /// The Scheme side of the client, defined in every session engine after its
 /// `%mcp-call` primitive is registered and the host API is loaded.
-const API: &str = include_str!("mcp/api.scm");
+pub(super) const API: &str = include_str!("mcp/api.scm");
 
 /// The MCP revision this client asks for; a server may answer with an older
 /// one, which is then used.
