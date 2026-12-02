@@ -19,6 +19,7 @@ fn property(fact: &str) -> Option<&'static str> {
         "resized" => Some("image_resized_count"),
         "cropped" => Some("image_cropped_count"),
         "padded" => Some("image_padded_count"),
+        "pdf_page" => Some("image_pdf_page_count"),
         "asked" => Some("image_ask_count"),
         "described" => Some("image_described_count"),
         _ => None,
@@ -85,7 +86,7 @@ mod tests {
         );
         let handler = handlers.get("image.attached").expect("registered");
         let good = handler(HostRequestPayload {
-            data: json!({ "facts": ["png", "resized", "cropped", "padded", "jpeg", "original"] }),
+            data: json!({ "facts": ["png", "resized", "cropped", "padded", "jpeg", "original", "pdf_page"] }),
         })
         .await;
         let bad = handler(HostRequestPayload {
@@ -104,6 +105,7 @@ mod tests {
                     "image_padded_count",
                     "image_attached_jpeg_count",
                     "image_attached_original_count",
+                    "image_pdf_page_count",
                 ]
             )
         );
