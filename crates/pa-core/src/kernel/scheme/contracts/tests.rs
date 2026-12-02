@@ -216,7 +216,7 @@ async fn a_call_its_function_does_not_declare_is_refused_before_the_function_run
         ),
         (
             r#"(bash "true" #:timout-ms 5000)"#,
-            "bash: unknown option #:timout-ms. Did you mean #:timeout-ms? bash accepts #:timeout-ms #:wait-ms #:background #:persistent #:elevated",
+            "bash: unknown option #:timout-ms. Did you mean #:timeout-ms? bash accepts #:timeout-ms #:wait-ms #:background #:persistent #:elevated #:allow-destructive",
             CallRefusal::UnknownOption,
         ),
         (
@@ -226,7 +226,7 @@ async fn a_call_its_function_does_not_declare_is_refused_before_the_function_run
         ),
         (
             r#"(bash "true" (hash 'timout-ms 5000))"#,
-            "bash: unknown option 'timout-ms. Did you mean 'timeout-ms? bash accepts 'timeout-ms 'wait-ms 'background 'persistent 'elevated",
+            "bash: unknown option 'timout-ms. Did you mean 'timeout-ms? bash accepts 'timeout-ms 'wait-ms 'background 'persistent 'elevated 'allow-destructive",
             CallRefusal::UnknownOption,
         ),
         (
@@ -261,7 +261,7 @@ async fn a_call_its_function_does_not_declare_is_refused_before_the_function_run
         ),
         (
             r#"(bash "true" (hash) 5000)"#,
-            "bash: expected 1 to 2 arguments before any options, got 3: (bash command #:timeout-ms #:wait-ms #:background #:persistent #:elevated)",
+            "bash: expected 1 to 2 arguments before any options, got 3: (bash command #:timeout-ms #:wait-ms #:background #:persistent #:elevated #:allow-destructive)",
             CallRefusal::Arity,
         ),
     ];

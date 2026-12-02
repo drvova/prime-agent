@@ -23,6 +23,7 @@ fn drive(counters: &SessionCounters) {
     use crate::kernel::edit_matches::EditMatch;
     use crate::kernel::elevation_runs::{ConsentRoute, ElevationOutcome, ElevationRun};
     use crate::kernel::error_context::EnrichmentFact;
+    use crate::kernel::git_guard_runs::GitGuardOutcome;
     use crate::kernel::hypotheses::HypothesesRun;
     use crate::kernel::shared::{BackgroundCellFact, CellWaitFact, ReferenceLookupFact};
     use crate::kernel::shell_runs::ShellRun;
@@ -386,6 +387,13 @@ fn drive(counters: &SessionCounters) {
     ] {
         counters.note_elevation(ElevationRun { outcome, route });
     }
+    for outcome in [
+        GitGuardOutcome::Refused,
+        GitGuardOutcome::Refused,
+        GitGuardOutcome::Overridden,
+    ] {
+        counters.note_git_guard(outcome);
+    }
     for (admission, jobs, step) in [
         (NoticeAdmission::Taken, 2, Some(QuietStep::First)),
         (NoticeAdmission::Taken, 1, Some(QuietStep::Second)),
@@ -721,7 +729,7 @@ const EXPECTED: &[(&str, &str)] = &[
     ),
     (
         "agent elevated commands",
-        r#"{"elevated_command_count":6,"elevated_approved_count":3,"elevated_declined_count":1,"elevated_unavailable_count":2,"elevated_uac_count":1,"elevated_sudo_askpass_count":2,"elevated_pkexec_count":1,"elevated_sudo_noninteractive_count":1,"elevated_already_elevated_count":1}"#,
+        r#"{"elevated_command_count":6,"elevated_approved_count":3,"elevated_declined_count":1,"elevated_unavailable_count":2,"elevated_uac_count":1,"elevated_sudo_askpass_count":2,"elevated_pkexec_count":1,"elevated_sudo_noninteractive_count":1,"elevated_already_elevated_count":1,"git_guard_refused_count":2,"git_guard_overridden_count":1}"#,
     ),
     (
         "agent better prompt",
