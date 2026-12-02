@@ -122,22 +122,51 @@ pub fn get_last_assistant_usage(entries: &[FileEntry]) -> Option<pa_types::ai::U
     None
 }
 
-/// Chars/4 heuristic token estimate (conservative; overestimates).
+/// How a context estimate sizes its images.
+#[derive(Debug, Clone, Copy)]
+pub enum ImageCosting<'a> {
+    /// About 1,200 tokens each: no model is known.
+    Flat,
+    /// As a request to `model` sends them: the images its image budget keeps (at most
+    /// `max_in_context`, the `images.maxInContext` setting) by the provider's formula over their
+    /// pixel size, and each one it evicts as its placeholder.
+    Request {
+        model: &'a pa_types::ai::Model,
+        max_in_context: Option<u64>,
+    },
+}
+
+/// Chars/4 heuristic token estimate (conservative; overestimates), each image at a flat size.
 #[must_use]
 pub fn estimate_tokens(message: &AgentMessage) -> u64 {
+    let mut images = super::image_budget::ContextImages::new(ImageCosting::Flat, &[]);
+    estimate_tokens_with(message, &mut images)
+}
+
+/// [`estimate_tokens`] with each image sized by `images`.
+fn estimate_tokens_with(
+    message: &AgentMessage,
+    images: &mut super::image_budget::ContextImages<'_>,
+) -> u64 {
     let chars = |text: &str| text.chars().count() as u64;
+    let mut blocks_tokens = |blocks: &[pa_types::ai::UserContentBlock]| {
+        let mut text = 0u64;
+        let mut image = 0u64;
+        for block in blocks {
+            match block {
+                pa_types::ai::UserContentBlock::Text(content) => text += chars(&content.text),
+                pa_types::ai::UserContentBlock::Image(content) => image += images.tokens(content),
+                // Un-modeled blocks have no modeled size; TS sizes only typed blocks, so
+                // estimate zero.
+                pa_types::ai::UserContentBlock::Raw(_) => {}
+            }
+        }
+        div4(text) + image
+    };
     match message {
         AgentMessage::User(user) => match &user.content {
             pa_types::ai::UserContent::Text(text) => div4(chars(text)),
-            pa_types::ai::UserContent::Blocks(blocks) => div4(
-                blocks
-                    .iter()
-                    .filter_map(|block| match block {
-                        pa_types::ai::UserContentBlock::Text(text) => Some(chars(&text.text)),
-                        _ => None,
-                    })
-                    .sum(),
-            ),
+            pa_types::ai::UserContent::Blocks(blocks) => blocks_tokens(blocks),
         },
         AgentMessage::Assistant(assistant) => {
             let mut total = 0u64;
@@ -158,30 +187,9 @@ pub fn estimate_tokens(message: &AgentMessage) -> u64 {
         }
         AgentMessage::Custom(custom) => match &custom.content {
             pa_types::ai::UserContent::Text(text) => div4(chars(text)),
-            pa_types::ai::UserContent::Blocks(blocks) => div4(
-                blocks
-                    .iter()
-                    .map(|block| match block {
-                        pa_types::ai::UserContentBlock::Text(text) => chars(&text.text),
-                        pa_types::ai::UserContentBlock::Image(_) => 4_800, // ~1200 tokens
-                        // Un-modeled blocks have no modeled size; TS sizes
-                        // only typed blocks, so estimate zero.
-                        pa_types::ai::UserContentBlock::Raw(_) => 0,
-                    })
-                    .sum(),
-            ),
+            pa_types::ai::UserContent::Blocks(blocks) => blocks_tokens(blocks),
         },
-        AgentMessage::ToolResult(result) => div4(
-            result
-                .content
-                .iter()
-                .map(|block| match block {
-                    pa_types::ai::UserContentBlock::Text(text) => chars(&text.text),
-                    pa_types::ai::UserContentBlock::Image(_) => 4_800,
-                    pa_types::ai::UserContentBlock::Raw(_) => 0,
-                })
-                .sum(),
-        ),
+        AgentMessage::ToolResult(result) => blocks_tokens(&result.content),
         AgentMessage::BashExecution(bash) => div4(chars(&bash.command) + chars(&bash.output)),
         AgentMessage::BranchSummary(summary) => div4(chars(&summary.summary)),
         AgentMessage::CompactionSummary(summary) => div4(chars(&summary.summary)),
@@ -280,27 +288,40 @@ pub struct ContextTokensEstimate {
 }
 
 /// Estimate the context tokens: the last valid assistant usage plus
-/// chars/4 estimates for the messages that trail it.
+/// chars/4 estimates for the messages that trail it, their images sized by
+/// `images`.
 ///
 /// # Panics
 ///
 /// The `expect` cannot fire: the index comes from an `rposition` over
 /// messages with usage present.
-pub fn estimate_context_tokens(messages: &[AgentMessage]) -> ContextTokensEstimate {
+#[must_use]
+pub fn estimate_context_tokens(
+    messages: &[AgentMessage],
+    images: ImageCosting<'_>,
+) -> ContextTokensEstimate {
+    let mut images = super::image_budget::ContextImages::new(images, messages);
     match messages
         .iter()
         .rposition(|message| assistant_usage(message).is_some())
     {
         Some(index) => {
             let usage = assistant_usage(&messages[index]).expect("index from rposition");
-            let trailing: u64 = messages[index + 1..].iter().map(estimate_tokens).sum();
+            images.skip(&messages[..=index]);
+            let trailing: u64 = messages[index + 1..]
+                .iter()
+                .map(|message| estimate_tokens_with(message, &mut images))
+                .sum();
             ContextTokensEstimate {
                 tokens: calculate_context_tokens(&usage) + trailing,
                 last_usage_index: Some(index),
             }
         }
         None => ContextTokensEstimate {
-            tokens: messages.iter().map(estimate_tokens).sum(),
+            tokens: messages
+                .iter()
+                .map(|message| estimate_tokens_with(message, &mut images))
+                .sum(),
             last_usage_index: None,
         },
     }
@@ -321,13 +342,15 @@ fn message_timestamp(message: &AgentMessage) -> u64 {
 
 /// Whether the live context crossed the effective threshold
 /// ([`compaction_threshold`]) and an automatic compaction should run. Usage
-/// from before the newest `CompactionSummary` never re-triggers.
+/// from before the newest `CompactionSummary` never re-triggers. The
+/// images the estimate counts are sized by `images`.
 #[must_use]
 pub fn threshold_compaction_due(
     messages: &[AgentMessage],
     context_window: u64,
     max_output_tokens: u64,
     settings: &CompactionSettings,
+    images: ImageCosting<'_>,
 ) -> bool {
     if !settings.enabled || context_window == 0 {
         return false;
@@ -336,7 +359,7 @@ pub fn threshold_compaction_due(
         AgentMessage::CompactionSummary(summary) => Some(summary.timestamp),
         _ => None,
     });
-    let estimate = estimate_context_tokens(messages);
+    let estimate = estimate_context_tokens(messages, images);
     let context_tokens = if let Some(index) = estimate.last_usage_index {
         // The usage anchor must postdate the latest compaction.
         if compaction_timestamp
@@ -676,11 +699,11 @@ mod tests {
             assistant_message(1_000, 2),
             user_message("12345678", 3), // 8 chars -> 2 trailing tokens
         ];
-        let estimate = estimate_context_tokens(&messages);
+        let estimate = estimate_context_tokens(&messages, ImageCosting::Flat);
         assert_eq!(estimate.last_usage_index, Some(1));
         assert_eq!(estimate.tokens, 1_002);
         let messages = vec![user_message("12345678", 1)];
-        let estimate = estimate_context_tokens(&messages);
+        let estimate = estimate_context_tokens(&messages, ImageCosting::Flat);
         assert_eq!(estimate.last_usage_index, None);
         assert_eq!(estimate.tokens, 2);
     }
@@ -702,12 +725,24 @@ mod tests {
             user_message("f14 threshold crossing turn", 3),
             assistant_message(126_010, 4),
         ];
-        assert!(threshold_compaction_due(&messages, 128_000, 0, &settings));
+        assert!(threshold_compaction_due(
+            &messages,
+            128_000,
+            0,
+            &settings,
+            ImageCosting::Flat
+        ));
         let messages = vec![
             user_message("f14 auto seed turn", 1),
             assistant_message(110, 2),
         ];
-        assert!(!threshold_compaction_due(&messages, 128_000, 0, &settings));
+        assert!(!threshold_compaction_due(
+            &messages,
+            128_000,
+            0,
+            &settings,
+            ImageCosting::Flat
+        ));
         let disabled = CompactionSettings {
             threshold_percent: 95.0,
             enabled: false,
@@ -715,8 +750,20 @@ mod tests {
             keep_recent_tokens: 10,
             strategy: CompactionStrategy::Summary,
         };
-        assert!(!threshold_compaction_due(&messages, 128_000, 0, &disabled));
-        assert!(!threshold_compaction_due(&messages, 0, 0, &settings));
+        assert!(!threshold_compaction_due(
+            &messages,
+            128_000,
+            0,
+            &disabled,
+            ImageCosting::Flat
+        ));
+        assert!(!threshold_compaction_due(
+            &messages,
+            0,
+            0,
+            &settings,
+            ImageCosting::Flat
+        ));
     }
 
     #[test]
@@ -730,14 +777,22 @@ mod tests {
             assistant_message(1_017_457, 2),
         ];
         assert!(threshold_compaction_due(
-            &messages, 1_048_576, 32_000, &settings
+            &messages,
+            1_048_576,
+            32_000,
+            &settings,
+            ImageCosting::Flat
         ));
         let messages = vec![
             user_message("live session turn", 1),
             assistant_message(990_000, 2),
         ];
         assert!(!threshold_compaction_due(
-            &messages, 1_048_576, 32_000, &settings
+            &messages,
+            1_048_576,
+            32_000,
+            &settings,
+            ImageCosting::Flat
         ));
         // A 64k output budget pushes the combined ceiling below the percentage
         // one (1_048_576 - 65_536 - 16_384 = 966_656): 970_000 fires on the
@@ -747,10 +802,18 @@ mod tests {
             assistant_message(970_000, 2),
         ];
         assert!(threshold_compaction_due(
-            &messages, 1_048_576, 65_536, &settings
+            &messages,
+            1_048_576,
+            65_536,
+            &settings,
+            ImageCosting::Flat
         ));
         assert!(!threshold_compaction_due(
-            &messages, 1_048_576, 0, &settings
+            &messages,
+            1_048_576,
+            0,
+            &settings,
+            ImageCosting::Flat
         ));
     }
 
@@ -813,13 +876,25 @@ mod tests {
             user_message("kept turn", 5),
             assistant_message(126_010, 6),
         ];
-        assert!(!threshold_compaction_due(&messages, 128_000, 0, &settings));
+        assert!(!threshold_compaction_due(
+            &messages,
+            128_000,
+            0,
+            &settings,
+            ImageCosting::Flat
+        ));
         let messages = vec![
             compaction_summary(10),
             user_message("new turn", 11),
             assistant_message(126_010, 12),
         ];
-        assert!(threshold_compaction_due(&messages, 128_000, 0, &settings));
+        assert!(threshold_compaction_due(
+            &messages,
+            128_000,
+            0,
+            &settings,
+            ImageCosting::Flat
+        ));
     }
 
     #[test]

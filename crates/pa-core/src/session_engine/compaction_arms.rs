@@ -77,6 +77,11 @@ impl AgentSession {
                 provider_adapter::model_thinking_level(state.thinking_level),
             ),
             &self.compaction_settings(),
+            // The images the request view keeps, as the provider sizes them.
+            compaction::ImageCosting::Request {
+                model,
+                max_in_context: self.max_images_in_context,
+            },
         )
     }
 

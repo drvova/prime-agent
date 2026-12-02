@@ -287,6 +287,18 @@ static layers from the cache instead of writing them again.
   refreshes, never delays a real request, and is cancelled the moment one starts.
   Requests that think on a fixed token budget are never warmed.
 
+### Image budget settings
+
+Providers cap the images one request carries: 100 on Anthropic, 20 on Bedrock, 500 on
+OpenAI, 3,000 on Gemini, 8 on Mistral, and a conservative 20 on OpenAI-compatible
+backends, with a per-image and a per-request size limit. Each request carries the
+newest images that fit; an older image, or one too large, stands as a one-line
+placeholder in that request only, and the transcript keeps it. The oldest go in steps of a tenth of the limit, so the prompt cache does not
+break on every new screenshot. `images.maxInContext` lowers the count further, for
+example `"images": {"maxInContext": 10}` sends at most the newest ten. Automatic
+compaction counts each image the request sends at the provider's token cost (on Claude,
+`width * height / 750`).
+
 ### Provider auth descriptors
 
 A `models.json` provider entry can declare how the provider authenticates with an

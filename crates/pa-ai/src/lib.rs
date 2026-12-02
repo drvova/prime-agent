@@ -13,6 +13,7 @@
 pub mod admission;
 pub mod billing;
 pub mod env_api_keys;
+pub mod image_limits;
 pub mod models;
 pub mod models_generated;
 pub mod oauth;

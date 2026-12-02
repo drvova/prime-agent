@@ -1,0 +1,1 @@
+- A long session's images no longer fail requests: each request carries the newest images its provider accepts (100 on Anthropic, 20 on Bedrock and OpenAI-compatible backends, and so on, or fewer with `images.maxInContext`), older ones stand as a placeholder in the request while the transcript keeps them, and automatic compaction counts each image at the provider's token cost.
