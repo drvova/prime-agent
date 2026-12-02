@@ -350,7 +350,7 @@ prints one table row per series (samples, p50, p99, max, mean in ms):
 | `first-eval` | a new session's `ensure` -> its first cell's result with no spare engine built (the engine's build included); runs first, while the process keeps no spares |
 | `warm-first-eval` | the same with a spare engine built and waiting, as a daemon keeps one |
 | `compute` | on one built kernel: a numeric loop (`numeric-loop`) and a list and hash workload (`list-and-hash`) |
-| `multi-session` | `--sessions` minus one quiet sessions, each starting a small cell every 10 ms for `--seconds`, alone and then beside one session that keeps `--retained-cells` list cells live and builds and drops lists of 300,000 (every session shares Chez's one heap and its collections) |
+| `multi-session` | `--sessions` minus one quiet sessions, each starting a small cell every 10 ms for `--seconds`, alone and then beside one session that keeps `--retained-cells` list cells live and builds lists of 300,000, each kept until its next cell replaces it, so its oldest generation is collected while the quiet sessions run (every session shares Chez's one heap and its collections) |
 
 The daemon-level kernel scenarios above (`first-eval`, `warm-first-eval`
 through the real binary) measure the kernel as the binary runs it; these
