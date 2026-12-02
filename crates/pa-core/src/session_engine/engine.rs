@@ -1746,6 +1746,7 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
                 crate::session_engine::compaction::CompactionStrategy::Summary
             }
         },
+        background_percent: compaction_settings.background_percent,
     });
     // Summarizer passes resolve their model through the `auxiliaryModel` setting
     // with the session model as fallback, so one-off prompts stay off the prompt-cache prefix.
@@ -2030,6 +2031,7 @@ impl SessionEngine {
             .lock()
             .expect("refinement cancellation lock")
             .abort();
+        self.session.discard_background_compaction();
         if let Some(session_id) = self.session.agent().session_id() {
             pa_ai::responses_transport::close_session_websockets(session_id);
         }

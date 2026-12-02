@@ -616,6 +616,11 @@ const AGENT_RUN_COMPLETED: EventRule = EventRule {
         ("compaction_count", optional(count())),
         // Compactions that stood a stub in for the removed turns, with no model call.
         ("stub_compaction_count", optional(count())),
+        // Summaries started in the background ahead of the threshold
+        // (`compaction.backgroundPercent`), adopted by the compaction that came due, or discarded.
+        ("background_compaction_started_count", optional(count())),
+        ("background_compaction_used_count", optional(count())),
+        ("background_compaction_discarded_count", optional(count())),
         ("retry_count", optional(count())),
         // The stream loop guard: model calls cut for repeating themselves,
         // retries after such a cut, and repeated-tool-call nudges.

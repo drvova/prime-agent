@@ -121,6 +121,10 @@ pub struct CompactionSettings {
     pub agent_callable: Option<bool>,
     /// What replaces the compacted turns; unset means `summary`.
     pub strategy: Option<CompactionStrategySetting>,
+    /// Percentage of the automatic compaction point at which the summary starts in the
+    /// background; unset (or invalid) leaves background compaction off.
+    #[serde(default, deserialize_with = "deserialize_threshold_percent")]
+    pub background_percent: Option<f64>,
 }
 
 /// `compaction.strategy`: what stands in for the turns a compaction removes.

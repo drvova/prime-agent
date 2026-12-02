@@ -131,3 +131,38 @@ fn low_percentages_leave_room_for_what_a_compaction_retains_and_both_summaries()
         assert_eq!(compaction_threshold(65_536, 32_000, &settings), 17_152);
     }
 }
+
+#[test]
+fn background_compaction_is_due_between_the_soft_and_the_effective_threshold() {
+    let context = |total_tokens: u64| {
+        let mut reply = pa_ai::faux::faux_assistant_text_message(
+            "reply",
+            pa_ai::faux::FauxAssistantMessageOptions::default(),
+        );
+        reply.usage.total_tokens = total_tokens;
+        vec![AgentMessage::Assistant(reply)]
+    };
+    let background = CompactionSettings {
+        background_percent: Some(80.0),
+        ..Default::default()
+    };
+    let stub = CompactionSettings {
+        strategy: CompactionStrategy::Stub,
+        ..background
+    };
+    // The effective threshold is 111,616 (128,000 window, no output budget); 80% of it is 89,292.
+    for (tokens, settings, due) in [
+        (89_292, background, false),
+        (89_293, background, true),
+        (111_616, background, true),
+        (111_617, background, false),
+        (100_000, CompactionSettings::default(), false),
+        (100_000, stub, false),
+    ] {
+        assert_eq!(
+            background_compaction_due(&context(tokens), 128_000, 0, &settings),
+            due,
+            "{tokens} tokens under {settings:?}"
+        );
+    }
+}
