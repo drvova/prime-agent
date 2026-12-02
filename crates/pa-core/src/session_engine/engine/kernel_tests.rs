@@ -58,25 +58,39 @@ async fn run_cell(engine: &SessionEngine, provider: &ScriptedProvider, code: &st
     engine.session.agent().wait_for_idle().await;
 }
 
-/// The first `count` lines written to the named pipe at `path`, which the
-/// returned reader holds open at both ends: a writer never waits for a
-/// reader, and the lines are awaited, never polled for.
-fn piped_lines(
-    path: &Path,
-) -> tokio::io::Lines<tokio::io::BufReader<tokio::net::unix::pipe::Receiver>> {
+/// The lines written to the named pipe at `path`, read as they arrive. The pipe is held open
+/// at both ends (the returned value keeps a write end of its own), so a writer never waits for
+/// a reader and a writer closing its end never reads as the end of the lines; they are awaited,
+/// never polled for. Portable across Unix: tokio's `read_write` open is Linux-only, so the
+/// write end is a second open, made once the read end exists.
+struct PipedLines {
+    lines: tokio::io::Lines<tokio::io::BufReader<tokio::net::unix::pipe::Receiver>>,
+    _writer: tokio::net::unix::pipe::Sender,
+}
+
+impl PipedLines {
+    async fn next_line(&mut self) -> std::io::Result<Option<String>> {
+        self.lines.next_line().await
+    }
+}
+
+fn piped_lines(path: &Path) -> PipedLines {
     use tokio::io::AsyncBufReadExt as _;
     assert!(pa_types::session_scope::std_command("mkfifo")
         .arg(path)
         .status()
         .unwrap()
         .success());
-    tokio::io::BufReader::new(
-        tokio::net::unix::pipe::OpenOptions::new()
-            .read_write(true)
-            .open_receiver(path)
-            .unwrap(),
-    )
-    .lines()
+    let receiver = tokio::net::unix::pipe::OpenOptions::new()
+        .open_receiver(path)
+        .unwrap();
+    let writer = tokio::net::unix::pipe::OpenOptions::new()
+        .open_sender(path)
+        .unwrap();
+    PipedLines {
+        lines: tokio::io::BufReader::new(receiver).lines(),
+        _writer: writer,
+    }
 }
 
 /// The text of each cell result in the model's latest request, in order.

@@ -514,7 +514,8 @@ SQLite implementations over `pa-log`.
   (`outstandingBackgroundJobs`), the old daemon's `wait_for_headless_completion`;
   `session.model` (`{session}`) answers the model in its wire shape, the thinking level and the
   levels the model supports, and `session.set_effort` on an open session clamps the level to the
-  model, records the `thinking_level_change` row only when the level changes and lets the
+  model (with `unlisted: true` a standard level the model's catalog entry does not list is applied
+  as asked, the session's live provider target listing it until a rebuild), records the `thinking_level_change` row only when the level changes and lets the
   settings' default follow (when the model thinks or the level is not `off`), the old daemon's
   `get_connection_state` and `set_thinking_level`; `session.children` (`{session}`) answers the
   direct subagents in the old daemon's `get_rlm_children` row shape and `session.cancel_child`

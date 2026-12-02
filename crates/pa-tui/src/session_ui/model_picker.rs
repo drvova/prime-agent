@@ -180,7 +180,12 @@ impl SessionUi {
                 self.note(&format!("New sessions: {provider} account {label}"), view);
             }
             Some(ModelPickerAction::SetEffort(level)) => {
-                self.apply_thinking_level(&level, view).await;
+                self.apply_thinking_level(
+                    &level,
+                    crate::effort_picker::EffortRequest::Listed,
+                    view,
+                )
+                .await;
             }
             Some(ModelPickerAction::FavoritesChanged(favorites)) => {
                 let saved = match &self.client_settings {
@@ -226,7 +231,12 @@ impl SessionUi {
                         // A user-edited effort applies after the switch, the level row only on
                         // success.
                         if let Some(level) = &applied.effort {
-                            self.apply_thinking_level(level, view).await;
+                            self.apply_thinking_level(
+                                level,
+                                crate::effort_picker::EffortRequest::Listed,
+                                view,
+                            )
+                            .await;
                         }
                     }
                     // The typed refusal: the selection routes to the sign-in flow and applies
@@ -639,7 +649,20 @@ impl SessionUi {
 
     /// Apply a thinking level: the daemon `set_thinking_level` command switches the session's
     /// level, then the client records the `Thinking level: <level>` status row.
-    pub(super) async fn apply_thinking_level(&mut self, level: &str, view: &mut AgentView) {
+    pub(super) async fn apply_thinking_level(
+        &mut self,
+        level: &str,
+        request: crate::effort_picker::EffortRequest,
+        view: &mut AgentView,
+    ) {
+        let mut rest = Map::default();
+        match request {
+            crate::effort_picker::EffortRequest::Listed => {}
+            crate::effort_picker::EffortRequest::Unlisted => {
+                rest.insert("unlisted".to_string(), Value::Bool(true));
+                self.toolbar_picker_counts.unlisted_efforts += 1;
+            }
+        }
         let switched = self
             .bounded_request(
                 Duration::from_millis(UI_REQUEST_TIMEOUT_MS),
@@ -647,7 +670,7 @@ impl SessionUi {
                     id: None,
                     active_session_id: self.active_session_id.clone(),
                     level: level.to_string(),
-                    rest: Map::default(),
+                    rest,
                 },
             )
             .await;
