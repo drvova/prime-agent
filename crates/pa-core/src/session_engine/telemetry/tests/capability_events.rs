@@ -40,6 +40,7 @@ fn drive(counters: &SessionCounters) {
     use crate::session_engine::runtime::ScheduleFact;
     use crate::session_engine::session_search::SessionRecallFact;
     use crate::symbol_index::SymbolFact;
+    use crate::tools::kernel_cell::{MaskCounts, SecretKind};
     use crate::web_read::{ReadKind, ReadOutcome};
     use crate::worktree_host::WorktreeFact;
     use pa_types::billing::{BillingMode, CostSource};
@@ -657,6 +658,16 @@ fn drive(counters: &SessionCounters) {
     ] {
         counters.note_agent_message_wait(outcome);
     }
+    for kinds in [
+        &[(SecretKind::Env, 2), (SecretKind::Github, 1)][..],
+        &[(SecretKind::Credential, 1), (SecretKind::Jwt, 3)][..],
+    ] {
+        let mut counts = MaskCounts::default();
+        for (kind, count) in kinds {
+            counts.add(*kind, *count);
+        }
+        counters.note_secret_masks(&counts);
+    }
 }
 
 /// Each emitted event's own properties, serialized in emission order: the platform base every
@@ -810,6 +821,10 @@ const EXPECTED: &[(&str, &str)] = &[
     (
         "agent previews",
         r#"{"preview_count":2,"preview_kept_line_count":17,"preview_dropped_line_count":31,"preview_repeat_collapsed_count":5,"preview_noise_line_count":11,"preview_noise_pattern_learned_count":2,"preview_followup_read_count":2}"#,
+    ),
+    (
+        "agent secret masking",
+        r#"{"secret_masked_result_count":2,"secret_masked_credential_count":1,"secret_masked_private_key_count":0,"secret_masked_aws_count":0,"secret_masked_github_count":1,"secret_masked_api_key_count":0,"secret_masked_slack_count":0,"secret_masked_google_count":0,"secret_masked_jwt_count":3,"secret_masked_env_count":2}"#,
     ),
     (
         "agent readonly cache",

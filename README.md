@@ -320,6 +320,18 @@ example `"images": {"maxInContext": 10}` sends at most the newest ten. Automatic
 compaction counts each image the request sends at the provider's token cost (on Claude,
 `width * height / 750`).
 
+### Secret masking
+
+What a cell hands back to the model (its output, value and error) has secret-like
+values replaced with `[REDACTED:<kind>]` before the model reads it, and the
+transcript stores the masked text: AWS access key ids, GitHub, Slack and `sk-` API
+tokens, Google API keys, private key blocks, JSON Web Tokens, the value of an
+env-style `NAME=value` line whose name says secret (`GITHUB_TOKEN=...`,
+`export DB_PASSWORD=...`), and the credentials `auth.json` holds. A masked result
+ends with a note counting the values masked. Files and commands are unchanged. To
+turn it off, set `"maskSecrets": false` in the global settings (a project's settings
+cannot).
+
 ### Provider auth descriptors
 
 A `models.json` provider entry can declare how the provider authenticates with an
