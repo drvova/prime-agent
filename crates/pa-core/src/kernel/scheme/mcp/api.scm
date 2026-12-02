@@ -114,6 +114,24 @@
 (define (mcp-call server tool [arguments (hash)])
   (%mcp "mcp-call" "call_tool" (hash 'server server 'tool tool 'arguments arguments)))
 
+;; A server's namespace (`server/tool`, defined from its tools): the value
+;; of an option the call did not pass, and the call the generated functions
+;; make. `given` is the optional hash of arguments; each keyword passed wins
+;; over its key there.
+(define %mcp-absent '%mcp-absent)
+
+(define (%mcp-namespace who server tool given pairs)
+  (let loop ([arguments (cond
+                          [(not given) (hash)]
+                          [(hash? given) given]
+                          [else (%mcp-raise (string-append who ": the optional argument is a hash of the tool's arguments"))])]
+             [pairs pairs])
+    (cond
+      [(null? pairs)
+       (%mcp who "call_tool" (hash 'server server 'tool tool 'arguments arguments 'via "namespace"))]
+      [(equal? (cdr (car pairs)) %mcp-absent) (loop arguments (cdr pairs))]
+      [else (loop (hash-insert arguments (car (car pairs)) (cdr (car pairs))) (cdr pairs))])))
+
 ;; Close the connection to `server`, or every connection when none is named;
 ;; the next call opens it again with the current configuration. With
 ;; #:login #t, start the user's interactive login to `server` (one must be

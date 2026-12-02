@@ -15,6 +15,7 @@ pub(crate) mod edit_matches;
 pub(crate) mod elevation_runs;
 pub mod error_context;
 pub(crate) mod hypotheses;
+pub(crate) mod mcp_calls;
 pub mod orphan_journal;
 pub mod persistent_shells;
 pub mod rlm_runtime;

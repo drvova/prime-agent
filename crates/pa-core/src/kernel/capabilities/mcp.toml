@@ -1,4 +1,4 @@
-internal_host_requests = ["mcp.config", "mcp.refresh"]
+internal_host_requests = ["mcp.config", "mcp.refresh", "mcp.called"]
 
 [[telemetry]]
 event = "agent kernel login and recall"
@@ -6,4 +6,11 @@ properties = [
   "kernel_mcp_login_count",
   "kernel_mcp_login_failed_count",
   "kernel_mcp_login_unavailable_count",
+]
+
+[[telemetry]]
+event = "agent mcp calls"
+properties = [
+  "mcp_namespace_call_count",
+  "mcp_call_count",
 ]
