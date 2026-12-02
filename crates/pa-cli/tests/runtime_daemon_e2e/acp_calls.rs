@@ -14,7 +14,7 @@
 //! - `session.wait_idle` with `"subagents": false` answers the autonomous
 //!   accounting and the live background jobs;
 //! - `session.model` answers the model, level and supported levels, and
-//!   `session.set_effort` clamps to them;
+//!   `session.set_effort` clamps to them unless asked for an unlisted level;
 //! - `session.children` and `session.cancel_child` answer a session's
 //!   subagent roster;
 //! - `session.create {"ephemeral": true}` (ACP's `--no-session`, phase 7g-6)
@@ -220,6 +220,36 @@ async fn a_queue_clear_bounces_the_agent_messages_to_their_senders() {
                 "Your agent message was cleared from {receiver}'s queue before delivery: dropped"
             ))
         )
+    );
+}
+
+/// The faux model does not think, so `session.set_effort` clamps `max` to `off`; asked with
+/// `unlisted`, the same model takes `max` as asked, and the session reports it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unlisted_effort_level_applies_as_asked_where_the_clamp_answers_off() {
+    let bed = Bed::new();
+    let _daemon = bed.runtime_daemon(&json!({ "responses": ["ok"], "repeatLastResponse": true }));
+    let (mut client, _) = Client::connect(&bed.runtime_socket()).await;
+    let id = ok(client.call("session.create", json!({})).await)["session"]
+        .as_str()
+        .expect("the session id")
+        .to_string();
+    let mut levels = Vec::new();
+    for unlisted in [false, true] {
+        let effort = ok(client
+            .call(
+                "session.set_effort",
+                json!({ "session": id, "level": "max", "unlisted": unlisted }),
+            )
+            .await);
+        let model = ok(client
+            .query("session.model", json!({ "session": id }))
+            .await);
+        levels.push((effort["level"].clone(), model["thinkingLevel"].clone()));
+    }
+    assert_eq!(
+        levels,
+        [(json!("off"), json!("off")), (json!("max"), json!("max"))]
     );
 }
 

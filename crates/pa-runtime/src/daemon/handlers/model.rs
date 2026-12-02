@@ -11,6 +11,12 @@
 //! when the effective level changes, and lets the settings' default level
 //! follow when the model thinks or the level is not `off`; it answers the
 //! effective level. A saved session has the row appended under its lease.
+//! With `unlisted: true` a level the model's catalog entry does not list is
+//! applied as asked instead of clamped (a model the catalog has not caught up
+//! with): the session's live provider target gains the level, mapped by its
+//! wire name, and thinks, so every later clamp (the providers' included)
+//! keeps it. The model's own entry is untouched; a rebuilt session reads the
+//! catalog again and clamps.
 //!
 //! A model is resolved through the agent dir's model registry: a selector
 //! (`model`) as the command line reads one, or a `provider` and `modelId`
@@ -255,6 +261,11 @@ impl<B: SessionBuilder> RuntimeHandlers<B> {
     pub(super) async fn set_effort(&self, args: &Value) -> anyhow::Result<Value> {
         let (id, path, open) = self.session(args)?;
         let name = string_arg(args, "level")?;
+        let check = if args.get("unlisted").and_then(Value::as_bool) == Some(true) {
+            LevelCheck::Unlisted
+        } else {
+            LevelCheck::Clamp
+        };
         let requested = pa_types::ai::thinking_levels::thinking_level_from_str(&name)
             .with_context(|| {
                 format!(
@@ -269,18 +280,19 @@ impl<B: SessionBuilder> RuntimeHandlers<B> {
             .await?;
             return Ok(json!({ "session": id, "level": requested.wire_name() }));
         }
-        let effective = self.apply_effort(&id, requested).await?;
+        let effective = self.apply_effort(&id, requested, check).await?;
         Ok(json!({ "session": id, "level": effective.wire_name() }))
     }
 
     /// Sets open session `id`'s thinking level to `requested`, clamped to
-    /// what its model supports (see the module documentation), and answers
-    /// the effective level: `session.set_effort` and
-    /// `session.cycle_effort`.
+    /// what its model supports unless `check` allows an unlisted level (see
+    /// the module documentation), and answers the effective level:
+    /// `session.set_effort` and `session.cycle_effort`.
     pub(super) async fn apply_effort(
         &self,
         id: &str,
         requested: ModelThinkingLevel,
+        check: LevelCheck,
     ) -> anyhow::Result<ModelThinkingLevel> {
         let live = self.runtime.built_engine(id).await?;
         let running = {
@@ -290,8 +302,31 @@ impl<B: SessionBuilder> RuntimeHandlers<B> {
                 .await
                 .context("the session's runtime ended during the read")?
         };
-        let model = self.full_model(&running).await?;
-        let effective = pa_types::ai::clamp_thinking_level(&model, requested);
+        let mut model = self.full_model(&running).await?;
+        let listed = pa_types::ai::clamp_thinking_level(&model, requested) == requested;
+        let effective = match check {
+            LevelCheck::Unlisted if !listed => {
+                unlist_level(&mut model, requested);
+                let target = live
+                    .provider_target
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone();
+                if let Some(mut target) = target {
+                    unlist_level(&mut target.model, requested);
+                    retarget(&live, target).await?;
+                }
+                let agent = Arc::clone(live.engine.session.agent());
+                live.runtime
+                    .spawn(async move { agent.update_model(|model| model.reasoning = true).await })
+                    .await
+                    .context("the session's runtime ended during the change")?;
+                requested
+            }
+            LevelCheck::Unlisted | LevelCheck::Clamp => {
+                pa_types::ai::clamp_thinking_level(&model, requested)
+            }
+        };
         let level = pa_core::session_engine::provider_adapter::map_thinking_level(effective);
         live.runtime
             .spawn(async move {
@@ -381,6 +416,27 @@ impl<B: SessionBuilder> RuntimeHandlers<B> {
         .await
         .context("the request auth's thread panicked")?
     }
+}
+
+/// Whether `session.set_effort` clamps the level to the model's catalog entry
+/// or applies a level the entry does not list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum LevelCheck {
+    /// Clamp to the levels the model lists (every switch but an explicit
+    /// unlisted one).
+    Clamp,
+    /// Apply the requested level even when the model does not list it.
+    Unlisted,
+}
+
+/// `model` thinks and lists `level`, mapped by its wire name: the shape a
+/// catalog entry that supports it has, so every clamp keeps the level.
+fn unlist_level(model: &mut pa_types::ai::Model, level: ModelThinkingLevel) {
+    model.reasoning = true;
+    model
+        .thinking_level_map
+        .get_or_insert_with(Default::default)
+        .insert(level, Some(level.wire_name().to_string()));
 }
 
 /// Points open session `live`'s next request at `target` (see the module

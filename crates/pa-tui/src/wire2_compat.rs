@@ -1177,12 +1177,16 @@ pub(crate) fn outgoing(request_id: String, command: DaemonCommand) -> Result<Out
         DaemonCommand::SetThinkingLevel {
             active_session_id,
             level,
+            rest,
             ..
-        } => Ok(call(
-            request_id,
-            "session.set_effort",
-            serde_json::json!({ "session": active_session_id, "level": level }),
-        )),
+        } => {
+            let mut args = serde_json::json!({ "session": active_session_id, "level": level });
+            // A level the model's catalog entry does not list, applied as asked.
+            if rest.get("unlisted").and_then(Value::as_bool) == Some(true) {
+                args["unlisted"] = Value::Bool(true);
+            }
+            Ok(call(request_id, "session.set_effort", args))
+        }
         DaemonCommand::SetSessionEntryLabel {
             active_session_id,
             entry_id,

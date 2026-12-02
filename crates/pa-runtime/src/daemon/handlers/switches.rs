@@ -224,7 +224,8 @@ impl<B: SessionBuilder> RuntimeHandlers<B> {
         let Some(&next) = switches::next_thinking_level(&levels, &current) else {
             return Ok(Value::Null);
         };
-        self.apply_effort(&id, next).await?;
+        self.apply_effort(&id, next, super::model::LevelCheck::Clamp)
+            .await?;
         Ok(json!({ "level": next.wire_name() }))
     }
 

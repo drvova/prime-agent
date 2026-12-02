@@ -107,6 +107,14 @@ impl SessionUi {
                 self.track_click("context");
                 self.open_context_view(view, crate::context_view::ContextViewSource::Click);
             }
+            ClickAction::OpenModelPicker => {
+                self.track_click("model");
+                self.toolbar_picker = Some(crate::session_ui::ToolbarPicker::Model);
+            }
+            ClickAction::OpenEffortPicker => {
+                self.track_click("effort");
+                self.toolbar_picker = Some(crate::session_ui::ToolbarPicker::Effort);
+            }
             ClickAction::OpenImage(image) => {
                 self.track_click("image");
                 self.image_viewer_opens += 1;

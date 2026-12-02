@@ -117,6 +117,40 @@ fn the_tray_reports_the_manage_hints_own_cells() {
     assert_eq!(hint, None, "a hidden manage hint carries no region");
 }
 
+/// The model id and the thinking level report their own cells: the id alone opens the model
+/// picker, the level's glyph and `:level` suffix the effort picker.
+#[test]
+fn the_tray_reports_the_model_and_effort_cells() {
+    let theme = Theme::builtin("prime", ColorMode::TrueColor);
+    let state = ChromeState {
+        model_id: Some("claude-x".to_string()),
+        thinking_suffix: Some("high".to_string()),
+        ..Default::default()
+    };
+    let row = render_tray_with_hint(&state, &theme, 80);
+    let text = row
+        .line
+        .iter()
+        .map(|span| span.content.as_str())
+        .collect::<String>();
+    let cells = |cols: &std::ops::Range<usize>| -> String {
+        text.chars()
+            .skip(cols.start)
+            .take(cols.end - cols.start)
+            .collect()
+    };
+    assert_eq!(
+        (
+            row.model.as_ref().map(cells),
+            row.effort.iter().map(cells).collect::<Vec<_>>()
+        ),
+        (
+            Some("claude-x".to_string()),
+            vec!["\u{25cf} ".to_string(), ":high".to_string()]
+        )
+    );
+}
+
 #[test]
 fn activity_dock_frames_one_row_with_running_paused_and_goal_counts() {
     let theme = Theme::builtin("prime", ColorMode::TrueColor);
