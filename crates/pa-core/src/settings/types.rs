@@ -622,6 +622,10 @@ pub struct Settings {
     /// `providerLimits`: per-provider request limits, keyed by provider id (see
     /// [`ProviderLimitSettings`]). Read from the global scope only, as each session starts.
     pub provider_limits: Option<std::collections::BTreeMap<String, ProviderLimitSettings>>,
+    /// Masks secret-like values (tokens, keys, env-style `NAME=value` secrets, the
+    /// credentials in auth.json) in what a cell hands back to the model (unset means on).
+    /// Read from the global scope only.
+    pub mask_secrets: Option<bool>,
     /// `web`: the web functions' identity settings. Read from the global
     /// scope only.
     pub web: Option<WebSettings>,

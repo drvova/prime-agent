@@ -898,6 +898,65 @@ async fn captures_write_a_png_and_a_pdf_and_leave_no_browser() {
     );
 }
 
+/// `web-read #:save path #:marks #t` lists the page's visible interactive
+/// elements as its marks, with a selector and their centre, and passes over
+/// a hidden, an off-screen, a covered and a nested one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_marked_screenshot_lists_the_visible_interactive_elements() {
+    const CHROMIUM: &str = "/opt/pw-browsers/chromium";
+    if !std::path::Path::new(CHROMIUM).exists() {
+        eprintln!("skipped: no Chromium at {CHROMIUM} to render with");
+        return;
+    }
+    let html = concat!(
+        "<!doctype html><html><head><title>Marked</title>",
+        "<style>* { box-sizing: border-box; margin: 0 } .at { position: absolute; display: block }</style></head><body>",
+        r#"<a id="next" class="at" href="/next" style="left: 10px; top: 10px; width: 100px; height: 20px"><span role="button">Next page</span></a>"#,
+        r#"<div><button class="at" aria-label="Close dialog" style="left: 200px; top: 10px; width: 40px; height: 40px">x</button></div>"#,
+        r#"<input class="at" placeholder="Search" style="left: 10px; top: 100px; width: 200px; height: 30px">"#,
+        r#"<button style="display: none">Hidden</button>"#,
+        r#"<button class="at" style="left: 10px; top: 5000px">Far</button>"#,
+        r#"<button class="at" style="left: 300px; top: 10px; width: 40px; height: 40px">Under</button>"#,
+        r#"<div class="at" style="left: 290px; top: 0; width: 100px; height: 100px; background: white"></div>"#,
+        "</body></html>",
+    );
+    let site = Site::serving(
+        HashMap::from([("/", ("text/html", html.to_string()))]),
+        false,
+    )
+    .await;
+    let dir = std::env::temp_dir().join(format!("web-marks-{}", std::process::id()));
+    let scope = pa_types::session_scope::SessionScope::new(
+        "marks".to_string(),
+        dir.clone(),
+        BTreeMap::from([(browser::BROWSER_PATH_VAR.to_string(), CHROMIUM.to_string())]),
+        BTreeSet::new(),
+    );
+    let reply = {
+        let _scope = pa_types::session_scope::enter(Some(scope));
+        let request = capture::parse_request(&json!({
+            "url": format!("{}/", site.base), "path": "marked.png", "kind": "png",
+            "marks": true, "viewport": [800, 600],
+        }))
+        .unwrap();
+        capture::capture(&request, &Identity::default(), &CookieJar::default())
+            .await
+            .unwrap()
+    };
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(
+        (reply["marks"].clone(), browsers_left().await),
+        (
+            json!([
+                {"mark": 1, "tag": "a", "role": null, "name": "Next page", "href": format!("{}/next", site.base), "selector": "#next", "x": 60.0, "y": 20.0},
+                {"mark": 2, "tag": "button", "role": null, "name": "Close dialog", "href": null, "selector": "body:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(1)", "x": 220.0, "y": 30.0},
+                {"mark": 3, "tag": "input", "role": "text", "name": "Search", "href": null, "selector": "body:nth-of-type(1) > input:nth-of-type(1)", "x": 110.0, "y": 115.0},
+            ]),
+            Vec::new(),
+        )
+    );
+}
+
 /// The user's `web.crawl.auth` opens a site behind HTTP Basic
 /// authentication on a plain crawl.
 #[tokio::test(flavor = "multi_thread")]

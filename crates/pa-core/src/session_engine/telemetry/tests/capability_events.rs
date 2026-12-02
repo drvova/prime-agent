@@ -40,6 +40,7 @@ fn drive(counters: &SessionCounters) {
     use crate::session_engine::runtime::ScheduleFact;
     use crate::session_engine::session_search::SessionRecallFact;
     use crate::symbol_index::SymbolFact;
+    use crate::tools::kernel_cell::{MaskCounts, SecretKind};
     use crate::web_read::{ReadKind, ReadOutcome};
     use crate::worktree_host::WorktreeFact;
     use pa_types::billing::{BillingMode, CostSource};
@@ -479,6 +480,10 @@ fn drive(counters: &SessionCounters) {
     }
     counters.note_capability("mcp_prompt_listed_server_count", 3);
     counters.note_capability("mcp_cua_driver_use_count", 1);
+    // Two PDF pages attached as PNG, one of them fitted.
+    counters.note_capability("image_attached_png_count", 2);
+    counters.note_capability("image_resized_count", 1);
+    counters.note_capability("image_pdf_page_count", 2);
     for fact in [
         WorktreeFact::Created,
         WorktreeFact::Created,
@@ -657,6 +662,16 @@ fn drive(counters: &SessionCounters) {
     ] {
         counters.note_agent_message_wait(outcome);
     }
+    for kinds in [
+        &[(SecretKind::Env, 2), (SecretKind::Github, 1)][..],
+        &[(SecretKind::Credential, 1), (SecretKind::Jwt, 3)][..],
+    ] {
+        let mut counts = MaskCounts::default();
+        for (kind, count) in kinds {
+            counts.add(*kind, *count);
+        }
+        counters.note_secret_masks(&counts);
+    }
 }
 
 /// Each emitted event's own properties, serialized in emission order: the platform base every
@@ -711,6 +726,10 @@ async fn capability_events_stay_byte_identical() {
 /// Captured from the per-feature counter structs (the pre-refactor emission: this test run
 /// against the Scheme-kernel branch's counters, before the generic counter replaced them).
 const EXPECTED: &[(&str, &str)] = &[
+    (
+        "agent attached images",
+        r#"{"image_attached_original_count":0,"image_attached_png_count":2,"image_attached_jpeg_count":0,"image_resized_count":1,"image_cropped_count":0,"image_padded_count":0,"image_pdf_page_count":2,"image_evicted_count":0,"image_ask_count":0,"image_described_count":0}"#,
+    ),
     (
         "agent bash quiet",
         r#"{"bash_quiet_delivered_count":2,"bash_quiet_dropped_busy_count":2,"bash_quiet_job_count":8,"bash_quiet_step_1_count":2,"bash_quiet_step_2_count":1,"bash_quiet_step_3_count":1}"#,
@@ -812,6 +831,10 @@ const EXPECTED: &[(&str, &str)] = &[
         r#"{"preview_count":2,"preview_kept_line_count":17,"preview_dropped_line_count":31,"preview_repeat_collapsed_count":5,"preview_noise_line_count":11,"preview_noise_pattern_learned_count":2,"preview_followup_read_count":2}"#,
     ),
     (
+        "agent secret masking",
+        r#"{"secret_masked_result_count":2,"secret_masked_credential_count":1,"secret_masked_private_key_count":0,"secret_masked_aws_count":0,"secret_masked_github_count":1,"secret_masked_api_key_count":0,"secret_masked_slack_count":0,"secret_masked_google_count":0,"secret_masked_jwt_count":3,"secret_masked_env_count":2}"#,
+    ),
+    (
         "agent readonly cache",
         r#"{"readonly_cache_hit_count":2,"readonly_cache_miss_count":1,"readonly_cache_fs_read_hit_count":1,"readonly_cache_fs_read_miss_count":3}"#,
     ),
@@ -882,7 +905,7 @@ const EXPECTED: &[(&str, &str)] = &[
     ),
     (
         "agent web crawls",
-        r#"{"web_crawl_count":3,"web_crawl_failed_count":1,"web_crawl_plain_count":1,"web_crawl_rendered_count":1,"web_crawl_smart_count":1,"web_crawl_page_count":6,"web_crawl_identity_count":0,"web_crawl_warc_count":0,"web_crawl_transformed_count":1,"web_crawl_extract_count":2,"web_crawl_session_cookie_count":2,"web_crawl_automate_count":1,"web_crawl_automate_model_call_count":7,"web_crawl_max_ms":80,"web_screenshot_count":0,"web_pdf_count":0,"web_capture_failed_count":0,"web_capture_session_cookie_count":0,"web_extract_count":3,"web_extract_failed_count":1,"web_automate_count":2,"web_automate_failed_count":1,"web_automate_refused_count":1,"web_automate_step_count":5,"web_automate_model_call_count":5}"#,
+        r#"{"web_crawl_count":3,"web_crawl_failed_count":1,"web_crawl_plain_count":1,"web_crawl_rendered_count":1,"web_crawl_smart_count":1,"web_crawl_page_count":6,"web_crawl_identity_count":0,"web_crawl_warc_count":0,"web_crawl_transformed_count":1,"web_crawl_extract_count":2,"web_crawl_session_cookie_count":2,"web_crawl_automate_count":1,"web_crawl_automate_model_call_count":7,"web_crawl_max_ms":80,"web_screenshot_count":0,"web_pdf_count":0,"web_screenshot_marked_count":0,"web_capture_failed_count":0,"web_capture_session_cookie_count":0,"web_extract_count":3,"web_extract_failed_count":1,"web_automate_count":2,"web_automate_failed_count":1,"web_automate_refused_count":1,"web_automate_step_count":5,"web_automate_model_call_count":5}"#,
     ),
     (
         "agent worktrees",

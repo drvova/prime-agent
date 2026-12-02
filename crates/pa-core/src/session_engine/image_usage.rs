@@ -1,6 +1,7 @@
 //! The kernel `attach-image` function's adoption counts. Each call that attached images sends one
 //! `image.attached` host request, fire-and-forget (`{"facts": ["png", "resized", ...]}`, one
-//! format per image and each change made to it; the kernel never reads the reply), which this
+//! format per image and each change made to it; a call that asked about its images or had them
+//! described sends `asked` or `described` instead; the kernel never reads the reply), which this
 //! handler folds into the session's `agent attached images` counters. Never a path or pixels.
 
 use std::sync::Arc;
@@ -18,6 +19,9 @@ fn property(fact: &str) -> Option<&'static str> {
         "resized" => Some("image_resized_count"),
         "cropped" => Some("image_cropped_count"),
         "padded" => Some("image_padded_count"),
+        "pdf_page" => Some("image_pdf_page_count"),
+        "asked" => Some("image_ask_count"),
+        "described" => Some("image_described_count"),
         _ => None,
     }
 }
@@ -82,7 +86,7 @@ mod tests {
         );
         let handler = handlers.get("image.attached").expect("registered");
         let good = handler(HostRequestPayload {
-            data: json!({ "facts": ["png", "resized", "cropped", "padded", "jpeg", "original"] }),
+            data: json!({ "facts": ["png", "resized", "cropped", "padded", "jpeg", "original", "pdf_page"] }),
         })
         .await;
         let bad = handler(HostRequestPayload {
@@ -101,6 +105,7 @@ mod tests {
                     "image_padded_count",
                     "image_attached_jpeg_count",
                     "image_attached_original_count",
+                    "image_pdf_page_count",
                 ]
             )
         );

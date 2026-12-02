@@ -1,5 +1,5 @@
-//! `(attach-image path ... #:crop (list x y w h))`: image files loaded into
-//! the model's context as attachments of the running cell.
+//! `(attach-image path ... #:crop (list x y w h) #:pages pages)`: image files
+//! and PDF pages loaded into the model's context as attachments of the running cell.
 //!
 //! PNG, JPEG, GIF and WebP are accepted by their signatures, at most 20 MB
 //! and 36 megapixels on disk, and every one is decoded in full before any is
@@ -21,12 +21,24 @@
 //!   reject sub-patch images still take it.
 //! - `#:crop` attaches one region of one image, in the original's pixels, at
 //!   full detail (fitted only if the region itself is past [`MAX_EDGE`]).
+//! - A PDF (by its `%PDF-` signature) attaches its pages rendered to PNG by
+//!   poppler ([`pdf`]): the first, or those `#:pages` names, at most
+//!   [`pdf::MAX_PAGES`] in a call. Each is named `doc.pdf page N of M`, its
+//!   line says the resolution, and it is fitted like any image; `#:crop`
+//!   takes one page's region in the rendered page's pixels.
 //!
 //! Each image that was changed gets a line in the reply saying what was sent
 //! and how its coordinates map back to the file (`multiply coordinates by N`,
 //! or the region's offset), so a measurement or a click position read off the
 //! attachment is right. Decoding and encoding are the `image` crate's.
+//!
+//! The images can go elsewhere than the context ([`Delivery`]): with `#:ask`
+//! they and the question go to a model that sees images in a request of their
+//! own (the `image.describe` host request) and its answer is the cell's value;
+//! on a session whose model takes no images they are described as text by the
+//! `imageModel` setting's model instead.
 
+use std::fmt::Write as _;
 use std::io::Cursor;
 use std::path::PathBuf;
 
@@ -45,6 +57,10 @@ use serde_json::{json, Value};
 use super::cell::{CellHandle, CellRecord};
 use crate::tools::kernel_cell::KernelAttachment;
 use crate::tools::path_utils::resolve_to_cwd;
+
+mod pdf;
+
+pub(super) use pdf::Pages;
 
 const MAX_SOURCE_BYTES: u64 = 20_000_000;
 const MAX_SOURCE_PIXELS: u64 = 36_000_000;
@@ -126,6 +142,12 @@ pub(super) enum ImageFact {
     Resized,
     Cropped,
     Padded,
+    /// A rendered PDF page.
+    PdfPage,
+    /// Shown to a model with `#:ask`'s question instead of attached (one per call).
+    Asked,
+    /// Described as text for a session whose model takes no images (one per call).
+    Described,
 }
 
 impl ImageFact {
@@ -138,7 +160,124 @@ impl ImageFact {
             ImageFact::Resized => "resized",
             ImageFact::Cropped => "cropped",
             ImageFact::Padded => "padded",
+            ImageFact::PdfPage => "pdf_page",
+            ImageFact::Asked => "asked",
+            ImageFact::Described => "described",
         }
+    }
+}
+
+/// Where `attach-image` sends the images it prepared.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Delivery {
+    /// Into the model's context, as attachments of the cell.
+    Attach,
+    /// With `#:ask`'s question to a model that sees images (the session's
+    /// own when it does, else the `imageModel` setting's); the answer is the
+    /// cell's value.
+    Ask {
+        question: String,
+        session_sees: bool,
+    },
+    /// To the `imageModel` setting's model, whose description is the cell's
+    /// value: the session's model takes no images.
+    Describe,
+}
+
+impl Delivery {
+    /// The delivery of `#:ask` (a question, or `#f`) on a session whose model
+    /// does or does not take images (`session_sees`).
+    ///
+    /// # Errors
+    ///
+    /// A question that is not a string.
+    pub(super) fn parse(ask: &Value, session_sees: bool) -> anyhow::Result<Self> {
+        match (ask, session_sees) {
+            (Value::Null | Value::Bool(false), true) => Ok(Delivery::Attach),
+            (Value::Null | Value::Bool(false), false) => Ok(Delivery::Describe),
+            (Value::String(question), _) => Ok(Delivery::Ask {
+                question: question.clone(),
+                session_sees,
+            }),
+            (other, _) => bail!(
+                "attach-image: #:ask takes a question string: (attach-image path #:ask \"what does \
+                 the error say?\"), not {other}"
+            ),
+        }
+    }
+
+    /// The `image.describe` request for `prepared`; `None` for [`Delivery::Attach`].
+    pub(super) fn request(&self, prepared: &[Prepared]) -> Option<Value> {
+        let images: Vec<Value> = prepared
+            .iter()
+            .map(|one| json!({"mimeType": one.attachment.mime_type, "data": one.attachment.data}))
+            .collect();
+        match self {
+            Delivery::Attach => None,
+            Delivery::Ask {
+                question,
+                session_sees,
+            } => Some(json!({
+                "type": "image.describe",
+                "images": images,
+                "question": question,
+                "viewer": if *session_sees { "session" } else { "imageModel" },
+            })),
+            Delivery::Describe => Some(json!({
+                "type": "image.describe",
+                "images": images,
+                "question": null,
+                "viewer": "imageModel",
+            })),
+        }
+    }
+
+    /// The cell's value from the `image.describe` `reply` about `prepared`,
+    /// and its fact; the coordinate lines follow when an image was changed.
+    ///
+    /// # Errors
+    ///
+    /// A reply without its text.
+    pub(super) fn answered(
+        &self,
+        prepared: &[Prepared],
+        reply: &Value,
+    ) -> anyhow::Result<(Value, ImageFact)> {
+        let text = reply
+            .get("text")
+            .and_then(Value::as_str)
+            .ok_or_else(|| anyhow!("attach-image: the image model's reply has no text"))?;
+        let model = reply
+            .get("model")
+            .and_then(Value::as_str)
+            .unwrap_or("the image model");
+        let named: Vec<&str> = prepared.iter().map(|one| one.shown.as_str()).collect();
+        let (mut message, fact) = match self {
+            Delivery::Ask { .. } | Delivery::Attach => (text.to_string(), ImageFact::Asked),
+            Delivery::Describe => (
+                format!(
+                    "Described {} image(s) as text with {model}, since this session's model does \
+                     not take images: {}. This is {model}'s description, not the image \
+                     itself:\n\n{text}",
+                    named.len(),
+                    named.join(", ")
+                ),
+                ImageFact::Described,
+            ),
+        };
+        let notes: Vec<&str> = prepared
+            .iter()
+            .filter_map(|one| one.note.as_deref())
+            .collect();
+        if !notes.is_empty() {
+            let _ = write!(
+                message,
+                "\n\nAs {model} was shown them (map coordinates back to the file as each line \
+                 says):\n- {}",
+                notes.join("\n- ")
+            );
+        }
+        Ok((json!(message), fact))
     }
 }
 
@@ -210,9 +349,11 @@ fn padded(content: &DynamicImage) -> Option<DynamicImage> {
     Some(DynamicImage::ImageRgba8(canvas))
 }
 
-/// One image as it is sent: its attachment, the reply's line about it (none
-/// when it is sent as the file is), and its facts.
-struct Prepared {
+/// One image as it is sent: its path as the cell gave it, its attachment,
+/// the reply's line about it (none when it is sent as the file is), and its
+/// facts.
+pub(super) struct Prepared {
+    shown: String,
     attachment: KernelAttachment,
     note: Option<String>,
     facts: Vec<ImageFact>,
@@ -357,6 +498,7 @@ fn encode_fitted(
         parts.push("transparent pixels laid over #888888 to fit".to_string());
     }
     Ok(Prepared {
+        shown: shown.to_string(),
         attachment: KernelAttachment {
             mime_type: encoded.mime_type.to_string(),
             data: encoded.data,
@@ -366,26 +508,44 @@ fn encode_fitted(
     })
 }
 
-/// Attach each of `paths` to `cell` (the one path's `crop` region when
-/// given): a line naming what was loaded and how each changed image maps
-/// back to its file, and the images' facts.
+/// One image to attach: an image file's bytes, or one rendered PDF page.
+struct Source {
+    /// How the reply names it: the path, or `doc.pdf page 2 of 5`.
+    shown: String,
+    bytes: Vec<u8>,
+    /// The resolution a PDF page was rendered at.
+    rendered_dpi: Option<u32>,
+}
+
+/// One path of a call, before any PDF page renders.
+enum Input<'a> {
+    Image(Source),
+    Pdf { shown: &'a str, file: PathBuf },
+}
+
+/// Prepare each of `paths` (the one image's `crop` region when given;
+/// `pages` of each PDF, the first by default) as it is sent, every one
+/// before any is delivered.
 ///
 /// # Errors
 ///
 /// A path that is not a string, not a regular file, too large, not one of
-/// the four formats, not decodable, or not compressible to the limit; a crop
-/// with more than one path, or outside its image. Nothing is attached then.
-pub(super) fn attach(
+/// the four formats or a PDF, not decodable, or not compressible to the
+/// limit; a crop of more than one image, or outside its image; `pages` with
+/// a path that is not a PDF, past a PDF's last page, or more than
+/// [`pdf::MAX_PAGES`] pages in all; a PDF poppler cannot render.
+pub(super) fn prepare(
     cell: &CellHandle,
+    runtime: &tokio::runtime::Handle,
     paths: &[Value],
     crop: Option<Crop>,
-) -> anyhow::Result<(Value, Vec<ImageFact>)> {
+    pages: Option<pdf::Pages>,
+) -> anyhow::Result<Vec<Prepared>> {
     if crop.is_some() && paths.len() != 1 {
         bail!("attach-image: #:crop takes exactly one image path");
     }
     let cwd = cell.session().cwd.to_string_lossy().into_owned();
-    let mut prepared = Vec::new();
-    let mut named = Vec::new();
+    let mut inputs = Vec::new();
     for path in paths {
         let shown = path
             .as_str()
@@ -393,6 +553,17 @@ pub(super) fn attach(
         let file = PathBuf::from(resolve_to_cwd(shown, &cwd));
         if !file.is_file() {
             bail!("attach-image: {shown} is not an existing regular file");
+        }
+        let mut signature = [0u8; pdf::SIGNATURE.len()];
+        let read = std::fs::File::open(&file)
+            .and_then(|mut opened| std::io::Read::read(&mut opened, &mut signature))
+            .with_context(|| format!("attach-image: {shown} cannot be read"))?;
+        if signature[..read] == *pdf::SIGNATURE {
+            inputs.push(Input::Pdf { shown, file });
+            continue;
+        }
+        if pages.is_some() {
+            bail!("attach-image: #:pages picks pages of a PDF, and {shown} is not a PDF");
         }
         let size = std::fs::metadata(&file)
             .with_context(|| format!("attach-image: {shown} cannot be read"))?
@@ -406,6 +577,58 @@ pub(super) fn attach(
         }
         let bytes = std::fs::read(&file)
             .with_context(|| format!("attach-image: {shown} cannot be read"))?;
+        inputs.push(Input::Image(Source {
+            shown: shown.to_string(),
+            bytes,
+            rendered_dpi: None,
+        }));
+    }
+    // Counted before any page renders.
+    let pages = pages.unwrap_or_else(|| pdf::Pages(vec![1]));
+    let pdf_pages = pages.0.len()
+        * inputs
+            .iter()
+            .filter(|input| matches!(input, Input::Pdf { .. }))
+            .count();
+    if pdf_pages > pdf::MAX_PAGES {
+        bail!(
+            "attach-image: this call asks for {pdf_pages} PDF pages; one call attaches at most \
+             {} PDF pages, so ask for the rest in another call",
+            pdf::MAX_PAGES
+        );
+    }
+    let mut sources = Vec::new();
+    for input in inputs {
+        match input {
+            Input::Image(source) => sources.push(source),
+            Input::Pdf { shown, file } => {
+                for page in pdf::render(
+                    &file,
+                    shown,
+                    &pages,
+                    MAX_SOURCE_PIXELS,
+                    &cell.signal(),
+                    runtime,
+                )? {
+                    sources.push(Source {
+                        shown: format!("{shown} page {} of {}", page.number, page.of),
+                        bytes: page.png,
+                        rendered_dpi: Some(page.dpi),
+                    });
+                }
+            }
+        }
+    }
+    if crop.is_some() && sources.len() != 1 {
+        bail!("attach-image: #:crop takes exactly one PDF page: pick it with #:pages");
+    }
+    let mut prepared = Vec::new();
+    for Source {
+        shown,
+        bytes,
+        rendered_dpi,
+    } in sources
+    {
         let format = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
             ImageFormat::Png
         } else if bytes.starts_with(b"\xff\xd8\xff") {
@@ -416,8 +639,9 @@ pub(super) fn attach(
             ImageFormat::WebP
         } else {
             bail!(
-                "attach-image: {shown} is not a supported image (PNG, JPEG, GIF, WebP). Only images \
-can be loaded into context; read other files with (fs-read path) or (bash command)."
+                "attach-image: {shown} is not a supported image (PNG, JPEG, GIF, WebP) or a PDF. Only \
+images and PDF pages can be loaded into context; read other files with (fs-read path) or (bash \
+command)."
             );
         };
         let unreadable = || {
@@ -465,14 +689,24 @@ Resize it first.",
         let within = width.max(height) <= MAX_EDGE
             && width.min(height) >= MIN_EDGE
             && bytes.len().div_ceil(3) * 4 <= MAX_DATA_CHARS;
-        let one = if crop.is_none() && within {
+        let mut one = if crop.is_none() && within {
+            let (note, facts) = match rendered_dpi {
+                Some(dpi) => (
+                    Some(format!(
+                        "{shown}: rendered at {dpi} dpi as {width}x{height} PNG"
+                    )),
+                    vec![ImageFact::Png],
+                ),
+                None => (None, vec![ImageFact::Original]),
+            };
             Prepared {
+                shown: shown.clone(),
                 attachment: KernelAttachment {
                     mime_type: format.to_mime_type().to_string(),
                     data: base64(&bytes),
                 },
-                note: None,
-                facts: vec![ImageFact::Original],
+                note,
+                facts,
             }
         } else {
             image.apply_orientation(orientation);
@@ -496,16 +730,31 @@ Resize it first.",
                 }
                 image = image.crop_imm(region.x, region.y, region.width, region.height);
             }
-            encode_fitted(shown, &image, original, crop, animated)?
+            let label = match rendered_dpi {
+                Some(dpi) => format!("{shown} rendered at {dpi} dpi"),
+                None => shown.clone(),
+            };
+            encode_fitted(&label, &image, original, crop, animated)?
         };
+        if rendered_dpi.is_some() {
+            one.shown = shown;
+            one.facts.push(ImageFact::PdfPage);
+        }
         prepared.push(one);
-        named.push(shown);
     }
+    Ok(prepared)
+}
+
+/// Attach each of `prepared` to `cell`: a line naming what was loaded and how
+/// each changed image maps back to its file, and the images' facts.
+pub(super) fn attach(cell: &CellHandle, prepared: Vec<Prepared>) -> (Value, Vec<ImageFact>) {
     let count = prepared.len();
+    let mut named = Vec::new();
     let mut notes = Vec::new();
     let mut facts = Vec::new();
     for one in prepared {
         cell.record(CellRecord::Attachment(one.attachment));
+        named.push(one.shown);
         notes.extend(one.note);
         facts.extend(one.facts);
     }
@@ -514,11 +763,13 @@ Resize it first.",
         message.push_str("\nAs sent (map coordinates back to the file as each line says):\n- ");
         message.push_str(&notes.join("\n- "));
     }
-    Ok((json!(message), facts))
+    (json!(message), facts)
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, Mutex};
+
     use base64::Engine as _;
     use image::{GenericImageView, ImageFormat, Rgba, RgbaImage};
     use serde_json::json;
@@ -531,7 +782,18 @@ mod tests {
 
     /// One cell in a kernel working in `dir` whose model takes `input`.
     async fn run(dir: &std::path::Path, input: &[&str], code: &str) -> ExecuteResult {
+        run_asking(dir, input, code).await.0
+    }
+
+    /// [`run`], and the `image.describe` requests the cell sent, each answered
+    /// "A red square." by `v/see`.
+    async fn run_asking(
+        dir: &std::path::Path,
+        input: &[&str],
+        code: &str,
+    ) -> (ExecuteResult, Vec<serde_json::Value>) {
         let model = json!({"id": "p/m", "input": input});
+        let asked = Arc::new(Mutex::new(Vec::new()));
         let mut handlers = HostRequestHandlers::new();
         handlers.register(
             "model.info",
@@ -540,7 +802,15 @@ mod tests {
                 async move { Ok(model) }
             }),
         );
-        SchemeKernelProvisioner::new(handlers, dir)
+        let requests = Arc::clone(&asked);
+        handlers.register(
+            "image.describe",
+            host_handler(move |payload: HostRequestPayload| {
+                requests.lock().unwrap().push(payload.data);
+                async move { Ok(json!({"text": "A red square.", "model": "v/see"})) }
+            }),
+        );
+        let result = SchemeKernelProvisioner::new(handlers, dir)
             .ensure(None, None)
             .await
             .unwrap()
@@ -555,7 +825,9 @@ mod tests {
                 },
             )
             .await
-            .unwrap()
+            .unwrap();
+        let asked = asked.lock().unwrap().clone();
+        (result, asked)
     }
 
     /// The decoded pixels and format of `attachment`.
@@ -599,7 +871,7 @@ mod tests {
     /// fitted and sent as PNG and a large photo as JPEG; a large translucent
     /// one stays PNG with its transparency; a tiny one is scaled up and
     /// padded; each changed one says how its coordinates map back. A file
-    /// that is not an image, or a model that takes none, attaches nothing.
+    /// that is not an image attaches nothing.
     #[tokio::test(flavor = "multi_thread")]
     async fn images_are_fitted_encoded_padded_and_described() {
         let dir = tempfile::tempdir().unwrap();
@@ -640,7 +912,6 @@ mod tests {
             r#"(attach-image "within.png" "notes.txt")"#,
         )
         .await;
-        let blind = run(dir.path(), &["text"], r#"(attach-image "within.png")"#).await;
 
         let shapes: Vec<((u32, u32), ImageFormat)> = all.attachments[1..]
             .iter()
@@ -669,7 +940,6 @@ mod tests {
                     .iter()
                     .all(|attachment| attachment.data.len() <= crate::kernel::scheme::attach::MAX_DATA_CHARS),
                 refused(mixed, "notes.txt is not a supported image"),
-                refused(blind, "p/m does not take images"),
             ),
             (
                 "Loaded 5 image(s) into context: within.png, screen.png, photo.png, wide.png, tiny.png\n\
@@ -694,7 +964,65 @@ mod tests {
                 0,
                 true,
                 (true, Vec::new()),
-                (true, Vec::new()),
+            )
+        );
+    }
+
+    /// `#:ask` sends the prepared image and the question to the model that
+    /// sees images (the session's own here) and returns its answer; on a model
+    /// that takes no images a plain call has the image model describe it and
+    /// returns the description, marked as one. Neither attaches the image.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_ask_returns_the_answer_and_a_blind_model_gets_a_description() {
+        let dir = tempfile::tempdir().unwrap();
+        let within = dir.path().join("within.png");
+        screenshot(400, 300)
+            .save_with_format(&within, ImageFormat::Png)
+            .unwrap();
+        let data =
+            base64::engine::general_purpose::STANDARD.encode(std::fs::read(&within).unwrap());
+        let (asked, ask_requests) = run_asking(
+            dir.path(),
+            &["text", "image"],
+            r#"(display (attach-image "within.png" #:ask "What color is it?"))"#,
+        )
+        .await;
+        let (described, describe_requests) = run_asking(
+            dir.path(),
+            &["text"],
+            r#"(display (attach-image "within.png"))"#,
+        )
+        .await;
+        let image = json!([{"mimeType": "image/png", "data": data}]);
+        assert_eq!(
+            (
+                (asked.stdout, asked.attachments, ask_requests),
+                (described.stdout, described.attachments, describe_requests),
+            ),
+            (
+                (
+                    "A red square.".to_string(),
+                    Vec::new(),
+                    vec![json!({
+                        "type": "image.describe",
+                        "images": image,
+                        "question": "What color is it?",
+                        "viewer": "session",
+                    })],
+                ),
+                (
+                    "Described 1 image(s) as text with v/see, since this session's model does not \
+                     take images: within.png. This is v/see's description, not the image \
+                     itself:\n\nA red square."
+                        .to_string(),
+                    Vec::new(),
+                    vec![json!({
+                        "type": "image.describe",
+                        "images": image,
+                        "question": null,
+                        "viewer": "imageModel",
+                    })],
+                ),
             )
         );
     }
@@ -761,6 +1089,162 @@ mod tests {
                 (true, 0),
                 (true, 0),
             )
+        );
+    }
+
+    /// A PDF's page is rendered by poppler, named `page N of M` with its
+    /// resolution, and attached as an image of that page (page 2 of three
+    /// pages that each fill a different third in black); a page past the
+    /// last attaches nothing; `#:ask` shows the page to a model instead.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_pdf_page_is_rendered_named_and_attached() {
+        let missing: Vec<&str> = ["pdftoppm", "pdfinfo"]
+            .into_iter()
+            .filter(|program| crate::platform::process::find_program(program).is_none())
+            .collect();
+        if !missing.is_empty() {
+            eprintln!(
+                "skipped: poppler's {} not on PATH (CI installs poppler-utils)",
+                missing.join(" and ")
+            );
+            return;
+        }
+        // Three 300x200 pt pages; page k fills the k-th third.
+        let mut objects = vec![
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R 5 0 R 7 0 R] /Count 3 >>".to_string(),
+        ];
+        for page in 0..3 {
+            let content = format!("0 g {} 0 100 200 re f", 100 * page);
+            objects.push(format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents {} 0 R >>",
+                4 + 2 * page
+            ));
+            objects.push(format!(
+                "<< /Length {} >>\nstream\n{content}\nendstream",
+                content.len()
+            ));
+        }
+        let mut pdf = b"%PDF-1.4\n".to_vec();
+        let mut offsets = Vec::new();
+        for (index, object) in objects.iter().enumerate() {
+            offsets.push(pdf.len());
+            pdf.extend(format!("{} 0 obj\n{object}\nendobj\n", index + 1).as_bytes());
+        }
+        let xref = pdf.len();
+        pdf.extend(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes());
+        for offset in offsets {
+            pdf.extend(format!("{offset:010} 00000 n \n").as_bytes());
+        }
+        pdf.extend(
+            format!(
+                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+                objects.len() + 1
+            )
+            .as_bytes(),
+        );
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("doc.pdf"), pdf).unwrap();
+
+        let second = run(
+            dir.path(),
+            &["text", "image"],
+            r#"(display (attach-image "doc.pdf" #:pages 2))"#,
+        )
+        .await;
+        let past = run(
+            dir.path(),
+            &["text", "image"],
+            r#"(attach-image "doc.pdf" #:pages (list 1 4))"#,
+        )
+        .await;
+        let (asked, ask_requests) = run_asking(
+            dir.path(),
+            &["text", "image"],
+            r#"(display (attach-image "doc.pdf" #:pages 2 #:ask "Which third is black?"))"#,
+        )
+        .await;
+        let (page, format) = decoded(&second.attachments[0]);
+        let shade = |x: u32| page.to_rgb8().get_pixel(x, 200).0;
+        assert_eq!(
+            (
+                second.stdout,
+                second.attachments.len(),
+                format,
+                page.dimensions(),
+                [shade(100), shade(312), shade(520)],
+                past.error.map(|error| error
+                    .evalue
+                    .contains("doc.pdf has 3 page(s); #:pages asks for page 4")),
+                past.attachments.len(),
+                asked.stdout,
+                ask_requests
+                    .iter()
+                    .map(|request| (
+                        request["images"].as_array().map(Vec::len),
+                        request["question"].clone()
+                    ))
+                    .collect::<Vec<_>>(),
+            ),
+            (
+                "Loaded 1 image(s) into context: doc.pdf page 2 of 3\n\
+                 As sent (map coordinates back to the file as each line says):\n\
+                 - doc.pdf page 2 of 3: rendered at 150 dpi as 625x417 PNG"
+                    .to_string(),
+                1,
+                ImageFormat::Png,
+                (625, 417),
+                [[255, 255, 255], [0, 0, 0], [255, 255, 255]],
+                Some(true),
+                0,
+                "A red square.\n\nAs v/see was shown them (map coordinates back to the file as \
+                 each line says):\n- doc.pdf page 2 of 3: rendered at 150 dpi as 625x417 PNG"
+                    .to_string(),
+                vec![(Some(1), json!("Which third is black?"))],
+            )
+        );
+    }
+
+    /// More than ten PDF pages in a call, by one `#:pages` or over several
+    /// PDFs, and `#:pages` on a file that is not a PDF, are refused before
+    /// any page renders or anything attaches.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn too_many_pages_and_pages_of_an_image_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        // Not renderable: a refusal that reached poppler would say so instead.
+        std::fs::write(dir.path().join("doc.pdf"), b"%PDF-1.4\n").unwrap();
+        screenshot(400, 300)
+            .save_with_format(dir.path().join("shot.png"), ImageFormat::Png)
+            .unwrap();
+        let refused = |code: &'static str| {
+            let dir = dir.path().to_path_buf();
+            async move {
+                let result = run(&dir, &["text", "image"], code).await;
+                (
+                    result.error.map(|error| error.evalue),
+                    result.attachments.len(),
+                )
+            }
+        };
+        let contains = |(error, attached): (Option<String>, usize), needle: &str| {
+            (error.is_some_and(|error| error.contains(needle)), attached)
+        };
+        let range = refused(r#"(attach-image "doc.pdf" #:pages "1-11")"#).await;
+        let two = refused(r#"(attach-image "doc.pdf" "doc.pdf" #:pages "1-6")"#).await;
+        let image = refused(r#"(attach-image "shot.png" #:pages 1)"#).await;
+        assert_eq!(
+            (
+                contains(
+                    range,
+                    "#:pages asks for 11 pages; one call attaches at most 10"
+                ),
+                contains(two, "this call asks for 12 PDF pages"),
+                contains(
+                    image,
+                    "#:pages picks pages of a PDF, and shot.png is not a PDF"
+                ),
+            ),
+            ((true, 0), (true, 0), (true, 0))
         );
     }
 }

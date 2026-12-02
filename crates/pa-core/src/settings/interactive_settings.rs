@@ -559,6 +559,14 @@ impl SettingsManager {
             .unwrap_or(true)
     }
 
+    /// `maskSecrets` (the mask over what a cell hands back to the model): unset reads as on.
+    /// GLOBAL SCOPE ONLY, so a project's `.prime/agent/settings.json` can never show the model
+    /// the user's secrets.
+    #[must_use]
+    pub fn get_mask_secrets(&self) -> bool {
+        self.global_settings().mask_secrets.unwrap_or(true)
+    }
+
     /// `factory.enabled` setter: persists the gate to the global
     /// scope (the same shared settings key the daemon's lane advertisement
     /// and the kernel's factory gate read).
