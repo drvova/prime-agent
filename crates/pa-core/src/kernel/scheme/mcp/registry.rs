@@ -140,7 +140,10 @@ impl Registry {
         let Some(agent_dir) = self.agent_dir.get() else {
             return;
         };
-        for (server, entry) in catalog::read(agent_dir) {
+        let probe = std::time::Instant::now();
+        let kept = catalog::read(agent_dir);
+        eprintln!("PROBE catalog read took {:?}", probe.elapsed());
+        for (server, entry) in kept {
             self.namespaces.define(&server, entry.tools);
         }
     }

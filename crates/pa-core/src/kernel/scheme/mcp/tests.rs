@@ -944,6 +944,7 @@ async fn http_fixture() -> (String, Arc<Mutex<Vec<Value>>>, Arc<tokio::sync::Not
                         body.len()
                     )
                 };
+                eprintln!("PROBE fixture got {method:?} at {:?}", std::time::SystemTime::now());
                 let response = match (method, message["params"]["name"].as_str()) {
                     (Some("initialize"), _) => plain(
                         "200 OK",

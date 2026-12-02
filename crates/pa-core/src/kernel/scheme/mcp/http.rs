@@ -209,12 +209,15 @@ impl HttpTransport {
             cancellable: method != "initialize",
         };
         let server = &self.server;
+        let probe_start = std::time::Instant::now();
         let exchange = async {
+            eprintln!("PROBE {server} {method} start {:?}", std::time::SystemTime::now());
             let mut response = self
                 .post(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}))
                 .send()
                 .await
                 .map_err(|error| self.unreachable(error))?;
+            eprintln!("PROBE {server} {method} headers after {:?}", probe_start.elapsed());
             let status = response.status();
             if matches!(status.as_u16(), 401 | 403) {
                 return Err(Failure::new(
@@ -317,7 +320,9 @@ impl HttpTransport {
                 format!("MCP server '{server}' ended its stream before replying to {method}"),
             ))
         };
-        let Ok(outcome) = tokio::time::timeout(limit, exchange).await else {
+        let outcome = tokio::time::timeout(limit, exchange).await;
+        eprintln!("PROBE {server} {method} done after {:?} ok={}", probe_start.elapsed(), outcome.is_ok());
+        let Ok(outcome) = outcome else {
             return Err(Failure::new(
                 FailureKind::TimedOut,
                 format!(
