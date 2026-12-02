@@ -1098,7 +1098,8 @@ impl SessionCounters {
     }
 
     /// One kernel MCP tool call, by the form that made it and whether the server's result
-    /// transforms reshaped its result (counts only: never a server, a tool or arguments).
+    /// transforms reshaped its result, or one subscribed resource update queued for the model
+    /// (counts only: never a server, a tool, a resource or arguments).
     pub(crate) fn note_mcp_call(
         &self,
         form: crate::kernel::mcp_calls::McpCallForm,
@@ -1111,6 +1112,7 @@ impl SessionCounters {
                 match form {
                     McpCallForm::Namespace => "mcp_namespace_call_count",
                     McpCallForm::McpCall => "mcp_call_count",
+                    McpCallForm::ResourceUpdate => "mcp_resource_update_count",
                 },
                 1,
             );

@@ -2,8 +2,9 @@
 //! call by the form that made it, a server's namespace function
 //! (`server/tool`) or `mcp-call`, so the session can count them (adoption
 //! telemetry: never the server, the tool or its arguments), and whether the
-//! server's result transforms reshaped its result. The client sends it once
-//! the call ends, without awaiting the reply.
+//! server's result transforms reshaped its result; and each update of a
+//! subscribed resource it queued for the model (never the resource). The
+//! client sends it once the call ends, without awaiting the reply.
 
 use std::sync::Arc;
 
@@ -22,6 +23,9 @@ pub(crate) enum McpCallForm {
     Namespace,
     /// `(mcp-call server tool arguments)`.
     McpCall,
+    /// Not a call: a subscribed resource's update queued for the model
+    /// (`mcp-list #:kind "resources" #:subscribe #t`).
+    ResourceUpdate,
 }
 
 impl McpCallForm {
@@ -30,6 +34,7 @@ impl McpCallForm {
         match self {
             McpCallForm::Namespace => "namespace",
             McpCallForm::McpCall => "mcp-call",
+            McpCallForm::ResourceUpdate => "resource-update",
         }
     }
 }
@@ -59,10 +64,14 @@ pub(crate) fn register_mcp_called_handler(
             let observer = observer.clone();
             Box::pin(async move {
                 let via = payload.data.get("via").and_then(Value::as_str);
-                let form = [McpCallForm::Namespace, McpCallForm::McpCall]
-                    .into_iter()
-                    .find(|form| Some(form.wire_name()) == via)
-                    .ok_or_else(|| anyhow::anyhow!("mcp.called: unknown form {via:?}"))?;
+                let form = [
+                    McpCallForm::Namespace,
+                    McpCallForm::McpCall,
+                    McpCallForm::ResourceUpdate,
+                ]
+                .into_iter()
+                .find(|form| Some(form.wire_name()) == via)
+                .ok_or_else(|| anyhow::anyhow!("mcp.called: unknown form {via:?}"))?;
                 let result = match payload.data.get("transformed").and_then(Value::as_bool) {
                     Some(true) => McpResultForm::Transformed,
                     Some(false) | None => McpResultForm::AsReturned,

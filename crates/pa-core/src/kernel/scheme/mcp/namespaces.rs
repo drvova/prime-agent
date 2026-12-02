@@ -30,6 +30,7 @@ use std::sync::{Mutex, PoisonError};
 use serde_json::Value;
 
 use super::super::engine::KernelEngine;
+use super::updates::Updates;
 
 /// The form the generated sources define with, spelled apart from the
 /// templates so that a scan for the kernel's own `(define (...` forms
@@ -73,6 +74,9 @@ pub(in crate::kernel::scheme) struct Namespaces {
     /// functions it defined.
     defined: Mutex<BTreeMap<String, Defined>>,
     pending: Mutex<BTreeMap<String, Waiting>>,
+    /// The servers' own notifications, whose `[mcp]` lines ride the same
+    /// notice.
+    updates: Updates,
 }
 
 impl Namespaces {
@@ -120,6 +124,11 @@ impl Namespaces {
         }
     }
 
+    /// The servers' notifications.
+    pub(super) fn updates(&self) -> &Updates {
+        &self.updates
+    }
+
     /// The servers whose namespaces are defined.
     pub(super) fn servers(&self) -> Vec<String> {
         self.defined
@@ -131,13 +140,14 @@ impl Namespaces {
     }
 
     /// The mount notice of every waiting change no cell has told the model
-    /// of yet, which then counts as told: what the cell that opened, changed
-    /// or retired a server prints at its end, so the model learns the
-    /// functions it can call from the next cell on.
+    /// of yet, which then counts as told, and the servers' notifications
+    /// waiting: what the cell that opened, changed or retired a server prints
+    /// at its end, so the model learns the functions it can call from the
+    /// next cell on, and what changed while it ran.
     pub(in crate::kernel::scheme) fn notice(&self) -> Option<String> {
         let defined = self.defined.lock().unwrap_or_else(PoisonError::into_inner);
         let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
-        let lines: Vec<String> = pending
+        let mut lines: String = pending
             .iter_mut()
             .filter(|(_, waiting)| !waiting.announced)
             .filter_map(|(server, waiting)| {
@@ -145,15 +155,17 @@ impl Namespaces {
                 notice_line(server, &waiting.change, defined.get(server))
             })
             .collect();
-        (!lines.is_empty()).then(|| lines.join(""))
+        lines.push_str(&self.updates.notice());
+        (!lines.is_empty()).then_some(lines)
     }
 
     /// Load every waiting change into `engine`. Runs on the engine's thread
     /// between cells; a change that fails to load is logged and dropped.
     /// Answers the mount notice of the changes no cell has told the model of
-    /// (a server a background listing opened between cells), for the cell
-    /// about to run to print; a kernel's start has none to tell, since the
-    /// system prompt names what the catalog keeps.
+    /// (a server a background listing opened between cells) and the servers'
+    /// notifications that came between cells, for the cell about to run to
+    /// print; a kernel's start has none to tell, since the system prompt
+    /// names what the catalog keeps.
     pub(in crate::kernel::scheme) fn apply(&self, engine: &mut dyn KernelEngine) -> Option<String> {
         let pending =
             std::mem::take(&mut *self.pending.lock().unwrap_or_else(PoisonError::into_inner));
@@ -193,6 +205,7 @@ impl Namespaces {
                 tracing::warn!("the MCP namespace of '{server}' failed to load: {error}");
             }
         }
+        lines.push_str(&self.updates.notice());
         (!lines.is_empty()).then_some(lines)
     }
 }
@@ -322,7 +335,7 @@ fn keyword_name(name: &str) -> bool {
 }
 
 /// A Scheme string literal of `text`.
-fn string_literal(text: &str) -> String {
+pub(super) fn string_literal(text: &str) -> String {
     serde_json::to_string(text).unwrap_or_else(|_| "\"\"".to_string())
 }
 

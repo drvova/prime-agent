@@ -14,7 +14,8 @@
 //!   partial. `#:tool name` is one such hash; `#:search query` (in `server`,
 //!   or the connected ones without it) returns `'tools` (each
 //!   `'connectionId`, `'name`, `'description`), `'searched`, `'unavailable`,
-//!   `'truncated`. `"resources"` (`#:uri`), `"templates"` and `"prompts"`
+//!   `'truncated`. `"resources"` (`#:uri`, `#:subscribe`, `#:remove`),
+//!   `"templates"` and `"prompts"`
 //!   (`#:name`, `#:arguments`) are the server's replies; `"connections"` and
 //!   `"catalog"` (`#:search`, `#:connection-status`, `#:limit`, `#:cursor`)
 //!   the host's inventory, with secret-looking keys dropped, and
@@ -29,6 +30,12 @@
 //!   the next call opens it again. With `#:login #t` (a server named), the
 //!   user's interactive login instead: `'server`, `'status` (`"logged_in"`,
 //!   `"unavailable"`, `"failed"`), `'message`.
+//!
+//! A server's own notifications are heard too ([`updates`]): an update to a
+//! resource the model subscribed to (`mcp-list #:kind "resources" #:uri
+//! #:subscribe #t`) and a changed resource list become `[mcp]` lines the
+//! next cell prints, and a changed tool list is listed again, so the
+//! server's namespace follows it.
 //!
 //! Keys of a reply are the server's own (`'inputSchema`, not
 //! `'input-schema`), a JSON null is void, and whole numbers are exact
@@ -60,6 +67,7 @@ mod stdio;
 #[cfg(test)]
 mod tests;
 mod transforms;
+mod updates;
 
 pub(crate) use namespaces::prompt_docs;
 pub(super) use namespaces::Namespaces;
@@ -72,6 +80,10 @@ const API: &str = include_str!("mcp/api.scm");
 /// The MCP revision this client asks for; a server may answer with an older
 /// one, which is then used.
 const PROTOCOL_VERSION: &str = "2025-06-18";
+
+/// Hears each notification a server sends this client (a message with a
+/// method and no id), from the task that read it: it must not block.
+type OnNotice = Arc<dyn Fn(&Value) + Send + Sync>;
 
 /// What went wrong, for the fixed summaries a search across connections
 /// reports instead of a server's own words.

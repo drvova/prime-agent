@@ -282,7 +282,7 @@ async fn the_old_names_answer_as_mcp_list_and_a_kind_refuses_an_option_it_does_n
             told("mcp-prompts", r#"(mcp-list server #:kind "prompts")"#),
             told("mcp-status", r#"(mcp-list [servers] #:kind "connections")"#),
             told("mcp-plugins", r#"(mcp-list #:kind "catalog")"#),
-            refused(r#"#:tool does not apply to #:kind "resources", which takes #:uri"#),
+            refused(r#"#:tool does not apply to #:kind "resources", which takes #:uri #:subscribe #:remove"#),
             refused(r#"#:uri does not apply to #:kind "templates", which takes no options"#),
             refused(r#"#:kind "catalog" takes no server"#),
             refused(r#"#:kind "prompts" needs a server"#),
@@ -528,6 +528,118 @@ async fn a_plain_text_answer_rides_the_cells_card_and_json_does_not(engine) {
                 json!({"server": "files", "tool": "echo", "text": "- done"}),
             ],
             Some("\"- done\"".to_string()),
+        )
+    );
+}
+}
+
+#[cfg(unix)]
+on_each_engine! {
+/// A subscribed resource's updates reach the next cell as one `[mcp]` line however often the
+/// server repeats them, beside a changed resource list; an update of a resource never subscribed
+/// to, and one after the subscription ended, print nothing.
+async fn a_subscribed_resources_update_is_told_once_by_the_next_cell(engine) {
+    let fixture = StdioFixture::new();
+    let handlers = configured(json!({"files": fixture.config("files", &json!({}), &[])}));
+    let kernel = SchemeKernelProvisioner::new_on(engine, handlers, "/")
+        .ensure(None, None)
+        .await
+        .unwrap();
+    let mut printed = Vec::new();
+    for cell in [
+        r#"(hash-ref (car (hash-ref (mcp-list "files" #:kind "resources" #:uri "memo://one" #:subscribe #t) 'contents)) 'text)"#,
+        r#"(files/echo #:message "touch")"#,
+        "(+ 1 1)",
+        r#"(mcp-list "files" #:kind "resources" #:uri "memo://one" #:subscribe #t #:remove #t)"#,
+        r#"(files/echo #:message "touch")"#,
+    ] {
+        let result = kernel.execute(cell, NO_OPTIONS).await.unwrap();
+        printed.push((result.stdout, result.result, result.error.map(|error| error.evalue)));
+    }
+    let listed = "[mcp] files: its resource list changed; (mcp-list \"files\" #:kind \"resources\") lists it\n";
+    let touched = Some("\"touch\"".to_string());
+    assert_eq!(
+        (printed, fixture.log("files")),
+        (
+            vec![
+                (
+                    MOUNTED.to_string(),
+                    Some("\"the first memo\"".to_string()),
+                    None,
+                ),
+                (
+                    format!(
+                        "[mcp] files: resource memo://one changed; read it again with (mcp-list \"files\" #:kind \"resources\" #:uri \"memo://one\")\n{listed}"
+                    ),
+                    touched.clone(),
+                    None,
+                ),
+                (String::new(), Some("2".to_string()), None),
+                (String::new(), None, None),
+                (listed.to_string(), touched, None),
+            ],
+            [
+                "initialize",
+                "initialized",
+                "tools/list",
+                "tools/list",
+                "resources/subscribe",
+                "resources/read",
+                "call echo",
+                "resources/unsubscribe",
+                "call echo",
+            ]
+            .map(str::to_string)
+            .to_vec(),
+        )
+    );
+}
+}
+
+#[cfg(unix)]
+on_each_engine! {
+/// A server that says its tools changed is listed again once, and its namespace follows: the
+/// change is told once and the new tool's function is defined.
+async fn a_changed_tool_list_is_listed_again_and_its_namespace_follows(engine) {
+    let fixture = StdioFixture::new();
+    let handlers = configured(json!({"files": fixture.config("files", &json!({}), &[])}));
+    let kernel = SchemeKernelProvisioner::new_on(engine, handlers, "/")
+        .ensure(None, None)
+        .await
+        .unwrap();
+    let mut printed = String::new();
+    let mut returned = Vec::new();
+    // The server is mounted first. The listing the change starts may end before or after the
+    // cell that heard it ends; the next cell waits for it either way, since it calls the same
+    // server.
+    for cell in [
+        r#"(string? (mcp-call "files" "pid"))"#,
+        r#"(files/echo #:message "relist")"#,
+        r#"(length (mcp-list "files"))"#,
+        "(procedure? files/added)",
+    ] {
+        let result = kernel.execute(cell, NO_OPTIONS).await.unwrap();
+        printed.push_str(&result.stdout);
+        returned.push(result.result);
+    }
+    let listings = fixture
+        .log("files")
+        .iter()
+        .filter(|line| *line == "tools/list")
+        .count();
+    assert_eq!(
+        (printed, returned, listings),
+        (
+            format!(
+                "{MOUNTED}[mcp] files changed its tools; from the next cell its functions are: (files/echo #:message), (files/pid), (files/fail), (files/hang), (files/shape), (files/ask), (files/secret), (files/added)\n"
+            ),
+            vec![
+                Some("#true".to_string()),
+                Some("\"relist\"".to_string()),
+                Some("8".to_string()),
+                Some("#true".to_string()),
+            ],
+            4,
         )
     );
 }
