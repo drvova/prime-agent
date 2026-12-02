@@ -105,21 +105,15 @@ impl SessionUi {
                     .as_ref()
                     .and_then(|selector| selector.current_leaf_id().map(str::to_string));
                 view.tree_selector = None;
-                // At the current leaf the conversation has nowhere to move:
-                // only the files can go back, to the leaf's checkpoint.
-                let scope = match (leaf.as_deref() == Some(target_id.as_str()), scope) {
-                    (false, scope) => scope,
-                    (true, RewindScope::ConversationOnly) => {
-                        self.note("Already at this point", view);
-                        self.dirty = true;
-                        return Ok(());
-                    }
-                    (true, RewindScope::CodeAndConversation | RewindScope::CodeOnly) => {
-                        RewindScope::CodeOnly
-                    }
-                };
-                self.navigate_tree(&target_id, scope, summarize, custom_instructions, view)
-                    .await?;
+                self.navigate_tree(
+                    &target_id,
+                    leaf.as_deref(),
+                    scope,
+                    summarize,
+                    custom_instructions,
+                    view,
+                )
+                .await?;
             }
         }
         self.dirty = true;
@@ -127,10 +121,13 @@ impl SessionUi {
     }
 
     /// Rewind to `target_id`: the conversation, the files, or both, by `scope`;
-    /// the notes say what happened to each.
+    /// one note says what happened to each. At the current `leaf` the
+    /// conversation has nowhere to move ("Already at this point"): only the
+    /// files can go back, to the leaf's checkpoint.
     async fn navigate_tree(
         &mut self,
         target_id: &str,
+        leaf: Option<&str>,
         scope: RewindScope,
         summarize: bool,
         custom_instructions: Option<String>,
@@ -141,6 +138,13 @@ impl SessionUi {
             RewindScope::ConversationOnly => self.rewind_counts.conversation_only += 1,
             RewindScope::CodeOnly => self.rewind_counts.code_only += 1,
         }
+        let at_leaf = leaf == Some(target_id);
+        if at_leaf && !scope.restores_code() {
+            self.note("Already at this point", view);
+            self.dirty = true;
+            return Ok(());
+        }
+        let moves = scope.moves_conversation() && !at_leaf;
         let result = self
             .bounded_request(
                 Duration::from_millis(UI_REQUEST_TIMEOUT_MS * 3),
@@ -153,7 +157,7 @@ impl SessionUi {
                     replace_instructions: None,
                     label: None,
                     restore_files: Some(scope.restores_code()),
-                    files_only: (!scope.moves_conversation()).then_some(true),
+                    files_only: (!moves).then_some(true),
                     rest: Map::default(),
                 },
             )
@@ -174,7 +178,10 @@ impl SessionUi {
             self.note("Navigation cancelled", view);
             return Ok(());
         }
-        if scope.moves_conversation() {
+        let mut notes = Vec::new();
+        if at_leaf {
+            notes.push("Already at this point".to_string());
+        } else if moves {
             self.rebuild_transcript(view).await;
             // A user-message target re-enters its text in the editor when it is empty.
             if let Some(editor_text) = data.get("editorText").and_then(Value::as_str) {
@@ -182,7 +189,7 @@ impl SessionUi {
                     view.editor.set_text(editor_text);
                 }
             }
-            self.note("Navigated to selected point", view);
+            notes.push("Navigated to selected point".to_string());
         }
         if scope.restores_code() {
             // What happened to the files, every time: restored, nothing to
@@ -217,8 +224,10 @@ impl SessionUi {
                     }
                 }
             };
-            self.note(&note, view);
+            notes.push(note);
         }
+        // One note: a second would replace the first in place.
+        self.note(&notes.join("; "), view);
         self.dirty = true;
         Ok(())
     }
