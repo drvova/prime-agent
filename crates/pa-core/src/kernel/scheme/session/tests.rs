@@ -10,7 +10,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use crate::kernel::cell_window::{CellWindow, CellWindowConfig};
-use crate::kernel::scheme::engine::on_each_engine;
 use crate::kernel::scheme::SchemeKernelProvisioner;
 use crate::kernel::scheme::{KernelStart, SchemeKernelOptions};
 use crate::kernel::shared::{host_handler, HostRequestHandlers, HostRequestPayload};
@@ -39,16 +38,15 @@ async fn run(provisioner: &SchemeKernelProvisioner, code: &str) -> ExecuteResult
         .unwrap()
 }
 
-on_each_engine! {
 /// A released kernel takes its cells' definitions with it and says so;
 /// the next cell starts a new one. Releasing a kernel whose cells
 /// defined nothing tells no one.
-async fn a_released_kernel_starts_clean_and_reports_the_definitions_it_lost(engine) {
+#[tokio::test(flavor = "multi_thread")]
+async fn a_released_kernel_starts_clean_and_reports_the_definitions_it_lost() {
     let lost = Arc::new(AtomicUsize::new(0));
     let starts = Arc::new(Mutex::new(Vec::new()));
     let (counted, noted) = (Arc::clone(&lost), Arc::clone(&starts));
     let provisioner = SchemeKernelProvisioner::with_options(SchemeKernelOptions {
-        engine,
         cwd: "/".into(),
         on_state_lost: Some(Arc::new(move || {
             counted.fetch_add(1, Ordering::SeqCst);
@@ -90,13 +88,12 @@ async fn a_released_kernel_starts_clean_and_reports_the_definitions_it_lost(engi
         )
     );
 }
-}
 
-on_each_engine! {
 /// A cell that outlived its call is live background work, and holds the
 /// engine, until its completion notice has been handed over; then the
 /// settle callback fires.
-async fn a_background_cell_is_live_work_until_its_notice_is_handed_over(engine) {
+#[tokio::test(flavor = "multi_thread")]
+async fn a_background_cell_is_live_work_until_its_notice_is_handed_over() {
     let dir = tempfile::tempdir().unwrap();
     let release = Arc::new(tokio::sync::Notify::new());
     let (settled, mut settlements) = tokio::sync::mpsc::unbounded_channel();
@@ -121,7 +118,6 @@ async fn a_background_cell_is_live_work_until_its_notice_is_handed_over(engine) 
     });
     let seen = Arc::clone(&notices);
     let provisioner = SchemeKernelProvisioner::with_options(SchemeKernelOptions {
-        engine,
         host_handlers: handlers,
         cwd: dir.path().to_path_buf(),
         cell_window: CellWindow::for_session(CellWindowConfig {
@@ -159,9 +155,7 @@ async fn a_background_cell_is_live_work_until_its_notice_is_handed_over(engine) 
         (0, (true, 1, true, None), Some(1), 0)
     );
 }
-}
 
-on_each_engine! {
 /// A read of the kernel's activity never waits for a start in flight: a
 /// session's early start (`prewarm`) takes as long as its engine's build
 /// and the session's skills, and the dock's `list_kernel_bash` and the
@@ -170,12 +164,12 @@ on_each_engine! {
 /// still in flight while both reads answer as of a kernel not running yet;
 /// let go, the start finishes and the same read lists the kernel's
 /// commands.
-async fn a_kernel_start_in_flight_never_holds_the_activity_reads(engine) {
+#[tokio::test(flavor = "multi_thread")]
+async fn a_kernel_start_in_flight_never_holds_the_activity_reads() {
     let (entered, start_entered) = std::sync::mpsc::channel::<()>();
     let (let_go, held) = std::sync::mpsc::channel::<()>();
     let held = Mutex::new(held);
     let provisioner = SchemeKernelProvisioner::with_options(SchemeKernelOptions {
-        engine,
         cwd: "/".into(),
         skill_sources: Some(Arc::new(move || {
             let _ = entered.send(());
@@ -222,5 +216,4 @@ async fn a_kernel_start_in_flight_never_holds_the_activity_reads(engine) {
             Ok(json!({"activities": []})),
         )
     );
-}
 }

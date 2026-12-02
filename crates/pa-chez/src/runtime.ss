@@ -234,4 +234,14 @@
               (collect-major))))
       (set! over-cap? (heap-over-cap?))))
 
+  ;; What the compiler does for every sandbox's code, set here on the base thread that every
+  ;; thread activated later copies its parameters from. A session's engine compiles its whole
+  ;; prelude and kernel (about 250 kB of Scheme) before its first cell, so compile time is on
+  ;; a session's start. Neither setting changes what code does: inspector information (free
+  ;; variable names and source for `inspect`, which nothing here reads) and type recovery (a
+  ;; pass that drops type checks it proves redundant) make up about a quarter of that compile.
+  ;; A cell cannot set either: the compiler's parameters are closed to it.
+  (generate-inspector-information #f)
+  (enable-type-recovery #f)
+
   (vector make-sandbox run-cell clear-sandbox))

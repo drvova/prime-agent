@@ -3,7 +3,8 @@
 //!
 //! The child leads its own session, so stopping it reaches every process it
 //! started. One task writes frames, one reads them and hands each reply to
-//! the request waiting for it, and one drains stderr. A request that is
+//! the request waiting for it (and each notification to the connection's
+//! listener), and one drains stderr. A request that is
 //! dropped while it waits (its cell was stopped, or it timed out) leaves the
 //! connection whole: its late reply is discarded and the server is told the
 //! request was cancelled.
@@ -22,7 +23,8 @@ use serde_json::{json, Map, Value};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot, watch};
 
-use super::{credentials, reply_outcome, server_request_answer, Failure, FailureKind};
+use super::credentials::Launch;
+use super::{reply_outcome, server_request_answer, Failure, FailureKind, OnNotice};
 use crate::platform;
 
 /// Bytes of a starting server's stderr that are kept for a startup failure.
@@ -97,13 +99,18 @@ impl Drop for InFlight<'_> {
 }
 
 impl StdioTransport {
-    /// Start the server `config` describes. Must be called from within a
-    /// tokio runtime.
+    /// Start the server `config` describes, as `launch` says. Must be called
+    /// from within a tokio runtime: the one its tasks and child run on.
     ///
     /// # Errors
     ///
     /// The configuration is malformed, or the command could not be started.
-    pub(super) fn start(server: &str, config: &Map<String, Value>) -> Result<Self, Failure> {
+    pub(super) fn start(
+        server: &str,
+        config: &Map<String, Value>,
+        launch: &Launch,
+        on_notice: OnNotice,
+    ) -> Result<Self, Failure> {
         let invalid = |reason: String| Failure::new(FailureKind::Invalid, reason);
         let program = config
             .get("command")
@@ -127,7 +134,7 @@ impl StdioTransport {
                     invalid(format!("MCP server '{server}' cwd must be a string"))
                 })?),
             };
-        let (env, added) = credentials::stdio_env(config)?;
+        let added = &launch.added;
         let mut private: Vec<String> = added
             .iter()
             .map(String::as_str)
@@ -139,16 +146,18 @@ impl StdioTransport {
             .collect();
         // Longest first, so a value that contains another is redacted whole.
         private.sort_by_key(|value| std::cmp::Reverse(value.len()));
+        // A shared server starts on no session's thread: everything it gets
+        // from the session that opened it is in `launch`.
         let mut command = pa_types::session_scope::tokio_command(program);
         command
             .args(&arguments)
             .env_clear()
-            .envs(env)
+            .envs(&launch.env)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        if let Some(cwd) = cwd {
+        if let Some(cwd) = cwd.map(std::path::Path::new).or(launch.cwd.as_deref()) {
             command.current_dir(cwd);
         }
         #[cfg(unix)]
@@ -203,6 +212,8 @@ impl StdioTransport {
                 if let Some(answer) = server_request_answer(&message) {
                     // The writer has ended only when the server has.
                     let _ = answers.send(Some(answer.to_string()));
+                } else if message.get("id").is_none_or(Value::is_null) {
+                    on_notice(&message);
                 } else if let Some(waiter) =
                     message.get("id").and_then(Value::as_u64).and_then(|id| {
                         routed

@@ -1,12 +1,14 @@
 //! What a server's configuration resolves to before it is opened: the stored
-//! credential bound to its endpoint, and a stdio server's environment.
+//! credential bound to its endpoint, and how a stdio server is started (its
+//! environment and working directory, read from the session's scope).
 //!
 //! Credentials live in the agent directory's `auth.json`, written by the
 //! host's login and refresh; this side only reads them.
 
-use std::collections::HashMap;
-use std::path::Path;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
+use serde::Serialize;
 use serde_json::{Map, Value};
 
 use super::{Failure, FailureKind};
@@ -24,7 +26,7 @@ const INHERITED_ENV: [&str; 7] = [
 ];
 
 /// A server's configuration as the host resolved it, with the credential it
-/// is opened with. A connection is reused only while both are unchanged.
+/// is opened with. A connection is reused only while all of it is unchanged.
 #[derive(Clone, PartialEq)]
 pub(super) struct Settings {
     /// The `mcp.config` reply.
@@ -32,6 +34,24 @@ pub(super) struct Settings {
     /// The bearer token an HTTP server is sent, when it has one: a rotated
     /// token reopens the connection.
     pub(super) bearer: Option<String>,
+    /// How a stdio server is started; `None` for an HTTP server.
+    pub(super) launch: Option<Launch>,
+}
+
+/// What a stdio server is started with beyond its configuration, resolved
+/// from the session's scope: its whole environment, and the directory it
+/// runs in when the configuration names none. Sessions share one server
+/// only when these are equal too.
+#[derive(Clone, PartialEq, Serialize)]
+pub(super) struct Launch {
+    pub(super) env: BTreeMap<String, String>,
+    /// The values the configuration added to the inherited ones: the secrets
+    /// a diagnostic must not show.
+    #[serde(skip)]
+    pub(super) added: Vec<String>,
+    /// The session's working directory, when the configuration names no
+    /// `cwd` and the session has one.
+    pub(super) cwd: Option<PathBuf>,
 }
 
 /// The failure of a connection that has no usable credentials.
@@ -75,18 +95,23 @@ pub(super) fn stored_key(value: &str) -> String {
         .map_or_else(|| value.to_string(), |resolved| resolved.trim().to_string())
 }
 
-/// A stdio server's whole environment, and the values its configuration
-/// added to the inherited ones (the secrets a diagnostic must not show).
+/// How the current session starts the stdio server `config` describes.
 ///
 /// # Errors
 ///
-/// The configuration's `env` is malformed, or names a variable this process
+/// The configuration's `env` is malformed, or names a variable the session
 /// does not have.
-pub(super) fn stdio_env(
-    config: &Map<String, Value>,
-) -> Result<(HashMap<String, String>, Vec<String>), Failure> {
+pub(super) fn launch(config: &Map<String, Value>) -> Result<Launch, Failure> {
     let invalid = |reason: &str| Failure::new(FailureKind::Invalid, reason.to_string());
-    let mut env: HashMap<String, String> = INHERITED_ENV
+    // As a command started in the session's scope: its directory when it is
+    // one, unless the configuration names the server's own.
+    let cwd = match config.get("cwd") {
+        None | Some(Value::Null) => pa_types::session_scope::current()
+            .map(|scope| scope.cwd().to_path_buf())
+            .filter(|cwd| cwd.is_dir()),
+        Some(_) => None,
+    };
+    let mut env: BTreeMap<String, String> = INHERITED_ENV
         .iter()
         .filter_map(|name| {
             Some((
@@ -96,7 +121,13 @@ pub(super) fn stdio_env(
         })
         .collect();
     let declared = match config.get("env") {
-        None | Some(Value::Null) => return Ok((env, Vec::new())),
+        None | Some(Value::Null) => {
+            return Ok(Launch {
+                env,
+                added: Vec::new(),
+                cwd,
+            });
+        }
         Some(Value::Object(declared)) => declared,
         Some(Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Array(_)) => {
             return Err(invalid("the MCP stdio env must be an object"));
@@ -131,5 +162,5 @@ pub(super) fn stdio_env(
         added.push(resolved.clone());
         env.insert(name.clone(), resolved);
     }
-    Ok((env, added))
+    Ok(Launch { env, added, cwd })
 }

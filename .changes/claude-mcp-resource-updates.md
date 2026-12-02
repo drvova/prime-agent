@@ -1,0 +1,1 @@
+- MCP resources can be subscribed to (`mcp-list #:kind "resources" #:uri ... #:subscribe #t`): when the server reports a change, the next cell tells the agent, and a server whose tool list changes has its functions refreshed.

@@ -121,6 +121,10 @@ pub struct CompactionSettings {
     pub agent_callable: Option<bool>,
     /// What replaces the compacted turns; unset means `summary`.
     pub strategy: Option<CompactionStrategySetting>,
+    /// Percentage of the automatic compaction point at which the summary starts in the
+    /// background; unset (or invalid) leaves background compaction off.
+    #[serde(default, deserialize_with = "deserialize_threshold_percent")]
+    pub background_percent: Option<f64>,
 }
 
 /// `compaction.strategy`: what stands in for the turns a compaction removes.
@@ -534,11 +538,11 @@ pub struct Settings {
     /// the database; kept for one release as the way back). Read once when
     /// the process starts. Only global settings select it.
     pub transcript_store: Option<String>,
-    /// The engine a session's Scheme kernel runs on: `"steel"` (the default)
-    /// or `"chez"` (embedded Chez Scheme). Read as each session starts, so a
-    /// change applies to the sessions started after it. A value this build
-    /// does not know, or `"chez"` in a build without Chez, runs on Steel and
-    /// says so once in the process's log. Only global settings select it.
+    /// The engine an earlier release's Scheme kernel ran on (`"chez"` or
+    /// `"steel"`). The kernel runs on Chez whatever it says: the key still
+    /// loads, so a settings file that names it keeps working, and the
+    /// process's log says once, as a session starts, that it is ignored.
+    /// Only global settings are read for it.
     pub kernel_backend: Option<String>,
     /// The daemon an earlier release started (`"supervisor"`: the old
     /// daemon). This release starts the runtime daemon whatever it says: the

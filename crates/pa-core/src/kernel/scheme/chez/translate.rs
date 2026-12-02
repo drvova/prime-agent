@@ -11,7 +11,7 @@
 //! - a `define` or `lambda` with keyword or optional parameters becomes a
 //!   lambda over a rest list, as Steel's expander lowers it
 //!   (`expand_keyword_and_default_arguments` in
-//!   vendor/steel-core/src/parser/expand_visitor.rs): the plain parameters
+//!   steel-core 0.8.3 `src/parser/expand_visitor.rs`): the plain parameters
 //!   before the first keyword or default stay, the rest list is checked
 //!   against the declared counts (`%plist-validate-args`, failing with
 //!   `Optional args - arity mismatch: <name>`), and each later parameter is

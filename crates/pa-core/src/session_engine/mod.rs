@@ -82,6 +82,7 @@ pub mod wire_events;
 
 mod admission;
 mod compaction_arms;
+pub mod compaction_background;
 mod compaction_stub;
 pub use compaction_arms::CompactionAbortArm;
 mod loop_guard;
@@ -220,6 +221,9 @@ pub struct AgentSession {
     /// The controller of the compaction running under the session's own
     /// signal ([`AgentSession::abort_compaction`]).
     compaction_abort: std::sync::Mutex<Option<Arc<pa_agent::abort::AbortController>>>,
+    /// The summary running or prepared ahead of the compaction threshold
+    /// (`compaction_background`); dropping it aborts the run.
+    background_compaction: std::sync::Mutex<Option<compaction_background::BackgroundCompaction>>,
     /// The retry abort of the prompt running under the auto-retry
     /// ([`AgentSession::abort_retry`]); each prompt starts a fresh one.
     retry_abort: std::sync::Mutex<pa_agent::abort::AbortController>,
@@ -329,6 +333,7 @@ impl AgentSession {
             refinements_in_flight: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             refinement_cancel: std::sync::Mutex::default(),
             compaction_abort: std::sync::Mutex::new(None),
+            background_compaction: std::sync::Mutex::new(None),
             retry_abort: std::sync::Mutex::default(),
             usage_store,
             billing,

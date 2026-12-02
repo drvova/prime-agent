@@ -330,6 +330,8 @@ struct ActiveRun {
     /// Compactions inside the run that stood a stub in for the removed turns
     /// (`compaction.strategy: "stub"`).
     stub_compaction_count: u64,
+    /// Background compactions inside the run (`compaction.backgroundPercent`).
+    background_compactions: BackgroundCompactionCounts,
     /// Per-tool aggregates, keyed by the fixed tool category (built-in
     /// tools by name, every MCP and custom tool folded into `mcp` /
     /// `custom`: no raw tool names leave the machine).
@@ -396,8 +398,6 @@ struct CounterValues {
     kernel_bootstrap_cold_count: u64,
     kernel_bootstrap_failed_count: u64,
     kernel_bootstrap_max_ms: u64,
-    /// The engine the last kernel boot was on.
-    kernel_backend: Option<&'static str>,
     rlm_child_usage_count: u64,
     rlm_child_input_tokens: u64,
     rlm_child_output_tokens: u64,
@@ -1098,7 +1098,9 @@ impl SessionCounters {
     }
 
     /// One kernel MCP tool call, by the form that made it and whether the server's result
-    /// transforms reshaped its result (counts only: never a server, a tool or arguments).
+    /// transforms reshaped its result, one subscribed resource update queued for the model, or
+    /// one join of a stdio server another session already runs (counts only: never a server, a
+    /// tool, a resource or arguments).
     pub(crate) fn note_mcp_call(
         &self,
         form: crate::kernel::mcp_calls::McpCallForm,
@@ -1111,6 +1113,8 @@ impl SessionCounters {
                 match form {
                     McpCallForm::Namespace => "mcp_namespace_call_count",
                     McpCallForm::McpCall => "mcp_call_count",
+                    McpCallForm::ResourceUpdate => "mcp_resource_update_count",
+                    McpCallForm::SharedJoin => "mcp_shared_join_count",
                 },
                 1,
             );
@@ -1196,17 +1200,9 @@ impl SessionCounters {
         self.with(|values| values.mcp_connector_use_count += 1);
     }
 
-    /// One kernel boot: cold or revived, its outcome, its duration, and the
-    /// engine it booted (`SchemeEngine::name`).
-    pub fn note_kernel_bootstrap(
-        &self,
-        cold: bool,
-        succeeded: bool,
-        duration_ms: u64,
-        backend: &'static str,
-    ) {
+    /// One kernel boot: cold or revived, its outcome, and its duration.
+    pub fn note_kernel_bootstrap(&self, cold: bool, succeeded: bool, duration_ms: u64) {
         self.with(|values| {
-            values.kernel_backend = Some(backend);
             values.kernel_bootstrap_count += 1;
             values.kernel_bootstrap_cold_count += u64::from(cold);
             values.kernel_bootstrap_failed_count += u64::from(!succeeded);
@@ -1271,13 +1267,6 @@ impl SessionCounters {
         if savings_usd.is_finite() {
             self.with(|values| values.cache_savings_usd += savings_usd);
         }
-    }
-
-    /// The engine the session's last kernel boot was on, if one booted.
-    fn kernel_backend(&self) -> Option<&'static str> {
-        let mut backend = None;
-        self.with(|values| backend = values.kernel_backend);
-        backend
     }
 
     pub(super) fn write_into(&self, properties: &mut Properties) {
@@ -1472,7 +1461,46 @@ pub async fn install_session_telemetry(
     })
 }
 
+/// A run's background compactions: summaries started ahead of the threshold,
+/// adopted by the compaction that came due, and thrown away.
+#[derive(Debug, Default)]
+struct BackgroundCompactionCounts {
+    started: u64,
+    used: u64,
+    discarded: u64,
+}
+
 impl SessionTelemetry {
+    /// A background compaction started, was adopted by the compaction that came
+    /// due, or was discarded (`super::compaction_background`); counts toward the
+    /// active run like [`Self::note_compaction`].
+    ///
+    /// # Panics
+    ///
+    /// Panics if the telemetry state mutex is poisoned.
+    pub fn note_background_compaction(
+        &self,
+        event: super::compaction_background::BackgroundCompactionEvent,
+    ) {
+        let mut state = self.state.lock().expect("telemetry state poisoned");
+        if !state.recording {
+            sever_off_period_run(&mut state);
+            return;
+        }
+        if let Some(run) = state.active_run.as_mut() {
+            let counts = &mut run.background_compactions;
+            match event {
+                super::compaction_background::BackgroundCompactionEvent::Started => {
+                    counts.started += 1;
+                }
+                super::compaction_background::BackgroundCompactionEvent::Used => counts.used += 1,
+                super::compaction_background::BackgroundCompactionEvent::Discarded => {
+                    counts.discarded += 1;
+                }
+            }
+        }
+    }
+
     /// A compaction completed (feed from the compaction seams; TS
     /// `compaction_end` handling). Counts toward the active run when one
     /// exists, exactly like the TS subscriber — compactions outside a run
@@ -1917,13 +1945,6 @@ impl SessionTelemetry {
             self.client
                 .track("agent session boot admission", boot_properties);
         }
-        // A session whose kernel never booted sends no backend event.
-        if let Some(backend) = self.counters.kernel_backend() {
-            let mut backend_properties = self.session_properties();
-            backend_properties.set("kernel_backend", Value::from(backend));
-            self.client
-                .track("agent kernel backend", backend_properties);
-        }
         // A process whose turns never re-opened an idle provider connection sends no re-warm
         // event (counts only: never an origin).
         let rewarm = pa_ai::utils::prewarm::take_rewarm_stats();
@@ -2211,6 +2232,7 @@ fn handle_event(
                 error_category_counts: std::collections::BTreeMap::new(),
                 compaction_duration_ms: 0,
                 stub_compaction_count: 0,
+                background_compactions: BackgroundCompactionCounts::default(),
                 tool_summary: HashMap::new(),
                 loop_guard: LoopGuardCounts::default(),
                 cache_prefix_breaks: 0,
@@ -2449,6 +2471,18 @@ fn finalize_run_locked(client: &TelemetryClient, execution_mode: &str, state: &m
     properties.set(
         "stub_compaction_count",
         Value::from(run.stub_compaction_count),
+    );
+    properties.set(
+        "background_compaction_started_count",
+        Value::from(run.background_compactions.started),
+    );
+    properties.set(
+        "background_compaction_used_count",
+        Value::from(run.background_compactions.used),
+    );
+    properties.set(
+        "background_compaction_discarded_count",
+        Value::from(run.background_compactions.discarded),
     );
     properties.set("retry_count", Value::from(run.retry_count));
     properties.set("loop_guard_trip_count", Value::from(run.loop_guard.trips));

@@ -1,6 +1,6 @@
 # prime-agent harness
 
-The prime-agent harness has one tool: `eval`, a persistent Scheme kernel (Steel, mostly R5RS) inside the agent. All other tools are "programmatic tools": Scheme functions called from an `eval` cell. Every call blocks its cell until it returns; there is no `await`, and there are no Python packages.
+The prime-agent harness has one tool: `eval`, a persistent Scheme kernel (Steel's dialect, mostly R5RS) inside the agent. All other tools are "programmatic tools": Scheme functions called from an `eval` cell. Every call blocks its cell until it returns; there is no `await`, and there are no Python packages.
 
 The harness often sends messages to the agent. These are user messages starting with `[<kind>(: <qualifier>)( <address>)]` followed by a newline and then the content. They are not user-generated.
 

@@ -853,6 +853,7 @@ mod connection_view_tests {
                 startup_timeout_ms: None,
                 call_timeout_ms: None,
                 result_transforms: None,
+                shared: None,
             },
         );
         user_servers.insert(

@@ -226,10 +226,6 @@ pub const TOOL_CATEGORIES: &[&str] = &[
 /// credentials (`agent session ended` `auth_strategy`).
 pub const AUTH_STRATEGIES: &[&str] = &["api_key", "token_exchange", "oauth", "unknown"];
 
-/// The engine a session's Scheme kernel ran on (`agent kernel backend`
-/// `kernel_backend`; pa-core `SchemeEngine::name`).
-pub const KERNEL_BACKENDS: &[&str] = &["steel", "chez", "unknown"];
-
 pub const TERMINAL_OUTCOMES: &[&str] = &[
     "success",
     "error",
@@ -616,6 +612,11 @@ const AGENT_RUN_COMPLETED: EventRule = EventRule {
         ("compaction_count", optional(count())),
         // Compactions that stood a stub in for the removed turns, with no model call.
         ("stub_compaction_count", optional(count())),
+        // Summaries started in the background ahead of the threshold
+        // (`compaction.backgroundPercent`), adopted by the compaction that came due, or discarded.
+        ("background_compaction_started_count", optional(count())),
+        ("background_compaction_used_count", optional(count())),
+        ("background_compaction_discarded_count", optional(count())),
         ("retry_count", optional(count())),
         // The stream loop guard: model calls cut for repeating themselves,
         // retries after such a cut, and repeated-tool-call nudges.
@@ -1736,21 +1737,6 @@ const AGENT_WEB_SEARCH_ENGINES: EventRule = EventRule {
     ],
 };
 
-/// The engine one session's Scheme kernel booted on (v2, the `kernelBackend` setting's
-/// adoption), emitted at session close beside `agent session ended` (which sits at the
-/// 128-key cap) when the session's kernel booted: the engine of its last boot.
-const AGENT_KERNEL_BACKEND: EventRule = EventRule {
-    name: "agent kernel backend",
-    since: 2,
-    properties: &[
-        ("session_id", required(uuid())),
-        (
-            "kernel_backend",
-            required(enum_rule(KERNEL_BACKENDS, "unknown")),
-        ),
-    ],
-};
-
 /// Session-boot admission for one session's process (v2), emitted at session close beside
 /// `agent session ended` (which sits at the 128-key cap) when a session boot (a subagent's
 /// worker spawn or a kernel start) waited for the daemon-wide boot budget or finished under
@@ -2027,7 +2013,6 @@ pub fn catalog() -> Vec<&'static EventRule> {
         &AGENT_PROVIDER_ADMISSION,
         &AGENT_WEB_SEARCH_ENGINES,
         &AGENT_SESSION_BOOT_ADMISSION,
-        &AGENT_KERNEL_BACKEND,
         &AGENT_CONNECTION_REWARM,
         &AGENT_QUOTA_FALLBACK,
         &AGENT_ENDPOINT_DISCOVERY,

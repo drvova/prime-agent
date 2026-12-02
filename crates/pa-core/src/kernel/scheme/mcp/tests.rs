@@ -5,11 +5,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{json, Value};
-use steel::steel_vm::engine::Engine;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
-use crate::kernel::scheme::engine::on_each_engine;
 use crate::kernel::scheme::SchemeKernelProvisioner;
 use crate::kernel::shared::{host_handler, HostRequestHandlers, HostRequestPayload};
 #[cfg(unix)]
@@ -121,13 +119,13 @@ async fn exited(pid: &Value) -> bool {
 }
 
 #[cfg(unix)]
-on_each_engine! {
-async fn a_stdio_server_is_opened_once_and_its_tools_resources_and_prompts_answer(engine) {
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stdio_server_is_opened_once_and_its_tools_resources_and_prompts_answer() {
     let fixture = StdioFixture::new();
     let handlers = configured(json!({
         "files": fixture.config("files", &json!({"disabledTools": ["secret"]}), &[]),
     }));
-    let kernel = SchemeKernelProvisioner::new_on(engine, handlers, "/")
+    let kernel = SchemeKernelProvisioner::new(handlers, "/")
         .ensure(None, None)
         .await
         .unwrap();
@@ -205,14 +203,13 @@ async fn a_stdio_server_is_opened_once_and_its_tools_resources_and_prompts_answe
         )
     );
 }
-}
 
 #[cfg(unix)]
-on_each_engine! {
 /// Each deprecated `mcp-*` name answers what its `mcp-list` kind answers and
 /// tells its notice once; `mcp-list` refuses an option its kind does not take
 /// before any server or host hears of it.
-async fn the_old_names_answer_as_mcp_list_and_a_kind_refuses_an_option_it_does_not_take(engine) {
+#[tokio::test(flavor = "multi_thread")]
+async fn the_old_names_answer_as_mcp_list_and_a_kind_refuses_an_option_it_does_not_take() {
     let fixture = StdioFixture::new();
     let mut handlers = configured(json!({ "files": fixture.config("files", &json!({}), &[]) }));
     for (request_type, reply) in [
@@ -233,7 +230,7 @@ async fn the_old_names_answer_as_mcp_list_and_a_kind_refuses_an_option_it_does_n
             }),
         );
     }
-    let kernel = SchemeKernelProvisioner::new_on(engine, handlers, "/")
+    let kernel = SchemeKernelProvisioner::new(handlers, "/")
         .ensure(None, None)
         .await
         .unwrap();
@@ -282,7 +279,9 @@ async fn the_old_names_answer_as_mcp_list_and_a_kind_refuses_an_option_it_does_n
             told("mcp-prompts", r#"(mcp-list server #:kind "prompts")"#),
             told("mcp-status", r#"(mcp-list [servers] #:kind "connections")"#),
             told("mcp-plugins", r#"(mcp-list #:kind "catalog")"#),
-            refused(r#"#:tool does not apply to #:kind "resources", which takes #:uri"#),
+            refused(
+                r#"#:tool does not apply to #:kind "resources", which takes #:uri #:subscribe #:remove"#
+            ),
             refused(r#"#:uri does not apply to #:kind "templates", which takes no options"#),
             refused(r#"#:kind "catalog" takes no server"#),
             refused(r#"#:kind "prompts" needs a server"#),
@@ -292,17 +291,16 @@ async fn the_old_names_answer_as_mcp_list_and_a_kind_refuses_an_option_it_does_n
         ]
     );
 }
-}
 
 #[cfg(unix)]
-on_each_engine! {
-async fn a_tool_error_a_server_error_and_a_refused_call_raise(engine) {
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tool_error_a_server_error_and_a_refused_call_raise() {
     let fixture = StdioFixture::new();
     let handlers = configured(json!({
         "files": fixture.config("files", &json!({"disabledTools": ["secret"]}), &[]),
         "off": fixture.config("off", &json!({"enabled": false}), &[]),
     }));
-    let kernel = SchemeKernelProvisioner::new_on(engine, handlers, "/")
+    let kernel = SchemeKernelProvisioner::new(handlers, "/")
         .ensure(None, None)
         .await
         .unwrap();
@@ -334,17 +332,16 @@ async fn a_tool_error_a_server_error_and_a_refused_call_raise(engine) {
         .to_vec()
     );
 }
-}
 
 #[cfg(unix)]
-on_each_engine! {
 /// `echo` lists its properties and nothing else, so an argument outside them
 /// is refused before the server hears of the call; `pid` publishes no
 /// schema, so its arguments are the server's to judge.
-async fn an_argument_a_tools_schema_does_not_declare_is_refused_before_the_call_is_sent(engine) {
+#[tokio::test(flavor = "multi_thread")]
+async fn an_argument_a_tools_schema_does_not_declare_is_refused_before_the_call_is_sent() {
     let fixture = StdioFixture::new();
     let handlers = configured(json!({"files": fixture.config("files", &json!({}), &[])}));
-    let kernel = SchemeKernelProvisioner::new_on(engine, handlers, "/")
+    let kernel = SchemeKernelProvisioner::new(handlers, "/")
         .ensure(None, None)
         .await
         .unwrap();
@@ -375,20 +372,19 @@ async fn an_argument_a_tools_schema_does_not_declare_is_refused_before_the_call_
         )
     );
 }
-}
 
 #[cfg(unix)]
-on_each_engine! {
 /// A server's namespace: defined once a connection lists its tools, it calls
 /// them as `mcp-call` does and refuses an option the schema does not declare
 /// before anything is sent; the catalog keeps it for the next kernel, which
 /// calls it before opening the server; and a server the host no longer
 /// declares has its functions retired on `mcp-reload`.
-async fn a_servers_tools_are_functions_kept_across_kernels_and_retired_when_it_goes(engine) {
+#[tokio::test(flavor = "multi_thread")]
+async fn a_servers_tools_are_functions_kept_across_kernels_and_retired_when_it_goes() {
     let fixture = StdioFixture::new();
     let agent_dir = tempfile::tempdir().unwrap();
     let config = fixture.config("files", &json!({}), &[]);
-    let kernel = SchemeKernelProvisioner::new_on(engine, configured(json!({"files": config})), "/")
+    let kernel = SchemeKernelProvisioner::new(configured(json!({"files": config})), "/")
         .with_agent_dir(agent_dir.path())
         .ensure(None, None)
         .await
@@ -418,20 +414,24 @@ async fn a_servers_tools_are_functions_kept_across_kernels_and_retired_when_it_g
     })
     .await
     .expect("the catalog keeps the server");
-    let kept = SchemeKernelProvisioner::new_on(engine, configured(json!({"files": config})), "/")
+    let kept = SchemeKernelProvisioner::new(configured(json!({"files": config})), "/")
         .with_agent_dir(agent_dir.path())
         .ensure(None, None)
         .await
         .unwrap();
     let second = values(kept.as_ref(), &[r#"(files/echo #:message "again")"#]).await;
-    let gone = SchemeKernelProvisioner::new_on(engine, configured(json!({})), "/")
+    let gone = SchemeKernelProvisioner::new(configured(json!({})), "/")
         .with_agent_dir(agent_dir.path())
         .ensure(None, None)
         .await
         .unwrap();
     let retired = values(
         gone.as_ref(),
-        &["(procedure? files/echo)", "(mcp-reload)", r#"(files/echo #:message "x")"#],
+        &[
+            "(procedure? files/echo)",
+            "(mcp-reload)",
+            r#"(files/echo #:message "x")"#,
+        ],
     )
     .await;
     assert_eq!(
@@ -462,51 +462,60 @@ async fn a_servers_tools_are_functions_kept_across_kernels_and_retired_when_it_g
         )
     );
 }
-}
 
 /// What the cell that opens the fixture's `files` server prints at its end.
 #[cfg(unix)]
 const MOUNTED: &str = "[mcp] files is mounted: call its tools as functions from the next cell: (files/echo #:message), (files/pid), (files/fail), (files/hang), (files/shape), (files/ask), (files/secret)\n";
 
 #[cfg(unix)]
-on_each_engine! {
 /// The cell that opens a server ends by naming the functions its tools became, once: a later
 /// cell, and a kernel that starts with the server in the catalog, print nothing.
-async fn the_cell_that_mounts_a_server_names_its_functions_once(engine) {
+#[tokio::test(flavor = "multi_thread")]
+async fn the_cell_that_mounts_a_server_names_its_functions_once() {
     let fixture = StdioFixture::new();
     let agent_dir = tempfile::tempdir().unwrap();
     let config = fixture.config("files", &json!({}), &[]);
     let mut printed = Vec::new();
     for _ in 0..2 {
-        let kernel =
-            SchemeKernelProvisioner::new_on(engine, configured(json!({"files": config})), "/")
-                .with_agent_dir(agent_dir.path())
-                .ensure(None, None)
-                .await
-                .unwrap();
-        for cell in [r#"(mcp-call "files" "echo" (hash 'message "a"))"#, r#"(files/echo #:message "b")"#] {
+        let kernel = SchemeKernelProvisioner::new(configured(json!({"files": config})), "/")
+            .with_agent_dir(agent_dir.path())
+            .ensure(None, None)
+            .await
+            .unwrap();
+        for cell in [
+            r#"(mcp-call "files" "echo" (hash 'message "a"))"#,
+            r#"(files/echo #:message "b")"#,
+        ] {
             printed.push(kernel.execute(cell, NO_OPTIONS).await.unwrap().stdout);
         }
         tokio::time::timeout(Duration::from_secs(10), async {
-            while !crate::kernel::scheme::mcp::catalog::read(agent_dir.path()).contains_key("files") {
+            while !crate::kernel::scheme::mcp::catalog::read(agent_dir.path()).contains_key("files")
+            {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
         })
         .await
         .expect("the catalog keeps the server");
     }
-    assert_eq!(printed, vec![MOUNTED.to_string(), String::new(), String::new(), String::new()]);
-}
+    assert_eq!(
+        printed,
+        vec![
+            MOUNTED.to_string(),
+            String::new(),
+            String::new(),
+            String::new()
+        ]
+    );
 }
 
 #[cfg(unix)]
-on_each_engine! {
 /// A tool's plain-text answer rides the cell's card for the client to render as Markdown, beside
 /// the value the cell returns: a text that is JSON and a structured result do not.
-async fn a_plain_text_answer_rides_the_cells_card_and_json_does_not(engine) {
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plain_text_answer_rides_the_cells_card_and_json_does_not() {
     let fixture = StdioFixture::new();
     let handlers = configured(json!({"files": fixture.config("files", &json!({}), &[])}));
-    let kernel = SchemeKernelProvisioner::new_on(engine, handlers, "/")
+    let kernel = SchemeKernelProvisioner::new(handlers, "/")
         .ensure(None, None)
         .await
         .unwrap();
@@ -531,13 +540,126 @@ async fn a_plain_text_answer_rides_the_cells_card_and_json_does_not(engine) {
         )
     );
 }
+
+#[cfg(unix)]
+/// A subscribed resource's updates reach the next cell as one `[mcp]` line however often the
+/// server repeats them, beside a changed resource list; an update of a resource never subscribed
+/// to, and one after the subscription ended, print nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_subscribed_resources_update_is_told_once_by_the_next_cell() {
+    let fixture = StdioFixture::new();
+    let handlers = configured(json!({"files": fixture.config("files", &json!({}), &[])}));
+    let kernel = SchemeKernelProvisioner::new(handlers, "/")
+        .ensure(None, None)
+        .await
+        .unwrap();
+    let mut printed = Vec::new();
+    for cell in [
+        r#"(hash-ref (car (hash-ref (mcp-list "files" #:kind "resources" #:uri "memo://one" #:subscribe #t) 'contents)) 'text)"#,
+        r#"(files/echo #:message "touch")"#,
+        "(+ 1 1)",
+        r#"(mcp-list "files" #:kind "resources" #:uri "memo://one" #:subscribe #t #:remove #t)"#,
+        r#"(files/echo #:message "touch")"#,
+    ] {
+        let result = kernel.execute(cell, NO_OPTIONS).await.unwrap();
+        printed.push((
+            result.stdout,
+            result.result,
+            result.error.map(|error| error.evalue),
+        ));
+    }
+    let listed = "[mcp] files: its resource list changed; (mcp-list \"files\" #:kind \"resources\") lists it\n";
+    let touched = Some("\"touch\"".to_string());
+    assert_eq!(
+        (printed, fixture.log("files")),
+        (
+            vec![
+                (
+                    MOUNTED.to_string(),
+                    Some("\"the first memo\"".to_string()),
+                    None,
+                ),
+                (
+                    format!(
+                        "[mcp] files: resource memo://one changed; read it again with (mcp-list \"files\" #:kind \"resources\" #:uri \"memo://one\")\n{listed}"
+                    ),
+                    touched.clone(),
+                    None,
+                ),
+                (String::new(), Some("2".to_string()), None),
+                (String::new(), None, None),
+                (listed.to_string(), touched, None),
+            ],
+            [
+                "initialize",
+                "initialized",
+                "tools/list",
+                "tools/list",
+                "resources/subscribe",
+                "resources/read",
+                "call echo",
+                "resources/unsubscribe",
+                "call echo",
+            ]
+            .map(str::to_string)
+            .to_vec(),
+        )
+    );
 }
 
 #[cfg(unix)]
-on_each_engine! {
+/// A server that says its tools changed is listed again once, and its namespace follows: the
+/// change is told once and the new tool's function is defined.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_changed_tool_list_is_listed_again_and_its_namespace_follows() {
+    let fixture = StdioFixture::new();
+    let handlers = configured(json!({"files": fixture.config("files", &json!({}), &[])}));
+    let kernel = SchemeKernelProvisioner::new(handlers, "/")
+        .ensure(None, None)
+        .await
+        .unwrap();
+    let mut printed = String::new();
+    let mut returned = Vec::new();
+    // The server is mounted first. The listing the change starts may end before or after the
+    // cell that heard it ends; the next cell waits for it either way, since it calls the same
+    // server.
+    for cell in [
+        r#"(string? (mcp-call "files" "pid"))"#,
+        r#"(files/echo #:message "relist")"#,
+        r#"(length (mcp-list "files"))"#,
+        "(procedure? files/added)",
+    ] {
+        let result = kernel.execute(cell, NO_OPTIONS).await.unwrap();
+        printed.push_str(&result.stdout);
+        returned.push(result.result);
+    }
+    let listings = fixture
+        .log("files")
+        .iter()
+        .filter(|line| *line == "tools/list")
+        .count();
+    assert_eq!(
+        (printed, returned, listings),
+        (
+            format!(
+                "{MOUNTED}[mcp] files changed its tools; from the next cell its functions are: (files/echo #:message), (files/pid), (files/fail), (files/hang), (files/shape), (files/ask), (files/secret), (files/added)\n"
+            ),
+            vec![
+                Some("#true".to_string()),
+                Some("\"relist\"".to_string()),
+                Some("8".to_string()),
+                Some("#true".to_string()),
+            ],
+            4,
+        )
+    );
+}
+
+#[cfg(unix)]
 /// A server's `resultTransforms` reshape what `mcp-call` returns, `#:raw #t` returns the result as
 /// the server sent it, and a transform that fails is the call's error.
-async fn a_servers_result_transforms_apply_unless_the_call_asks_for_the_raw_result(engine) {
+#[tokio::test(flavor = "multi_thread")]
+async fn a_servers_result_transforms_apply_unless_the_call_asks_for_the_raw_result() {
     let fixture = StdioFixture::new();
     let handlers = configured(json!({
         "files": fixture.config(
@@ -546,7 +668,7 @@ async fn a_servers_result_transforms_apply_unless_the_call_asks_for_the_raw_resu
             &[],
         ),
     }));
-    let kernel = SchemeKernelProvisioner::new_on(engine, handlers, "/")
+    let kernel = SchemeKernelProvisioner::new(handlers, "/")
         .ensure(None, None)
         .await
         .unwrap();
@@ -567,7 +689,6 @@ async fn a_servers_result_transforms_apply_unless_the_call_asks_for_the_raw_resu
             Err(r#"Error: Generic: mcp-call: MCP server 'files' tool 'shape': result transform {"pick": "/1"} found no value at "/1""#.to_string()),
         ]
     );
-}
 }
 
 /// A server's entry is replaced when it opens under another configuration.
@@ -595,13 +716,13 @@ fn a_changed_configuration_replaces_the_kept_tools() {
 }
 
 #[cfg(unix)]
-on_each_engine! {
-async fn a_call_the_server_never_answers_times_out_and_the_server_stays_usable(engine) {
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_the_server_never_answers_times_out_and_the_server_stays_usable() {
     let fixture = StdioFixture::new();
     let handlers = configured(json!({
         "slow": fixture.config("slow", &json!({"callTimeoutMs": 1500}), &[]),
     }));
-    let kernel = SchemeKernelProvisioner::new_on(engine, handlers, "/")
+    let kernel = SchemeKernelProvisioner::new(handlers, "/")
         .ensure(None, None)
         .await
         .unwrap();
@@ -640,14 +761,13 @@ async fn a_call_the_server_never_answers_times_out_and_the_server_stays_usable(e
         )
     );
 }
-}
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-on_each_engine! {
-async fn a_cell_stopped_mid_call_returns_at_once_and_kill_reaps_the_server(engine) {
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cell_stopped_mid_call_returns_at_once_and_kill_reaps_the_server() {
     let fixture = StdioFixture::new();
     let handlers = configured(json!({ "files": fixture.config("files", &json!({}), &[]) }));
-    let provisioner = SchemeKernelProvisioner::new_on(engine, handlers, "/");
+    let provisioner = SchemeKernelProvisioner::new(handlers, "/");
     let kernel = provisioner.ensure(None, None).await.unwrap();
     let pid = r#"(mcp-call "files" "pid")"#;
     let before = values(kernel.as_ref(), &[pid]).await;
@@ -680,16 +800,15 @@ async fn a_cell_stopped_mid_call_returns_at_once_and_kill_reaps_the_server(engin
         (ExecuteStatus::Aborted, &before, true)
     );
 }
-}
 
 #[cfg(unix)]
-on_each_engine! {
-async fn a_server_that_dies_while_starting_reports_its_redacted_stderr(engine) {
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_that_dies_while_starting_reports_its_redacted_stderr() {
     let fixture = StdioFixture::new();
     let handlers = configured(json!({
         "broken": fixture.config("broken", &json!({}), &["crash"]),
     }));
-    let kernel = SchemeKernelProvisioner::new_on(engine, handlers, "/")
+    let kernel = SchemeKernelProvisioner::new(handlers, "/")
         .ensure(None, None)
         .await
         .unwrap();
@@ -704,16 +823,15 @@ async fn a_server_that_dies_while_starting_reports_its_redacted_stderr(engine) {
         )]
     );
 }
-}
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-on_each_engine! {
-async fn a_server_that_never_finishes_starting_is_killed_at_its_startup_timeout(engine) {
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_that_never_finishes_starting_is_killed_at_its_startup_timeout() {
     let fixture = StdioFixture::new();
     let handlers = configured(json!({
         "quiet": fixture.config("quiet", &json!({"startupTimeoutMs": 3000}), &["mute"]),
     }));
-    let kernel = SchemeKernelProvisioner::new_on(engine, handlers, "/")
+    let kernel = SchemeKernelProvisioner::new(handlers, "/")
         .ensure(None, None)
         .await
         .unwrap();
@@ -732,11 +850,10 @@ async fn a_server_that_never_finishes_starting_is_killed_at_its_startup_timeout(
         )
     );
 }
-}
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-on_each_engine! {
-async fn a_login_reports_the_hosts_outcome_and_a_reload_reopens_the_server(engine) {
+#[tokio::test(flavor = "multi_thread")]
+async fn a_login_reports_the_hosts_outcome_and_a_reload_reopens_the_server() {
     let fixture = StdioFixture::new();
     let mut handlers = configured(json!({ "files": fixture.config("files", &json!({}), &[]) }));
     handlers.register(
@@ -751,7 +868,7 @@ async fn a_login_reports_the_hosts_outcome_and_a_reload_reopens_the_server(engin
             }
         }),
     );
-    let kernel = SchemeKernelProvisioner::new_on(engine, handlers, "/")
+    let kernel = SchemeKernelProvisioner::new(handlers, "/")
         .ensure(None, None)
         .await
         .unwrap();
@@ -797,11 +914,10 @@ async fn a_login_reports_the_hosts_outcome_and_a_reload_reopens_the_server(engin
         )
     );
 }
-}
 
 #[cfg(unix)]
-on_each_engine! {
-async fn the_inventory_is_the_hosts_without_secrets_and_a_search_reports_its_scope(engine) {
+#[tokio::test(flavor = "multi_thread")]
+async fn the_inventory_is_the_hosts_without_secrets_and_a_search_reports_its_scope() {
     let fixture = StdioFixture::new();
     let mut handlers = configured(json!({ "files": fixture.config("files", &json!({}), &[]) }));
     let received = Arc::new(Mutex::new(Vec::new()));
@@ -836,7 +952,7 @@ async fn the_inventory_is_the_hosts_without_secrets_and_a_search_reports_its_sco
             }),
         );
     }
-    let kernel = SchemeKernelProvisioner::new_on(engine, handlers, "/")
+    let kernel = SchemeKernelProvisioner::new(handlers, "/")
         .ensure(None, None)
         .await
         .unwrap();
@@ -902,16 +1018,15 @@ async fn the_inventory_is_the_hosts_without_secrets_and_a_search_reports_its_sco
         )
     );
 }
-}
 
 #[cfg(unix)]
-on_each_engine! {
 /// The background settle and a cell reach one connection: the listing
 /// opens the server, and the cell that follows reuses it.
-async fn the_background_listing_opens_each_server_once_and_reports_a_failing_one(engine) {
+#[tokio::test(flavor = "multi_thread")]
+async fn the_background_listing_opens_each_server_once_and_reports_a_failing_one() {
     let fixture = StdioFixture::new();
     let handlers = configured(json!({ "files": fixture.config("files", &json!({}), &[]) }));
-    let provisioner = SchemeKernelProvisioner::new_on(engine, handlers, "/");
+    let provisioner = SchemeKernelProvisioner::new(handlers, "/");
     let settled = provisioner
         .mcp_tool_listing(&["files".to_string(), "ghost".to_string()], 20_000)
         .await;
@@ -949,6 +1064,148 @@ async fn the_background_listing_opens_each_server_once_and_reports_a_failing_one
             ["initialize", "initialized", "tools/list", "tools/list"]
                 .map(str::to_string)
                 .to_vec()
+        )
+    );
+}
+
+/// The `pid` tool's answer through `kernel`.
+#[cfg(unix)]
+async fn server_pid(kernel: &dyn KernelExecutor) -> Value {
+    values(kernel, &[r#"(mcp-call "files" "pid")"#]).await[0]
+        .clone()
+        .unwrap()
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+on_each_engine! {
+/// Two sessions that resolve a stdio server alike share one server process: the second joins
+/// it (counted for adoption telemetry), killing the first's kernel leaves it serving the
+/// second, and killing the last reaps it.
+async fn two_kernels_share_one_stdio_server_until_the_last_lets_it_go(engine) {
+    let fixture = StdioFixture::new();
+    let config = fixture.config("files", &json!({}), &[]);
+    let counted = Arc::new(Mutex::new(Vec::new()));
+    let handlers = || {
+        let mut handlers = configured(json!({"files": config}));
+        let counted = Arc::clone(&counted);
+        handlers.register(
+            "mcp.called",
+            host_handler(move |payload: HostRequestPayload| {
+                counted
+                    .lock()
+                    .unwrap()
+                    .push(payload.data["via"].as_str().unwrap_or_default().to_string());
+                async { Ok(json!({})) }
+            }),
+        );
+        handlers
+    };
+    let first = SchemeKernelProvisioner::new_on(engine, handlers(), "/");
+    let second = SchemeKernelProvisioner::new_on(engine, handlers(), "/");
+    let (one, two) = (
+        first.ensure(None, None).await.unwrap(),
+        second.ensure(None, None).await.unwrap(),
+    );
+    let pids = [server_pid(one.as_ref()).await, server_pid(two.as_ref()).await];
+    first.kill().await;
+    let after = server_pid(two.as_ref()).await;
+    // The join is counted off the call's path.
+    let joins = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let joins = counted
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|via| *via == "shared-join")
+                .count();
+            if joins > 0 {
+                return joins;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the join is counted");
+    second.kill().await;
+    let reaped = exited(&pids[0]).await;
+    let started = fixture
+        .log("files")
+        .iter()
+        .filter(|line| *line == "initialize")
+        .count();
+    assert_eq!(
+        (&pids[1], &after, started, joins, reaped),
+        (&pids[0], &pids[0], 1, 1, true)
+    );
+}
+}
+
+#[cfg(unix)]
+on_each_engine! {
+/// A server resolved to another configuration, or one whose entry says `"shared": false`, gets
+/// its own process; a session resolving it as another already does joins that one.
+async fn a_server_resolved_otherwise_or_not_shared_gets_its_own_process(engine) {
+    let fixture = &StdioFixture::new();
+    let kernel = |extra: Value| async move {
+        let handlers = configured(json!({"files": fixture.config("files", &extra, &[])}));
+        let provisioner = SchemeKernelProvisioner::new_on(engine, handlers, "/");
+        let kernel = provisioner.ensure(None, None).await.unwrap();
+        (server_pid(kernel.as_ref()).await, provisioner, kernel)
+    };
+    let (shared, _first, _one) = kernel(json!({})).await;
+    let (unshared, _second, _two) = kernel(json!({"shared": false})).await;
+    let (other, _third, _three) = kernel(json!({"callTimeoutMs": 30_000})).await;
+    let (joined, _fourth, _four) = kernel(json!({})).await;
+    assert_eq!(
+        [unshared == shared, other == shared, joined == shared],
+        [false, false, true]
+    );
+}
+}
+
+#[cfg(unix)]
+on_each_engine! {
+/// A resource update a shared server sends reaches only the session subscribed to that
+/// resource, while a changed resource list reaches every session holding the server; the server
+/// is asked to subscribe once.
+async fn a_shared_servers_resource_update_reaches_only_the_subscribed_session(engine) {
+    let fixture = StdioFixture::new();
+    let config = fixture.config("files", &json!({}), &[]);
+    let open = || async {
+        SchemeKernelProvisioner::new_on(engine, configured(json!({"files": config})), "/")
+            .ensure(None, None)
+            .await
+            .unwrap()
+    };
+    let (subscribed, toucher) = (open().await, open().await);
+    let mut printed = Vec::new();
+    for (kernel, cell) in [
+        (
+            &subscribed,
+            r#"(mcp-list "files" #:kind "resources" #:uri "memo://one" #:subscribe #t)"#,
+        ),
+        (&toucher, r#"(mcp-call "files" "pid")"#),
+        (&toucher, r#"(files/echo #:message "touch")"#),
+        (&subscribed, "(+ 1 1)"),
+    ] {
+        printed.push(kernel.execute(cell, NO_OPTIONS).await.unwrap().stdout);
+    }
+    let listed = "[mcp] files: its resource list changed; (mcp-list \"files\" #:kind \"resources\") lists it\n";
+    let subscriptions = fixture
+        .log("files")
+        .iter()
+        .filter(|line| *line == "resources/subscribe")
+        .count();
+    assert_eq!(
+        (&printed[2..], subscriptions),
+        (
+            &[
+                listed.to_string(),
+                format!(
+                    "[mcp] files: resource memo://one changed; read it again with (mcp-list \"files\" #:kind \"resources\" #:uri \"memo://one\")\n{listed}"
+                ),
+            ][..],
+            1,
         )
     );
 }
@@ -1062,8 +1319,8 @@ async fn http_fixture() -> (String, Arc<Mutex<Vec<Value>>>, Arc<tokio::sync::Not
     (url, requests, cancelled)
 }
 
-on_each_engine! {
-async fn an_http_server_is_sent_the_refreshed_bearer_its_session_and_a_cancellation(engine) {
+#[tokio::test(flavor = "multi_thread")]
+async fn an_http_server_is_sent_the_refreshed_bearer_its_session_and_a_cancellation() {
     let (url, requests, cancelled) = http_fixture().await;
     let agent_dir = tempfile::tempdir().unwrap();
     let auth = agent_dir.path().join("auth.json");
@@ -1078,7 +1335,10 @@ async fn an_http_server_is_sent_the_refreshed_bearer_its_session_and_a_cancellat
             "url": url,
             "oauth": true,
             "headers": {"X-Api-Key": "k-1", "Authorization": "Bearer configured"},
-            "callTimeoutMs": 2000,
+            // The `hang` call ends at this budget, which every request shares:
+            // `initialize` too, which a loaded or emulated runner can take
+            // seconds to answer.
+            "callTimeoutMs": 10_000,
         },
     }));
     let fresh = credential("fresh", 4_102_444_800_000);
@@ -1089,7 +1349,7 @@ async fn an_http_server_is_sent_the_refreshed_bearer_its_session_and_a_cancellat
             async move { Ok(json!({ "refreshed": written.is_ok() })) }
         }),
     );
-    let provisioner = SchemeKernelProvisioner::new_on(engine, handlers, "/").with_agent_dir(agent_dir.path());
+    let provisioner = SchemeKernelProvisioner::new(handlers, "/").with_agent_dir(agent_dir.path());
     let kernel = provisioner.ensure(None, None).await.unwrap();
     let returned = values(
         kernel.as_ref(),
@@ -1113,7 +1373,7 @@ async fn an_http_server_is_sent_the_refreshed_bearer_its_session_and_a_cancellat
                 Ok(json!("over http")),
                 Err(
                     "Error: Generic: mcp-call: MCP server 'web' did not answer tools/call \
-                     within 2000 ms"
+                     within 10000 ms"
                         .to_string()
                 ),
             ],
@@ -1131,12 +1391,11 @@ async fn an_http_server_is_sent_the_refreshed_bearer_its_session_and_a_cancellat
         )
     );
 }
-}
 
-on_each_engine! {
 /// A credential is sent only to the endpoint it was stored for, and a server
 /// that needs one and has none is not contacted at all.
-async fn a_server_without_a_credential_bound_to_its_endpoint_is_not_contacted(engine) {
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_without_a_credential_bound_to_its_endpoint_is_not_contacted() {
     let (url, requests, _cancelled) = http_fixture().await;
     let agent_dir = tempfile::tempdir().unwrap();
     std::fs::write(
@@ -1152,7 +1411,7 @@ async fn a_server_without_a_credential_bound_to_its_endpoint_is_not_contacted(en
         "moved": {"type": "http", "url": url, "oauth": true},
         "pasted": {"type": "http", "url": url, "credentialSource": "static-token"},
     }));
-    let kernel = SchemeKernelProvisioner::new_on(engine, handlers, "/")
+    let kernel = SchemeKernelProvisioner::new(handlers, "/")
         .with_agent_dir(agent_dir.path())
         .ensure(None, None)
         .await
@@ -1177,18 +1436,17 @@ async fn a_server_without_a_credential_bound_to_its_endpoint_is_not_contacted(en
         )
     );
 }
-}
 
-/// Steel's prelude binds hundreds of names; a definition here that reused
-/// one would replace a builtin for every cell.
+/// The dialect binds hundreds of builtins; a definition here that reused
+/// one would replace it for every cell.
 #[test]
-fn no_mcp_name_replaces_a_steel_builtin() {
-    let mut engine = Engine::new();
+fn no_mcp_name_replaces_a_builtin() {
+    let builtins = crate::kernel::scheme::chez::open_globals();
     let taken: Vec<&str> = super::API
         .lines()
         .filter_map(|line| line.strip_prefix("(define "))
         .filter_map(|rest| rest.trim_start_matches('(').split([' ', ')']).next())
-        .filter(|name| engine.run((*name).to_string()).is_ok())
+        .filter(|name| builtins.contains(name))
         .collect();
     assert_eq!(taken, Vec::<&str>::new());
 }

@@ -4,7 +4,6 @@
 //! the machine or native code, and is refused.
 
 use super::super::diff::{kernel, CellRun};
-use super::super::SchemeEngine;
 
 /// The cells, in order, in one new Chez session kernel under a policy that
 /// refuses every call (`diff::kernel`).
@@ -15,7 +14,7 @@ fn kernel_runs(cells: &[&str]) -> Vec<CellRun> {
         .enable_all()
         .build()
         .unwrap()
-        .block_on(kernel::run(&cells, dir.path(), SchemeEngine::Chez))
+        .block_on(kernel::run(&cells, dir.path()))
         .unwrap()
 }
 
@@ -30,8 +29,7 @@ fn unrefused(probes: &[String]) -> Vec<(&String, CellRun)> {
 }
 
 /// The names a Chez cell can reach are exactly the ones `open_globals.txt`
-/// lists (as Steel's are pinned in `confinement/open_globals.txt`): a Chez
-/// upgrade, a whitelisted name, or a prelude definition that changes what
+/// lists: a Chez upgrade, a whitelisted name, or a prelude definition that changes what
 /// the cells' environment holds fails here until the change is decided.
 #[test]
 fn a_cell_can_reach_only_the_names_on_the_open_list() {
@@ -57,7 +55,7 @@ fn a_cell_can_reach_only_the_names_on_the_open_list() {
 /// the host functions, the front end's helpers and the contract checks. A
 /// cell can neither name one, nor reach it through `eval`, nor rebind it.
 /// (The session's own primitives and the kernel's `%` functions are bound
-/// for a cell, as on Steel: a cell's rebinding of one is its own copy,
+/// for a cell: a cell's rebinding of one is its own copy,
 /// `a_cells_definitions_change_nothing_the_kernel_runs`.)
 const PLUMBING: &[&str] = &[
     "%primitive-call",

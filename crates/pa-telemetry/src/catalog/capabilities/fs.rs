@@ -121,7 +121,11 @@ pub(in crate::catalog) const AGENT_PREFETCH: EventRule = EventRule {
 /// trailing whitespace ignored, indentation ignored, Unicode punctuation folded, literal escapes
 /// unescaped), and edits refused for an `old-str` carrying `fs-read` anchor prefixes, failed as
 /// ambiguous (the first step to find it found it more than once), failed as not found, or failed
-/// as not found while `new-str` is in the file once (the edit looks already applied). Counts only: never a path, a string, or file content.
+/// as not found while `new-str` is in the file once (the edit looks already applied); and, since
+/// the CRLF/LF line-ending step and the edit-safety checks, edits matched with line endings read
+/// alike, `fs-edit`s warned for changing lines the session had not read in the file's current
+/// state, and `fs-edit`/`fs-write` calls on a generated file refused or forced with `#:force #t`.
+/// Counts only: never a path, a string, or file content.
 pub(in crate::catalog) const AGENT_EDIT_MATCHES: EventRule = EventRule {
     name: "agent edit matches",
     since: 2,
@@ -136,5 +140,9 @@ pub(in crate::catalog) const AGENT_EDIT_MATCHES: EventRule = EventRule {
         ("edit_ambiguous_count", required(count())),
         ("edit_not_found_count", required(count())),
         ("edit_already_applied_count", required(count())),
+        ("edit_line_ending_count", optional(count())),
+        ("edit_unread_lines_warned_count", optional(count())),
+        ("edit_generated_refused_count", optional(count())),
+        ("edit_forced_count", optional(count())),
     ],
 };

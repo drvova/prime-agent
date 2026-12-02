@@ -31,7 +31,9 @@ pseudonymous installation identity for Prime Agent product analytics.
 - The `agent run completed` harness properties (pa-core `run_metrics`): `end_reason` (the
   `stop_reason` words plus `empty`, `loop_guard`, `context_unreducible` and `turn_budget`), `eval_cell_count`,
   `eval_cell_duration_ms`, `output_limit_continuation_count`, `stalled_reply_recovery_count`, `stream_drop_continuation_count`, `subagent_spawn_count`, `cache_read_break_count`, `cache_hit_percent`,
-  `stub_compaction_count` (compactions under `compaction.strategy: "stub"`)
+  `stub_compaction_count` (compactions under `compaction.strategy: "stub"`),
+  `background_compaction_started_count`/`_used_count`/`_discarded_count` (summaries started
+  ahead of the threshold under `compaction.backgroundPercent`, then adopted or discarded)
   and `compaction_context_percent_min`/`_max`, beside the existing token split
   (`input_tokens` is the uncached input).
 - `install_id`: `<agentDir>/telemetry.json` `{version, installationId}`,

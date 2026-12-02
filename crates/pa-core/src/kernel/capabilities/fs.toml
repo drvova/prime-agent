@@ -73,4 +73,8 @@ properties = [
   "edit_ambiguous_count",
   "edit_not_found_count",
   "edit_already_applied_count",
+  "edit_line_ending_count",
+  "edit_unread_lines_warned_count",
+  "edit_generated_refused_count",
+  "edit_forced_count",
 ]

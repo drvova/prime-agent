@@ -11,8 +11,7 @@
 //! the entry of each dispatcher a cell's functions reach them through
 //! (`%native-call`, `%worktree-call`, `%hypotheses-call`, `%harness-call`,
 //! `%factory-request-json`, `%rz-call`, `%mcp-call`): the check is in the
-//! native itself, so it holds in whichever engine calls it (the engine
-//! Steel's compiler runs macro bodies in has none of them).
+//! native itself, so it holds whatever calls it (a macro body included).
 //!
 //! A refusal is the call's ordinary error: "refused for an untrusted turn:
 //! <call>". A kernel without a policy asks nothing and behaves as before.

@@ -1,4 +1,4 @@
-;; iterators.ss: Steel's transducers (vendor/steel-core/src/primitives/transducers.rs):
+;; iterators.ss: Steel's transducers (steel-core 0.8.3 src/primitives/transducers.rs):
 ;; `(transduce source transducer ... reducer)` runs the source's items (a list, a vector, a
 ;; string's characters) through each transducer and folds what comes out with the reducer.
 ;;

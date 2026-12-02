@@ -156,6 +156,15 @@ in order to each tool call's result before the agent sees it:
 An unknown transform fails the server with an error naming the built-ins. The agent
 gets the untransformed result with `(mcp-call server tool arguments #:raw #t)`.
 
+## Shared MCP servers
+
+Sessions and subagents running in one daemon share a stdio MCP server instead of each
+starting its own copy, as long as they resolve it to the same configuration, environment
+and working directory. Each session keeps its own calls, cancellations, resource
+subscriptions and tool namespace; the server stops when the last session using it ends.
+Set `"shared": false` in a stdio server's `mcpServers` entry to give every session its own
+process. HTTP servers and servers an ACP client supplies are never shared.
+
 ## Clipboard over SSH and tmux
 
 Prime Agent uses the local clipboard tool (such as `pbcopy`) when available. In tmux it asks the attached tmux client to forward a clipboard buffer if that client advertises the `Ms` capability. This works with tmux's default `set-clipboard external`, unlike application-origin OSC 52. Without tmux, remote copies request delivery using OSC 52. Terminal requests cannot confirm that your local clipboard changed, so Prime Agent reports them as unconfirmed.
@@ -265,6 +274,18 @@ line, each cell's first `;` comment line with its tool call id, and each final r
 first line, with the previous compaction's text at its head. The removed rows stay in
 the transcript, and the agent reads them back with `history-read`. A `/compact` that
 names instructions still asks for a summary.
+
+`compaction.backgroundPercent` (off by default) starts the summary early, in the
+background: once the context passes that percentage of the point where compaction fires
+(for example `80`), the summary is written while the agent keeps working, and the
+compaction that comes due commits it at once instead of waiting for a summary call.
+The summary covers the conversation as it was when it started; everything after that
+stays verbatim behind it. A summary that no longer fits (the branch moved or was
+compacted meanwhile, its call failed or was aborted, a `/compact` names instructions,
+or what it would leave is still past that percentage) is thrown away and the
+compaction summarizes as before. It is off by default because a summary thrown away
+is a model call spent for nothing, and the turns written while it ran stay whole
+after the compaction, so the compacted context starts larger.
 
 ### Prompt cache settings
 

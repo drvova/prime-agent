@@ -8,6 +8,11 @@
 #   LOG    receives one line per message handled, in order.
 #   crash  complain on stderr and exit before reading anything.
 #   mute   log the process id, then read every message and answer none.
+#
+# The echo tool also acts on two messages before it answers: "touch" sends
+# memo://one's update twice, an update of memo://two (never subscribed to)
+# and a changed resource list; "relist" says the tools changed, and the tool
+# list then has an `added` tool.
 
 log=$1
 if [ "$2" = crash ]; then
@@ -23,13 +28,16 @@ fi
 result() { printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$id" "$1"; }
 failure() { printf '{"jsonrpc":"2.0","id":%s,"error":{"code":%s,"message":"%s"}}\n' "$id" "$1" "$2"; }
 text() { result "{\"content\":[{\"type\":\"text\",\"text\":\"$1\"}],\"isError\":${2:-false}}"; }
+notify() { printf '{"jsonrpc":"2.0","method":"notifications/%s"%s}\n' "$1" "$2"; }
+updated() { notify resources/updated ",\"params\":{\"uri\":\"$1\"}"; }
+added=
 
 while IFS= read -r line; do
   id=$(printf '%s\n' "$line" | sed -n 's/^{"jsonrpc":"2.0","id":\([0-9]*\),.*/\1/p')
   case "$line" in
     *'"method":"initialize"'*)
       echo initialize >>"$log"
-      result '{"protocolVersion":"2025-06-18","capabilities":{"tools":{},"resources":{},"prompts":{}},"serverInfo":{"name":"fixture","version":"1"}}'
+      result '{"protocolVersion":"2025-06-18","capabilities":{"tools":{"listChanged":true},"resources":{"subscribe":true,"listChanged":true},"prompts":{}},"serverInfo":{"name":"fixture","version":"1"}}'
       ;;
     *'"method":"notifications/cancelled"'*)
       echo "cancelled $(printf '%s\n' "$line" | sed -n 's/.*"requestId":\([0-9]*\).*/\1/p')" >>"$log"
@@ -41,7 +49,7 @@ while IFS= read -r line; do
       echo tools/list >>"$log"
       case "$line" in
         *'"cursor":"more"'*)
-          result '{"tools":[{"name":"fail"},{"name":"hang"},{"name":"shape"},{"name":"ask"},{"name":"secret"}]}'
+          result "{\"tools\":[{\"name\":\"fail\"},{\"name\":\"hang\"},{\"name\":\"shape\"},{\"name\":\"ask\"},{\"name\":\"secret\"}$added]}"
           ;;
         *)
           result '{"tools":[{"name":"echo","description":"Echo a message","inputSchema":{"type":"object","properties":{"message":{"type":"string"}},"required":["message"]}},{"name":"pid","description":"The server process id"}],"nextCursor":"more"}'
@@ -52,7 +60,22 @@ while IFS= read -r line; do
       tool=$(printf '%s\n' "$line" | sed -n 's/.*"params":{"name":"\([a-z]*\)".*/\1/p')
       echo "call $tool" >>"$log"
       case "$tool" in
-        echo) text "$(printf '%s\n' "$line" | sed -n 's/.*"message":"\([^"]*\)".*/\1/p')" ;;
+        echo)
+          message=$(printf '%s\n' "$line" | sed -n 's/.*"message":"\([^"]*\)".*/\1/p')
+          case "$message" in
+            touch)
+              updated memo://one
+              updated memo://two
+              updated memo://one
+              notify resources/list_changed
+              ;;
+            relist)
+              added=',{"name":"added"}'
+              notify tools/list_changed
+              ;;
+          esac
+          text "$message"
+          ;;
         pid) text "$$" ;;
         fail) text 'the tool refused' true ;;
         hang) ;;
@@ -76,6 +99,10 @@ while IFS= read -r line; do
     *'"method":"resources/templates/list"'*)
       echo resources/templates/list >>"$log"
       result '{"resourceTemplates":[{"uriTemplate":"memo://{name}","name":"memo"}]}'
+      ;;
+    *'"method":"resources/subscribe"'*|*'"method":"resources/unsubscribe"'*)
+      echo "$(printf '%s\n' "$line" | sed -n 's/.*"method":"\([a-z/]*\)".*/\1/p')" >>"$log"
+      result '{}'
       ;;
     *'"method":"resources/read"'*)
       echo resources/read >>"$log"

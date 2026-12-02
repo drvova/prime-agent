@@ -1,4 +1,4 @@
-;; json.ss: Steel's JSON (vendor/steel-core/src/values/json_vals.rs), as the kernel guards it
+;; json.ss: Steel's JSON (steel-core 0.8.3 src/values/json_vals.rs), as the kernel guards it
 ;; (src/kernel/scheme/limits.rs).
 ;;
 ;; `string->jsexpr` reads JSON as `serde_json` reads it (the version in Cargo.lock, without its

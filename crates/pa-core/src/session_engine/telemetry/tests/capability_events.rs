@@ -416,6 +416,11 @@ fn drive(counters: &SessionCounters) {
         EditMatch::NotFound,
         EditMatch::NotFound,
         EditMatch::AlreadyApplied,
+        EditMatch::LineEnding,
+        EditMatch::UnreadLines,
+        EditMatch::UnreadLines,
+        EditMatch::GeneratedRefused,
+        EditMatch::Forced,
     ] {
         counters.note_edit_match(outcome);
     }
@@ -459,6 +464,14 @@ fn drive(counters: &SessionCounters) {
         ),
         (
             crate::kernel::mcp_calls::McpCallForm::McpCall,
+            crate::kernel::mcp_calls::McpResultForm::AsReturned,
+        ),
+        (
+            crate::kernel::mcp_calls::McpCallForm::ResourceUpdate,
+            crate::kernel::mcp_calls::McpResultForm::AsReturned,
+        ),
+        (
+            crate::kernel::mcp_calls::McpCallForm::SharedJoin,
             crate::kernel::mcp_calls::McpResultForm::AsReturned,
         ),
     ] {
@@ -732,7 +745,7 @@ const EXPECTED: &[(&str, &str)] = &[
     ),
     (
         "agent edit matches",
-        r#"{"edit_exact_count":3,"edit_trailing_whitespace_count":1,"edit_indentation_count":2,"edit_unicode_punctuation_count":1,"edit_unescaped_count":1,"edit_anchor_prefix_refused_count":2,"edit_ambiguous_count":1,"edit_not_found_count":4,"edit_already_applied_count":1}"#,
+        r#"{"edit_exact_count":3,"edit_trailing_whitespace_count":1,"edit_indentation_count":2,"edit_unicode_punctuation_count":1,"edit_unescaped_count":1,"edit_anchor_prefix_refused_count":2,"edit_ambiguous_count":1,"edit_not_found_count":4,"edit_already_applied_count":1,"edit_line_ending_count":1,"edit_unread_lines_warned_count":2,"edit_generated_refused_count":1,"edit_forced_count":1}"#,
     ),
     (
         "agent endpoint discovery",
@@ -780,7 +793,7 @@ const EXPECTED: &[(&str, &str)] = &[
     ),
     (
         "agent mcp calls",
-        r#"{"mcp_namespace_call_count":2,"mcp_call_count":1,"mcp_prompt_listed_server_count":3,"mcp_cua_driver_use_count":1,"mcp_result_transformed_count":1}"#,
+        r#"{"mcp_namespace_call_count":2,"mcp_call_count":1,"mcp_prompt_listed_server_count":3,"mcp_cua_driver_use_count":1,"mcp_result_transformed_count":1,"mcp_resource_update_count":1,"mcp_shared_join_count":1}"#,
     ),
     (
         "agent message waits",

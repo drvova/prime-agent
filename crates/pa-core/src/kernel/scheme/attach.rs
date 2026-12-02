@@ -523,20 +523,14 @@ mod tests {
     use image::{GenericImageView, ImageFormat, Rgba, RgbaImage};
     use serde_json::json;
 
-    use crate::kernel::scheme::engine::on_each_engine;
-    use crate::kernel::scheme::{SchemeEngine, SchemeKernelProvisioner};
+    use crate::kernel::scheme::SchemeKernelProvisioner;
     use crate::kernel::shared::{host_handler, HostRequestHandlers, HostRequestPayload};
     use crate::tools::kernel_cell::{
         ExecuteResult, KernelAttachment, KernelExecuteOptions, KernelProvisioner,
     };
 
     /// One cell in a kernel working in `dir` whose model takes `input`.
-    async fn run(
-        engine: SchemeEngine,
-        dir: &std::path::Path,
-        input: &[&str],
-        code: &str,
-    ) -> ExecuteResult {
+    async fn run(dir: &std::path::Path, input: &[&str], code: &str) -> ExecuteResult {
         let model = json!({"id": "p/m", "input": input});
         let mut handlers = HostRequestHandlers::new();
         handlers.register(
@@ -546,7 +540,7 @@ mod tests {
                 async move { Ok(model) }
             }),
         );
-        SchemeKernelProvisioner::new_on(engine, handlers, dir)
+        SchemeKernelProvisioner::new(handlers, dir)
             .ensure(None, None)
             .await
             .unwrap()
@@ -601,13 +595,13 @@ mod tests {
         })
     }
 
-    on_each_engine! {
     /// An image within the limits is sent as its file; a large screenshot is
     /// fitted and sent as PNG and a large photo as JPEG; a large translucent
     /// one stays PNG with its transparency; a tiny one is scaled up and
     /// padded; each changed one says how its coordinates map back. A file
     /// that is not an image, or a model that takes none, attaches nothing.
-    async fn images_are_fitted_encoded_padded_and_described(engine) {
+    #[tokio::test(flavor = "multi_thread")]
+    async fn images_are_fitted_encoded_padded_and_described() {
         let dir = tempfile::tempdir().unwrap();
         let within = dir.path().join("within.png");
         screenshot(400, 300)
@@ -635,20 +629,18 @@ mod tests {
         std::fs::write(dir.path().join("notes.txt"), "not an image").unwrap();
 
         let all = run(
-            engine,
             dir.path(),
             &["text", "image"],
             r#"(display (attach-image "within.png" "screen.png" "photo.png" "wide.png" "tiny.png"))"#,
         )
         .await;
         let mixed = run(
-            engine,
             dir.path(),
             &["text", "image"],
             r#"(attach-image "within.png" "notes.txt")"#,
         )
         .await;
-        let blind = run(engine, dir.path(), &["text"], r#"(attach-image "within.png")"#).await;
+        let blind = run(dir.path(), &["text"], r#"(attach-image "within.png")"#).await;
 
         let shapes: Vec<((u32, u32), ImageFormat)> = all.attachments[1..]
             .iter()
@@ -706,20 +698,18 @@ mod tests {
             )
         );
     }
-    }
 
-    on_each_engine! {
     /// `#:crop` sends one region of one image at its own pixels and names the
     /// offset; a region outside the image, a crop of two images, a crop given
     /// twice and an option the function does not take are refused.
-    async fn a_crop_sends_its_region_at_full_detail_and_bad_crops_are_refused(engine) {
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_crop_sends_its_region_at_full_detail_and_bad_crops_are_refused() {
         let dir = tempfile::tempdir().unwrap();
         let source = screenshot(2000, 1000);
         source
             .save_with_format(dir.path().join("screen.png"), ImageFormat::Png)
             .unwrap();
         let region = run(
-            engine,
             dir.path(),
             &["text", "image"],
             r#"(display (attach-image "screen.png" #:crop (list 100 50 300 250)))"#,
@@ -731,7 +721,7 @@ mod tests {
             let dir = dir.path().to_path_buf();
             let code = code.to_string();
             async move {
-                let result = run(engine, &dir, &["text", "image"], &code).await;
+                let result = run(&dir, &["text", "image"], &code).await;
                 (
                     result.error.map(|error| error.evalue),
                     result.attachments.len(),
@@ -739,9 +729,11 @@ mod tests {
             }
         };
         let outside = errors(r#"(attach-image "screen.png" #:crop (list 1900 0 200 100))"#).await;
-        let two = errors(r#"(attach-image "screen.png" "screen.png" #:crop (list 0 0 300 300))"#).await;
+        let two =
+            errors(r#"(attach-image "screen.png" "screen.png" #:crop (list 0 0 300 300))"#).await;
         let twice =
-            errors(r#"(attach-image "screen.png" #:crop (list 0 0 9 9) #:crop (list 0 0 9 9))"#).await;
+            errors(r#"(attach-image "screen.png" #:crop (list 0 0 9 9) #:crop (list 0 0 9 9))"#)
+                .await;
         let unknown = errors(r#"(attach-image "screen.png" #:zoom 2)"#).await;
         let contains = |(error, attached): (Option<String>, usize), needle: &str| {
             (error.is_some_and(|error| error.contains(needle)), attached)
@@ -770,6 +762,5 @@ mod tests {
                 (true, 0),
             )
         );
-    }
     }
 }

@@ -84,14 +84,13 @@ mod tests {
 
     use super::super::worktree::tests::evaluate;
     use super::*;
-    use crate::kernel::scheme::engine::on_each_engine;
     use crate::kernel::scheme::skills::SkillSource;
-    use crate::kernel::scheme::{SchemeEngine, SchemeKernelOptions, SchemeKernelProvisioner};
+    use crate::kernel::scheme::{SchemeKernelOptions, SchemeKernelProvisioner};
     use crate::tools::kernel_cell::{KernelExecutor, KernelProvisioner};
 
     /// Session `id`'s kernel in `root`: the file tools, and the skills
     /// under `<root>/agent/skills` both listed and loaded.
-    async fn session(engine: SchemeEngine, root: &Path, id: &str) -> Box<dyn KernelExecutor> {
+    async fn session(root: &Path, id: &str) -> Box<dyn KernelExecutor> {
         let mut handlers = HostRequestHandlers::new();
         crate::fs_edit::FsEditHost {
             observer: None,
@@ -104,7 +103,6 @@ mod tests {
             Arc::new(move || crate::skills::load_skills_from_dir(&skills_dir, "user").skills);
         let sources = Arc::clone(&visible);
         SchemeKernelProvisioner::with_options(SchemeKernelOptions {
-            engine,
             host_handlers: handlers,
             cwd: root.to_path_buf(),
             agent_dir: Some(root.join("agent")),
@@ -118,16 +116,16 @@ mod tests {
         .unwrap()
     }
 
-    on_each_engine! {
     /// Session A builds a skill and a memory and uses both itself; sessions
     /// B and C read the skill and call its function. The report counts the
     /// skill's reuse from B and C alone, A's own use apart, and a skill and
     /// a memory used only in A, the session that made them, as no reuse.
-    async fn reuse_counts_only_the_sessions_that_did_not_build_the_entry(engine) {
+    #[tokio::test(flavor = "multi_thread")]
+    async fn reuse_counts_only_the_sessions_that_did_not_build_the_entry() {
         let dir = tempfile::tempdir().unwrap();
         let skills = dir.path().join("agent").join("skills");
         let skill_file = |name: &str| skills.join(name).join("SKILL.md").display().to_string();
-        let a = session(engine, dir.path(), "session-a").await;
+        let a = session(dir.path(), "session-a").await;
         for cell in [
             format!(
                 r#"(fs-write {:?} "---\nname: deploy-notes\ndescription: How to deploy\n---\nRun (deploy-notes-steps).\n")"#,
@@ -148,7 +146,7 @@ mod tests {
         ] {
             evaluate(a.as_ref(), &cell).await.unwrap();
         }
-        let b = session(engine, dir.path(), "session-b").await;
+        let b = session(dir.path(), "session-b").await;
         evaluate(
             b.as_ref(),
             &format!("(fs-read {:?})", skill_file("deploy-notes")),
@@ -156,7 +154,7 @@ mod tests {
         .await
         .unwrap();
         evaluate(b.as_ref(), "(deploy-notes-steps)").await.unwrap();
-        let c = session(engine, dir.path(), "session-c").await;
+        let c = session(dir.path(), "session-c").await;
         evaluate(c.as_ref(), "(deploy-notes-steps)").await.unwrap();
         let reported = evaluate(
             a.as_ref(),
@@ -174,6 +172,5 @@ mod tests {
                 ["harness/memory/dev_port", "new", 0, 0, 1, true, true],
             ])
         );
-    }
     }
 }

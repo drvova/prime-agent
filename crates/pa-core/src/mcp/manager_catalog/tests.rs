@@ -916,6 +916,7 @@ fn connecting_cua_driver_declares_its_stdio_server() {
             startup_timeout_ms: None,
             call_timeout_ms: None,
             result_transforms: None,
+            shared: None,
         }
     );
     assert!(

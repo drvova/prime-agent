@@ -7,7 +7,6 @@ use serde_json::{json, Value};
 use super::spec::{
     canonicalize_factory_spec, compile_factory_dag, validate_factory_machine, validate_factory_spec,
 };
-use crate::kernel::scheme::engine::on_each_engine;
 use crate::kernel::scheme::SchemeKernelProvisioner;
 use crate::kernel::shared::HostRequestHandlers;
 use crate::tools::kernel_cell::{KernelExecuteOptions, KernelProvisioner};
@@ -178,9 +177,9 @@ fn a_guard_value_nested_past_the_bound_is_rejected_and_a_shallow_one_is_valid() 
     );
 }
 
-on_each_engine! {
-async fn a_checked_run_validates_canonicalizes_compiles_and_orders_a_spec_and_runs_nothing(engine) {
-    let kernel = SchemeKernelProvisioner::new_on(engine, HostRequestHandlers::new(), "/")
+#[tokio::test(flavor = "multi_thread")]
+async fn a_checked_run_validates_canonicalizes_compiles_and_orders_a_spec_and_runs_nothing() {
+    let kernel = SchemeKernelProvisioner::new(HostRequestHandlers::new(), "/")
         .ensure(None, None)
         .await
         .unwrap();
@@ -236,5 +235,4 @@ async fn a_checked_run_validates_canonicalizes_compiles_and_orders_a_spec_and_ru
             ]))
         )
     );
-}
 }

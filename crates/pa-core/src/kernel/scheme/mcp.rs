@@ -14,7 +14,8 @@
 //!   partial. `#:tool name` is one such hash; `#:search query` (in `server`,
 //!   or the connected ones without it) returns `'tools` (each
 //!   `'connectionId`, `'name`, `'description`), `'searched`, `'unavailable`,
-//!   `'truncated`. `"resources"` (`#:uri`), `"templates"` and `"prompts"`
+//!   `'truncated`. `"resources"` (`#:uri`, `#:subscribe`, `#:remove`),
+//!   `"templates"` and `"prompts"`
 //!   (`#:name`, `#:arguments`) are the server's replies; `"connections"` and
 //!   `"catalog"` (`#:search`, `#:connection-status`, `#:limit`, `#:cursor`)
 //!   the host's inventory, with secret-looking keys dropped, and
@@ -30,6 +31,12 @@
 //!   user's interactive login instead: `'server`, `'status` (`"logged_in"`,
 //!   `"unavailable"`, `"failed"`), `'message`.
 //!
+//! A server's own notifications are heard too ([`updates`]): an update to a
+//! resource the model subscribed to (`mcp-list #:kind "resources" #:uri
+//! #:subscribe #t`) and a changed resource list become `[mcp]` lines the
+//! next cell prints, and a changed tool list is listed again, so the
+//! server's namespace follows it.
+//!
 //! Keys of a reply are the server's own (`'inputSchema`, not
 //! `'input-schema`), a JSON null is void, and whole numbers are exact
 //! integers. Every failure raises an error that starts with the function's
@@ -37,9 +44,12 @@
 //!
 //! A call blocks its cell. It ends when the server answers, when the server's
 //! call timeout passes, or when the cell is aborted or times out; the
-//! connection stays open for the next call either way. Calls to one server
-//! run one at a time. `kill` on the session's kernel closes every server and
-//! reaps the stdio ones.
+//! connection stays open for the next call either way. A session's calls to
+//! one server run one at a time. Sessions in one process share a stdio
+//! server they resolve to the same configuration, environment and working
+//! directory ([`pool`]); `"shared": false` in its entry gives each session
+//! its own. `kill` on the session's kernel closes its servers and reaps the
+//! stdio ones, a shared one once no other session holds it.
 
 use std::sync::{Arc, PoisonError};
 
@@ -55,11 +65,13 @@ mod connection;
 mod credentials;
 mod http;
 mod namespaces;
+mod pool;
 mod registry;
 mod stdio;
 #[cfg(test)]
 mod tests;
 mod transforms;
+mod updates;
 
 pub(crate) use namespaces::prompt_docs;
 pub(super) use namespaces::Namespaces;
@@ -72,6 +84,10 @@ const API: &str = include_str!("mcp/api.scm");
 /// The MCP revision this client asks for; a server may answer with an older
 /// one, which is then used.
 const PROTOCOL_VERSION: &str = "2025-06-18";
+
+/// Hears each notification a server sends this client (a message with a
+/// method and no id), from the task that read it: it must not block.
+type OnNotice = Arc<dyn Fn(&Value) + Send + Sync>;
 
 /// What went wrong, for the fixed summaries a search across connections
 /// reports instead of a server's own words.
