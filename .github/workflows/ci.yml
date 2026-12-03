@@ -601,6 +601,13 @@ jobs:
   # (a change to pa-chez selects pa-core as its reverse dependent; the full
   # selection is empty): a PR that cannot change either crate's tests skips
   # its runners. Push and merge-queue waves always run it.
+  #
+  # A push to main runs every leg but the macOS ones: a macOS leg the pools
+  # never give a runner is cancelled, and a cancelled job turns the whole `ci`
+  # run red, which holds back fork-release.yml's automatic release (it waits
+  # for a green `ci` on the push) although every gate passed. The macOS legs
+  # still run on each PR and merge-queue wave that selects pa-core, so a
+  # change reaches main only after them; the push re-runs the same tree.
   chez-targets:
     name: chez kernel (${{ matrix.target }}${{ matrix.crt-static && ', +crt-static' || '' }})
     needs: [trust, changes]
@@ -611,18 +618,28 @@ jobs:
       # Each target's result is its own signal.
       fail-fast: false
       matrix:
+        os: ${{ fromJSON(github.event_name == 'push' && '["linux", "windows"]' || '["linux", "macos", "windows"]') }}
+        target:
+          - aarch64-unknown-linux-gnu
+          - aarch64-apple-darwin
+          - x86_64-apple-darwin
+          - x86_64-pc-windows-msvc
+        crt-static: [false, true]
+        exclude:
+          - { os: linux, target: aarch64-apple-darwin }
+          - { os: linux, target: x86_64-apple-darwin }
+          - { os: linux, target: x86_64-pc-windows-msvc }
+          - { os: linux, crt-static: true }
+          - { os: macos, target: aarch64-unknown-linux-gnu }
+          - { os: macos, target: x86_64-pc-windows-msvc }
+          - { os: macos, crt-static: true }
+          - { os: windows, target: aarch64-unknown-linux-gnu }
+          - { os: windows, target: aarch64-apple-darwin }
+          - { os: windows, target: x86_64-apple-darwin }
         include:
-          - target: aarch64-unknown-linux-gnu
-            runs-on: ubuntu-24.04-arm
-          - target: aarch64-apple-darwin
-            runs-on: macos-15
-          - target: x86_64-apple-darwin
-            runs-on: macos-15
-          - target: x86_64-pc-windows-msvc
-            runs-on: windows-2022
-          - target: x86_64-pc-windows-msvc
-            runs-on: windows-2022
-            crt-static: true
+          - { os: linux, runs-on: ubuntu-24.04-arm }
+          - { os: macos, runs-on: macos-15 }
+          - { os: windows, runs-on: windows-2022 }
     defaults:
       run:
         shell: bash
