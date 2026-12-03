@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 
 use serde::{Deserialize, Serialize};
 
-use super::{canonical, replay, usage, Accepted, CellRun, Outcome, Sequence};
+use super::{canonical, replay, usage, Accepted, CellRun, Outcome, Sequence, CPU_SATURATION_LOCK};
 
 /// The share of the corpus's cells the kernel must match (an accepted
 /// divergence counting when the kernel gives its pinned result): every cell
@@ -69,6 +69,7 @@ fn shown(text: Option<&str>) -> String {
 /// as the record's diff.
 #[test]
 fn the_kernel_gives_the_corpus_recorded_results() {
+    let _saturating = CPU_SATURATION_LOCK.blocking_lock();
     let sequences: Vec<Sequence> = SEQUENCES
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
