@@ -1,0 +1,1 @@
+- Fixed the built-in shell hanging on a loop that feeds a reader that has gone (`while :; do echo y; done | head -n 1` now ends as in bash), and an `exit`, `return` or `break` in a pipeline stage ending the whole command instead of that stage.

@@ -9,7 +9,8 @@ use crate::commands::{self, CommandArg};
 use crate::env::{EnvironmentLookup, EnvironmentScope, valid_variable_name};
 use crate::openfiles::{OpenFile, OpenFiles};
 use crate::results::{
-    ExecutionExitCode, ExecutionResult, ExecutionSpawnResult, ExecutionWaitResult,
+    ExecutionControlFlow, ExecutionExitCode, ExecutionResult, ExecutionSpawnResult,
+    ExecutionWaitResult,
 };
 use crate::shell::Shell;
 use crate::variables::{
@@ -601,15 +602,32 @@ async fn wait_for_pipeline_processes_and_update_status(
     // Clear our the pipeline status so we can start filling it out.
     shell.last_pipeline_statuses_mut().clear();
 
+    // Prime Agent patch: a stage that ran in a shell of its own (every stage
+    // of a pipeline of several but a `lastpipe` last one, as
+    // `spawn_pipeline_processes` decides) ends only that shell: its `exit`,
+    // `return` or `break` does not reach this one, as a subshell's do not.
+    // Upstream passes the last stage's on, so `echo a | exit 3; echo after`
+    // ended the whole script.
+    let pipeline_len = pipeline.seq.len();
+    let last_in_current_shell = shell.options().run_last_pipeline_cmd_in_current_shell
+        && !shell.options().enable_job_control;
+    let mut index = 0;
+
     while let Some(child) = process_spawn_results.pop_front() {
         let wait_result = if !stopped_children.is_empty() {
             child.poll().await?
         } else {
             child.wait().await?
         };
+        let in_own_shell =
+            pipeline_len > 1 && !(index == pipeline_len - 1 && last_in_current_shell);
+        index += 1;
 
         match wait_result {
-            ExecutionWaitResult::Completed(current_result) => {
+            ExecutionWaitResult::Completed(mut current_result) => {
+                if in_own_shell {
+                    current_result.next_control_flow = ExecutionControlFlow::Normal;
+                }
                 result = current_result;
                 shell.set_last_exit_status(result.exit_code.into());
                 shell
