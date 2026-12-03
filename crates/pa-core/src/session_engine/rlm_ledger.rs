@@ -29,7 +29,6 @@ use serde_json::{json, Value};
 use crate::session::lease::canonical_session_path;
 use crate::session::manager::format_iso_now as now_iso;
 use crate::session::usage_summary::{ModelUsageSummary, SessionUsageSummary};
-use crate::session_engine::rlm_host::RlmFactoryTag;
 
 mod replay;
 
@@ -103,9 +102,6 @@ pub struct RlmLedgerEdge {
     /// before the split was captured, or when the transcript's models did
     /// not reconcile with the snapshot).
     pub deleted_usage_by_model: Option<Vec<ModelUsageSummary>>,
-    /// The factory run that spawned the child (spawn records written
-    /// before the tag existed read `None`); it survives the tombstone.
-    pub factory: Option<RlmFactoryTag>,
 }
 
 /// The boundary [`RlmSpawnLedger::tombstone_stopped_child`] found for a stopped child: its id
@@ -149,7 +145,6 @@ pub struct RlmSpawnInput {
     pub child: String,
     pub depth: u32,
     pub name: String,
-    pub factory: Option<RlmFactoryTag>,
 }
 
 /// One billable tombstoned child (the deleted-spend fold's unit): its
@@ -160,7 +155,6 @@ pub struct DeletedChildUsage {
     /// Canonical file identity: child ids may be reused for another file.
     pub child_file: String,
     pub name: String,
-    pub factory: Option<RlmFactoryTag>,
     pub usage: SessionUsageSummary,
     /// `usage` split by model; `None` when any folded path has no split
     /// (a snapshot captured before the split existed).
@@ -308,7 +302,6 @@ fn fold_records(records: Vec<LedgerRecord>, keep: impl Fn(&str) -> bool) -> Repl
                 child,
                 depth,
                 name,
-                factory,
             } if keep(&child_id) => {
                 let key = edge_key(&child_id, &child);
                 let edge = RlmLedgerEdge {
@@ -320,7 +313,6 @@ fn fold_records(records: Vec<LedgerRecord>, keep: impl Fn(&str) -> bool) -> Repl
                     deleted: None,
                     deleted_usage: None,
                     deleted_usage_by_model: None,
-                    factory,
                 };
                 if let Some(at) = state.index.get(&key).copied() {
                     state.edges[at] = edge;
@@ -457,7 +449,7 @@ impl RlmSpawnLedger {
                 );
             }
         }
-        let mut record = json!({
+        let record = json!({
             "v": 1,
             "op": "spawn",
             "at": now_iso(),
@@ -467,10 +459,6 @@ impl RlmSpawnLedger {
             "depth": input.depth,
             "name": input.name,
         });
-        // Optional: old readers skip the unknown field (no version bump).
-        if let Some(factory) = &input.factory {
-            record["factory"] = json!(factory);
-        }
         self.append_record(&record)
     }
 
@@ -941,7 +929,6 @@ impl RlmSpawnLedger {
                         child_id: edge.child_id.clone(),
                         child_file: child.clone(),
                         name: edge.name.clone(),
-                        factory: edge.factory.clone(),
                         usage,
                         by_model,
                     })

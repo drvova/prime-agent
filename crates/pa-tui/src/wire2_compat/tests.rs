@@ -1093,8 +1093,7 @@ fn the_side_runs_call_and_answer_as_the_old_daemon() {
     );
 }
 
-/// The agents view's kernel activity: a session's kernel shell commands and factory lane are
-/// queries and calls on the session, the persistent shells machine-wide ones without one, each
+/// The agents view's kernel activity: a session's kernel shell commands are queries and calls on the session, the persistent shells machine-wide ones without one, each
 /// answered with the old response's `data`.
 #[test]
 fn the_kernel_activity_queries_and_calls_carry_their_commands() {
@@ -1104,7 +1103,6 @@ fn the_kernel_activity_queries_and_calls_carry_their_commands() {
         json!({ "type": "tail_kernel_bash", "activeSessionId": "s1", "activityId": "a1",
                 "lines": 20 }),
         json!({ "type": "kill_kernel_bash", "activeSessionId": "s1", "activityId": "a1" }),
-        json!({ "type": "factory_activity", "activeSessionId": "s1", "action": "graph" }),
         json!({ "type": "list_persistent_shells" }),
         json!({ "type": "tail_persistent_shell", "shellId": "p1", "lines": 50 }),
         json!({ "type": "kill_persistent_shell", "shellId": "p1" }),
@@ -1146,10 +1144,6 @@ fn the_kernel_activity_queries_and_calls_carry_their_commands() {
                 call(
                     "session.kill_kernel_bash",
                     json!({ "session": "s1", "activityId": "a1" })
-                ),
-                call(
-                    "session.factory_activity",
-                    json!({ "session": "s1", "action": "graph" })
                 ),
                 query("persistent_shells", json!({})),
                 query(

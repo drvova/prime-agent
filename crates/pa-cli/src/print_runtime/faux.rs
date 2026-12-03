@@ -218,7 +218,6 @@ pub(crate) async fn build_faux_engine_with(
         rlm_subagent_host,
         extra_host_handlers,
         rlm_depth,
-        factory_child,
         bash_wake,
         rpc_bash_wake,
         kernel_notice_sink,
@@ -271,7 +270,6 @@ pub(crate) async fn build_faux_engine_with(
             progress_note_emit: None,
             interaction,
             rlm_depth,
-            factory_child,
             daemonless: true,
             model_info: Some(model.clone()),
             // A Rust-only verification harness: no background kernel boot in tests.

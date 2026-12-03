@@ -129,7 +129,6 @@ async fn an_end_turn_cell_ends_the_turn_without_another_assistant_response() {
         progress_note_emit: None,
         interaction: None,
         rlm_depth: None,
-        factory_child: false,
         daemonless: true,
         telemetry: None,
         model_info: Some(registry_model()),

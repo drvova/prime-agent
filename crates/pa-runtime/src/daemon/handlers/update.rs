@@ -97,7 +97,6 @@ pub(super) fn gated_as(call: Call) -> Option<&'static str> {
         Call::SessionAbortSideQuestion => "abort_side_question",
         Call::SessionRecordBetterOutcome => "record_better_outcome",
         Call::SessionKillKernelBash => "kill_kernel_bash",
-        Call::SessionFactoryActivity => "factory_activity",
         Call::PersistentShellKill => "kill_persistent_shell",
         Call::AgentMessagesPause => "agent_messages_pause",
         Call::AgentMessagesResume => "agent_messages_resume",

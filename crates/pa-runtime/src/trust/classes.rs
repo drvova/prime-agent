@@ -69,7 +69,6 @@ pub(crate) const HOST_REQUESTS: &[(&str, CallClass)] = &[
     ("event.remove_source", CallClass::Privileged),
     ("event.subscribe", CallClass::Privileged),
     ("event.unsubscribe", CallClass::Privileged),
-    ("factory.progress", CallClass::KernelReport),
     ("fs.edit", CallClass::Privileged),
     ("fs.find", CallClass::WorkspaceRead),
     ("fs.glob", CallClass::WorkspaceRead),
@@ -154,7 +153,6 @@ pub(crate) fn native_class(family: NativeFamily) -> CallClass {
         | NativeFamily::Worktree
         | NativeFamily::Hypotheses
         | NativeFamily::Harness
-        | NativeFamily::Factory
         | NativeFamily::Rizin
         | NativeFamily::Mcp => CallClass::Privileged,
     }

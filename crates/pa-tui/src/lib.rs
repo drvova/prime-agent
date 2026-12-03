@@ -70,7 +70,6 @@ pub mod exit_guard;
 pub(crate) mod exit_restore;
 pub mod export_share;
 mod external_editor;
-pub mod factory_view;
 mod fold;
 mod frame_output;
 pub mod fuzzy;

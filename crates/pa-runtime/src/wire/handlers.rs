@@ -329,9 +329,6 @@ pub enum Call {
     /// `session.kill_kernel_bash`: stops one of an open session's kernel
     /// shell commands.
     SessionKillKernelBash,
-    /// `session.factory_activity`: one `/factory` action on an open
-    /// session's kernel factory executor.
-    SessionFactoryActivity,
     /// `persistent_shells.kill`: ends one persistent kernel shell's process
     /// group.
     PersistentShellKill,
@@ -433,7 +430,6 @@ impl FromStr for Call {
             "session.abort_side_question" => Call::SessionAbortSideQuestion,
             "session.record_better_outcome" => Call::SessionRecordBetterOutcome,
             "session.kill_kernel_bash" => Call::SessionKillKernelBash,
-            "session.factory_activity" => Call::SessionFactoryActivity,
             "persistent_shells.kill" => Call::PersistentShellKill,
             "agent_messages.pause" => Call::AgentMessagesPause,
             "agent_messages.resume" => Call::AgentMessagesResume,

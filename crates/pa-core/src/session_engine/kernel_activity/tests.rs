@@ -39,28 +39,3 @@ fn kernel_bash_commands_are_checked_and_answered_as_the_old_worker_did() {
         )
     );
 }
-
-/// Only the unscoped graph of a session with no running kernel answers no runs; any other
-/// request keeps the kernel's refusal.
-#[test]
-fn a_factory_graph_without_a_kernel_lists_no_runs() {
-    let not_running = || {
-        Err(anyhow::anyhow!(
-            pa_types::daemon::KERNEL_NOT_RUNNING_MESSAGE
-        ))
-    };
-    let graph = FactoryLaneRequest::parse(&json!({ "action": "graph" })).unwrap();
-    let status = FactoryLaneRequest::parse(&json!({ "action": "status", "runId": "r1" })).unwrap();
-    assert_eq!(
-        (
-            FactoryLaneRequest::parse(&json!({})),
-            graph.settle(not_running()).unwrap(),
-            status.settle(not_running()).unwrap_err().to_string(),
-        ),
-        (
-            Err("action is required"),
-            json!({ "runs": [] }),
-            pa_types::daemon::KERNEL_NOT_RUNNING_MESSAGE.to_string(),
-        )
-    );
-}

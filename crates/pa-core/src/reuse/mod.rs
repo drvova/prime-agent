@@ -106,7 +106,6 @@ impl EntryKey {
                     "memory" => RefinementKind::Memory,
                     "skill" => RefinementKind::Skill,
                     "subagent" => RefinementKind::Subagent,
-                    "factory" => RefinementKind::Factory,
                     _ => return None,
                 };
                 (!id.is_empty()).then(|| EntryKey::Harness(kind, id.to_string()))

@@ -3,15 +3,14 @@
 
 use super::{
     key_event_to_id, mpsc, paused_heartbeat_count, picker_viewport_rows, tray_goal_label,
-    AgentView, BashActivityUpdate, CommandCatalogUpdate, DaemonCommand, DockFocusSource,
-    FactoryUpdate, GoalPanel, HeartbeatsUpdate, InfoContent, InfoPanelAction, KeyEvent, Map,
-    Result, SessionUi, ThinkingCycleNote, Value,
+    AgentView, BashActivityUpdate, CommandCatalogUpdate, DaemonCommand, DockFocusSource, GoalPanel,
+    HeartbeatsUpdate, InfoContent, InfoPanelAction, KeyEvent, Map, Result, SessionUi,
+    ThinkingCycleNote, Value,
 };
 
 pub(crate) struct ActivityUpdates {
     pub heartbeats: mpsc::UnboundedSender<HeartbeatsUpdate>,
     pub bash: mpsc::UnboundedSender<BashActivityUpdate>,
-    pub factory: mpsc::UnboundedSender<FactoryUpdate>,
     pub commands: mpsc::UnboundedSender<CommandCatalogUpdate>,
     pub thinking: mpsc::UnboundedSender<ThinkingCycleNote>,
     pub stats: mpsc::UnboundedSender<super::StatsUpdate>,
@@ -125,13 +124,6 @@ impl SessionUi {
         // finished runs stay in the bash view.
         let shell_rows = crate::bash_view::parse_bash_activities(&self.bash_activities);
         let shells = crate::bash_view::dock_shell_items(&shell_rows);
-        // The dock's factory group lists live runs only — the view's one liveness rule
-        // (`FactoryRunSnapshot::is_live`: a live state, or children still in flight — a `done`
-        // run whose resident children still run keeps its entry like its panel and its stop
-        // control). Fully terminal runs stay as panels inside the factory page, never in the
-        // dock — the shells group's running-only scoping, one lane over.
-        let runs = crate::factory_view::parse_factory_runs(&self.factory_graph);
-        let factory_runs = crate::factory_view::dock_factory_items(&runs);
         // The dock's subagent count is the live running count only:
         // idle and dead registry rows (passivated children the ledger
         // still seeds) never bloat the collapsed indicator — the expanded
@@ -149,13 +141,6 @@ impl SessionUi {
             heartbeats_paused: paused_heartbeat_count(&self.heartbeat_catalog),
             shells,
             shells_persistent: crate::bash_view::ShellCounts::of(&shell_rows).persistent,
-            factory_specs: crate::factory_view::stored_spec_count(&self.factory_graph),
-            factory_runs,
-            factory_counts: crate::factory_view::FactoryRunCounts::of(&runs),
-            // The group renders exactly while the daemon advertises the
-            // lane: the factory's gate (a daemon without the
-            // factory lane never mounts the group).
-            factory_group: self.factory_activity_supported(),
             goal_label,
             selected: self.activity_group,
             focused: self.subagents_focused,
@@ -249,9 +234,8 @@ impl SessionUi {
         self.dirty = true;
     }
 
-    /// Mount the panel an agents-view activity line (or a return to the page that requested the
-    /// session just left) asked for; with `closes_to_agents_view`, its close returns to the agents
-    /// view.
+    /// Mount the panel an agents-view activity line asked for; with `closes_to_agents_view`, its
+    /// close returns to the agents view.
     pub(crate) fn open_agents_view_panel(
         &mut self,
         panel: crate::interactive::SessionPanel,
@@ -265,16 +249,8 @@ impl SessionUi {
                     bash_view.select(&id);
                 }
             }
-            crate::interactive::SessionPanel::FactoryRuns { row } => {
-                self.open_factory_page(view);
-                if let (Some(row), Some(factory_view)) = (row, view.factory_view.as_mut()) {
-                    factory_view.select(row);
-                    self.sync_factory_selection(view);
-                }
-            }
         }
-        self.panel_returns_to_agents_view =
-            closes_to_agents_view && (view.bash_view.is_some() || view.factory_view.is_some());
+        self.panel_returns_to_agents_view = closes_to_agents_view && view.bash_view.is_some();
     }
 
     /// The close of a panel the agents view requested hands the pane back to it; returns whether
@@ -314,10 +290,6 @@ impl SessionUi {
             crate::chrome::ActivityGroup::Bash => {
                 self.emit_activity_opened("bash");
                 self.open_bash_view(view);
-            }
-            crate::chrome::ActivityGroup::Factory => {
-                self.emit_activity_opened("factory");
-                self.open_factory_page(view);
             }
             crate::chrome::ActivityGroup::Goal => {
                 self.emit_activity_opened("goal");

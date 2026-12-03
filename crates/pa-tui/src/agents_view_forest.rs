@@ -68,8 +68,6 @@ pub enum RowKind {
     /// The node's own shells line: its kernel's running shells, or without a live kernel its live
     /// persistent shells from the daemon's list.
     Shells,
-    /// The node's own factory line: its stored specs and live runs.
-    FactoryRuns,
     /// One machine-wide persistent shell with its assigned session.
     PersistentShell,
 }
@@ -79,8 +77,6 @@ pub enum RowKind {
 pub(crate) const SUMMARY_ROW_PREFIX: &str = "subagents:";
 /// The shells activity line's identity prefix.
 pub(crate) const SHELLS_ROW_PREFIX: &str = "shells:";
-/// The factory-runs activity line's identity prefix.
-pub(crate) const FACTORY_ROW_PREFIX: &str = "factory:";
 
 /// The row kind a synthetic nested-row identity pins selection fallbacks to: these rows all
 /// reuse their parent's session key, so a session-id fallback must stay on the same kind of
@@ -90,8 +86,6 @@ pub(crate) fn pinned_row_kind(identity: &str) -> Option<RowKind> {
         Some(RowKind::SubagentSummary)
     } else if identity.starts_with(SHELLS_ROW_PREFIX) {
         Some(RowKind::Shells)
-    } else if identity.starts_with(FACTORY_ROW_PREFIX) {
-        Some(RowKind::FactoryRuns)
     } else {
         None
     }
@@ -108,7 +102,6 @@ impl AgentsViewRow {
             | RowKind::SubagentSummary
             | RowKind::Subagent
             | RowKind::Shells
-            | RowKind::FactoryRuns
             | RowKind::PersistentShell => true,
         }
     }
@@ -122,12 +115,11 @@ pub struct SelectionKey {
     pub active_session_id: Option<String>,
 }
 
-/// One session's own activity counts (a live one's keyed by its `activeSessionId`): the shells and
-/// factory lines render them.
+/// One session's own activity counts (a live one's keyed by its `activeSessionId`): the shells
+/// line renders them.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SessionActivity {
     pub shells: crate::bash_view::ShellCounts,
-    pub factory: crate::factory_view::FactoryCounts,
 }
 
 /// The activity poll's counts: each live session's by its `activeSessionId`, and the live

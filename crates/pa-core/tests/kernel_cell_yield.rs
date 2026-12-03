@@ -108,7 +108,6 @@ async fn a_cell_past_its_window_continues_in_the_background_and_its_end_wakes_th
         cron_store: None,
         steering_mode: None,
         follow_up_mode: None,
-        factory_child: false,
         cwd: cwd.clone(),
         agent_dir,
         model: Some(model),

@@ -7,7 +7,7 @@
 //! a parent opened again finds its children there ([`super::Subagents::reopen_children`]).
 //!
 //! - **Spawn**: the edge (`spawn`, its child id, the parent's and the
-//!   child's transcripts, depth, name and factory tag) and a `running`
+//!   child's transcripts, depth and name) and a `running`
 //!   display entry, before the child is given its task; a spawn whose edge
 //!   is not written is refused, as the old daemon's admission is.
 //! - **Settle**: a child whose task ended done reads `completed`.
@@ -38,7 +38,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock, Weak};
 
 use anyhow::Context as _;
-use pa_core::session_engine::rlm_host::{RlmCreateSessionHandle, RlmFactoryTag};
+use pa_core::session_engine::rlm_host::RlmCreateSessionHandle;
 use pa_core::session_engine::rlm_ledger::{
     read_rlm_subagent_display, write_rlm_subagent_display, RlmLedgerDeleteReason, RlmLedgerEdge,
     RlmSpawnInput, RlmSpawnLedger, RlmSubagentDisplayEntry,
@@ -57,7 +57,6 @@ pub(crate) struct SpawnRecord {
     pub(crate) name: String,
     pub(crate) prompt: String,
     pub(crate) model: String,
-    pub(crate) factory: Option<RlmFactoryTag>,
     pub(crate) created_at: u64,
 }
 
@@ -192,7 +191,6 @@ impl DaemonFamily {
                 child: spawn.child_file.clone(),
                 depth: spawn.depth,
                 name: spawn.name.clone(),
-                factory: spawn.factory,
             })?;
             let display = RlmSubagentDisplayEntry {
                 type_tag: "rlm_subagent".to_string(),

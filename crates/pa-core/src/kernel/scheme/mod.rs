@@ -34,7 +34,6 @@ mod deprecated;
 #[cfg(test)]
 mod diff;
 mod engine;
-mod factory;
 mod host_api;
 #[cfg(test)]
 mod interleavings;
@@ -72,9 +71,6 @@ mod session;
 pub mod skills;
 
 pub use cell::StuckCellSink;
-pub(in crate::kernel::scheme) use factory::validate_factory_spec;
-pub(crate) use factory::HELP as FACTORY_GUIDE;
-pub use factory::{factory_cli_dispatch, FactoryEnvironment};
 pub use native::run_elevation_helper;
 pub(crate) use native::FileReads;
 #[cfg(windows)]
@@ -380,8 +376,6 @@ struct SessionEngine {
     /// The session's shell commands: told of each cell on the engine, and
     /// killed with the kernel.
     jobs: native::BashJobs,
-    /// The session's factory runs, which progress between cells.
-    factory: factory::Executor,
     /// The session's skill sources, loaded again after a reload.
     skills: skills::SkillLoader,
     /// The session's MCP namespaces, whose waiting changes load before each
@@ -423,7 +417,7 @@ struct ProvisionerState {
     on_state_lost: Option<Arc<dyn Fn() + Send + Sync>>,
     /// The session's engine once started. Held only to read or fill the
     /// slot, never across a start: a read of the kernel's activity (the
-    /// dock's `list_kernel_bash`, the factory lane) answers at once while a
+    /// dock's `list_kernel_bash`) answers at once while a
     /// start is in flight, as of a kernel that is not running yet.
     session: tokio::sync::Mutex<Option<Arc<SessionEngine>>>,
     /// Held for the whole of a start, and by `kill`: concurrent `ensure`
@@ -443,28 +437,12 @@ impl ProvisionerState {
             &mut handlers,
             self.environment.reuse.clone(),
         );
-        let factory = factory::Executor::new(
-            self.handlers.clone(),
-            self.environment.agent_dir.clone().map_or_else(
-                FactoryEnvironment::default,
-                |agent_dir| {
-                    FactoryEnvironment::for_session(
-                        agent_dir,
-                        crate::refinement::get_local_harness_state_dir(
-                            self.environment.artifact_dir.as_deref(),
-                        ),
-                    )
-                },
-            ),
-            self.environment.cwd.clone(),
-        );
         BuildInputs {
             handlers,
             native_handlers: self.handlers.clone(),
             mcp: Arc::clone(&self.mcp),
             rizin: Arc::clone(&self.rizin),
             environment: Arc::clone(&self.environment),
-            factory,
             skills,
             runtime: tokio::runtime::Handle::current(),
             // Read here, on the session's own thread.
@@ -609,23 +587,6 @@ impl SchemeKernelProvisioner {
             .tool_listing(servers, per_server_timeout_ms)
             .await
     }
-
-    /// Answer one factory request of the daemon and TUI lane (`{id, action,
-    /// runId, specId, timeoutMs}`) from the running kernel's factory with
-    /// its reply frame (`{event, id, status, result | reason}`).
-    ///
-    /// # Errors
-    ///
-    /// The session's kernel is not running: it holds the runs.
-    pub async fn factory_activity(&self, request: &Value) -> anyhow::Result<Value> {
-        let session = self.state.session.lock().await.clone();
-        match session {
-            Some(session) => Ok(session.factory.activity_reply(request).await),
-            None => Err(anyhow!(
-                "the Scheme kernel is not running: it has no factory runs"
-            )),
-        }
-    }
 }
 
 impl KernelProvisioner for SchemeKernelProvisioner {
@@ -713,8 +674,6 @@ impl KernelProvisioner for SchemeKernelProvisioner {
                 // lost with this kernel (see the session's end above).
                 session.jobs.kill_all();
                 session.cells.kill();
-                // The runs lived in this kernel: their loops end with it.
-                session.factory.shutdown();
             }
             state.mcp.shutdown().await;
             state.rizin.shutdown();
@@ -732,7 +691,6 @@ struct BuildInputs {
     mcp: Arc<mcp::Registry>,
     rizin: Arc<rizin::Registry>,
     environment: Arc<SessionEnvironment>,
-    factory: factory::Executor,
     skills: skills::SkillLoader,
     runtime: tokio::runtime::Handle,
     #[cfg(debug_assertions)]
@@ -745,7 +703,6 @@ struct Built {
     cell: native::CellSignal,
     cells: Arc<cell::Cells>,
     jobs: native::BashJobs,
-    factory: factory::Executor,
     skills: skills::SkillLoader,
 }
 
@@ -757,7 +714,6 @@ impl Built {
             turn: Arc::new(tokio::sync::Mutex::new(())),
             cells: self.cells,
             jobs: self.jobs,
-            factory: self.factory,
             skills: self.skills,
             mcp_namespaces: self.mcp_namespaces,
         })
@@ -766,7 +722,7 @@ impl Built {
 
 /// Define the kernel in `engine`, in its load order: the host bridge, the
 /// session's values, the call contracts, the cell API, the host API, the
-/// native tools, MCP, rizin, the factory, the job verbs, the skills, and
+/// native tools, MCP, rizin, the job verbs, the skills, and
 /// `session-info`. Runs on the thread that runs the engine's cells, within
 /// the session's runtime.
 fn build(engine: &mut dyn engine::KernelEngine, inputs: BuildInputs) -> anyhow::Result<Built> {
@@ -776,7 +732,6 @@ fn build(engine: &mut dyn engine::KernelEngine, inputs: BuildInputs) -> anyhow::
         mcp,
         rizin,
         environment,
-        factory,
         skills,
         runtime,
         #[cfg(debug_assertions)]
@@ -833,9 +788,6 @@ fn build(engine: &mut dyn engine::KernelEngine, inputs: BuildInputs) -> anyhow::
     native::register_session_tools(engine, &native_handlers, &environment);
     let cell = native::CellSignal::default();
     let admission = &environment.admission;
-    // Before the host API, whose harness functions reach the
-    // machine library through the factory's primitive.
-    factory::register(engine, factory.clone(), Arc::clone(&cell), admission);
     host_api::load(engine)?;
     api_help::register(engine, environment.on_reference_lookup.clone())?;
     let jobs = native::register(
@@ -850,7 +802,6 @@ fn build(engine: &mut dyn engine::KernelEngine, inputs: BuildInputs) -> anyhow::
     let mcp_namespaces = mcp.namespaces();
     mcp::register(engine, mcp, Arc::clone(&cell), refusals, admission)?;
     rizin::register(engine, rizin, Arc::clone(&cell), admission)?;
-    factory::load(engine)?;
     jobs::load(engine)?;
     skills.start(engine);
     engine
@@ -861,7 +812,6 @@ fn build(engine: &mut dyn engine::KernelEngine, inputs: BuildInputs) -> anyhow::
         cell,
         cells,
         jobs,
-        factory,
         skills,
     })
 }

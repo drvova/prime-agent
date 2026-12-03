@@ -26,7 +26,7 @@ pub(crate) fn title_row(theme: &Theme, width: usize, title: &str) -> Line {
     truncate_line(&line, width, ELLIPSIS)
 }
 
-/// A pane's title row with its counts flush right (`  Factory          3 running · 1 paused`),
+/// A pane's title row with its counts flush right (`  Heartbeats       3 active · 1 paused`),
 /// two columns short of the edge; a row too narrow for both cuts the counts with the ellipsis.
 pub(crate) fn title_counts_row(
     theme: &Theme,

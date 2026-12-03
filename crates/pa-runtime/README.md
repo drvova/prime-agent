@@ -194,9 +194,9 @@ SQLite implementations over `pa-log`.
   directory, links followed, and a glob's pattern is relative with no `..`; the session's own
   `ctx.*`, `todo.*` and `rlm.end_turn`; the kernel's reports about its own work
   (`bash.completed`/`consumed`/`quiet`, `cell.completed`/`consumed`, `call.refused` and the
-  `*.fact`, `tests.summary`, `rizin.used`, `factory.progress` counts); and of the natives only the
+  `*.fact`, `tests.summary`, `rizin.used` counts); and of the natives only the
   file readers. Everything else (bash and its jobs, file writes, worktrees, hypotheses, the
-  harness store, factories, rizin, MCP, every `web.*` request (a URL could carry out what the
+  harness store, rizin, MCP, every `web.*` request (a URL could carry out what the
   turn read), spawning, messaging, scheduling,
   settings, observing other sessions, questions) and any request the table does not list is
   refused: "refused for an untrusted turn: <call>". The table's guard fails while pa-core
@@ -240,7 +240,7 @@ SQLite implementations over `pa-log`.
   `agent_traffic` entry with the receiver's root, the sender's relationship to it, the outcome
   and a sanitized preview). The spawn's and the retask's empty inputs carry no cause: the depth bound
   and the wake budget bound them. The kernel's notices (a background command's end, loss or
-  silence, a background cell's end, a factory milestone) are admitted by the session's notice
+  silence, a background cell's end) are admitted by the session's notice
   sink as the daemon's worker admits them, at once: a `Steer` one steers its row onto the
   session's agent, a `WakeIdle` one (`[bash-quiet]`) too unless the session is in a turn,
   where it is dropped, and a `Record` one is only kept; each is then stored on
@@ -421,7 +421,7 @@ SQLite implementations over `pa-log`.
   subagents' spend, `remaining`, `nextCursor`), the catalog. A summary's `usage` is the
   catalog's own-usage fold of the transcript with its billing split, and its `modified` is the
   session's creation before its transcript has a row, as the old worker's were. A row carries
-  its live persistent shells and, with the factory lane on, its stored factory specs (8d-4a).
+  its live persistent shells (8d-4a).
   Subagents only the spawn ledger keeps join it after the scan's rows (8d-4c, pa-core's
   `rlm_roster`, walked from the rows and the sessions the runtime runs);
   `session.create` (`{session?}` to open or create by id, or `{path}` to
@@ -613,14 +613,12 @@ SQLite implementations over `pa-log`.
   `session_engine::kernel_activity` and `kernel::persistent_shells`): `session.kernel_bash`
   (`list_kernel_bash`: `{activities}`), `session.kernel_bash_tail` (`tail_kernel_bash`: `{id,
   tail}`) and `session.kill_kernel_bash` (`kill_kernel_bash`: `{id, killed}`) on the open
-  session's kernel shell commands, never starting a kernel that is not running;
-  `session.factory_activity` (`factory_activity`: the kernel factory executor's reply, the
-  unscoped graph with the session's stored `factorySpecs`, and `{runs: []}` while the kernel is
-  not running); and, machine-wide, `persistent_shells` (`list_persistent_shells`),
+  session's kernel shell commands, never starting a kernel that is not running; and,
+  machine-wide, `persistent_shells` (`list_persistent_shells`),
   `persistent_shells.tail` (`tail_persistent_shell`) and `persistent_shells.kill`
   (`kill_persistent_shell`), off the runtime on a blocking thread. Each answers the old
   response's `data` or refusal text. `sessions.list {shape: "saved"}` rows carry their live
-  persistent shells and, with the factory lane on, their stored factory specs.
+  persistent shells.
   The agents view's session controls (8d-4b, `daemon/handlers/agent_controls.rs` and
   `subagents/controls.rs`, over pa-core's `session_engine::agent_controls`): `agent_messages`
   (`agent_messages_status`: the safety status), `agent_messages.pause` and
@@ -901,8 +899,8 @@ limit, or how many events an `Intake` or the sessions' outbox buffers.
   `session.start_side_question`, `session.abort_side_question` and
   `session.record_better_outcome`, and the live-only topic `agent/<id>/side_question`. (8d-4a)
   the queries `session.kernel_bash`, `session.kernel_bash_tail`, `persistent_shells` and
-  `persistent_shells.tail`, and the calls `session.kill_kernel_bash`,
-  `session.factory_activity` and `persistent_shells.kill`. (8d-4b) the queries
+  `persistent_shells.tail`, and the calls `session.kill_kernel_bash` and
+  `persistent_shells.kill`. (8d-4b) the queries
   `agent_messages` and `session.rlm_max_depth`, and the calls `agent_messages.pause`,
   `agent_messages.resume`, `agent_messages.clear`, `session.set_rlm_max_depth` and
   `session.delete_child`. (8d-4c) the query `session.heartbeat` and the calls

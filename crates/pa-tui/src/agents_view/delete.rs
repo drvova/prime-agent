@@ -120,8 +120,8 @@ pub(super) fn no_effect_summary(data: Option<&serde_json::Value>) -> String {
 }
 
 /// Run one stop-or-delete on the wire and summarize its outcome: the status text and its tone
-/// (success muted, a no-effect warning, a failure error). The factory page's child stop shares it.
-pub(crate) async fn execute_delete_action(
+/// (success muted, a no-effect warning, a failure error).
+async fn execute_delete_action(
     client: &DaemonClient,
     action: &DeleteAction,
 ) -> (String, StatusTone) {
@@ -251,9 +251,7 @@ impl AgentsViewMode {
         let row = self.rows.get(self.selected)?;
         let stop = Self::delete_arm_word(row);
         match row.kind {
-            RowKind::SubagentSummary | RowKind::Code | RowKind::Shells | RowKind::FactoryRuns => {
-                None
-            }
+            RowKind::SubagentSummary | RowKind::Code | RowKind::Shells => None,
             RowKind::PersistentShell => Some(()),
             // An agent with a live session stops (an idle-but-live row still stops, never
             // deletes its file); a saved-only row deletes.
@@ -376,10 +374,7 @@ impl AgentsViewMode {
         // Subagent rows (and promoted children) target the child through
         // the parent's live session.
         if let Some(child_id) = child_id {
-            if matches!(
-                row.kind,
-                RowKind::SubagentSummary | RowKind::Shells | RowKind::FactoryRuns
-            ) {
+            if matches!(row.kind, RowKind::SubagentSummary | RowKind::Shells) {
                 return None;
             }
             // The child arms always run through the PARENT's session: a scoped promoted child has
@@ -401,11 +396,7 @@ impl AgentsViewMode {
         // Agent rows: a live session stops (idle-but-live included); a saved-only row deletes
         // its file.
         match row.kind {
-            RowKind::SubagentSummary
-            | RowKind::Subagent
-            | RowKind::Code
-            | RowKind::Shells
-            | RowKind::FactoryRuns => None,
+            RowKind::SubagentSummary | RowKind::Subagent | RowKind::Code | RowKind::Shells => None,
             RowKind::PersistentShell => {
                 let shell_id = row.summary.get("shellId")?.as_str()?.to_string();
                 Some(DeleteAction::StopShell { shell_id, name })

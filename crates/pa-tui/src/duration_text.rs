@@ -1,5 +1,5 @@
 //! Elapsed time as the compact text the panels share, so a duration reads the same in the bash
-//! view, the factory view and the goal panel: two units at most, the larger unit rolling over
+//! view and the goal panel: two units at most, the larger unit rolling over
 //! (`45s`, `2m 05s`, `1h 07m`, `2d 03h`), with sub-minute precision where the source has it.
 
 /// Whole seconds: `45s`, `2m 05s`, `1h 07m`, `2d 03h`.

@@ -27,9 +27,8 @@
 //! Events and the reply travel separately, so a client takes the reply as
 //! the catalog and can drop a row that reaches it after.
 //!
-//! Each row carries its session's live persistent shells (`persistentShells`)
-//! and, while the factory lane is on, its stored factory specs
-//! (`factorySpecs`), as the old rows do (8d-4).
+//! Each row carries its session's live persistent shells (`persistentShells`),
+//! as the old rows do (8d-4).
 //!
 //! The catalog scan never visits `session-artifacts`, where subagents
 //! persist: the spawn ledger's children reachable from the rows and from the
@@ -39,13 +38,11 @@
 //! item without a progress frame (8d-4c). A ledger that cannot be read
 //! merges nothing.
 
-use std::collections::HashMap;
 use std::path::PathBuf;
 
 use anyhow::Context as _;
 use pa_core::session::catalog::{list_sessions_with, saved_session_row, SessionInfo, SessionPage};
 use pa_core::session::lease::canonical_session_path;
-use pa_core::session_engine::kernel_activity::{count_factory_specs, factory_lane_enabled};
 use pa_core::session_engine::rlm_roster::{passive_child_info, RosterWalkRoot};
 use pa_types::event_log::{NewEvent, Topic, Trust};
 use serde_json::{json, Value};
@@ -127,9 +124,6 @@ impl<B: SessionBuilder> RuntimeHandlers<B> {
             // Each row lists its session's live persistent shells.
             let persistent_shells =
                 pa_core::kernel::persistent_shells::live_shell_rows_by_session(&agent_dir);
-            // While the user keeps the factory off, no row counts stored specs.
-            let factory_lane = factory_lane_enabled(&agent_dir);
-            let mut factory_specs = HashMap::new();
             let mut file_total = 0usize;
             let page =
                 list_sessions_with(&scan_dir, cursor.as_deref(), limit, |index, total, info| {
@@ -138,13 +132,10 @@ impl<B: SessionBuilder> RuntimeHandlers<B> {
                         // The row is out of scope, but the scan itself goes on.
                         return true;
                     }
-                    if factory_lane {
-                        count_factory_specs(info, &mut factory_specs);
-                    }
                     if !streaming {
                         return true;
                     }
-                    let row = saved_session_row(info, &persistent_shells, &factory_specs);
+                    let row = saved_session_row(info, &persistent_shells);
                     // A closed topic is the request's end: the scan stops. A
                     // FULL one skips the PROGRESS frame first, then the row.
                     let mut bundle = vec![
@@ -166,7 +157,7 @@ impl<B: SessionBuilder> RuntimeHandlers<B> {
                         }
                     }
                 });
-            (page, file_total, persistent_shells, factory_specs)
+            (page, file_total, persistent_shells)
         });
         let publish = async {
             while let Some(frames) = queued.recv().await {
@@ -178,7 +169,7 @@ impl<B: SessionBuilder> RuntimeHandlers<B> {
             }
         };
         let (scanned, ()) = tokio::join!(scan, publish);
-        let (page, file_total, persistent_shells, factory_specs) =
+        let (page, file_total, persistent_shells) =
             scanned.context("the saved-session scan failed")?;
         // The scan's parse trees folded and freed inside the blocking task;
         // return their arena high-water to the OS at the phase boundary.
@@ -197,21 +188,9 @@ impl<B: SessionBuilder> RuntimeHandlers<B> {
         // merge the passive ledger walk so a subagent stays catalog-visible.
         let mut merged = self.passive_rows(&infos).await;
         merged.retain(|info| !scope_current || info.cwd == cwd);
-        let mut factory_specs = factory_specs;
-        if factory_lane_enabled(&self.agent_dir) {
-            let counted = merged.clone();
-            factory_specs = tokio::task::spawn_blocking(move || {
-                for info in &counted {
-                    count_factory_specs(info, &mut factory_specs);
-                }
-                factory_specs
-            })
-            .await
-            .context("the factory spec reader failed")?;
-        }
         if let Some(topic) = &stream {
             for info in &merged {
-                let row = saved_session_row(info, &persistent_shells, &factory_specs);
+                let row = saved_session_row(info, &persistent_shells);
                 self.publish_list_frame(topic, request.frame(json!({ "session": row })))
                     .await;
             }
@@ -247,7 +226,7 @@ impl<B: SessionBuilder> RuntimeHandlers<B> {
         }
         let sessions: Vec<Value> = infos
             .iter()
-            .map(|info| saved_session_row(info, &persistent_shells, &factory_specs))
+            .map(|info| saved_session_row(info, &persistent_shells))
             .collect();
         let mut data = json!({ "sessions": sessions, "remaining": remaining });
         if let Some(next_cursor) = next_cursor {

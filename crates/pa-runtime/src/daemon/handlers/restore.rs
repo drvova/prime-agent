@@ -57,7 +57,7 @@ pub(in crate::daemon) struct RuntimeRestore<B: SessionBuilder> {
 /// compat layer (`pa-tui` `wire2_compat`): the old supervisor's list without
 /// the ones that name its own processes (`direct_peer_transport`, the worker
 /// and owned-session ones) or ACP's.
-const SERVED_CAPABILITIES: [&str; 13] = [
+const SERVED_CAPABILITIES: [&str; 12] = [
     "delete_rlm_subagent",
     "heartbeat_catalog",
     "heartbeat_management",
@@ -66,7 +66,6 @@ const SERVED_CAPABILITIES: [&str; 13] = [
     "transient_bash",
     "kernel_bash_activity",
     "persistent_shells",
-    "factory_activity",
     "queue_message_mutation",
     "authoritative_child_roster",
     "abort_and_send_queued",
@@ -170,23 +169,11 @@ impl<B: SessionBuilder> RuntimeHandlers<B> {
 
     /// `daemon.identity`: the old `daemon_hello`'s identity fields, and the
     /// capabilities the daemon serves a client of the old wire through the
-    /// TUI's compat layer (`serverCapabilities`, [`SERVED_CAPABILITIES`]):
-    /// `factory_activity` only while the factory lane is on, as the old
-    /// supervisor advertises it (its settings read off the executor).
-    pub(super) async fn identity(&self) -> anyhow::Result<Value> {
-        let agent_dir = self.agent_dir.clone();
-        let factory_lane = tokio::task::spawn_blocking(move || {
-            pa_core::session_engine::kernel_activity::factory_lane_enabled(&agent_dir)
-        })
-        .await
-        .context("the factory settings read's thread panicked")?;
-        let capabilities: Vec<&str> = SERVED_CAPABILITIES
-            .into_iter()
-            .filter(|capability| factory_lane || *capability != "factory_activity")
-            .collect();
+    /// TUI's compat layer (`serverCapabilities`, [`SERVED_CAPABILITIES`]).
+    pub(super) fn identity(&self) -> Value {
         let pid = std::process::id();
-        Ok(json!({
-            "serverCapabilities": capabilities,
+        json!({
+            "serverCapabilities": SERVED_CAPABILITIES,
             "supervisorPid": pid,
             "supervisorProcessStartId": pa_core::session::hosted::process_start_id(pid),
             "supervisorGeneration": format!("runtime:{pid}"),
@@ -196,7 +183,7 @@ impl<B: SessionBuilder> RuntimeHandlers<B> {
             "schemaId": pa_types::daemon::DAEMON_SCHEMA_ID,
             "supervisorSocketPath": self.update.socket_path(),
             "updateResume": self.restore.hello_resume(),
-        }))
+        })
     }
 
     /// One old worker command of the restore pass on open session `id`

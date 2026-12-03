@@ -364,15 +364,6 @@ pub struct AgentTracesSettings {
     pub enabled: Option<bool>,
 }
 
-/// `factory` (the agent factory's gate): `factory.enabled` unset means
-/// on, and the `/factory on|off` client command persists it. Both the daemon's `factory_activity` lane advertisement and the
-/// kernel's factory gate read the same shared settings key.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct FactorySettings {
-    pub enabled: Option<bool>,
-}
-
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TelemetrySettings {
@@ -525,7 +516,6 @@ pub struct Settings {
     /// Master switch for harness creation and context loading; unset preserves enabled behavior.
     pub harness_refinements: Option<bool>,
     pub agent_traces: Option<AgentTracesSettings>,
-    pub factory: Option<FactorySettings>,
     pub telemetry: Option<TelemetrySettings>,
     pub branch_summary: Option<BranchSummarySettings>,
     pub retry: Option<RetrySettings>,

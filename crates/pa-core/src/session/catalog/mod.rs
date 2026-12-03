@@ -94,13 +94,11 @@ pub fn write_info_sidecar(path: &Path) {
 
 /// The catalog row of `info`, as the old daemon's `session_list_item` carries
 /// it: `persistent_shells` holds the live persistent shells' activity rows by
-/// session id, `factory_specs` the stored factory spec counts by session id
-/// (a session with neither has no such key).
+/// session id (a session with none has no such key).
 #[must_use]
 pub fn saved_session_row<S: BuildHasher>(
     info: &SessionInfo,
     persistent_shells: &HashMap<String, Vec<Value>, S>,
-    factory_specs: &HashMap<String, usize, S>,
 ) -> Value {
     let mut object = Map::new();
     for (key, value) in [
@@ -149,13 +147,9 @@ pub fn saved_session_row<S: BuildHasher>(
         object.insert("thinkingLevel".to_string(), json!(level));
     }
     // Persistent `bash()` shells outlive the session's kernel: an inactive row still
-    // shows the live ones (kernel activity row shape). Its stored factory specs are
-    // durable harness entries, readable without a kernel too.
+    // shows the live ones (kernel activity row shape).
     if let Some(shells) = persistent_shells.get(&info.id) {
         object.insert("persistentShells".to_string(), json!(shells));
-    }
-    if let Some(specs) = factory_specs.get(&info.id) {
-        object.insert("factorySpecs".to_string(), json!(specs));
     }
     Value::Object(object)
 }

@@ -1,5 +1,5 @@
 //! The kernel's notices (a background command's end, loss or silence, a
-//! background cell's end, a factory milestone) on the bus.
+//! background cell's end) on the bus.
 //!
 //! A session's notice sink ([`kernel_notice_sink`]) admits each as the
 //! daemon's worker does, at once, so a later `bash.consumed` still finds

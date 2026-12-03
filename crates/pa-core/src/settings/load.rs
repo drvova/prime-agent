@@ -33,7 +33,6 @@ const KNOWN_FIELDS: &[&str] = &[
     "autoRefine",
     "harnessRefinements",
     "agentTraces",
-    "factory",
     "telemetry",
     "branchSummary",
     "retry",
@@ -183,6 +182,7 @@ mod tests {
     fn removed_extensions_key_loads_gracefully() {
         let value: Value = serde_json::json!({
             "extensions": ["~/my-ext/index.ts"],
+            "factory": { "enabled": false },
             "skills": ["~/my-skill"]
         });
         let settings = from_value_lenient(&value);
@@ -191,6 +191,11 @@ mod tests {
             settings.extra.get("extensions"),
             Some(&serde_json::json!(["~/my-ext/index.ts"])),
             "the dead key is preserved untouched in extra, never parsed"
+        );
+        assert_eq!(
+            settings.extra.get("factory"),
+            Some(&serde_json::json!({ "enabled": false })),
+            "the removed factory gate's key is preserved the same way"
         );
     }
 

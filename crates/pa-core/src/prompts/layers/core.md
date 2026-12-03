@@ -32,7 +32,7 @@ The harness often sends messages to the agent. These are user messages starting 
 
 {{calls:jobs}}
 
-A background cell, a `bash` job, a child, a factory run, a rizin session and a worktree are each a job, and the `job-*` functions take any job's handle: its id, or any hash that names it. `(job-list #:kind "agents")` is the family roster.
+A background cell, a `bash` job, a child, a rizin session and a worktree are each a job, and the `job-*` functions take any job's handle: its id, or any hash that names it. `(job-list #:kind "agents")` is the family roster.
 
 `(job-wait #:until check)` waits inside the turn for something that sends no notice when it is ready (a program that detached, a file, a window); its time does not count toward the cell's yield window.
 
@@ -57,7 +57,7 @@ prime-agent is a continual harness. During a session, persistent memories can be
 Memories are created by two mechanisms:
 
 - Refinement: another model suggests edits based on the transcript, the edits are applied to the harness state, and the agent is notified by a structured harness message. Triggered by `(refine)` or the user's `/refine`; it runs when the current turn ends, and the event is saved in the refinement history.
-- Active memory management by the agent: `(harness-put kind name content)` creates or updates a memory, prompt note, skill entry, subagent spec, or factory entry (with `#:title`, `#:path`, `#:metadata`, `#:global`) and, as kind `"refinement"`, records a refinement pass, `harness-delete` removes one, and `harness-query` searches a store or shows its overview, full state, reuse, or the factory machine library.
+- Active memory management by the agent: `(harness-put kind name content)` creates or updates a memory, prompt note, skill entry, or subagent spec (with `#:title`, `#:path`, `#:metadata`, `#:global`) and, as kind `"refinement"`, records a refinement pass, `harness-delete` removes one, and `harness-query` searches a store or shows its overview, full state, or reuse.
 
 {{names:harness}}
 
@@ -102,12 +102,6 @@ prime-agent has support for programmatic tools that are defined in the MCP forma
 Reverse engineering of binaries the user owns or is authorized to examine, through the `rizin` program installed on their machine: disassembly, analysis, RzIL, patching, debugging. A session takes rizin command strings; `(displayln (api-help "rizin"))` is the map of them.
 
 {{names:rizin}}
-
-## Factory
-
-State-machine workflows of child agents; on unless the user ran `/factory off`. `(api-help "factory")` prints the guide.
-
-{{names:factory}}
 
 ## The user
 

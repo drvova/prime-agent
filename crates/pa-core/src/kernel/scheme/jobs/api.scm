@@ -1,11 +1,10 @@
 ;; Background work and long-lived handles, under one set of verbs: a
 ;; background cell ("cell"), a `bash` job ("bash"), a direct child ("child"),
-;; a factory run ("factory"), a rizin session ("rz"), a worktree
-;; ("worktree"), and the family roster ("agents", listed only). Each verb
+;; a rizin session ("rz"), a worktree ("worktree"), and the family roster ("agents", listed only). Each verb
 ;; sends the request its kind's own function always sent and returns that
 ;; reply unchanged. Names starting with % are internal.
 
-(define %job-kinds (list "cell" "bash" "child" "factory" "rz" "worktree" "agents"))
+(define %job-kinds (list "cell" "bash" "child" "rz" "worktree" "agents"))
 
 ;; How an error names a kind's job (#f is `job-list` without #:kind).
 (define (%job-noun kind)
@@ -18,17 +17,17 @@
 
 ;; The kind of `handle`: #:kind when given; else the hash's own key (a cell's
 ;; state has 'cell, a bash result or job 'job, a spawn handle or child row
-;; 'rlm_child_id, a run's reply 'run_id, a rizin session an integer 'session,
-;; a worktree 'repo and 'path); a list is children; an integer is a rizin
-;; session's id; a bare string is looked up as a background cell, then a bash
-;; job, then a factory run, and anything else is a child's name or id (a
+;; 'rlm_child_id, a rizin session an integer 'session, a worktree 'repo and
+;; 'path); a list is children; an integer is a rizin session's id; a bare
+;; string is looked up as a background cell, then a bash job, and anything
+;; else is a child's name or id (a
 ;; worktree's name says #:kind "worktree", since a child may share it).
 (define (%job-kind who handle kind)
   (cond
     [kind
      (if (member kind %job-kinds)
          kind
-         (error (string-append who ": #:kind is one of cell, bash, child, factory, rz, worktree,"
+         (error (string-append who ": #:kind is one of cell, bash, child, rz, worktree,"
                                " agents, not "
                                (to-string kind))))]
     [(hash? handle)
@@ -36,11 +35,10 @@
        [(hash-contains? handle 'cell) "cell"]
        [(string? (hash-try-get handle 'job)) "bash"]
        [(hash-contains? handle 'rlm_child_id) "child"]
-       [(hash-contains? handle 'run_id) "factory"]
        [(integer? (hash-try-get handle 'session)) "rz"]
        [(and (hash-contains? handle 'repo) (hash-contains? handle 'path)) "worktree"]
        [else (error (string-append who ": the hash is no job's: it has none of 'cell, 'job,"
-                                   " 'rlm_child_id, 'run_id, 'session, 'repo"))])]
+                                   " 'rlm_child_id, 'session, 'repo"))])]
     [(list? handle) "child"]
     [(integer? handle) "rz"]
     [(string? handle)
@@ -48,14 +46,13 @@
        (cond
          [(member id (map (lambda (row) (hash-ref row 'cell)) (%cell "list"))) "cell"]
          [(member id (map (lambda (row) (hash-ref row 'job)) (%native "bash-jobs" (hash)))) "bash"]
-         [(%factory "has-run" (hash 'run_id id)) "factory"]
          [else "child"]))]
     [else
      (error (string-append who ": a job is a cell id, a bash job, a child (its name, id, handle"
-                           " or row), a factory run id, a rizin session id, or a worktree's"
+                           " or row), a rizin session id, or a worktree's"
                            " name, or a hash one of them returned"))]))
 
-;; The id a cell or factory handle names.
+;; The id a cell or worktree handle names.
 (define (%job-id who handle key)
   (cond
     [(string? handle) (trim handle)]
@@ -117,15 +114,13 @@
       [else (error (string-append who ": no direct child is " (%child-selector who handle)))])))
 
 ;; Where a job stands, without waiting: a cell's state, a bash job's
-;; standing and output (#:tail lines), a child's collected row, a factory
-;; run's status (its live graph with #:graph #t), a rizin session's row, a
-;; worktree's row (with #:diff #t its changes since it was made, the carried
+;; standing and output (#:tail lines), a child's collected row, a rizin
+;; session's row, a worktree's row (with #:diff #t its changes since it was made, the carried
 ;; changes excluded, as a patch string).
-(define (job-status handle #:kind [kind #f] #:tail [tail #f] #:graph [graph #f] #:diff [diff #f])
+(define (job-status handle #:kind [kind #f] #:tail [tail #f] #:diff [diff #f])
   (let ([kind (%job-kind "job-status" handle kind)])
     (%job-only "job-status" kind "#:tail" tail "bash")
     (%job-only "job-status" kind "#:diff" diff "worktree")
-    (%job-only "job-status" kind "#:graph" graph "factory")
     (cond
       [(equal? kind "cell") (%cell "status" (%job-id "job-status" handle 'cell))]
       [(equal? kind "bash")
@@ -143,14 +138,12 @@
        (let ([name (%job-id "job-status" handle 'name)])
          (%job-row "job-status" (%job-worktree "job-status" "worktree-list" (hash)) 'name name
                    (string-append "no worktree named '" name "' in this session")))]
-      [(equal? kind "agents") (%job-none "job-status" kind)]
-      [graph (%factory "graph" (hash 'ref (%job-id "job-status" handle 'run_id)))]
-      [else (%factory "status" (hash 'run_id (%job-id "job-status" handle 'run_id)))])))
+      [else (%job-none "job-status" kind)])))
 
 ;; Wait up to `seconds` for a job: a bash job's window by default, 10 s
 ;; otherwise. A cell's state, a bash job's result or snapshot, a child's row
-;; (rows for a list of children, once they settle or one waits on you), a
-;; factory run's graph with `changed`. A rizin session, a worktree and the
+;; (rows for a list of children, once they settle or one waits on you). A
+;; rizin session, a worktree and the
 ;; roster have nothing to wait for. #:kind "message" takes no handle: it
 ;; waits up to #:timeout-ms (1 to 600000) for a family member's direct
 ;; message, #:sender and #:sender-role narrowing whose counts: {outcome,
@@ -251,14 +244,11 @@
           (%job-bash "job-wait" "bash-wait" (hash 'job (%bash-job "job-wait" handle) 'seconds seconds))]
          [(equal? kind "child")
           (%job-children "job-wait" handle (exact (round (* bounded 1000))))]
-         [(equal? kind "factory")
-          (%factory "watch" (hash 'run_id (%job-id "job-wait" handle 'run_id) 'timeout bounded))]
          [else (%job-none "job-wait" kind)]))]))
 
 ;; Stop a job: a cell is interrupted, a bash job's process group signalled
 ;; (#:signal, #:grace-ms), a child's turn aborted (deleted with #:delete #t),
-;; a factory run's children cancelled (`factory-run #:resume` continues a
-;; paused run), a rizin session closed (#t, or #f when there is no such
+;; a rizin session closed (#t, or #f when there is no such
 ;; session), a worktree deleted (#t; unmerged changes refuse it unless
 ;; #:force #t).
 (define (job-cancel handle
@@ -288,11 +278,10 @@
        (%job-worktree "job-cancel" "worktree-remove"
                       (hash 'target (if (string? handle) (trim handle) handle)
                             'force (if force #t #f)))]
-      [(equal? kind "agents") (%job-none "job-cancel" kind)]
-      [else (%factory "stop" (hash 'run_id (%job-id "job-cancel" handle 'run_id)))])))
+      [else (%job-none "job-cancel" kind)])))
 
 ;; The jobs of one kind as their kind lists them, or the background work's
-;; under its kind: {cell, bash, child, factory}. #:persistent #t lists the
+;; under its kind: {cell, bash, child}. #:persistent #t lists the
 ;; bash persistent shells. #:kind "agents" is the family roster, read as
 ;; `%agent-roster` reads it: `target`, #:children, #:recent, #:limit and
 ;; #:max-chars are its options.
@@ -319,15 +308,13 @@
       [(not kind)
        (let* ([cell (job-list #:kind "cell")]
               [bash (job-list #:kind "bash")]
-              [child (job-list #:kind "child")]
-              [factory (job-list #:kind "factory")])
-         (hash 'cell cell 'bash bash 'child child 'factory factory))]
+              [child (job-list #:kind "child")])
+         (hash 'cell cell 'bash bash 'child child))]
       [(equal? kind "cell") (%cell "list")]
       [(equal? kind "bash")
        (%job-bash "job-list" (if persistent "bash-persistent-shells" "bash-jobs") (hash))]
       [(equal? kind "child")
        (hash-ref (%host-call "rlm.collect" (hash 'targets '() 'timeout_ms 0)) 'results)]
-      [(equal? kind "factory") (hash-ref (%factory "runs" (hash)) 'runs)]
       [(equal? kind "rz") (%rz "job-list" "sessions" (hash))]
       [(equal? kind "worktree") (%job-worktree "job-list" "worktree-list" (hash))]
       [else (%agent-roster "job-list" target children recent limit max-chars)])))

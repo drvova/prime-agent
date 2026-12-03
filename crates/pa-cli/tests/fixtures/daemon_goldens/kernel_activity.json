@@ -73,27 +73,6 @@
       },
       "command": "list_kernel_bash",
       "success": true
-    },
-    {
-      "type": "response",
-      "error": "action is required",
-      "command": "factory_activity",
-      "success": false
-    },
-    {
-      "type": "response",
-      "error": "factory activity status requires runId",
-      "command": "factory_activity",
-      "success": false
-    },
-    {
-      "type": "response",
-      "data": {
-        "runs": [],
-        "factorySpecs": 0
-      },
-      "command": "factory_activity",
-      "success": true
     }
   ]
 }

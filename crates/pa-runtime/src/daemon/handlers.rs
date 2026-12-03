@@ -491,7 +491,7 @@ impl<B: SessionBuilder> Handlers for RuntimeHandlers<B> {
             Query::SessionRlmMaxDepth => self.rlm_max_depth(&args).await,
             Query::SessionHeartbeat => self.heartbeat(&args).await,
             Query::DaemonUpdateRestoreStatus => Ok(self.restore.status_body()),
-            Query::DaemonIdentity => self.identity().await,
+            Query::DaemonIdentity => Ok(self.identity()),
             Query::HistoryImport => Ok(self.history_import()),
         }
     }
@@ -572,7 +572,6 @@ impl<B: SessionBuilder> Handlers for RuntimeHandlers<B> {
             Call::SessionAbortSideQuestion => self.abort_side_question(&args, connection),
             Call::SessionRecordBetterOutcome => self.record_better_outcome(&args).await,
             Call::SessionKillKernelBash => self.kernel_bash(&args, KernelBashAction::Kill).await,
-            Call::SessionFactoryActivity => self.factory_activity(&args).await,
             Call::PersistentShellKill => self.kill_persistent_shell(&args).await,
             Call::AgentMessagesPause => self.pause_agent_messages(&args, /*paused*/ true),
             Call::AgentMessagesResume => self.pause_agent_messages(&args, /*paused*/ false),

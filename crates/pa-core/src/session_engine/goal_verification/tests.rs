@@ -341,7 +341,6 @@ async fn measured_goal_run(check: Option<&str>) -> MeasuredRun {
         progress_note_emit: None,
         interaction: None,
         rlm_depth: None,
-        factory_child: false,
         daemonless: true,
         telemetry: None,
         model_info: None,

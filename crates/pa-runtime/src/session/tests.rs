@@ -113,7 +113,6 @@ impl SessionBuilder for FauxBuilder {
                 progress_note_emit: None,
                 interaction: None,
                 rlm_depth: None,
-                factory_child: false,
                 daemonless: true,
                 model_info: Some(self.model.clone()),
                 prewarm_kernel: Some(true),

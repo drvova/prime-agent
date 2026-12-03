@@ -22,9 +22,8 @@ use super::engine::{Arity, KernelEngine, Reply};
 
 /// The API's Scheme sources in load order: a later file calls the earlier
 /// ones, whose names the cell protocol checks when a file is loaded.
-pub(super) const SOURCES: [(&str, &str); 11] = [
+pub(super) const SOURCES: [(&str, &str); 10] = [
     ("bridge", include_str!("host_api/bridge.scm")),
-    ("factory bridge", super::factory::BRIDGE),
     ("hypothesis", include_str!("host_api/hypothesis.scm")),
     ("rlm", include_str!("host_api/rlm.scm")),
     ("agents", include_str!("host_api/agents.scm")),

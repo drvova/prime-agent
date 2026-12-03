@@ -200,8 +200,7 @@ async fn the_notify_alias_sends_what_agent_send_to_the_user_sends() {
 
 /// The todo, refinement and `better` functions their getter-setter forms
 /// replaced send what those forms send (`better-evidence` its own request,
-/// which `output-read` on the round's handle stands for), and the factory's
-/// dry-run aliases answer what `factory-run #:check` answers; each prints its
+/// which `output-read` on the round's handle stands for); each prints its
 /// notice the first time.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_getter_setter_alias_sends_what_its_replacement_sends() {
@@ -228,7 +227,6 @@ async fn a_getter_setter_alias_sends_what_its_replacement_sends() {
         .ensure(None, None)
         .await
         .unwrap();
-    let dag = r#"(hash 'nodes (list (hash 'id "b" 'subagent "w" 'depends_on (list "a")) (hash 'id "a" 'subagent "w")))"#;
     let returned = printed(
         kernel.as_ref(),
         &[
@@ -243,10 +241,6 @@ async fn a_getter_setter_alias_sends_what_its_replacement_sends() {
             r#"(begin (better-checks) (display ""))"#,
             r#"(begin (better #:status #t) (display ""))"#,
             r#"(begin (better-evidence "out:0123456789") (display ""))"#,
-            &format!(r#"(display (equal? (factory-validate {dag}) (factory-run {dag} #:check "errors")))"#),
-            &format!(
-                r#"(display (equal? (factory-canonicalize {dag}) (factory-run {dag} #:check "canonical")))"#
-            ),
         ],
     )
     .await;
@@ -276,17 +270,6 @@ async fn a_getter_setter_alias_sends_what_its_replacement_sends() {
                     "better-evidence",
                     "(output-read handle) on the out:<id> handle a check round's notice names"
                 ),
-                Ok(format!(
-                    "{}#true",
-                    notice("factory-validate", r#"(factory-run spec #:check "errors")"#)
-                )),
-                Ok(format!(
-                    "{}#true",
-                    notice(
-                        "factory-canonicalize",
-                        r#"(factory-run spec #:check "canonical")"#
-                    )
-                )),
             ],
             [1, 3, 5, 7, 9]
                 .map(|replacement| received[replacement].clone())
@@ -627,12 +610,11 @@ async fn a_subscription_or_message_wait_alias_sends_what_its_replacement_sends()
     );
 }
 
-/// `mcp-login`, `factory-check` and `event-remove` send what the
-/// `mcp-reload #:login`, `factory-run #:check` and `event-define #:remove`
-/// calls they stand for send and return what those return; each prints its
+/// `mcp-login` and `event-remove` send what the `mcp-reload #:login` and
+/// `event-define #:remove` calls they stand for send and return what those return; each prints its
 /// notice the first time only.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_login_check_or_removal_alias_sends_what_its_replacement_sends() {
+async fn a_login_or_removal_alias_sends_what_its_replacement_sends() {
     let received = Arc::new(Mutex::new(Vec::new()));
     let mut handlers = HostRequestHandlers::new();
     for (request_type, reply) in [
@@ -659,18 +641,12 @@ async fn a_login_check_or_removal_alias_sends_what_its_replacement_sends() {
         .ensure(None, None)
         .await
         .unwrap();
-    let dag = r#"(hash 'nodes (list (hash 'id "b" 'subagent "w" 'depends_on (list "a")) (hash 'id "a" 'subagent "w")))"#;
     let returned = printed(
         kernel.as_ref(),
         &[
             r#"(display (equal? (mcp-login "files") (mcp-reload "files" #:login #t)))"#,
-            &format!(
-                r#"(display (equal? (factory-check {dag} #:as "canonical") (factory-run {dag} #:check "canonical")))"#
-            ),
             r#"(display (equal? (event-remove "tick") (event-define "tick" #:remove #t)))"#,
-            &format!(
-                r#"(display (and (equal? (mcp-login "files") (mcp-reload "files" #:login #t)) (equal? (factory-check {dag}) (factory-run {dag} #:check "errors")) (equal? (event-remove "tick" #:kind "source") (event-define "tick" #:remove #t))))"#
-            ),
+            r#"(display (and (equal? (mcp-login "files") (mcp-reload "files" #:login #t)) (equal? (event-remove "tick" #:kind "source") (event-define "tick" #:remove #t))))"#,
         ],
     )
     .await;
@@ -681,10 +657,6 @@ async fn a_login_check_or_removal_alias_sends_what_its_replacement_sends() {
         (
             vec![
                 told("mcp-login", "(mcp-reload server #:login #t)"),
-                told(
-                    "factory-check",
-                    r#"(factory-run spec #:check "errors"|"canonical"|"compiled"|"order")"#
-                ),
                 told("event-remove", "(event-define name #:kind #:remove #t)"),
                 Ok("#true".to_string()),
             ],

@@ -22,7 +22,6 @@ impl AgentView {
             && self.choice_picker.is_none()
             && self.mcp_view.is_none()
             && self.question.is_none()
-            && self.factory_view.is_none()
             && self.heartbeats_picker.is_none()
             && self.goal_panel.is_none()
             && self.bash_view.is_none()
@@ -128,10 +127,6 @@ impl AgentView {
         } else if let Some(mcp_view) = self.mcp_view.as_mut() {
             let mut dock = prompt_context;
             dock.extend(mcp_view.render(&self.theme, width, self.editor.keybindings()));
-            Some(dock)
-        } else if let Some(factory_view) = self.factory_view.as_ref() {
-            let mut dock = prompt_context;
-            dock.extend(factory_view.render(&self.theme, width, self.editor.keybindings()));
             Some(dock)
         } else if let Some(picker) = &self.heartbeats_picker {
             let mut dock = prompt_context;
@@ -531,7 +526,6 @@ impl AgentView {
             || self.auth_panel.is_some()
             || self.reload_box.is_some()
             || self.settings_menu.is_some()
-            || self.factory_view.is_some()
         {
             return None;
         }

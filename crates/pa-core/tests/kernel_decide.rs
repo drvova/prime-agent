@@ -99,7 +99,6 @@ async fn one_cell_loop_pays_a_model_call_only_per_decision_up_to_the_bound() {
         cron_store: None,
         steering_mode: None,
         follow_up_mode: None,
-        factory_child: false,
         cwd: cwd.clone(),
         agent_dir,
         model: Some(model),

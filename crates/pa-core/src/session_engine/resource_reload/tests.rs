@@ -107,7 +107,6 @@ async fn a_skill_written_mid_session_is_usable_after_reload() {
                 selected_tools: vec!["eval".to_string()],
                 allow_recursion: None,
                 rlm_depth: Some(0),
-                factory_child: false,
                 daemonless: true,
                 can_spawn: false,
                 generic_mcp_servers: Vec::new(),

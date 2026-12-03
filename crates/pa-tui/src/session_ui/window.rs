@@ -770,7 +770,6 @@ mod tests {
             ActivityUpdates {
                 heartbeats: mpsc::unbounded_channel().0,
                 bash: mpsc::unbounded_channel().0,
-                factory: mpsc::unbounded_channel().0,
                 commands: mpsc::unbounded_channel().0,
                 thinking: mpsc::unbounded_channel().0,
                 stats: mpsc::unbounded_channel().0,

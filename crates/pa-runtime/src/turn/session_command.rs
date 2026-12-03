@@ -370,7 +370,6 @@ mod tests {
                     rlm_usage_store: None,
                     progress_note_emit: None,
                     interaction: None,
-                    factory_child: false,
                     daemonless: true,
                     rlm_depth: None,
                     model_info: Some(model.clone()),

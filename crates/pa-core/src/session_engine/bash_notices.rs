@@ -1,9 +1,8 @@
 //! The kernel notice seam (the TS async-bash-completion wake): the
 //! background-job notices (`bash.completed`/`bash.consumed` for a detached
 //! command, `bash.quiet` for detached commands that have written nothing for
-//! a while, `cell.completed`/`cell.consumed` for a backgrounded cell) plus
-//! the `factory.progress` run-milestone notice that rides the same steering
-//! delivery. Here live
+//! a while, `cell.completed`/`cell.consumed` for a backgrounded cell). Here
+//! live
 //! the shared notice types, the TS payload validation, and the
 //! host-handler registration, plus the in-process sinks a daemonless
 //! embedding uses — the notice row steers onto the session's own agent
@@ -23,14 +22,13 @@ use super::messages::{
     self, CellEnd, QuietJob, ASYNC_BASH_COMPLETION_CUSTOM_TYPE,
     ASYNC_BASH_COMPLETION_PREVIEW_LABEL, ASYNC_BASH_QUIET_PREVIEW_LABEL,
     ASYNC_CELL_COMPLETION_CUSTOM_TYPE, ASYNC_CELL_COMPLETION_PREVIEW_LABEL,
-    FACTORY_PROGRESS_PREVIEW_LABEL,
 };
 use super::{session_message_to_loop, SessionAgentMessage};
 
 /// One kernel notice the host admits as a steering row (TS
 /// `_promptInjectedMessage` with `streamingBehavior: "steer"`,
 /// `queueIfBusy`, and `resumeIfIdle`): a detached bash completion
-/// (`bash.completed`) or a factory run milestone (`factory.progress`).
+/// (`bash.completed`).
 #[derive(Debug, Clone)]
 pub struct KernelNotice {
     /// The durable custom row the woken or steered turn carries.
@@ -249,10 +247,9 @@ pub type BackgroundJobConsumedSink = Arc<dyn Fn(BackgroundJobConsumed) + Send + 
 /// notice admits its row, so the embedding resumes the idle run.
 pub type BashNoticeWake = Arc<dyn Fn() + Send + Sync>;
 
-/// The `bash.completed`/`bash.consumed`/`cell.completed`/`cell.consumed`/
-/// `factory.progress` kernel host handlers (TS
-/// `createAsyncBashCompletionHostHandler`, `createAsyncBashConsumedHostHandler`,
-/// `createFactoryProgressHostHandler`; the cell pair is the same seam for a
+/// The `bash.completed`/`bash.consumed`/`cell.completed`/`cell.consumed`
+/// kernel host handlers (TS `createAsyncBashCompletionHostHandler`,
+/// `createAsyncBashConsumedHostHandler`; the cell pair is the same seam for a
 /// backgrounded cell).
 pub fn register_kernel_notice_host_handlers(
     notice: KernelNoticeSink,
@@ -302,7 +299,7 @@ pub fn register_kernel_notice_host_handlers(
             })
         }),
     );
-    let cell_completion = Arc::clone(&notice);
+    let cell_completion = notice;
     handlers.register(
         "cell.completed",
         host_handler(move |payload| {
@@ -321,16 +318,6 @@ pub fn register_kernel_notice_host_handlers(
                 consumed(BackgroundJobConsumed::Cell {
                     cell: cell_id(&payload.data)?,
                 });
-                Ok(serde_json::json!({}))
-            })
-        }),
-    );
-    handlers.register(
-        "factory.progress",
-        host_handler(move |payload| {
-            let notice = notice.clone();
-            Box::pin(async move {
-                notice(validate_factory_progress(&payload.data)?);
                 Ok(serde_json::json!({}))
             })
         }),
@@ -474,34 +461,6 @@ fn bash_job(data: &Value) -> anyhow::Result<(u32, String)> {
     Ok((pid, command))
 }
 
-/// The kernel factory executor's milestone payload (`FactoryExecutor._milestone`
-/// in `rlm/factory.py`): non-empty `run_id`, `kind`, and `detail` strings, and
-/// an optional non-empty `node` string.
-fn validate_factory_progress(data: &Value) -> anyhow::Result<KernelNotice> {
-    let text = |key: &str| {
-        data.get(key)
-            .and_then(Value::as_str)
-            .filter(|text| !text.is_empty())
-            .ok_or_else(|| anyhow::anyhow!("factory.progress {key} must be a non-empty string"))
-    };
-    let node = data
-        .get("node")
-        .is_some()
-        .then(|| text("node"))
-        .transpose()?;
-    Ok(KernelNotice {
-        row: messages::create_factory_progress_message(
-            text("run_id")?,
-            text("kind")?,
-            node,
-            text("detail")?,
-            crate::autonomous::now_millis(),
-        ),
-        preview_label: FACTORY_PROGRESS_PREVIEW_LABEL,
-        delivery: NoticeDelivery::Steer,
-    })
-}
-
 /// The session's agent through which the in-process sinks steer and
 /// withdraw: late-bound because the handlers register before the agent
 /// exists, and weak so the handler -> agent -> kernel -> handler graph
@@ -537,7 +496,7 @@ pub fn in_process_notice_sink(
 
 /// The notice handlers of a daemonless embedding over one session's own
 /// agent: each notice goes to `notice` (the in-process sink steers its row,
-/// `[bash-done]` or `[factory-progress]`, onto the agent's steering queue
+/// `[bash-done]`, onto the agent's steering queue
 /// and fires the embedding's wake: TS `queueIfBusy: true` +
 /// `resumeIfIdle: true`; an embedding's own sink admits it its way); a
 /// consumed notice withdraws the queued completion row from the agent.
@@ -784,55 +743,6 @@ mod tests {
                     "[cell-done cell:c2 status:ok]\n\nValue:\n```\n'finished'\n```\n\nOutput:\n```\nafter\n```"
                 )),
                 Some(&serde_json::json!({ "cell": "c2", "status": "ok" })),
-            )
-        );
-    }
-
-    #[tokio::test]
-    async fn factory_progress_queues_the_milestone_row_and_fires_the_wake() {
-        let (agent, _slot, wakes, handlers) = wired_agent();
-        let handler = handlers
-            .get("factory.progress")
-            .expect("the factory progress handler registered")
-            .clone();
-        let missing_run = serde_json::json!({ "kind": "paused", "detail": "state a failed" });
-        assert!(
-            dispatch(&handler, missing_run).await.is_err(),
-            "a milestone without a run id is refused"
-        );
-        let milestone = serde_json::json!({
-            "run_id": "run-7",
-            "kind": "budget_exceeded",
-            "detail": "run budget_ms 2000 exceeded",
-        });
-        dispatch(&handler, milestone)
-            .await
-            .expect("the milestone is accepted");
-        assert_eq!(
-            wakes.load(Ordering::SeqCst),
-            1,
-            "the admission fired the wake"
-        );
-        let queued = agent.remove_queued_messages(|_| true);
-        let [AgentMessage::Custom(custom)] = queued.as_slice() else {
-            panic!("one custom notice row queued: {queued:?}");
-        };
-        assert_eq!(
-            (
-                custom.payload.get("customType"),
-                custom.payload.get("content"),
-                custom.payload.get("details"),
-            ),
-            (
-                Some(&serde_json::json!("factory_progress_notice")),
-                Some(&serde_json::json!(
-                    "[factory-progress run:run-7] budget-exceeded: run budget_ms 2000 exceeded"
-                )),
-                Some(&serde_json::json!({
-                    "runId": "run-7",
-                    "kind": "budget_exceeded",
-                    "detail": "run budget_ms 2000 exceeded",
-                })),
             )
         );
     }

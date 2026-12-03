@@ -130,7 +130,7 @@ fn string_literal(token: &str) -> String {
 /// (`crates/pa-core/src/prompts/capabilities/`); a name this list misses
 /// only costs its cell the named title.
 pub(crate) fn is_kernel_function(head: &str) -> bool {
-    const FAMILIES: [&str; 23] = [
+    const FAMILIES: [&str; 22] = [
         "bash-",
         "job-",
         "fs-",
@@ -140,7 +140,6 @@ pub(crate) fn is_kernel_function(head: &str) -> bool {
         "web-",
         "mcp-",
         "worktree-",
-        "factory-",
         "rz-",
         "harness-",
         "goal-",

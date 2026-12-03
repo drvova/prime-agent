@@ -509,23 +509,6 @@ impl SettingsManager {
         self.save_global_scope(&["chatDetail"])
     }
 
-    /// `factory.enabled` (the agent factory's gate): unset reads as
-    /// enabled — the factory runs until the user turns it off with
-    /// `/factory off`. The read is GLOBAL SCOPE ONLY, exactly the agent-dir
-    /// document `set_factory_enabled` writes and the kernel's factory gate
-    /// reads, so no project-scope override can flip the gate out from
-    /// under the kernel (a project `.prime/agent/settings.json` with
-    /// `factory.enabled` never diverges the daemon's lane advertisement
-    /// or the client's `/factory status` from what the kernel will do).
-    #[must_use]
-    pub fn get_factory_enabled(&self) -> bool {
-        self.global_settings()
-            .factory
-            .as_ref()
-            .and_then(|factory| factory.enabled)
-            .unwrap_or(true)
-    }
-
     /// `replCanChangeEffort`: whether the kernel's `model.set_effort(...)` may change the
     /// session's thinking level. Global scope only (a project's settings cannot change what a
     /// session may spend); unset means on.
@@ -565,21 +548,6 @@ impl SettingsManager {
     #[must_use]
     pub fn get_mask_secrets(&self) -> bool {
         self.global_settings().mask_secrets.unwrap_or(true)
-    }
-
-    /// `factory.enabled` setter: persists the gate to the global
-    /// scope (the same shared settings key the daemon's lane advertisement
-    /// and the kernel's factory gate read).
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the global settings scope cannot be saved.
-    pub fn set_factory_enabled(&mut self, enabled: bool) -> Result<()> {
-        self.global_mut()
-            .factory
-            .get_or_insert_with(Default::default)
-            .enabled = Some(enabled);
-        self.save_global_scope(&["factory.enabled"])
     }
 
     /// `enabledModels` (TS `getEnabledModels`/`setEnabledModels`): the

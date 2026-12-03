@@ -94,7 +94,6 @@ impl RlmSubagentHost for SessionSubagents {
                         model: request.model.clone(),
                         thinking: request.thinking.clone(),
                         spawned_by_request_id: request.spawned_by_request_id.clone(),
-                        factory: request.factory.is_some(),
                     }),
                     transcript: None,
                     options: crate::SessionOptions::default(),
@@ -125,7 +124,6 @@ impl RlmSubagentHost for SessionSubagents {
             let queued_ms = u64::try_from(waited.elapsed().as_millis()).unwrap_or(u64::MAX);
             let child = Arc::new(Child {
                 rlm_child_id: child_id.clone(),
-                factory: request.factory.is_some(),
                 label: rlm_child_label(&request.prompt),
                 queued_ms,
                 node: Arc::clone(&child_node),
@@ -171,7 +169,6 @@ impl RlmSubagentHost for SessionSubagents {
                                 name: name.clone(),
                                 prompt: request.prompt.clone(),
                                 model: model.unwrap_or_default(),
-                                factory: request.factory.clone(),
                                 created_at: now_ms(),
                             })
                             .await
@@ -591,7 +588,6 @@ impl Subagents {
                     model: None,
                     thinking: None,
                     spawned_by_request_id: None,
-                    factory: edge.factory.is_some(),
                 }),
                 transcript: Some(child_file),
                 options: crate::SessionOptions::default(),
@@ -645,7 +641,6 @@ impl Subagents {
             );
             let child = Arc::new(Child {
                 rlm_child_id: edge.child_id.clone(),
-                factory: edge.factory.is_some(),
                 label,
                 queued_ms: 0,
                 node: Arc::clone(&child_node),

@@ -134,7 +134,6 @@ impl SessionBuilder for TreeBuilder {
                 progress_note_emit: None,
                 interaction: None,
                 rlm_depth: spec.subagent.as_ref().map(|subagent| subagent.depth),
-                factory_child: false,
                 daemonless: true,
                 model_info: Some(model.clone()),
                 prewarm_kernel: Some(true),
@@ -452,7 +451,6 @@ async fn a_spawn_at_the_depth_bound_is_refused() {
             thinking: None,
             cwd: None,
             spawned_by_request_id: None,
-            factory: None,
         })
         .await
         .map(|handle| handle.rlm_child_id)

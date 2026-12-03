@@ -5,11 +5,11 @@ use std::fmt::Write as _;
 
 use serde::{Deserialize, Serialize};
 
-use super::{canonical, replay, usage, Accepted, CellRun, Outcome, Sequence};
+use super::{canonical, replay, usage, Accepted, CellRun, Outcome, Sequence, CPU_SATURATION_LOCK};
 
 /// The share of the corpus's cells the kernel must match (an accepted
 /// divergence counting when the kernel gives its pinned result): every cell
-/// (1042 of 1042). A ratchet: it rose with each step of the move to Chez,
+/// (1036 of 1036). A ratchet: it rose with each step of the move to Chez,
 /// and stays at every cell now that Chez is the kernel's only engine.
 const MATCH_RATE_FLOOR: f64 = 1.0;
 
@@ -69,6 +69,7 @@ fn shown(text: Option<&str>) -> String {
 /// as the record's diff.
 #[test]
 fn the_kernel_gives_the_corpus_recorded_results() {
+    let _saturating = CPU_SATURATION_LOCK.blocking_lock();
     let sequences: Vec<Sequence> = SEQUENCES
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())

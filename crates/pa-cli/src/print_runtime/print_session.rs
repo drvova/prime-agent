@@ -306,7 +306,6 @@ pub(super) async fn build_subagent(
                 session_dir: child_dir,
                 semantic_parent_session_id: Some(subagent.parent.clone()),
                 spawned_by_request_id: subagent.spawned_by_request_id.clone(),
-                factory_child: subagent.factory,
             }),
         },
     )

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 /// Refinement entry kinds (the continual harness component set).
-pub const REFINEMENT_KINDS: [&str; 5] = ["prompt", "memory", "skill", "subagent", "factory"];
+pub const REFINEMENT_KINDS: [&str; 4] = ["prompt", "memory", "skill", "subagent"];
 
 /// Directory name under the agent dir (or session artifact dir).
 pub const HARNESS_STATE_DIR_NAME: &str = "harness";
@@ -25,7 +25,6 @@ pub enum RefinementKind {
     Memory,
     Skill,
     Subagent,
-    Factory,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -100,7 +99,6 @@ pub fn empty_harness_state() -> HarnessState {
             (RefinementKind::Memory, BTreeMap::new()),
             (RefinementKind::Skill, BTreeMap::new()),
             (RefinementKind::Subagent, BTreeMap::new()),
-            (RefinementKind::Factory, BTreeMap::new()),
         ]
         .into_iter()
         .collect(),
@@ -113,7 +111,6 @@ fn kind_from_name(name: &str) -> RefinementKind {
         "prompt" => RefinementKind::Prompt,
         "memory" => RefinementKind::Memory,
         "skill" => RefinementKind::Skill,
-        "factory" => RefinementKind::Factory,
         _ => RefinementKind::Subagent,
     }
 }
@@ -131,40 +128,6 @@ pub fn get_local_harness_state_dir(session_artifact_dir: Option<&Path>) -> Optio
 #[must_use]
 pub fn get_harness_state_path(harness_state_dir: &Path) -> PathBuf {
     harness_state_dir.join("harness_state.json")
-}
-
-/// The settings file the factory gate reads: the agent dir's
-/// settings.json, the same document the kernel-side gate resolves through
-/// `PRIME_AGENT_CODING_AGENT_DIR` (the host exports the session's agent
-/// dir to the kernel, so both sides read one setting).
-pub const FACTORY_SETTINGS_FILE_NAME: &str = "settings.json";
-
-/// The one refusal every gated factory surface raises while the setting is
-/// off, from the harness store's writers and the kernel's factory functions
-/// alike.
-pub const FACTORY_DISABLED_MESSAGE: &str = "the factory is disabled; run /factory on to enable it";
-
-/// The `factory.enabled` setting (default on), read from the agent dir's
-/// settings.json: a missing file or key reads as on, an explicit `false`
-/// as off. A file that cannot be read, a corrupt document or a wrong-typed
-/// value read as off, so a setting that cannot be understood refuses the
-/// factory instead of overriding what the user may have meant.
-#[must_use]
-pub fn factory_enabled(agent_dir: &Path) -> bool {
-    let raw = match std::fs::read_to_string(agent_dir.join(FACTORY_SETTINGS_FILE_NAME)) {
-        Ok(raw) => raw,
-        Err(error) => return error.kind() == std::io::ErrorKind::NotFound,
-    };
-    let Ok(document) = serde_json::from_str::<serde_json::Value>(&raw) else {
-        return false;
-    };
-    match document
-        .get("factory")
-        .and_then(|factory| factory.get("enabled"))
-    {
-        None => true,
-        Some(enabled) => enabled.as_bool().unwrap_or(false),
-    }
 }
 
 /// Load harness state (from the agent database once it holds the store,
@@ -564,7 +527,6 @@ pub(crate) fn kind_name(kind: RefinementKind) -> &'static str {
         RefinementKind::Memory => "memory",
         RefinementKind::Skill => "skill",
         RefinementKind::Subagent => "subagent",
-        RefinementKind::Factory => "factory",
     }
 }
 
@@ -625,49 +587,6 @@ mod tests {
             crate::agent_state::kept_bytes(crate::agent_state::StateFile::HarnessState, &path)
                 .unwrap(),
             before
-        );
-    }
-
-    #[test]
-    fn factory_setting_defaults_on_and_fails_closed() {
-        let tmp = tempfile::tempdir().unwrap();
-        // No settings file: the default is enabled.
-        assert!(factory_enabled(tmp.path()));
-        // The enabled shape the settings surface writes.
-        std::fs::write(
-            tmp.path().join(FACTORY_SETTINGS_FILE_NAME),
-            r#"{"factory": {"enabled": true}, "compaction": {"enabled": true}}"#,
-        )
-        .unwrap();
-        assert!(factory_enabled(tmp.path()));
-        // An explicit false stays disabled.
-        std::fs::write(
-            tmp.path().join(FACTORY_SETTINGS_FILE_NAME),
-            r#"{"factory": {"enabled": false}}"#,
-        )
-        .unwrap();
-        assert!(!factory_enabled(tmp.path()));
-        // A wrong-typed value reads as disabled.
-        std::fs::write(
-            tmp.path().join(FACTORY_SETTINGS_FILE_NAME),
-            r#"{"factory": {"enabled": "yes"}, "factory.enabled": true}"#,
-        )
-        .unwrap();
-        assert!(!factory_enabled(tmp.path()));
-        // A missing key is unset, which means enabled.
-        std::fs::write(
-            tmp.path().join(FACTORY_SETTINGS_FILE_NAME),
-            r#"{"compaction": {}}"#,
-        )
-        .unwrap();
-        assert!(factory_enabled(tmp.path()));
-        // A corrupt document reads as the disabled default, never a crash.
-        std::fs::write(tmp.path().join(FACTORY_SETTINGS_FILE_NAME), "{ not json").unwrap();
-        assert!(!factory_enabled(tmp.path()));
-        // The refusal is the one exact message.
-        assert_eq!(
-            FACTORY_DISABLED_MESSAGE,
-            "the factory is disabled; run /factory on to enable it"
         );
     }
 

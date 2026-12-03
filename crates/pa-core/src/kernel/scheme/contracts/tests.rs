@@ -201,7 +201,7 @@ async fn a_call_its_function_does_not_declare_is_refused_before_the_function_run
         ),
         (
             r#"(job-status "worker" #:tial 5)"#,
-            "job-status: unknown option #:tial. Did you mean #:tail? job-status accepts #:kind #:tail #:graph #:diff",
+            "job-status: unknown option #:tial. Did you mean #:tail? job-status accepts #:kind #:tail #:diff",
             CallRefusal::UnknownOption,
         ),
         (

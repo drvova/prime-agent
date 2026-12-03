@@ -15,8 +15,7 @@ use crate::config;
 use crate::mode::RunOptions;
 use pa_core::session::discovery::{resolve_session_path, ResolvedSession};
 use pa_tui::interactive::{
-    InteractiveOptions, InteractiveOutcome, ModelSelection, SelectionOrigin, SessionSelection,
-    UiMode,
+    InteractiveOptions, InteractiveOutcome, ModelSelection, SessionSelection, UiMode,
 };
 
 mod daemon;
@@ -194,8 +193,7 @@ pub fn run_interactive_mode(options: &RunOptions) -> Result<i32> {
                     initial_message: None,
                     ..tui_options
                 };
-                let entry = (base.clone(), outcome);
-                run_agents_view_flow(base, None, None, None, Some(entry)).await
+                run_agents_view_flow(base, None, None, None, Some(outcome)).await
             }
         };
         let result = run.await;
@@ -261,8 +259,7 @@ fn print_resume_hint(hint: Option<&str>) {
 /// to the view on agents-back or bare `/resume`; every other exit ends the app.
 /// `entry` is a session run that already ended (the direct launch): the flow
 /// continues its handoff before the first view run. A session a run requests
-/// (`/resume <selector>`, the factory page's state open) runs next, and leaving
-/// it reopens the requesting session's origin page when the request carried one.
+/// (`/resume <selector>`) runs next.
 /// `folder_scope` opens the first view as the resume picker over that folder; a later
 /// resume entry (bare `/resume`) re-opens it over the requesting session's folder, and every
 /// other return keeps the list the session came from (its toggle state included).
@@ -271,7 +268,7 @@ async fn run_agents_view_flow(
     anchor: Option<String>,
     notice: Option<String>,
     mut folder_scope: Option<pa_tui::agents_view::FolderScope>,
-    entry: Option<(InteractiveOptions, InteractiveOutcome)>,
+    entry: Option<InteractiveOutcome>,
 ) -> Result<()> {
     let mut anchor = anchor;
     // Every view run reuses the roster connection (a chat run hands it
@@ -290,12 +287,8 @@ async fn run_agents_view_flow(
     let mut status_message: Option<String> = notice;
     let mut handoff = entry;
     loop {
-        // The session runs chained by handoffs, each with the options it ran
-        // with; the origin is the requesting session (its options re-targeted
-        // at its live runtime) and the page leaving the requested session
-        // reopens.
-        let mut origin: Option<(InteractiveOptions, SelectionOrigin)> = None;
-        while let Some((ran_with, outcome)) = handoff.take() {
+        // The session runs chained by handoffs.
+        while let Some(outcome) = handoff.take() {
             if !outcome.session_id.is_empty() {
                 anchor = Some(outcome.session_id.clone());
             }
@@ -329,25 +322,11 @@ async fn run_agents_view_flow(
                 ));
                 query = None;
             } else if let Some(selection) = outcome.selection_request {
-                origin = outcome.selection_origin.map(|page| {
-                    let mut requester = ran_with;
-                    requester.session = SessionSelection::Attach(outcome.active_session_id);
-                    (requester, page)
-                });
                 let mut next = base.clone();
                 next.session = selection;
                 next.session_rlm_depth = outcome.selection_rlm_depth;
-                let outcome =
-                    pa_tui::interactive::run_interactive(next.clone(), UiMode::Terminal).await?;
-                handoff = Some((next, outcome));
-            } else if let Some((requester, page)) = origin.take() {
-                let outcome = pa_tui::interactive::run_interactive_origin_open(
-                    requester.clone(),
-                    UiMode::Terminal,
-                    page,
-                )
-                .await?;
-                handoff = Some((requester, outcome));
+                let outcome = pa_tui::interactive::run_interactive(next, UiMode::Terminal).await?;
+                handoff = Some(outcome);
             }
         }
         let view_options = pa_tui::agents_view::AgentsViewOptions {
@@ -450,7 +429,7 @@ async fn run_agents_view_flow(
             session_options.cwd = cwd;
         }
         let outcome = pa_tui::interactive::run_interactive_agents_view_open(
-            session_options.clone(),
+            session_options,
             UiMode::Terminal,
             view.panel,
         )
@@ -458,8 +437,7 @@ async fn run_agents_view_flow(
         // The run consumed the CLI message: neither a later open nor a return
         // to this session replays it.
         base.initial_message = None;
-        session_options.initial_message = None;
-        handoff = Some((session_options, outcome));
+        handoff = Some(outcome);
     }
 }
 

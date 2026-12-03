@@ -57,9 +57,6 @@ pub struct SessionEngineConfig {
     /// The session's depth in the RLM recursion tree (0 for top-level
     /// sessions); gates the `refine.*` host requests.
     pub rlm_depth: Option<u32>,
-    /// Whether this session is a factory state's child (its spawn carried a
-    /// factory run tag); selects the child prompt's factory line.
-    pub factory_child: bool,
     /// Whether the session runs without a daemon: nothing outside the
     /// session itself (no scheduler, no bash-completion wake) starts a
     /// turn. Set explicitly by the embedding; print sessions are
@@ -93,8 +90,8 @@ pub struct SessionEngineConfig {
     /// nothing.
     pub on_background_work_settled: Option<crate::kernel::shared::BackgroundWorkSettledCallback>,
     /// The daemonless kernel-notice wake (TS `resumeIfIdle`): with it
-    /// the engine registers the `bash.completed`/`bash.consumed`/
-    /// `factory.progress` handlers whose in-process sinks steer the notice
+    /// the engine registers the `bash.completed`/`bash.consumed`
+    /// handlers whose in-process sinks steer the notice
     /// row onto the session's agent and fire the wake. `None` installs nothing —
     /// the daemon keeps its worker-lane sinks via the extra handlers.
     pub bash_notice_wake: Option<super::bash_notices::BashNoticeWake>,
@@ -160,16 +157,11 @@ pub struct SessionEngine {
     /// The kernel `rlm.spawn` handler registers spawn targets into it; the
     /// embedding wires the child-observation sink onto it after the build.
     pub rlm_usage: std::sync::Arc<super::rlm_usage::RlmChildUsageAttributions>,
-    /// The factory host bridge (`/factory` view lane): the daemon/TUI
-    /// request surface over the kernel's factory runs, built from the
-    /// session facts captured in `create_session` (the #3184 capture
-    /// pattern) and reached through [`SessionEngine::factory_activity`].
-    pub factory_host: super::factory_host::FactoryHost,
     /// The progress-note store the `rlm.progress.note` handler throttles
     /// into; the embedding mirrors the Arc for sync reads.
     pub rlm_progress_notes: std::sync::Arc<super::rlm_host::RlmProgressNotes>,
     /// The session's kernel: the in-process Scheme engine with its shell
-    /// commands, MCP connections, factory runs and background cells. The
+    /// commands, MCP connections and background cells. The
     /// engine and the kernel tool on the agent own it; the compaction probe,
     /// the cache seam's pending-work probe and the MCP settle hold it
     /// weakly. Its host handlers reach back into the session, so a session
@@ -347,10 +339,6 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
     let loop_guard_level = settings.get_loop_guard();
     // `nestedContextFiles`, read once like the loop guard.
     let nested_context_files = settings.get_nested_context_files();
-    // Captured before `settings` moves into the resource loader: the
-    // factory host bridge's preflight facts (the daemon `allowedModels`
-    // pin), like the request-timing snapshot above.
-    let factory_allowed_models = settings.get_allowed_models();
     // Captured before `settings` moves into the resource loader: the cell
     // yield window the user set (`0` disables; unset, it is learned).
     let cell_timeout_ms = settings.get_cell_timeout_ms();
@@ -1286,7 +1274,6 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
             // A spawned child's prompt must read "depth: N (not root)" with
             // the child-agent reply doctrine, never the root identity.
             rlm_depth: config.rlm_depth,
-            factory_child: config.factory_child,
             daemonless: config.daemonless,
             can_spawn: config.rlm_subagent_host.is_some(),
             generic_mcp_servers: generic_mcp_servers.clone(),
@@ -1314,7 +1301,6 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
                 selected_tools: active_tool_names.clone(),
                 allow_recursion: config.allow_recursion,
                 rlm_depth: config.rlm_depth,
-                factory_child: config.factory_child,
                 daemonless: config.daemonless,
                 can_spawn: config.rlm_subagent_host.is_some(),
                 generic_mcp_servers,
@@ -1352,11 +1338,6 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
         system_prompt_breakdown.assembled[..system_prompt_static_len].to_string();
     let system_prompt = system_prompt_breakdown.assembled;
 
-    // Captured before the digest context moves the local harness dir and
-    // the loop wiring moves the session model: the factory host bridge's
-    // config (the #3184 capture pattern).
-    let factory_local_harness_dir = local_harness_dir.clone();
-    let factory_session_model = Some(model.clone());
     // Harness digest inputs: global state from the agent dir, local state
     // from the session artifacts (or the daemon-owned conversation log), and
     // the interfaces the digest may reference.
@@ -1954,20 +1935,6 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
             },
         ))
         .await;
-    // The factory host bridge: registered from `create_session` (the #3184
-    // pattern), so the daemon/TUI factory surface resolves against this
-    // session's harness dirs, model registry, and the allowlist pin. The
-    // kernel owns the runs; the bridge prefights and tunnels. Captured
-    // before the loop wiring moves the session model and the digest moves
-    // the local harness dir.
-    let factory_host =
-        super::factory_host::FactoryHost::new(super::factory_host::FactoryHostConfig {
-            agent_dir: config.agent_dir.clone(),
-            global_harness_dir: crate::refinement::get_global_harness_state_dir(&config.agent_dir),
-            local_harness_dir: factory_local_harness_dir,
-            session_model: factory_session_model,
-            allowed_models: factory_allowed_models,
-        });
     Ok(SessionEngine {
         session,
         skills: resources.skills,
@@ -1984,7 +1951,6 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
         telemetry,
         worktrees,
         rlm_usage: wiring.rlm_usage,
-        factory_host,
         rlm_progress_notes: Arc::clone(&wiring.rlm.notes),
         provisioner,
         resource_reload,
@@ -2097,7 +2063,7 @@ impl SessionEngine {
 
     /// Tear the kernel down now, for a host that ends the session but keeps the engine
     /// alive: its running cell is interrupted, and its shell commands (all but the persistent
-    /// shells), MCP servers and factory runs end with it. What its cells defined is lost.
+    /// shells) and MCP servers end with it. What its cells defined is lost.
     /// The session's cached Responses sockets close with it (TS `cleanupSessionResources` on
     /// dispose), so a worker that replaces its session does not hold the old socket until the
     /// idle expiry.
@@ -2120,66 +2086,6 @@ impl SessionEngine {
         // The session ends: name the worktrees it made and never removed (they stay on disk).
         if let Some(notice) = self.worktrees.unremoved_notice() {
             eprintln!("prime-agent: {notice}");
-        }
-    }
-
-    /// One factory activity over this session's live kernel: the `/factory`
-    /// view's bridge lane (graph/status/watch/run/stop/resume). A `run`
-    /// prefights the spec's declared models first (allowlist pin, request
-    /// auth) so a doomed run fails before any child spawns; then the
-    /// out-of-band frame carries the request into the kernel's executor,
-    /// which owns the run registry.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the arguments are invalid, the preflight
-    /// fails, the session has no running kernel, or the kernel request
-    /// fails or does not settle.
-    pub async fn factory_activity(
-        &self,
-        action: &str,
-        run_id: Option<&str>,
-        spec_id: Option<&str>,
-        timeout_ms: Option<u64>,
-    ) -> anyhow::Result<serde_json::Value> {
-        let request = super::factory_host::FactoryActivityRequest::parse(
-            action, run_id, spec_id, timeout_ms,
-        )?;
-        if request.action == "run" {
-            let spec_id = request
-                .spec_id
-                .as_deref()
-                .ok_or_else(|| anyhow::anyhow!("factory activity run requires specId"))?;
-            // The preflight reads the harness states, the model catalog,
-            // and the auth caches from disk — blocking work off the
-            // executor (the daemon's established settings-read posture:
-            // `spawn_blocking`, never the async lane), so a stalled
-            // filesystem can never stall the worker's other activity.
-            let host = self.factory_host.clone();
-            let spec_id = spec_id.to_string();
-            let preflight = tokio::task::spawn_blocking(move || host.preflight_run(&spec_id))
-                .await
-                .map_err(|join| anyhow::anyhow!("factory run preflight join failed: {join}"))?;
-            preflight?;
-        }
-        let mut frame = self
-            .provisioner
-            .factory_activity(&serde_json::json!({
-                "id": "factory-activity",
-                "action": request.action,
-                "runId": request.run_id,
-                "specId": request.spec_id,
-                "timeoutMs": request.timeout_ms,
-            }))
-            .await?;
-        match frame["status"].as_str() {
-            Some("ok") => Ok(frame["result"].take()),
-            Some(_) | None => Err(anyhow::anyhow!(
-                "{}",
-                frame["reason"]
-                    .as_str()
-                    .unwrap_or("Kernel factory activity failed")
-            )),
         }
     }
 

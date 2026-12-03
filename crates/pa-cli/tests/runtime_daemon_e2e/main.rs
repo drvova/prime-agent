@@ -61,7 +61,7 @@
 //!   and streamed as the old daemon answers and streams them (phase 8d-3):
 //!   [`side_questions`].
 //! - The agents view's kernel activity (a session's kernel shell commands,
-//!   its factory lane, the persistent shells and their catalog rows),
+//!   the persistent shells and their catalog rows),
 //!   answered as the old daemon answers it (phase 8d-4a):
 //!   [`kernel_activity`].
 //! - The agents view's session controls (the agent-message ingest's status,

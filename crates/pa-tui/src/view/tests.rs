@@ -117,29 +117,6 @@ fn injected_terminal_links_are_not_clickable() {
     assert!(!rows.is_empty() && links.is_empty(), "{links:?}");
 }
 
-/// The hardware caret never sits over the factory page: the page is an
-/// input-less replacement view, so `frame_cursor` suppresses the stale
-/// editor dock position while it is open (the settings menu's guard
-/// family — Macroscope review finding: the factory page left the caret
-/// parked at the previous editor position over the panel).
-#[test]
-fn the_factory_page_suppresses_the_stale_editor_cursor() {
-    let mut v = view();
-    v.dock_cursor = Some((10, 3));
-    v.factory_view = Some(crate::factory_view::FactoryView::from_reply(
-        &serde_json::json!({ "runs": [] }),
-        12,
-    ));
-    assert!(
-        v.frame_cursor().is_none(),
-        "the open factory page is an input-less overlay"
-    );
-    // ...and the editor's position reports again once the page closes
-    // (`frame_cursor` maps the dock row through the window offset).
-    v.factory_view = None;
-    assert_eq!(v.frame_cursor(), Some((11, 3)));
-}
-
 /// A paste never reaches the editor behind an overlay (the key
 /// dispatch's frame owners): the input-bearing pickers take it, the
 /// input-less overlays consume it, and only the bare dock's editor
@@ -1674,12 +1651,12 @@ fn streaming_assistant_updates_across_frames() {
 fn a_toast_under_a_panel_that_replaces_the_editor_stays_visible() {
     let mut v = view();
     v.reload_box = Some("reloading".to_string());
-    v.toast("Factory run r1 is now paused");
+    v.toast("Heartbeat hb1 is now paused");
     let frame = v.render_frame(80, 24);
     assert!(
         frame
             .iter()
-            .any(|row| row_text(row).contains("Factory run r1 is now paused")),
+            .any(|row| row_text(row).contains("Heartbeat hb1 is now paused")),
         "the confirmation is on screen: {:?}",
         frame.iter().map(row_text).collect::<Vec<_>>()
     );

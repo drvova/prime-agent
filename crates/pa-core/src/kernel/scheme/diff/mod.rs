@@ -48,6 +48,13 @@ const CELL_LIMIT: Duration = Duration::from_secs(10);
 /// How many sequences run at once.
 const PARALLEL_SEQUENCES: usize = 4;
 
+/// Held while the corpus replays ([`PARALLEL_SEQUENCES`] kernels at once,
+/// every core of a 4-vCPU CI runner for about a minute) and by each test
+/// that bounds a computation's wall-clock time, so such a bound is never
+/// measured on cores the replay saturates. Which tests overlap otherwise
+/// depends on how many others libtest schedules between them.
+pub(crate) static CPU_SATURATION_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// Cells that share one session, in order.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Sequence {

@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::fmt::Write as _;
 
 use serde_json::Value;
@@ -113,8 +112,6 @@ struct ContextNode {
     own_usage: UsageTotals,
     own_usage_by_model: Vec<ModelUsage>,
     context_usage: Option<ContextUsageSnapshot>,
-    /// The factory run that spawned this agent: `(run_id, spec_id)`.
-    factory_run: Option<(String, String)>,
     /// A deleted subagent's billing row (the daemon keeps its spend).
     deleted: bool,
     children: Vec<ContextNode>,
@@ -175,11 +172,6 @@ fn parse_context_node(value: &Value) -> ContextNode {
                     .collect()
             }),
         context_usage,
-        factory_run: value.get("factory").and_then(|factory| {
-            let run_id = factory.get("runId").and_then(Value::as_str)?;
-            let spec_id = factory.get("specId").and_then(Value::as_str)?;
-            Some((run_id.to_string(), spec_id.to_string()))
-        }),
         deleted: value.get("deleted").and_then(Value::as_bool) == Some(true),
         children: value
             .get("children")
@@ -188,8 +180,7 @@ fn parse_context_node(value: &Value) -> ContextNode {
     }
 }
 
-/// A synthetic group row: a factory run's agents, or one parent's deleted
-/// agents. Its usage sums the real agent rows under it; the grand totals
+/// A synthetic group row: one parent's deleted agents. Its usage sums the real agent rows under it; the grand totals
 /// never read it.
 #[derive(Debug, Clone, PartialEq)]
 struct GroupRow {
@@ -250,38 +241,23 @@ impl TreeRow<'_> {
 }
 
 /// One collapse unit: an agent row alone, or a group row followed by every
-/// row under it (a run ranks and hides as one).
+/// row under it (a group ranks and hides as one).
 struct RowUnit<'a> {
     rows: Vec<TreeRow<'a>>,
     usage: UsageTotals,
     agents: usize,
 }
 
-/// How a child joins a group row: its factory run first, else its deletion.
-#[derive(PartialEq)]
-enum GroupKey<'a> {
-    Run { run_id: &'a str, spec_id: &'a str },
-    Deleted,
-}
-
-fn group_key(node: &ContextNode) -> Option<GroupKey<'_>> {
-    match &node.factory_run {
-        Some((run_id, spec_id)) => Some(GroupKey::Run { run_id, spec_id }),
-        None if node.deleted => Some(GroupKey::Deleted),
-        None => None,
-    }
-}
-
-/// One tree level's display items: ungrouped agents in tree order, and each
-/// group at its first member's position.
+/// One tree level's display items: ungrouped agents in tree order, and one
+/// parent's deleted agents at the first one's position.
 enum TreeItem<'a> {
     Agent(&'a ContextNode),
-    Group(GroupKey<'a>, Vec<&'a ContextNode>),
+    Deleted(Vec<&'a ContextNode>),
 }
 
-fn flatten_tree<'a>(root: &'a ContextNode, run_states: &HashMap<&str, &str>) -> Vec<RowUnit<'a>> {
+fn flatten_tree(root: &ContextNode) -> Vec<RowUnit<'_>> {
     let mut units = vec![agent_unit(root, String::new())];
-    walk_tree(&root.children, "", run_states, &mut units);
+    walk_tree(&root.children, "", &mut units);
     units
 }
 
@@ -311,26 +287,20 @@ fn branch(ancestors: &str, is_last: bool) -> (String, String) {
     }
 }
 
-fn walk_tree<'a>(
-    children: &'a [ContextNode],
-    ancestors: &str,
-    run_states: &HashMap<&str, &str>,
-    units: &mut Vec<RowUnit<'a>>,
-) {
+fn walk_tree<'a>(children: &'a [ContextNode], ancestors: &str, units: &mut Vec<RowUnit<'a>>) {
     let mut items: Vec<TreeItem<'a>> = Vec::new();
     for child in children {
-        match group_key(child) {
-            None => items.push(TreeItem::Agent(child)),
-            Some(key) => {
-                let group = items.iter_mut().find_map(|item| match item {
-                    TreeItem::Group(existing, members) if *existing == key => Some(members),
-                    _ => None,
-                });
-                match group {
-                    Some(members) => members.push(child),
-                    None => items.push(TreeItem::Group(key, vec![child])),
-                }
-            }
+        if !child.deleted {
+            items.push(TreeItem::Agent(child));
+            continue;
+        }
+        let group = items.iter_mut().find_map(|item| match item {
+            TreeItem::Deleted(members) => Some(members),
+            TreeItem::Agent(_) => None,
+        });
+        match group {
+            Some(members) => members.push(child),
+            None => items.push(TreeItem::Deleted(vec![child])),
         }
     }
     let count = items.len();
@@ -339,15 +309,15 @@ fn walk_tree<'a>(
         match item {
             TreeItem::Agent(node) => {
                 units.push(agent_unit(node, prefix));
-                walk_tree(&node.children, &next, run_states, units);
+                walk_tree(&node.children, &next, units);
             }
-            TreeItem::Group(key, members) => {
+            TreeItem::Deleted(members) => {
                 let mut inner = Vec::new();
                 for (member_index, member) in members.iter().enumerate() {
                     let (member_prefix, member_next) =
                         branch(&next, member_index + 1 == members.len());
                     inner.push(agent_unit(member, member_prefix));
-                    walk_tree(&member.children, &member_next, run_states, &mut inner);
+                    walk_tree(&member.children, &member_next, &mut inner);
                 }
                 let mut usage = UsageTotals::default();
                 let mut agents = 0;
@@ -357,21 +327,10 @@ fn walk_tree<'a>(
                         agents += 1;
                     }
                 }
-                let (label, status) = match key {
-                    GroupKey::Run { run_id, spec_id } => {
-                        let run6: String = run_id.chars().take(6).collect();
-                        let status = run_states.get(run_id).map_or_else(
-                            || derived_run_status(&members),
-                            |state| run_state_status(state),
-                        );
-                        (format!("factory {spec_id} {run6}"), status)
-                    }
-                    GroupKey::Deleted => ("deleted agents".to_string(), "deleted"),
-                };
                 let mut rows = vec![TreeRow {
                     kind: RowKind::Group(GroupRow {
-                        label,
-                        status: status.to_string(),
+                        label: "deleted agents".to_string(),
+                        status: "deleted".to_string(),
                         usage,
                         agents,
                         folded: false,
@@ -386,33 +345,6 @@ fn walk_tree<'a>(
                 });
             }
         }
-    }
-}
-
-/// A polled factory run state in the status-icon vocabulary.
-fn run_state_status(state: &str) -> &str {
-    match state {
-        "stopping" => "running",
-        "failed" => "error",
-        "stopped" => "cancelled",
-        other => other,
-    }
-}
-
-/// A run missing from the polled factory graph: running while any agent
-/// runs, errored when any errored, else done.
-fn derived_run_status(members: &[&ContextNode]) -> &'static str {
-    let any = |statuses: &[&str]| {
-        members
-            .iter()
-            .any(|member| statuses.contains(&member.status.as_str()))
-    };
-    if any(&["running", "active"]) {
-        "running"
-    } else if any(&["error"]) {
-        "error"
-    } else {
-        "done"
     }
 }
 
@@ -592,22 +524,11 @@ pub enum ContextTreeScope {
 /// The `/context` rows (TS `formatContextTree`): the agent tree with own
 /// token/cost columns and per-agent context utilization, then the grand
 /// totals. `width` is the TS render width: `clamp(columns - 2, 60, 120)`.
-/// Children sharing a factory run render under one run row (its state from
-/// `factory_runs` when the poll has it), and one parent's deleted agents
-/// under one `deleted agents` row; group rows sum their agents and never
-/// count toward the grand totals.
-pub fn context_tree_rows(
-    tree: &Value,
-    width: usize,
-    scope: ContextTreeScope,
-    factory_runs: &[crate::factory_view::FactoryRunSnapshot],
-) -> Vec<ClientLine> {
+/// One parent's deleted agents render under one `deleted agents` row; group
+/// rows sum their agents and never count toward the grand totals.
+pub fn context_tree_rows(tree: &Value, width: usize, scope: ContextTreeScope) -> Vec<ClientLine> {
     let root = parse_context_node(tree);
-    let run_states: HashMap<&str, &str> = factory_runs
-        .iter()
-        .filter_map(|run| Some((run.run_id.as_str(), run.state.as_deref()?)))
-        .collect();
-    let mut units = flatten_tree(&root, &run_states);
+    let mut units = flatten_tree(&root);
 
     // The collapse: a tree over the row budget keeps its highest-usage
     // units (spend decides which agents matter; a group ranks by its sum)

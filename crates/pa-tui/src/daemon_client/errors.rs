@@ -98,9 +98,9 @@ pub fn is_daemon_unreachable(error: &anyhow::Error) -> bool {
 /// (`KERNEL_NOT_RUNNING_MESSAGE`: the session-addressed lanes answer
 /// with it while the session's kernel is not built — the lane never
 /// boots an idle kernel): a DEFINITIVE answer, not a transient
-/// failure — the kernel owns its run registry in memory, so a session
-/// without a kernel carries no live runs and a caller reading the
-/// count can take zero instead of an unknown.
+/// failure — the kernel owns its command registry in memory, so a
+/// session without a kernel carries no live commands and a caller
+/// reading the count can take zero instead of an unknown.
 #[must_use]
 pub fn is_kernel_not_running(error: &anyhow::Error) -> bool {
     error.chain().any(|cause| {
