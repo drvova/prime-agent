@@ -18,6 +18,7 @@
 
 mod support;
 
+use std::fmt::Write as _;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -29,8 +30,12 @@ use serde_json::json;
 const WAIT: Duration = Duration::from_secs(60);
 
 /// A private tmux server (its own socket in the test's temp dir) holding one pane that runs
-/// the product; dropped, it shuts the product's daemon down and kills the server.
+/// the product; dropped, it shuts the product's daemon down and kills the server. The pane
+/// stays after the product exits (`remain-on-exit`), so a launch that fails is told apart from
+/// one that hangs before its first frame.
 struct Pane {
+    /// The test's temp dir: the isolated HOME, the daemon socket and the launcher live there.
+    dir: PathBuf,
     socket: PathBuf,
     launcher: PathBuf,
 }
@@ -62,7 +67,14 @@ impl Pane {
             .into_owned()
     }
 
-    /// Poll the pane until `ready` holds; the screen it held then.
+    /// Whether the product in the pane has exited (the pane is kept, dead, by `remain-on-exit`).
+    fn dead(&self) -> bool {
+        let listed = self.tmux(&["list-panes", "-t", "main", "-F", "#{pane_dead}"]);
+        String::from_utf8_lossy(&listed.stdout).trim() == "1"
+    }
+
+    /// Poll the pane until `ready` holds; the screen it held then. A product that exits first,
+    /// or a deadline that passes, fails with [`Pane::diagnostics`].
     fn wait(&self, what: &str, ready: impl Fn(&str) -> bool) -> String {
         let deadline = Instant::now() + WAIT;
         loop {
@@ -70,12 +82,161 @@ impl Pane {
             if ready(&screen) {
                 return screen;
             }
-            assert!(
-                Instant::now() < deadline,
-                "timed out waiting for {what}; the screen:\n{screen}"
-            );
+            let dead = self.dead();
+            if dead || Instant::now() >= deadline {
+                let outcome = if dead {
+                    "the product exited"
+                } else {
+                    "timed out"
+                };
+                panic!(
+                    "{outcome} waiting for {what}; the screen:\n{screen}\n{}",
+                    self.diagnostics()
+                );
+            }
             std::thread::sleep(Duration::from_millis(50));
         }
+    }
+
+    /// What tells a launch that exited from one that hangs before its first frame: the pane's
+    /// state and whole history, the product's processes (the client, and the daemon with its
+    /// restart owner) with each thread's state, the sockets present, and the daemon's logs, crash
+    /// log and restart records from the isolated agent dir.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one report, its sections in the order a reader checks them"
+    )]
+    fn diagnostics(&self) -> String {
+        let mut report = String::new();
+        let mut section = |title: &str, body: &str| {
+            let _ = writeln!(report, "--- {title} ---\n{body}");
+        };
+        let tmux_text = |output: Output| {
+            format!(
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            )
+        };
+        section(
+            "pane (dead, exit status, signal, pid, command, alternate screen)",
+            &tmux_text(self.tmux(&[
+                "list-panes",
+                "-t",
+                "main",
+                "-F",
+                "#{pane_dead} #{pane_dead_status} #{pane_dead_signal} #{pane_pid} \
+                 #{pane_current_command} #{alternate_on}",
+            ])),
+        );
+        section(
+            "pane history",
+            &tmux_text(self.tmux(&["capture-pane", "-p", "-t", "main", "-S", "-", "-E", "-"])),
+        );
+        // The product's processes: the pane's (its pid runs the client once the launcher's
+        // `exec` lands) and every one whose command line names this test's dir (the daemon and
+        // its restart owner are started with `--daemon-socket <dir>/daemon.sock`).
+        let pane_pid = String::from_utf8_lossy(
+            &self
+                .tmux(&["list-panes", "-t", "main", "-F", "#{pane_pid}"])
+                .stdout,
+        )
+        .trim()
+        .to_string();
+        let dir = self.dir.display().to_string();
+        let ps = Command::new("ps")
+            .args(["-eo", "pid,ppid,stat,etime,wchan:24,args"])
+            .output()
+            .map_or_else(
+                |error| format!("ps: {error}"),
+                |output| String::from_utf8_lossy(&output.stdout).into_owned(),
+            );
+        let mut pids = Vec::new();
+        let mut rows = String::new();
+        for line in ps.lines() {
+            let pid = line.split_whitespace().next().unwrap_or_default();
+            if line.contains(&dir) || (!pane_pid.is_empty() && pid == pane_pid) {
+                pids.push(pid.to_string());
+                rows.push_str(line);
+                rows.push('\n');
+            }
+        }
+        section("the product's processes", &rows);
+        for pid in &pids {
+            let mut threads = String::new();
+            for task in std::fs::read_dir(format!("/proc/{pid}/task"))
+                .into_iter()
+                .flatten()
+                .flatten()
+            {
+                let path = task.path();
+                let read = |name: &str| {
+                    std::fs::read_to_string(path.join(name))
+                        .unwrap_or_default()
+                        .trim()
+                        .to_string()
+                };
+                // The state is the field after the parenthesized command in `stat`.
+                let stat = read("stat");
+                let state = stat
+                    .rsplit_once(") ")
+                    .and_then(|(_, rest)| rest.split_whitespace().next())
+                    .unwrap_or_default()
+                    .to_string();
+                let _ = writeln!(
+                    threads,
+                    "{} {} {state} {}",
+                    task.file_name().to_string_lossy(),
+                    read("comm"),
+                    read("wchan")
+                );
+            }
+            section(
+                &format!("threads of {pid} (tid, name, state, wchan)"),
+                &threads,
+            );
+        }
+        let sockets = ["daemon.sock", "daemon2.sock"]
+            .iter()
+            .map(|name| format!("{name}: {}", self.dir.join(name).exists()))
+            .collect::<Vec<_>>()
+            .join("\n");
+        section("sockets present", &sockets);
+        // The daemon's own log, its crash log and its restart owner's records under the isolated
+        // agent dir: each file's last lines.
+        let agent = self.dir.join("home/.prime/agent");
+        let mut files: Vec<PathBuf> = ["logs", "runtime-daemon"]
+            .iter()
+            .flat_map(|sub| std::fs::read_dir(agent.join(sub)).into_iter().flatten())
+            .flatten()
+            .map(|entry| entry.path())
+            .collect();
+        for owner in std::fs::read_dir(agent.join("daemon-workers"))
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            files.extend(
+                std::fs::read_dir(owner.path())
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .map(|entry| entry.path()),
+            );
+        }
+        files.sort();
+        for file in files.iter().filter(|file| file.is_file()) {
+            let text = std::fs::read(file).map_or_else(
+                |error| format!("unreadable: {error}"),
+                |bytes| String::from_utf8_lossy(&bytes).into_owned(),
+            );
+            let lines: Vec<&str> = text.lines().collect();
+            section(
+                &file.display().to_string(),
+                &lines[lines.len().saturating_sub(80)..].join("\n"),
+            );
+        }
+        report
     }
 }
 
@@ -246,14 +407,20 @@ fn seed(dir: &Path, origin: &str) -> PathBuf {
 /// Start the product with `args` in a private tmux pane against the seeded agent dir.
 fn start(dir: &Path, origin: &str, args: &str) -> Pane {
     let pane = Pane {
+        dir: dir.to_path_buf(),
         socket: dir.join("tmux.sock"),
         launcher: seed(dir, origin),
     };
+    // The server's one option, set before the pane starts (after `new-session` it would race a
+    // product that exits at once): a pane whose product exits is kept with its last screen and
+    // exit status.
+    let config = dir.join("tmux.conf");
+    std::fs::write(&config, "set-option -g remain-on-exit on\n").expect("tmux config");
     let quote = |path: &Path| format!("'{}'", path.display());
     let command = format!("sh {} {args}", quote(&pane.launcher));
     let started = pane.tmux(&[
         "-f",
-        "/dev/null",
+        &config.to_string_lossy(),
         "new-session",
         "-d",
         "-s",
