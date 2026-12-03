@@ -26,12 +26,23 @@ const MAX_PAYLOAD_BYTES: usize = 48 * 1024 * 1024;
 /// the reserved cells either way.
 const MAX_PAYLOAD_SIDE: u32 = 2048;
 
-/// One rendering of an image: its geometry, the protocol it was encoded for, and the cell
-/// pixel size the protocol payload was scaled to.
+/// Which part of an image a rendering shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum Framing {
+    /// The transcript's preview: zoomed onto the content when a uniform border surrounds it
+    /// (`raster::autocrop`), so a screenshot of a small window on a large canvas stays legible.
+    Cropped,
+    /// The whole image (the full-screen viewer).
+    Full,
+}
+
+/// One rendering of an image: its geometry and framing, the protocol it was encoded for, and
+/// the cell pixel size the protocol payload was scaled to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct RenderKey {
     pub(crate) image: u64,
     pub(crate) geometry: ImageGeometry,
+    pub(crate) framing: Framing,
     pub(crate) protocol: ImageProtocol,
     pub(crate) cell: (u16, u16),
 }
@@ -52,6 +63,8 @@ pub(crate) struct Rendered {
     pub(crate) cells: Vec<Line>,
     /// The pixel protocol's payload (`None` for the half-block protocol).
     pub(crate) payload: Option<Payload>,
+    /// Whether the preview was zoomed onto the image's content (the adoption count).
+    pub(crate) cropped: bool,
 }
 
 impl Rendered {
@@ -102,6 +115,8 @@ struct Store {
     waker: Option<tokio::sync::mpsc::UnboundedSender<()>>,
     /// The images shown so far per protocol (the adoption counts).
     shown: HashSet<(u64, ImageProtocol)>,
+    /// The images whose preview was zoomed onto their content (the adoption count).
+    cropped: HashSet<u64>,
 }
 
 static STORE: LazyLock<Mutex<Store>> = LazyLock::new(Mutex::default);
@@ -207,7 +222,9 @@ pub(crate) fn lookup(key: RenderKey, on_miss: OnMiss) -> Option<Arc<Rendered>> {
                 .rendered
                 .iter()
                 .find(|(candidate, _)| {
-                    candidate.image == key.image && candidate.geometry == key.geometry
+                    candidate.image == key.image
+                        && candidate.geometry == key.geometry
+                        && candidate.framing == key.framing
                 })
                 .map(|(_, entry)| entry.rendered.clone());
         }
@@ -251,6 +268,11 @@ pub(crate) fn shown_counts() -> [u64; 4] {
     counts
 }
 
+/// The distinct images whose preview was zoomed onto their content so far.
+pub(crate) fn cropped_count() -> u64 {
+    store().cropped.len() as u64
+}
+
 fn spawn_worker() -> Option<std::sync::mpsc::Sender<Job>> {
     let (sender, receiver) = std::sync::mpsc::channel::<Job>();
     std::thread::Builder::new()
@@ -281,9 +303,16 @@ fn decode_source(data: &str) -> Result<Rgba, String> {
     raster::decode(&bytes)
 }
 
-/// Render one key from decoded pixels: the half-block cells, plus the protocol payload.
+/// Render one key from decoded pixels: the half-block cells, plus the protocol payload. A
+/// cropped framing zooms both onto the content within the same cells (the layout's box, fit
+/// from the header's dimensions, never changes after the decode).
 pub(crate) fn render(source: &Rgba, key: RenderKey) -> Result<Rendered, String> {
     let ImageGeometry { cols, rows } = key.geometry;
+    let zoomed = match key.framing {
+        Framing::Cropped => raster::autocrop(source, (u32::from(cols), u32::from(rows) * 2)),
+        Framing::Full => None,
+    };
+    let source = zoomed.as_ref().unwrap_or(source);
     let cells = raster::half_block_rows(source, cols, rows);
     let (cell_width, cell_height) = (u32::from(key.cell.0), u32::from(key.cell.1));
     let (box_width, box_height) = (
@@ -317,7 +346,11 @@ pub(crate) fn render(source: &Rgba, key: RenderKey) -> Result<Rendered, String> 
             })
         }
     };
-    Ok(Rendered { cells, payload })
+    Ok(Rendered {
+        cells,
+        payload,
+        cropped: zoomed.is_some(),
+    })
 }
 
 fn finish(key: RenderKey, rendered: Result<Rendered, String>) {
@@ -325,6 +358,9 @@ fn finish(key: RenderKey, rendered: Result<Rendered, String>) {
     store.in_flight.remove(&key);
     match rendered {
         Ok(rendered) => {
+            if rendered.cropped {
+                store.cropped.insert(key.image);
+            }
             store.tick += 1;
             let used = store.tick;
             store.rendered_bytes += rendered.bytes();

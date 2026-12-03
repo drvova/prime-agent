@@ -775,6 +775,9 @@ pub struct InlineImageCounts {
     /// Distinct images the viewer showed through Tern's own surface (Tern draws no cell
     /// graphics protocol: its transcript images count as half-blocks).
     pub tern: u64,
+    /// Distinct images whose transcript preview was zoomed onto its content (a uniform border
+    /// trimmed).
+    pub cropped: u64,
 }
 
 /// One closed transcript search (`tui transcript search`), as
