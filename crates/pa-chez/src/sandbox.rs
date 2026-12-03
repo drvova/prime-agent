@@ -6,6 +6,7 @@ use crate::boot::{self, BootError};
 use crate::cancel::{self, CancelToken};
 use crate::ffi::{self, Ptr};
 use crate::host::{self, HostFunction};
+use crate::steps::{self, StepBudget};
 use crate::thread::Activation;
 
 /// Why a sandbox could not be built.
@@ -58,6 +59,9 @@ pub enum CellOutcome {
     /// The process-wide heap cap ([`set_heap_cap`](crate::set_heap_cap)) was exceeded while
     /// the cell ran; the text says by how much.
     HeapCapExceeded(String),
+    /// The cell took more steps than its [`StepBudget`] allowed: the budget's limit when it
+    /// stopped. What it printed before is in the report.
+    StepBudgetExhausted(u64),
 }
 
 /// A finished cell: how it ended and what it printed.
@@ -123,10 +127,10 @@ impl Sandbox {
 
     /// Runs `source` in the sandbox on the current thread: reads and evaluates its forms in
     /// order and returns how that ended with what the cell printed. The cell runs in timer
-    /// slices and stops at the first slice boundary after `cancel` is cancelled or the heap
-    /// cap is exceeded, whatever it runs then (a `dynamic-wind` thunk included: a stopped
-    /// cell's `after` thunks do not run). Output ports are the cell's own;
-    /// `(current-input-port)` is empty.
+    /// slices and stops at the first slice boundary after `cancel` is cancelled, the heap
+    /// cap is exceeded, or it has taken more steps than `steps` allows, whatever it runs then
+    /// (a `dynamic-wind` thunk included: a stopped cell's `after` thunks do not run). Output
+    /// ports are the cell's own; `(current-input-port)` is empty.
     ///
     /// # Panics
     /// When the runtime's reply is malformed, which is a bug in this crate.
@@ -135,9 +139,11 @@ impl Sandbox {
         _activation: &Activation,
         source: &str,
         cancel: &CancelToken,
+        steps: &StepBudget,
     ) -> CellReport {
         let runtime = boot::runtime().expect("a sandbox exists only once Chez booted");
         let running = cancel::Running::enter(cancel);
+        let counting = steps::Running::enter(steps);
         // SAFETY: the activation proves this thread is active; `env` and the procedure are
         // locked, the source string is used by the call it is passed to, and the reply is
         // read before anything else allocates.
@@ -156,6 +162,7 @@ impl Sandbox {
                 1 => CellOutcome::Raised(text),
                 2 => CellOutcome::Cancelled,
                 3 => CellOutcome::HeapCapExceeded(text),
+                4 => CellOutcome::StepBudgetExhausted(steps.limit()),
                 other => panic!("pa-chez runtime returned unknown cell status {other}"),
             };
             CellReport {
@@ -164,6 +171,7 @@ impl Sandbox {
                 error_output,
             }
         };
+        drop(counting);
         drop(running);
         host::clear_reply();
         report

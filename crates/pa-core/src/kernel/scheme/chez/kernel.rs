@@ -32,7 +32,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex, PoisonError, RwLock};
 
 use anyhow::anyhow;
-use pa_chez::{Activation, CancelToken, CellOutcome, HostFunction};
+use pa_chez::{Activation, CancelToken, CellOutcome, HostFunction, StepBudget};
 use serde_json::Value;
 
 use super::spares::Spares;
@@ -58,6 +58,9 @@ pub(in crate::kernel::scheme) struct ChezEngine {
     primitives: Primitives,
     /// The stop request of what the sandbox runs now, or runs next.
     next: Arc<Mutex<CancelToken>>,
+    /// The compute budget of each cell ([`KernelEngine::run_cell`]); the
+    /// kernel's own sources and a skill's run without one.
+    steps: StepBudget,
     /// Where the cell ports' text goes, once the session bound them.
     sink: Option<OutputSink>,
     /// A definition the sandbox refused, reported by the next load.
@@ -146,6 +149,7 @@ impl ChezEngine {
             session,
             primitives,
             next: Arc::default(),
+            steps: StepBudget::unlimited(),
             sink: None,
             failed: None,
             own: HashSet::new(),
@@ -236,16 +240,21 @@ impl ChezEngine {
                 self.failed
                     .get_or_insert(format!("the kernel's definition failed: {program}: {text}"));
             }
-            CellOutcome::Cancelled => {
+            CellOutcome::Cancelled | CellOutcome::StepBudgetExhausted(_) => {
                 self.failed
-                    .get_or_insert(format!("the kernel's definition was cancelled: {program}"));
+                    .get_or_insert(format!("the kernel's definition was stopped: {program}"));
             }
         }
     }
 
     /// Run `source` under the cell protocol's `runner` with the token in the
-    /// slot: what it did, and the names it defines.
-    fn run(&mut self, source: &str, runner: &str) -> Result<(ChezCell, Vec<String>), String> {
+    /// slot, within `steps`: what it did, and the names it defines.
+    fn run(
+        &mut self,
+        source: &str,
+        runner: &str,
+        steps: &StepBudget,
+    ) -> Result<(ChezCell, Vec<String>), String> {
         let activation = Activation::enter().map_err(|error| error.to_string())?;
         let token = self
             .next
@@ -253,7 +262,7 @@ impl ChezEngine {
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
         self.session
-            .run_as(&activation, source, &token, runner)
+            .run_as(&activation, source, &token, steps, runner)
             .map_err(|reason| match reason {
                 Untranslatable::TooDeep => crate::kernel::scheme::limits::source_refusal(source)
                     .unwrap_or_else(|| {
@@ -275,9 +284,10 @@ impl ChezEngine {
         match written {
             CellOutcome::Value(written) => written_bytes(&written)
                 .map_or_default(|names| names.lines().map(str::to_string).collect()),
-            CellOutcome::Raised(_) | CellOutcome::HeapCapExceeded(_) | CellOutcome::Cancelled => {
-                HashSet::new()
-            }
+            CellOutcome::Raised(_)
+            | CellOutcome::HeapCapExceeded(_)
+            | CellOutcome::Cancelled
+            | CellOutcome::StepBudgetExhausted(_) => HashSet::new(),
         }
     }
 
@@ -312,7 +322,7 @@ impl ChezEngine {
             Place::Kernel => "%cell-run",
             Place::Cells => "%cells-run",
         };
-        let (ran, defines) = self.run(source, runner)?;
+        let (ran, defines) = self.run(source, runner, &StepBudget::unlimited())?;
         if let Some(error) = ran.error {
             return Err(error);
         }
@@ -521,8 +531,13 @@ impl KernelEngine for ChezEngine {
         Interrupter(Arc::clone(&self.next))
     }
 
+    fn step_budget(&mut self) -> StepBudget {
+        self.steps.clone()
+    }
+
     fn run_cell(&mut self, code: &str) -> Result<Option<String>, String> {
-        let (ran, _) = self.run(code, "%kernel-cell-run")?;
+        let steps = self.steps.clone();
+        let (ran, _) = self.run(code, "%kernel-cell-run", &steps)?;
         // What reached the sandbox's own ports instead of the cell's.
         if let Some(sink) = &self.sink {
             for (stream, text) in [
@@ -609,7 +624,7 @@ pub(super) fn cell_environment_names() -> anyhow::Result<std::collections::BTree
             .map(str::to_string)
             .collect()),
         CellOutcome::Raised(text) | CellOutcome::HeapCapExceeded(text) => Err(anyhow!(text)),
-        CellOutcome::Cancelled => Err(anyhow!("cancelled")),
+        CellOutcome::Cancelled | CellOutcome::StepBudgetExhausted(_) => Err(anyhow!("stopped")),
     }
 }
 

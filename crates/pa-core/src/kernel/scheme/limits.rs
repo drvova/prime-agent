@@ -14,6 +14,10 @@
 //!   refused when it nests deeper than [`SOURCE_DEPTH`], before the reader
 //!   and the translation to Chez text see it.
 //! - **Size is refused first** for a cell's source ([`SOURCE_BYTES`]).
+//! - **Computation is budgeted** per cell ([`DEFAULT_CELL_STEP_BUDGET`]): a
+//!   cell that takes more steps of Scheme computation than its session's
+//!   budget is stopped, keeping what it printed (`pa_chez::StepBudget`). Time
+//!   a cell waits in a kernel function takes no steps.
 //!
 //! The limits on values are the compatibility prelude's
 //! (`chez/prelude/checks.ss` and `json.ss`): a builtin that allocates by a
@@ -30,6 +34,21 @@ pub(super) const SOURCE_DEPTH: usize = 1_000;
 /// The longest source one cell may be: a cell is read and translated in one
 /// uninterruptible step.
 pub(super) const SOURCE_BYTES: usize = 1 << 20;
+
+/// The steps of Scheme computation one cell may take when the session sets
+/// no budget of its own. A step is a tick of Chez's timer, about one
+/// procedure call or loop iteration: a tight loop takes about a billion a
+/// second and code that allocates far fewer (the collector's time takes
+/// none), so this is several minutes of pure computation at the least.
+pub(super) const DEFAULT_CELL_STEP_BUDGET: u64 = 500_000_000_000;
+
+/// The limit a step budget of `steps` holds: `0` is no budget.
+pub(super) fn step_limit(steps: u64) -> u64 {
+    match steps {
+        0 => u64::MAX,
+        steps => steps,
+    }
+}
 
 /// The stacks tried for a cell's thread, largest first. They are address
 /// space: only the pages a cell touches become memory, and the thread's end

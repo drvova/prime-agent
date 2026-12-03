@@ -533,6 +533,13 @@ pub struct Settings {
     /// settings files already carry.
     #[serde(rename = "pythonCellTimeoutMs")]
     pub cell_timeout_ms: Option<u64>,
+    /// The most steps of Scheme computation one kernel cell may take before
+    /// it is stopped, keeping what it printed (`0`: no budget). Unset, 500
+    /// billion: several minutes of pure computation at the least. A step is a
+    /// tick of the engine's timer, about one procedure call or loop
+    /// iteration; time a cell waits in a kernel function takes none. The
+    /// model can change it for its session with `session-info "step-budget"`.
+    pub kernel_cell_step_budget: Option<u64>,
     pub autonomous: Option<AutonomousSettings>,
     /// Custom shell that runs every kernel `bash()` and user-bash command as
     /// `<shell> -c <command>`: an absolute path to an existing executable,

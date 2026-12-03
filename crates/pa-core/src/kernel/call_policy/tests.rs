@@ -97,3 +97,74 @@ async fn a_refused_call_is_the_cells_error_and_never_runs() {
         "errors: {errors:?}, asked: {asked:?}"
     );
 }
+
+/// Refuses every raise of the cells' step budget, as an untrusted turn's
+/// gate does.
+struct RefusesCellBudget;
+
+impl CallPolicy for RefusesCellBudget {
+    fn admit(&self, call: CallKind<'_>) -> Result<(), CallRefused> {
+        match call {
+            CallKind::Native {
+                family: NativeFamily::CellBudget,
+                name,
+            } => Err(CallRefused {
+                call: name.to_string(),
+            }),
+            CallKind::HostRequest { .. } | CallKind::Native { .. } => Ok(()),
+        }
+    }
+}
+
+/// A policy that refuses the step budget's family refuses a raise and the
+/// budget's removal, and the limit stays; lowering it is never asked.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_budget_cannot_be_raised_or_removed_but_can_be_lowered() {
+    let kernel = SchemeKernelProvisioner::with_options(SchemeKernelOptions {
+        cwd: "/".into(),
+        cell_step_budget: Some(1_000_000_000),
+        call_policy: Some(Arc::new(RefusesCellBudget) as Arc<dyn CallPolicy>),
+        ..SchemeKernelOptions::default()
+    })
+    .ensure(None, None)
+    .await
+    .unwrap();
+    let mut answers = Vec::new();
+    for code in [
+        "(session-info \"step-budget\" 2000000000)",
+        "(session-info \"step-budget\" 0)",
+        "(hash-ref (session-info \"step-budget\" 500000000) 'limit)",
+        "(hash-ref (session-info \"step-budget\") 'limit)",
+    ] {
+        let result = kernel
+            .execute(
+                code,
+                KernelExecuteOptions {
+                    signal: None,
+                    timeout_ms: None,
+                    on_stream: None,
+                    on_late_sent_agent_message: None,
+                    tool_call_id: None,
+                },
+            )
+            .await
+            .unwrap();
+        answers.push((
+            result.result,
+            result.error.is_some_and(|error| {
+                error
+                    .evalue
+                    .contains("refused for an untrusted turn: session-info step-budget")
+            }),
+        ));
+    }
+    assert_eq!(
+        answers,
+        vec![
+            (None, true),
+            (None, true),
+            (Some("500000000".to_string()), false),
+            (Some("500000000".to_string()), false),
+        ]
+    );
+}

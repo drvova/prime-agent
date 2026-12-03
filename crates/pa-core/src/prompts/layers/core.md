@@ -117,7 +117,7 @@ miniKanren for constraint problems stated as relations (versions that satisfy co
 
 ## Session
 
-Views of what this session runs with (its facts, the running cell, the models a child can run on, and the thinking level, which `(session-info "effort" level)` changes; `(session-info "name" new-name)` renames this session or, with `#:session-id`, a direct child), and images; `attach-image` is the only way to see an image file (a screenshot, diagram, chart, or photo): reading its bytes does not show it.
+Views of what this session runs with (its facts, the running cell, the models a child can run on, and the thinking level, which `(session-info "effort" level)` changes; each cell's step budget, the Scheme computation it may take before it is stopped, which `(session-info "step-budget" steps)` raises; `(session-info "name" new-name)` renames this session or, with `#:session-id`, a direct child), and images; `attach-image` is the only way to see an image file (a screenshot, diagram, chart, or photo): reading its bytes does not show it.
 
 {{calls:session}}
 

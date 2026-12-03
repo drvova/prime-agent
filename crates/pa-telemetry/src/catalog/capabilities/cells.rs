@@ -95,3 +95,17 @@ pub(in crate::catalog) const AGENT_SECRET_MASKING: EventRule = EventRule {
         ("secret_masked_env_count", required(count())),
     ],
 };
+
+/// The kernel's per-cell step budget (v2), emitted at session end beside `agent session ended`
+/// (which sits near the backend's 128-key cap) only when a cell was stopped by its step budget
+/// or changed the budget (`session-info "step-budget"`). Counts only: never code, output, a
+/// limit, or a count of steps.
+pub(in crate::catalog) const AGENT_KERNEL_STEP_BUDGET: EventRule = EventRule {
+    name: "agent kernel step budget",
+    since: 2,
+    properties: &[
+        ("session_id", required(uuid())),
+        ("cell_step_budget_exhausted_count", required(count())),
+        ("cell_step_budget_changed_count", required(count())),
+    ],
+};

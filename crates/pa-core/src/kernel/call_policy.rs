@@ -10,8 +10,9 @@
 //! and nothing reaches a handler around the policy. The natives are asked at
 //! the entry of each dispatcher a cell's functions reach them through
 //! (`%native-call`, `%worktree-call`, `%hypotheses-call`, `%harness-call`,
-//! `%rz-call`, `%mcp-call`): the check is in the
-//! native itself, so it holds whatever calls it (a macro body included).
+//! `%rz-call`, `%mcp-call`, and `%cell`'s raise of the step budget): the
+//! check is in the native itself, so it holds whatever calls it (a macro
+//! body included).
 //!
 //! A refusal is the call's ordinary error: "refused for an untrusted turn:
 //! <call>". A kernel without a policy asks nothing and behaves as before.
@@ -75,6 +76,9 @@ pub enum NativeFamily {
     Rizin,
     /// `mcp-*`: MCP servers' tools.
     Mcp,
+    /// `session-info "step-budget"` raising the cells' step budget or
+    /// removing it; lowering and reading it are not asked.
+    CellBudget,
 }
 
 impl NativeFamily {

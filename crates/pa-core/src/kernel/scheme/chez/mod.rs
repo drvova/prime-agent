@@ -36,7 +36,9 @@ use std::fmt::Write as _;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use pa_chez::{Activation, CancelToken, CellOutcome, HostFunction, HostResult, Sandbox};
+use pa_chez::{
+    Activation, CancelToken, CellOutcome, HostFunction, HostResult, Sandbox, StepBudget,
+};
 
 #[cfg(test)]
 use translate::translate;
@@ -170,7 +172,12 @@ impl ChezSession {
             .chain(programs.iter().copied())
             .chain([("the cells' environment", "(%open-cells!)")]);
         for (file, source) in files {
-            let loaded = sandbox.run_cell(activation, source, &CancelToken::new());
+            let loaded = sandbox.run_cell(
+                activation,
+                source,
+                &CancelToken::new(),
+                &StepBudget::unlimited(),
+            );
             match loaded.outcome {
                 CellOutcome::Value(_) => {}
                 CellOutcome::Raised(text) | CellOutcome::HeapCapExceeded(text) => {
@@ -178,8 +185,8 @@ impl ChezSession {
                         "the Chez prelude failed to load {file}: {text}"
                     ));
                 }
-                CellOutcome::Cancelled => {
-                    return Err(anyhow::anyhow!("the Chez prelude was cancelled"));
+                CellOutcome::Cancelled | CellOutcome::StepBudgetExhausted(_) => {
+                    return Err(anyhow::anyhow!("the Chez prelude was stopped"));
                 }
             }
         }
@@ -200,13 +207,19 @@ impl ChezSession {
         source: &str,
         cancel: &CancelToken,
     ) -> Result<ChezCell, Untranslatable> {
-        self.run_as(activation, source, cancel, "%cells-run")
-            .map(|(cell, _)| cell)
+        self.run_as(
+            activation,
+            source,
+            cancel,
+            &StepBudget::unlimited(),
+            "%cells-run",
+        )
+        .map(|(cell, _)| cell)
     }
 
     /// [`Self::run`] under the cell protocol's procedure `runner`, called
-    /// as `%cells-run` is: what the cell did, and the names it defines at
-    /// the top level (none when it was refused before it ran).
+    /// as `%cells-run` is, within `steps`: what the cell did, and the names
+    /// it defines at the top level (none when it was refused before it ran).
     ///
     /// # Errors
     /// As [`Self::run`].
@@ -215,6 +228,7 @@ impl ChezSession {
         activation: &Activation,
         source: &str,
         cancel: &CancelToken,
+        steps: &StepBudget,
         runner: &str,
     ) -> Result<(ChezCell, Vec<String>), Untranslatable> {
         let refused = |error: String| {
@@ -264,7 +278,7 @@ impl ChezSession {
         }
         program.push_str("))");
         *self.running.lock().unwrap_or_else(PoisonError::into_inner) = Some(cancel.clone());
-        let report = self.sandbox.run_cell(activation, &program, cancel);
+        let report = self.sandbox.run_cell(activation, &program, cancel, steps);
         *self.running.lock().unwrap_or_else(PoisonError::into_inner) = None;
         let (result, error) = match report.outcome {
             CellOutcome::Value(written) => match written_bytes(&written) {
@@ -277,6 +291,15 @@ impl ChezSession {
             },
             CellOutcome::Raised(text) | CellOutcome::HeapCapExceeded(text) => (None, Some(text)),
             CellOutcome::Cancelled => (None, Some("the cell was stopped".to_string())),
+            // What the cell printed before is kept above this.
+            CellOutcome::StepBudgetExhausted(limit) => (
+                None,
+                Some(format!(
+                    "cell stopped: step budget of {limit} steps exhausted (Scheme computation; \
+                     waiting in kernel functions takes none). What it printed is kept. Raise the \
+                     budget with (session-info \"step-budget\" steps), or make the work smaller."
+                )),
+            ),
         };
         Ok((
             ChezCell {
@@ -305,7 +328,12 @@ impl ChezSession {
     /// defines for itself, never a cell. Runs to its end.
     pub(crate) fn run_raw(&mut self, activation: &Activation, program: &str) -> CellOutcome {
         self.sandbox
-            .run_cell(activation, program, &CancelToken::new())
+            .run_cell(
+                activation,
+                program,
+                &CancelToken::new(),
+                &StepBudget::unlimited(),
+            )
             .outcome
     }
 }

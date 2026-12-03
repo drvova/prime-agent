@@ -238,6 +238,18 @@ window (`kernel::cell_window`, the opaque `CellWindow` policy carried by
 project's cell times, in 10 s..600 s, cold 60 s; its state lives in
 `<agent dir>/cell-windows/<project hash>.json`, loaded and saved off every cell path. Adoption
 counts (including each window's source) ride the `agent repl background cells` event.
+
+Cell step budget (`kernel::scheme::limits`, `pa_chez::StepBudget`): every model cell, in the
+foreground or the background, runs within its session's step budget, the timer ticks of Scheme
+computation it may take (about one procedure call or loop iteration each; waiting in a kernel
+function takes none). Over it, the cell stops with an error that names the budget and how to raise
+it, keeping what it printed. The `kernelCellStepBudget` setting sets it (default 500 billion,
+several minutes of pure computation at the least; `0` none), and `(session-info "step-budget"
+[steps])` reads `{limit, used}` or changes it for the running cell and the session's later ones;
+a raise or removal asks the call policy (`NativeFamily::CellBudget`, owner-only on the runtime).
+The kernel's own sources and a skill's load run without it. Each stop and change is counted into
+`agent kernel step budget`. Non-goals: a per-cell allocation budget (Chez counts allocation for
+the whole process, not per thread).
 Non-goals: a hard time limit (Nodecode keeps none), stopping a cell from the host for time, and
 a user setting for the learner.
 

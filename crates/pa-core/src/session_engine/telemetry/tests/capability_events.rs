@@ -497,6 +497,9 @@ fn drive(counters: &SessionCounters) {
     // Two miniKanren runs that returned five answers.
     counters.note_capability("logic_run_count", 2);
     counters.note_capability("logic_answer_count", 5);
+    // A cell stopped by its step budget, and two changes of the budget.
+    counters.note_capability("cell_step_budget_exhausted_count", 1);
+    counters.note_capability("cell_step_budget_changed_count", 2);
     for fact in [
         WorktreeFact::Created,
         WorktreeFact::Created,
@@ -822,6 +825,10 @@ const EXPECTED: &[(&str, &str)] = &[
     (
         "agent kernel logic",
         r#"{"logic_run_count":2,"logic_answer_count":5}"#,
+    ),
+    (
+        "agent kernel step budget",
+        r#"{"cell_step_budget_exhausted_count":1,"cell_step_budget_changed_count":2}"#,
     ),
     (
         "agent kernel login and recall",

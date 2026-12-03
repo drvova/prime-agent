@@ -36,6 +36,10 @@ event = "agent kernel reference lookups"
 properties = ["api_help_count", "api_search_count", "api_search_miss_count"]
 
 [[telemetry]]
+event = "agent kernel step budget"
+properties = ["cell_step_budget_exhausted_count", "cell_step_budget_changed_count"]
+
+[[telemetry]]
 event = "agent secret masking"
 properties = [
   "secret_masked_result_count",

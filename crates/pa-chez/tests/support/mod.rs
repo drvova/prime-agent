@@ -6,7 +6,7 @@
     reason = "each test binary uses a different part of this module"
 )]
 
-use pa_chez::{Activation, CancelToken, CellOutcome, CellReport, Sandbox};
+use pa_chez::{Activation, CancelToken, CellOutcome, CellReport, Sandbox, StepBudget};
 
 /// Ordinary language: binding and control forms, their auxiliary keywords, and a little data.
 pub const BASE: &[&str] = &[
@@ -61,9 +61,14 @@ pub const BASE: &[&str] = &[
     "unquote",
 ];
 
-/// Runs `source` with a fresh, never-cancelled token.
+/// Runs `source` with a fresh, never-cancelled token and no step budget.
 pub fn run(sandbox: &mut Sandbox, activation: &Activation, source: &str) -> CellReport {
-    sandbox.run_cell(activation, source, &CancelToken::new())
+    sandbox.run_cell(
+        activation,
+        source,
+        &CancelToken::new(),
+        &StepBudget::unlimited(),
+    )
 }
 
 /// The report of a cell that printed nothing and returned `written`.

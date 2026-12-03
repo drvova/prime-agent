@@ -31,12 +31,19 @@ dependencies. pa-core's kernel front end (`kernel::scheme::chez`) and its differ
   (`tests/reclaim.rs`).
 - **Cells.** `Sandbox::run_cell` reads and evaluates a source string's forms in order on the
   current (activated) thread and returns a `CellReport`: the outcome (the written last
-  value, Chez's condition text, `Cancelled`, or `HeapCapExceeded`) and what the cell wrote to
-  its own output and error ports. Its input port is empty. The cell runs in timer slices of
-  10,000 ticks; at the end of each it checks its `CancelToken` and the heap cap, so a stop lands
+  value, Chez's condition text, `Cancelled`, `HeapCapExceeded`, or `StepBudgetExhausted`) and
+  what the cell wrote to its own output and error ports. Its input port is empty. The cell runs
+  in timer slices of 10,000 ticks; at the end of each it checks its `CancelToken`, the heap cap
+  and its `StepBudget`, so a stop lands
   within about 0.1 ms (`tests/cancel.rs`), even in a `dynamic-wind` thunk that never returns:
   a cell does not run in a Chez engine, which leaves and re-enters the cell's `dynamic-wind`s at
   every slice, outside its timer. A stopped cell's `after` thunks do not run.
+- **Step budget.** `run_cell` takes a `StepBudget`: the timer ticks the cell may take (about one
+  procedure call or loop iteration each; a tight loop takes about a billion a second). The
+  runtime counts each finished slice against it (`pa_chez_step_slice`) and stops the cell with
+  `StepBudgetExhausted` once it is over, its output kept (`tests/steps.rs`). The budget is a
+  shared handle: a host function the cell calls reads `used` and changes the limit, which applies
+  from the next slice. Time in a host function or native code takes no ticks.
 - **Host functions.** `HostFunction::new(name, Fn(&str) -> Result<String, String>)` is bound
   into the sandboxes given it as a one-argument procedure: string in, string out, an `Err`
   raised in the cell as an error condition with the text as its message, a panic caught and
@@ -142,7 +149,11 @@ file fails the release until the clarification is reviewed again.
 - No session, kernel or wire knowledge; no policy about which names a sandbox gets (the
   embedder passes the whitelist).
 - No per-session memory accounting: Chez counts allocation for the whole process, so the cap
-  is process-wide and stops every cell running when it is exceeded. A single allocation is
+  is process-wide and stops every cell running when it is exceeded. A thread's context keeps no
+  count of its own allocation (`bytes-allocated` sums the process's segments; the thread
+  context's `alloc-counter` counts only code compiled with `generate-allocation-counts`, never
+  the boot files' primitives or the C runtime's allocations), so there is no per-cell
+  allocation budget beside the step budget. A single allocation is
   not interruptible (`(make-vector 200000000)` is made before any check runs): callers bound
   allocation sizes themselves.
 - No interrupting a host function: a cancelled cell stops once its host call returns.
@@ -157,6 +168,7 @@ file fails the release until the clarification is reviewed again.
 - `Activation` (`enter`)
 - `Sandbox` (`new`, `run_cell`), `SandboxError`, `CellReport`, `CellOutcome`
 - `CancelToken` (`new`, `cancel`, `is_cancelled`)
+- `StepBudget` (`new`, `unlimited`, `limit`, `set_limit`, `used`, `is_exhausted`)
 - `HostFunction` (`new`, `name`), `HostResult`
 - `HeapCap`, `set_heap_cap`
 
