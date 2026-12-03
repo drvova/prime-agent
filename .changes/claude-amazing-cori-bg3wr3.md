@@ -1,0 +1,1 @@
+- Fixed a kernel cell stopped while formatting a number in hex leaving every later cell's result blank and its errors unreported.

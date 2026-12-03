@@ -148,7 +148,10 @@
   ;; every thunk would run once per slice. A cell leaves through `cell-exit` (also when it
   ;; finishes): the winders, the exception handlers and the parameters the cell's run sets
   ;; are put back as they were before it, and none of the cell's own `after` thunks run, so a
-  ;; stop lands within one slice whatever the cell was doing. Going through the current
+  ;; stop lands within one slice whatever the cell was doing. The printer's parameters are
+  ;; put back too: Chez's own procedures set them for their extent (`number->string` and
+  ;; `format` set `print-radix`), and one stopped there would otherwise leave every later
+  ;; cell's value and error written in its radix. Going through the current
   ;; cell's exit also means a continuation an earlier cell kept, and calls again, ends in this
   ;; cell's run, never in the earlier one's long-returned foreign call.
   (define (run-cell env src)
@@ -165,6 +168,12 @@
             [errors (current-error-port)]
             [input (current-input-port)]
             [graph (print-graph)]
+            [radix (print-radix)]
+            [precision (print-precision)]
+            [depth (print-level)]
+            [items (print-length)]
+            [gensyms (print-gensym)]
+            [unicode (print-unicode)]
             [timer (timer-interrupt-handler)])
         (let ([result
                (call/cc
@@ -195,6 +204,12 @@
           (current-error-port errors)
           (current-input-port input)
           (print-graph graph)
+          (print-radix radix)
+          (print-precision precision)
+          (print-level depth)
+          (print-length items)
+          (print-gensym gensyms)
+          (print-unicode unicode)
           ;; A cell the cap stopped asks for a full collection, which reclaims what it built
           ;; and renews the verdict. It cannot collect itself: Chez refuses `collect` while
           ;; another thread is active, and that raise would end the process. The collection
