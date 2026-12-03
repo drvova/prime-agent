@@ -165,14 +165,44 @@ impl<B: SessionBuilder> RuntimeHandlers<B> {
     }
 
     /// The transcript of the session `args.session` names, and whether the
-    /// daemon holds it open.
+    /// daemon runs it: a session it holds open, or a subagent running in a
+    /// family it holds ([`Self::subagent_transcript`]), whose transcript only
+    /// its own engine writes.
     fn session(&self, args: &Value) -> anyhow::Result<(String, PathBuf, bool)> {
         let id = string_arg(args, "session")?;
-        if let Some(path) = self.open.path(&id) {
+        if let Some(path) = self
+            .open
+            .path(&id)
+            .or_else(|| self.subagent_transcript(&id))
+        {
             return Ok((id, path, true));
         }
         let path = get_session_file_path(&self.session_dir, &id);
         Ok((id, path, false))
+    }
+
+    /// [`Self::session`] for a call that changes the session's settings or
+    /// jobs: a running subagent's are its family's, so it is refused by name
+    /// ([`Self::open_session`]) rather than changed from a client.
+    fn changed_session(&self, args: &Value) -> anyhow::Result<(String, PathBuf, bool)> {
+        let (id, path, open) = self.session(args)?;
+        if open {
+            self.open_session(args)?;
+        }
+        Ok((id, path, open))
+    }
+
+    /// The transcript of subagent `id` while it runs below a session the
+    /// daemon holds: its engine adopted it and is its one writer (a subagent
+    /// takes no lease of its own). `None` for a root, a session the daemon
+    /// does not run, and a child its family opened again passive and has not
+    /// built since.
+    fn subagent_transcript(&self, id: &str) -> Option<PathBuf> {
+        self.runtime
+            .subagents()
+            .lineage(id)?
+            .session_file
+            .map(PathBuf::from)
     }
 
     /// The saved session `args.session` names: its id and transcript, refused

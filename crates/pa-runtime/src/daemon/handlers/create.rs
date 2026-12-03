@@ -26,7 +26,10 @@
 //! except one the daemon is letting go of (its supervision gave it up, and
 //! the daemon releases it as it hears its `agent/<id>/failed`, which the
 //! client may hear first; or its close is under way): the create waits for
-//! the release and opens it afresh (`"reused": false`).
+//! the release and opens it afresh (`"reused": false`). A create of a
+//! subagent running below a held session, by its id or its transcript,
+//! answers it as it runs too, with no lease and no second engine taken: it
+//! stays its parent's child.
 
 use std::path::PathBuf;
 
@@ -122,6 +125,14 @@ impl<B: SessionBuilder> RuntimeHandlers<B> {
         // own session.
         if self.runtime.subagents().release_dormant(&id).await {
             self.feeds.due(&id);
+        } else if let Some(path) = self.subagent_transcript(&id) {
+            // A subagent running below a session the daemon holds is answered
+            // as it runs, as a held root is: a client attaches to it where its
+            // family runs it, and its engine stays its transcript's one
+            // writer. It stays its parent's child.
+            let cwd = pa_core::session::manager::read_session_header(&path)
+                .map(|header| PathBuf::from(header.cwd));
+            return Ok(json!({ "session": id, "path": path, "cwd": cwd, "reused": true }));
         }
         let cwd = match given_cwd {
             Some(cwd) => PathBuf::from(cwd),

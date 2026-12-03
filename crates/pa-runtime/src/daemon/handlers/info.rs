@@ -40,7 +40,7 @@ const MODELS_TOPIC: &str = "runtime/models";
 impl<B: SessionBuilder> RuntimeHandlers<B> {
     /// `session.commands` (see the module documentation).
     pub(super) async fn commands(&self, args: &Value) -> anyhow::Result<Value> {
-        let id = self.open_session(args)?;
+        let id = self.attached_session(args)?;
         let live = self.runtime.built_engine(&id).await?;
         Ok(json!({ "commands": live.engine.resource_reload.connection_commands() }))
     }
@@ -48,7 +48,7 @@ impl<B: SessionBuilder> RuntimeHandlers<B> {
     /// `session.mcp_connections` (see the module documentation): off the
     /// runtime, as the reads take the auth store's blocking lock.
     pub(super) async fn mcp_connections(&self, args: &Value) -> anyhow::Result<Value> {
-        let id = self.open_session(args)?;
+        let id = self.attached_session(args)?;
         let live = self.runtime.built_engine(&id).await?;
         let manager = std::sync::Arc::clone(&live.engine.mcp_manager);
         tokio::task::spawn_blocking(move || {
@@ -63,7 +63,7 @@ impl<B: SessionBuilder> RuntimeHandlers<B> {
 
     /// `session.model_catalog` (see the module documentation).
     pub(super) async fn model_catalog(&self, args: &Value) -> anyhow::Result<Value> {
-        let id = self.open_session(args)?;
+        let id = self.attached_session(args)?;
         let live = self.runtime.built_engine(&id).await?;
         let persistence = live.engine.session.shared_persistence();
         let pin = live

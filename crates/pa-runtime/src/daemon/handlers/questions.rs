@@ -56,7 +56,7 @@ fn die_on_first_attach() {
 impl<B: SessionBuilder> RuntimeHandlers<B> {
     /// The interaction surface of open session `args.session`.
     fn interaction(&self, args: &Value) -> anyhow::Result<std::sync::Arc<SessionInteraction>> {
-        let id = self.open_session(args)?;
+        let id = self.attached_session(args)?;
         self.runtime
             .subagents()
             .interaction(&id)
