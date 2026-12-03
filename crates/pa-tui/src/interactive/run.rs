@@ -2056,6 +2056,7 @@ async fn run_interactive_surface(
             sixel,
             half_block,
             viewer_opened: session.image_viewer_opens,
+            cropped: crate::inline_image::cropped_count(),
         };
         let todo_question_counts = session.todo_question_counts;
         let toolbar_picker_counts = session.toolbar_picker_counts;

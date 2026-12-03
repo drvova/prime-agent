@@ -13,7 +13,9 @@
 //!
 //! The decode, the resample and the protocol encode run on one worker thread ([`store`]):
 //! the paint path only performs map lookups, so a first paint or a keystroke never waits on
-//! an image.
+//! an image. The worker also zooms a transcript preview onto its content when a uniform
+//! border surrounds it (`raster::autocrop`), within the box the header fit: the layout never
+//! changes after the decode. The full-screen viewer's rows ask for the whole image.
 
 mod detect;
 mod encode;
@@ -31,7 +33,8 @@ use crate::terminal_image::ImageDimensions;
 use crate::{Line, Span};
 
 pub(crate) use detect::{active_protocol, ImageProtocol};
-pub(crate) use store::{set_waker, shown_counts, OnMiss};
+use store::Framing;
+pub(crate) use store::{cropped_count, set_waker, shown_counts, OnMiss};
 
 /// The widest an inline image renders, in cells.
 const MAX_IMAGE_COLS: usize = 80;
@@ -43,7 +46,8 @@ const NATIVE_PIXELS_PER_COL: u32 = 8;
 /// The fallback cell size (VT340, Windows Terminal's sixel cell) when the terminal reports none.
 const DEFAULT_CELL_PIXELS: (u16, u16) = (10, 20);
 
-/// The zero-width row sentinel: `ESC _ pa-img;<key>;<row>;<cols>;<rows> ESC \`. Painting
+/// The zero-width row sentinel: `ESC _ pa-img;<key>;<row>;<cols>;<rows>;<framing> ESC \`
+/// (framing `c` for the transcript's cropped preview, `f` for the viewer's whole image). Painting
 /// strips every escape (`normalize_terminal_output`), so an unresolved row shows its blanks.
 const SENTINEL_PREFIX: &str = "\x1b_pa-img;";
 
@@ -96,14 +100,18 @@ pub(crate) fn layout(data: &str, mime_type: &str, max_cols: usize) -> Option<Ima
     fit(dimensions(data, mime_type)?, max_cols)
 }
 
-/// `geometry.rows` rows of image `key`: each row is the sentinel plus `cols` blank cells in
-/// `style`.
-fn sentinel_rows(key: u64, geometry: ImageGeometry, style: Style) -> Vec<Line> {
+/// `geometry.rows` rows of image `key` shown with `framing`: each row is the sentinel plus
+/// `cols` blank cells in `style`.
+fn sentinel_rows(key: u64, geometry: ImageGeometry, framing: Framing, style: Style) -> Vec<Line> {
+    let framing = match framing {
+        Framing::Cropped => 'c',
+        Framing::Full => 'f',
+    };
     (0..geometry.rows)
         .map(|row| {
             vec![
                 Span::raw(format!(
-                    "{SENTINEL_PREFIX}{key:016x};{row};{};{}\x1b\\",
+                    "{SENTINEL_PREFIX}{key:016x};{row};{};{};{framing}\x1b\\",
                     geometry.cols, geometry.rows
                 )),
                 Span::styled(" ".repeat(usize::from(geometry.cols)), style),
@@ -123,7 +131,7 @@ pub(crate) fn image_rows(data: &str, mime_type: &str, max_cols: usize, style: St
     };
     let key = store::image_key(data);
     store::register(key, data, dimensions);
-    sentinel_rows(key, geometry, style)
+    sentinel_rows(key, geometry, Framing::Cropped, style)
 }
 
 /// The cell box the full-screen viewer shows image `key` in: as large as `max_cols` x
@@ -156,7 +164,7 @@ pub(crate) fn viewer_geometry(key: u64, max_cols: usize, max_rows: usize) -> Opt
 
 /// The viewer's rows of image `key` at `geometry` (see [`viewer_geometry`]).
 pub(crate) fn viewer_rows(key: u64, geometry: ImageGeometry, style: Style) -> Vec<Line> {
-    sentinel_rows(key, geometry, style)
+    sentinel_rows(key, geometry, Framing::Full, style)
 }
 
 /// Whether image `key` at `geometry` has a finished rendering (the viewer's loading note).
@@ -165,6 +173,7 @@ pub(crate) fn viewer_ready(key: u64, geometry: ImageGeometry) -> bool {
         store::RenderKey {
             image: key,
             geometry,
+            framing: Framing::Full,
             protocol: ImageProtocol::HalfBlock,
             cell: (0, 0),
         },
@@ -221,6 +230,7 @@ struct Sentinel {
     image: u64,
     row: u16,
     geometry: ImageGeometry,
+    framing: Framing,
 }
 
 fn parse_sentinel(content: &str) -> Option<Sentinel> {
@@ -232,10 +242,16 @@ fn parse_sentinel(content: &str) -> Option<Sentinel> {
     let row = fields.next()?.parse().ok()?;
     let cols = fields.next()?.parse().ok()?;
     let rows = fields.next()?.parse().ok()?;
+    let framing = match fields.next()? {
+        "c" => Framing::Cropped,
+        "f" => Framing::Full,
+        _ => return None,
+    };
     Some(Sentinel {
         image,
         row,
         geometry: ImageGeometry { cols, rows },
+        framing,
     })
 }
 
@@ -320,6 +336,7 @@ pub(crate) fn resolve_rows(
         let key = store::RenderKey {
             image: sentinel.image,
             geometry: sentinel.geometry,
+            framing: sentinel.framing,
             protocol,
             cell,
         };

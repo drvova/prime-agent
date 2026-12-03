@@ -1,0 +1,1 @@
+- Inline image previews now zoom past a uniform background border onto the content, so a screenshot of a small window on a large canvas stays readable, most of all on terminals that draw images as half-block cells; the full-screen viewer still shows the whole image.
