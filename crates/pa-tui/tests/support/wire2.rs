@@ -587,7 +587,7 @@ fn wire2_result(command: &str, data: Value) -> Value {
 
 /// The queries and calls that carry their old command's own members (plus `session`): each wire2
 /// name and the old command it stands for.
-const PLAIN_REQUESTS: [(&str, &str); 70] = [
+const PLAIN_REQUESTS: [(&str, &str); 69] = [
     ("session.stop", "kill"),
     ("session.rename", "rename"),
     ("session.set_model", "set_model"),
@@ -642,7 +642,6 @@ const PLAIN_REQUESTS: [(&str, &str); 70] = [
     ("session.kernel_bash", "list_kernel_bash"),
     ("session.kernel_bash_tail", "tail_kernel_bash"),
     ("session.kill_kernel_bash", "kill_kernel_bash"),
-    ("session.factory_activity", "factory_activity"),
     ("persistent_shells", "list_persistent_shells"),
     ("persistent_shells.tail", "tail_persistent_shell"),
     ("persistent_shells.kill", "kill_persistent_shell"),

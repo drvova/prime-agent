@@ -82,7 +82,6 @@ async fn a_reread_of_an_unchanged_file_is_one_line_in_the_transcript() {
         cron_store: None,
         steering_mode: None,
         follow_up_mode: None,
-        factory_child: false,
         cwd: cwd.clone(),
         agent_dir,
         model: Some(model),

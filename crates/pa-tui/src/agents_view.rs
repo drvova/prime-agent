@@ -49,7 +49,7 @@ mod session_activity;
 
 #[cfg(test)]
 use delete::no_effect_summary;
-pub(crate) use delete::{execute_delete_action, DeleteAction};
+pub(crate) use delete::DeleteAction;
 use delete::{spawn_delete_dispatch, PendingDelete};
 
 mod rename;
@@ -339,7 +339,7 @@ enum UiInput {
         id: String,
         outcome: Result<(), String>,
     },
-    /// One shells/factory-runs fetch cycle landed: the activity lines re-count.
+    /// One shells fetch cycle landed: the activity lines re-count.
     SessionActivityLoaded(Vec<session_activity::ActivityRead>),
     /// One transcript scan landed: per-identity match counts for the query generation it ran
     /// for (a later query edit drops it).
@@ -529,7 +529,7 @@ struct AgentsViewMode {
     /// The shell whose open waits on the daemon's walk of the rest of the saved store: its
     /// session opens once the walk lists it, the orphan view once the walk ends without it.
     pending_shell_open: Option<String>,
-    /// The activity polls' counts behind the shells and factory-run lines.
+    /// The activity polls' counts behind the shells lines.
     session_activity: ActivityCounts,
     /// The resume picker's live folder scope (the toggle flips its filter); `None` for the
     /// global view.

@@ -61,7 +61,7 @@ Workspace checkpoints (8d-2d): `session::checkpoints` (`CheckpointStore`: the sh
 
 Side runs (8d-3): `session_engine::side_runs` (`SideRuns`, the registry with the `start_side_question` admission rules and their refusal texts, the owner-only abort, the detach and close aborts and the close's settle (`SIDE_RUN_SETTLE_TIMEOUT`); `drive`, a run's event order, the terminal event sent as it leaves the registry; `run_side_run`, a `/btw` question or a `/better` rewrite on a built `SessionEngine`; `SideQuestionRequest`, `SideQuestionOutcome` and `side_question_event_value`, the `side_question_event` payload; `better_outcome`, `record_better_outcome`'s parse).
 
-Kernel activity (8d-4a): `session_engine::kernel_activity` (`KernelBashRequest`, the `list_kernel_bash`/`tail_kernel_bash`/`kill_kernel_bash` checks with their refusal texts and the reply shape, over `KernelBashAction`; `FactoryLaneRequest`, `factory_activity`'s parse, the unscoped graph (`lists_runs`) and its `{runs: []}` while no kernel runs (`settle`); `factory_lane_enabled`, the factory gate; `stored_factory_spec_count` and `count_factory_specs`, a session's stored specs for the graph and the saved catalog's rows) and `kernel::persistent_shells` (the persistent shells' records as the daemons read them, `live_shell_rows_by_session` for the catalog rows, and `list`, `tail` and `kill`, the machine-wide commands' replies and refusals).
+Kernel activity (8d-4a): `session_engine::kernel_activity` (`KernelBashRequest`, the `list_kernel_bash`/`tail_kernel_bash`/`kill_kernel_bash` checks with their refusal texts and the reply shape, over `KernelBashAction`) and `kernel::persistent_shells` (the persistent shells' records as the daemons read them, `live_shell_rows_by_session` for the catalog rows, and `list`, `tail` and `kill`, the machine-wide commands' replies and refusals).
 
 Agents-view session controls (8d-4b): `session_engine::agent_controls` (`AgentMessagePause`, a receiver's pause and its delivery refusal `AGENT_MESSAGING_PAUSED`; `agent_message_safety_status`, `unscoped_agent_message_status` and `cleared_agent_messages`, the ingest replies; `rlm_max_depth_status`; `SetRlmMaxDepth`, `set_rlm_max_depth`'s parse (`RLM_MAX_DEPTH_REFUSAL`), its `rlm_max_depth_state` row (`RLM_MAX_DEPTH_STATE_CUSTOM_TYPE`), the global settings write and the reply reporting it; `SubagentDeleteOutcome`, `delete_rlm_subagent`'s outcomes and reply).
 
@@ -313,8 +313,7 @@ the entry of every side-effecting native, by `CallKind` (`HostRequest { kind, pa
 its file tools' own, are wrapped as the kernel is built, so the requests a native sends itself
 (`fs.read`, `bash.completed`, `cell.completed`) are asked like a cell's; `rlm.end_turn`, answered
 in the kernel, is asked there. The natives ask in their dispatchers (`%native-call`,
-`%worktree-call`, `%hypotheses-call`, `%harness-call`, `%factory-request-json`, `%rz-call`,
-`%mcp-call`), which a cell can neither name nor rebind. A refusal (`CallRefused`)
+`%worktree-call`, `%hypotheses-call`, `%harness-call`, `%rz-call`, `%mcp-call`), which a cell can neither name nor rebind. A refusal (`CallRefused`)
 is the call's error: "refused for an untrusted turn: <call>". `admit` answers at once and never
 blocks. No policy asks nothing.
 

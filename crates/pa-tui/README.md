@@ -138,7 +138,7 @@ last); a list names its arrows `↑/↓ navigate` through `Footer::navigate` (th
 with no rows advertises neither the arrows nor its confirm key (`Footer::list` for the pickers —
 `/login`, `/logout`, the fork and resource selectors, the team picker — and `Footer::pane_list`
 for the bash and heartbeat panes, whose arrows outrank the open key so a narrow pane keeps how to
-move and how to leave; the agents view, the factory page, `/mcp`, the history search, `/settings`
+move and how to leave; the agents view, `/mcp`, the history search, `/settings`
 and `/tree` do the same). Chrome text cut to fit ends in the one cut mark `…` (`menu_chrome::ELLIPSIS`: titles,
 subtitles, empty states, table cells through `plain_cell`, action rows, session names in the
 agents view and the top bar, the list clip markers, queued previews), and `width::truncate_line`
@@ -146,7 +146,7 @@ drops the mark when the budget is narrower than it, so no row is wider than its 
 the user must answer wraps instead (the confirm panel). A failure is `menu_chrome::error_row`
 (`Error: <message>` in the error tone). Detail-pane actions are `menu_panel::action_row`, their
 descriptions in one column. Durations are `duration_text` (`780ms`, `3.4s`, `2m 05s`, `1h 07m`,
-`2d 03h`: two units at most, the larger rolling over) in the bash view, the factory page and the
+`2d 03h`: two units at most, the larger rolling over) in the bash view and the
 goal panel; the working loader keeps its ticking `1h 07m 05s`. Notices that name a key
 (`/better`, the side-question pane) read it from the effective binding and say nothing once it is
 unbound. The `/settings` tab strip windows whole tabs around the active one on a narrow pane and
@@ -155,8 +155,8 @@ the logo, the onboarding pane yields its logo when it is too short for the logo 
 and the agents view folds it to one identity row on a terminal too short to show it and
 a usable list (fewer than the splash plus 21 rows: the full logo shows from 30 rows, so the
 default 24-row terminal folds). A pane title that carries counts is `menu_chrome::title_counts_row`
-(`  Factory          3 running · 1 paused`, the counts flush right two columns short of the edge:
-the bash view and the factory page). `/settings` shows a boolean setting as `on`/`off` (the
+(`  Heartbeats       3 active · 1 paused`, the counts flush right two columns short of the edge:
+the bash view and the heartbeats pane). `/settings` shows a boolean setting as `on`/`off` (the
 `/fast` words); the stored `true`/`false` are unchanged. A single choice carries radio marks
 (`( )`/`(•)`: the question prompt and `/effort`), a multiple choice checkboxes (`[ ]`/`[x]`).
 
@@ -280,8 +280,8 @@ calls, their events coming back from `agent/<id>/side_question` as `side_questio
 and the agents view's kernel activity (`list_kernel_bash`, `tail_kernel_bash`,
 `list_persistent_shells` and `tail_persistent_shell` as the queries `session.kernel_bash`,
 `session.kernel_bash_tail`, `persistent_shells` and `persistent_shells.tail`;
-`kill_kernel_bash`, `factory_activity` and `kill_persistent_shell` as the calls
-`session.kill_kernel_bash`, `session.factory_activity` and `persistent_shells.kill`),
+`kill_kernel_bash` and `kill_persistent_shell` as the calls
+`session.kill_kernel_bash` and `persistent_shells.kill`),
 and the agents view's session controls (`agent_messages_status` and `get_rlm_max_depth_status`
 as the queries `agent_messages` and `session.rlm_max_depth`; `agent_messages_pause`,
 `agent_messages_resume`, `agent_messages_clear`, `set_rlm_max_depth` and `delete_rlm_subagent`

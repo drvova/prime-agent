@@ -18,7 +18,6 @@ pub(super) enum LedgerRecord {
         child: String,
         depth: u32,
         name: String,
-        factory: Option<super::RlmFactoryTag>,
     },
     Rename {
         child_id: String,
@@ -109,18 +108,12 @@ pub(super) fn parse_ledger_line(line: &str, index: usize) -> Result<Option<Ledge
             if depth < 1 || depth > u64::from(u32::MAX) {
                 bail!("malformed RLM ledger line {line_no}: invalid spawn record");
             }
-            // The optional run tag: a malformed one reads as untagged, so
-            // the edge itself survives.
-            let factory = record
-                .get("factory")
-                .and_then(|factory| serde_json::from_value(factory.clone()).ok());
             Ok(Some(LedgerRecord::Spawn {
                 child_id,
                 parent,
                 child,
                 depth: depth as u32,
                 name,
-                factory,
             }))
         }
         "rename" => {

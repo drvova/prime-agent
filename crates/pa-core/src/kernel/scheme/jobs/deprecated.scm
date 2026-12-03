@@ -54,26 +54,6 @@
   (%deprecated "rlm-abort")
   (%host-call "rlm.abort" (hash 'target (%child-selector "rlm-abort" target))))
 
-(define (factory-status run-id)
-  (%deprecated "factory-status")
-  (%factory "status" (hash 'run_id run-id)))
-
-(define (factory-stop run-id)
-  (%deprecated "factory-stop")
-  (%factory "stop" (hash 'run_id run-id)))
-
-(define (factory-resume run-id)
-  (%deprecated "factory-resume")
-  (%factory "resume" (hash 'run_id run-id)))
-
-(define (factory-graph [reference #f])
-  (%deprecated "factory-graph")
-  (%factory "graph" (%factory-with (hash) 'ref reference)))
-
-(define (factory-watch run-id [seconds 0])
-  (%deprecated "factory-watch")
-  (%factory "watch" (hash 'run_id run-id 'timeout seconds)))
-
 (define (event-wait #:timeout-ms [timeout-ms #f] #:sender [sender #f] #:sender-role [sender-role #f])
   (%deprecated "event-wait")
   (job-wait #:kind "message" #:timeout-ms timeout-ms #:sender sender #:sender-role sender-role))

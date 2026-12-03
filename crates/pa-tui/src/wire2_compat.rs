@@ -122,7 +122,6 @@
 //! | `abort_side_question` | `session.abort_side_question` | `{aborted}` |
 //! | `record_better_outcome` | `session.record_better_outcome` | none |
 //! | `kill_kernel_bash` | `session.kill_kernel_bash` | `{id, killed}` |
-//! | `factory_activity` | `session.factory_activity` | the kernel factory's reply (the unscoped graph with `factorySpecs`) |
 //! | `kill_persistent_shell` | `persistent_shells.kill` (no session) | `{shellId}` |
 //! | `agent_messages_pause` | `agent_messages.pause` (every running session without one) | the safety status |
 //! | `agent_messages_resume` | `agent_messages.resume` (every running session without one) | the safety status |
@@ -923,14 +922,6 @@ pub(crate) fn outgoing(request_id: String, command: DaemonCommand) -> Result<Out
         } => session_call(
             request_id,
             "session.kill_kernel_bash",
-            active_session_id,
-            &command,
-        ),
-        DaemonCommand::FactoryActivity {
-            active_session_id, ..
-        } => session_call(
-            request_id,
-            "session.factory_activity",
             active_session_id,
             &command,
         ),

@@ -25,9 +25,6 @@ impl AgentsViewMode {
             RowKind::Shells => {
                 self.open_activity_line(&row, SessionPanel::Shells { shell_id: None });
             }
-            RowKind::FactoryRuns => {
-                self.open_activity_line(&row, SessionPanel::FactoryRuns { row: None });
-            }
         }
     }
 
@@ -37,10 +34,9 @@ impl AgentsViewMode {
         let row = self.rows.get(self.selected)?;
         let target = match row.kind {
             RowKind::Agent => row.identity.as_str(),
-            RowKind::SubagentSummary
-            | RowKind::Subagent
-            | RowKind::Shells
-            | RowKind::FactoryRuns => row.parent_identity.as_deref()?,
+            RowKind::SubagentSummary | RowKind::Subagent | RowKind::Shells => {
+                row.parent_identity.as_deref()?
+            }
             // Unreachable (code rows are not selectable), exhaustive by
             // the match rule; a shell row has no subagents.
             RowKind::Code | RowKind::PersistentShell => return None,

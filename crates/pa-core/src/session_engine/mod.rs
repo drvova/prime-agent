@@ -31,7 +31,6 @@ pub mod effort_switch;
 pub mod engine;
 pub mod error_classify;
 pub mod event_bus_host;
-pub mod factory_host;
 pub mod goal_boundary;
 pub mod goal_continuation;
 pub mod goal_driver;
@@ -243,13 +242,9 @@ pub struct AgentSession {
     /// The auto-refine rounds' fork of the session's cached prefix (`autoRefine.sharedPrefix`);
     /// `None` until the engine wires it, and the rounds keep their standalone request.
     refine_prefix: Option<Arc<refine_prefix::SharedPrefixRefiner>>,
-    /// The session's agent dir (the settings root): the refine flow
-    /// resolves the `factory.enabled` setting from its settings.json on
-    /// every run, immediately before the plan applies, mirroring the
-    /// kernel-side factory gate that reads the same file through
-    /// `PRIME_AGENT_CODING_AGENT_DIR`. `None` until the engine wiring
-    /// resolves it (verification harnesses building the session directly
-    /// keep `None`, which reads as the fail-closed disabled default).
+    /// The session's agent dir (the settings root) the refine flow reads its
+    /// settings from. `None` until the engine wiring resolves it
+    /// (verification harnesses building the session directly keep `None`).
     agent_dir: Option<std::path::PathBuf>,
     /// Where the session's own model calls outside the agent loop record
     /// their `model_usage` rows: the session file unless the host binds

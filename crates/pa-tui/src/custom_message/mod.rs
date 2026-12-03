@@ -321,7 +321,7 @@ pub fn custom_message_entries(message: &Value) -> Vec<ChatEntry> {
             )))]
         }
         // The RLM child status notices are child-originated mail — the
-        // spawned subagent's exit status (a factory's children included) —
+        // spawned subagent's exit status —
         // so they render in the same quiet, counterpart-attributed
         // `Agent message` class the children's own `agent_message` rows
         // use (the operator's 2026-10-01 directive: "the factory child

@@ -68,7 +68,6 @@ async fn engine_for(
         cron_store: None,
         steering_mode: None,
         follow_up_mode: None,
-        factory_child: false,
         cwd,
         agent_dir,
         model: Some(model),

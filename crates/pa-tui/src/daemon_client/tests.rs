@@ -351,35 +351,35 @@ fn update_restarting_rejection_round_trips_the_wire() {
 }
 
 /// The session-addressed lanes' kernel-not-running refusal (the
-/// `/factory off` guard's definitive-zero class): the exact wire string
-/// classifies through the plain-message predicate, and no other refusal
-/// does — the guard's zero read must not fire on an unknown-command or
-/// initializing refusal, which stay unreadable and fail closed.
+/// agents view's shell count's definitive-zero class): the exact wire
+/// string classifies through the plain-message predicate, and no other
+/// refusal does — the zero read must not fire on an unknown-command or
+/// initializing refusal, which stay unreadable.
 #[test]
 fn kernel_not_running_refusal_round_trips_the_wire() {
     let line = serde_json::from_str::<DaemonResponse>(
-        r#"{"type":"response","command":"factory_activity","success":false,"error":"Kernel is not running"}"#,
+        r#"{"type":"response","command":"list_kernel_bash","success":false,"error":"Kernel is not running"}"#,
     )
     .expect("refusal parses");
-    let error = response_data_or_error("factory_activity", line).unwrap_err();
+    let error = response_data_or_error("list_kernel_bash", line).unwrap_err();
     assert!(is_kernel_not_running(&error));
     // A refusal that merely embeds the phrase is not the class.
     let wrapped = serde_json::from_str::<DaemonResponse>(
-        r#"{"type":"response","command":"factory_activity","success":false,"error":"the session reports: Kernel is not running for this lane"}"#,
+        r#"{"type":"response","command":"list_kernel_bash","success":false,"error":"the session reports: Kernel is not running for this lane"}"#,
     )
     .expect("unrelated refusal parses");
-    let error = response_data_or_error("factory_activity", wrapped).unwrap_err();
+    let error = response_data_or_error("list_kernel_bash", wrapped).unwrap_err();
     assert!(!is_kernel_not_running(&error));
     // The adjacent unreadable classes never classify as the zero read.
     for message in [
         "Session is still initializing",
-        "Unknown worker command: factory_activity",
+        "Unknown worker command: list_kernel_bash",
     ] {
         let unrelated = serde_json::from_str::<DaemonResponse>(&format!(
-            r#"{{"type":"response","command":"factory_activity","success":false,"error":"{message}"}}"#
+            r#"{{"type":"response","command":"list_kernel_bash","success":false,"error":"{message}"}}"#
         ))
         .expect("unrelated refusal parses");
-        let error = response_data_or_error("factory_activity", unrelated).unwrap_err();
+        let error = response_data_or_error("list_kernel_bash", unrelated).unwrap_err();
         assert!(!is_kernel_not_running(&error), "{message}");
     }
     // A transport failure is not a refusal at all.

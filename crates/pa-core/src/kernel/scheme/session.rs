@@ -123,12 +123,11 @@ impl SchemeKernelProvisioner {
     }
 
     /// Stop the kernel of a session that goes on (an idle one giving up what
-    /// it holds): its engine, shell commands, MCP connections and factory
-    /// control loops end as with `kill`, and the next cell starts a new
-    /// kernel. Nothing brings back what the cells defined, so when they had
-    /// defined anything the session is told through
-    /// [`super::SchemeKernelOptions::on_state_lost`]. A kernel that is not
-    /// running is left alone.
+    /// it holds): its engine, shell commands and MCP connections end as
+    /// with `kill`, and the next cell starts a new kernel. Nothing brings
+    /// back what the cells defined, so when they had defined anything the
+    /// session is told through [`super::SchemeKernelOptions::on_state_lost`].
+    /// A kernel that is not running is left alone.
     pub async fn release(&self) {
         if !self.has_running_kernel() {
             return;
@@ -143,7 +142,7 @@ impl SchemeKernelProvisioner {
 
     /// Kill the kernel from a place that cannot wait for it (a drop). Inside
     /// a tokio runtime the whole `kill` runs there. Outside one the engine's
-    /// cell, shell commands and factory loops are stopped at once, and the
+    /// cell and shell commands are stopped at once, and the
     /// MCP connections end when the kernel is dropped.
     pub fn kill_detached(&self) {
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
@@ -162,7 +161,6 @@ impl SchemeKernelProvisioner {
             // The commands before the cell, as `kill` stops them.
             session.jobs.kill_all();
             session.cells.kill();
-            session.factory.shutdown();
         }
         self.state.rizin.shutdown();
     }

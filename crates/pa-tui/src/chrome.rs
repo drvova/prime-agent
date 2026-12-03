@@ -152,12 +152,6 @@ pub enum ActivityGroup {
     Subagents,
     Heartbeats,
     Bash,
-    /// The factory page: live factory runs. Its group renders exactly
-    /// while the daemon advertises the `factory_activity` lane (the
-    /// opt-in gate; an advertised empty one reads its zero count) and
-    /// opens the factory page over the lane — the same navigation family
-    /// as the subagents, heartbeats, and shells pages.
-    Factory,
     /// The active goal: its group is mounted while a goal is being
     /// pursued and opens the read-only goal panel (the objective and
     /// its facts); a goal that ended unmounts the row with it.
@@ -204,24 +198,6 @@ pub struct ActivityDock {
     pub shells: Vec<String>,
     /// How many of the running shells are persistent.
     pub shells_persistent: usize,
-    /// The current session's stored factory specs (the expanded factory
-    /// row's breakdown; the collapsed segment counts live runs only).
-    pub factory_specs: usize,
-    /// The live factory runs, paused first, each `<name> <state>` (a live
-    /// state — running, stopping, or paused — or a terminal run whose
-    /// children are still in flight; the current session's kernel registry
-    /// only): fully terminal runs never inflate the group, exactly like
-    /// the shells group's running-only scoping.
-    pub factory_runs: Vec<String>,
-    /// The same live runs counted running vs paused (the collapsed count
-    /// and its paused cluster).
-    pub factory_counts: crate::factory_view::FactoryRunCounts,
-    /// Whether the factory group renders at all: the daemon's
-    /// `factory_activity` advertisement (the factory's gate —
-    /// `factory.enabled`, on by default). A daemon without the lane
-    /// mounts no factory group anywhere: no row, no traversal, no
-    /// click, no page.
-    pub factory_group: bool,
     /// The active goal's dock label — `Pursuing goal (12m 05s)`-style,
     /// the elapsed-time form (the operator's 2026-09-24 directive: the
     /// row reads the time, the token budget lives inside the goal
@@ -236,10 +212,8 @@ impl ActivityDock {
     /// The groups this dock renders — left to right collapsed, top to
     /// bottom expanded — and the Up/Down traversal order. The subagents,
     /// heartbeats, and shells groups always render (an empty one reads its
-    /// zero count or its dimmed row and stays traversable); the factory
-    /// group renders exactly while the daemon advertises the
-    /// `factory_activity` lane (the factory's gate), and the goal group
-    /// exactly while a live goal keeps its row mounted.
+    /// zero count or its dimmed row and stays traversable), and the goal
+    /// group exactly while a live goal keeps its row mounted.
     #[must_use]
     pub fn groups(&self) -> Vec<ActivityGroup> {
         let mut groups = vec![
@@ -247,9 +221,6 @@ impl ActivityDock {
             ActivityGroup::Heartbeats,
             ActivityGroup::Bash,
         ];
-        if self.factory_group {
-            groups.push(ActivityGroup::Factory);
-        }
         if self.goal_label.is_some() {
             groups.push(ActivityGroup::Goal);
         }
@@ -1180,8 +1151,7 @@ fn land_marker(out: &mut Vec<crate::Span>, width: usize) {
 ///
 /// The collapsed line color-codes live activity (the operator's 2026-09-24
 /// directive): every count-holding segment goes green while its count
-/// is above zero (subagents, heartbeats, shells, factory, the active
-/// goal) and stays neutral at zero. The subagents segment is one
+/// is above zero (subagents, heartbeats, shells, the active goal) and stays neutral at zero. The subagents segment is one
 /// consolidated item — `◆ x subagents` (the operator's 2026-09-25
 /// consolidation: the separate running cluster was redundant).
 #[must_use]
@@ -1226,7 +1196,7 @@ pub fn render_activity_dock_segments(
         return (lines, segments);
     }
     // The status-dot vocabulary (`● running / ◐ idle / ○ inactive`): the half
-    // circle marks waiting work; only the heartbeat and factory pauses keep a dot.
+    // circle marks waiting work; only the heartbeat pauses keep a dot.
     let cluster = |text: &str, color: ThemeColor| {
         vec![
             theme.fg_span(ThemeColor::Dim, " · ".to_string()),
@@ -1237,7 +1207,6 @@ pub fn render_activity_dock_segments(
     // children and nested descendants together — ONE number.
     let running = dock.subagents_running_direct + dock.subagents_running_nested;
     let shells = dock.shells.len();
-    let factory = dock.factory_counts;
     // One lane's label at a shrink step: the glyph and count, then the word until the lane
     // words drop.
     let lane_label = |glyph: &str, count: usize, word: &str, plural: &str, shrink: DockShrink| {
@@ -1266,14 +1235,12 @@ pub fn render_activity_dock_segments(
                 ActivityGroup::Subagents | ActivityGroup::Goal => false,
                 ActivityGroup::Heartbeats => dock.heartbeats + dock.heartbeats_paused == 0,
                 ActivityGroup::Bash => shells == 0,
-                ActivityGroup::Factory => factory.running + factory.paused == 0,
             };
             let hidden = match group {
                 ActivityGroup::Goal => shrink >= DockShrink::NoGoal,
-                ActivityGroup::Subagents
-                | ActivityGroup::Heartbeats
-                | ActivityGroup::Bash
-                | ActivityGroup::Factory => idle && shrink >= DockShrink::NoIdleLanes,
+                ActivityGroup::Subagents | ActivityGroup::Heartbeats | ActivityGroup::Bash => {
+                    idle && shrink >= DockShrink::NoIdleLanes
+                }
             };
             if hidden {
                 continue;
@@ -1313,21 +1280,6 @@ pub fn render_activity_dock_segments(
                         line.extend(cluster(
                             &format!("{} persistent", dock.shells_persistent),
                             activity_color(shells),
-                        ));
-                    }
-                }
-                // The factory indicator counts the running runs, and the paused
-                // ones in their own amber cluster (the heartbeats' grammar): done
-                // and failed runs stay as panels inside the factory page.
-                ActivityGroup::Factory => {
-                    line.push(theme.fg_span(
-                        activity_color(factory.running),
-                        lane_label("\u{2699}", factory.running, "factory", "", shrink),
-                    ));
-                    if factory.paused > 0 && clusters {
-                        line.extend(cluster(
-                            &format!("\u{25d0} {} paused", factory.paused),
-                            ThemeColor::Warning,
                         ));
                     }
                 }
@@ -1466,25 +1418,6 @@ fn render_expanded_dock_row(
             });
             let items: Vec<String> = breakdown.into_iter().chain(dock.shells.clone()).collect();
             expanded_group_row(theme, width, ("▸", "shells"), dock.shells.len(), &items)
-        }
-        // The stored specs and live runs lead, then each live run.
-        ActivityGroup::Factory => {
-            let counts = crate::factory_view::FactoryCounts {
-                specs: dock.factory_specs,
-                runs: dock.factory_counts,
-            };
-            let items: Vec<String> = counts
-                .label()
-                .into_iter()
-                .chain(dock.factory_runs.clone())
-                .collect();
-            expanded_group_row(
-                theme,
-                width,
-                ("⚙", "factory"),
-                dock.factory_counts.running,
-                &items,
-            )
         }
         ActivityGroup::Goal => vec![Span::raw(" "), goal_span(dock, theme)],
     };

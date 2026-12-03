@@ -11,16 +11,6 @@ use serde_json::Value;
 /// tail, so a long failing run keeps its printed verdict.
 pub const DEFAULT_MAX_OUTPUT_CHARS: usize = 65_536;
 
-/// The `factory_activity` out-of-band frame's action vocabulary, mirroring
-/// the kernel executor's `ACTIVITY_ACTIONS` (the `/factory` view's bridge).
-pub const FACTORY_ACTIVITY_ACTIONS: [&str; 6] =
-    ["graph", "status", "watch", "run", "stop", "resume"];
-
-/// Upper bound on one `factory_activity` watch's `timeoutMs` (the kernel
-/// caps its own at 60s; the host bridge pins the view's polling cadence
-/// lower). Mirrors the kernel's `ACTIVITY_TIMEOUT_MS_CAP` for the preflight.
-pub const FACTIVITY_WATCH_TIMEOUT_MS_CAP: u64 = 60_000;
-
 /// Hard ceiling on a single attachment's base64 payload, a defensive guard against a runaway direct
 /// display emit. The `attach-image` skill caps its own images well under this.
 pub const MAX_ATTACHMENT_DATA_CHARS: usize = 10_000_000;

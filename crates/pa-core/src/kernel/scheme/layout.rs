@@ -22,7 +22,7 @@
 //! `a_session_on_a_spare_compiles_no_kernel_source` fails for it.
 
 use super::engine::Step;
-use super::{api_help, cell, deprecated, factory, host_api, jobs, mcp, native, rizin};
+use super::{api_help, cell, deprecated, host_api, jobs, mcp, native, rizin};
 
 /// The kernel's layout, in the order of the session's build.
 pub(super) fn steps() -> Vec<Step> {
@@ -45,7 +45,6 @@ pub(super) fn steps() -> Vec<Step> {
         Step::Primitive("%reuse-report"),
         Step::Primitive("%worktree-call"),
         Step::Primitive("%hypotheses-call"),
-        Step::Primitive("%factory-request-json"),
         Step::Primitive("%fresh-id"),
         Step::Primitive("%utc-after"),
     ];
@@ -64,7 +63,6 @@ pub(super) fn steps() -> Vec<Step> {
         Step::Source(mcp::API),
         Step::Primitive("%rz-call"),
         Step::Source(rizin::API),
-        Step::Source(factory::API),
         Step::Source(jobs::API),
         Step::Source(jobs::DEPRECATED),
         Step::Primitive("%skills-unavailable-json"),

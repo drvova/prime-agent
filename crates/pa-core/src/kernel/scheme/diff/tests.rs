@@ -9,7 +9,7 @@ use super::{canonical, replay, usage, Accepted, CellRun, Outcome, Sequence};
 
 /// The share of the corpus's cells the kernel must match (an accepted
 /// divergence counting when the kernel gives its pinned result): every cell
-/// (1042 of 1042). A ratchet: it rose with each step of the move to Chez,
+/// (1036 of 1036). A ratchet: it rose with each step of the move to Chez,
 /// and stays at every cell now that Chez is the kernel's only engine.
 const MATCH_RATE_FLOOR: f64 = 1.0;
 

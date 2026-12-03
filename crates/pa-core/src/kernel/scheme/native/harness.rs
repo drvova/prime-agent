@@ -7,11 +7,6 @@
 //! `/refine` writes, and it is read and
 //! written here through [`crate::refinement`]'s own loader and locked
 //! writer, so every writer agrees on its format and its lock.
-//!
-//! A factory entry is written only while the `factory.enabled` setting is
-//! on, and only with a spec (`arguments.dag` or `arguments.machine`) that
-//! passes the factory's write-time validator; deleting one stays possible
-//! while the factory is off.
 
 use std::path::{Path, PathBuf};
 
@@ -29,12 +24,11 @@ use crate::refinement::{
 use crate::session::manager::format_iso_now;
 
 /// The kinds in the order the overview lists them.
-const KINDS: [(RefinementKind, &str); 5] = [
+const KINDS: [(RefinementKind, &str); 4] = [
     (RefinementKind::Prompt, "prompt"),
     (RefinementKind::Memory, "memory"),
     (RefinementKind::Skill, "skill"),
     (RefinementKind::Subagent, "subagent"),
-    (RefinementKind::Factory, "factory"),
 ];
 
 /// A delete that named no stored entry: the store is left as it was.
@@ -160,7 +154,9 @@ impl Harness {
             .find(|(_, known)| name == *known)
             .map(|(kind, _)| *kind)
             .ok_or_else(|| {
-                anyhow!("unknown harness kind {name}; expected one of prompt, memory, skill, subagent, factory")
+                anyhow!(
+                    "unknown harness kind {name}; expected one of prompt, memory, skill, subagent"
+                )
             })
     }
 
@@ -204,22 +200,11 @@ impl Harness {
             Some("memory") => (RefinementKind::Memory, "memory"),
             Some("skill") => (RefinementKind::Skill, "skill"),
             Some("subagent") => (RefinementKind::Subagent, "subagent"),
-            Some("factory") => (RefinementKind::Factory, "factory"),
             Some(_) | None => bail!(
-                "unknown harness kind {}; expected one of prompt, memory, skill, subagent, factory",
+                "unknown harness kind {}; expected one of prompt, memory, skill, subagent",
                 options["kind"]
             ),
         };
-        // The factory gate comes before any spec work: while the factory is
-        // off every factory write refuses with the one message.
-        if kind == RefinementKind::Factory
-            && !self
-                .agent_dir
-                .as_deref()
-                .is_some_and(crate::refinement::factory_enabled)
-        {
-            bail!(crate::refinement::FACTORY_DISABLED_MESSAGE);
-        }
         let shown = given_id.filter(|id| !id.is_empty()).unwrap_or("<unnamed>");
         required_text(kind_name, shown, "name", &options["id"])?;
         let id = given_id.unwrap_or_default().to_string();
@@ -240,30 +225,6 @@ impl Harness {
         if let Some(reference) = reference.as_ref().filter(|_| kind == RefinementKind::Skill) {
             if let Some(problem) = crate::refinement::planner::skill_reference_problem(reference) {
                 bail!("skill entry '{id}' rejected: {problem}");
-            }
-        }
-        // An invalid factory spec never reaches the store through any
-        // writer. A write that omits the arguments keeps the stored spec; a
-        // new factory needs one (checked below, once the store is read).
-        if kind == RefinementKind::Factory {
-            if let Some(arguments) = &arguments {
-                let given = |key: &str| arguments.get(key).filter(|spec| !spec.is_null());
-                let problem = match (given("dag"), given("machine")) {
-                    (Some(_), Some(_)) => Some("pass either dag or machine, not both".to_string()),
-                    (dag, machine) => match machine.or(dag).filter(|spec| spec.is_object()) {
-                        None => Some(
-                            "factory entries require a dag or machine object in arguments"
-                                .to_string(),
-                        ),
-                        Some(spec) => {
-                            Some(crate::kernel::scheme::validate_factory_spec(spec).join("; "))
-                                .filter(|errors| !errors.is_empty())
-                        }
-                    },
-                };
-                if let Some(problem) = problem {
-                    bail!("factory entry '{id}' rejected: {problem}");
-                }
             }
         }
         let mut created = false;
@@ -289,11 +250,6 @@ impl Harness {
             } else {
                 if kind == RefinementKind::Skill && reference.is_none() {
                     bail!("skill entry '{id}' rejected: skill entries require a Scheme reference");
-                }
-                if kind == RefinementKind::Factory && arguments.is_none() {
-                    bail!(
-                        "factory entry '{id}' rejected: factory entries require a dag or machine object in arguments"
-                    );
                 }
                 created = true;
                 let now = format_iso_now();
@@ -453,7 +409,7 @@ impl Harness {
         let (state, file, scope_name) = Self::read(dir.as_deref(), scope);
         let mut lines = vec![
             format!("Harness state ({scope_name}): {file}"),
-            "Call contract: ids read [scope:id] and are accepted as written. Skill entries describe Scheme functions of installed skills (a reference naming the skill and the function, plus arguments): call them as their call pattern shows. An entry whose reference type is python predates the Scheme kernel and cannot be called. Spawn a subagent spec by composing a concise task prompt for (rlm-spawn task #:name \"worker\"): admission returns its handle at once, never the child's answer, and results arrive through agent messages or files. Factory entries declare state-machine workflows of subagent states and are written and run through the factory functions.".to_string(),
+            "Call contract: ids read [scope:id] and are accepted as written. Skill entries describe Scheme functions of installed skills (a reference naming the skill and the function, plus arguments): call them as their call pattern shows. An entry whose reference type is python predates the Scheme kernel and cannot be called. Spawn a subagent spec by composing a concise task prompt for (rlm-spawn task #:name \"worker\"): admission returns its handle at once, never the child's answer, and results arrive through agent messages or files.".to_string(),
         ];
         for (kind, name) in KINDS {
             let entries = Self::listed(&state, Some(kind));
@@ -942,7 +898,6 @@ mod tests {
                     "skill: 0",
                     "subagent: 1",
                     "  - [local:reviewer] Reviewer (general, v1): review the diff for 修复登录 regressions",
-                    "factory: 0",
                     "refinements: 1",
                     "  - [refine_0001] the deploy failed twice: create memory:deploy_rollback",
                 ][..],

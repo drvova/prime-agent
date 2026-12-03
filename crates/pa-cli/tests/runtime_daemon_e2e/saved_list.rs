@@ -325,7 +325,6 @@ fn passive_family(agent_dir: &Path) {
                 child: child.display().to_string(),
                 depth,
                 name: name.to_string(),
-                factory: None,
             })
             .unwrap();
     }

@@ -60,7 +60,7 @@ serde = { version = "1", features = ["derive"] }
 # model the TS daemon and session files byte-emit. Without it the Map is a
 # BTreeMap and every Value-built frame re-sorts its keys alphabetically,
 # diverging from the TS byte stream (e.g. compaction `details` order).
-# raw_value: pa-core's session catalog and factory library read raw JSON
+# raw_value: pa-core's session catalog reads raw JSON
 # values. Listing it here gives every crate the same serde_json features, so
 # `cargo test -p pa-core` and `cargo test -p pa-cli` share one build.
 serde_json = { version = "1", features = ["preserve_order", "raw_value"] }

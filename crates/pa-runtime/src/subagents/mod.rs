@@ -982,9 +982,6 @@ impl Node {
 /// One spawned child: its node and its live state.
 pub(crate) struct Child {
     rlm_child_id: String,
-    /// A factory state's child: the factory reads its settle through
-    /// collect, so no terminal notice reaches the parent.
-    factory: bool,
     /// Its task's one-line label (the old roster's `label`).
     label: String,
     /// How long its spawn waited for its engine before the task was given
@@ -1395,7 +1392,7 @@ async fn settle_child(child: &Arc<Child>, cut: Option<RunCut>, trust: Trust) {
         // every reader of `settled` reads it under this same lock, so none
         // can observe the settled child before the parent's queue holds its
         // row.
-        let notified = match (&parent, notice.filter(|_| !child.factory)) {
+        let notified = match (&parent, notice) {
             (Some(parent), Some(notice)) => serde_json::to_value(notice)
                 .map_err(|error| anyhow::anyhow!("the notice failed its wire conversion: {error}"))
                 .and_then(|value| deliver_row(parent, value, Delivery::Steer))

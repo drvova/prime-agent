@@ -10,8 +10,7 @@
           "status": "running",
           "persistent": true
         }
-      ],
-      "factorySpecs": 2
+      ]
     },
     {
       "type": "response",

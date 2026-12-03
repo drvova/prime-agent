@@ -10,7 +10,7 @@
 //! and nothing reaches a handler around the policy. The natives are asked at
 //! the entry of each dispatcher a cell's functions reach them through
 //! (`%native-call`, `%worktree-call`, `%hypotheses-call`, `%harness-call`,
-//! `%factory-request-json`, `%rz-call`, `%mcp-call`): the check is in the
+//! `%rz-call`, `%mcp-call`): the check is in the
 //! native itself, so it holds whatever calls it (a macro body included).
 //!
 //! A refusal is the call's ordinary error: "refused for an untrusted turn:
@@ -71,11 +71,6 @@ pub enum NativeFamily {
     Hypotheses,
     /// `harness-*`: the harness store.
     Harness,
-    /// `factory-*`: factory machines and their runs, the job functions on a
-    /// run (and on a bare job id, which they look up among the runs), and
-    /// the harness functions' machine-library calls (`harness-query #:view
-    /// "machines"`, `harness-put`'s `#:import` and `#:export`).
-    Factory,
     /// `rz-*`: rizin sessions.
     Rizin,
     /// `mcp-*`: MCP servers' tools.

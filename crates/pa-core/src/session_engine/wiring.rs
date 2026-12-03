@@ -171,11 +171,8 @@ impl AgentSession {
         self.refine_prefix = Some(std::sync::Arc::new(refiner));
     }
 
-    /// Bind the session's agent dir (the settings root). The refine flow
-    /// reads the `factory.enabled` setting from the agent dir's
-    /// settings.json on every run — the same live read the kernel-side
-    /// factory gate performs — so a session without a wired agent dir
-    /// keeps the fail-closed disabled default.
+    /// Bind the session's agent dir (the settings root) the refine flow
+    /// reads its settings from.
     pub fn set_agent_dir(&mut self, agent_dir: std::path::PathBuf) {
         self.agent_dir = Some(agent_dir);
     }

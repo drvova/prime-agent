@@ -117,10 +117,6 @@ pub struct AgentView {
     /// its answer prompt replaces the composer.
     pub(crate) question: Option<crate::question_prompt::QuestionPrompt>,
     pub mcp_view: Option<crate::mcp_view::McpView>,
-    /// The factory page: while set, it owns the editor dock like the
-    /// inline pickers (one panel per live factory run) — the activity
-    /// dock's factory group's destination.
-    pub factory_view: Option<crate::factory_view::FactoryView>,
     /// The `/heartbeats` inline management view (TS
     /// `HeartbeatManagerComponent`, inline-picker style): while set, it
     /// owns the editor dock like the `/model` and `/effort` pickers.
@@ -335,13 +331,12 @@ impl AgentView {
             return true;
         }
         // The input-less frame owners (the key dispatch's same set): the
-        // factory page, the heartbeats picker, the bash view, the
+        // heartbeats picker, the bash view, the
         // read-only goal and info panels, the fork selector, the pending
         // confirm, the share loader, the reload box, and the auth panel
         // (its own channel drives it). None of them leaves a paste to the
         // editor behind.
-        self.factory_view.is_some()
-            || self.heartbeats_picker.is_some()
+        self.heartbeats_picker.is_some()
             || self.bash_view.is_some()
             || self.changes_panel.is_some()
             || self.goal_panel.is_some()
@@ -429,7 +424,6 @@ impl AgentView {
             todo_fold: crate::todo_panel::TodoFold::default(),
             question: None,
             mcp_view: None,
-            factory_view: None,
             heartbeats_picker: None,
             history_search: None,
             transcript_search: None,

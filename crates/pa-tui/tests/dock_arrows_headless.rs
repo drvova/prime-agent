@@ -35,8 +35,6 @@ struct MockSupervisor {
     /// Live frames to push right after the `roster_subscribe` response (the events the dock pins
     /// drive): each attach re-sends them.
     pushes: Vec<Value>,
-    /// Advertise the factory lane (an empty run list), which mounts the dock's factory group.
-    factory_lane: bool,
 }
 
 impl MockSupervisor {
@@ -46,7 +44,6 @@ impl MockSupervisor {
         goal: Option<Value>,
         roster: Vec<Value>,
         pushes: Vec<Value>,
-        factory_lane: bool,
     ) -> Self {
         MockSupervisor {
             listener: UnixListener::bind(socket).expect("bind mock socket"),
@@ -54,7 +51,6 @@ impl MockSupervisor {
             goal,
             roster,
             pushes,
-            factory_lane,
         }
     }
 
@@ -65,12 +61,7 @@ impl MockSupervisor {
             return;
         };
         let mut subscribe = 0usize;
-        let capabilities: &[&str] = if self.factory_lane {
-            &["factory_activity"]
-        } else {
-            &[]
-        };
-        serve_connection(stream, capabilities, |writer, Request { id, kind, .. }| {
+        serve_connection(stream, &[], |writer, Request { id, kind, .. }| {
             match kind {
                 "create" => {
                     write_json(writer, &create_response(id));
@@ -90,18 +81,6 @@ impl MockSupervisor {
                             "command": "heartbeats_list",
                             "success": true,
                             "data": self.heartbeats.clone().unwrap_or_else(|| json!({})),
-                        }),
-                    );
-                }
-                "factory_activity" => {
-                    write_json(
-                        writer,
-                        &json!({
-                            "type": "response",
-                            "id": id,
-                            "command": "factory_activity",
-                            "success": true,
-                            "data": { "runs": [] },
                         }),
                     );
                 }
@@ -221,19 +200,17 @@ fn run_plan_with_roster(
         goal,
         roster,
         pushes,
-        false,
         pa_tui::keybindings::KeybindingsManager::new(),
     )
 }
 
-/// The full mock surface: `run_plan_with_roster` plus the factory lane and the client keybindings.
+/// The full mock surface: `run_plan_with_roster` plus the client keybindings.
 fn run_scenario(
     steps: Vec<HeadlessStep>,
     heartbeats: Option<Value>,
     goal: Option<Value>,
     roster: Vec<Value>,
     pushes: Vec<Value>,
-    factory_lane: bool,
     keybindings: pa_tui::keybindings::KeybindingsManager,
 ) -> pa_tui::interactive::InteractiveOutcome {
     run_headless(
@@ -248,8 +225,7 @@ fn run_scenario(
             ..options(socket)
         },
         |socket| {
-            let supervisor =
-                MockSupervisor::bind(socket, heartbeats, goal, roster, pushes, factory_lane);
+            let supervisor = MockSupervisor::bind(socket, heartbeats, goal, roster, pushes);
             move || supervisor.serve()
         },
     )
@@ -322,14 +298,13 @@ fn focus_expands_the_dock_into_one_row_per_group_and_unfocus_collapses_it() {
     );
 }
 
-/// Enter and Right each open the selected row's page on every row (the factory row included while
-/// the lane is advertised); Down steps the rows and wraps from the bottom (goal) row to the top.
+/// Enter and Right each open the selected row's page on every row; Down steps the rows and wraps from the bottom (goal) row to the top.
 #[test]
 fn enter_and_right_open_every_rows_page_and_down_wraps_to_the_top() {
     for open in [enter(), right()] {
         let steps = vec![
             HeadlessStep::WaitRender {
-                needle: "\u{2699} 0 factory  \u{b7}  Pursuing goal (0s)".to_string(),
+                needle: "\u{25b8} 0 shells  \u{b7}  Pursuing goal (0s)".to_string(),
                 timeout_ms: 5_000,
             },
             HeadlessStep::Key(alt_a()),
@@ -354,14 +329,6 @@ fn enter_and_right_open_every_rows_page_and_down_wraps_to_the_top() {
             HeadlessStep::Key(down()),
             HeadlessStep::Key(open),
             HeadlessStep::WaitRender {
-                needle: "No live factory runs.".to_string(),
-                timeout_ms: 5_000,
-            },
-            HeadlessStep::Key(escape()),
-            HeadlessStep::WaitMs(100),
-            HeadlessStep::Key(down()),
-            HeadlessStep::Key(open),
-            HeadlessStep::WaitRender {
                 needle: "status   active".to_string(),
                 timeout_ms: 5_000,
             },
@@ -378,14 +345,12 @@ fn enter_and_right_open_every_rows_page_and_down_wraps_to_the_top() {
             Some(live_goal()),
             Vec::new(),
             Vec::new(),
-            true,
             pa_tui::keybindings::KeybindingsManager::new(),
         );
         let all = outcome.frames.join("\n");
         for page in [
             "No running or paused heartbeats",
             "No background commands",
-            "No live factory runs.",
             "status   active",
         ] {
             assert!(all.contains(page), "{open:?} did not open {page:?}:\n{all}");
@@ -446,7 +411,6 @@ fn a_rebound_right_keeps_its_configured_action() {
         Some(live_goal()),
         Vec::new(),
         Vec::new(),
-        false,
         keybindings,
     );
     let all = outcome.frames.join("\n");

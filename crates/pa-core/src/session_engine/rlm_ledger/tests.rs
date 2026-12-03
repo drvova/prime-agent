@@ -89,7 +89,6 @@ fn spawn_rename_delete_replay_in_order() {
             child: child.to_string_lossy().into(),
             depth: 1,
             name: "worker".into(),
-            factory: None,
         })
         .unwrap();
     ledger
@@ -131,7 +130,6 @@ fn edge_is_live_reflects_tombstones_and_files() {
             child: child_path.clone(),
             depth: 1,
             name: "w".into(),
-            factory: None,
         })
         .unwrap();
     assert!(ledger.edge_is_live("sub-1", &child_path));
@@ -156,7 +154,6 @@ fn edge_is_live_reflects_tombstones_and_files() {
             child: other_path,
             depth: 1,
             name: "w2".into(),
-            factory: None,
         })
         .unwrap();
     ledger
@@ -197,7 +194,6 @@ fn edge_is_live_revalidates_paths_without_a_ledger_append() {
                 child: path.to_string_lossy().into_owned(),
                 depth: 1,
                 name: "child".into(),
-                factory: None,
             })
             .unwrap();
     }
@@ -261,7 +257,6 @@ fn a_respawned_child_id_on_a_new_path_is_live_and_the_old_one_is_not() {
                 child: child.to_string_lossy().into_owned(),
                 depth: 1,
                 name: name.into(),
-                factory: None,
             })
             .unwrap();
     };
@@ -292,7 +287,6 @@ fn dead_child_or_parent_drops_from_live_edges() {
             child: child.to_string_lossy().into(),
             depth: 1,
             name: "w".into(),
-            factory: None,
         })
         .unwrap();
     assert_eq!(ledger.live_edges().unwrap().len(), 1);
@@ -330,7 +324,6 @@ fn moved_edge_paths_resolve_through_the_session_id() {
             child: recorded_child.into(),
             depth: 1,
             name: "w".into(),
-            factory: None,
         })
         .unwrap();
 
@@ -388,7 +381,6 @@ fn the_artifact_index_updates_after_a_new_partition() {
                 child: child.into(),
                 depth: 1,
                 name: "w".into(),
-                factory: None,
             })
             .unwrap();
     };
@@ -448,7 +440,6 @@ fn live_edges_of_parent_bounds_the_liveness_work() {
             child: "/gone-root/sess-a.jsonl".into(),
             depth: 1,
             name: "a".into(),
-            factory: None,
         })
         .unwrap();
     ledger
@@ -458,7 +449,6 @@ fn live_edges_of_parent_bounds_the_liveness_work() {
             child: resident_child.to_string_lossy().into(),
             depth: 1,
             name: "b".into(),
-            factory: None,
         })
         .unwrap();
     let deleted_child = sessions_dir.join("sess-d.jsonl");
@@ -470,7 +460,6 @@ fn live_edges_of_parent_bounds_the_liveness_work() {
             child: deleted_child.to_string_lossy().into(),
             depth: 1,
             name: "d".into(),
-            factory: None,
         })
         .unwrap();
     ledger
@@ -488,7 +477,6 @@ fn live_edges_of_parent_bounds_the_liveness_work() {
                 child: format!("/gone-root/sess-f{n}-child.jsonl"),
                 depth: 1,
                 name: format!("f{n}"),
-                factory: None,
             })
             .unwrap();
     }
@@ -547,7 +535,6 @@ fn a_parent_left_in_the_archive_dir_is_a_dead_endpoint_walked_once() {
             child: child.to_string_lossy().into(),
             depth: 1,
             name: "w".into(),
-            factory: None,
         })
         .unwrap();
     let scans = replay::ARTIFACT_SCANS.with(std::cell::Cell::get);
@@ -579,7 +566,6 @@ fn live_edges_of_parent_follows_a_moved_parent() {
             child: child.to_string_lossy().into(),
             depth: 1,
             name: "w".into(),
-            factory: None,
         })
         .unwrap();
     let edges = ledger.live_edges_of_parent(&live_parent).unwrap();
@@ -607,7 +593,6 @@ fn live_edges_of_parent_follows_a_moved_parent() {
             child: sessions_dir.join("sess-c2.jsonl").to_string_lossy().into(),
             depth: 1,
             name: "w2".into(),
-            factory: None,
         })
         .unwrap();
     let edges = ledger.live_edges_of_parent(&elsewhere).unwrap();
@@ -632,7 +617,6 @@ fn duplicate_child_path_and_bad_spawn_inputs_fail_but_bad_lines_skip() {
             child: child.to_string_lossy().into(),
             depth: 1,
             name: "w".into(),
-            factory: None,
         })
         .unwrap();
     let duplicate = ledger.append_spawn(&RlmSpawnInput {
@@ -641,7 +625,6 @@ fn duplicate_child_path_and_bad_spawn_inputs_fail_but_bad_lines_skip() {
         child: child.to_string_lossy().into(),
         depth: 1,
         name: "w".into(),
-        factory: None,
     });
     assert!(duplicate.is_err());
     let depth_zero = ledger.append_spawn(&RlmSpawnInput {
@@ -650,7 +633,6 @@ fn duplicate_child_path_and_bad_spawn_inputs_fail_but_bad_lines_skip() {
         child: child.to_string_lossy().into(),
         depth: 0,
         name: "w".into(),
-        factory: None,
     });
     assert!(depth_zero.is_err());
     // A torn tail or bad line costs that record only; later appends still land.
@@ -665,7 +647,6 @@ fn duplicate_child_path_and_bad_spawn_inputs_fail_but_bad_lines_skip() {
             child: dir.join("c4.jsonl").to_string_lossy().into(),
             depth: 1,
             name: "w".into(),
-            factory: None,
         })
         .unwrap();
     let edges = ledger.edges(false).unwrap();
@@ -843,7 +824,6 @@ fn delete_amendment_carries_the_usage_snapshot() {
             child: child.to_string_lossy().into(),
             depth: 1,
             name: "w".into(),
-            factory: None,
         })
         .unwrap();
     ledger
@@ -916,7 +896,6 @@ fn append_delete_with_usage_sanitizes_a_rejectable_cost() {
             child: child.to_string_lossy().into(),
             depth: 1,
             name: "w".into(),
-            factory: None,
         })
         .unwrap();
     for bad_cost in [-0.40, -0.0, f64::NAN, f64::INFINITY] {
@@ -966,7 +945,6 @@ fn tombstone_child_path_with_usage_snapshots_every_edge() {
                 child: child.to_string_lossy().into(),
                 depth: 1,
                 name: "w".into(),
-                factory: None,
             })
             .unwrap();
         ledger
@@ -1023,7 +1001,6 @@ fn bucket_folds_own_snapshots_post_order_without_double_counting() {
                 child: child.to_string_lossy().into(),
                 depth,
                 name: "w".into(),
-                factory: None,
             })
             .unwrap();
     };
@@ -1119,7 +1096,6 @@ fn bucket_legacy_tombstones_fall_back_then_gap_to_zero() {
             child: child.to_string_lossy().into(),
             depth: 1,
             name: "w".into(),
-            factory: None,
         })
         .unwrap();
     ledger
@@ -1225,7 +1201,6 @@ fn bucket_bills_tombstoned_children_without_catalog_rows() {
                 child: child.to_string_lossy().into(),
                 depth: 1,
                 name: "w".into(),
-                factory: None,
             })
             .unwrap();
     };
@@ -1360,7 +1335,6 @@ fn bucket_skips_recreated_live_paths() {
             child: child.to_string_lossy().into(),
             depth: 1,
             name: "w".into(),
-            factory: None,
         })
         .unwrap();
     ledger
@@ -1379,7 +1353,6 @@ fn bucket_skips_recreated_live_paths() {
             child: child.to_string_lossy().into(),
             depth: 1,
             name: "w2".into(),
-            factory: None,
         })
         .unwrap();
     let bucket = ledger.deleted_descendant_usage_by_parent().unwrap();
@@ -1409,7 +1382,6 @@ fn the_bucket_updates_after_an_append_on_the_same_ledger() {
                 child: child.to_string_lossy().into(),
                 depth: 1,
                 name: "w".into(),
-                factory: None,
             })
             .unwrap();
         ledger
@@ -1464,7 +1436,6 @@ fn a_restored_tombstoned_child_stops_billing_the_parent_without_an_append() {
             child: child.to_string_lossy().into(),
             depth: 1,
             name: "child".into(),
-            factory: None,
         })
         .unwrap();
     ledger
@@ -1512,7 +1483,6 @@ fn the_artifact_index_rechecks_deleted_and_relocated_transcripts_without_an_appe
             child: "/gone/child.jsonl".into(),
             depth: 1,
             name: "child".into(),
-            factory: None,
         })
         .unwrap();
     let initial = ledger.live_edges().unwrap();
@@ -1546,7 +1516,6 @@ fn artifact_misses_stay_cached_until_a_directory_changes() {
             child: "/gone/child.jsonl".into(),
             depth: 1,
             name: "child".into(),
-            factory: None,
         })
         .unwrap();
     let scans = replay::ARTIFACT_SCANS.with(std::cell::Cell::get);
@@ -1564,7 +1533,6 @@ fn artifact_misses_stay_cached_until_a_directory_changes() {
         deleted: None,
         deleted_usage: None,
         deleted_usage_by_model: None,
-        factory: None,
     }];
     assert_eq!(ledger.live_edges().unwrap(), expected);
     assert_eq!(ledger.live_edges().unwrap(), expected);
@@ -1589,7 +1557,6 @@ fn family_edges_track_restore_and_relocation_without_a_ledger_append() {
             child: child.to_string_lossy().into(),
             depth: 1,
             name: "child".into(),
-            factory: None,
         })
         .unwrap();
     let family_children = || -> Vec<PathBuf> {
@@ -1635,7 +1602,6 @@ fn family_edges_recheck_symlink_targets_without_a_ledger_append() {
                 child: child.to_string_lossy().into(),
                 depth: 1,
                 name: child_id.into(),
-                factory: None,
             })
             .unwrap();
     }

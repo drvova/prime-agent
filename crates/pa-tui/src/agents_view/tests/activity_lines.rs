@@ -1,26 +1,18 @@
-//! The shells and factory lines: Enter on a line opens its node's session with the matching
+//! The shells lines: Enter on a line opens its node's session with the matching
 //! panel requested, the line's identity carried for the return.
 
 use super::*;
 use crate::agents_view_forest::SessionActivity;
 use crate::bash_view::ShellCounts;
-use crate::factory_view::{FactoryCounts, FactoryRunCounts};
 use crate::interactive::SessionPanel;
 
-fn with_activity(mode: &mut AgentsViewMode, active: &str, shells: usize, factory_runs: usize) {
+fn with_activity(mode: &mut AgentsViewMode, active: &str, shells: usize) {
     mode.session_activity.live.insert(
         active.to_string(),
         SessionActivity {
             shells: ShellCounts {
                 running: shells,
                 persistent: 0,
-            },
-            factory: FactoryCounts {
-                specs: 0,
-                runs: FactoryRunCounts {
-                    running: factory_runs,
-                    paused: 0,
-                },
             },
         },
     );
@@ -38,7 +30,7 @@ fn select_title(mode: &mut AgentsViewMode, title: &str) {
 #[test]
 fn enter_on_the_shells_line_opens_the_node_with_the_shells_panel() {
     let mut mode = mode_with_parent_and_child();
-    with_activity(&mut mode, "p-live", 2, 0);
+    with_activity(&mut mode, "p-live", 2);
     let (lines, _) = mode.render_frame(120, 36);
     let shells_line = lines
         .iter()
@@ -62,18 +54,18 @@ fn enter_on_the_shells_line_opens_the_node_with_the_shells_panel() {
 }
 
 #[test]
-fn enter_on_a_nested_factory_line_opens_the_child_with_the_factory_panel() {
+fn enter_on_a_nested_shells_line_opens_the_child_with_the_shells_panel() {
     let mut mode = mode_with_parent_and_child();
     mode.expanded_parents.insert("file:/x/p.jsonl".to_string());
-    with_activity(&mut mode, "c-live", 0, 1);
-    select_title(&mut mode, "\u{2699} 0 factories \u{b7} 1 running");
+    with_activity(&mut mode, "c-live", 1);
+    select_title(&mut mode, "$ 1 shell");
     mode.handle_key("enter");
     let opened = mode.opened.as_ref().expect("open recorded");
     assert_eq!(
         opened.selection,
         SessionSelection::Attach("c-live".to_string())
     );
-    assert_eq!(opened.panel, Some(SessionPanel::FactoryRuns { row: None }));
+    assert_eq!(opened.panel, Some(SessionPanel::Shells { shell_id: None }));
     assert_eq!(opened.expanded_ancestors, vec!["p".to_string()]);
 }
 
@@ -83,8 +75,8 @@ fn enter_on_a_nested_factory_line_opens_the_child_with_the_factory_panel() {
 fn child_lines_sit_one_indent_step_past_their_row() {
     let mut mode = mode_with_parent_and_child();
     mode.expanded_parents.insert("file:/x/p.jsonl".to_string());
-    with_activity(&mut mode, "p-live", 2, 0);
-    with_activity(&mut mode, "c-live", 1, 0);
+    with_activity(&mut mode, "p-live", 2);
+    with_activity(&mut mode, "c-live", 1);
     let (lines, _) = mode.render_frame(120, 36);
     let column = |needle: &str| {
         lines

@@ -1,7 +1,6 @@
-//! The per-session shells and factory counts behind the agents-view activity lines.
+//! The per-session shells counts behind the agents-view activity lines.
 use super::{AgentsViewMode, DaemonClient, DaemonCommand, SessionActivity};
 use crate::bash_view::ShellCounts;
-use crate::factory_view::FactoryCounts;
 use anyhow::Result;
 use serde_json::{Map, Value};
 use tokio::sync::oneshot;
@@ -11,18 +10,15 @@ use tokio::sync::oneshot;
 pub(super) struct ActivityRead {
     pub(super) active_session_id: String,
     pub(super) shells: Option<ShellCounts>,
-    pub(super) factory: Option<FactoryCounts>,
 }
 
 /// One fetch cycle over the live sessions, off the key loop: each session's kernel answers its
-/// own shells list and factory graph (its stored specs and live runs); the cycle lands once every
-/// session answered.
+/// own shells list; the cycle lands once every session answered.
 pub(super) fn spawn_session_activity_fetch(
     client: &DaemonClient,
     sessions: Vec<String>,
 ) -> oneshot::Receiver<Vec<ActivityRead>> {
     let shells_supported = client.supports_server_capability("kernel_bash_activity");
-    let factory_supported = client.supports_server_capability("factory_activity");
     let client = client.clone();
     let (tx, rx) = oneshot::channel();
     tokio::spawn(async move {
@@ -44,32 +40,11 @@ pub(super) fn spawn_session_activity_fetch(
                     count(reply, |data| {
                         Some(crate::bash_view::running_shell_counts(data))
                     })
-                };
-                let factory = async {
-                    if !factory_supported {
-                        return Some(FactoryCounts::default());
-                    }
-                    let reply = client
-                        .request_ok(DaemonCommand::FactoryActivity {
-                            id: None,
-                            active_session_id: active_session_id.clone(),
-                            action: "graph".to_string(),
-                            run_id: None,
-                            spec_id: None,
-                            timeout_ms: None,
-                            rest: Map::default(),
-                        })
-                        .await;
-                    count(reply, |data| {
-                        crate::factory_view::factory_reply_lists_runs(data)
-                            .then(|| FactoryCounts::of(data))
-                    })
-                };
-                let (shells, factory) = tokio::join!(shells, factory);
+                }
+                .await;
                 ActivityRead {
                     active_session_id,
                     shells,
-                    factory,
                 }
             });
         }
@@ -113,7 +88,6 @@ impl AgentsViewMode {
                     .unwrap_or_default();
                 let counts = SessionActivity {
                     shells: read.shells.unwrap_or(last.shells),
-                    factory: read.factory.unwrap_or(last.factory),
                 };
                 (read.active_session_id, counts)
             })

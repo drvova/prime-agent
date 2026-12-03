@@ -453,8 +453,6 @@ static MANIFEST_INTERNAL_HOST_REQUESTS: LazyLock<BTreeSet<String>> = LazyLock::n
 /// Registered host-request types no capability manifest declares that are host-internal plumbing,
 /// not model-facing programmatic tools.
 const NON_MANIFEST_INTERNAL_HOST_REQUESTS: &[&str] = &[
-    // The factory module reports run milestones; the model never calls it.
-    "factory.progress",
     // pa-core's gate for `model.set_effort` hands the level to the embedding's switch.
     "model.apply_effort",
 ];

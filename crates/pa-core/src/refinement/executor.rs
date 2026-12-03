@@ -157,7 +157,6 @@ fn kind_name(kind: RefinementKind) -> &'static str {
         RefinementKind::Memory => "memory",
         RefinementKind::Skill => "skill",
         RefinementKind::Subagent => "subagent",
-        RefinementKind::Factory => "factory",
     }
 }
 
@@ -166,7 +165,6 @@ fn kind_value(name: &str) -> RefinementKind {
         "prompt" => RefinementKind::Prompt,
         "memory" => RefinementKind::Memory,
         "skill" => RefinementKind::Skill,
-        "factory" => RefinementKind::Factory,
         _ => RefinementKind::Subagent,
     }
 }
@@ -329,19 +327,12 @@ fn reply_text(reply: &AssistantMessage, max_tokens: u64, failure: &str) -> anyho
         .join("\n"))
 }
 
-/// Apply a plan to the (re-read) harness state. `factory_enabled` is the
-/// `factory.enabled` setting (default on), resolved by the caller
-/// immediately before this call — after the planning request — so the
-/// synchronous apply always decides on the current setting, never a
-/// pre-request snapshot: while it is off, factory create/update edits
-/// refuse with the one disabled message, the same gate the kernel-side
-/// factory writers raise.
+/// Apply a plan to the (re-read) harness state.
 pub fn apply_refinement_plan(
     state: &mut HarnessState,
     plan: RefinementPlan,
     options: &RefineOptions,
     baseline_state: Option<HarnessState>,
-    factory_enabled: bool,
 ) -> RefinementResult {
     let scope = plan.rollback_scope.unwrap_or(if options.global {
         HarnessScope::Global
@@ -356,7 +347,6 @@ pub fn apply_refinement_plan(
             rollback_of: plan.rollback_of,
             scope: Some(scope),
             baseline_state,
-            factory_enabled,
         },
     )
 }
@@ -658,7 +648,6 @@ mod tests {
                 rollback_of: None,
                 scope: Some(HarnessScope::Local),
                 baseline_state: None,
-                factory_enabled: false,
             },
         );
         let rollback = plan_refinement(

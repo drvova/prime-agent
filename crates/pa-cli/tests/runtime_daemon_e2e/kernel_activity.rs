@@ -6,11 +6,9 @@
 //!   (`/bin/sleep` by its path), then `list_kernel_bash`, `tail_kernel_bash`
 //!   (its output once written), the refusals of a tail without a command, of
 //!   one with too many lines and of a kill of an unknown command, its
-//!   `kill_kernel_bash` and the list once it is reaped; then the factory
-//!   lane's `factory_activity` refusals and the unscoped graph with the
-//!   session's stored specs.
+//!   `kill_kernel_bash` and the list once it is reaped.
 //! - The persistent shells: a saved session's catalog row lists its live
-//!   shells and stored factory specs (the factory lane on), and
+//!   shells, and
 //!   `list_persistent_shells`, `tail_persistent_shell`, an unknown shell's
 //!   refusal, `kill_persistent_shell` and the list after it answer the old
 //!   daemon's `persistent_shells_e2e` expectations, on a fixture of shell
@@ -36,15 +34,6 @@ use super::{Bed, Client};
 
 /// The runtime daemon runs offline, as the old daemon did for its golden.
 const OFFLINE: &[(&str, &str)] = &[("PI_OFFLINE", "1")];
-
-/// Turns the factory lane on for the daemons `bed` starts (the user may have turned it off).
-fn factory_on(bed: &Bed) {
-    std::fs::write(
-        bed.agent_dir().join("settings.json"),
-        json!({ "factory": { "enabled": true } }).to_string(),
-    )
-    .unwrap();
-}
 
 /// The turn that starts the kernel's background command.
 fn responses() -> Value {
@@ -120,9 +109,6 @@ fn steps(activity: &str) -> Vec<Step> {
             command: json!({ "type": "list_kernel_bash" }),
             done: |data| data["activities"][0]["status"] == "finished",
         },
-        once(json!({ "type": "factory_activity", "action": "" })),
-        once(json!({ "type": "factory_activity", "action": "status" })),
-        once(json!({ "type": "factory_activity", "action": "graph" })),
     ]
 }
 
@@ -145,7 +131,6 @@ pub(super) async fn runtime_answer(session: &mut Attached, command: &Value) -> V
 /// The runtime daemon's answers, through the compat layer: the first list,
 /// then [`steps`].
 async fn runtime_kernel_activity(bed: &Bed) -> Vec<Value> {
-    factory_on(bed);
     let _daemon = bed.runtime_daemon_with(&json!({ "responses": responses() }), OFFLINE);
     let mut session = Attached::open(bed, bed.dir.path()).await;
     let accepted = session.publish("start", None).await;
@@ -166,7 +151,7 @@ async fn runtime_kernel_activity(bed: &Bed) -> Vec<Value> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn kernel_bash_and_the_factory_lane_answer_as_their_golden() {
+async fn kernel_bash_answers_as_its_golden() {
     let golden = DaemonGolden::open("kernel_activity", &Bed::new());
     let old: Vec<Value> = golden.take("answers");
     let runtime = runtime_kernel_activity(&Bed::new()).await;
@@ -180,7 +165,7 @@ async fn kernel_bash_and_the_factory_lane_answer_as_their_golden() {
     let answered = |command: &str, data: Value| json!({ "type": "response", "command": command, "success": true, "data": data });
     // The old daemon's answers are the worker's: what the scenario asks of it.
     assert_eq!(
-        old[..8],
+        old,
         [
             answered(
                 "list_kernel_bash",
@@ -202,17 +187,7 @@ async fn kernel_bash_and_the_factory_lane_answer_as_their_golden() {
                 // The kill's SIGTERM.
                 json!({ "activities": [row("finished", json!(143))] })
             ),
-            refused("factory_activity", "action is required"),
         ],
-        "{old:#?}"
-    );
-    assert_eq!(
-        (&old[8], &old[9]["success"], &old[9]["data"]["factorySpecs"]),
-        (
-            &refused("factory_activity", "factory activity status requires runId"),
-            &json!(true),
-            &json!(0)
-        ),
         "{old:#?}"
     );
     golden.check("answers", &runtime);
@@ -248,8 +223,7 @@ impl Drop for Sleeper {
 /// The saved session the shells are assigned to.
 const SESSION: &str = "11111111-2222-3333-4444-555555555555";
 
-/// The persistent shells' fixture under `bed`: a saved session holding two
-/// stored factory specs, with the factory lane on; shell `a` (a running
+/// The persistent shells' fixture under `bed`: a saved session; shell `a` (a running
 /// sleeper's group, with output) and `b` (a finished one) assigned to it, and
 /// shell `c` (the same running group) to another session. Returns the
 /// sleeper.
@@ -264,25 +238,6 @@ fn shell_fixture(bed: &Bed) -> Sleeper {
             json!({ "type": "session", "version": 3, "id": SESSION,
                     "timestamp": "2026-01-01T00:00:00.000Z", "cwd": "/tmp" })
         ),
-    )
-    .unwrap();
-    factory_on(bed);
-    let harness = agent_dir
-        .join("session-artifacts")
-        .join(SESSION)
-        .join(pa_core::refinement::HARNESS_STATE_DIR_NAME);
-    std::fs::create_dir_all(&harness).unwrap();
-    let spec = |id: &str| {
-        json!({ "id": id, "kind": "factory", "title": id, "content": "", "path": "general",
-                "reference": {}, "arguments": {}, "metadata": {}, "source": "agent",
-                "created_at": "2026-10-16T00:00:00Z", "updated_at": "2026-10-16T00:00:00Z",
-                "version": 1 })
-    };
-    std::fs::write(
-        pa_core::refinement::get_harness_state_path(&harness),
-        json!({ "schema": 1, "entries": { "factory": { "f1": spec("f1"), "f2": spec("f2") } },
-                "refinements": [] })
-        .to_string(),
     )
     .unwrap();
     let sleeper = Sleeper::spawn();
@@ -336,7 +291,7 @@ fn shell_answers(catalog: &[Value], responses: &[Value]) -> Vec<Value> {
         .cloned()
         .expect("the session has a catalog row");
     let mut answers = vec![masked(
-        json!({ "persistentShells": row["persistentShells"], "factorySpecs": row["factorySpecs"] }),
+        json!({ "persistentShells": row["persistentShells"] }),
     )];
     for response in responses {
         let mut answer = masked(read_as_the_tui_does(response));
@@ -410,8 +365,7 @@ async fn persistent_shells_answer_as_their_golden() {
         [
             json!({ "persistentShells": [{ "id": a, "command": "sleep 600", "pid": "<n>",
                                            "startedAt": "<time>", "status": "running",
-                                           "persistent": true }],
-                    "factorySpecs": 2 }),
+                                           "persistent": true }] }),
             listed(vec![
                 shell("a", "running", SESSION),
                 shell("b", "finished", SESSION),

@@ -310,15 +310,7 @@ pub struct RefinementTranscript<'a> {
 /// or persisting the refined harness state fails, or when appending the
 /// audit, outcome, or notice entries fails.
 ///
-/// `agent_dir` is the session's settings root: its settings.json holds
-/// the `factory.enabled` setting (default on), re-read immediately before
-/// the plan applies — after the (long) model request, never snapshotted
-/// before it — so the gate decides on the CURRENT setting. While it is
-/// off, factory create/update edits refuse with the one disabled message —
-/// the same gate the kernel-side factory writers raise
-/// (`rlm.factory.require_factory_enabled`), so a refinement cannot
-/// author factories the user has not opted into. `None` (a session
-/// without a wired agent dir) keeps the fail-closed disabled default.
+/// `agent_dir` is the session's settings root.
 #[expect(
     clippy::too_many_arguments,
     reason = "one refine funnel: transcript, store dirs, model seam, options, source and gates ride one call"
@@ -349,7 +341,6 @@ pub async fn execute_refinement(
         agent,
         ready,
         source,
-        agent_dir,
         /*compaction_flight*/ None,
         &pa_agent::abort::AbortSignal::never(),
     )
@@ -427,7 +418,6 @@ pub(crate) async fn run_refinement(
         &agent,
         ready,
         source,
-        agent_dir.as_deref(),
         Some(&compaction_flight),
         &cancel,
     )
@@ -625,7 +615,6 @@ pub(crate) async fn commit_refinement(
     agent: &pa_agent::agent::Agent,
     ready: ReadyRefinement,
     source: RefinementSource,
-    agent_dir: Option<&Path>,
     compaction_flight: Option<&tokio::sync::Mutex<()>>,
     cancel: &pa_agent::abort::AbortSignal,
 ) -> anyhow::Result<CommittedRefinement> {
@@ -646,23 +635,6 @@ pub(crate) async fn commit_refinement(
     pa_agent::abort::throw_if_aborted(cancel)?;
     // From this point the commit completes even if the session closes: dropping
     // planning is safe, dropping between the durable save and audit append is not.
-    // The factory setting resolves HERE — immediately before the apply,
-    // after the planning request — so a setting that changed during the
-    // request (`/factory off` mid-plan) decides, not a snapshot captured
-    // before it. The read rides `spawn_blocking` so the settings I/O
-    // never blocks the async runtime worker. A session without a wired
-    // agent dir keeps the fail-closed disabled default, and a panicked
-    // read task reads as disabled — the same fail-closed leniency as
-    // `factory_enabled` itself.
-    let factory_enabled = match agent_dir {
-        Some(agent_dir) => {
-            let agent_dir = agent_dir.to_path_buf();
-            tokio::task::spawn_blocking(move || crate::refinement::factory_enabled(&agent_dir))
-                .await
-                .unwrap_or(false)
-        }
-        None => false,
-    };
     let (mut result, state_path) = tokio::task::spawn_blocking(move || {
         // The apply-time recheck: a toggle-off during the (slow) planning
         // request discards the plan here — after the lock, before any load,
@@ -672,13 +644,7 @@ pub(crate) async fn commit_refinement(
             "Harness refinements were disabled during planning; the result was discarded"
         );
         let mut state = load_harness_state(&target_dir, target_scope);
-        let result = apply_refinement_plan(
-            &mut state,
-            plan,
-            &core_options,
-            Some(baseline_state),
-            factory_enabled,
-        );
+        let result = apply_refinement_plan(&mut state, plan, &core_options, Some(baseline_state));
         lock.ensure_owned()?;
         let state_path = crate::refinement::save_harness_state(&target_dir, &state)?;
         Ok::<_, anyhow::Error>((result, state_path))
@@ -1149,9 +1115,8 @@ mod tests {
         })
     }
 
-    /// A refiner seam that rewrites the factory settings file mid-request
-    /// (the `/factory` flip during the model request), then returns the
-    /// plan authored under the pre-flip value.
+    /// A refiner seam that rewrites the settings file mid-request, then
+    /// returns the plan authored under the pre-flip value.
     fn flip_seam(settings: &Path, flipped: &'static str, reply: &'static str) -> RefinerFn {
         let settings = settings.to_path_buf();
         Box::new(move |_model, _system, _prompt| {
@@ -1355,145 +1320,6 @@ Reviewer instructions: record it"
             auto_refine_instructions("compact", &bare),
             "Automatic refine review triggered by compact. Only create/update/delete local harness entries if there is clear evidence that should help this session continue. Prefer an empty edits array over speculative or one-off memories. Do not promote anything global unless explicitly requested. Reviewer rationale: reusable tactic"
         );
-    }
-
-    #[tokio::test]
-    async fn factory_edits_in_a_refinement_respect_the_opt_in_gate() {
-        // The host /refine flow funnels factory create edits through the
-        // same factory gate as the kernel writers: while `factory.enabled`
-        // is off, the edit refuses with the one exact disabled message
-        // and nothing persists; enabled, the same proposal applies.
-        let dir = TempDir::new().unwrap();
-        let session = tokio::sync::Mutex::new(persisted_session(&dir));
-        let agent = Arc::new(Agent::new(AgentOptions::default()));
-        let global_dir = dir.path().join("harness");
-        let reply = r#"{"summary":"sweep","edits":[{"action":"create","kind":"factory","id":"sweep","title":"Factory","content":"Sweep review.","arguments":{"machine":{"states":[{"id":"collect","entry":true,"subagent":"worker"}],"transitions":[]}}}]}"#;
-        let disabled = execute_refinement(
-            &session,
-            &agent,
-            RefinementTranscript {
-                messages: &[user_message("do a thing twice")],
-                refinement_history: &[],
-                placement: crate::refinement::executor::ConversationPlacement::Prompt,
-            },
-            &global_dir,
-            &test_model(),
-            &RefineOptions::default(),
-            RefinementSource::User,
-            seam(reply),
-            None,
-        )
-        .await
-        .unwrap();
-        assert!(!disabled.applied_edits[0].applied);
-        assert_eq!(
-            disabled.applied_edits[0].error.as_deref(),
-            Some(crate::refinement::FACTORY_DISABLED_MESSAGE)
-        );
-        let session_dir = session.lock().await.get_session_dir().to_path_buf();
-        let harness_dir =
-            crate::refinement::get_local_harness_state_dir(Some(&session_dir)).unwrap();
-        let state = load_harness_state(&harness_dir, HarnessScope::Local);
-        assert!(state.entries[&crate::refinement::RefinementKind::Factory].is_empty());
-        // The user opts in: the same proposal applies, read live from the
-        // agent dir's settings.json.
-        let agent_dir = dir.path().join("agent");
-        std::fs::create_dir_all(&agent_dir).unwrap();
-        std::fs::write(
-            agent_dir.join(crate::refinement::FACTORY_SETTINGS_FILE_NAME),
-            r#"{"factory": {"enabled": true}}"#,
-        )
-        .unwrap();
-        let enabled = execute_refinement(
-            &session,
-            &agent,
-            RefinementTranscript {
-                messages: &[user_message("do a thing twice")],
-                refinement_history: &[],
-                placement: crate::refinement::executor::ConversationPlacement::Prompt,
-            },
-            &global_dir,
-            &test_model(),
-            &RefineOptions::default(),
-            RefinementSource::User,
-            seam(reply),
-            Some(&agent_dir),
-        )
-        .await
-        .unwrap();
-        assert!(enabled.applied_edits[0].applied);
-        assert!(enabled.applied_edits[0].error.is_none());
-        let state = load_harness_state(&harness_dir, HarnessScope::Local);
-        assert!(state.entries[&crate::refinement::RefinementKind::Factory].contains_key("sweep"));
-    }
-
-    #[tokio::test]
-    async fn factory_gate_decides_on_the_apply_time_setting_not_a_planning_snapshot() {
-        // The opt-in re-reads immediately before the apply — after the
-        // planning request — so a `/factory` flip during the model request
-        // decides, not the value the plan was authored under: a plan
-        // authored while enabled that lands after the setting turned off
-        // refuses with the one exact disabled message and nothing
-        // persists, and a plan authored while disabled that lands after
-        // the opt-in applies.
-        let dir = TempDir::new().unwrap();
-        let session = tokio::sync::Mutex::new(persisted_session(&dir));
-        let agent = Arc::new(Agent::new(AgentOptions::default()));
-        let global_dir = dir.path().join("harness");
-        let agent_dir = dir.path().join("agent");
-        std::fs::create_dir_all(&agent_dir).unwrap();
-        let settings = agent_dir.join(crate::refinement::FACTORY_SETTINGS_FILE_NAME);
-        let reply = r#"{"summary":"sweep","edits":[{"action":"create","kind":"factory","id":"sweep","title":"Factory","content":"Sweep review.","arguments":{"machine":{"states":[{"id":"collect","entry":true,"subagent":"worker"}],"transitions":[]}}}]}"#;
-        // Authored while enabled; the request flips the setting off.
-        std::fs::write(&settings, r#"{"factory": {"enabled": true}}"#).unwrap();
-        let turned_off = execute_refinement(
-            &session,
-            &agent,
-            RefinementTranscript {
-                messages: &[user_message("do a thing twice")],
-                refinement_history: &[],
-                placement: crate::refinement::executor::ConversationPlacement::Prompt,
-            },
-            &global_dir,
-            &test_model(),
-            &RefineOptions::default(),
-            RefinementSource::User,
-            flip_seam(&settings, r#"{"factory": {"enabled": false}}"#, reply),
-            Some(&agent_dir),
-        )
-        .await
-        .unwrap();
-        assert!(!turned_off.applied_edits[0].applied);
-        assert_eq!(
-            turned_off.applied_edits[0].error.as_deref(),
-            Some(crate::refinement::FACTORY_DISABLED_MESSAGE)
-        );
-        let session_dir = session.lock().await.get_session_dir().to_path_buf();
-        let harness_dir =
-            crate::refinement::get_local_harness_state_dir(Some(&session_dir)).unwrap();
-        let state = load_harness_state(&harness_dir, HarnessScope::Local);
-        assert!(state.entries[&crate::refinement::RefinementKind::Factory].is_empty());
-        // Authored while disabled; the request opts in.
-        std::fs::write(&settings, r#"{"factory": {"enabled": false}}"#).unwrap();
-        let turned_on = execute_refinement(
-            &session,
-            &agent,
-            RefinementTranscript {
-                messages: &[user_message("do a thing twice")],
-                refinement_history: &[],
-                placement: crate::refinement::executor::ConversationPlacement::Prompt,
-            },
-            &global_dir,
-            &test_model(),
-            &RefineOptions::default(),
-            RefinementSource::User,
-            flip_seam(&settings, r#"{"factory": {"enabled": true}}"#, reply),
-            Some(&agent_dir),
-        )
-        .await
-        .unwrap();
-        assert!(turned_on.applied_edits[0].applied);
-        assert!(turned_on.applied_edits[0].error.is_none());
     }
 
     #[tokio::test]

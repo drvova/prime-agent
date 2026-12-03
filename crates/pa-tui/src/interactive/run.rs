@@ -5,9 +5,8 @@ use super::{
     apply_startup_chrome, check_tmux_keyboard_setup, mpsc, run_onboarding_phase,
     spawn_session_reader, AgentView, Connection, ConnectionEffect, ConnectionEvent, DaemonClient,
     Duration, ExitGuard, HeadlessSettle, Instant, InteractiveOptions, InteractiveOutcome,
-    PaneDrive, ReconnectConnect, Renderer, Result, SelectionOrigin, SessionPanel, SessionSelection,
-    SessionUi, TerminalHandoff, UiInput, UiMode, VecDeque, ACTIVITY_POLL_INTERVAL,
-    TELEMETRY_EXIT_TIMEOUT_MS,
+    PaneDrive, ReconnectConnect, Renderer, Result, SessionPanel, SessionSelection, SessionUi,
+    TerminalHandoff, UiInput, UiMode, VecDeque, ACTIVITY_POLL_INTERVAL, TELEMETRY_EXIT_TIMEOUT_MS,
 };
 use crate::suspend::SuspendTerminal;
 use crate::usage_page::UsagePage;
@@ -97,9 +96,6 @@ pub(crate) enum SessionOpenRoute {
     /// The agents view's open: waits through the update-restart window and retries; `panel`
     /// mounts on open and its close returns to the agents view.
     AgentsView { panel: Option<SessionPanel> },
-    /// The return from a session the run requested: the requesting session reopens with its
-    /// origin panel mounted; waits through the update restart like the agents view's open.
-    Origin(SelectionOrigin),
 }
 
 /// Run one interactive session (the CLI open route).
@@ -128,20 +124,6 @@ pub async fn run_interactive_agents_view_open(
     panel: Option<SessionPanel>,
 ) -> Result<InteractiveOutcome> {
     run_interactive_route(options, ui, SessionOpenRoute::AgentsView { panel }).await
-}
-
-/// Reopen the session that requested the session just left (see [`SessionOpenRoute::Origin`]).
-///
-/// # Errors
-///
-/// Returns `Err` when the interactive surface fails or the open waits out the update-restart
-/// window; the restore runs first whenever this run owned or adopted the terminal.
-pub async fn run_interactive_origin_open(
-    options: InteractiveOptions,
-    ui: UiMode,
-    origin: SelectionOrigin,
-) -> Result<InteractiveOutcome> {
-    run_interactive_route(options, ui, SessionOpenRoute::Origin(origin)).await
 }
 
 async fn run_interactive_route(
@@ -259,11 +241,6 @@ async fn run_interactive_surface(
     let (auth_panel_tx, mut auth_panel_rx) =
         mpsc::unbounded_channel::<crate::auth_panel::AuthPanelRequest>();
     let (bash_tx, mut bash_rx) = mpsc::unbounded_channel::<crate::session_ui::BashActivityUpdate>();
-    // Background factory refreshes (the factory page's watch+graph
-    // cadence and the dock count's poll) report here; the loop folds them
-    // into the session — the open page's panels and the dock's count.
-    let (factory_tx, mut factory_rx) =
-        mpsc::unbounded_channel::<crate::session_ui::FactoryUpdate>();
     // Background slash-command-catalog refreshes (`get_commands`) report
     // here; the loop folds the session's skill commands into the
     // autocomplete provider.
@@ -426,7 +403,6 @@ async fn run_interactive_surface(
         let auth_panel_tx = auth_panel_tx.clone();
         let heartbeats_tx = heartbeats_tx.clone();
         let bash_tx = bash_tx.clone();
-        let factory_tx = factory_tx.clone();
         let commands_tx = commands_tx.clone();
         let thinking_tx = thinking_tx.clone();
         let page_tx = page_tx.clone();
@@ -434,7 +410,7 @@ async fn run_interactive_surface(
         let usage_tx = usage_tx.clone();
         let open_wait = match route {
             SessionOpenRoute::Cli => crate::update_restart_wait::OpenWait::ThroughDaemonRestart,
-            SessionOpenRoute::AgentsView { .. } | SessionOpenRoute::Origin(_) => {
+            SessionOpenRoute::AgentsView { .. } => {
                 crate::update_restart_wait::OpenWait::ThroughUpdateRestart
             }
         };
@@ -464,7 +440,6 @@ async fn run_interactive_surface(
                     let auth_panel_tx = auth_panel_tx.clone();
                     let heartbeats_tx = heartbeats_tx.clone();
                     let bash_tx = bash_tx.clone();
-                    let factory_tx = factory_tx.clone();
                     let commands_tx = commands_tx.clone();
                     let thinking_tx = thinking_tx.clone();
                     let page_tx = page_tx.clone();
@@ -496,7 +471,6 @@ async fn run_interactive_surface(
                             crate::session_ui::ActivityUpdates {
                                 heartbeats: heartbeats_tx,
                                 bash: bash_tx,
-                                factory: factory_tx,
                                 commands: commands_tx,
                                 thinking: thinking_tx,
                                 stats: stats_tx,
@@ -876,9 +850,6 @@ async fn run_interactive_surface(
         SessionOpenRoute::AgentsView { panel: Some(panel) } => {
             session.open_agents_view_panel(panel, true, &mut view);
         }
-        SessionOpenRoute::Origin(origin) => {
-            session.open_agents_view_panel(origin.panel, origin.closes_to_agents_view, &mut view);
-        }
         SessionOpenRoute::AgentsView { panel: None } | SessionOpenRoute::Cli => {}
     }
     // Declared above the onboarding phase: the pane's drive marks it.
@@ -920,7 +891,6 @@ async fn run_interactive_surface(
                 return_to_agents_view: false,
                 selection_request: None,
                 selection_rlm_depth: None,
-                selection_origin: None,
                 copies: Vec::new(),
                 opened_urls: Vec::new(),
                 agents_view_notice: None,
@@ -952,7 +922,6 @@ async fn run_interactive_surface(
     // `pending` rides in from the opening phase: typed-ahead inputs
     // queued behind the open dispatch first, in order.
     let mut last_bash_refresh = Instant::now();
-    let mut last_factory_refresh = Instant::now();
     // The enhanced-key modes settle once (kitty answer or fallback) and
     // report one adoption event; headless runs hold pipes and never probe.
     let mut enhanced_keys_pending = renderer.is_terminal();
@@ -1513,7 +1482,6 @@ async fn run_interactive_surface(
         let autocomplete_pending = view.editor.has_pending_autocomplete();
         let auto_scroll_armed = session.selection_auto_scroll_armed();
         let bash_refresh_wanted = session.kernel_bash_supported();
-        let factory_refresh_wanted = session.factory_activity_supported();
         // A settle waiting out a member is pending work like the
         // autocomplete park: the gate runs at the loop top, so its
         // re-check (and the settle bound's expiry) needs this arm's
@@ -1714,11 +1682,6 @@ async fn run_interactive_surface(
                     session.apply_bash_activity(update, &mut view);
                 }
             }
-            maybe_factory = factory_rx.recv() => {
-                if let Some(update) = maybe_factory {
-                    session.apply_factory_update(update, &mut view);
-                }
-            }
             maybe_commands = commands_rx.recv() => {
                 if let Some(update) = maybe_commands {
                     session.apply_command_catalog(update, &mut view);
@@ -1890,24 +1853,6 @@ async fn run_interactive_surface(
                 last_bash_refresh = Instant::now();
                 session.spawn_bash_activity_refresh();
                 session.refresh_expanded_dock(&mut view);
-            }
-            () = async {
-                // The factory lane's 2s poll: the bash poll's cadence
-                // and gate, armed on daemons that advertise the
-                // factory lane. The poll runs whether or not the page
-                // is open (the dock's factory count stays live); an
-                // open page adds its selected run's watch ahead of the
-                // graph inside the same serialized cycle.
-                if !factory_refresh_wanted {
-                    std::future::pending::<()>().await;
-                }
-                tokio::time::sleep_until(
-                    tokio::time::Instant::from_std(last_factory_refresh + ACTIVITY_POLL_INTERVAL),
-                )
-                .await;
-            } => {
-                last_factory_refresh = Instant::now();
-                session.spawn_factory_refresh();
             }
             _frame = async {
                 match render_deadline {
@@ -2162,7 +2107,6 @@ async fn run_interactive_surface(
         agents_view_folder: session.resume_folder.take(),
         selection_request: session.pending_selection,
         selection_rlm_depth: session.pending_selection_rlm_depth,
-        selection_origin: session.pending_selection_origin,
         copies: std::mem::take(&mut session.copies),
         opened_urls: std::mem::take(&mut session.opened_urls),
         // The view's status line keeps the wait notice when the chat hands back.

@@ -353,8 +353,6 @@ pub struct SubagentSpec {
     pub thinking: Option<String>,
     /// The host request that spawned it.
     pub spawned_by_request_id: Option<String>,
-    /// A factory state spawned it.
-    pub factory: bool,
 }
 
 /// A session's built engine, with the model and request auth its turns run on
@@ -503,7 +501,7 @@ pub struct SessionSeams {
     /// settles (`SessionEngineConfig::on_background_work_settled`).
     pub bash_wake: BashNoticeWake,
     /// Admits the kernel's notices (a background command's end or silence,
-    /// a background cell's end, a factory milestone): steers each the
+    /// a background cell's end): steers each the
     /// session takes onto its agent and publishes it on
     /// `session/<id>/bash/done` or `/bash/quiet`, whose default subscription
     /// wakes the session (`SessionEngineConfig::kernel_notice_sink`).

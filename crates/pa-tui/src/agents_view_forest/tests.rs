@@ -1,7 +1,6 @@
 use super::*;
 use crate::agents_view_state::reconcile_unified_sessions;
 use crate::bash_view::ShellCounts;
-use crate::factory_view::{FactoryCounts, FactoryRunCounts};
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
 
@@ -412,14 +411,14 @@ fn the_expanded_group_renders_each_agent_once() {
     );
 }
 
-/// A shells/factory activity identity pins the selection's fallbacks to the same-kind line:
+/// A shells activity identity pins the selection's fallbacks to the same-kind line:
 /// when the carried identity goes stale (the parent's identity flips on persist/re-attach),
 /// the session-key fallback must re-find the activity line, not the parent agent row that
 /// shares its summary.
 #[test]
 fn selection_pins_a_stale_activity_identity_to_its_kind() {
     let roster = vec![roster_entry("p", "idle", &parent_summary("p"))];
-    let counts = activity(&[("p-live", 2, 1, 0)]);
+    let counts = activity(&[("p-live", 2)]);
     let rows = rows_with_activity(&roster, None, &[], &counts);
     let key = SelectionKey {
         session_id: Some("p".to_string()),
@@ -427,8 +426,6 @@ fn selection_pins_a_stale_activity_identity_to_its_kind() {
     };
     let index = resolve_selection(&rows, 0, Some("shells:file:/x/OLD.jsonl"), Some(&key));
     assert_eq!(rows[index].kind, RowKind::Shells);
-    let index = resolve_selection(&rows, 0, Some("factory:file:/x/OLD.jsonl"), Some(&key));
-    assert_eq!(rows[index].kind, RowKind::FactoryRuns);
 }
 
 /// When the pinned activity line vanished (count back to zero), the session key still wins:
@@ -1259,11 +1256,11 @@ fn a_ledger_child_nests_across_the_windows_path_forms() {
     );
 }
 
-/// Each entry is `(active session, shells, running factory runs, paused factory runs)`.
-fn activity(entries: &[(&str, usize, usize, usize)]) -> HashMap<String, SessionActivity> {
+/// Each entry is `(active session, shells)`.
+fn activity(entries: &[(&str, usize)]) -> HashMap<String, SessionActivity> {
     entries
         .iter()
-        .map(|&(active, shells, running, paused)| {
+        .map(|&(active, shells)| {
             (
                 active.to_string(),
                 SessionActivity {
@@ -1271,17 +1268,13 @@ fn activity(entries: &[(&str, usize, usize, usize)]) -> HashMap<String, SessionA
                         running: shells,
                         persistent: 0,
                     },
-                    factory: FactoryCounts {
-                        specs: 0,
-                        runs: FactoryRunCounts { running, paused },
-                    },
                 },
             )
         })
         .collect()
 }
 
-/// A node's shells and factory-run lines follow its subagents block: a nested child's own lines
+/// A node's shells lines follow its subagents block: a nested child's own lines
 /// sit after its own subtree and before the next sibling; the parent's lines come after its whole
 /// subtree. A zero count renders no line.
 #[test]
@@ -1294,11 +1287,7 @@ fn activity_lines_follow_each_nodes_subagents_block() {
         roster_entry("c2", "idle", &child_summary("c2", "p", "second child")),
         roster_entry("gc", "idle", &grandchild),
     ];
-    let counts = activity(&[
-        ("p-live", 2, 1, 0),
-        ("c1-live", 1, 0, 0),
-        ("c2-live", 0, 0, 0),
-    ]);
+    let counts = activity(&[("p-live", 2), ("c1-live", 1), ("c2-live", 0)]);
     let rows = rows_with_activity(&roster, None, &["file:/x/p.jsonl"], &counts);
     let first_child = rows
         .iter()
@@ -1325,48 +1314,31 @@ fn activity_lines_follow_each_nodes_subagents_block() {
             (RowKind::Shells, 2, "$ 1 shell"),
             (RowKind::Subagent, 1, "second child"),
             (RowKind::Shells, 1, "$ 2 shells"),
-            (
-                RowKind::FactoryRuns,
-                1,
-                "\u{2699} 0 factories \u{b7} 1 running"
-            ),
         ]
     );
     let shells = &rows[7];
     assert_eq!(shells.identity, "shells:file:/x/p.jsonl");
     assert_eq!(shells.parent_identity.as_deref(), Some("file:/x/p.jsonl"));
-    assert_eq!(rows[8].identity, "factory:file:/x/p.jsonl");
     assert!(shells.selectable());
 }
 
-/// A node without subagents shows its lines directly under its row: stored factory specs show the
-/// factory line without a live run; a node with no counts shows none.
+/// A node without subagents shows its lines directly under its row; a node with no counts shows
+/// none.
 #[test]
 fn activity_lines_without_subagents_and_without_counts() {
     let roster = vec![
         roster_entry("a", "idle", &parent_summary("a")),
         roster_entry("b", "idle", &parent_summary("b")),
     ];
-    let specs_only = SessionActivity {
-        factory: FactoryCounts {
-            specs: 2,
-            ..FactoryCounts::default()
-        },
-        ..SessionActivity::default()
-    };
-    let counts = HashMap::from([("a-live".to_string(), specs_only)]);
+    let counts = activity(&[("a-live", 2)]);
     let rows = rows_with_activity(&roster, None, &[], &counts);
     let titles: Vec<&str> = rows.iter().map(|row| row.title.as_str()).collect();
     let a = titles
         .iter()
         .position(|title| *title == "a name")
         .expect("a row");
-    assert_eq!(titles[a + 1], "\u{2699} 2 factories \u{b7} 0 running");
-    assert_eq!(
-        rows.len(),
-        3,
-        "b has no lines and a has no shells line: {titles:?}"
-    );
+    assert_eq!(titles[a + 1], "$ 2 shells");
+    assert_eq!(rows.len(), 3, "b has no lines: {titles:?}");
 }
 
 fn shells_lines(rows: &[AgentsViewRow]) -> Vec<(&str, &str)> {
@@ -1389,7 +1361,6 @@ fn a_live_shells_line_counts_its_persistent_shells() {
             running,
             persistent,
         },
-        ..SessionActivity::default()
     };
     let records = reconcile_unified_sessions(&roster, &[], None);
     let rows = build_rows(
@@ -1462,65 +1433,4 @@ fn a_node_without_kernel_shells_shows_its_live_persistent_shells() {
             ("shells:file:/x/live.jsonl", "$ 1 shell · 1 persistent"),
         ]
     );
-}
-
-/// A session without a live kernel shows its catalog row's stored factory specs with no runs; a live
-/// session's factory line comes from its own graph poll only, never the catalog's count too.
-#[test]
-fn an_inactive_node_shows_its_stored_factory_specs() {
-    let roster = vec![roster_entry("live", "idle", &parent_summary("live"))];
-    let saved = vec![
-        json!({ "id": "gone", "path": "/x/gone.jsonl", "messageCount": 2, "factorySpecs": 2 }),
-        json!({ "id": "live", "path": "/x/live.jsonl", "messageCount": 2, "factorySpecs": 5 }),
-    ];
-    let records = reconcile_unified_sessions(&roster, &saved, None);
-    let rows = build_rows(
-        &records,
-        None,
-        &HashSet::default(),
-        &HashSet::default(),
-        &compute_rollups(&records),
-        &ActivityCounts::default(),
-        None,
-    );
-    let factory_lines: Vec<(&str, &str)> = rows
-        .iter()
-        .filter(|row| row.kind == RowKind::FactoryRuns)
-        .map(|row| (row.identity.as_str(), row.title.as_str()))
-        .collect();
-    assert_eq!(
-        factory_lines,
-        vec![(
-            "factory:file:/x/gone.jsonl",
-            "\u{2699} 2 factories \u{b7} 0 running"
-        )]
-    );
-}
-
-/// Paused factory runs never read as running: the line counts the running runs and names the
-/// paused ones apart, like the dock's paused cluster.
-#[test]
-fn the_factory_line_counts_paused_runs_apart_from_running_ones() {
-    let roster = vec![roster_entry("a", "idle", &parent_summary("a"))];
-    let line = |running, paused| {
-        rows_with_activity(
-            &roster,
-            None,
-            &[],
-            &activity(&[("a-live", 0, running, paused)]),
-        )
-        .into_iter()
-        .filter(|row| row.kind == RowKind::FactoryRuns)
-        .map(|row| row.title)
-        .collect::<Vec<_>>()
-    };
-    assert_eq!(
-        line(0, 1),
-        vec!["\u{2699} 0 factories \u{b7} 0 running \u{b7} 1 paused"]
-    );
-    assert_eq!(
-        line(2, 1),
-        vec!["\u{2699} 0 factories \u{b7} 2 running \u{b7} 1 paused"]
-    );
-    assert_eq!(line(1, 0), vec!["\u{2699} 0 factories \u{b7} 1 running"]);
 }

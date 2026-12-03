@@ -24,15 +24,12 @@ use support::{
 
 struct MockSupervisor {
     listener: UnixListener,
-    /// The factory graph reply; `Some` also advertises the factory lane.
-    factory_graph: Option<Value>,
 }
 
 impl MockSupervisor {
-    fn bind(socket: &std::path::Path, factory_graph: Option<Value>) -> Self {
+    fn bind(socket: &std::path::Path) -> Self {
         MockSupervisor {
             listener: UnixListener::bind(socket).expect("bind mock socket"),
-            factory_graph,
         }
     }
 
@@ -42,85 +39,73 @@ impl MockSupervisor {
         let (stream, _) = self.listener.accept().expect("accept");
         // The hello advertises the kernel-bash activity capability: the registry poll is
         // capability-gated (the dock and the shells view stay empty without it).
-        let mut capabilities = vec!["kernel_bash_activity"];
-        if self.factory_graph.is_some() {
-            capabilities.push("factory_activity");
-        }
-        serve_connection(stream, &capabilities, |writer, Request { id, kind, .. }| {
-            match kind {
-                "create" => {
-                    write_json(writer, &create_response(id));
-                }
-                "attach" => {
-                    write_json(writer, &attach_data(id));
-                }
-                "heartbeats_list" => {
-                    write_json(
-                        writer,
-                        &json!({
-                            "type": "response",
-                            "id": id,
-                            "command": "heartbeats_list",
-                            "success": true,
-                            "data": {
-                                "heartbeats": [
-                                    {
-                                        "job": {
-                                            "id": "hb-1",
-                                            "status": "active",
-                                            "source": "heartbeat",
-                                            "activeSessionId": "s1",
-                                            "sessionId": "sess-1",
-                                            "label": "Workspace tidy",
-                                            "prompt": "tidy the workspace hourly",
-                                            "schedule": {"kind": "interval", "expression": "every 30m"},
+        serve_connection(
+            stream,
+            &["kernel_bash_activity"],
+            |writer, Request { id, kind, .. }| {
+                match kind {
+                    "create" => {
+                        write_json(writer, &create_response(id));
+                    }
+                    "attach" => {
+                        write_json(writer, &attach_data(id));
+                    }
+                    "heartbeats_list" => {
+                        write_json(
+                            writer,
+                            &json!({
+                                "type": "response",
+                                "id": id,
+                                "command": "heartbeats_list",
+                                "success": true,
+                                "data": {
+                                    "heartbeats": [
+                                        {
+                                            "job": {
+                                                "id": "hb-1",
+                                                "status": "active",
+                                                "source": "heartbeat",
+                                                "activeSessionId": "s1",
+                                                "sessionId": "sess-1",
+                                                "label": "Workspace tidy",
+                                                "prompt": "tidy the workspace hourly",
+                                                "schedule": {"kind": "interval", "expression": "every 30m"},
+                                            },
+                                            "sessionName": "dock exit focus",
+                                            "firstMessage": "hello",
                                         },
-                                        "sessionName": "dock exit focus",
-                                        "firstMessage": "hello",
-                                    },
-                                ]
-                            },
-                        }),
-                    );
+                                    ]
+                                },
+                            }),
+                        );
+                    }
+                    "list_kernel_bash" => {
+                        write_json(
+                            writer,
+                            &json!({
+                                "type": "response",
+                                "id": id,
+                                "command": "list_kernel_bash",
+                                "success": true,
+                                "data": {
+                                    "activities": [
+                                        {"id": "shell-1", "command": "render the frames", "pid": 4242, "status": "running"},
+                                    ]
+                                },
+                            }),
+                        );
+                    }
+                    "get_session_stats" => {
+                        write_json(writer, &session_stats_response(id));
+                    }
+                    "detach" => {
+                        write_json(writer, &detach_response(id));
+                    }
+                    _ => return false,
                 }
-                "list_kernel_bash" => {
-                    write_json(
-                        writer,
-                        &json!({
-                            "type": "response",
-                            "id": id,
-                            "command": "list_kernel_bash",
-                            "success": true,
-                            "data": {
-                                "activities": [
-                                    {"id": "shell-1", "command": "render the frames", "pid": 4242, "status": "running"},
-                                ]
-                            },
-                        }),
-                    );
-                }
-                "factory_activity" => {
-                    write_json(
-                        writer,
-                        &json!({
-                            "type": "response",
-                            "id": id,
-                            "command": "factory_activity",
-                            "success": true,
-                            "data": self.factory_graph.clone().unwrap_or(Value::Null),
-                        }),
-                    );
-                }
-                "get_session_stats" => {
-                    write_json(writer, &session_stats_response(id));
-                }
-                "detach" => {
-                    write_json(writer, &detach_response(id));
-                }
-                _ => return false,
-            }
-            true
-        });
+                true
+            },
+        );
     }
 }
 
@@ -139,18 +124,14 @@ fn attach_data(id: &str) -> Value {
 }
 
 fn run_plan(steps: Vec<HeadlessStep>) -> InteractiveOutcome {
-    run_plan_with(steps, None, None)
+    run_plan_with(steps, None)
 }
 
-fn run_plan_with(
-    steps: Vec<HeadlessStep>,
-    open_panel: Option<SessionPanel>,
-    factory_graph: Option<Value>,
-) -> InteractiveOutcome {
+fn run_plan_with(steps: Vec<HeadlessStep>, open_panel: Option<SessionPanel>) -> InteractiveOutcome {
     std::env::remove_var("TMUX");
     let dir = tempfile::TempDir::new().expect("temp dir");
     let socket = dir.path().join("tui.sock");
-    let supervisor = MockSupervisor::bind(&socket, factory_graph);
+    let supervisor = MockSupervisor::bind(&socket);
     let handle = std::thread::spawn(move || supervisor.serve());
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -400,7 +381,6 @@ fn agents_view_shells_panel_esc_returns_to_the_agents_view() {
     let outcome = run_plan_with(
         vec![wait_render("render the frames"), key(KeyCode::Esc)],
         Some(SessionPanel::Shells { shell_id: None }),
-        None,
     );
     assert!(
         outcome
@@ -412,37 +392,5 @@ fn agents_view_shells_panel_esc_returns_to_the_agents_view() {
     assert!(
         outcome.return_to_agents_view,
         "the panel's close returns to the agents view"
-    );
-}
-
-/// The factory line mounts the factory page on its run list even with exactly one live run.
-#[test]
-fn agents_view_factory_panel_opens_on_the_run_list_and_returns() {
-    let graph = json!({
-        "runs": [{
-            "runId": "run-1",
-            "specId": "solo-spec",
-            "state": "running",
-            "elapsedMs": 100,
-            "machine": { "states": [], "transitions": [] },
-            "nodes": [],
-            "usage": { "running": 0 },
-        }]
-    });
-    let outcome = run_plan_with(
-        vec![wait_render("solo-spec"), key(KeyCode::Esc)],
-        Some(SessionPanel::FactoryRuns { row: None }),
-        Some(graph),
-    );
-    assert!(
-        outcome
-            .frames
-            .iter()
-            .any(|frame| frame.contains("solo-spec") && frame.contains("open \u{b7}")),
-        "the factory page mounted on its run list"
-    );
-    assert!(
-        outcome.return_to_agents_view,
-        "the page's close returns to the agents view"
     );
 }
