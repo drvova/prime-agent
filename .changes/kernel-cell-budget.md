@@ -1,0 +1,1 @@
+- A kernel cell that computes past its step budget now stops with a note saying so, keeping what it printed, instead of running on until it is interrupted; the budget (500 billion steps, several minutes of pure Scheme computation at the least) is set by the `kernelCellStepBudget` setting (`0` for none) and changed from a cell with `(session-info "step-budget" steps)`.

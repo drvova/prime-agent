@@ -57,6 +57,19 @@ pub enum BackgroundCellFact {
 /// Receives each [`BackgroundCellFact`] the kernel reports.
 pub type BackgroundCellObserver = Arc<dyn Fn(BackgroundCellFact) + Send + Sync>;
 
+/// One fact about the cells' step budget, for adoption counts (never code, a
+/// limit, or a count of steps).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StepBudgetFact {
+    /// A cell was stopped by its step budget.
+    Exhausted,
+    /// A cell changed the session's step budget (`session-info "step-budget"`).
+    Changed,
+}
+
+/// Receives each [`StepBudgetFact`] the kernel reports.
+pub type StepBudgetObserver = Arc<dyn Fn(StepBudgetFact) + Send + Sync>;
+
 /// One `job-wait #:until` wait inside a cell, for adoption counts (never a
 /// condition, a value, or a duration).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

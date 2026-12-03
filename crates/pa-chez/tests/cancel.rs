@@ -7,7 +7,9 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use pa_chez::{Activation, CancelToken, CellOutcome, CellReport, HostFunction, Sandbox};
+use pa_chez::{
+    Activation, CancelToken, CellOutcome, CellReport, HostFunction, Sandbox, StepBudget,
+};
 use support::{run, value, BASE};
 
 /// Generous bound on the stop latency (it is about 0.1 ms) for a loaded CI machine.
@@ -36,7 +38,7 @@ fn cancelled_once_started(source: &'static str) -> (CellReport, CellReport, Dura
         let activation = Activation::enter().expect("boot Chez");
         let mut sandbox =
             Sandbox::new(&activation, &whitelist(), &[started]).expect("build the sandbox");
-        let stopped = sandbox.run_cell(&activation, source, &cell_token);
+        let stopped = sandbox.run_cell(&activation, source, &cell_token, &StepBudget::unlimited());
         done_tx.send(Instant::now()).expect("the test is waiting");
         let next = run(&mut sandbox, &activation, "(+ 1 2)");
         (stopped, next)

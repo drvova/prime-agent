@@ -55,7 +55,7 @@ use crate::kernel::call_policy::CallKind;
 use crate::kernel::cell_window::CellWindow;
 use crate::kernel::shared::{
     BackgroundCellObserver, CellWaitObserver, HostRequestHandlers, HostRequestPayload,
-    ReferenceLookupObserver, END_TURN_REQUEST_TYPE,
+    ReferenceLookupObserver, StepBudgetObserver, END_TURN_REQUEST_TYPE,
 };
 use crate::tools::kernel_cell::{
     BootstrapProgressHandler, ExecuteResult, KernelExecuteOptions, KernelExecutor,
@@ -101,7 +101,11 @@ const SESSION_INFO: &str = r##"
 ;; "effort" the session's thinking level, and with `level` it changes it
 ;; from the next model call ("off", "minimal", "low", "medium", "high",
 ;; "xhigh", "max") and returns the effective level, raising unless the user
-;; allowed it. "name" only sets: with `new-name` it renames this session,
+;; allowed it. "step-budget" is the steps of Scheme computation one cell may
+;; take before it is stopped, {limit, used} (`limit` #f for none, `used` the
+;; running cell's steps so far); with `steps` it sets the limit for this cell
+;; from its next slice and for the session's later cells (0 for none).
+;; "name" only sets: with `new-name` it renames this session,
 ;; or the direct child #:session-id gives (a session id, a spawn handle, or a
 ;; subagent row; never the child's name), and returns the name the host
 ;; settled on. Names are unique among siblings. "reload" only acts: it
@@ -144,6 +148,9 @@ const SESSION_INFO: &str = r##"
              [(and (equal? name "effort") value)
               (hash-ref (%host-call "model.set_effort" (hash 'level value)) 'thinkingLevel)]
              [(equal? name "effort") (hash-ref (%host-call "model.info" (hash)) 'thinkingLevel)]
+             [(and (equal? name "step-budget") value)
+              (%cell "step-budget" (%integer "session-info" "the step budget" value))]
+             [(equal? name "step-budget") (%cell "step-budget")]
              [(equal? name "name")
               (hash-ref (%host-call "rlm.rename"
                                     (%options (hash 'name value)
@@ -155,12 +162,13 @@ const SESSION_INFO: &str = r##"
              [else
               (error (string-append "session-info: unknown section " (to-string name)
                                     "; expected one of id, cwd, artifact-dir, model, settings,"
-                                    " usage, skills-unavailable, cell, models, effort, name, reload"))]))])
+                                    " usage, skills-unavailable, cell, models, effort, step-budget,"
+                                    " name, reload"))]))])
     (cond
       [(and (equal? section "name") (not value))
        (error "session-info: the name section takes the new name")]
-      [(and value (not (member section (list "effort" "name"))))
-       (error "session-info: only the effort and name sections take a value")]
+      [(and value (not (member section (list "effort" "step-budget" "name"))))
+       (error "session-info: only the effort, step-budget and name sections take a value")]
       [(and session-id (not (equal? section "name")))
        (error "session-info: #:session-id says whom the name section renames")]
       [(and (or query limit) (not (equal? section "models")))
@@ -295,6 +303,13 @@ pub struct SchemeKernelOptions {
     pub on_cell_wait: Option<CellWaitObserver>,
     /// Hears each `api-help` call a cell makes, searches included.
     pub on_reference_lookup: Option<ReferenceLookupObserver>,
+    /// The most steps of Scheme computation one cell may take before it is
+    /// stopped (the `kernelCellStepBudget` setting): `None` for the default
+    /// (500 billion steps), `Some(0)` for no budget. A cell can change it for
+    /// the session with `session-info "step-budget"`.
+    pub cell_step_budget: Option<u64>,
+    /// Hears each cell its step budget stops, and each change of the budget.
+    pub on_step_budget: Option<StepBudgetObserver>,
     /// The source lines a failed command a cell waited for gets on the
     /// cell's result. The default attaches none.
     pub error_context: crate::kernel::error_context::ErrorContext,
@@ -352,6 +367,10 @@ pub(crate) struct SessionEnvironment {
     pub(crate) on_background_cell: Option<BackgroundCellObserver>,
     pub(crate) on_cell_wait: Option<CellWaitObserver>,
     pub(crate) on_reference_lookup: Option<ReferenceLookupObserver>,
+    /// The step limit cells start with, until a cell changes it
+    /// (`u64::MAX`: none).
+    pub(crate) cell_step_limit: u64,
+    pub(crate) on_step_budget: Option<StepBudgetObserver>,
     pub(crate) agent_dir: Option<PathBuf>,
     pub(crate) error_context: crate::kernel::error_context::ErrorContext,
     pub(crate) background: session::BackgroundWork,
@@ -536,6 +555,12 @@ impl SchemeKernelProvisioner {
             on_background_cell: options.on_background_cell,
             on_cell_wait: options.on_cell_wait,
             on_reference_lookup: options.on_reference_lookup,
+            cell_step_limit: limits::step_limit(
+                options
+                    .cell_step_budget
+                    .unwrap_or(limits::DEFAULT_CELL_STEP_BUDGET),
+            ),
+            on_step_budget: options.on_step_budget,
             agent_dir: options.agent_dir,
             error_context: options.error_context,
             background: session::BackgroundWork::new(options.on_background_work_settled),
@@ -742,6 +767,7 @@ fn build(engine: &mut dyn engine::KernelEngine, inputs: BuildInputs) -> anyhow::
         Arc::clone(&environment),
         handlers.clone(),
         engine.interrupter(),
+        engine.step_budget(),
     );
     define_host_request(engine, handlers, environment.admission.clone(), runtime);
     #[cfg(debug_assertions)]
@@ -1118,6 +1144,80 @@ mod tests {
                     Some("3".to_string()),
                     None
                 )
+            )
+        );
+    }
+
+    /// A cell over its step budget stops with an error that names the
+    /// budget, keeping what it printed; a cell that raises the budget with
+    /// `session-info` runs a computation the old budget stopped to its end,
+    /// and both are counted.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_cell_over_its_step_budget_stops_with_its_output_and_raising_it_lets_one_finish() {
+        use crate::kernel::shared::StepBudgetFact;
+        let facts = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&facts);
+        let kernel = SchemeKernelProvisioner::with_options(SchemeKernelOptions {
+            cwd: "/".into(),
+            cell_step_budget: Some(20_000_000),
+            on_step_budget: Some(Arc::new(move |fact| seen.lock().unwrap().push(fact))),
+            ..SchemeKernelOptions::default()
+        })
+        .ensure(None, None)
+        .await
+        .unwrap();
+        let count = "(let loop ([i 0]) (if (= i 30000000) i (loop (+ i 1))))";
+        let spun = kernel
+            .execute(
+                "(displayln \"spinning\") (let spin () (spin))",
+                options(None, None),
+            )
+            .await
+            .unwrap();
+        let raised = kernel
+            .execute(
+                &format!("(session-info \"step-budget\" 1000000000) {count}"),
+                options(None, None),
+            )
+            .await
+            .unwrap();
+        let budget = kernel
+            .execute(
+                "(hash-ref (session-info \"step-budget\") 'limit)",
+                options(None, None),
+            )
+            .await
+            .unwrap();
+        let stopped_with = spun.error.as_ref().map(|error| error.evalue.clone());
+        assert_eq!(
+            (
+                answer(spun),
+                stopped_with,
+                answer(raised),
+                budget.result,
+                facts.lock().unwrap().clone(),
+            ),
+            (
+                (
+                    ExecuteStatus::Error,
+                    "spinning\n".to_string(),
+                    None,
+                    Some("SchemeError".to_string())
+                ),
+                Some(
+                    "cell stopped: step budget of 20000000 steps exhausted (Scheme computation; \
+                     waiting in kernel functions takes none). What it printed is kept. Raise the \
+                     budget with (session-info \"step-budget\" steps), or make the work smaller."
+                        .to_string()
+                ),
+                (
+                    ExecuteStatus::Ok,
+                    String::new(),
+                    Some("30000000".to_string()),
+                    None
+                ),
+                Some("1000000000".to_string()),
+                vec![StepBudgetFact::Exhausted, StepBudgetFact::Changed],
             )
         );
     }

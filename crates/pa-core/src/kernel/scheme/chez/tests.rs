@@ -1,4 +1,4 @@
-use pa_chez::{Activation, CancelToken};
+use pa_chez::{Activation, CancelToken, StepBudget};
 
 use super::scope::{CellNames, Reference};
 use super::{translate, ChezCell, ChezSession, Untranslatable};
@@ -150,7 +150,13 @@ fn kernel_environment_runs(cells: &[&str]) -> Vec<ChezCell> {
         .iter()
         .map(|cell| {
             session
-                .run_as(&activation, cell, &CancelToken::new(), "%cell-run")
+                .run_as(
+                    &activation,
+                    cell,
+                    &CancelToken::new(),
+                    &StepBudget::unlimited(),
+                    "%cell-run",
+                )
                 .unwrap()
                 .0
         })

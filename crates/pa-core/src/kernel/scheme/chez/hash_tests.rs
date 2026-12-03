@@ -1,6 +1,6 @@
 //! The persistent trie behind Steel's hashes on Chez (`prelude/hash.ss`).
 
-use pa_chez::{Activation, CancelToken};
+use pa_chez::{Activation, CancelToken, StepBudget};
 
 use super::{ChezCell, ChezSession};
 
@@ -40,7 +40,13 @@ fn the_trie_keeps_every_key_through_collisions_deep_paths_and_removals() {
         .iter()
         .map(|cell| {
             session
-                .run_as(&activation, cell, &CancelToken::new(), "%cell-run")
+                .run_as(
+                    &activation,
+                    cell,
+                    &CancelToken::new(),
+                    &StepBudget::unlimited(),
+                    "%cell-run",
+                )
                 .unwrap()
                 .0
         })

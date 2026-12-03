@@ -10,6 +10,9 @@
   (define cancel-requested? (foreign-procedure "pa_chez_cancel_requested" () boolean))
   ;; The heap cap in bytes, 0 for none.
   (define heap-cap (foreign-procedure "pa_chez_heap_cap" () uptr))
+  ;; Counts a finished slice of this many ticks against the current cell's step budget
+  ;; (src/steps.rs): #t once the cell has taken more steps than its budget allows. Never blocks.
+  (define step-budget-spent? (foreign-procedure "pa_chez_step_slice" (uptr) boolean))
   ;; Calls host function `index` with a locked UTF-8 bytevector. Runs Rust code that may
   ;; block, so collect-safe: this thread is deactivated for the call. The result is the reply
   ;; length, or -1 - length for an error reply; the reply waits in a thread-local slot.
@@ -29,8 +32,9 @@
   (define collect-trip (foreign-procedure "pa_chez_collect_trip_bytes" () uptr))
   (define max-generation (foreign-procedure "pa_chez_collect_max_generation" () uptr))
 
-  ;; Timer ticks per slice: at the end of each the running cell checks its cancellation flag
-  ;; and the heap cap, so a stop lands within one slice (well under a millisecond of work).
+  ;; Timer ticks per slice: at the end of each the running cell checks its cancellation flag,
+  ;; the heap cap and its step budget, so a stop lands within one slice (well under a
+  ;; millisecond of work).
   (define slice-ticks 10000)
 
   ;; Set by the collect-request handler: the heap stayed over the cap after a full
@@ -134,7 +138,7 @@
                   (loop (call-with-values (lambda () (eval form env)) list)))))))))
 
   ;; Runs one cell. Returns #(status text out err), status 0 value, 1 raised, 2 cancelled,
-  ;; 3 heap cap; the texts are UTF-8 bytevectors.
+  ;; 3 heap cap, 4 step budget spent; the texts are UTF-8 bytevectors.
   ;;
   ;; The cell runs on this thread's own continuation, with a timer interrupt every slice that
   ;; checks for a stop and otherwise lets it go on. It is not run in a Chez engine: an engine
@@ -175,6 +179,7 @@
                        (cond
                          [(cancel-requested?) ((cell-exit) (cons 2 ""))]
                          [over-cap? ((cell-exit) (cons 3 ""))]
+                         [(step-budget-spent? slice-ticks) ((cell-exit) (cons 4 ""))]
                          [else (set-timer slice-ticks)])))
                    (set-timer slice-ticks)
                    ;; The exit is read once the body is done: a continuation of this cell

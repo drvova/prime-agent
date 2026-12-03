@@ -76,6 +76,7 @@ const KNOWN_FIELDS: &[&str] = &[
     "requestTiming",
     "nestedContextFiles",
     "pythonCellTimeoutMs",
+    "kernelCellStepBudget",
     "cacheRetention",
     "cacheWarming",
     "loopGuard",

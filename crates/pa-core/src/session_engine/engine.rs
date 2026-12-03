@@ -342,6 +342,7 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
     // Captured before `settings` moves into the resource loader: the cell
     // yield window the user set (`0` disables; unset, it is learned).
     let cell_timeout_ms = settings.get_cell_timeout_ms();
+    let cell_step_budget = settings.settings().kernel_cell_step_budget;
     let mask_secrets = settings.get_mask_secrets();
     // The prompt-cache policy (`cacheRetention`, `cacheWarming`).
     let (cache_retention, cache_warming) =
@@ -1100,6 +1101,22 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
             let counters = std::sync::Arc::clone(&session_counters);
             std::sync::Arc::new(move |fact| counters.note_reference_lookup(fact))
                 as crate::kernel::shared::ReferenceLookupObserver
+        }),
+        cell_step_budget,
+        // Each cell the step budget stopped, and each change of the budget
+        // (counts only: never a limit or a count of steps).
+        on_step_budget: config.telemetry.is_some().then(|| {
+            let counters = std::sync::Arc::clone(&session_counters);
+            std::sync::Arc::new(move |fact| {
+                use crate::kernel::shared::StepBudgetFact;
+                counters.note_capability(
+                    match fact {
+                        StepBudgetFact::Exhausted => "cell_step_budget_exhausted_count",
+                        StepBudgetFact::Changed => "cell_step_budget_changed_count",
+                    },
+                    1,
+                );
+            }) as crate::kernel::shared::StepBudgetObserver
         }),
         // The skills' Scheme source loads at kernel start and after each
         // reload; a skill that fails to load is named on the next turn.

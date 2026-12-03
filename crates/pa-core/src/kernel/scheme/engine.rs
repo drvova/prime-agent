@@ -224,6 +224,13 @@ pub(super) trait KernelEngine {
     /// What stops the code the engine runs.
     fn interrupter(&mut self) -> Interrupter;
 
+    /// The compute budget every [`Self::run_cell`] runs within: a shared
+    /// handle, so a primitive a cell calls reads and changes it, and a
+    /// changed limit applies to the running cell from its next timer slice.
+    /// A cell that exceeds it ends with an error that says so, keeping what
+    /// it printed; the kernel's own sources and a skill's run without it.
+    fn step_budget(&mut self) -> pa_chez::StepBudget;
+
     /// Run `code` as one cell on the cell ports: the rendered value of its
     /// last form that is not void, or the error it ended with.
     ///

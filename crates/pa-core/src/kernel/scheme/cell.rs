@@ -53,7 +53,7 @@ use super::{SessionEngine, SessionEnvironment};
 use crate::kernel::shared::{
     parse_sent_agent_message, BackgroundCellFact, CellWaitFact, HostRequestHandlers,
     HostRequestPayload, KernelBashCommands, KernelCommandFailure, KernelDiffDisplay,
-    KernelSentAgentMessage, LateSentAgentMessageCallback, DEFAULT_MAX_OUTPUT_CHARS,
+    KernelSentAgentMessage, LateSentAgentMessageCallback, StepBudgetFact, DEFAULT_MAX_OUTPUT_CHARS,
     MAX_ATTACHMENT_DATA_CHARS,
 };
 use crate::tools::kernel_cell::{
@@ -547,6 +547,8 @@ pub(super) struct Cells {
     handlers: HostRequestHandlers,
     /// What stops the engine's cell.
     interrupter: Interrupter,
+    /// The engine's step budget, which every cell runs within.
+    steps: pa_chez::StepBudget,
     runtime: tokio::runtime::Handle,
     /// The cell on the engine; cleared, with the engine's interrupt, when it ends.
     running: Arc<Mutex<Option<CellHandle>>>,
@@ -700,11 +702,14 @@ impl Cells {
         session: Arc<SessionEnvironment>,
         handlers: HostRequestHandlers,
         interrupter: Interrupter,
+        steps: pa_chez::StepBudget,
     ) -> Arc<Self> {
+        steps.set_limit(session.cell_step_limit);
         Arc::new(Cells {
             session,
             handlers,
             interrupter,
+            steps,
             runtime: tokio::runtime::Handle::current(),
             running: Arc::new(Mutex::new(None)),
             background: Mutex::new(VecDeque::new()),
@@ -926,6 +931,24 @@ impl Cells {
             }
             ("cancel", [Value::String(id)]) => self.control(&Control::Cancel(id.clone())),
             ("list", []) => self.control(&Control::List),
+            ("step-budget", rest @ ([] | [_])) => {
+                if let [steps] = rest {
+                    let steps = steps.as_u64().ok_or_else(|| {
+                        anyhow!(
+                            "session-info: a step budget is a whole number of steps, 0 for none"
+                        )
+                    })?;
+                    self.steps.set_limit(super::limits::step_limit(steps));
+                    if let Some(observer) = &self.session.on_step_budget {
+                        observer(StepBudgetFact::Changed);
+                    }
+                }
+                let limit = self.steps.limit();
+                Ok(json!({
+                    "limit": (limit != u64::MAX).then_some(limit),
+                    "used": self.steps.used(),
+                }))
+            }
             (operation, _) => bail!("%cell: malformed {operation} call"),
         }
     }
@@ -1309,7 +1332,13 @@ pub(super) async fn execute(
             } else if let Some(refusal) = super::limits::source_refusal(&code) {
                 Err(refusal)
             } else {
-                engine.run_cell(&code)
+                let ran = engine.run_cell(&code);
+                if let (true, Some(observer)) =
+                    (cells.steps.is_exhausted(), &cells.session.on_step_budget)
+                {
+                    observer(StepBudgetFact::Exhausted);
+                }
+                ran
             };
             // A server this cell opened, changed or retired: the cell ends by
             // naming the functions the next cell can call.

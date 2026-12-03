@@ -4,7 +4,7 @@ use std::ffi::{c_char, c_int, c_void, CStr};
 use std::sync::OnceLock;
 
 use crate::ffi::{self, Ptr};
-use crate::{cancel, collection, heap, host};
+use crate::{cancel, collection, heap, host, steps};
 
 static PETITE_BOOT: &[u8] = include_bytes!(env!("PA_CHEZ_PETITE_BOOT"));
 static SCHEME_BOOT: &[u8] = include_bytes!(env!("PA_CHEZ_SCHEME_BOOT"));
@@ -143,6 +143,10 @@ fn boot_once() -> Result<Runtime, BootError> {
             (
                 c"pa_chez_heap_cap",
                 heap::cap_bytes as extern "C" fn() -> usize as *mut c_void,
+            ),
+            (
+                c"pa_chez_step_slice",
+                steps::step_slice as extern "C" fn(usize) -> c_int as *mut c_void,
             ),
             (
                 c"pa_chez_host_call",
