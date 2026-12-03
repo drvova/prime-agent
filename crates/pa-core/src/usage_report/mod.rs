@@ -7,6 +7,9 @@
 
 mod history;
 mod quotas;
+mod today;
+
+pub(crate) use today::{record_spend, spent_today};
 
 #[cfg(test)]
 mod tests;

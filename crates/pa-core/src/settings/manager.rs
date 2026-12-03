@@ -10,8 +10,9 @@ use super::load::from_value_lenient;
 use super::merge::{deep_merge, migrate};
 use super::storage::{SettingsScope, SettingsStorage};
 use super::types::{
-    CacheRetentionSetting, CacheWarmingSetting, LoopGuardSensitivity, McpPromptDocsSetting,
-    QueueModeSetting, Settings, ThinkingLevelSetting, TransportSetting, UpdateChannel,
+    CacheRetentionSetting, CacheWarmingSetting, CostLimitsSettings, LoopGuardSensitivity,
+    McpPromptDocsSetting, QueueModeSetting, Settings, ThinkingLevelSetting, TransportSetting,
+    UpdateChannel,
 };
 
 pub const RECENT_MODELS_LIMIT: usize = 20;
@@ -894,6 +895,23 @@ impl SettingsManager {
             None | Some(LoopGuardSensitivity::Auto) => None,
             Some(LoopGuardSensitivity::Exact) => Some(LoopGuardLevel::Exact),
             Some(LoopGuardSensitivity::Semantic) => Some(LoopGuardLevel::Semantic),
+        }
+    }
+
+    /// The spending caps (`costLimits`), from global settings only: a project's settings file
+    /// cannot lift the user's cap. A cap that is not a positive number is no cap.
+    #[must_use]
+    pub fn get_cost_limits(&self) -> CostLimitsSettings {
+        let positive = |cap: Option<f64>| cap.filter(|cap| cap.is_finite() && *cap > 0.0);
+        let raw = self
+            .global
+            .cost_limits
+            .as_deref()
+            .copied()
+            .unwrap_or_default();
+        CostLimitsSettings {
+            per_session: positive(raw.per_session),
+            per_day: positive(raw.per_day),
         }
     }
 

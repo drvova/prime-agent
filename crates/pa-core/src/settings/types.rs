@@ -170,6 +170,17 @@ pub struct SpendLineSettings {
     pub max_calls_per_turn: Option<u64>,
 }
 
+/// `costLimits`: hard spending caps in USD (`session_engine::cost_limits`). A model request is
+/// refused before it starts once spend reaches a cap; unset (or not a positive number) is no cap.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CostLimitsSettings {
+    /// The root session's spend, its subagents' included.
+    pub per_session: Option<f64>,
+    /// The spend of every session under the sessions folder on the local calendar day.
+    pub per_day: Option<f64>,
+}
+
 /// `contextEdits`: the model's edits of its own request view (`session_engine::context_edits`,
 /// the kernel's `context-edit`).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -505,6 +516,10 @@ pub struct Settings {
     pub compaction: Option<CompactionSettings>,
     pub context_thinning: Option<ContextThinningSettings>,
     pub spend_line: Option<SpendLineSettings>,
+    // Boxed: a settings manager keeps five `Settings`, and a session build's future carries
+    // several managers on the session thread's stack (see
+    // `create_session_stays_within_its_stack_budget`).
+    pub cost_limits: Option<Box<CostLimitsSettings>>,
     pub context_edits: Option<ContextEditsSettings>,
     pub auto_refine: Option<AutoRefineSettings>,
     /// Master switch for harness creation and context loading; unset preserves enabled behavior.

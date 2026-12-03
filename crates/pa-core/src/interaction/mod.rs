@@ -161,7 +161,7 @@ impl InteractionHub {
         notify::register(self, handlers);
     }
 
-    fn publish(&self, event: InteractionEvent) {
+    pub(crate) fn publish(&self, event: InteractionEvent) {
         if let Some(surface) = &self.surface {
             surface.publish(event);
         }
