@@ -562,6 +562,10 @@ fn release_inline_images() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .release(&mut std::io::stdout());
+    let _ = crate::inline_image::tern::VIEWER
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .release(&mut std::io::stdout());
 }
 
 /// Encode the flushed rows into `buffer` as one write: each row starts at column 0 (`\r`, required

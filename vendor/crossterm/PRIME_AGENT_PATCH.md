@@ -140,3 +140,19 @@ until a reply was parsed) and then returns the same parse error, so every window
 dropped exactly as before: no event, filter, or parse order changes. Test:
 `a_cell_size_report_is_recorded_and_dropped_like_any_window_report`, run from a copy as described
 above.
+
+# APC and OSC input strings are reports, never keys (2026-12-03, tern-images lane)
+
+Upstream's unix parser has no rule for an APC (`ESC _ ... ESC \`) or OSC (`ESC ] ... ESC \` or
+BEL) string on the input side: it parses `ESC _` as Alt+`_` and types the rest of the string as
+characters. Tern answers its surface protocol's `hello` query with an APC string (the inline-image
+viewer asks it; `crates/pa-tui/src/inline_image/tern.rs`), so the answer would reach the editor as
+typed text. `src/event/sys/unix/parse.rs` now routes `ESC _` and `ESC ]` to
+`parse_string_report`, which waits for the terminator (the parser keeps its buffer, as for any
+partial sequence), records the whole string in a process-global exported as
+`terminal::take_string_reports() -> Vec<Vec<u8>>` (arrival order, the last 16 kept), and returns
+the same parse error a window report does, so no event is reported. A string that grows past 1 MiB
+unterminated is dropped unrecorded. A lone `ESC _` / `ESC ]` the input ends on is still the
+Alt+key press it was. The Windows console never reports through this parser (its records reach the
+app's sequence guard, which already consumes these strings), so the list is always empty there.
+Test: `an_apc_or_osc_string_is_recorded_and_never_typed`, run from a copy as described above.

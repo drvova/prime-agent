@@ -621,6 +621,7 @@ impl pa_tui::interactive::InteractionTelemetry for CliInteractionTelemetry {
                 "viewer_opened_count",
                 serde_json::Value::from(counts.viewer_opened),
             );
+            properties.set("tern_count", serde_json::Value::from(counts.tern));
             client.track("tui inline images rendered", properties);
             let _ = client.shutdown().await;
         })

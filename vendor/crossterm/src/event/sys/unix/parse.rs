@@ -75,6 +75,11 @@ pub(crate) fn parse_event(
                     }
                     b'[' => parse_csi(buffer),
                     b'\x1B' => Ok(Some(InternalEvent::Event(Event::Key(KeyCode::Esc.into())))),
+                    // Prime Agent patch: an APC or OSC string (a terminal's reply) is recorded and
+                    // never typed; a lone `ESC _` / `ESC ]` the input ends on is still Alt+key.
+                    b'_' | b']' if buffer.len() > 2 || input_available => {
+                        parse_string_report(buffer)
+                    }
                     _ => parse_event(&buffer[1..], input_available).map(|event_option| {
                         event_option.map(|event| {
                             if let InternalEvent::Event(Event::Key(key_event)) = event {
@@ -324,6 +329,24 @@ fn parse_csi_window_report(buffer: &[u8]) -> io::Result<Option<InternalEvent>> {
             }
         }
     }
+    Err(could_not_parse_event_error())
+}
+
+/// Prime Agent patch: an APC (`ESC _ ... ST`) or OSC (`ESC ] ... ST|BEL`) string is a terminal's
+/// report (the Tern Surface Protocol's replies, an OSC 52 read), never keys: it waits for its
+/// terminator, is recorded for `terminal::take_string_reports`, and is then dropped like a window
+/// report (the error clears the parser's buffer). One that grows past the bound is dropped
+/// unrecorded.
+fn parse_string_report(buffer: &[u8]) -> io::Result<Option<InternalEvent>> {
+    let terminated =
+        (buffer.len() > 3 && buffer.ends_with(b"\x1B\\")) || buffer.ends_with(b"\x07");
+    if !terminated {
+        if buffer.len() > crate::terminal::STRING_REPORT_MAX {
+            return Err(could_not_parse_event_error());
+        }
+        return Ok(None);
+    }
+    crate::terminal::record_string_report(buffer);
     Err(could_not_parse_event_error())
 }
 
@@ -1575,6 +1598,29 @@ mod tests {
                 KeyModifiers::CONTROL,
                 KeyEventKind::Release,
             )))),
+        );
+    }
+
+    #[test]
+    fn an_apc_or_osc_string_is_recorded_and_never_typed() {
+        // A partial string waits for its terminator; a complete one is no event.
+        assert_eq!(parse_event(b"\x1B_tsp;r;{\"r\"", true).unwrap(), None);
+        assert!(parse_event(b"\x1B_tsp;r;{}\x1B\\", false).is_err());
+        assert!(parse_event(b"\x1B]877;tsp;r;{}\x07", false).is_err());
+        // A lone `ESC _` the input ends on is the Alt+_ press it always was.
+        assert_eq!(
+            parse_event(b"\x1B_", false).unwrap(),
+            Some(InternalEvent::Event(Event::Key(KeyEvent::new(
+                KeyCode::Char('_'),
+                KeyModifiers::ALT
+            )))),
+        );
+        assert_eq!(
+            crate::terminal::take_string_reports(),
+            vec![
+                b"\x1B_tsp;r;{}\x1B\\".to_vec(),
+                b"\x1B]877;tsp;r;{}\x07".to_vec()
+            ]
         );
     }
 

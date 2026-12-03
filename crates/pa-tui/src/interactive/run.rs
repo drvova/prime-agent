@@ -2056,6 +2056,10 @@ async fn run_interactive_surface(
             sixel,
             half_block,
             viewer_opened: session.image_viewer_opens,
+            tern: crate::inline_image::tern::VIEWER
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .shown_count(),
         };
         let todo_question_counts = session.todo_question_counts;
         let toolbar_picker_counts = session.toolbar_picker_counts;
