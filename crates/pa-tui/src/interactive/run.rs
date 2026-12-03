@@ -91,7 +91,8 @@ fn next_spinner_deadline(started: Instant, now: Instant) -> Instant {
 /// daemon update restart (TS #2391) instead of failing the open hard.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum SessionOpenRoute {
-    /// The CLI's open (`prime-agent`, `--resume`, `--attach`): a single attempt.
+    /// The CLI's open (`prime-agent`, `--resume`, `--attach`): retried after a transport
+    /// failure while the restart owner restarts the daemon.
     Cli,
     /// The agents view's open: waits through the update-restart window and retries; `panel`
     /// mounts on open and its close returns to the agents view.
@@ -392,10 +393,16 @@ async fn run_interactive_surface(
     // TS #2391): an agents-view open that lands while the daemon prepares an
     // update restart waits through the restart window (bounded, 500ms retry
     // cadence, the attached-session reconnect budget) and retries against
-    // the successor instead of failing the open; the CLI route keeps the
-    // single attempt. The first attempt reuses the pre-mount connection; a
-    // retry reconnects fresh. Only the open waits — once the session is up,
-    // the reconnect loop owns the mid-chat restart window.
+    // the successor instead of failing the open. The CLI route (the launch's
+    // own open) retries instead after a transport failure — the daemon died
+    // under the open — while the restart owner brings it back, within the
+    // restart owner's own pace and give-up; a refusal still ends it at once.
+    // The first attempt reuses the pre-mount connection; a retry reconnects
+    // fresh, and a new session's every attempt creates it under the one id
+    // chosen here, so a retried create opens the session an earlier attempt
+    // made (the dead daemon's, opened again from its transcript) instead of
+    // a second one. Only the open waits — once the session is up, the
+    // reconnect loop owns the mid-chat restart window.
     //
     // The open runs as a BACKGROUND task: the opening phase below serves
     // keystrokes while it completes. TS `init()` runs `ui.start()` (the
@@ -425,10 +432,16 @@ async fn run_interactive_surface(
         let page_tx = page_tx.clone();
         let stats_tx = stats_tx.clone();
         let usage_tx = usage_tx.clone();
-        let waits_through_update_restart = !matches!(route, SessionOpenRoute::Cli);
+        let open_wait = match route {
+            SessionOpenRoute::Cli => crate::update_restart_wait::OpenWait::ThroughDaemonRestart,
+            SessionOpenRoute::AgentsView { .. } | SessionOpenRoute::Origin(_) => {
+                crate::update_restart_wait::OpenWait::ThroughUpdateRestart
+            }
+        };
+        let new_session_id = crate::session_ui::NewSessionId::fresh();
         tokio::spawn(async move {
             crate::update_restart_wait::wait_through_update_restart(
-                waits_through_update_restart,
+                open_wait,
                 crate::update_restart_wait::DAEMON_UPDATE_RESTART_OPEN_WAIT_MS,
                 crate::update_restart_wait::DAEMON_UPDATE_RESTART_OPEN_RETRY_MS,
                 || {
@@ -439,6 +452,7 @@ async fn run_interactive_surface(
                     // instead.
                     let first = first_connection.take();
                     let options = options.clone();
+                    let new_session_id = new_session_id.clone();
                     let notes_tx = notes_tx.clone();
                     let compaction_abort_tx = compaction_abort_tx.clone();
                     let prompt_tx = prompt_tx.clone();
@@ -469,6 +483,7 @@ async fn run_interactive_surface(
                         let session = SessionUi::open(
                             client,
                             &options,
+                            &new_session_id,
                             notes_tx,
                             compaction_abort_tx,
                             prompt_tx,

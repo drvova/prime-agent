@@ -748,6 +748,9 @@ fn old_create(args: &Value) -> Result<Value, String> {
         config.insert("sessionDir".to_string(), json!(session_dir));
     }
     let mut command = json!({ "type": "create", "config": config });
+    if let Some(session) = create.session {
+        command["sessionId"] = json!(session);
+    }
     if let Some(path) = create.path {
         command["sessionPath"] = json!(path);
     }

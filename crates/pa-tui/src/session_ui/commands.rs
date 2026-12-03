@@ -2,9 +2,9 @@
 //! command-catalog refresh/fold, and the shared connection-state read.
 use super::{
     create_session, effort_picker, info_commands, terminal_columns, AgentView, AuthSelectorKind,
-    ChatEntry, CommandCatalogUpdate, DaemonCommand, DockFold, Duration, InfoContent, Map,
-    PendingConfirm, RebuildKind, Result, SessionUi, SlashCommandExecution, SlashCommandRegistry,
-    StatusKind, SubmitBehavior, ToolbarPicker, Value, UI_REQUEST_TIMEOUT_MS,
+    ChatEntry, CommandCatalogUpdate, CreateTarget, DaemonCommand, DockFold, Duration, InfoContent,
+    Map, NewSessionId, PendingConfirm, RebuildKind, Result, SessionUi, SlashCommandExecution,
+    SlashCommandRegistry, StatusKind, SubmitBehavior, ToolbarPicker, Value, UI_REQUEST_TIMEOUT_MS,
 };
 
 impl SessionUi {
@@ -105,7 +105,12 @@ impl SessionUi {
     /// Create a fresh session and rebind the view to it (the `/new` flow,
     /// shared with the `app.session.new` action).
     pub(super) async fn start_new_session(&mut self, view: &mut AgentView) -> Result<()> {
-        let id = create_session(&self.client, &self.create_options(), None).await?;
+        let id = create_session(
+            &self.client,
+            &self.create_options(),
+            CreateTarget::New(&NewSessionId::fresh()),
+        )
+        .await?;
         self.attach_session(&id, DockFold::Fresh).await?;
         // The tray's context usage rode the attach snapshot: the
         // rebuild copies it into the chrome without a stats round-trip.

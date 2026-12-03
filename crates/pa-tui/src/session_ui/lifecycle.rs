@@ -4,11 +4,11 @@
 use super::{
     attach_capabilities, attach_data_from_response, create_session, last_assistant_text_of, mpsc,
     reconstruct, resume_hint_from_stats, ActivityUpdates, AgentView, BTreeMap, ChatEntry,
-    CompactionAbortNote, Context, DaemonClient, DaemonCommand, DockFold, Duration, GoalView,
-    HashSet, InteractiveOptions, LoaderTokenTracker, Map, ModelCatalogUpdate, PromptOrder,
-    PromptSubmitNote, ReattachOutcome, RebuildKind, RecoveryKind, ReloadNote, Result, ResyncBash,
-    SessionSelection, SessionUi, ShareNote, TranscriptPageNote, UpdateNote, Value,
-    EXIT_DETACH_TIMEOUT_MS, EXIT_STATS_TIMEOUT_MS, UI_REQUEST_TIMEOUT_MS,
+    CompactionAbortNote, Context, CreateTarget, DaemonClient, DaemonCommand, DockFold, Duration,
+    GoalView, HashSet, InteractiveOptions, LoaderTokenTracker, Map, ModelCatalogUpdate,
+    NewSessionId, PromptOrder, PromptSubmitNote, ReattachOutcome, RebuildKind, RecoveryKind,
+    ReloadNote, Result, ResyncBash, SessionSelection, SessionUi, ShareNote, TranscriptPageNote,
+    UpdateNote, Value, EXIT_DETACH_TIMEOUT_MS, EXIT_STATS_TIMEOUT_MS, UI_REQUEST_TIMEOUT_MS,
 };
 
 /// One background `get_session_stats` reply, tagged with the refresh generation that issued it.
@@ -27,6 +27,7 @@ impl SessionUi {
     pub(crate) async fn open(
         client: DaemonClient,
         options: &InteractiveOptions,
+        new_session_id: &NewSessionId,
         notes: mpsc::UnboundedSender<String>,
         compaction_abort_notes: mpsc::UnboundedSender<CompactionAbortNote>,
         prompt_notes: mpsc::UnboundedSender<PromptSubmitNote>,
@@ -40,9 +41,12 @@ impl SessionUi {
         page_notes: mpsc::UnboundedSender<TranscriptPageNote>,
     ) -> Result<SessionUi> {
         let active_session_id = match &options.session {
-            SessionSelection::New => create_session(&client, options, None).await?,
+            SessionSelection::New => {
+                create_session(&client, options, CreateTarget::New(new_session_id)).await?
+            }
             SessionSelection::NewChild { rlm_depth, .. } => {
-                let id = create_session(&client, options, None).await?;
+                let id =
+                    create_session(&client, options, CreateTarget::New(new_session_id)).await?;
                 // `tui agents new scoped`, fire-and-forget (the
                 // `subagents_view_opened` pattern): the open never waits on
                 // the telemetry flush.
@@ -55,8 +59,8 @@ impl SessionUi {
                 id
             }
             SessionSelection::Attach(id) => id.clone(),
-            SessionSelection::Resume(_) => {
-                create_session(&client, options, Some(&options.session)).await?
+            SessionSelection::Resume(path) => {
+                create_session(&client, options, CreateTarget::Resume(path)).await?
             }
         };
         // The single prompt-submit worker (see [`PromptOrder`]) lives with the orders channel: the
@@ -1055,6 +1059,7 @@ mod backfill_tests {
         let session = SessionUi::open(
             client,
             &options,
+            &crate::session_ui::NewSessionId::fresh(),
             mpsc::unbounded_channel().0,
             mpsc::unbounded_channel().0,
             mpsc::unbounded_channel().0,
@@ -1308,6 +1313,7 @@ mod backfill_tests {
         let mut session = SessionUi::open(
             client,
             &options,
+            &crate::session_ui::NewSessionId::fresh(),
             mpsc::unbounded_channel().0,
             mpsc::unbounded_channel().0,
             mpsc::unbounded_channel().0,

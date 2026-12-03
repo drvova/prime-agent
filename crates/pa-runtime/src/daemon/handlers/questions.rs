@@ -28,6 +28,31 @@ use super::{optional_string_arg, RuntimeHandlers};
 use crate::session::{SessionBuilder, SessionInteraction};
 use crate::wire::ConnectionId;
 
+/// Debug builds only: a path whose creation ends the daemon as a `session.attach` arrives,
+/// before it is answered, the first time across the daemon's lifetimes (the next daemon finds
+/// the file there and answers), so a test sees a client ride out a daemon that died under its
+/// attach; the restart owner restarts the daemon as after any abnormal death.
+#[cfg(debug_assertions)]
+const DIE_ON_ATTACH_ENV: &str = "PA_DAEMON_DIE_ON_ATTACH";
+
+/// The [`DIE_ON_ATTACH_ENV`] seam: aborts the process when it creates the named file.
+#[cfg(debug_assertions)]
+fn die_on_first_attach() {
+    let Some(marker) =
+        pa_types::session_scope::var_os(DIE_ON_ATTACH_ENV).filter(|path| !path.is_empty())
+    else {
+        return;
+    };
+    if std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(marker)
+        .is_ok()
+    {
+        std::process::abort();
+    }
+}
+
 impl<B: SessionBuilder> RuntimeHandlers<B> {
     /// The interaction surface of open session `args.session`.
     fn interaction(&self, args: &Value) -> anyhow::Result<std::sync::Arc<SessionInteraction>> {
@@ -43,6 +68,8 @@ impl<B: SessionBuilder> RuntimeHandlers<B> {
         args: &Value,
         connection: ConnectionId,
     ) -> anyhow::Result<Value> {
+        #[cfg(debug_assertions)]
+        die_on_first_attach();
         let interaction = self.interaction(args)?;
         let capabilities: Vec<String> = ["clientCapabilities", "capabilities"]
             .iter()

@@ -1,8 +1,10 @@
-//! The bounded open wait through a daemon update restart (TS #2391
-//! `waitThroughDaemonUpdateRestart`):
-//! an open that arrives while the daemon prepares a restart — or while the restart takes the
-//! socket down — waits and retries against the successor instead of failing the open; only
-//! restart-transient failures stay in the loop, and a permanent failure after arming unmasked.
+//! The bounded open waits through a daemon restart. The agents view's open waits through an
+//! update restart (TS #2391 `waitThroughDaemonUpdateRestart`): an open that arrives while the
+//! daemon prepares a restart — or while the restart takes the socket down — waits and retries
+//! against the successor instead of failing the open; only restart-transient failures stay in
+//! the loop, and a permanent failure after arming unmasked. The launch's own open retries a
+//! transport failure (the daemon died under it) while the restart owner brings the daemon back,
+//! at the restart owner's pace and within its give-up.
 
 use std::future::Future;
 
@@ -20,12 +22,56 @@ pub(crate) const DAEMON_UPDATE_RESTART_OPEN_RETRY_MS: u64 = 500;
 pub(crate) const DAEMON_UPDATE_RESTART_WAIT_NOTICE: &str =
     "Waited for the Prime Agent daemon update restart to finish before opening this agent";
 
+/// The first retry of the launch's open after a transport failure: the restart owner's first
+/// restart delay (`pa-runtime` `daemon/keeper.rs`, 250 ms doubling with each death in a row).
+const DAEMON_RESTART_FIRST_RETRY_MS: u64 = 250;
+
+/// How many transport failures in a row the launch's open retries: the restart owner gives a
+/// daemon up at its fifth death in a row. The retries, 250 ms doubling to 4 s apart (7.75 s in
+/// all), stay under the restart owner's 30 s backoff cap.
+const DAEMON_RESTART_RETRIES: u32 = 5;
+
+/// How the startup open rides out a daemon that goes away under it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OpenWait {
+    /// The agents view's open: once the daemon announces an update restart, the open waits
+    /// through the restart window and retries against the successor.
+    ThroughUpdateRestart,
+    /// The launch's own open (the CLI route): a transport failure (the connection closed or
+    /// reset, the socket missing) is retried while the restart owner restarts the daemon; any
+    /// other failure ends the open at once with its own message.
+    ThroughDaemonRestart,
+}
+
+/// True when an open failure is the daemon going away rather than an answer from it: the
+/// connection closed or reset, or the socket not answering. A refusal is never one.
+fn is_daemon_transport_failure(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        if let Some(io) = cause.downcast_ref::<std::io::Error>() {
+            if matches!(
+                io.kind(),
+                std::io::ErrorKind::ConnectionReset
+                    | std::io::ErrorKind::ConnectionAborted
+                    | std::io::ErrorKind::BrokenPipe
+                    | std::io::ErrorKind::UnexpectedEof
+            ) {
+                return true;
+            }
+        }
+        let text = cause.to_string();
+        text.starts_with("Connection to the Prime Agent daemon closed")
+            || text.starts_with("the daemon connection closed")
+            || text.starts_with("the daemon connection is closed")
+            || text.starts_with("Failed to connect to the Prime Agent daemon")
+    })
+}
+
 /// True when an open failure is part of the normal update-restart
 /// window: the preparing-restart rejection, transport failures while
 /// the daemon exits and boots, and session-not-restored-yet misses;
 /// permanent failures stay false.
 pub(crate) fn is_update_restart_transient_error(error: &anyhow::Error) -> bool {
-    if is_update_restarting_rejection(error) {
+    if is_update_restarting_rejection(error) || is_daemon_transport_failure(error) {
         return true;
     }
     error.chain().any(|cause| {
@@ -43,12 +89,7 @@ pub(crate) fn is_update_restart_transient_error(error: &anyhow::Error) -> bool {
                 return true;
             }
         }
-        let text = cause.to_string();
-        text.starts_with("Connection to the Prime Agent daemon closed")
-            || text.starts_with("the daemon connection closed")
-            || text.starts_with("the daemon connection is closed")
-            || text.starts_with("Failed to connect to the Prime Agent daemon")
-            || is_daemon_transport_timeout(&text)
+        is_daemon_transport_timeout(&cause.to_string())
     })
 }
 
@@ -97,13 +138,15 @@ fn update_restart_deadline_error(
     )
 }
 
-/// Run an open attempt, retrying while the daemon is in the
-/// update-restart transient state. The first preparing-restart rejection
-/// arms the wait; each attempt races the remaining budget, so an
-/// in-flight attempt cannot hold the open past the deadline. The outcome
-/// reports whether the wait armed.
+/// Run an open attempt, retrying as `wait` says. Through an update
+/// restart: while the daemon is in the update-restart transient state,
+/// the first preparing-restart rejection arming the wait; each attempt
+/// races the remaining budget, so an in-flight attempt cannot hold the
+/// open past the deadline. Through a daemon restart: see
+/// [`retry_through_daemon_restart`]. The outcome reports whether the
+/// update-restart wait armed.
 pub(crate) async fn wait_through_update_restart<F, Fut, T>(
-    enabled: bool,
+    wait: OpenWait,
     wait_ms: u64,
     retry_ms: u64,
     mut attempt: F,
@@ -112,8 +155,11 @@ where
     F: FnMut() -> Fut,
     Fut: Future<Output = Result<T>>,
 {
-    if !enabled {
-        return Ok((attempt().await?, false));
+    match wait {
+        OpenWait::ThroughDaemonRestart => {
+            return Ok((retry_through_daemon_restart(attempt).await?, false));
+        }
+        OpenWait::ThroughUpdateRestart => {}
     }
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(wait_ms.max(1));
     let retry = std::time::Duration::from_millis(retry_ms.max(1));
@@ -135,7 +181,10 @@ where
                         return Err(error);
                     }
                     armed = true;
-                    log_update_restart_wait(&error);
+                    log_open_wait(
+                        "Waiting for daemon update restart to finish before opening",
+                        &error,
+                    );
                 } else if !is_update_restart_transient_error(&error) {
                     return Err(error);
                 }
@@ -150,19 +199,49 @@ where
     }
 }
 
-/// TS `logClientError` for the wait: the record lands in
+/// Run the launch's open attempt, retrying it after each transport
+/// failure (the daemon died under the open) while the restart owner
+/// restarts the daemon: 250 ms after the first, doubling with each
+/// failure in a row, at most [`DAEMON_RESTART_RETRIES`] times. Any other
+/// failure, and the last transport failure, ends the open with its own
+/// error. A retried attempt connects afresh and opens the same session:
+/// a new one is created under the id the client chose for it.
+async fn retry_through_daemon_restart<F, Fut, T>(mut attempt: F) -> Result<T>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<T>>,
+{
+    let mut failures = 0;
+    loop {
+        let error = match attempt().await {
+            Ok(opened) => return Ok(opened),
+            Err(error) => error,
+        };
+        if failures == DAEMON_RESTART_RETRIES || !is_daemon_transport_failure(&error) {
+            return Err(error);
+        }
+        log_open_wait(
+            "Retrying the session open while the daemon restarts",
+            &error,
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(
+            DAEMON_RESTART_FIRST_RETRY_MS << failures,
+        ))
+        .await;
+        failures += 1;
+    }
+}
+
+/// TS `logClientError` for the waits: the record lands in
 /// `client-errors.log` — the TUI owns stdout/stderr, so a rotating
 /// log file is the only safe sink.
-fn log_update_restart_wait(error: &anyhow::Error) {
+fn log_open_wait(what: &str, error: &anyhow::Error) {
     use std::io::Write;
     // The synchronous filesystem write runs on a blocking thread,
     // fire-and-forget: a stalled agent-home filesystem must never block
     // the wait's retry loop (the select's deadline arm cannot fire
     // while blocked).
-    let line = format!(
-        "[{}] Waiting for daemon update restart to finish before opening: {error:#}",
-        now_iso()
-    );
+    let line = format!("[{}] {what}: {error:#}", now_iso());
     tokio::task::spawn_blocking(move || {
         let write = || -> std::io::Result<()> {
             // TS `appendRotatingLog`: the oversize log rolls to `.old`;
@@ -252,7 +331,7 @@ mod tests {
     #[tokio::test]
     async fn a_non_update_failure_before_any_signal_propagates() {
         let mut attempts = 0;
-        let error = wait_through_update_restart(true, 5_000, 1, || {
+        let error = wait_through_update_restart(OpenWait::ThroughUpdateRestart, 5_000, 1, || {
             attempts += 1;
             std::future::ready(Err::<&'static str, anyhow::Error>(anyhow!("spawn EMFILE")))
         })
@@ -318,16 +397,17 @@ mod tests {
         for (name, failure) in transient_failures {
             let mut attempts = 0;
             let mut failure = Some(failure);
-            let outcome = wait_through_update_restart(true, 5_000, 1, || {
-                attempts += 1;
-                let next = match attempts {
-                    1 => Err(preparing_rejection()),
-                    2 => Err(failure.take().expect("the transient failure fires once")),
-                    _ => Ok("opened"),
-                };
-                std::future::ready(next)
-            })
-            .await;
+            let outcome =
+                wait_through_update_restart(OpenWait::ThroughUpdateRestart, 5_000, 1, || {
+                    attempts += 1;
+                    let next = match attempts {
+                        1 => Err(preparing_rejection()),
+                        2 => Err(failure.take().expect("the transient failure fires once")),
+                        _ => Ok("opened"),
+                    };
+                    std::future::ready(next)
+                })
+                .await;
             assert_eq!(attempts, 3, "{name}: two failures then the open");
             let (opened, waited) = outcome.expect("the wait retries through the window");
             assert_eq!(opened, "opened");
@@ -338,7 +418,7 @@ mod tests {
     #[tokio::test]
     async fn a_permanent_failure_after_arming_surfaces_unmasked() {
         let mut attempts = 0;
-        let error = wait_through_update_restart(true, 5_000, 1, || {
+        let error = wait_through_update_restart(OpenWait::ThroughUpdateRestart, 5_000, 1, || {
             attempts += 1;
             let next = if attempts == 1 {
                 preparing_rejection()
@@ -361,20 +441,21 @@ mod tests {
     #[tokio::test]
     async fn the_deadline_fails_a_wait_past_its_budget() {
         let mut attempts = 0;
-        let deadline_error = wait_through_update_restart(true, 60, 5, || {
-            attempts += 1;
-            let first_attempt = attempts == 1;
-            async move {
-                if first_attempt {
-                    Err::<&'static str, anyhow::Error>(preparing_rejection())
-                } else {
-                    // An attempt that never settles (the in-flight create).
-                    std::future::pending().await
+        let deadline_error =
+            wait_through_update_restart(OpenWait::ThroughUpdateRestart, 60, 5, || {
+                attempts += 1;
+                let first_attempt = attempts == 1;
+                async move {
+                    if first_attempt {
+                        Err::<&'static str, anyhow::Error>(preparing_rejection())
+                    } else {
+                        // An attempt that never settles (the in-flight create).
+                        std::future::pending().await
+                    }
                 }
-            }
-        })
-        .await
-        .unwrap_err();
+            })
+            .await
+            .unwrap_err();
         assert!(
             deadline_error
                 .to_string()
@@ -389,9 +470,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_disabled_route_runs_one_attempt() {
+    async fn the_launch_open_fails_at_once_on_a_refusal() {
         let mut attempts = 0;
-        let error = wait_through_update_restart(false, 5_000, 1, || {
+        let error = wait_through_update_restart(OpenWait::ThroughDaemonRestart, 5_000, 1, || {
             attempts += 1;
             std::future::ready(Err::<&'static str, anyhow::Error>(preparing_rejection()))
         })
@@ -402,6 +483,24 @@ mod tests {
             error.to_string(),
             "the daemon rejected the create request: Daemon is preparing an update restart"
         );
+    }
+
+    #[tokio::test]
+    async fn the_launch_open_retries_through_a_daemon_restart() {
+        let mut attempts = 0;
+        let outcome = wait_through_update_restart(OpenWait::ThroughDaemonRestart, 5_000, 1, || {
+            attempts += 1;
+            std::future::ready(match attempts {
+                1 => Err(anyhow!("the daemon connection closed").context("attaching session s1")),
+                2 => Err(anyhow!(
+                    "Failed to connect to the Prime Agent daemon. Socket: /s."
+                )),
+                _ => Ok("opened"),
+            })
+        })
+        .await;
+        assert_eq!(outcome.expect("the open lands"), ("opened", false));
+        assert_eq!(attempts, 3);
     }
 
     #[test]
