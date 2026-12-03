@@ -54,7 +54,8 @@ pub(crate) use prompt::PromptSubmitNote;
 pub(crate) use prompt::SubmitBehavior;
 #[cfg(test)]
 pub(crate) use recent_models::report_recent_model_used;
-use sessions_fork::{create_session, terminal_columns};
+pub(crate) use sessions_fork::NewSessionId;
+use sessions_fork::{create_session, terminal_columns, CreateTarget};
 use settings::PendingConfirm;
 pub(crate) use settings::ReloadNote;
 pub(crate) use share::{ShareNote, TracesUploadNote, UpdateNote};

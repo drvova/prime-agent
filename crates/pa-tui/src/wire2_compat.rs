@@ -198,7 +198,7 @@
 //!
 //! | command | wire2 | arguments, and the result |
 //! | --- | --- | --- |
-//! | `create` | call `session.create` (`pa_types::wire2::SessionCreate`) | `path` (the resumed `sessionPath`), `cwd`, `sessionDir`, `launchEnv`, `ephemeral` (`noSession`) and `options`: the create config's `provider`, `model`, `thinking`, `systemPrompt`, `appendSystemPrompt`, `skills`, `promptTemplates`, `autonomous`, `executionMode`, `apiKey`, `credential`, `profile` and `models`, its `telemetryDisabled` (or the command's), and `parent` (`parentSessionPath`, `rlmDepth`); `{session, path, cwd}` becomes the old `{activeSessionId, sessionId, sessionFile}` beside them |
+//! | `create` | call `session.create` (`pa_types::wire2::SessionCreate`) | `session` (the new session's client-chosen `sessionId`), `path` (the resumed `sessionPath`), `cwd`, `sessionDir`, `launchEnv`, `ephemeral` (`noSession`) and `options`: the create config's `provider`, `model`, `thinking`, `systemPrompt`, `appendSystemPrompt`, `skills`, `promptTemplates`, `autonomous`, `executionMode`, `apiKey`, `credential`, `profile` and `models`, its `telemetryDisabled` (or the command's), and `parent` (`parentSessionPath`, `rlmDepth`); `{session, path, cwd}` becomes the old `{activeSessionId, sessionId, sessionFile}` beside them |
 //! | `list` | query `sessions.list` | `open` (all but `all`) |
 //! | `kill` | call `session.stop` | `session`, `rlmCloseReason` |
 //! | `rename`, `set_session_name` | call `session.rename` | `session`, `name` |
@@ -1078,6 +1078,7 @@ pub(crate) fn outgoing(request_id: String, command: DaemonCommand) -> Result<Out
             config,
             telemetry_disabled,
             launch_env,
+            rest,
             ..
         } => {
             let config = config.clone().unwrap_or(Value::Null);
@@ -1105,6 +1106,10 @@ pub(crate) fn outgoing(request_id: String, command: DaemonCommand) -> Result<Out
                 );
             }
             let create = SessionCreate {
+                session: rest
+                    .get("sessionId")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
                 path: session_path.clone(),
                 cwd: text("cwd"),
                 ephemeral: *no_session == Some(true),
@@ -1112,7 +1117,6 @@ pub(crate) fn outgoing(request_id: String, command: DaemonCommand) -> Result<Out
                 name: name.clone(),
                 launch_env: launch_env.clone(),
                 options: Some(Value::Object(options)),
-                ..SessionCreate::default()
             };
             Ok(call(
                 request_id,

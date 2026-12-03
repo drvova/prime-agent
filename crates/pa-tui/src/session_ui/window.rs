@@ -757,6 +757,7 @@ mod tests {
         let mut session = SessionUi::open(
             client,
             &options,
+            &crate::session_ui::NewSessionId::fresh(),
             mpsc::unbounded_channel().0,
             mpsc::unbounded_channel().0,
             mpsc::unbounded_channel().0,

@@ -552,18 +552,39 @@ fn sorted_session_rows(mut sessions: Vec<Value>) -> Vec<Value> {
     sessions
 }
 
+/// The id a new session is created under, chosen by the client before its first create: a
+/// create sent again under it (the launch's open retried after the daemon died under it) opens
+/// that session (the one open, or the dead daemon's from its transcript) instead of making a
+/// second one. An ephemeral (`--no-session`) session keeps nothing to open again, so its create
+/// names no id and the daemon chooses one.
+#[derive(Debug, Clone)]
+pub(crate) struct NewSessionId(String);
+
+impl NewSessionId {
+    /// A fresh id, in the daemon's own id form (a v7 UUID).
+    pub(crate) fn fresh() -> Self {
+        Self(uuid::Uuid::now_v7().to_string())
+    }
+}
+
+/// Which session a `create` opens.
+pub(super) enum CreateTarget<'a> {
+    /// A new session, under the id the client chose for it.
+    New(&'a NewSessionId),
+    /// A saved session, by its transcript.
+    Resume(&'a std::path::Path),
+}
+
 /// Send a `create` command and return the new session's active id.
 pub(super) async fn create_session(
     client: &DaemonClient,
     options: &InteractiveOptions,
-    selection: Option<&SessionSelection>,
+    target: CreateTarget<'_>,
 ) -> Result<String> {
-    let session_path = match selection {
-        Some(SessionSelection::Resume(path)) => Some(path.to_string_lossy().to_string()),
-        Some(
-            SessionSelection::New | SessionSelection::NewChild { .. } | SessionSelection::Attach(_),
-        )
-        | None => None,
+    let (session_path, session_id) = match target {
+        CreateTarget::Resume(path) => (Some(path.to_string_lossy().to_string()), None),
+        CreateTarget::New(_) if options.no_session => (None, None),
+        CreateTarget::New(NewSessionId(id)) => (None, Some(id.clone())),
     };
     // The create consumes the path; a refusal needs it again for the
     // descriptive error.
@@ -595,7 +616,11 @@ pub(super) async fn create_session(
                 .then_some(DaemonSessionLifecycle::ClientOwned),
             env: None,
             launch_env,
-            rest: Map::default(),
+            // The id the new session is created under (`wire2_compat` sends it as the
+            // create's `session`).
+            rest: session_id.map_or_else(Map::default, |id| {
+                Map::from_iter([("sessionId".to_string(), Value::from(id))])
+            }),
         })
         .await
     {

@@ -310,7 +310,12 @@ below. A change that weakens one of them needs the same scrutiny as a change to 
   boot a session that was mid-turn is revived, its interrupted turn continued or settled by
   what the transcript shows was saved, a command its kernel left running is reaped and
   reported to the model, and an idle session with an armed scheduled job is woken when the
-  job is due. Attached clients reconnect on their own and show what happened.
+  job is due. Attached clients reconnect on their own and show what happened. A launch whose
+  session open the daemon's death cuts off opens it again once the restart owner has the daemon
+  back (pa-tui `update_restart_wait`: retried after a transport failure at the restart owner's
+  pace, within its give-up; a refusal still ends it at once), and every attempt to create a new
+  session names the id the client chose for it, so a retry opens the session an earlier attempt
+  made rather than a second one.
 - One session-event builder: the `session_event` payloads a daemon sends for a session's turns
   (wire forms, update routing, the `message_update` coalescer, the live `contextUsage`
   estimate, flush pacing) are built in `pa_core::session_engine::wire_events`, never copied into
