@@ -50,6 +50,7 @@ use serde_json::{json, Value};
 
 use super::engine::{Arity, Interrupter, KernelEngine, Reply, Shape, Stream};
 use super::{SessionEngine, SessionEnvironment};
+use crate::kernel::call_policy::{CallKind, NativeFamily};
 use crate::kernel::shared::{
     parse_sent_agent_message, BackgroundCellFact, CellWaitFact, HostRequestHandlers,
     HostRequestPayload, KernelBashCommands, KernelCommandFailure, KernelDiffDisplay,
@@ -938,7 +939,16 @@ impl Cells {
                             "session-info: a step budget is a whole number of steps, 0 for none"
                         )
                     })?;
-                    self.steps.set_limit(super::limits::step_limit(steps));
+                    let limit = super::limits::step_limit(steps);
+                    // Only a raise is asked: an untrusted turn may tighten
+                    // its own bound, never loosen it.
+                    if limit > self.steps.limit() {
+                        self.session.admission.admit(CallKind::Native {
+                            family: NativeFamily::CellBudget,
+                            name: "session-info step-budget",
+                        })?;
+                    }
+                    self.steps.set_limit(limit);
                     if let Some(observer) = &self.session.on_step_budget {
                         observer(StepBudgetFact::Changed);
                     }

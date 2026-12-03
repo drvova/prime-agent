@@ -155,6 +155,9 @@ pub(crate) fn native_class(family: NativeFamily) -> CallClass {
         | NativeFamily::Hypotheses
         | NativeFamily::Harness
         | NativeFamily::Rizin
-        | NativeFamily::Mcp => CallClass::Privileged,
+        | NativeFamily::Mcp
+        // A raised or removed step budget would let the turn compute without
+        // the bound that is there for it.
+        | NativeFamily::CellBudget => CallClass::Privileged,
     }
 }

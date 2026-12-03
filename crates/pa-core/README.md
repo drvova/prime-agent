@@ -245,7 +245,8 @@ computation it may take (about one procedure call or loop iteration each; waitin
 function takes none). Over it, the cell stops with an error that names the budget and how to raise
 it, keeping what it printed. The `kernelCellStepBudget` setting sets it (default 500 billion,
 several minutes of pure computation at the least; `0` none), and `(session-info "step-budget"
-[steps])` reads `{limit, used}` or changes it for the running cell and the session's later ones.
+[steps])` reads `{limit, used}` or changes it for the running cell and the session's later ones;
+a raise or removal asks the call policy (`NativeFamily::CellBudget`, owner-only on the runtime).
 The kernel's own sources and a skill's load run without it. Each stop and change is counted into
 `agent kernel step budget`. Non-goals: a per-cell allocation budget (Chez counts allocation for
 the whole process, not per thread).
