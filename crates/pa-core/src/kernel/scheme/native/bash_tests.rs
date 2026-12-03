@@ -251,6 +251,59 @@ async fn a_background_job_is_tailed_polled_waited_and_listed(shell) {
 }
 
 on_each_shell! {
+/// While a cell waits for its command, its call's stream carries the
+/// command's newest output, and then the wait's end before anything the cell
+/// prints after it.
+async fn a_waited_commands_output_streams_while_it_runs(shell) {
+    let dir = tempfile::tempdir().unwrap();
+    let gate = pipe_in(dir.path(), "gate");
+    let (_provisioner, kernel) = kernel_in(shell, HostRequestHandlers::new(), dir.path()).await;
+    let (sent, mut pieces) = unbounded_channel();
+    let on_stream = move |text: &str, stream: &'static str| {
+        // A test that has ended no longer listens.
+        let _ = sent.send((text.to_string(), stream));
+    };
+    let cell = kernel.execute(
+        "(displayln (hash-ref (bash \"echo first; read -r line < gate; echo second\") 'output))",
+        KernelExecuteOptions {
+            signal: None,
+            timeout_ms: Some(STEP.as_millis() as u64),
+            on_stream: Some(&on_stream),
+            on_late_sent_agent_message: None,
+            tool_call_id: None,
+        },
+    );
+    let mut seen = Vec::new();
+    let drive = async {
+        // The gate opens only once the running command's output was shown.
+        while let Some(piece) = pieces.recv().await {
+            let shown = piece == ("first".to_string(), "command");
+            seen.push(piece);
+            if shown {
+                break;
+            }
+        }
+        write(&gate, "go\n").await;
+    };
+    let (result, ()) = tokio::time::timeout(STEP, async { tokio::join!(cell, drive) })
+        .await
+        .unwrap();
+    result.unwrap();
+    drop(on_stream);
+    while let Some(piece) = pieces.recv().await {
+        seen.push(piece);
+    }
+    assert_eq!(
+        seen[seen.len() - 2..],
+        [
+            (String::new(), "command-ended"),
+            ("first\nsecond\n\n".to_string(), "stdout"),
+        ]
+    );
+}
+}
+
+on_each_shell! {
 /// The keyword form of the job above: the same job.
 async fn a_background_job_started_by_keyword_is_tailed_polled_waited_and_listed(shell) {
     let dir = tempfile::tempdir().unwrap();

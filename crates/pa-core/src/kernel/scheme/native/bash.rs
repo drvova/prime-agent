@@ -55,6 +55,10 @@
 //!
 //! A job argument is a job id or any hash `bash` returns.
 //!
+//! While a cell waits for a command, the cell's call stream carries the
+//! command's newest output for its card (`CellHandle::show_command_output`);
+//! it never reaches the cell's result or the model.
+//!
 //! A command the call waits for is owned by its cell while the wait lasts:
 //! a cell that is aborted or times out kills it. A background job, a
 //! snapshot's job, and a persistent shell are not: they outlive their cell.
@@ -166,6 +170,13 @@ const KILL_WAIT: Duration = Duration::from_secs(2);
 /// How much of its newest output a snapshot or a notice carries.
 const TAIL_LINES: usize = 20;
 const TAIL_CHARS: usize = 2000;
+/// How long a cell's wait for a command lasts before its card shows the
+/// command's newest output, and how often that output is shown again while
+/// the command writes more.
+const LIVE_FIRST: Duration = Duration::from_millis(300);
+const LIVE_INTERVAL: Duration = Duration::from_millis(250);
+/// The newest bytes of a command's output its card is shown from.
+const LIVE_BYTES: usize = 8 * 1024;
 /// How much of a command a notice or a display record carries.
 const COMMAND_CAP: usize = 1000;
 /// The most bytes one reply to the user's look at the commands may take on
@@ -770,22 +781,51 @@ fn wait(
     ownership: Ownership,
 ) -> anyhow::Result<Value> {
     // Outside a cell nothing stops the wait but its own ends.
-    let cell = cell::current().map_or_else(AbortSignal::new, |cell| cell.signal());
+    let running_cell = cell::current();
+    let cell = running_cell
+        .as_ref()
+        .map_or_else(AbortSignal::new, cell::CellHandle::signal);
     let after = |delay: Option<Duration>| async move {
         match delay {
             Some(delay) => tokio::time::sleep(delay).await,
             None => std::future::pending().await,
         }
     };
+    // The cell's card shows the command's newest output while the wait
+    // lasts: first after [`LIVE_FIRST`] (a quick command shows nothing), then
+    // whenever it has written more, at most every [`LIVE_INTERVAL`]. A
+    // persistent shell's output is in its file, read only on request.
+    let live = running_cell.filter(|_| job.lasting.is_none());
+    let mut shown: Option<Option<Instant>> = None;
     let end = session.runtime.block_on(async {
-        tokio::select! {
-            biased;
-            () = cell.cancelled() => End::CellStopped,
-            () = job.until(|job| lock(&job.state).finished.is_some()) => End::Finished,
-            () = after(limit) => End::TimedOut,
-            () = after(window) => End::Yielded,
+        let finished = job.until(|job| lock(&job.state).finished.is_some());
+        let (limit, window) = (after(limit), after(window));
+        tokio::pin!(finished, limit, window);
+        let mut feed =
+            tokio::time::interval_at(tokio::time::Instant::now() + LIVE_FIRST, LIVE_INTERVAL);
+        feed.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                biased;
+                () = cell.cancelled() => break End::CellStopped,
+                () = &mut finished => break End::Finished,
+                () = &mut limit => break End::TimedOut,
+                () = &mut window => break End::Yielded,
+                _ = feed.tick(), if live.is_some() => {
+                    let (newest, wrote) = job.newest(LIVE_BYTES);
+                    if shown != Some(wrote) {
+                        shown = Some(wrote);
+                        if let Some(live) = &live {
+                            live.show_command_output(Some(output_tail(&newest).0));
+                        }
+                    }
+                }
+            }
         }
     });
+    if let (Some(live), Some(_)) = (&live, shown) {
+        live.show_command_output(None);
+    }
     match (end, ownership) {
         (End::Yielded, ownership) => {
             // Handed to the background: no call waits for it any more.

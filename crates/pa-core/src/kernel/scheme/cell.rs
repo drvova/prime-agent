@@ -58,6 +58,7 @@ use crate::kernel::shared::{
 };
 use crate::tools::kernel_cell::{
     ExecuteResult, ExecuteStatus, KernelAttachment, KernelErrorInfo, KernelExecuteOptions,
+    COMMAND_ENDED_STREAM, COMMAND_STREAM,
 };
 use crate::tools::tool_definition::AbortSignal;
 
@@ -193,7 +194,7 @@ struct Cell {
     signal: AbortSignal,
     session: Arc<SessionEnvironment>,
     /// What the cell prints, for the call's stream, in pieces of whole characters.
-    stream: tokio::sync::mpsc::UnboundedSender<(Stream, String)>,
+    stream: tokio::sync::mpsc::UnboundedSender<Piece>,
     state: Mutex<CellState>,
     /// Set when the cell was reported as not leaving the engine
     /// ([`StuckCellSink`]): its session's end does not wait for it.
@@ -219,6 +220,17 @@ struct Hold {
     bound: Option<Instant>,
     /// What the waits that ended took.
     total: Duration,
+}
+
+/// One piece of a running cell's call stream.
+enum Piece {
+    /// What the cell printed to one port.
+    Printed(Stream, String),
+    /// The newest output of the command the cell is waiting for, which
+    /// replaces the one before (`Some`, empty while it has printed nothing),
+    /// or the end of that wait (`None`). Display only: it never reaches the
+    /// cell's result.
+    Command(Option<String>),
 }
 
 /// What a cell printed to one port while its call waited.
@@ -309,6 +321,23 @@ impl CellHandle {
     /// The settings of the session the cell belongs to.
     pub(crate) fn session(&self) -> &SessionEnvironment {
         &self.0.session
+    }
+
+    /// Show the newest output of the command the cell is waiting for on its
+    /// call's stream (`Some`), or that the wait ended (`None`). Nothing is
+    /// shown once the call has returned: a cell in the background has no
+    /// card that updates.
+    pub(crate) fn show_command_output(&self, tail: Option<String>) {
+        let settled = self
+            .0
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .settled;
+        if !settled {
+            // No one listens once the call has returned.
+            let _ = self.0.stream.send(Piece::Command(tail));
+        }
     }
 
     /// Put `record` on the cell's result card. After the cell's call
@@ -584,7 +613,7 @@ impl Cells {
                     let text = String::from_utf8_lossy(&printed.unstreamed[..whole]).into_owned();
                     printed.unstreamed.drain(..whole);
                     // No one listens once the call has returned.
-                    let _ = cell.0.stream.send((stream, text));
+                    let _ = cell.0.stream.send(Piece::Printed(stream, text));
                 }
             }
         }
@@ -1303,15 +1332,19 @@ pub(super) async fn execute(
         session.kernel.run(on_cell_thread).unwrap_or_else(Err)
     });
 
-    let report = |(stream, text): (Stream, String)| {
+    let report = |piece: Piece| {
         if let Some(on_stream) = on_stream {
-            on_stream(
-                &text,
-                match stream {
-                    Stream::Output => "stdout",
-                    Stream::Errors => "stderr",
-                },
-            );
+            match piece {
+                Piece::Printed(stream, text) => on_stream(
+                    &text,
+                    match stream {
+                        Stream::Output => "stdout",
+                        Stream::Errors => "stderr",
+                    },
+                ),
+                Piece::Command(Some(tail)) => on_stream(&tail, COMMAND_STREAM),
+                Piece::Command(None) => on_stream("", COMMAND_ENDED_STREAM),
+            }
         }
     };
     // An aborted tool call's future may be dropped instead of polled again:
@@ -1321,7 +1354,7 @@ pub(super) async fn execute(
         cell: Some(cell.clone()),
     };
     // Printed but not yet reported, and when the last report went out.
-    let mut unsent: Vec<(Stream, String)> = Vec::new();
+    let mut unsent: Vec<Piece> = Vec::new();
     let mut reported: Option<tokio::time::Instant> = None;
     // The window's first end has passed: from then on it ends when the
     // cell's waits inside the turn let it.
@@ -1334,9 +1367,17 @@ pub(super) async fn execute(
         };
         tokio::select! {
             joined = &mut thread => break Waited::Ended(joined),
-            Some((stream, text)) = streamed.recv() => match unsent.last_mut() {
-                Some((last, held)) if *last == stream => held.push_str(&text),
-                Some(_) | None => unsent.push((stream, text)),
+            Some(piece) = streamed.recv() => match (unsent.last_mut(), piece) {
+                (Some(Piece::Printed(last, held)), Piece::Printed(stream, text))
+                    if *last == stream =>
+                {
+                    held.push_str(&text);
+                }
+                // A command's newer output replaces what was not yet sent.
+                (Some(Piece::Command(held)), Piece::Command(newer)) => *held = newer,
+                (Some(Piece::Printed(..) | Piece::Command(_)) | None, piece) => {
+                    unsent.push(piece);
+                }
             },
             () = async {
                 match due {
