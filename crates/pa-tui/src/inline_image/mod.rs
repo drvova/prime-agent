@@ -24,6 +24,7 @@ mod palette;
 mod raster;
 pub(crate) mod reports;
 mod store;
+pub(crate) mod tern;
 
 use std::sync::Arc;
 

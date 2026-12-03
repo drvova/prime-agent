@@ -163,6 +163,42 @@ pub fn reported_cell_pixels() -> Option<(u16, u16)> {
     }
 }
 
+/// Prime Agent patch: the longest APC or OSC input string the unix event parser holds while it
+/// waits for the terminator; a longer one is dropped unrecorded.
+#[cfg_attr(not(unix), allow(dead_code))]
+pub(crate) const STRING_REPORT_MAX: usize = 1 << 20;
+/// How many recorded strings wait for `take_string_reports` (the oldest leaves first).
+const STRING_REPORTS_KEPT: usize = 16;
+
+/// Prime Agent patch: the APC and OSC strings the unix event parser read from the terminal, in
+/// arrival order, each whole (`ESC _ ... ESC \`, `ESC ] ... BEL`).
+static STRING_REPORTS: std::sync::Mutex<std::collections::VecDeque<Vec<u8>>> =
+    std::sync::Mutex::new(std::collections::VecDeque::new());
+
+/// Record one complete APC or OSC string (the unix event parser calls this).
+#[cfg_attr(not(unix), allow(dead_code))]
+pub(crate) fn record_string_report(bytes: &[u8]) {
+    let mut reports = STRING_REPORTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if reports.len() == STRING_REPORTS_KEPT {
+        reports.pop_front();
+    }
+    reports.push_back(bytes.to_vec());
+}
+
+/// Prime Agent patch: take the APC and OSC strings the terminal sent since the last call, in
+/// arrival order (each whole, introducer and terminator included). Upstream parsed them as
+/// Alt+key and typed text; the patched unix parser records them instead and reports no event.
+/// The Windows console never reports through this parser, so it is always empty there.
+pub fn take_string_reports() -> Vec<Vec<u8>> {
+    STRING_REPORTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .drain(..)
+        .collect()
+}
+
 /// Tells whether the raw mode is enabled.
 ///
 /// Please have a look at the [raw mode](./index.html#raw-mode) section.

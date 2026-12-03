@@ -172,6 +172,12 @@ pub(crate) fn register(key: u64, data: &str, dimensions: ImageDimensions) {
     }
 }
 
+/// The payload (base64) held under `key` (`None` once it left the store): the Tern viewer's
+/// blob is prepared from it on that viewer's own worker.
+pub(crate) fn source(key: u64) -> Option<Arc<str>> {
+    store().sources.get(&key).map(|source| source.data.clone())
+}
+
 /// The pixel size of the image held under `key` (`None` once it left the store).
 pub(crate) fn dimensions(key: u64) -> Option<ImageDimensions> {
     store().sources.get(&key).map(|source| source.dimensions)

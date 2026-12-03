@@ -8,7 +8,7 @@
 //! Unix tty a terminal or harness that advertises nothing is never asked, and no startup or
 //! first-paint path writes it anywhere. Until an answer arrives the image keeps its
 //! half-blocks; a recorded answer wakes a repaint, which switches it. The frame paint writes a queued query after its own
-//! bytes ([`take_pending_query`]); the answers arrive on the input path, never awaited:
+//! bytes ([`take_pending_queries`]); the answers arrive on the input path, never awaited:
 //! - on a Unix tty the vendored crossterm parser records them as it reads
 //!   (`crossterm::terminal::reported_sixel_graphics` / `reported_cell_pixels`);
 //! - a reply the reader split, and every reply on the Windows console (which relays a VT reply
@@ -16,10 +16,16 @@
 //!   [`note_reply`].
 //!
 //! The paint path reads the recorded answers with atomic loads.
+//!
+//! In Tern ([`super::detect::tsp_candidate`]) the same lazy decision queues the Tern Surface
+//! Protocol's `hello` query and its DA1 sentinel ([`super::tern::HELLO_QUERY`]), written ahead
+//! of the cell query; its answer (`ESC _ tsp;r;...`, or `ESC ] 877 ; tsp;r;...` through a
+//! Windows `ConPTY`) is a [`Reply::Tsp`], recorded for the image viewer and never input.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
 
 use super::detect::{select_protocol, CellReports, ImageProtocol, Platform, TerminalHints};
+use super::tern;
 
 /// The cell pixel size query (`CSI 16 t`). On a Unix tty the keyboard probe already asks for
 /// DA1 (`enhanced_keys`).
@@ -36,10 +42,15 @@ pub(crate) enum Reply {
     DeviceAttributes { sixel: bool },
     /// The character cell size in pixels (`CSI 6 ; <height> ; <width> t`).
     CellPixels { width: u16, height: u16 },
+    /// A Tern Surface Protocol message (the hello reply, or anything else Tern sends).
+    Tsp(tern::Message),
 }
 
 /// Parse one complete escape sequence as a capability reply (`None` for anything else).
 pub(crate) fn parse_reply(bytes: &[u8]) -> Option<Reply> {
+    if let Some(message) = tern::parse_message(bytes) {
+        return Some(Reply::Tsp(message));
+    }
     let body = std::str::from_utf8(bytes.strip_prefix(b"\x1b[")?).ok()?;
     if let Some(attributes) = body
         .strip_prefix('?')
@@ -67,6 +78,10 @@ static DA1_SIXEL: AtomicU8 = AtomicU8::new(0);
 static CELL_PIXELS: AtomicU32 = AtomicU32::new(0);
 /// The capability query went out (once per process).
 static QUERIED: AtomicBool = AtomicBool::new(false);
+/// The Tern hello query was decided (once per process).
+static TSP_QUERIED: AtomicBool = AtomicBool::new(false);
+/// The Tern hello query waits for the frame paint.
+static TSP_PENDING: AtomicBool = AtomicBool::new(false);
 
 /// Record `bytes` when they are a capability reply; returns whether they were one.
 pub(crate) fn note_reply(bytes: &[u8]) -> bool {
@@ -85,6 +100,13 @@ pub(crate) fn note_reply(bytes: &[u8]) -> bool {
             super::store::wake();
             true
         }
+        Some(Reply::Tsp(tern::Message::Hello(hello))) => {
+            tern::record_hello(hello);
+            // An open viewer may now draw through Tern: repaint it.
+            super::store::wake();
+            true
+        }
+        Some(Reply::Tsp(tern::Message::Other)) => true,
         None => false,
     }
 }
@@ -143,18 +165,21 @@ pub(crate) fn query_needed(
 static PENDING: AtomicU8 = AtomicU8::new(0);
 
 /// Decide the query for an inline image about to render (the live frame calls this): queued
-/// once per process, when [`query_needed`] asks for one.
+/// once per process, when [`query_needed`] asks for one, and the Tern hello once where
+/// [`super::detect::tsp_candidate`] holds.
 pub(crate) fn request_query() {
+    if TSP_QUERIED.load(Ordering::Relaxed) && QUERIED.load(Ordering::Relaxed) {
+        return;
+    }
+    let hints = super::detect::process_hints();
+    if !TSP_QUERIED.swap(true, Ordering::SeqCst) && super::detect::tsp_candidate(&hints) {
+        TSP_PENDING.store(true, Ordering::SeqCst);
+    }
     if QUERIED.load(Ordering::Relaxed) {
         return;
     }
     let reports = super::live_cell_reports();
-    let needed = query_needed(
-        &super::detect::process_hints(),
-        super::detect::PLATFORM,
-        sixel_attribute(),
-        reports,
-    );
+    let needed = query_needed(&hints, super::detect::PLATFORM, sixel_attribute(), reports);
     if let Some(query) = needed {
         if !QUERIED.swap(true, Ordering::SeqCst) {
             PENDING.store(
@@ -165,19 +190,23 @@ pub(crate) fn request_query() {
     }
 }
 
-/// The queued query's bytes for the frame paint to write (taken once), and only while raw mode
-/// holds: a cooked tty would echo the answer onto the screen.
-pub(crate) fn take_pending_query() -> Option<&'static [u8]> {
-    if PENDING.load(Ordering::Relaxed) == 0
-        || !crossterm::terminal::is_raw_mode_enabled().unwrap_or(false)
-    {
-        return None;
+/// The queued queries' bytes for the frame paint to write (each taken once; the Tern hello
+/// first), and only while raw mode holds: a cooked tty would echo the answers onto the screen.
+pub(crate) fn take_pending_queries() -> Vec<&'static [u8]> {
+    let queued = PENDING.load(Ordering::Relaxed) != 0 || TSP_PENDING.load(Ordering::Relaxed);
+    if !queued || !crossterm::terminal::is_raw_mode_enabled().unwrap_or(false) {
+        return Vec::new();
+    }
+    let mut queries = Vec::with_capacity(2);
+    if TSP_PENDING.swap(false, Ordering::SeqCst) {
+        queries.push(tern::HELLO_QUERY);
     }
     match PENDING.swap(0, Ordering::SeqCst) {
-        1 => Some(CELL_QUERY),
-        2 => Some(CELL_AND_DA1_QUERY),
-        _ => None,
+        1 => queries.push(CELL_QUERY),
+        2 => queries.push(CELL_AND_DA1_QUERY),
+        _ => {}
     }
+    queries
 }
 
 #[cfg(test)]

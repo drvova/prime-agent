@@ -772,6 +772,9 @@ pub struct InlineImageCounts {
     pub half_block: u64,
     /// Full-screen image viewer opens (a click on an inline image).
     pub viewer_opened: u64,
+    /// Distinct images the viewer showed through Tern's own surface (Tern draws no cell
+    /// graphics protocol: its transcript images count as half-blocks).
+    pub tern: u64,
     /// Distinct images whose transcript preview was zoomed onto its content (a uniform border
     /// trimmed).
     pub cropped: u64,

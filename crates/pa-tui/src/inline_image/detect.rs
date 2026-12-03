@@ -28,6 +28,9 @@
 //!   console over as the default terminal, which sets no `WT_SESSION`; `WezTerm`'s bundled
 //!   pseudoconsole) lists sixel when the terminal draws it. DA1 is asked when the first image
 //!   is about to render.
+//! - Tern (`TERM_PROGRAM=tern`) implements no cell graphics protocol: its transcript images are
+//!   the half-blocks. Its own Tern Surface Protocol draws the full-screen viewer's picture
+//!   instead, once the terminal confirmed it ([`tsp_candidate`], [`super::tern`]).
 
 use std::sync::OnceLock;
 
@@ -94,8 +97,9 @@ pub(crate) struct TerminalHints<'a> {
     pub(crate) zellij: Option<&'a str>,
 }
 
-/// The environment variable that pins the protocol: `kitty`, `iterm2`, `sixel`, or
-/// `halfblock` (an unknown value pins the half-blocks).
+/// The environment variable that pins the protocol: `kitty`, `iterm2`, `sixel`, `halfblock`,
+/// or `tern` (the half-blocks, with the Tern viewer asked for where the environment does not
+/// name Tern, as over ssh); an unknown value pins the half-blocks.
 pub(crate) const OVERRIDE_VAR: &str = "PRIME_AGENT_IMAGE_PROTOCOL";
 
 /// Choose the protocol for one terminal. `da1_sixel` is the DA1 reply's sixel attribute
@@ -110,6 +114,8 @@ pub(crate) fn select_protocol(
             "kitty" => ImageProtocol::Kitty,
             "iterm2" | "iterm" => ImageProtocol::Iterm2,
             "sixel" => ImageProtocol::Sixel,
+            // `tern` too: Tern draws no picture over cells, its viewer is a surface of its own
+            // (`tsp_candidate`).
             _ => ImageProtocol::HalfBlock,
         };
     }
@@ -171,6 +177,29 @@ pub(crate) fn select_protocol(
         return ImageProtocol::Sixel;
     }
     ImageProtocol::HalfBlock
+}
+
+/// Whether the Tern Surface Protocol can reach the terminal, so the capability query asks for
+/// it: the environment names Tern (`TERM_PROGRAM=tern`), or the override asks for `tern` (an
+/// ssh hop does not pass the environment on), and no multiplexer sits between (screen and
+/// zellij swallow APC strings; tmux turns them into pane titles unless Tern drives it). Any
+/// other override keeps the half-block viewer. The terminal's answer still decides.
+pub(crate) fn tsp_candidate(hints: &TerminalHints<'_>) -> bool {
+    let term = hints.term.unwrap_or_default().to_ascii_lowercase();
+    if hints.tmux.is_some()
+        || hints.sty.is_some()
+        || hints.zellij.is_some()
+        || term.starts_with("tmux")
+        || term.starts_with("screen")
+    {
+        return false;
+    }
+    match hints.override_protocol {
+        Some(name) => name.trim().eq_ignore_ascii_case("tern"),
+        None => hints
+            .term_program
+            .is_some_and(|program| program.eq_ignore_ascii_case("tern")),
+    }
 }
 
 /// The cell pixel sizes the terminal reported, per source (each `(width, height)`, `None` when
@@ -496,6 +525,69 @@ mod tests {
                 ImageProtocol::Sixel,
                 ImageProtocol::HalfBlock,
                 ImageProtocol::HalfBlock,
+            ]
+        );
+    }
+
+    #[test]
+    fn only_tern_outside_a_multiplexer_or_the_tern_override_asks_for_the_surface_protocol() {
+        let tern = TerminalHints {
+            term_program: Some("tern"),
+            term: Some("xterm-256color"),
+            ..TerminalHints::default()
+        };
+        let cases = [
+            ("tern", tern),
+            (
+                "tern inside tmux",
+                TerminalHints {
+                    tmux: Some("/tmp/tmux-0/default,1,0"),
+                    term: Some("tmux-256color"),
+                    ..tern
+                },
+            ),
+            (
+                "tern inside zellij",
+                TerminalHints {
+                    zellij: Some("0"),
+                    ..tern
+                },
+            ),
+            (
+                "tern with the half-blocks pinned",
+                TerminalHints {
+                    override_protocol: Some("halfblock"),
+                    ..tern
+                },
+            ),
+            (
+                "ssh from tern, override",
+                TerminalHints {
+                    override_protocol: Some("Tern"),
+                    ..TerminalHints::default()
+                },
+            ),
+            (
+                "windows terminal",
+                TerminalHints {
+                    wt_session: Some("5b1e"),
+                    ..TerminalHints::default()
+                },
+            ),
+        ];
+        assert_eq!(
+            cases.map(|(name, hints)| (name, tsp_candidate(&hints), pick(hints))),
+            [
+                ("tern", true, ImageProtocol::HalfBlock),
+                ("tern inside tmux", false, ImageProtocol::HalfBlock),
+                ("tern inside zellij", false, ImageProtocol::HalfBlock),
+                (
+                    "tern with the half-blocks pinned",
+                    false,
+                    ImageProtocol::HalfBlock
+                ),
+                ("ssh from tern, override", true, ImageProtocol::HalfBlock),
+                ("windows terminal", false, ImageProtocol::Sixel),
             ]
         );
     }

@@ -1276,8 +1276,9 @@ const TUI_REWINDS_USED: EventRule = EventRule {
 /// One interactive run showed inline transcript images (v2), emitted at the run's exit when
 /// any image was shown: the distinct images drawn per protocol, the protocol the terminal
 /// resolved to, how many times an image was opened full-screen with a click, and how many
-/// images' previews were zoomed onto their content past a uniform border. Standalone because `tui exit` sits at the backend's 128-key cap. Counts only,
-/// never image content, dimensions, or a path.
+/// distinct images that viewer showed through Tern's own surface, and how many images' previews
+/// were zoomed onto their content past a uniform border. Standalone because `tui exit` sits at
+/// the backend's 128-key cap. Counts only, never image content, dimensions, or a path.
 const TUI_INLINE_IMAGES_RENDERED: EventRule = EventRule {
     name: "tui inline images rendered",
     since: 2,
@@ -1294,6 +1295,7 @@ const TUI_INLINE_IMAGES_RENDERED: EventRule = EventRule {
         ("sixel_count", required(count())),
         ("half_block_count", required(count())),
         ("viewer_opened_count", optional(count())),
+        ("tern_count", optional(count())),
         ("cropped_count", optional(count())),
     ],
 };
