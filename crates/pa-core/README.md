@@ -287,6 +287,14 @@ folded into `agent repl rizin`. Non-goals: wrapping rizin's command set (the mod
 commands; `prompts/capabilities/rizin.md` maps them), the `rz-*` side programs (they run through
 `bash`), installing rizin, and interrupting a command on Windows (it is killed there).
 
+miniKanren in the kernel (`kernel::scheme::logic`, `session_engine::logic_usage`): relational
+search in pure Scheme (`logic/kanren.scm`), compiled into every spare as a layout step. Its forms
+are functions behind their call contracts, not macros: `mk-fresh` and `mk-run`/`mk-run*` take a
+lambda whose parameters are the logic variables, and `mk-conde` takes its clauses as one list. A
+search is ordinary Scheme in its cell, stopped with it. Each run reports `logic.used` (its start,
+then its answer count), folded into `agent kernel logic`. Non-goals: miniKanren's macro syntax,
+arithmetic or finite-domain constraints beyond `mk-=/=`, and tabling.
+
 Error enrichment (`kernel::error_context`): a user cell that raised, or a `bash()` command a cell
 awaited that exited non-zero (the kernel's `command-failure` display), gets an `[error context]`
 block appended to its result: the source lines (±3) around each error location the output names,
