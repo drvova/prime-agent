@@ -216,7 +216,7 @@ impl ImageOverlay {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::inline_image::store::RenderKey;
+    use crate::inline_image::store::{Framing, RenderKey};
     use crate::inline_image::ImageGeometry;
     use ratatui::backend::CrosstermBackend;
 
@@ -224,6 +224,7 @@ mod tests {
         RenderKey {
             image: 7,
             geometry: ImageGeometry { cols: 2, rows: 2 },
+            framing: Framing::Cropped,
             protocol,
             cell: (10, 20),
         }
@@ -243,6 +244,7 @@ mod tests {
             rendered: Arc::new(Rendered {
                 cells: Vec::new(),
                 payload: Some(payload),
+                cropped: false,
             }),
         }
     }

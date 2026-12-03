@@ -146,3 +146,44 @@ fn the_exit_flush_never_waits_and_never_leaks_a_sentinel() {
         .flatten()
         .all(|span| !span.content.contains('\x1b')));
 }
+
+#[test]
+fn the_transcript_preview_zooms_onto_the_content_while_the_viewer_shows_the_whole_image() {
+    // A small red-green block in the middle of a 128 x 64 dark canvas (a window screenshot on
+    // a large desktop).
+    let content = (56, 24, 16, 16);
+    let canvas = raster::tests::canvas_region(content, (0, 0, 128, 64));
+    let payload = base64::engine::general_purpose::STANDARD
+        .encode(raster::encode_png(&canvas).expect("encode"));
+    // The box still comes from the header alone: 128 px is 16 native columns, 4 rows at the
+    // image's aspect, for the preview and the viewer alike.
+    let geometry = ImageGeometry { cols: 16, rows: 4 };
+    let mut preview = image_rows(&payload, "image/png", 60, Style::default());
+    let mut viewer = viewer_rows(store::image_key(&payload), geometry, Style::default());
+    resolve_rows(
+        &mut preview.clone(),
+        ImageProtocol::HalfBlock,
+        OnMiss::Render,
+    );
+    resolve_rows(
+        &mut viewer.clone(),
+        ImageProtocol::HalfBlock,
+        OnMiss::Render,
+    );
+    store::wait_idle();
+    resolve_rows(&mut preview, ImageProtocol::HalfBlock, OnMiss::Render);
+    resolve_rows(&mut viewer, ImageProtocol::HalfBlock, OnMiss::Render);
+    // The preview fills its cells with the block plus a margin, grown to the box's 2:1 aspect:
+    // the 40 x 20 region at (44, 22). The viewer keeps the whole canvas.
+    assert_eq!(
+        (preview, viewer),
+        (
+            raster::half_block_rows(
+                &raster::tests::canvas_region(content, (44, 22, 40, 20)),
+                16,
+                4
+            ),
+            raster::half_block_rows(&canvas, 16, 4),
+        )
+    );
+}

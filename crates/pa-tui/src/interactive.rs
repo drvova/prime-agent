@@ -772,6 +772,9 @@ pub struct InlineImageCounts {
     pub half_block: u64,
     /// Full-screen image viewer opens (a click on an inline image).
     pub viewer_opened: u64,
+    /// Distinct images whose transcript preview was zoomed onto its content (a uniform border
+    /// trimmed).
+    pub cropped: u64,
 }
 
 /// One closed transcript search (`tui transcript search`), as
