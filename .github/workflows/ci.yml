@@ -612,7 +612,9 @@ jobs:
     name: chez kernel (${{ matrix.target }}${{ matrix.crt-static && ', +crt-static' || '' }})
     needs: [trust, changes]
     if: needs.trust.result == 'success' && needs.trust.outputs.allowed == 'true' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && (needs.changes.outputs.crates == '' || contains(format(',{0},', needs.changes.outputs.crates), ',pa-core,'))
-    runs-on: ${{ matrix.runs-on }}
+    # Mapped here, not with `include`: an `include` entry that matches no combination (the macOS
+    # one on a push, whose matrix has no macOS leg) is added as a leg of its own, with no target.
+    runs-on: ${{ matrix.os == 'linux' && 'ubuntu-24.04-arm' || matrix.os == 'macos' && 'macos-15' || 'windows-2022' }}
     timeout-minutes: 90
     strategy:
       # Each target's result is its own signal.
@@ -636,10 +638,6 @@ jobs:
           - { os: windows, target: aarch64-unknown-linux-gnu }
           - { os: windows, target: aarch64-apple-darwin }
           - { os: windows, target: x86_64-apple-darwin }
-        include:
-          - { os: linux, runs-on: ubuntu-24.04-arm }
-          - { os: macos, runs-on: macos-15 }
-          - { os: windows, runs-on: windows-2022 }
     defaults:
       run:
         shell: bash
