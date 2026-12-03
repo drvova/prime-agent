@@ -356,7 +356,7 @@ proptest! {
     /// A card does not move when its cell settles on what it was already
     /// showing: streaming a cell's output and then ending with that output
     /// keeps the title's label and preview and the row count. (From 30
-    /// columns: narrower, the `waiting for output...` and `no output`
+    /// columns: narrower, the `running · no output yet` and `no output`
     /// placeholders of a silent cell wrap to different heights.)
     #[test]
     fn a_card_keeps_its_shape_when_its_cell_settles(

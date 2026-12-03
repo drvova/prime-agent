@@ -266,6 +266,22 @@ impl BoundedBuffer {
         ))
     }
 
+    /// The newest `bytes` of what is held, as text, with no mark for what is
+    /// left out: a running command's tail as a card shows it.
+    fn newest(&self, bytes: usize) -> String {
+        let from_tail = bytes.min(self.tail.len());
+        let from_head = (bytes - from_tail).min(self.head.len());
+        let mut newest = self.head[self.head.len() - from_head..].to_vec();
+        newest.extend(self.tail.iter().skip(self.tail.len() - from_tail));
+        // A character the cut split at the start is dropped, not shown as
+        // replacement characters.
+        let start = newest
+            .iter()
+            .position(|byte| (byte & 0xC0) != 0x80)
+            .unwrap_or(newest.len());
+        collapse_progress_frames(&String::from_utf8_lossy(&newest[start..]))
+    }
+
     /// Bytes held (what was dropped does not count).
     fn size(&self) -> usize {
         self.head.len() + self.tail.len()
@@ -544,6 +560,14 @@ impl Job {
             Some(lasting) => lasting.text(&self.id),
             None => Ok(lock(&self.capture).buffer.text()),
         }
+    }
+
+    /// The newest `bytes` of what the command has written so far, and when
+    /// it last wrote (`None` before it has written anything). A persistent
+    /// shell's output is in its file, which this does not read.
+    pub(super) fn newest(&self, bytes: usize) -> (String, Option<Instant>) {
+        let capture = lock(&self.capture);
+        (capture.buffer.newest(bytes), capture.last_output)
     }
 
     /// Let a held shell run its command.

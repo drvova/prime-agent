@@ -1,0 +1,1 @@
+- A running `eval` cell that waits on a `bash` command now shows the command's newest output on its card as it is written, and a cell that has printed nothing yet says `running · no output yet` with its elapsed time instead of `no output`.

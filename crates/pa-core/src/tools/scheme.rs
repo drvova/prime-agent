@@ -4,10 +4,11 @@
 
 use std::sync::Arc;
 
-use serde_json::json;
+use serde_json::{json, Value};
 
 use crate::tools::kernel_cell::{
     execute_kernel_cell, timeout_arg_ms, KernelToolOptions, CELL_TIMEOUT_MAX_S,
+    RUNNING_COMMAND_DETAIL,
 };
 use crate::tools::tool_definition::{
     ExecuteFn, ExecutionMode, OnUpdate, ToolContentBlock, ToolDefinition, ToolUpdate,
@@ -33,30 +34,46 @@ pub fn create_scheme_tool_definition(options: KernelToolOptions) -> ToolDefiniti
                     as crate::kernel::shared::LateSentAgentMessageCallback
             });
         // The kernel streams a cell's output piece by piece and a card shows
-        // only its latest update, so each update carries the output so far.
+        // only its latest update, so each update carries the output so far,
+        // and the newest output of the command the cell waits for while it
+        // waits (`runningCommand`).
         let on_update = on_update.map(|show| {
-            let printed = std::sync::Mutex::new(String::new());
+            let live = std::sync::Mutex::new((String::new(), Value::Null));
             Arc::new(move |update: ToolUpdate| {
-                let piece = update
+                let Some(details) = update
                     .details
                     .as_ref()
                     .filter(|details| details["status"] == json!("ok"))
-                    .and_then(|_| update.content.first())
-                    .and_then(ToolContentBlock::as_text);
-                let Some(piece) = piece else {
+                else {
                     return show(update);
                 };
-                let mut printed = printed
+                let mut live = live
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                printed.push_str(piece);
-                let excess = printed.chars().count().saturating_sub(LIVE_OUTPUT_CHARS);
-                if let Some((cut, _)) = printed.char_indices().nth(excess).filter(|_| excess > 0) {
-                    printed.drain(..cut);
+                let (printed, command) = &mut *live;
+                if let Some(running) = details.get(RUNNING_COMMAND_DETAIL) {
+                    *command = running.clone();
+                } else {
+                    let Some(piece) = update.content.first().and_then(ToolContentBlock::as_text)
+                    else {
+                        drop(live);
+                        return show(update);
+                    };
+                    printed.push_str(piece);
+                    let excess = printed.chars().count().saturating_sub(LIVE_OUTPUT_CHARS);
+                    if let Some((cut, _)) =
+                        printed.char_indices().nth(excess).filter(|_| excess > 0)
+                    {
+                        printed.drain(..cut);
+                    }
+                }
+                let mut details = json!({ "status": "ok" });
+                if !command.is_null() {
+                    details[RUNNING_COMMAND_DETAIL] = command.clone();
                 }
                 show(ToolUpdate {
                     content: vec![ToolContentBlock::text(printed.clone())],
-                    details: update.details,
+                    details: Some(details),
                 });
             }) as OnUpdate
         });

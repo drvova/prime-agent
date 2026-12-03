@@ -140,7 +140,23 @@ pub fn sent_agent_message_json(
     value
 }
 
+/// Streams a running cell's pieces: `(text, stream)`, where `stream` is
+/// `"stdout"` or `"stderr"` for what the cell printed (appended in order),
+/// [`COMMAND_STREAM`] for the newest output of the command the cell is
+/// waiting for, and [`COMMAND_ENDED_STREAM`] when that wait ends.
 pub type StreamFn<'a> = Option<&'a (dyn Fn(&str, &'static str) + Send + Sync)>;
+
+/// The stream of a running command's newest output, as a cell's `bash` call
+/// waits for it: each piece replaces the one before, and is empty while the
+/// command has printed nothing. Display only: never part of the result.
+pub const COMMAND_STREAM: &str = "command";
+/// The stream that says the cell's wait for its command ended: the command's
+/// output is no longer shown as running.
+pub const COMMAND_ENDED_STREAM: &str = "command-ended";
+
+/// The `details` field of a running cell's update that carries the newest
+/// output of the command it is waiting for.
+pub const RUNNING_COMMAND_DETAIL: &str = "runningCommand";
 
 pub type LateSentAgentMessageHandler =
     std::sync::Arc<dyn Fn(&str, crate::kernel::shared::KernelSentAgentMessage) + Send + Sync>;
@@ -314,12 +330,28 @@ pub async fn execute_kernel_cell(
         })
     };
 
-    // Stream cell output chunks as in-flight updates (TS onStream).
-    let stream_update = |chunk: &str, _stream: &'static str| {
+    // Stream cell output chunks as in-flight updates (TS onStream). A running
+    // command's newest output rides in the details, with no text: it is not
+    // something the cell printed.
+    let stream_update = |chunk: &str, stream: &'static str| {
         if let Some(on_update) = &on_update {
+            let (content, details) = match stream {
+                COMMAND_STREAM => (
+                    Vec::new(),
+                    json!({ "status": "ok", RUNNING_COMMAND_DETAIL: { "output": chunk } }),
+                ),
+                COMMAND_ENDED_STREAM => (
+                    Vec::new(),
+                    json!({ "status": "ok", RUNNING_COMMAND_DETAIL: null }),
+                ),
+                _ => (
+                    vec![ToolContentBlock::text(chunk.to_string())],
+                    json!({ "status": "ok" }),
+                ),
+            };
             on_update(ToolUpdate {
-                content: vec![ToolContentBlock::text(chunk.to_string())],
-                details: Some(json!({ "status": "ok" })),
+                content,
+                details: Some(details),
             });
         }
     };

@@ -389,14 +389,61 @@ fn aborted_cell_never_renders_done_from_a_stale_exit_code() {
     assert!(!text.contains("\u{2713}"), "got: {text}");
 }
 
+/// A cell that is still running and has printed nothing says so, not "no
+/// output", which reads like a settled cell's result.
 #[test]
-fn partial_cell_shows_waiting_for_output() {
-    let card = cell_card("print(2)", json!({ "status": "ok" }), false, true);
+fn a_running_cell_with_nothing_printed_says_it_is_running() {
+    let card = ToolCallCard {
+        result: None,
+        ..cell_card("(bash \"make\")", Value::Null, false, false)
+    };
     let lines = render_card(&card, Detail::All);
     let flat: Vec<String> = lines.iter().map(text_of).collect();
-    assert!(
-        flat.iter().any(|row| row.contains("waiting for output...")),
-        "got: {flat:?}"
+    assert_eq!(
+        flat[flat.len() - 1].trim_end(),
+        "  \u{203a} running \u{00b7} no output yet"
+    );
+}
+
+/// A cell waiting for its command shows what it printed before the command,
+/// then the command's newest lines as it writes them.
+#[test]
+fn a_cell_waiting_for_its_command_shows_the_commands_newest_output() {
+    let newest: Vec<String> = (1..=12).map(|line| format!("line {line}")).collect();
+    let card = ToolCallCard {
+        name: "eval".into(),
+        result: Some(super::super::ToolResultView {
+            content: vec![json!({ "type": "text", "text": "building\n" })],
+            details: json!({ "status": "ok", "runningCommand": { "output": newest.join("\n") } }),
+            is_error: false,
+        }),
+        ..cell_card("(bash \"make\")", Value::Null, false, true)
+    };
+    let lines = render_card(&card, Detail::All);
+    let flat: Vec<String> = lines
+        .iter()
+        .map(|line| text_of(line).trim_end().to_string())
+        .collect();
+    let output = flat
+        .iter()
+        .position(|row| row.contains("building"))
+        .unwrap();
+    assert_eq!(
+        flat[output..],
+        [
+            "  \u{203a} building",
+            "    command running \u{00b7} newest output",
+            "    line 3",
+            "    line 4",
+            "    line 5",
+            "    line 6",
+            "    line 7",
+            "    line 8",
+            "    line 9",
+            "    line 10",
+            "    line 11",
+            "    line 12",
+        ]
     );
 }
 

@@ -1,10 +1,13 @@
 //! Expanded cell output; painting and counting share the same output decisions.
 
 use super::{
-    add_wrapped, is_agent_message_receipt, is_edit_confirmation, normalize_error_details,
-    str_width, summarize_error_details, IpythonDetails, IpythonError, Line, RowOutput, Span, Theme,
-    ThemeColor, ToolCallCard, Value, OUTPUT_INDENT,
+    add_wrapped, format_duration, is_agent_message_receipt, is_edit_confirmation,
+    normalize_error_details, str_width, summarize_error_details, IpythonDetails, IpythonError,
+    Line, RowOutput, Span, Theme, ThemeColor, ToolCallCard, Value, OUTPUT_INDENT,
 };
+
+/// The newest lines of a running command's output a cell's card shows.
+const RUNNING_COMMAND_LINES: usize = 10;
 
 /// `splitTraceback`: the lines before the traceback opener are ordinary
 /// output; the rest is the traceback proper.
@@ -206,16 +209,60 @@ pub(super) fn render_output(
         rendered_text_output = true;
     }
 
-    if !rendered_text_output && card.result_partial {
+    // A cell that has not ended: started, no final result, not interrupted.
+    let running = !card.aborted
+        && card.ended_at.is_none()
+        && (card.result_partial || (card.started && card.result.is_none()));
+    let running_command = details
+        .running_command
+        .as_deref()
+        .filter(|_| card.result_partial);
+    if let Some(output) = running_command {
+        // The command the cell waits for: its newest lines as it writes
+        // them, under what the cell printed before it.
         start_output(&mut output_started, lines);
+        let shown: Vec<&str> = output.trim_end_matches('\n').split('\n').collect();
+        let shown = shown[shown.len().saturating_sub(RUNNING_COMMAND_LINES)..].join("\n");
+        let label = if shown.trim().is_empty() {
+            "command running \u{00b7} no output yet"
+        } else {
+            "command running \u{00b7} newest output"
+        };
         let prefix = output_prefix(&mut output_marker_pending);
         add_wrapped(
             lines,
             &prefix,
             &vec![Span::styled(
-                "waiting for output...".to_string(),
+                label.to_string(),
                 theme.fg_style(ThemeColor::Muted),
             )],
+            width,
+        );
+        if !shown.trim().is_empty() {
+            render_output_text(
+                lines,
+                &normalize_error_details(&shown),
+                &OutputLabel::Out,
+                &mut output_marker_pending,
+                theme,
+                width,
+            );
+        }
+    } else if !rendered_text_output && running {
+        // Nothing printed yet is not "no output": the cell is still at work.
+        start_output(&mut output_started, lines);
+        let prefix = output_prefix(&mut output_marker_pending);
+        let text = match card.started_at {
+            Some(started) => format!(
+                "running {} \u{00b7} no output yet",
+                format_duration(started.elapsed().as_millis() as f64)
+            ),
+            None => "running \u{00b7} no output yet".to_string(),
+        };
+        add_wrapped(
+            lines,
+            &prefix,
+            &vec![Span::styled(text, theme.fg_style(ThemeColor::Muted))],
             width,
         );
     } else if !rendered_text_output

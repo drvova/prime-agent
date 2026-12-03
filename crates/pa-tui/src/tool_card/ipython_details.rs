@@ -26,6 +26,9 @@ pub(crate) struct IpythonDetails {
     /// The cell's MCP calls that answered with plain text, in order (`mcpTexts`): rendered as
     /// Markdown under the cell.
     pub(crate) mcp_texts: Vec<McpText>,
+    /// The newest output of the command a running cell is waiting for
+    /// (`runningCommand.output`), empty while it has printed nothing.
+    pub(crate) running_command: Option<String>,
 }
 
 /// One MCP tool call that answered with plain text (not JSON).
@@ -261,6 +264,7 @@ impl IpythonDetails {
             todo_list: None,
             questions: Vec::new(),
             mcp_texts: Vec::new(),
+            running_command: None,
         };
         let Some(record) = details.as_object() else {
             return empty;
@@ -306,6 +310,11 @@ impl IpythonDetails {
                 .cloned()
                 .unwrap_or_default(),
             bash_commands: record.get("bashCommands").and_then(read_bash_commands),
+            running_command: record
+                .get("runningCommand")
+                .and_then(|running| running.get("output"))
+                .and_then(Value::as_str)
+                .map(str::to_string),
             transcript_reads: record
                 .get("transcriptReads")
                 .and_then(Value::as_array)
