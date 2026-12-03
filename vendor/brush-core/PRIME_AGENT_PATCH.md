@@ -49,6 +49,16 @@ of its tokio runtime.
   that worker's own queue; when the worker then blocks reading what the task
   is to write, neither runs (`x=$(cat <(echo a))`). Each such task gets a
   blocking thread of the runtime instead.
+- `commands.rs`, `execute_builtin_command`: a builtin whose write fails on
+  a closed pipe ends the shell it runs in with 141, as SIGPIPE ends a shell
+  process. Upstream returns 141 and runs on, so a loop of builtins feeding a
+  reader that has gone (`while :; do echo y; done | head -n 1`) never ends.
+  A utility of pa-shell is a program to bash, whose SIGPIPE ends that
+  program alone, so a utility's closed pipe still ends only that command.
+- `interp.rs`, `wait_for_pipeline_processes_and_update_status`: a stage that
+  ran in a shell of its own passes no `exit`, `return` or `break` on to the
+  shell that ran the pipeline, as a subshell's do not. Upstream passes the
+  last stage's on, so `echo a | exit 3; echo after` ended the whole script.
 - `shell/execution.rs`, `run_program`: programs run inside programs (`eval`,
   `.`, trap handlers) count against `max_function_call_depth`. Upstream
   counts function calls only, so `x='eval "$x"'; eval "$x"` recurses until

@@ -1607,3 +1607,13 @@ null
 0.5	4
 3
 1
+### a pipeline stage ends only its own shell, and a builtin whose reader has gone ends its shell
+echo a | exit 3; echo "after $?"; f() { echo a | return 4; echo "in f $?"; }; f; for i in 1 2; do echo $i | break; echo "loop $i"; done; while :; do echo y; done | head -n 1; echo "rc=${PIPESTATUS[*]}"; while :; do printf "%s\n" z; done | head -n 1
+--- 0
+after 3
+in f 4
+loop 1
+loop 2
+y
+rc=141 0
+z

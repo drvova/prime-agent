@@ -691,7 +691,13 @@ async fn execute_builtin_command<SE: extensions::ShellExtensions>(
             // Broken pipe errors should silently return the appropriate exit code
             if let Some(io_err) = e.as_io_error() {
                 if io_err.kind() == std::io::ErrorKind::BrokenPipe {
-                    return Ok(ExecutionExitCode::from(io_err).into());
+                    // Prime Agent patch: the shell ends, as SIGPIPE ends a
+                    // shell process whose reader has gone. Upstream returns
+                    // 141 and runs on, so `while :; do echo y; done | head -n 1`
+                    // never ends.
+                    let mut result: ExecutionResult = ExecutionExitCode::from(io_err).into();
+                    result.next_control_flow = ExecutionControlFlow::ExitShell;
+                    return Ok(result);
                 }
             }
 
