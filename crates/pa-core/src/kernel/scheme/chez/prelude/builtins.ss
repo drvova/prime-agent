@@ -241,6 +241,15 @@
           (substring name 11 (- (string-length name) 1))
           #f))))
 
+;; How many arguments procedure `f` takes when that number is fixed, else #f: the kernel's
+;; miniKanren (logic/kanren.scm) makes one logic variable per parameter of the lambda it is
+;; given. Steel's own `function-arity` is not provided (unimplemented.txt), so no cell reaches it.
+(define (%procedure-fixed-arity f)
+  (let ([mask (procedure-arity-mask f)])
+    (and (> mask 0)
+         (= (bitwise-and mask (- mask 1)) 0)
+         (- (bitwise-length mask) 1))))
+
 ;; `value->string`: the value as `{:?}` shows it.
 (define value->string (%builtin got1 "value->string" (v) (%debug v)))
 

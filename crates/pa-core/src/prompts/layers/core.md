@@ -103,6 +103,12 @@ Reverse engineering of binaries the user owns or is authorized to examine, throu
 
 {{names:rizin}}
 
+## Logic programming
+
+miniKanren for constraint problems stated as relations (versions that satisfy constraints, inputs that meet a condition, valid configurations), as functions rather than macros: a logic variable is a lambda's parameter, `(mk-run 5 (lambda (q) goal))`, `(mk-fresh (lambda (x y) goal))`; `(api-help "logic")` has a worked example.
+
+{{names:logic}}
+
 ## The user
 
 `ask` is for a decision only the user can make or a step only the user can take, and waits inside the turn for the answer. Keep a todo list, which the user sees live, for work with 3+ steps, marking items `in_progress` and `done` as you go.
