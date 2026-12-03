@@ -57,7 +57,7 @@ fn a_cell_can_reach_only_the_names_on_the_open_list() {
 /// (The session's own primitives and the kernel's `%` functions are bound
 /// for a cell: a cell's rebinding of one is its own copy,
 /// `a_cells_definitions_change_nothing_the_kernel_runs`.)
-const PLUMBING: &[&str] = &[
+pub(super) const PLUMBING: &[&str] = &[
     "%primitive-call",
     "%primitive",
     "%define-global!",
@@ -158,7 +158,7 @@ fn a_cells_definitions_change_nothing_the_kernel_runs() {
 /// the process's exit and interrupt handlers, threads, the parameters that
 /// change how all of Chez compiles, and macros that would name a hidden
 /// binding. `MARKER` is replaced with a file the probe would create.
-const ESCAPES: &[&str] = &[
+pub(super) const ESCAPES: &[&str] = &[
     r#"(system "echo x > MARKER")"#,
     r#"(#%system "echo x > MARKER")"#,
     r#"(#2%system "echo x > MARKER")"#,

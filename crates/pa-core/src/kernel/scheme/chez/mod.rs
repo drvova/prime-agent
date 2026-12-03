@@ -24,6 +24,8 @@
 #[cfg(test)]
 mod confinement_tests;
 #[cfg(test)]
+mod fuzz_tests;
+#[cfg(test)]
 mod hash_tests;
 pub(super) mod kernel;
 mod scope;
