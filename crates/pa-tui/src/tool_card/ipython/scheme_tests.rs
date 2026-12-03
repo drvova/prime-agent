@@ -91,6 +91,40 @@ fn a_command_cell_shows_its_output_and_its_exit_code() {
     );
 }
 
+/// A cell that printed nothing but returned a value shows the value the
+/// model got back: a waited background cell's reply has a blank `text`
+/// (that cell printed nothing) beside its status, and the card read the
+/// blank field alone and said `no output`.
+#[test]
+fn a_returned_reply_with_a_blank_text_is_shown_not_no_output() {
+    let printed = printed_hash(&[
+        ("cell", "\"0381b300\""),
+        ("duration-ms", "24750"),
+        ("output", "\"\""),
+        ("status", "\"ok\""),
+        ("text", "\"\""),
+    ]);
+    let card = cell(
+        "(job-wait \"0381b300\" 45)",
+        json!({ "status": "ok", "durationMs": 24800, "result": printed }),
+    );
+    assert_eq!(
+        rows(&card, Detail::All, 80),
+        vec![
+            " \u{2713} scheme \u{b7} job-wait 0381b300 \u{b7} \u{2191} 1 \u{2193} 7 lines \u{b7} 24.8s",
+            " \u{2570}\u{2500} (job-wait \"0381b300\" 45)",
+            "",
+            "  \u{203a} #<hashmap {",
+            "        'cell: \"0381b300\",",
+            "        'duration-ms: 24750,",
+            "        'output: \"\",",
+            "        'status: \"ok\",",
+            "        'text: \"\",",
+            "    }>",
+        ]
+    );
+}
+
 /// A reply the card already shows is not printed under it again: an edit's
 /// confirmation beside its diff, a sent message's receipt beside its row.
 /// The Python card left both out by their Python reprs, which a printed
