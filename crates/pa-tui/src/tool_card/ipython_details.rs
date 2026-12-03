@@ -202,8 +202,8 @@ impl IpythonDetails {
     /// a row above already says it (the diff of an edit, the receipt of a
     /// sent message). A Scheme cell's value is printed as data, so a kernel
     /// function's reply arrives as a printed hash: its readable field (a
-    /// command's `output`, a file view's `text`) is shown in its place, and
-    /// any other value as it was printed.
+    /// command's `output`, a file view's `text`) is shown in its place when
+    /// it has any, and any other value as it was printed.
     pub(crate) fn shown_result(
         &self,
         language: Option<pa_types::ai::KernelLanguage>,
@@ -236,14 +236,14 @@ impl IpythonDetails {
         if edited || receipt {
             return None;
         }
-        let readable = match hash.bash_outcome() {
-            Some(_) => Some(hash.string("output").unwrap_or_default()),
-            None => text,
-        };
-        match readable {
-            Some(text) if text.trim().is_empty() => None,
-            Some(text) => Some(Cow::Owned(text)),
-            None => Some(Cow::Borrowed(result)),
+        let readable = |text: Option<String>| text.filter(|text| !text.trim().is_empty());
+        match hash.bash_outcome() {
+            // The title says how the command exited: an empty output is no output.
+            Some(_) => readable(hash.string("output")).map(Cow::Owned),
+            // A blank `text` is not all the reply said (a waited cell's
+            // status, a file's path): the model read the printed hash, so
+            // the card shows it.
+            None => Some(readable(text).map_or(Cow::Borrowed(result), Cow::Owned)),
         }
     }
 
