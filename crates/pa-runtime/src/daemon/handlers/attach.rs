@@ -681,7 +681,7 @@ impl<B: SessionBuilder> RuntimeHandlers<B> {
     /// Reads open session `args.session`'s engine and transcript into the
     /// old summary and, for [`Need::Whole`], its connection state.
     async fn compose(&self, args: &Value, need: Need) -> anyhow::Result<Arc<Composed>> {
-        let id = self.open_session(args)?;
+        let id = self.attached_session(args)?;
         self.compose_session(&id, need).await
     }
 
@@ -1098,7 +1098,7 @@ impl<B: SessionBuilder> RuntimeHandlers<B> {
             .get("resumeCursor")
             .filter(|cursor| !cursor.is_null())
             .and_then(|cursor| serde_json::from_value(cursor.clone()).ok());
-        let id = self.open_session(args)?;
+        let id = self.attached_session(args)?;
         let composed = self.compose(args, Need::Whole).await?;
         let ((generation, sequence), _) = self
             .runtime

@@ -83,7 +83,7 @@ impl<B: SessionBuilder> RuntimeHandlers<B> {
     /// `session.set_model`: switches session `args.session` to the model
     /// `args` names (see the module documentation) and answers it.
     pub(super) async fn set_model(&self, args: &Value) -> anyhow::Result<Value> {
-        let (id, path, open) = self.session(args)?;
+        let (id, path, open) = self.changed_session(args)?;
         let cwd = self.open.cwd(&id).unwrap_or_else(|| self.cwd.clone());
         let model = {
             let (agent_dir, args, cwd) = (self.agent_dir.clone(), args.clone(), cwd.clone());
@@ -192,7 +192,7 @@ impl<B: SessionBuilder> RuntimeHandlers<B> {
     /// `session.model`: the open session's model, thinking level and the
     /// levels its model supports (see the module documentation).
     pub(super) async fn model(&self, args: &Value) -> anyhow::Result<Value> {
-        let id = self.open_session(args)?;
+        let id = self.attached_session(args)?;
         let live = self.runtime.built_engine(&id).await?;
         let state = live
             .runtime
@@ -259,7 +259,7 @@ impl<B: SessionBuilder> RuntimeHandlers<B> {
     /// `session.set_effort`: sets session `args.session`'s thinking level
     /// (see the module documentation) and answers the effective one.
     pub(super) async fn set_effort(&self, args: &Value) -> anyhow::Result<Value> {
-        let (id, path, open) = self.session(args)?;
+        let (id, path, open) = self.changed_session(args)?;
         let name = string_arg(args, "level")?;
         let check = if args.get("unlisted").and_then(Value::as_bool) == Some(true) {
             LevelCheck::Unlisted

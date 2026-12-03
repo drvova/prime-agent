@@ -545,6 +545,86 @@ async fn the_session_list_lists_a_running_subagent_in_its_family() {
     );
 }
 
+/// A client opens a running subagent as the TUI does, by its transcript
+/// (`/resume`, `prime-agent <file>`) or by its id, and attaches to it (the
+/// agents view's attach): each create answers the live child as it runs, with
+/// no second session on its transcript, the attach serves its transcript and
+/// then its stream, and the child stays its parent's. Its queue is its
+/// family's: an abort sent to it is refused by name.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_attaches_to_a_running_subagent() {
+    let bed = Bed::new();
+    let (_daemon, mut client, id, handle, kid) = held_kid(&bed).await;
+    let listed = ok(client.query("sessions.list", json!({ "open": true })).await);
+    let file = listed["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["session"] == json!(kid))
+        .map(|row| row["sessionFile"].clone())
+        .expect("the kid's row");
+    // A second client, as the TUI is.
+    let (mut viewer, _) = Client::connect(&bed.runtime_socket()).await;
+    let by_path = ok(viewer.call("session.create", json!({ "path": file })).await);
+    let by_id = ok(viewer
+        .call("session.create", json!({ "session": kid }))
+        .await);
+    let attached = ok(viewer
+        .call(
+            "session.attach",
+            json!({ "session": kid, "capabilities": ["attach_snapshot", "slim_attach"] }),
+        )
+        .await);
+    let abort = super::refused(
+        viewer
+            .call("session.abort", json!({ "session": kid }))
+            .await,
+    );
+    viewer
+        .subscribe(&format!("agent/{kid}/stream"), Since::Now)
+        .await;
+    ok(client
+        .call(
+            "session.cancel_child",
+            json!({ "session": id, "child": handle }),
+        )
+        .await);
+    // The cancelled turn's end reaches the attached client on the kid's stream.
+    let ended = loop {
+        if let ServerFrame::Event { event, .. } = viewer.frame().await {
+            if event.event.payload["type"] == "agent_end" {
+                break event.event.topic.to_string();
+            }
+        }
+    };
+    let children = ok(client
+        .query("session.children", json!({ "session": id }))
+        .await);
+    let expected = json!({ "session": kid, "path": file, "cwd": by_id["cwd"], "reused": true });
+    assert_eq!(
+        (
+            by_path,
+            by_id,
+            attached["activeSessionId"].clone(),
+            attached["snapshot"]["messages"]
+                .to_string()
+                .contains("hold on"),
+            abort.starts_with(&format!("session {kid} is a subagent of session {id}")),
+            ended,
+            children["children"][0]["activeSessionId"].clone(),
+        ),
+        (
+            expected.clone(),
+            expected,
+            json!(kid),
+            true,
+            true,
+            format!("agent/{kid}/stream"),
+            json!(kid),
+        )
+    );
+}
+
 /// A stop that deletes a running subagent (`rlmLedgerDelete`, the old
 /// supervisor's `kill` marker) tombstones its ledger edge and ends its
 /// session; a retry finds the boundary standing and writes no second one.

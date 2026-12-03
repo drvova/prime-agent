@@ -18,7 +18,7 @@ use crate::session::SessionBuilder;
 
 impl<B: SessionBuilder> RuntimeHandlers<B> {
     pub(super) async fn children(&self, args: &Value) -> anyhow::Result<Value> {
-        let id = self.open_session(args)?;
+        let id = self.attached_session(args)?;
         let sequence = self.runtime.last_event_sequence(&id).unwrap_or_default();
         let children = self.runtime.subagents().roster(&id).await;
         Ok(json!({ "session": id, "children": children, "eventSequence": sequence }))

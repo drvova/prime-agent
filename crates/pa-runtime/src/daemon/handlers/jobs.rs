@@ -54,7 +54,7 @@ impl<B: SessionBuilder> RuntimeHandlers<B> {
     }
 
     pub(super) async fn heartbeat(&self, args: &Value) -> anyhow::Result<Value> {
-        let id = self.open_session(args)?;
+        let id = self.attached_session(args)?;
         // A session's jobs are armed as its engine is built.
         self.runtime.built_engine(&id).await?;
         Ok(heartbeat_reply(self.schedules.heartbeat(&id).as_ref()))
@@ -77,7 +77,7 @@ impl<B: SessionBuilder> RuntimeHandlers<B> {
     }
 
     pub(super) async fn manage_heartbeat(&self, args: &Value) -> anyhow::Result<Value> {
-        let (id, path, open) = self.session(args)?;
+        let (id, path, open) = self.changed_session(args)?;
         let job = string_arg(args, "jobId")?;
         let action = heartbeat_manage_action(optional_string_arg(args, "action")?.as_deref());
         if open {

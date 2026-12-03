@@ -55,8 +55,28 @@ const SOURCE: &str = "runtime-daemon";
 
 impl<B: SessionBuilder> RuntimeHandlers<B> {
     /// The id of the open session `args.session` names, refused for one the
-    /// daemon does not hold open.
+    /// daemon does not hold open. A running subagent is refused by name: a
+    /// client attached to it reads it ([`Self::attached_session`]), prompts it
+    /// and stops it, while its queue, turns and settings are its family's.
     pub(super) fn open_session(&self, args: &Value) -> anyhow::Result<String> {
+        let id = string_arg(args, "session")?;
+        if self.open.contains(&id) {
+            return Ok(id);
+        }
+        if let Some(lineage) = self.runtime.subagents().lineage(&id) {
+            anyhow::bail!(
+                "session {id} is a subagent of session {}: a client attached to it can read \
+                 it, prompt it and stop it, and its parent's session runs the rest",
+                lineage.parent_id
+            );
+        }
+        anyhow::bail!("session {id} is not open in the runtime daemon")
+    }
+
+    /// The id of the session `args.session` names that a client attaches to
+    /// and reads: one the daemon holds open, or a subagent running below one,
+    /// read from its own engine as it runs.
+    pub(super) fn attached_session(&self, args: &Value) -> anyhow::Result<String> {
         let (id, _, open) = self.session(args)?;
         anyhow::ensure!(open, "session {id} is not open in the runtime daemon");
         Ok(id)
@@ -248,7 +268,7 @@ impl<B: SessionBuilder> RuntimeHandlers<B> {
     /// `tasks`: the session's running task, its queued ones in the order
     /// they would run, and whether its lane is parked.
     pub(super) fn tasks(&self, args: &Value) -> anyhow::Result<Value> {
-        let id = self.open_session(args)?;
+        let id = self.attached_session(args)?;
         let lane = self.runtime.lane(&id);
         Ok(json!({
             "session": id,
