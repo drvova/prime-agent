@@ -379,7 +379,7 @@
 
 ;; Numbers as text. `number->string` writes a float as Rust's `{:?}` and other radixes in
 ;; lowercase digits; `string->number` reads Steel's number syntax, where `_` may separate
-;; digits.
+;; digits, and refuses an exact number over the size guard (checks.ss `%guard-number-text`).
 (define (%radix who rest)
   (and (pair? rest)
        (begin
@@ -420,5 +420,6 @@
                            (not (char=? (string-ref text 0) #\_)))
                       (%join (%string-split text "_") "")
                       text)])
+      (%guard-number-text plain (or radix 10))
       (guard (c [#t #f])
         (if radix (%chez-string->number plain radix) (%chez-string->number plain))))))

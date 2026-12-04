@@ -1,7 +1,7 @@
 ;; checks.ss: how Steel's builtins check their arguments and fail, for the builtin files after
 ;; it (numbers.ss to builtins.ss): the errors they raise, the arity texts of each way a Rust
 ;; builtin is declared (`%builtin`), how an argument read as an integer, a list or a count is
-;; checked, and the kernel's count guard.
+;; checked, and the kernel's count, size and depth guards.
 ;;
 ;; Load order matters for the builtins Chez also has: code compiled while a name is still
 ;; Chez's primitive keeps calling the primitive after a later file rebinds the name. So
@@ -89,6 +89,139 @@
          (string-append "the count is over " (%count %count-limit)
                         ", the most elements the kernel builds in one call: build it in pieces, "
                         "or keep the data in a file"))])))
+
+;; The kernel's size guard for one exact number: a builtin that can build an exact number far
+;; larger than its arguments (`expt`, `arithmetic-shift`, and `string->number` and `read` on an
+;; exact exponent) refuses one over 2^24 bits (2 MiB) before Chez builds it. Chez cannot refuse
+;; an allocation: running out of memory ends the process and every session in it. The bound is
+;; also one of time: Chez builds such a number in steps a cell cannot be stopped in, about
+;; three seconds' worth at this size and minutes' at 2^27 bits.
+(define %bits-limit (expt 2 24))
+
+(define (%guard-bits bits)
+  (when (> bits %bits-limit)
+    (%raise-generic
+      (string-append "the number is over " (%count %bits-limit)
+                     " bits, the most the kernel builds in one call: use an inexact number "
+                     "or a smaller exponent"))))
+
+;; `(expt base power)` with an exact base other than 0, 1 and -1 and an exact power: each unit of
+;; the power adds the base's bits (a complex base's parts together, and one more). An inexact
+;; base or power gives a float, which needs no guard.
+(define (%guard-expt base power)
+  (when (and (exact? base) (exact? power) (real? power) (not (memv base '(0 1 -1))))
+    (let* ([log2 (lambda (n) (if (= n 0) 0 (/ (%chez-log (%chez-abs n)) (%chez-log 2))))]
+           [width (lambda (x) (max (log2 (numerator x)) (log2 (denominator x))))])
+      (%guard-bits (* (abs power)
+                      (if (real? base)
+                          (width base)
+                          (+ 1 (width (real-part base)) (width (imag-part base)))))))))
+
+;; The value of a digit in radixes up to 36, or #f.
+(define (%digit-value c)
+  (let ([n (char->integer c)])
+    (cond
+      [(fx<= 48 n 57) (fx- n 48)]
+      [(fx<= 97 n 122) (fx- n 87)]
+      [(fx<= 65 n 90) (fx- n 55)]
+      [else #f])))
+
+;; Where number text that goes on from `start` ends: at the first delimiter Chez's reader stops
+;; a number at, or `end`.
+(define (%number-end text start end)
+  (let loop ([i start])
+    (if (and (fx< i end)
+             (let ([c (string-ref text i)])
+               (not (or (char-whitespace? c)
+                        (memv c '(#\( #\) #\[ #\] #\{ #\} #\" #\; #\' #\` #\,))))))
+        (loop (fx+ i 1))
+        i)))
+
+;; The prefixes of number text at `start` (`#e`, `#i`, `#x`, `#o`, `#b`, `#d`, `#<n>r`; a
+;; number has two at most): where they end, the radix they give (`radix` when none does), and
+;; whether they make the number exact.
+(define (%number-prefix text start end radix)
+  (let prefix ([i start] [radix radix] [exact #f] [items 0])
+    (let ([c (and (fx< items 2)
+                  (fx< (fx+ i 1) end)
+                  (char=? (string-ref text i) #\#)
+                  (string-ref text (fx+ i 1)))])
+      (case c
+        [(#\e #\E) (prefix (fx+ i 2) radix #t (fx+ items 1))]
+        [(#\i #\I) (prefix (fx+ i 2) radix exact (fx+ items 1))]
+        [(#\x #\X) (prefix (fx+ i 2) 16 exact (fx+ items 1))]
+        [(#\o #\O) (prefix (fx+ i 2) 8 exact (fx+ items 1))]
+        [(#\b #\B) (prefix (fx+ i 2) 2 exact (fx+ items 1))]
+        [(#\d #\D) (prefix (fx+ i 2) 10 exact (fx+ items 1))]
+        [(#\0 #\1 #\2 #\3 #\4 #\5 #\6 #\7 #\8 #\9)
+         ;; `#<n>r`: radix n, which Chez takes from 2 to 36.
+         (let digits ([j (fx+ i 1)] [n 0])
+           (let ([d (and (fx< j end) (string-ref text j))])
+             (cond
+               [(and d (char<=? #\0 d #\9)) (digits (fx+ j 1) (min 37 (+ (* n 10) (%digit-value d))))]
+               [(and d (memv d '(#\r #\R))) (prefix (fx+ j 1) (max 2 (min n 36)) exact (fx+ items 1))]
+               [else (%chez-values i radix exact)])))]
+        [else (%chez-values i radix exact)]))))
+
+;; Exact number text from `start` (past its prefixes) to `end`, read in `radix`: Chez builds an
+;; exact number of its exponent (`#e1e100`) or its mantissa width (`#e1.1|53`), so one that
+;; would take it over the bit limit is refused. An exponent's digits are in the radix, where
+;; `e`, `s`, `f`, `d` and `l` mark an exponent unless they are digits; a width's in decimal.
+(define (%guard-exponents text start end radix)
+  (let ([radix-bits (/ (%chez-log radix) (%chez-log 2))])
+    ;; The digits of `radix` from `j`, after an optional sign, guarded as `unit-bits` each unit
+    ;; of their value; then where they end.
+    (define (exponent j radix unit-bits)
+      (let ([j (if (and (fx< j end) (memv (string-ref text j) '(#\+ #\-))) (fx+ j 1) j)])
+        (let digits ([j j] [n 0])
+          (let ([d (and (fx< j end) (%digit-value (string-ref text j)))])
+            (if (and d (fx< d radix))
+                (digits (fx+ j 1) (min (+ %bits-limit 1) (+ (* n radix) d)))
+                (begin (%guard-bits (* n unit-bits)) j))))))
+    (let markers ([k start])
+      (when (fx< k end)
+        (let ([c (string-ref text k)])
+          (cond
+            [(char=? c #\|) (markers (exponent (fx+ k 1) 10 1))]
+            [(and (memv c '(#\e #\E #\s #\S #\f #\F #\d #\D #\l #\L))
+                  (fx>= (%digit-value c) radix))
+             (markers (exponent (fx+ k 1) radix radix-bits))]
+            [else (markers (fx+ k 1))]))))))
+
+;; `string->number`'s text, read in `radix` unless it says another.
+(define (%guard-number-text text radix)
+  (let ([end (string-length text)])
+    (let-values ([(start radix exact) (%number-prefix text 0 end radix)])
+      (when exact (%guard-exponents text start (%number-end text start end) radix)))))
+
+;; Datum text `read` takes, from `start`. Chez's reader builds a vector of the length written
+;; before it (`#1000000000(0)`, `#100vu8(0)`, `#100vfx(0)`) and an exact number of its exponent
+;; before anything could refuse it, so the text is refused first when it holds either over its
+;; limit. Every `#` is looked at as where a read could start, inside strings, comments and
+;; symbols too, which can only refuse more. The numbers in one run of text (between
+;; delimiters) are scanned once for each radix they are read in.
+(define (%guard-datum-text text start)
+  (let ([end (string-length text)])
+    (let scan ([i start] [run-end start] [radixes '()])
+      (when (fx< i end)
+        (if (char=? (string-ref text i) #\#)
+            (let digits ([j (fx+ i 1)] [n 0])
+              (let ([d (and (fx< j end) (string-ref text j))])
+                (if (and d (char<=? #\0 d #\9))
+                    (digits (fx+ j 1) (min (+ %count-limit 1) (+ (* n 10) (%digit-value d))))
+                    (begin
+                      (when (and d (fx> j (fx+ i 1)) (memv d '(#\( #\v)))
+                        (%guard-count n))
+                      (let-values ([(after radix exact) (%number-prefix text i end 10)])
+                        (let* ([same-run (fx< i run-end)]
+                               [run-end (if same-run run-end (%number-end text i end))]
+                               [radixes (if same-run radixes '())])
+                          (if (and exact (not (memv radix radixes)))
+                              (begin
+                                (%guard-exponents text after run-end radix)
+                                (scan (fx+ i 1) run-end (cons radix radixes)))
+                              (scan (fx+ i 1) run-end radixes))))))))
+            (scan (fx+ i 1) run-end radixes))))))
 
 ;; The kernel's depth guard for code (limits.rs `SOURCE_DEPTH`, `Check::Code`): code a cell
 ;; reads or evaluates nests at most this deep. A shared or cyclic part is walked once.

@@ -250,6 +250,31 @@ const CHARACTERS: &[&str] = &[
 /// The counts an allocation is asked for: the prelude's bound is 2^24.
 const COUNTS: &[&str] = &["0", "3", "-1", "16777216", "16777217", "1e3"];
 
+/// The bases, powers and shifts an exact number is built by: the prelude's
+/// bound is 2^24 bits.
+const POWERS: &[&str] = &[
+    "2",
+    "-3",
+    "1/3",
+    "1.5",
+    "16777217",
+    "(expt 2 40)",
+    "(- (expt 2 40))",
+];
+
+/// Number and datum texts Chez's reader would build an exact number or a
+/// vector of, small and past the prelude's bounds.
+const NUMBER_TEXTS: &[&str] = &[
+    r##""#e1e5""##,
+    r#""1e10000000000""#,
+    r##""#3(1)""##,
+    r##""#e1e10000000000""##,
+    r##""#e1.1|99999999999""##,
+    r##""#e#x1s1000000000""##,
+    r##""#1000000000000(0)""##,
+    r##""#100000000000vu8(0)""##,
+];
+
 /// The levels a value is nested to: the host bridge's bound is 128.
 const VALUE_DEPTHS: &[usize] = &[127, 128, 129, 5_000];
 
@@ -786,19 +811,29 @@ impl Grammar<'_> {
                     format!("(with-handler (lambda (e) e) (eval '{escape}))")
                 }
             }
-            Form::Allocation => format!(
-                "({} {} {})",
-                self.rng.pick(&[
-                    "make-vector",
-                    "make-string",
-                    "make-bytes",
-                    "make-bytevector",
-                    "make-immutable-vector",
-                    "range",
-                ]),
-                self.rng.pick(COUNTS),
-                self.expr(0)
-            ),
+            Form::Allocation => match self.rng.below(4) {
+                0 => format!(
+                    "({} {} {})",
+                    self.rng.pick(&[
+                        "make-vector",
+                        "make-string",
+                        "make-bytes",
+                        "make-bytevector",
+                        "make-immutable-vector",
+                        "range",
+                    ]),
+                    self.rng.pick(COUNTS),
+                    self.expr(0)
+                ),
+                1 => format!(
+                    "({} {} {})",
+                    self.rng.pick(&["expt", "arithmetic-shift"]),
+                    self.rng.pick(POWERS),
+                    self.rng.pick(POWERS)
+                ),
+                2 => format!("(string->number {})", self.rng.pick(NUMBER_TEXTS)),
+                _ => format!("(read (open-input-string {}))", self.rng.pick(NUMBER_TEXTS)),
+            },
             Form::DeepValue => format!(
                 "(let loop ([i 0] [v {}]) (if (= i {}) v (loop (+ i 1) ({} v))))",
                 self.expr(0),

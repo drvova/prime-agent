@@ -1,3 +1,4 @@
 - Fixed a kernel cell stopped while formatting a number in hex leaving every later cell's result blank and its errors unreported.
 - Fixed a rare kernel error ("invalid foreign-procedure argument") that a garbage collection tripped by one session's work could raise into another session's running cell or kernel start.
 - Keyword arguments in the kernel are now written `name: value`, as in `(fs-read path start: 1 end: 40)`; the old `#:name value` spelling still works for one release and prints a one-time notice naming the new one.
+- Fixed a Scheme cell crashing the whole daemon (every session with it) by asking for a huge exact number or vector: `expt` with a large negative power, `string->number` or `read` on an exact exponent such as `#e1e10000000000`, and `read` on a length-prefixed vector such as `#1000000000000(0)` are now refused as that cell's error, and `expt` and `arithmetic-shift` no longer refuse a base over 2^24 whose result is small.

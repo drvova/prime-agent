@@ -42,10 +42,19 @@
 (define (%check-port who value)
   (unless (%chez-port? value) (%not-a who value "port")))
 
+;; The string ports whose text `read` refuses (checks.ss `%guard-datum-text`), each with the
+;; error it raises. A cell's textual input ports are all made here (its own input port is
+;; empty), and their text never changes, so it is scanned once, as the port is made. Only a
+;; refused port is kept, for the kernel's life.
+(define %refused-ports (make-eq-hashtable))
+
 (define open-input-string
   (%builtin got "open-input-string" (text)
     (%check-string "open-input-string" text)
-    (%chez-open-input-string text)))
+    (let ([port (%chez-open-input-string text)])
+      (guard (refusal [(%steel-error? refusal) (hashtable-set! %refused-ports port refusal)])
+        (%guard-datum-text text 0))
+      port)))
 
 (define open-output-string
   (%builtin got "open-output-string" ()
@@ -142,13 +151,17 @@
 
 ;; Steel reads source text with its reader, which the kernel's guard keeps from text nested
 ;; past `%source-depth` (limits.rs `Check::Source`); Chez's reader takes it whole, and the
-;; datum is refused instead.
+;; datum is refused instead. A port whose text holds what Chez's reader would build past the
+;; count or size guard is refused before Chez reads from it (`%refused-ports`).
 (define (read . port)
-  (let ([datum (%chez-read (%input-of "read" port))])
-    (when (%nests-deeper-than? datum %source-depth)
-      (%code-too-deep
-        ": build a deeply nested value with a loop instead of writing it out"))
-    datum))
+  (let ([in (%input-of "read" port)])
+    (let ([refusal (hashtable-ref %refused-ports in #f)])
+      (when refusal (raise refusal)))
+    (let ([datum (%chez-read in)])
+      (when (%nests-deeper-than? datum %source-depth)
+        (%code-too-deep
+          ": build a deeply nested value with a loop instead of writing it out"))
+      datum)))
 
 ;; ports.scm `read-bytes` (`#%read-bytes`): up to `amount` bytes of the port, or the eof
 ;; object when it has none; the count is guarded as Steel's (limits.rs `Check::Size`).
