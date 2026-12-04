@@ -156,6 +156,29 @@ fn with_policy<T>(f: impl FnOnce(&mut Policy) -> T) -> T {
     f(&mut POLICY.lock().unwrap_or_else(PoisonError::into_inner))
 }
 
+/// The least count Chez's `bytes-allocated` reports for one generation (or the heap) that is a
+/// wrap below zero rather than bytes: no heap comes near a quarter of the address space.
+const WRAPPED_COUNT: usize = 1 << (usize::BITS - 2);
+
+/// `pa_chez_generation_bytes`: the bytes a generation holds, read from its
+/// `(bytes-allocated g)` count.
+///
+/// Chez computes that count in an unsigned word from the calling thread's view: it adds the
+/// segments every thread closed and the calling thread's open ones, and subtracts the
+/// generation's mark-bitmap overhead, wherever it lies. Bitmaps another thread's collection
+/// left in its own open segment are subtracted without having been added, so in a generation
+/// that holds little else the count wraps to just under 2^64 (Chez's `alloc.c`,
+/// `S_compute_bytes_allocated`). Such a count is a small negative: the generation holds next to
+/// nothing in this view, read as 0. Every count read here stays below [`WRAPPED_COUNT`], so the
+/// runtime can sum a few and pass them back as one word.
+pub(crate) extern "C" fn generation_bytes(count: usize) -> usize {
+    if count >= WRAPPED_COUNT {
+        0
+    } else {
+        count
+    }
+}
+
 /// `pa_chez_collect_young`: the generation to collect at this trip, `-1` to tenure.
 pub(crate) extern "C" fn young(young_bytes: usize) -> isize {
     match with_policy(|policy| policy.young(young_bytes as u64)) {
@@ -194,6 +217,27 @@ mod tests {
     use super::*;
 
     const MB: u64 = MIB as u64;
+
+    /// A count wrapped below zero reads as an empty generation; any real count is kept.
+    /// `usize::MAX - 3583` (3,584 bytes below zero) is a count one thread read while another
+    /// held its collection's bitmaps. Summed with the other young generations, a count like it
+    /// passed 2^64 and the foreign call refused the sum, raising in whichever session's cell had
+    /// tripped the collection.
+    #[test]
+    fn a_count_wrapped_below_zero_reads_as_an_empty_generation() {
+        assert_eq!(
+            [
+                usize::MAX - 3583,
+                usize::MAX,
+                WRAPPED_COUNT,
+                WRAPPED_COUNT - 1,
+                300 * MIB,
+                0
+            ]
+            .map(|count| generation_bytes(count)),
+            [0, 0, 0, WRAPPED_COUNT - 1, 300 * MIB, 0]
+        );
+    }
 
     /// Young generations age on Chez's schedule: generation `g` every `4^g` trips.
     #[test]
