@@ -17,7 +17,7 @@ pub(crate) enum SchemeToken {
     Number,
     /// `#t`, `#f`, `#true`, `#false` and `#\x` characters.
     Literal,
-    /// A `#:name` keyword argument.
+    /// A keyword argument, `name:` (or, as older cells spell it, `#:name`).
     Keyword,
     /// `'`, `` ` ``, `,` and `,@`.
     Quote,
@@ -88,7 +88,11 @@ pub(crate) fn scheme_tokens(code: &str) -> Vec<(SchemeToken, &str)> {
                     });
                 let token = if matches!(atom, "#t" | "#f" | "#true" | "#false") {
                     SchemeToken::Literal
-                } else if atom.starts_with("#:") {
+                } else if atom.starts_with("#:")
+                    || atom
+                        .strip_suffix(':')
+                        .is_some_and(|stem| !stem.is_empty() && !stem.ends_with(':'))
+                {
                     SchemeToken::Keyword
                 } else if numeric {
                     SchemeToken::Number
@@ -183,7 +187,7 @@ pub struct SchemeBashCalls {
     pub count: usize,
     /// How many of the cell's lines the top-level forms holding them span.
     pub lines: usize,
-    /// Whether any of them asks to run elevated (`#:elevated #t`).
+    /// Whether any of them asks to run elevated (`elevated: #t`).
     pub elevated: bool,
 }
 
@@ -344,7 +348,8 @@ pub fn scheme_outline(code: &str) -> SchemeOutline {
                     if let Some(open) = form.as_mut() {
                         open.2 = true;
                     }
-                    // `#:elevated #t` (or, in an options hash, `'elevated #t`)
+                    // `elevated: #t` (`#:elevated #t` as older cells spell it,
+                    // or, in an options hash, `'elevated #t`)
                     // anywhere in the call's own parentheses.
                     let (mut nesting, mut last) = (1usize, ["", ""]);
                     let mut elevated = false;
@@ -367,7 +372,8 @@ pub fn scheme_outline(code: &str) -> SchemeOutline {
                         if nesting == 0 {
                             break;
                         }
-                        elevated |= (last == ["'", "elevated"] || last[1] == "#:elevated")
+                        elevated |= (last == ["'", "elevated"]
+                            || matches!(last[1], "elevated:" | "#:elevated"))
                             && matches!(*word, "#t" | "#true");
                         last = [last[1], word];
                     }

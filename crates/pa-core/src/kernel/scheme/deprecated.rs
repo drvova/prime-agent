@@ -112,7 +112,7 @@ pub(super) fn register(engine: &mut dyn KernelEngine) -> anyhow::Result<()> {
                 form.push_str(given);
             }
             for option in options {
-                let _ = write!(form, " #:{option} value");
+                let _ = write!(form, " {option}: value");
             }
             form.push(')');
             Ok(Reply::Text(form))

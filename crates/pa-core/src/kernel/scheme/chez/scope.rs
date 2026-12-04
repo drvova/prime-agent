@@ -11,7 +11,8 @@
 //! against the sandbox before the cell runs (`prelude/core.ss`).
 //!
 //! The binding forms read here are Steel's: `define` (with keyword and
-//! optional parameters), `lambda`, `case-lambda`, the `let`s, `do`,
+//! optional parameters; in a kernel or skill source, `define/kw` too),
+//! `lambda`, `case-lambda`, the `let`s, `do`,
 //! `define-values`, `struct`, and the bodies' internal definitions. A form
 //! a macro heads binds what the macro says, which is not read here: each
 //! reference carries the heads of the lists around it, and the prelude
@@ -20,6 +21,7 @@
 use std::collections::HashSet;
 
 use super::super::reader::{Datum, DatumKind, Prefix};
+use super::translate::Dialect;
 
 /// A name in code position that no form around it binds.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -42,8 +44,11 @@ pub(crate) struct CellNames {
 
 /// The names `forms` (a cell's top-level forms) reference, define and
 /// define as macros.
-pub(crate) fn cell_names(forms: &[&Datum]) -> CellNames {
-    let mut walker = Walker::default();
+pub(crate) fn cell_names(forms: &[&Datum], dialect: Dialect) -> CellNames {
+    let mut walker = Walker {
+        definer: dialect == Dialect::Kernel,
+        ..Walker::default()
+    };
     walker.scopes.push(HashSet::new());
     for form in forms {
         walker.define_names(form, Level::Top);
@@ -98,6 +103,9 @@ struct Walker {
     /// The heads of the lists being walked.
     heads: Vec<String>,
     found: CellNames,
+    /// Whether `define/kw` defines (a kernel or skill source); in a cell it
+    /// is a name like any other, which nothing binds.
+    definer: bool,
 }
 
 impl Walker {
@@ -139,7 +147,8 @@ impl Walker {
         };
         let mut names: Vec<String> = Vec::new();
         match head {
-            "define" | "define/contract" => {
+            "define/kw" if !self.definer => {}
+            "define" | "define/contract" | "define/kw" => {
                 let mut target = items.get(1);
                 // `(define ((f a) b) ...)`: the name is innermost.
                 while let Some(inner) = target.and_then(list_of) {
@@ -302,7 +311,10 @@ impl Walker {
                     self.quasi(inner, 1);
                 }
             }
-            Some("define" | "define/contract") => self.define(rest),
+            // In a cell, the definer is the only name the form references:
+            // its parameters are not a call's arguments.
+            Some("define/kw") if !self.definer => self.reference("define/kw"),
+            Some("define" | "define/contract" | "define/kw") => self.define(rest),
             Some("define-values") => {
                 if let Some((bound, _)) = rest.first().and_then(list_of) {
                     for name in bound.iter().filter_map(name_of) {
