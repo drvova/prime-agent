@@ -883,7 +883,7 @@
 {"sequence":"2c/tier2/3","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: concat-symbol expected only symbols, found [\"a\"]"}}
 {"sequence":"2c/tier2/3","index":7,"expected":{"result":"1","output":"","error_output":"","error":null}}
 {"sequence":"2c/tier2/3","index":8,"expected":{"result":"(3 1)","output":"","error_output":"","error":null}}
-{"sequence":"2c/tier2/3","index":9,"expected":{"result":"(4 1)","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier2/3","index":9,"expected":{"result":"4\n1","output":"","error_output":"","error":null}}
 {"sequence":"2c/tier2/3","index":10,"expected":{"result":"1267650600228229401496703205376","output":"","error_output":"","error":null}}
 {"sequence":"2c/tier2/3","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: expt expected two numbers but found x and 2"}}
 {"sequence":"2c/tier2/4","index":0,"expected":{"result":"2.0","output":"","error_output":"","error":null}}
@@ -1053,21 +1053,21 @@
 {"sequence":"semantics/void","index":2,"expected":{"result":"(#true #true #true)","output":"","error_output":"","error":null}}
 {"sequence":"semantics/void","index":3,"expected":{"result":"#true","output":"","error_output":"","error":null}}
 {"sequence":"semantics/void","index":4,"expected":{"result":"(#<void>)","output":"","error_output":"","error":null}}
-{"sequence":"semantics/values","index":0,"expected":{"result":"(3)","output":"","error_output":"","error":null}}
-{"sequence":"semantics/values","index":1,"expected":{"result":"(1 2)","output":"","error_output":"","error":null}}
-{"sequence":"semantics/values","index":2,"expected":{"result":"1","output":"","error_output":"","error":null}}
-{"sequence":"semantics/values","index":3,"expected":{"result":"1","output":"","error_output":"","error":null}}
-{"sequence":"semantics/values","index":4,"expected":{"result":"()","output":"","error_output":"","error":null}}
+{"sequence":"semantics/values","index":0,"expected":{"result":"3","output":"","error_output":"","error":null}}
+{"sequence":"semantics/values","index":1,"expected":{"result":"1\n2","output":"","error_output":"","error":null}}
+{"sequence":"semantics/values","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: returned 2 values to single value return context"}}
+{"sequence":"semantics/values","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: length: Cannot convert steel value: 1 to steel list"}}
+{"sequence":"semantics/values","index":4,"expected":{"result":null,"output":"","error_output":"","error":null}}
 {"sequence":"semantics/values","index":5,"expected":{"result":"3","output":"","error_output":"","error":null}}
 {"sequence":"semantics/values","index":6,"expected":{"result":"(1 2)","output":"","error_output":"","error":null}}
-{"sequence":"semantics/values","index":7,"expected":{"result":"(4 1)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/values","index":7,"expected":{"result":"4\n1","output":"","error_output":"","error":null}}
 {"sequence":"semantics/values","index":8,"expected":{"result":"(4 1)","output":"","error_output":"","error":null}}
 {"sequence":"semantics/values","index":9,"expected":{"result":"(a . b)","output":"","error_output":"","error":null}}
 {"sequence":"semantics/set","index":0,"expected":{"result":null,"output":"","error_output":"","error":null}}
-{"sequence":"semantics/set","index":1,"expected":{"result":"5","output":"","error_output":"","error":null}}
-{"sequence":"semantics/set","index":2,"expected":{"result":"(6 7)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/set","index":1,"expected":{"result":null,"output":"","error_output":"","error":null}}
+{"sequence":"semantics/set","index":2,"expected":{"result":"(#<void> 7)","output":"","error_output":"","error":null}}
 {"sequence":"semantics/set","index":3,"expected":{"result":"7","output":"","error_output":"","error":null}}
-{"sequence":"semantics/set","index":4,"expected":{"result":"7","output":"","error_output":"","error":null}}
+{"sequence":"semantics/set","index":4,"expected":{"result":null,"output":"","error_output":"","error":null}}
 {"sequence":"semantics/set","index":5,"expected":{"result":"8","output":"","error_output":"","error":null}}
 {"sequence":"semantics/expression-define","index":0,"expected":{"result":null,"output":"1","error_output":"","error":null}}
 {"sequence":"semantics/expression-define","index":1,"expected":{"result":"1","output":"","error_output":"","error":null}}
@@ -1115,7 +1115,7 @@
 {"sequence":"semantics/numbers/2","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Error: ContractViolation: radix value given to string->number must be between 2 and 16, found: 36"}}
 {"sequence":"semantics/numbers/2","index":7,"expected":{"result":"(\"ff\" \"11111111\" \"-ff\" \"1/ff\")","output":"","error_output":"","error":null}}
 {"sequence":"semantics/numbers/2","index":8,"expected":{"result":"(0.0 +inf.0 #true -0.0)","output":"","error_output":"","error":null}}
-{"sequence":"semantics/numbers/2","index":9,"expected":{"result":"((4 0))","output":"","error_output":"","error":null}}
+{"sequence":"semantics/numbers/2","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: returned 2 values to single value return context"}}
 {"sequence":"semantics/vectors","index":0,"expected":{"result":null,"output":"","error_output":"","error":null}}
 {"sequence":"semantics/vectors","index":1,"expected":{"result":"#(9 2 3)","output":"","error_output":"","error":null}}
 {"sequence":"semantics/vectors","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: vector-set!: Cannot convert steel value: #(1 2) to steel mutable vector"}}

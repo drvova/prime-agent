@@ -4,8 +4,7 @@
 ;; `define/kw` below, into a rest list read by the `%plist-*` procedures, exactly as Steel's
 ;; expander does (steel-core 0.8.3 src/parser/expand_visitor.rs). The front end
 ;; (src/kernel/scheme/chez/translate.rs) only checks the parameter list's shape and hands it
-;; over, and turns `set!` into `%set!`. The rest are Steel forms and values defined here:
-;; `values`, `define-values`, `struct`; and `void`'s compatibility path.
+;; over. The rest are Steel's `struct`, defined here, and `void`'s compatibility path.
 
 ;; The notices of the kernel's compatibility paths, each printed once per kernel the first time
 ;; its path is taken: `subject` names the path (`keyword` with the old spelling as `detail`, a
@@ -41,34 +40,6 @@
        #'(begin (#{%semantics-notice pa-kernel-%semantics-notice} 'void #f) %void)])))
 
 (define (void? value) (%void? value))
-
-;; Steel's `set!` returns the variable's previous value. Like every name the front end writes
-;; into a cell's code (translate.rs `HELPERS`), it is bound under a gensym (`#{pretty unique}`):
-;; the cells' environment has it (prelude/core.ss `%cell-name?`), and no Steel source can spell
-;; it, so a cell can neither call nor rebind it.
-(define-syntax #{%set! pa-kernel-%set!}
-  (syntax-rules ()
-    [(_ name expr) (let ([previous name]) (set! name expr) previous)]))
-
-;; Steel's `values` is `list`, and `call-with-values` applies the consumer to the list (or to
-;; the one value a producer returned).
-(define values list)
-
-(define (call-with-values producer consumer)
-  (let ([produced (producer)])
-    (apply consumer (if (list? produced) produced (list produced)))))
-
-;; `(define-values (name ...) expr)`: each name the item of `expr`'s list at its place.
-(define %define-values-list '())
-
-(define-syntax define-values
-  (lambda (form)
-    (syntax-case form ()
-      [(_ (name ...) expr)
-       (with-syntax ([(index ...) (iota (length (syntax->datum #'(name ...))))])
-         #'(begin
-             (set! %define-values-list expr)
-             (define name (list-ref %define-values-list index)) ...))])))
 
 ;; The lowered keyword and optional arguments (steel-core 0.8.3 src/primitives/lists.rs). A
 ;; function's rest list holds its arguments after its plain ones; a keyword (a symbol whose
@@ -246,8 +217,8 @@
                  (%define-struct 'name '(field ...) mutable? transparent?))
                (define name (car %struct-definition))
                (define predicate (cadr %struct-definition))
-               (define-values (accessor ...) (caddr %struct-definition))
-               (define-values (setter ...) (cadddr %struct-definition))
+               (define-values (accessor ...) (apply %chez-values (caddr %struct-definition)))
+               (define-values (setter ...) (apply %chez-values (cadddr %struct-definition)))
                %void)))])))
 
 ;; A `define` inside a `begin` that stands where an expression does (translate.rs writes it

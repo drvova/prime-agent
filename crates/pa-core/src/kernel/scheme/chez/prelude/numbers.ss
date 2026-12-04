@@ -269,7 +269,7 @@
 (define exact-integer-sqrt
   (%builtin got "exact-integer-sqrt" (x)
     (if (and (integer? x) (exact? x) (>= x 0))
-        (%chez-call-with-values (lambda () (%chez-exact-integer-sqrt x)) list)
+        (%chez-exact-integer-sqrt x)
         (%raise-type (string-append "exact-integer-sqrt expects a non-negative integer but found "
                                     (%written x))))))
 

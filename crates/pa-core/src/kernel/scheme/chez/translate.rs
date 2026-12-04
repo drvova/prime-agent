@@ -20,7 +20,6 @@
 //! - in a kernel source or a skill's ([`Dialect::Kernel`]), `(define/kw (name
 //!   parameter ...) body ...)` is the prelude's `define/kw` macro; in a cell
 //!   it is no name of the cell's;
-//! - `set!` becomes `%set!`, which returns the previous value as Steel's does;
 //! - a `define` inside a `begin` that stands where an expression does
 //!   (`(display (begin (define x 1) x))`) defines a global, as on Steel,
 //!   where Chez allows a definition only at the top level or in a body: it
@@ -110,7 +109,6 @@ const ANONYMOUS: &str = "anonymous function";
 /// names, as the gensyms `prelude/define.ss` binds (`#{pretty unique}`, read
 /// by Chez as the gensym with that unique name).
 mod helpers {
-    pub(super) const SET: &str = "#{%set! pa-kernel-%set!}";
     pub(super) const GLOBAL_DEFINE: &str = "#{%global-define pa-kernel-%global-define}";
     pub(super) const LAMBDA_KW: &str = "#{%lambda/kw pa-kernel-%lambda/kw}";
     pub(super) const DEFINE_KW: &str = "#{define/kw pa-kernel-define/kw}";
@@ -303,16 +301,6 @@ impl Writer {
                             return self.define_kw(items, depth);
                         }
                         (Some("begin"), None) => return self.begin(items, place, depth),
-                        (Some("set!"), None) if items.len() == 3 => {
-                            self.out.push('(');
-                            self.out.push_str(helpers::SET);
-                            for item in &items[1..] {
-                                self.out.push(' ');
-                                self.datum(item, Mode::Code, depth + 1)?;
-                            }
-                            self.out.push(')');
-                            return Ok(());
-                        }
                         _ => {}
                     }
                 }

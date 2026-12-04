@@ -227,27 +227,36 @@
 ;; The references, definitions and macros are what the front end read of the cell
 ;; (src/kernel/scheme/chez/scope.rs). The check runs first, so a cell with a free identifier
 ;; runs nothing, as on Steel. Then each form is evaluated at top level in order; the result is
-;; the last value that is not void. An error ends the cell and is rendered as Steel's
-;; (errors.ss); what the cell printed before it stays printed. The reply is a UTF-8
-;; bytevector (Chez writes it as plain numbers, so the text crosses intact) whose first byte
-;; says what follows: `N` no result, `V` the rendered result, `E` the rendered error.
+;; the values of the last form that gave any besides one void (`%form-results`), each written
+;; on its own line. An error ends the cell and is rendered as Steel's (errors.ss); what the
+;; cell printed before it stays printed. The reply is a UTF-8 bytevector (Chez writes it as
+;; plain numbers, so the text crosses intact) whose first byte says what follows: `N` no
+;; result, `V` the rendered result, `E` the rendered error.
 (define (%cell-run references defines macros forms)
   (guard (c [#t (string->utf8 (string-append "E" (%error->string (%as-steel-error c))))])
     (let ([free (%first-free references defines macros)])
       (when free (%raise-free-identifier free)))
     (for-each (lambda (name) (hashtable-set! %session-macros name #t)) macros)
     (for-each (lambda (name) (hashtable-set! %session-defined name #t)) defines)
-    (let loop ([forms forms] [last %void])
+    (let loop ([forms forms] [last '()])
       (if (null? forms)
-          (if (%void? last)
+          (if (null? last)
               (string->utf8 "N")
-              (string->utf8 (string-append "V" (%print last 'write))))
+              (string->utf8
+                (string-append "V" (%join (%chez-map (lambda (value) (%print value 'write)) last)
+                                          "\n"))))
           (loop (cdr forms)
-                (%chez-call-with-values
-                  (lambda () (%ordered-eval (%cell-form (car forms))))
-                  (case-lambda
-                    [() last]
-                    [(value . _) (if (%void? value) last value)])))))))
+                (%form-results last (lambda () (%ordered-eval (%cell-form (car forms))))))))))
+
+;; The values a cell (or `eval-string`) answers once `thunk`, its next form, has run, given
+;; `last`, the values it answered before (a list, empty for none): the form's values, unless
+;; it gave none or only the void object.
+(define (%form-results last thunk)
+  (%chez-call-with-values thunk
+    (case-lambda
+      [() last]
+      [(value) (if (%void? value) last (list value))]
+      [values values])))
 
 ;; ---------------------------------------------------------------------------------------------
 ;; The cells' environment. Its procedures run once every file has loaded, so they call Chez's own

@@ -74,7 +74,7 @@ fn steels_lowered_forms_are_lowered_as_steel_lowers_them() {
                 "(define f (%lambda/kw \"f\" (x |#:k| (k (+ 1 1)) (y 1)) (list x k y)))"
                     .to_string(),
                 "(%lambda/kw \"anonymous function\" (|#:z| z) z)".to_string(),
-                "(%set! x 1)".to_string(),
+                "(set! x 1)".to_string(),
                 "(define g (lambda rest rest))".to_string(),
             ],
             vec![
@@ -430,8 +430,8 @@ fn definitions_behave_as_steels() {
                 Some("Error: TypeMismatch: point expected a struct and an int, found: 5 and 1")
             ),
             cell(Some("((cell '#&2) 2)"), "", None),
-            cell(Some("(1 2 (3) 3)"), "", None),
-            cell(Some("5"), "", None),
+            cell(Some("(1 2 3 3)"), "", None),
+            cell(None, "", None),
             cell(Some("(6 #<void> #true)"), "", None),
             cell(Some("(2 1)"), "", None),
         ]
