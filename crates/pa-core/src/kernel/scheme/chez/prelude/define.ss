@@ -221,18 +221,6 @@
                (define-values (setter ...) (apply %chez-values (cadddr %struct-definition)))
                %void)))])))
 
-;; A `define` inside a `begin` that stands where an expression does (translate.rs writes it
-;; `(#{%global-define pa-kernel-%global-define} (define name value))`): Steel defines the
-;; global, as at the top level, and the form's value is void.
-(define (%define-global! name value)
-  (hashtable-set! %session-defined name #t)
-  (%chez-eval (list 'define name (list 'quote value)))
-  %void)
-
-(define-syntax #{%global-define pa-kernel-%global-define}
-  (syntax-rules (define)
-    [(_ (define name value)) (%define-global! 'name value)]))
-
 ;; ---------------------------------------------------------------------------------------------
 ;; Keyword and optional parameters.
 ;;
@@ -249,8 +237,8 @@
 ;; names `function`. The rest list is the macro's own identifier, so no body can capture it.
 ;;
 ;; The front end writes a cell's (and a skill's) `define` or `lambda` with keyword or
-;; optional parameters as this, under its gensym, which no source spells; a cell's own
-;; keyword parameters spelled `#:key` are deprecated with every other `#:key`.
+;; optional parameters as this, under its gensym, which no source spells. In a cell they are
+;; deprecated (the front end writes a `parameters` notice ahead of such a cell).
 (define-syntax #{%lambda/kw pa-kernel-%lambda/kw}
   (lambda (form)
     (define (keyword? parameter)

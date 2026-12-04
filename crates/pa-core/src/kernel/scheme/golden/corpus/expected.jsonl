@@ -31,9 +31,9 @@
 {"sequence":"tests/contracts/1","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: job-wait: the symbol 'worker cannot be passed in a call that gives an optional argument (it would be dropped): pass a string: (job-wait [handle] [seconds] kind: timeout-ms: sender: sender-role: until: every: label:)"}}
 {"sequence":"tests/contracts/2","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: bash: expected 1 to 2 arguments before any options, got 3: (bash command timeout-ms: wait-ms: background: persistent: elevated: allow-destructive:)"}}
 {"sequence":"tests/contracts/2","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Error: Parse: Unexpected EOF"}}
-{"sequence":"tests/contracts/2","index":2,"expected":{"result":null,"output":"","error_output":"","error":null}}
+{"sequence":"tests/contracts/2","index":2,"expected":{"result":null,"output":"optional and keyword parameters in a cell's define are deprecated and go away in the next release: use case-lambda\n","error_output":"","error":null}}
 {"sequence":"tests/contracts/2","index":3,"expected":{"result":null,"output":"","error_output":"","error":null}}
-{"sequence":"tests/contracts/2","index":4,"expected":{"result":null,"output":"","error_output":"","error":null}}
+{"sequence":"tests/contracts/2","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: invalid syntax"}}
 {"sequence":"tests/contracts/2","index":5,"expected":{"result":"(define (q x) x)","output":"","error_output":"","error":null}}
 {"sequence":"tests/contracts/2","index":6,"expected":{"result":null,"output":"","error_output":"","error":null}}
 {"sequence":"tests/contracts/2","index":7,"expected":{"result":null,"output":"","error_output":"","error":null}}
@@ -230,7 +230,7 @@
 {"sequence":"tests/skills/1","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Error: FreeIdentifier: Cannot reference an identifier before its definition: measure-area"}}
 {"sequence":"tests/skills/1","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Error: FreeIdentifier: Cannot reference an identifier before its definition: measure-area"}}
 {"sequence":"tests/skills/1","index":4,"expected":{"result":"()","output":"","error_output":"","error":null}}
-{"sequence":"tests/skills/1","index":5,"expected":{"result":null,"output":"","error_output":"","error":null}}
+{"sequence":"tests/skills/1","index":5,"expected":{"result":null,"output":"optional and keyword parameters in a cell's define are deprecated and go away in the next release: use case-lambda\n","error_output":"","error":null}}
 {"sequence":"tests/skills/1","index":6,"expected":{"result":"(\"a.rs\" #true)","output":"","error_output":"","error":null}}
 {"sequence":"tests/skills/1","index":7,"expected":{"result":"(\"a.rs\" #false)","output":"","error_output":"","error":null}}
 {"sequence":"tests/skills/1","index":8,"expected":{"result":"(\"a.rs\" \"fxi:\")","output":"","error_output":"","error":null}}
@@ -504,7 +504,7 @@
 {"sequence":"builtins/numbers/2","index":6,"expected":{"result":"0+2i","output":"","error_output":"","error":null}}
 {"sequence":"builtins/numbers/2","index":7,"expected":{"result":"1e21","output":"","error_output":"","error":null}}
 {"sequence":"builtins/numbers/2","index":8,"expected":{"result":"0.1","output":"","error_output":"","error":null}}
-{"sequence":"builtins/numbers/2","index":9,"expected":{"result":"0.0","output":"","error_output":"","error":null}}
+{"sequence":"builtins/numbers/2","index":9,"expected":{"result":"-0.0","output":"","error_output":"","error":null}}
 {"sequence":"builtins/numbers/2","index":10,"expected":{"result":"2.0","output":"","error_output":"","error":null}}
 {"sequence":"builtins/numbers/2","index":11,"expected":{"result":"5","output":"","error_output":"","error":null}}
 {"sequence":"builtins/numbers/3","index":0,"expected":{"result":"2","output":"","error_output":"","error":null}}
@@ -600,7 +600,7 @@
 {"sequence":"divergence/division","index":1,"expected":{"result":"-7/2","output":"","error_output":"","error":null}}
 {"sequence":"divergence/division","index":2,"expected":{"result":"3.5","output":"","error_output":"","error":null}}
 {"sequence":"divergence/division","index":3,"expected":{"result":"3.5","output":"","error_output":"","error":null}}
-{"sequence":"divergence/keywords","index":0,"expected":{"result":null,"output":"","error_output":"","error":null}}
+{"sequence":"divergence/keywords","index":0,"expected":{"result":null,"output":"optional and keyword parameters in a cell's define are deprecated and go away in the next release: use case-lambda\n","error_output":"","error":null}}
 {"sequence":"divergence/keywords","index":1,"expected":{"result":"\"hi bo\"","output":"","error_output":"","error":null}}
 {"sequence":"divergence/keywords","index":2,"expected":{"result":"\"yo bo\"","output":"","error_output":"","error":null}}
 {"sequence":"divergence/keywords","index":3,"expected":{"result":"\"hi bo\"","output":"","error_output":"","error":null}}
@@ -848,8 +848,8 @@
 {"sequence":"2c/tier1/8","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Error: ArityMismatch: void? expected 1 arguments, got 2"}}
 {"sequence":"2c/tier1/8","index":9,"expected":{"result":"#true","output":"","error_output":"","error":null}}
 {"sequence":"2c/tier1/8","index":10,"expected":{"result":"#false","output":"","error_output":"","error":null}}
-{"sequence":"2c/tier1/8","index":11,"expected":{"result":"0.0","output":"","error_output":"","error":null}}
-{"sequence":"2c/tier1/9","index":0,"expected":{"result":"(0.0 -0.0)","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier1/8","index":11,"expected":{"result":"-0.0","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier1/9","index":0,"expected":{"result":"(-0.0 -0.0)","output":"","error_output":"","error":null}}
 {"sequence":"2c/tier2/1","index":0,"expected":{"result":"2","output":"","error_output":"","error":null}}
 {"sequence":"2c/tier2/1","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: second: index out of bounds - list did not have an element in the second position: [1]"}}
 {"sequence":"2c/tier2/1","index":2,"expected":{"result":"3","output":"","error_output":"","error":null}}
@@ -1004,11 +1004,11 @@
 {"sequence":"kernel/argument-order/1","index":4,"expected":{"result":"\"ab\"","output":"xy","error_output":"","error":null}}
 {"sequence":"kernel/argument-order/1","index":5,"expected":{"result":"(1 10)","output":"","error_output":"","error":null}}
 {"sequence":"kernel/argument-order/1","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: car resulted in an error - empty list"}}
-{"sequence":"kernel/expression-define/1","index":0,"expected":{"result":null,"output":"1","error_output":"","error":null}}
-{"sequence":"kernel/expression-define/1","index":1,"expected":{"result":"1","output":"","error_output":"","error":null}}
-{"sequence":"kernel/expression-define/1","index":2,"expected":{"result":"(2 3)","output":"","error_output":"","error":null}}
-{"sequence":"kernel/expression-define/1","index":3,"expected":{"result":"2","output":"","error_output":"","error":null}}
-{"sequence":"kernel/expression-define/1","index":4,"expected":{"result":"4","output":"","error_output":"","error":null}}
+{"sequence":"kernel/expression-define/1","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: invalid context for definition"}}
+{"sequence":"kernel/expression-define/1","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Error: FreeIdentifier: Cannot reference an identifier before its definition: x"}}
+{"sequence":"kernel/expression-define/1","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: invalid context for definition"}}
+{"sequence":"kernel/expression-define/1","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Error: FreeIdentifier: Cannot reference an identifier before its definition: y"}}
+{"sequence":"kernel/expression-define/1","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: invalid context for definition"}}
 {"sequence":"kernel/eval-string/1","index":0,"expected":{"result":"3","output":"","error_output":"","error":null}}
 {"sequence":"kernel/eval-string/1","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Error: FreeIdentifier: Cannot reference an identifier before its definition: es"}}
 {"sequence":"kernel/eval-string/1","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Error: Parse: Unexpected EOF"}}
@@ -1036,7 +1036,7 @@
 {"sequence":"kernel/order/forms","index":5,"expected":{"result":"(#<void> #<void>)","output":"12","error_output":"","error":null}}
 {"sequence":"deprecated/hash-keywords","index":0,"expected":{"result":"()","output":"#:kind is deprecated and goes away in the next release: use kind:\n","error_output":"","error":null}}
 {"sequence":"deprecated/hash-keywords","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: job-list: refused for an untrusted turn: bash-jobs"}}
-{"sequence":"deprecated/hash-keywords","index":2,"expected":{"result":null,"output":"","error_output":"","error":null}}
+{"sequence":"deprecated/hash-keywords","index":2,"expected":{"result":null,"output":"optional and keyword parameters in a cell's define are deprecated and go away in the next release: use case-lambda\n","error_output":"","error":null}}
 {"sequence":"deprecated/hash-keywords","index":3,"expected":{"result":"(\"bo.\" \"bo?\" #true punct: punct:)","output":"","error_output":"","error":null}}
 {"sequence":"deprecated/hash-keywords","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: job-wait: pass the job's handle, or kind: \"message\""}}
 {"sequence":"deprecated/hash-keywords","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: fs-read: unknown option strat:. Did you mean start:? fs-read accepts start: end:"}}
@@ -1069,16 +1069,16 @@
 {"sequence":"semantics/set","index":3,"expected":{"result":"7","output":"","error_output":"","error":null}}
 {"sequence":"semantics/set","index":4,"expected":{"result":null,"output":"","error_output":"","error":null}}
 {"sequence":"semantics/set","index":5,"expected":{"result":"8","output":"","error_output":"","error":null}}
-{"sequence":"semantics/expression-define","index":0,"expected":{"result":null,"output":"1","error_output":"","error":null}}
-{"sequence":"semantics/expression-define","index":1,"expected":{"result":"1","output":"","error_output":"","error":null}}
-{"sequence":"semantics/expression-define","index":2,"expected":{"result":null,"output":"","error_output":"","error":null}}
-{"sequence":"semantics/expression-define","index":3,"expected":{"result":"2","output":"","error_output":"","error":null}}
+{"sequence":"semantics/expression-define","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: invalid context for definition"}}
+{"sequence":"semantics/expression-define","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Error: FreeIdentifier: Cannot reference an identifier before its definition: a"}}
+{"sequence":"semantics/expression-define","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: invalid context for definition"}}
+{"sequence":"semantics/expression-define","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Error: FreeIdentifier: Cannot reference an identifier before its definition: w"}}
 {"sequence":"semantics/expression-define","index":4,"expected":{"result":"3","output":"","error_output":"","error":null}}
 {"sequence":"semantics/expression-define","index":5,"expected":{"result":"4","output":"","error_output":"","error":null}}
-{"sequence":"semantics/curried-define","index":0,"expected":{"result":null,"output":"","error_output":"","error":null}}
-{"sequence":"semantics/curried-define","index":1,"expected":{"result":"(2 1)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/curried-define","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: invalid syntax"}}
+{"sequence":"semantics/curried-define","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Error: FreeIdentifier: Cannot reference an identifier before its definition: adder"}}
 {"sequence":"semantics/curried-define","index":2,"expected":{"result":"5","output":"","error_output":"","error":null}}
-{"sequence":"semantics/cell-parameters","index":0,"expected":{"result":null,"output":"","error_output":"","error":null}}
+{"sequence":"semantics/cell-parameters","index":0,"expected":{"result":null,"output":"optional and keyword parameters in a cell's define are deprecated and go away in the next release: use case-lambda\n","error_output":"","error":null}}
 {"sequence":"semantics/cell-parameters","index":1,"expected":{"result":"((1 10) (1 2))","output":"","error_output":"","error":null}}
 {"sequence":"semantics/cell-parameters","index":2,"expected":{"result":null,"output":"","error_output":"","error":null}}
 {"sequence":"semantics/cell-parameters","index":3,"expected":{"result":"((1 1) (1 5))","output":"","error_output":"","error":null}}
@@ -1114,7 +1114,7 @@
 {"sequence":"semantics/numbers/2","index":5,"expected":{"result":"(1000 255 1000.0)","output":"","error_output":"","error":null}}
 {"sequence":"semantics/numbers/2","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Error: ContractViolation: radix value given to string->number must be between 2 and 16, found: 36"}}
 {"sequence":"semantics/numbers/2","index":7,"expected":{"result":"(\"ff\" \"11111111\" \"-ff\" \"1/ff\")","output":"","error_output":"","error":null}}
-{"sequence":"semantics/numbers/2","index":8,"expected":{"result":"(0.0 +inf.0 #true -0.0)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/numbers/2","index":8,"expected":{"result":"(-0.0 -inf.0 #false -0.0)","output":"","error_output":"","error":null}}
 {"sequence":"semantics/numbers/2","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: returned 2 values to single value return context"}}
 {"sequence":"semantics/vectors","index":0,"expected":{"result":null,"output":"","error_output":"","error":null}}
 {"sequence":"semantics/vectors","index":1,"expected":{"result":"#(9 2 3)","output":"","error_output":"","error":null}}
@@ -1163,5 +1163,5 @@
 {"sequence":"semantics/notices","index":1,"expected":{"result":"(#<void>)","output":"","error_output":"","error":null}}
 {"sequence":"semantics/notices","index":2,"expected":{"result":"(1 2)","output":"","error_output":"","error":null}}
 {"sequence":"semantics/notices","index":3,"expected":{"result":"(1 2)","output":"","error_output":"","error":null}}
-{"sequence":"semantics/notices","index":4,"expected":{"result":null,"output":"","error_output":"","error":null}}
+{"sequence":"semantics/notices","index":4,"expected":{"result":null,"output":"optional and keyword parameters in a cell's define are deprecated and go away in the next release: use case-lambda\n","error_output":"","error":null}}
 {"sequence":"semantics/notices","index":5,"expected":{"result":null,"output":"","error_output":"","error":null}}

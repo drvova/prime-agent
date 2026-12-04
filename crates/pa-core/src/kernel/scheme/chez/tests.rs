@@ -51,9 +51,9 @@ fn datums_are_written_as_chez_reads_them() {
 
 /// Keyword and optional parameters are handed to `%lambda/kw` (a keyword
 /// as its symbol, a default as code), which lowers them as Steel's expander
-/// does; a kernel source's `define/kw` is the macro's own; `set!` returns
-/// the previous value; a `...` outside a macro is refused before anything
-/// runs.
+/// does, with a notice ahead of a cell that declares such parameters; a
+/// kernel source's `define/kw` is the macro's own; `set!` is Chez's; a
+/// `...` outside a macro is refused before anything runs.
 #[test]
 fn steels_lowered_forms_are_lowered_as_steel_lowers_them() {
     assert_eq!(
@@ -71,6 +71,7 @@ fn steels_lowered_forms_are_lowered_as_steel_lowers_them() {
         ),
         (
             vec![
+                "(%semantics-notice (quote parameters) #f)".to_string(),
                 "(define f (%lambda/kw \"f\" (x |#:k| (k (+ 1 1)) (y 1)) (list x k y)))"
                     .to_string(),
                 "(%lambda/kw \"anonymous function\" (|#:z| z) z)".to_string(),
@@ -381,11 +382,11 @@ fn errors_render_as_steel_renders_them() {
     );
 }
 
-/// Steel's definitions: keyword and optional parameters, structs,
-/// `define-values` over Steel's list `values`, `set!`'s previous value, the
-/// void value and curried `define`.
+/// Definitions: a cell's keyword and optional parameters (with their
+/// notice), Steel's structs, Chez's `define-values` over multiple values,
+/// `set!` returning no value, `(void)`, and no curried `define`.
 #[test]
-fn definitions_behave_as_steels() {
+fn definitions_and_values_follow_chez() {
     assert_eq!(
         session_runs(&[
             r#"(define (greet name greeting: [greeting "hi"] punct: punct) (string-append greeting " " name punct))"#,
@@ -401,10 +402,15 @@ fn definitions_behave_as_steels() {
             "(define-values (q r) (values 1 2)) (list q r (values 3) (call-with-values (lambda () (values 1 2)) +))",
             "(define x 5) (set! x 6)",
             "(list x (void) (void? (void)))",
-            "(define ((curried a) b) (list a b)) ((curried 1) 2)",
+            "(define ((curried a) b) (list a b))",
         ]),
         [
-            cell(None, "", None),
+            cell(
+                None,
+                "optional and keyword parameters in a cell's define are deprecated and go away \
+                 in the next release: use case-lambda\n",
+                None
+            ),
             cell(Some(r#"("hi bo!" "yo bo.")"#), "", None),
             cell(None, "", Some("Error: Generic: greet : Key not found: punct:")),
             cell(
@@ -433,7 +439,7 @@ fn definitions_behave_as_steels() {
             cell(Some("(1 2 3 3)"), "", None),
             cell(None, "", None),
             cell(Some("(6 #<void> #true)"), "", None),
-            cell(Some("(2 1)"), "", None),
+            cell(None, "", Some("Error: Generic: invalid syntax")),
         ]
     );
 }
@@ -452,7 +458,9 @@ fn a_hash_keyword_is_the_same_keyword_and_told_once() {
         [
             cell(
                 None,
-                "#:punct is deprecated and goes away in the next release: use punct:\n",
+                "#:punct is deprecated and goes away in the next release: use punct:\n\
+                 optional and keyword parameters in a cell's define are deprecated and go away \
+                 in the next release: use case-lambda\n",
                 None
             ),
             cell(Some(r#"("bo." "bo?" #true)"#), "", None),
