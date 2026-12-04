@@ -60,6 +60,7 @@ async fn a_runaway_cell_fails_alone_and_another_session_keeps_working() {
     let too_deep_code = Err("the code is nested deeper than 1000 leve".to_string());
     let too_deep_data = Err("the value is nested deeper than 128 leve".to_string());
     let too_many = Err("the count is over 16777216, the most ele".to_string());
+    let too_big = Err("the number is over 16777216 bits, the mo".to_string());
     let shapes = [
         // Source: written out, quoted, and built at run time.
         (
@@ -134,7 +135,7 @@ async fn a_runaway_cell_fails_alone_and_another_session_keeps_working() {
         ("(make-vector 100000000000 0)".to_string(), too_many.clone()),
         ("(make-bytes 100000000000 0)".to_string(), too_many.clone()),
         ("(range 0 100000000000)".to_string(), too_many.clone()),
-        ("(expt 7 100000000000)".to_string(), too_many.clone()),
+        ("(expt 7 100000000000)".to_string(), too_big.clone()),
         (
             format!(
                 "(define big \"{}\") 1",
@@ -215,6 +216,90 @@ async fn an_oversized_count_or_a_number_json_cannot_take_is_its_cells_error() {
     let mut expected = Vec::new();
     for (code, outcome) in shapes {
         seen.push((code, cell(&provisioner, code).await));
+        expected.push((code, outcome));
+    }
+    assert_eq!(seen, expected);
+}
+
+/// An exact number or a vector that Chez would be asked to build past the
+/// prelude's bounds, before anything could refuse it: each was measured to
+/// end the process (out of memory) or to hold its cell in one step of Chez's
+/// arithmetic no cancellation reaches, and each is refused as its cell's
+/// error. A regression would end the process, so the table runs in a child
+/// run of this test binary, which Linux keeps to 3 GiB of address space and
+/// two minutes of CPU, and this test checks that child's outcome. Numbers
+/// these builtins refused only for an argument over 2^24 are values.
+#[test]
+fn an_exact_number_or_a_read_vector_past_the_bounds_is_its_cells_error() {
+    const CHILD: &str = "PA_CORE_TEST_NUMBER_BOUNDS_CHILD";
+    let name = "kernel::scheme::limits::tests::\
+                an_exact_number_or_a_read_vector_past_the_bounds_is_its_cells_error";
+    if std::env::var_os(CHILD).is_none() {
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([name, "--exact", "--test-threads=1"])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&child.stdout);
+        assert!(
+            child.status.success() && stdout.contains("1 passed"),
+            "{}\n{stdout}\n{}",
+            child.status,
+            String::from_utf8_lossy(&child.stderr)
+        );
+        return;
+    }
+    #[cfg(target_os = "linux")]
+    for (resource, limit) in [(libc::RLIMIT_AS, 3 << 30), (libc::RLIMIT_CPU, 120)] {
+        let limit = libc::rlimit {
+            rlim_cur: limit,
+            rlim_max: limit,
+        };
+        // SAFETY: `limit` is a valid rlimit that outlives the call.
+        assert_eq!(unsafe { libc::setrlimit(resource, &raw const limit) }, 0);
+    }
+    let too_big = Err("the number is over 16777216 bits, the mo".to_string());
+    let too_many = Err("the count is over 16777216, the most ele".to_string());
+    let shapes = [
+        ("(expt 2 (- (expt 2 40)))", too_big.clone()),
+        ("(expt 1/3 (- (expt 2 40)))", too_big.clone()),
+        ("(expt 16777216 16777216)", too_big.clone()),
+        ("(arithmetic-shift 1 (expt 2 40))", too_big.clone()),
+        ("(string->number \"#e1e10000000000\")", too_big.clone()),
+        ("(string->number \"#e1.1|99999999999\")", too_big.clone()),
+        ("(string->number \"#e1s1000000000\" 16)", too_big.clone()),
+        (
+            "(read (open-input-string \"(a #e1e10000000000)\"))",
+            too_big,
+        ),
+        (
+            "(read (open-input-string \"#1000000000000(0)\"))",
+            too_many.clone(),
+        ),
+        (
+            "(read (open-input-string \"#100000000000vu8(0)\"))",
+            too_many.clone(),
+        ),
+        // A read from where Chez's reader ends the symbol `ab` (or reads on
+        // from inside the invalid number after it) meets a vector's length:
+        // the port's whole text is refused.
+        (
+            "(read (open-input-string \"ab#e1#1000000000000(0)\"))",
+            too_many,
+        ),
+        (
+            "(list (expt 100000000 2) (expt 1e10 2) (arithmetic-shift 100000000 1)
+                   (string->number \"#e1.5e3\") (string->number \"1e10000000000\")
+                   (read (open-input-string \"#3(1)\")))",
+            Ok("(10000000000000000 1e20 200000000 1500 +inf.0 #(1 1 1))".to_string()),
+        ),
+    ];
+    let provisioner = SchemeKernelProvisioner::new(HostRequestHandlers::new(), "/");
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let mut seen = Vec::new();
+    let mut expected = Vec::new();
+    for (code, outcome) in shapes {
+        seen.push((code, runtime.block_on(cell(&provisioner, code))));
         expected.push((code, outcome));
     }
     assert_eq!(seen, expected);

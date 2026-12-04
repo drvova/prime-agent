@@ -21,9 +21,12 @@
 //!
 //! The limits on values are the compatibility prelude's
 //! (`chez/prelude/checks.ss` and `json.ss`): a builtin that allocates by a
-//! count refuses one over 2^24 or a negative one, and a value crosses to the
-//! host as JSON only up to 128 levels deep and with finite numbers. Nothing
-//! bounds the total memory a cell's values take.
+//! count refuses one over 2^24 or a negative one, one that would build an
+//! exact number over 2^24 bits refuses it (`expt`, `arithmetic-shift`, and
+//! `string->number` and `read` on an exact exponent, `read` also on a
+//! vector's written length), and a value crosses to the host as JSON only up
+//! to 128 levels deep and with finite numbers. Nothing bounds the total memory
+//! a cell's values take.
 
 use std::sync::OnceLock;
 

@@ -296,29 +296,21 @@
       [else (let ([ln (lambda (v) (if (< v 0) +nan.0 (%chez-log (%chez-inexact v))))])
               (%chez-/ (ln x) (ln base)))])))
 
-;; The count guard of src/kernel/scheme/limits.rs `Check::Count`.
-(define (%guard-growth value)
-  (when (and (real? value) (not (nan? value)) (> value %count-limit))
-    (%raise-generic
-      (string-append "the count is over " (%count %count-limit)
-                     ", the most elements the kernel builds in one call: build it in pieces, "
-                     "or keep the data in a file"))))
-
 (define expt
   (%builtin got "expt" (base power)
-    (%guard-growth base)
-    (%guard-growth power)
     (if (and (number? base) (number? power))
-        (%chez-expt base power)
+        (begin
+          (%guard-expt base power)
+          (%chez-expt base power))
         (%raise-type (string-append "expt expected two numbers but found " (%written base)
                                     " and " (%written power))))))
 
 (define arithmetic-shift
   (%builtin exactly "arithmetic_shift" (n shift)
-    (%guard-growth n)
-    (%guard-growth shift)
     (if (and (%isize? n) (%isize? shift))
-        (%chez-bitwise-arithmetic-shift n shift)
+        (begin
+          (when (> shift 0) (%guard-bits (+ (bitwise-length n) shift)))
+          (%chez-bitwise-arithmetic-shift n shift))
         (%raise-type "arithmetic-shift expected 2 integers"))))
 
 (define (%bitwise label name chez)
