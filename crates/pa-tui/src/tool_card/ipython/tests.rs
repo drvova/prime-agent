@@ -1049,7 +1049,9 @@ fn an_elevated_command_is_badged_on_its_title() {
             .to_string()
     };
     let badged = format!("bash {}", if cfg!(windows) { "admin" } else { "root" });
-    let elevated = "(bash \"netsh advfirewall reset\" #:elevated #t)";
+    let elevated = "(bash \"netsh advfirewall reset\" elevated: #t)";
+    // The spelling a saved session's cell from before `name:` keywords has.
+    let saved = "(bash \"netsh advfirewall reset\" #:elevated #t)";
     // The options hash a saved session's cell (or a deprecated call) passes.
     let hashed = "(bash \"netsh advfirewall reset\" (hash 'elevated #t))";
     let settled = json!({
@@ -1060,14 +1062,11 @@ fn an_elevated_command_is_badged_on_its_title() {
     assert_eq!(
         [
             titled(elevated, json!({}), true),
+            titled(saved, json!({}), true),
             titled(hashed, json!({}), true),
             titled(elevated, settled.clone(), false),
             titled("(bash \"apt-get update\" options)", settled, false),
-            titled(
-                "(bash \"ls\" #:elevated #f #:background #t)",
-                json!({}),
-                true
-            ),
+            titled("(bash \"ls\" elevated: #f background: #t)", json!({}), true),
             titled(
                 "(bash \"ls\" (hash 'elevated #f 'background #t))",
                 json!({}),
@@ -1075,6 +1074,7 @@ fn an_elevated_command_is_badged_on_its_title() {
             ),
         ],
         [
+            badged.clone(),
             badged.clone(),
             badged.clone(),
             badged.clone(),

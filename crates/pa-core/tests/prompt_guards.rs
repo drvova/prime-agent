@@ -181,16 +181,20 @@ static KERNEL_SOURCES: LazyLock<Vec<String>> = LazyLock::new(|| {
     sources
 });
 
-/// Every model-facing function the kernel's sources define (`(define (name ...) ...)` at the
-/// start of a line, names starting with `%` being internal), mapped to its call form as the
-/// reference writes it: required arguments, `[optional]` ones, then each `#:keyword`. `None` for a
-/// function that takes a rest argument, whose call form the definition does not spell out (the
-/// tools taking an options hash). Beside it, every `#:keyword` the definition declares, a rest
-/// argument or not (`attach-image` declares `#:crop` beside its paths).
+/// Every model-facing function the kernel's sources define (`(define (name ...) ...)` or
+/// `(define/kw (name ...) ...)` at the start of a line, names starting with `%` being internal),
+/// mapped to its call form as the reference writes it: required arguments, `[optional]` ones,
+/// then each `keyword:`. `None` for a function that takes a rest argument, whose call form the
+/// definition does not spell out (the tools taking an options hash). Beside it, every `keyword:`
+/// the definition declares, a rest argument or not (`attach-image` declares `crop:` beside its
+/// paths).
 fn kernel_functions() -> BTreeMap<String, (Option<String>, Vec<String>)> {
     let mut functions = BTreeMap::new();
     for source in KERNEL_SOURCES.iter() {
-        for (at, opening) in source.match_indices("(define (") {
+        let openings = source
+            .match_indices("(define (")
+            .chain(source.match_indices("(define/kw ("));
+        for (at, opening) in openings {
             let line_start = source[..at].rfind('\n').map_or(0, |newline| newline + 1);
             if !source[line_start..at].trim().trim_matches('"').is_empty() {
                 continue;
@@ -224,7 +228,8 @@ fn kernel_functions() -> BTreeMap<String, (Option<String>, Vec<String>)> {
             let mut keywords = Vec::new();
             let mut parameters = parameters.iter();
             while let Some(parameter) = parameters.next() {
-                if parameter.starts_with("#:") {
+                let keyword = is_keyword(parameter);
+                if keyword {
                     keywords.push(parameter.clone());
                 }
                 let Some(written) = form.as_mut() else {
@@ -232,7 +237,7 @@ fn kernel_functions() -> BTreeMap<String, (Option<String>, Vec<String>)> {
                 };
                 if parameter == "." {
                     form = None;
-                } else if parameter.starts_with("#:") {
+                } else if keyword {
                     // The keyword's binding and default follow it.
                     parameters.next();
                     written.push(parameter.clone());
@@ -254,6 +259,56 @@ fn kernel_functions() -> BTreeMap<String, (Option<String>, Vec<String>)> {
         }
     }
     functions
+}
+
+/// Whether `token` is a keyword as the kernel spells one: `name:`, a name before one colon.
+fn is_keyword(token: &str) -> bool {
+    token.strip_suffix(':').is_some_and(|stem| {
+        stem.starts_with(|letter: char| letter.is_ascii_alphabetic()) && !stem.ends_with(':')
+    })
+}
+
+/// The keywords (`name:`) a reference entry's code spans name: each token of a backticked span,
+/// outside its string literals, that is a keyword, where the span is a call form (it starts with
+/// `(`) or the token is one of `known`, the keywords some kernel function declares. (A span such
+/// as `` `site:` ``, a search operator, is no keyword.)
+fn keywords_in(entry: &str, known: &BTreeSet<String>) -> Vec<String> {
+    let mut keywords = Vec::new();
+    for (at, span) in entry.split('`').enumerate() {
+        if at % 2 == 0 {
+            continue;
+        }
+        let call = span.starts_with('(');
+        let mut code = String::new();
+        let mut in_string = false;
+        let mut escaped = false;
+        for letter in span.chars() {
+            if in_string {
+                if escaped {
+                    escaped = false;
+                } else if letter == '\\' {
+                    escaped = true;
+                } else if letter == '"' {
+                    in_string = false;
+                }
+                continue;
+            }
+            match letter {
+                '"' => {
+                    in_string = true;
+                    code.push(' ');
+                }
+                '(' | ')' | '[' | ']' => code.push(' '),
+                other => code.push(other),
+            }
+        }
+        keywords.extend(
+            code.split_whitespace()
+                .filter(|token| is_keyword(token) && (call || known.contains(*token)))
+                .map(str::to_string),
+        );
+    }
+    keywords
 }
 
 /// The deprecated kernel names (`src/kernel/scheme/deprecated/aliases.txt`), each with the call
@@ -380,11 +435,15 @@ fn the_reference_documents_exactly_the_kernels_functions() {
 }
 
 /// Each entry of the reference names only keywords a call can pass: the ones its own function
-/// declares, or those of another function the entry names (`` `rlm-spawn`'s `#:model` ``, or a
+/// declares, or those of another function the entry names (`` `rlm-spawn`'s `model:` ``, or a
 /// call form of it). A keyword the kernel refuses cannot be taught.
 #[test]
 fn the_reference_names_no_keyword_its_function_refuses() {
     let functions = kernel_functions();
+    let known: BTreeSet<String> = functions
+        .values()
+        .flat_map(|(_, keywords)| keywords.iter().cloned())
+        .collect();
     let declares = |name: &str, keyword: &str| {
         functions
             .get(name)
@@ -402,13 +461,8 @@ fn the_reference_names_no_keyword_its_function_refuses() {
             while let Some(nested) = lines.next_if(|line| line.starts_with("  ")) {
                 entry.push_str(nested);
             }
-            for (at, _) in entry.match_indices("#:") {
-                let keyword = entry[at..]
-                    .split(|letter: char| {
-                        !(letter.is_ascii_alphanumeric() || "#:-".contains(letter))
-                    })
-                    .next()
-                    .unwrap_or_default();
+            for keyword in keywords_in(&entry, &known) {
+                let keyword = keyword.as_str();
                 let taught = declares(name, keyword)
                     || functions.keys().any(|other| {
                         declares(other, keyword)
@@ -462,7 +516,7 @@ const NON_MANIFEST_INTERNAL_HOST_REQUESTS: &[&str] = &[
 /// model cannot reach, and fails the guard.
 const HOST_REQUESTS_THE_SCHEME_KERNEL_DOES_NOT_ISSUE: &[&str] = &[
     // A tombstone: its handler only answers that the request was removed in favour of
-    // `agent_observe.list`, which `(job-list #:kind "agents")` issues.
+    // `agent_observe.list`, which `(job-list kind: "agents")` issues.
     "agent_message.list_agents",
 ];
 
@@ -575,7 +629,7 @@ fn bounded_wait_contract_renders_in_daemon_and_daemonless_sessions() {
         assert!(
             prompt.contains("`running` is `#t`")
                 && prompt.contains("`exit-code` is `#f`")
-                && prompt.contains("`(bash cmd #:wait-ms 120000)`"),
+                && prompt.contains("`(bash cmd wait-ms: 120000)`"),
             "daemonless={daemonless}: the prompt must carry the bounded-wait result contract: {prompt}"
         );
     }
@@ -627,4 +681,25 @@ fn usage_layer_ends_turns_on_the_done_notification_not_an_await_rule() {
         USAGE_LAYER.contains("end the turn and collect the result on the done notification"),
         "the no-polling rule keeps the collect-on-notice turn-end contract"
     );
+}
+
+/// Keywords are taught as `name:`: the old `#:name` spelling, read for one release only, appears
+/// nowhere in the reference or the assembled system prompt.
+#[test]
+fn the_reference_and_the_prompt_never_spell_a_keyword_the_old_way() {
+    let options = BuildSystemPromptOptions {
+        cwd: "/w".to_string(),
+        skills: sorted_bundled_skills(),
+        selected_tools: Some(vec![pa_types::ai::SCHEME_TOOL_NAME]),
+        ..Default::default()
+    };
+    let prompt = system_prompt_breakdown(&options).assembled;
+    let old: Vec<&str> = API_DOCS
+        .iter()
+        .map(|(topic, doc)| (*topic, *doc))
+        .chain([("the system prompt", prompt.as_str())])
+        .filter(|(_, text)| text.contains("#:"))
+        .map(|(topic, _)| topic)
+        .collect();
+    assert_eq!(old, Vec::<&str>::new());
 }

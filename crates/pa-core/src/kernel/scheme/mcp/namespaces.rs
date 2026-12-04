@@ -1,9 +1,9 @@
 //! MCP namespaces: each server's tools as Scheme functions,
-//! `(server/tool #:argument value ...)`, beside the generic `mcp-call`.
+//! `(server/tool argument: value ...)`, beside the generic `mcp-call`.
 //!
 //! A namespace function is generated from the tool's `inputSchema`: each
 //! property (in the schema's order, at most 64) whose name can be a keyword (a letter or `_`, then letters,
-//! digits, `_` or `-`) is a `#:name` option, and one optional positional
+//! digits, `_` or `-`) is a `name:` option, and one optional positional
 //! hash carries any argument (keys the keywords cannot spell); a keyword's
 //! value wins over the hash's. The function calls the tool through the same
 //! operation `mcp-call` sends (`call_tool`), so the server's policy, the
@@ -36,7 +36,7 @@ use super::updates::Updates;
 /// templates so that a scan for the kernel's own `(define (...` forms
 /// (`tests/prompt_guards.rs`) never reads a template as a kernel function:
 /// the generated functions are documented as a convention, not one by one.
-const DEFINE: &str = "define";
+const DEFINE: &str = "define/kw";
 
 /// The most keyword options one function takes; past them the hash carries
 /// the rest.
@@ -210,11 +210,11 @@ impl Namespaces {
     }
 }
 
-/// How a function is called: `(server/tool #:a #:b)`.
+/// How a function is called: `(server/tool a: b:)`.
 fn call_form(function: &Function<'_>) -> String {
     let mut form = format!("({}", function.name);
     for keyword in &function.keywords {
-        let _ = write!(form, " #:{keyword}");
+        let _ = write!(form, " {keyword}:");
     }
     form.push(')');
     form
@@ -402,7 +402,7 @@ pub(super) fn source(server: &str, tools: &[Value]) -> (String, Vec<String>) {
         let mut parameters = String::from("[%arguments #f]");
         let mut pairs = String::new();
         for (index, property) in function.keywords.iter().enumerate() {
-            let _ = write!(parameters, " #:{property} [%a{index} %mcp-absent]");
+            let _ = write!(parameters, " {property}: [%a{index} %mcp-absent]");
             let _ = write!(pairs, " (cons '{property} %a{index})");
         }
         let _ = writeln!(
@@ -427,7 +427,7 @@ fn removal_source(server: &str, names: &[String]) -> String {
             source,
             "({DEFINE} ({name} . %rest)\n  (%mcp-raise {}))",
             string_literal(&format!(
-                "{name}: MCP server '{server}' is no longer configured; see (mcp-list #:kind \"connections\")"
+                "{name}: MCP server '{server}' is no longer configured; see (mcp-list kind: \"connections\")"
             ))
         );
     }
@@ -454,8 +454,8 @@ mod tests {
         assert_eq!(
             source("my server", &tools),
             (
-                "(define (my-server/create_issue [%arguments #f] #:title [%a0 %mcp-absent] #:body [%a1 %mcp-absent])\n  (%mcp-namespace \"my-server/create_issue\" \"my server\" \"create_issue\" %arguments (list (cons 'title %a0) (cons 'body %a1))))\n\
-                 (define (my-server/list-repos [%arguments #f])\n  (%mcp-namespace \"my-server/list-repos\" \"my server\" \"list.repos\" %arguments (list)))\n"
+                "(define/kw (my-server/create_issue [%arguments #f] title: [%a0 %mcp-absent] body: [%a1 %mcp-absent])\n  (%mcp-namespace \"my-server/create_issue\" \"my server\" \"create_issue\" %arguments (list (cons 'title %a0) (cons 'body %a1))))\n\
+                 (define/kw (my-server/list-repos [%arguments #f])\n  (%mcp-namespace \"my-server/list-repos\" \"my server\" \"list.repos\" %arguments (list)))\n"
                     .to_string(),
                 vec![
                     "my-server/create_issue".to_string(),
@@ -496,7 +496,7 @@ mod tests {
                 Vec::new(),
                 vec!["`files`: files/echo, files/pid".to_string()],
                 vec![
-                    "`files`:\n  - (files/echo #:message): Echo it back.\n  - (files/pid)"
+                    "`files`:\n  - (files/echo message:): Echo it back.\n  - (files/pid)"
                         .to_string()
                 ],
             ]

@@ -464,10 +464,10 @@ mod tests {
         let shell = |text: &str, more| (true, String::new(), text.to_string(), more);
         assert_eq!(
             [
-                preview(";; step 1\n(fs-read \"src/a.rs\" #:start 1)"),
+                preview(";; step 1\n(fs-read \"src/a.rs\" start: 1)"),
                 preview("(define hits (fs-grep \"TODO\" opts))\n(length hits)\n(fs-glob \"*.rs\")\n(car hits)"),
                 preview("(job-wait (list a\n  b) 5)"),
-                preview("(todo #:merge #t)"),
+                preview("(todo merge: #t)"),
                 preview("(checkpoint \"before refactor\")"),
                 preview("(displayln (hash-ref (bash \"git status\") 'output))"),
                 preview("(bash \"make\")\n(bash \"make test\")\n(+ 1 2)"),

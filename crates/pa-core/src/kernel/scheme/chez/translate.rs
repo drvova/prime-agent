@@ -636,6 +636,9 @@ impl Writer {
         tail: Option<&Datum>,
         depth: usize,
     ) -> Result<(), Untranslatable> {
+        if let (true, Some(rest)) = (items.is_empty(), tail) {
+            return self.datum(rest, Mode::Data, depth + 1);
+        }
         self.out.push('(');
         for (at, item) in items.iter().enumerate() {
             if at > 0 {
