@@ -47,19 +47,19 @@ reqwest = { version = "0.13", default-features = false, features = ["rustls-no-p
 # exclude patterns, sitemaps) over pa-core's own bounded fetch. No default
 # features: those spoof the user agent, open a sqlite store and start
 # io_uring and NUMA threads. `chrome` drives a local browser for
-# `#:render #t`; the browser process itself is started by `web_crawl`.
+# `render: #t`; the browser process itself is started by `web_crawl`.
 # `ua_generator` (real browser user agents) and `socks` (SOCKS5 proxies) serve
 # only the user's `web.crawl.rotateUserAgent` and `web.crawl.proxies` settings.
 # `chrome_intercept` and `adblock` (spider's built-in filter list; not
 # `adblock_easylist`, which downloads EasyList at build time) serve a rendered
-# crawl's `#:block` and the `web.crawl.auth` credentials. `agent` and
-# `agent_chrome` (spider_agent, already below) serve `web-crawl #:automate`:
+# crawl's `block:` and the `web.crawl.auth` credentials. `agent` and
+# `agent_chrome` (spider_agent, already below) serve `web-crawl automate:`:
 # spider runs the user's `web.crawl.ai` model on each rendered page, on the
 # client pa-core hands it (vendor/spider_agent/PRIME_AGENT_PATCH.md).
 spider = { version = "=2.54.2", default-features = false, features = ["sync", "regex", "headers", "sitemap", "chrome", "chrome_intercept", "adblock", "smart", "warc", "auto_throttle", "ua_generator", "socks", "agent", "agent_chrome"] }
-# `web-read #:select` and `web-crawl #:extract`: spider's CSS and XPath extraction.
+# `web-read select:` and `web-crawl extract:`: spider's CSS and XPath extraction.
 spider_utils = "=2.54.2"
-# `web-read` / `web-crawl` `#:format` and `#:transform`: spider's HTML to
+# `web-read` / `web-crawl` `format:` and `transform:`: spider's HTML to
 # CommonMark, text, HTML and XML, readability and content filters. Without
 # defaults (its `serde` only adds serde to spider); never `document`, `audio`
 # or `screenshot`.

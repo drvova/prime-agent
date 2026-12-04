@@ -254,9 +254,9 @@ SQLite implementations over `pa-log`.
   and which otherwise runs as its own task; a root's empty-input task runs the rows on its own
   agent (`Rest::OwnRows`) and ends without waiting for its children, whose settles wake it
   again. A headless root queues no wake: its settle drives the rows. `job-wait` on children (the `rlm.collect` request) waits on the parent's activity (each settle fires
-  it) to its deadline, and ends with its cell when the kernel stops it; `job-list #:kind "agents" #:children`,
-  `job-cancel #:delete` (the child and its subtree cancelled, their kernels disposed and
-  sessions closed) and `(session-info "name" new-name #:session-id)` read and change the roster. A session is at rest when no
+  it) to its deadline, and ends with its cell when the kernel stops it; `job-list kind: "agents" children:`,
+  `job-cancel delete:` (the child and its subtree cancelled, their kernels disposed and
+  sessions closed) and `(session-info "name" new-name session-id:)` read and change the roster. A session is at rest when no
   child is unsettled, no late receipt is pending, no row waits on its agent and no background
   command runs: the settle drives it there, the goal and autonomous continuations wait for it,
   and `finish` ends every subagent.
@@ -298,9 +298,9 @@ SQLite implementations over `pa-log`.
   `shutdown` stops every source and stores the last claims first; nothing else waits on a source,
   so a run's settle does not. A definition's `SourceLifetime` says whether it is stored: `Kept`
   is the row above, `Run` (the kernel's) is held in memory for the run and never written.
-  `undefine` (the kernel's `event-define #:remove #t`) stops a running source before it answers.
-- **Kernel timer, watch and webhook sources** (`events.rs`): `event-define` with `#:timer`,
-  `#:watch` or `#:webhook` is a bus source record under pa-core's rules (one namespace
+  `undefine` (the kernel's `event-define remove: #t`) stops a running source before it answers.
+- **Kernel timer, watch and webhook sources** (`events.rs`): `event-define` with `timer:`,
+  `watch:` or `webhook:` is a bus source record under pa-core's rules (one namespace
   and the 32-source limit across kinds, owner-only removal, its kind's fixed payload schema, no
   `event-publish`), and also a `Run` definition of the sources above, owned by the defining
   session; one the sources refuse (a bad schedule, a name they hold another way) is taken off
@@ -309,7 +309,7 @@ SQLite implementations over `pa-log`.
   gate's read rule). A subscription naming a timer hears `timer/<name>`; one naming a watch,
   `source/<name>/#`; its turn reads `[agent-message from event <name>]`. pa-core leaves these
   sources, and the subscriptions naming them, out of the bus's stored rows, so nothing of them
-  outlives the run; the runtime daemon keeps them (`keep_sources`). `#:webhook` (the runtime
+  outlives the run; the runtime daemon keeps them (`keep_sources`). `webhook:` (the runtime
   daemon's only: a headless run refuses it before the bus sees it) gets a free loopback port
   when it names none and a generated token when it names neither a token nor an HMAC key; the
   bus's record (`WebhookRecord`) holds its URL, path, port, body limit and which secrets

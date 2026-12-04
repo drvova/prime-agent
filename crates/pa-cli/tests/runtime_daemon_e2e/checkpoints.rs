@@ -97,7 +97,7 @@ async fn a_rewind_restores_the_files_as_its_golden() {
     golden.check("rewind", &runtime);
 }
 
-/// The kernel's `checkpoint` and `checkpoint #:list` reach the
+/// The kernel's `checkpoint` and `checkpoint list:` reach the
 /// session's workspace store on the runtime daemon, as on the old worker,
 /// rather than answering that no daemon keeps them.
 #[tokio::test(flavor = "multi_thread")]
@@ -118,7 +118,7 @@ async fn the_kernel_takes_and_lists_a_workspace_checkpoint() {
             &records
         ),
         record(
-            "(map (lambda (row) (hash-ref row 'label)) (checkpoint #:list #t))",
+            "(map (lambda (row) (hash-ref row 'label)) (checkpoint list: #t))",
             "listed",
             &records
         ),

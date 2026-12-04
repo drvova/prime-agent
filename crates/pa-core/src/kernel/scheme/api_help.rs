@@ -6,7 +6,7 @@
 //! Without an argument it prints the topics; with a topic's name that topic;
 //! with a function's name that function's entry.
 //!
-//! `(api-help #:search query #:limit)`: the passages of the same reference that best match the
+//! `(api-help search: query limit:)`: the passages of the same reference that best match the
 //! words of `query`, ranked with BM25 ([`crate::prompts::layers::api_search`]), so a cell finds a function
 //! or a detail without knowing its name or topic.
 
@@ -20,22 +20,22 @@ use crate::kernel::shared::{ReferenceLookupFact, ReferenceLookupObserver};
 
 /// The Scheme side, loaded once `%api-help-text` and `%api-search-text`
 /// are defined.
-pub(super) const SCHEME: &str = r##"
-(define (api-help [topic #f] #:search [query #f] #:limit [limit 5])
+pub(super) const SCHEME: &str = r#"
+(define/kw (api-help [topic #f] search: [query #f] limit: [limit 5])
   (cond
-    [(and topic query) (error "api-help: pass a topic or #:search, not both")]
+    [(and topic query) (error "api-help: pass a topic or search:, not both")]
     [query
      (unless (string? query)
-       (error "api-help: #:search must be a string"))
-     (let ([limit (%integer "api-help" "#:limit" limit)])
+       (error "api-help: search: must be a string"))
+     (let ([limit (%integer "api-help" "limit:" limit)])
        (unless (> limit 0)
-         (error "api-help: #:limit must be at least 1"))
+         (error "api-help: limit: must be at least 1"))
        (display (%api-search-text query limit)))]
     [else
      (display (%api-help-text (or topic "")))]))
-"##;
+"#;
 
-/// Define `(api-help [topic] #:search #:limit)` in a session's `engine`;
+/// Define `(api-help [topic] search: limit:)` in a session's `engine`;
 /// `observer` hears each call.
 ///
 /// # Errors

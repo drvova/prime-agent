@@ -11,21 +11,21 @@ The implementation lives in the host (the same one behind the user's `/refine`
 command); these kernel functions are the interface to it:
 
 ```scheme
-(refine #:status #t)
+(refine status: #t)
 (refine)
 (refine "create a memory about always checking git status before committing")
-(refine "promote the error-handling pattern to a global skill" #:global #t)
+(refine "promote the error-handling pattern to a global skill" global: #t)
 ```
 
 ## API
 
-- `(refine #:status #t)` — the current refine state as a hash: `pending`
+- `(refine status: #t)` — the current refine state as a hash: `pending`
   (whether a requested refine is already queued for this turn) and `in_flight`
   (whether a refine is currently planning or applying).
-- `(refine [instructions] #:global)` — schedule refinement. Returns
+- `(refine [instructions] global:)` — schedule refinement. Returns
   `{scheduled #t}` immediately, or `{scheduled #f, reason}` when refinement
   cannot start. Optional `instructions` focus the refinement on a specific
-  observation. Pass `#:global #t` to target the global harness store
+  observation. Pass `global: #t` to target the global harness store
   (cross-session); omit it for local (session-scoped) refinement.
 
 ## Rules

@@ -106,7 +106,7 @@ async fn a_hard_reset_over_uncommitted_changes_is_refused_and_runs_on_a_clean_tr
                 format!(
                     "Error: Generic: bash: refused `git reset --hard`: it would discard 1 file \
                      with uncommitted changes in {}. Commit or stash them first (git stash push), or pass \
-                     #:allow-destructive #t to bash to run it anyway (a snapshot of what it \
+                     allow-destructive: #t to bash to run it anyway (a snapshot of what it \
                      destroys is saved first)",
                     dir.path().display()
                 ),
@@ -123,7 +123,7 @@ async fn a_hard_reset_over_uncommitted_changes_is_refused_and_runs_on_a_clean_tr
     }
 }
 
-/// Under `#:allow-destructive` the command runs after the working tree is
+/// Under `allow-destructive:` the command runs after the working tree is
 /// saved, and the note the cell prints brings the change back.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_allowed_reset_saves_the_tree_and_prints_how_to_get_it_back() {
@@ -135,7 +135,7 @@ async fn an_allowed_reset_saves_the_tree_and_prints_how_to_get_it_back() {
         let (_provisioner, kernel, mut received) = guarded_kernel(shell, dir.path()).await;
         let ran = execute(
             &*kernel,
-            r#"(hash-ref (bash "git reset --hard && git clean -fdq" #:allow-destructive #t) 'exit-code)"#,
+            r#"(hash-ref (bash "git reset --hard && git clean -fdq" allow-destructive: #t) 'exit-code)"#,
         )
         .await;
         let reset = std::fs::read_to_string(dir.path().join("notes.txt")).unwrap();
@@ -230,7 +230,7 @@ async fn a_forced_push_to_main_is_refused() {
                 format!(
                     "Error: Generic: bash: refused `git push --force origin main`: it would \
                      rewrite the shared branch main on origin in {}. Push to a branch of your \
-                     own instead, or ask the user first, or pass #:allow-destructive #t to bash \
+                     own instead, or ask the user first, or pass allow-destructive: #t to bash \
                      to run it anyway (a snapshot of what it destroys is saved first)",
                     dir.path().display()
                 ),

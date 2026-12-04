@@ -1,6 +1,6 @@
 //! What a read gives back for an HTML page beyond the default markdown:
-//! `#:format` picks `spider_transformations`' `CommonMark`, plain text, the
-//! `html2text` layout, the HTML itself or the page as XML, and `#:transform`
+//! `format:` picks `spider_transformations`' `CommonMark`, plain text, the
+//! `html2text` layout, the HTML itself or the page as XML, and `transform:`
 //! runs its readability pass and content filters (main content only, no
 //! images, no SVG, a root selector, an exclude selector) first. The default
 //! (markdown, no transform) is `web.read`'s own renderer, untouched.
@@ -255,7 +255,7 @@ pub(crate) fn check_nesting(page: &str) -> anyhow::Result<()> {
     let nesting = html::nesting(page);
     if nesting > MAX_NESTING {
         bail!(
-            "the page nests {nesting} elements deep, past the {MAX_NESTING} spider's parsers are given; read it without #:format, #:transform or extraction"
+            "the page nests {nesting} elements deep, past the {MAX_NESTING} spider's parsers are given; read it without format:, transform: or extraction"
         );
     }
     Ok(())

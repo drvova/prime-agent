@@ -168,13 +168,13 @@ impl Updates {
                 let literal = string_literal(&uri);
                 let _ = writeln!(
                     lines,
-                    "[mcp] {server}: resource {uri} changed; read it again with (mcp-list {name} #:kind \"resources\" #:uri {literal})"
+                    "[mcp] {server}: resource {uri} changed; read it again with (mcp-list {name} kind: \"resources\" uri: {literal})"
                 );
             }
             if listed {
                 let _ = writeln!(
                     lines,
-                    "[mcp] {server}: its resource list changed; (mcp-list {name} #:kind \"resources\") lists it"
+                    "[mcp] {server}: its resource list changed; (mcp-list {name} kind: \"resources\") lists it"
                 );
             }
         }

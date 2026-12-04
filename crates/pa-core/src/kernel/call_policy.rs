@@ -68,7 +68,7 @@ pub enum NativeFamily {
     FileWrite,
     /// `worktree-*`: git worktrees of the project.
     Worktree,
-    /// `rlm-spawn #:approaches`: parallel approaches in worktrees.
+    /// `rlm-spawn approaches:`: parallel approaches in worktrees.
     Hypotheses,
     /// `harness-*`: the harness store.
     Harness,

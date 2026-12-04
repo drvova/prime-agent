@@ -1,4 +1,4 @@
-//! `(attach-image path ... #:crop (list x y w h) #:pages pages)`: image files
+//! `(attach-image path ... crop: (list x y w h) pages: pages)`: image files
 //! and PDF pages loaded into the model's context as attachments of the running cell.
 //!
 //! PNG, JPEG, GIF and WebP are accepted by their signatures, at most 20 MB
@@ -19,12 +19,12 @@
 //! - An image under [`MIN_EDGE`] on a side is padded to it at the top-left
 //!   (a tiny one is first scaled up by a whole factor), so providers that
 //!   reject sub-patch images still take it.
-//! - `#:crop` attaches one region of one image, in the original's pixels, at
+//! - `crop:` attaches one region of one image, in the original's pixels, at
 //!   full detail (fitted only if the region itself is past [`MAX_EDGE`]).
 //! - A PDF (by its `%PDF-` signature) attaches its pages rendered to PNG by
-//!   poppler ([`pdf`]): the first, or those `#:pages` names, at most
+//!   poppler ([`pdf`]): the first, or those `pages:` names, at most
 //!   [`pdf::MAX_PAGES`] in a call. Each is named `doc.pdf page N of M`, its
-//!   line says the resolution, and it is fitted like any image; `#:crop`
+//!   line says the resolution, and it is fitted like any image; `crop:`
 //!   takes one page's region in the rendered page's pixels.
 //!
 //! Each image that was changed gets a line in the reply saying what was sent
@@ -32,7 +32,7 @@
 //! or the region's offset), so a measurement or a click position read off the
 //! attachment is right. Decoding and encoding are the `image` crate's.
 //!
-//! The images can go elsewhere than the context ([`Delivery`]): with `#:ask`
+//! The images can go elsewhere than the context ([`Delivery`]): with `ask:`
 //! they and the question go to a model that sees images in a request of their
 //! own (the `image.describe` host request) and its answer is the cell's value;
 //! on a session whose model takes no images they are described as text by the
@@ -84,7 +84,7 @@ const SCALE_STEPS: [f64; 5] = [1.0, 0.75, 0.5, 0.35, 0.25];
 /// What a translucent image is laid over when only a JPEG can fit it.
 const BACKGROUND: Rgba<u8> = Rgba([0x88, 0x88, 0x88, 0xff]);
 
-/// The region `#:crop` names, in the original's pixels.
+/// The region `crop:` names, in the original's pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Crop {
     x: u32,
@@ -94,7 +94,7 @@ pub(super) struct Crop {
 }
 
 impl Crop {
-    /// The region of `#:crop (list x y w h)`, as the cell passed it.
+    /// The region of `crop: (list x y w h)`, as the cell passed it.
     ///
     /// # Errors
     ///
@@ -102,7 +102,7 @@ impl Crop {
     pub(super) fn parse(value: &Value) -> anyhow::Result<Option<Self>> {
         let wrong = || {
             anyhow!(
-                "attach-image: #:crop takes (list x y w h): four whole numbers of pixels, x and y \
+                "attach-image: crop: takes (list x y w h): four whole numbers of pixels, x and y \
                  from the image's top-left, w and h above zero"
             )
         };
@@ -144,7 +144,7 @@ pub(super) enum ImageFact {
     Padded,
     /// A rendered PDF page.
     PdfPage,
-    /// Shown to a model with `#:ask`'s question instead of attached (one per call).
+    /// Shown to a model with `ask:`'s question instead of attached (one per call).
     Asked,
     /// Described as text for a session whose model takes no images (one per call).
     Described,
@@ -172,7 +172,7 @@ impl ImageFact {
 pub(super) enum Delivery {
     /// Into the model's context, as attachments of the cell.
     Attach,
-    /// With `#:ask`'s question to a model that sees images (the session's
+    /// With `ask:`'s question to a model that sees images (the session's
     /// own when it does, else the `imageModel` setting's); the answer is the
     /// cell's value.
     Ask {
@@ -185,7 +185,7 @@ pub(super) enum Delivery {
 }
 
 impl Delivery {
-    /// The delivery of `#:ask` (a question, or `#f`) on a session whose model
+    /// The delivery of `ask:` (a question, or `#f`) on a session whose model
     /// does or does not take images (`session_sees`).
     ///
     /// # Errors
@@ -200,7 +200,7 @@ impl Delivery {
                 session_sees,
             }),
             (other, _) => bail!(
-                "attach-image: #:ask takes a question string: (attach-image path #:ask \"what does \
+                "attach-image: ask: takes a question string: (attach-image path ask: \"what does \
                  the error say?\"), not {other}"
             ),
         }
@@ -448,7 +448,7 @@ fn encode_fitted(
     let Some((encoded, size, canvas)) = chosen else {
         bail!(
             "attach-image: {shown} could not be compressed below {}KB of base64 at {FLOOR_EDGE} \
-             pixels or more; crop a region with #:crop or resize it first",
+             pixels or more; crop a region with crop: or resize it first",
             MAX_DATA_CHARS / 1000
         );
     };
@@ -542,7 +542,7 @@ pub(super) fn prepare(
     pages: Option<pdf::Pages>,
 ) -> anyhow::Result<Vec<Prepared>> {
     if crop.is_some() && paths.len() != 1 {
-        bail!("attach-image: #:crop takes exactly one image path");
+        bail!("attach-image: crop: takes exactly one image path");
     }
     let cwd = cell.session().cwd.to_string_lossy().into_owned();
     let mut inputs = Vec::new();
@@ -563,7 +563,7 @@ pub(super) fn prepare(
             continue;
         }
         if pages.is_some() {
-            bail!("attach-image: #:pages picks pages of a PDF, and {shown} is not a PDF");
+            bail!("attach-image: pages: picks pages of a PDF, and {shown} is not a PDF");
         }
         let size = std::fs::metadata(&file)
             .with_context(|| format!("attach-image: {shown} cannot be read"))?
@@ -620,7 +620,7 @@ pub(super) fn prepare(
         }
     }
     if crop.is_some() && sources.len() != 1 {
-        bail!("attach-image: #:crop takes exactly one PDF page: pick it with #:pages");
+        bail!("attach-image: crop: takes exactly one PDF page: pick it with pages:");
     }
     let mut prepared = Vec::new();
     for Source {
@@ -716,7 +716,7 @@ Resize it first.",
                     && u64::from(region.y) + u64::from(region.height) <= u64::from(original.1);
                 if !inside {
                     bail!(
-                        "attach-image: #:crop (list {} {} {} {}) is not inside {shown}, which is \
+                        "attach-image: crop: (list {} {} {} {}) is not inside {shown}, which is \
                          {}x{}: x + w must be at most {} and y + h at most {}",
                         region.x,
                         region.y,
@@ -968,7 +968,7 @@ mod tests {
         );
     }
 
-    /// `#:ask` sends the prepared image and the question to the model that
+    /// `ask:` sends the prepared image and the question to the model that
     /// sees images (the session's own here) and returns its answer; on a model
     /// that takes no images a plain call has the image model describe it and
     /// returns the description, marked as one. Neither attaches the image.
@@ -984,7 +984,7 @@ mod tests {
         let (asked, ask_requests) = run_asking(
             dir.path(),
             &["text", "image"],
-            r#"(display (attach-image "within.png" #:ask "What color is it?"))"#,
+            r#"(display (attach-image "within.png" ask: "What color is it?"))"#,
         )
         .await;
         let (described, describe_requests) = run_asking(
@@ -1027,7 +1027,7 @@ mod tests {
         );
     }
 
-    /// `#:crop` sends one region of one image at its own pixels and names the
+    /// `crop:` sends one region of one image at its own pixels and names the
     /// offset; a region outside the image, a crop of two images, a crop given
     /// twice and an option the function does not take are refused.
     #[tokio::test(flavor = "multi_thread")]
@@ -1040,7 +1040,7 @@ mod tests {
         let region = run(
             dir.path(),
             &["text", "image"],
-            r#"(display (attach-image "screen.png" #:crop (list 100 50 300 250)))"#,
+            r#"(display (attach-image "screen.png" crop: (list 100 50 300 250)))"#,
         )
         .await;
         let (shown, format) = decoded(&region.attachments[0]);
@@ -1056,13 +1056,13 @@ mod tests {
                 )
             }
         };
-        let outside = errors(r#"(attach-image "screen.png" #:crop (list 1900 0 200 100))"#).await;
+        let outside = errors(r#"(attach-image "screen.png" crop: (list 1900 0 200 100))"#).await;
         let two =
-            errors(r#"(attach-image "screen.png" "screen.png" #:crop (list 0 0 300 300))"#).await;
+            errors(r#"(attach-image "screen.png" "screen.png" crop: (list 0 0 300 300))"#).await;
         let twice =
-            errors(r#"(attach-image "screen.png" #:crop (list 0 0 9 9) #:crop (list 0 0 9 9))"#)
+            errors(r#"(attach-image "screen.png" crop: (list 0 0 9 9) crop: (list 0 0 9 9))"#)
                 .await;
-        let unknown = errors(r#"(attach-image "screen.png" #:zoom 2)"#).await;
+        let unknown = errors(r#"(attach-image "screen.png" zoom: 2)"#).await;
         let contains = |(error, attached): (Option<String>, usize), needle: &str| {
             (error.is_some_and(|error| error.contains(needle)), attached)
         };
@@ -1072,9 +1072,9 @@ mod tests {
                 format,
                 shown.to_rgba8() == expected,
                 contains(outside, "is not inside screen.png, which is 2000x1000"),
-                contains(two, "#:crop takes exactly one image path"),
-                contains(twice, "option #:crop is given twice"),
-                contains(unknown, "unknown option #:zoom"),
+                contains(two, "crop: takes exactly one image path"),
+                contains(twice, "option crop: is given twice"),
+                contains(unknown, "unknown option zoom:"),
             ),
             (
                 "Loaded 1 image(s) into context: screen.png\n\
@@ -1095,7 +1095,7 @@ mod tests {
     /// A PDF's page is rendered by poppler, named `page N of M` with its
     /// resolution, and attached as an image of that page (page 2 of three
     /// pages that each fill a different third in black); a page past the
-    /// last attaches nothing; `#:ask` shows the page to a model instead.
+    /// last attaches nothing; `ask:` shows the page to a model instead.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_pdf_page_is_rendered_named_and_attached() {
         let missing: Vec<&str> = ["pdftoppm", "pdfinfo"]
@@ -1149,19 +1149,19 @@ mod tests {
         let second = run(
             dir.path(),
             &["text", "image"],
-            r#"(display (attach-image "doc.pdf" #:pages 2))"#,
+            r#"(display (attach-image "doc.pdf" pages: 2))"#,
         )
         .await;
         let past = run(
             dir.path(),
             &["text", "image"],
-            r#"(attach-image "doc.pdf" #:pages (list 1 4))"#,
+            r#"(attach-image "doc.pdf" pages: (list 1 4))"#,
         )
         .await;
         let (asked, ask_requests) = run_asking(
             dir.path(),
             &["text", "image"],
-            r#"(display (attach-image "doc.pdf" #:pages 2 #:ask "Which third is black?"))"#,
+            r#"(display (attach-image "doc.pdf" pages: 2 ask: "Which third is black?"))"#,
         )
         .await;
         let (page, format) = decoded(&second.attachments[0]);
@@ -1175,7 +1175,7 @@ mod tests {
                 [shade(100), shade(312), shade(520)],
                 past.error.map(|error| error
                     .evalue
-                    .contains("doc.pdf has 3 page(s); #:pages asks for page 4")),
+                    .contains("doc.pdf has 3 page(s); pages: asks for page 4")),
                 past.attachments.len(),
                 asked.stdout,
                 ask_requests
@@ -1205,8 +1205,8 @@ mod tests {
         );
     }
 
-    /// More than ten PDF pages in a call, by one `#:pages` or over several
-    /// PDFs, and `#:pages` on a file that is not a PDF, are refused before
+    /// More than ten PDF pages in a call, by one `pages:` or over several
+    /// PDFs, and `pages:` on a file that is not a PDF, are refused before
     /// any page renders or anything attaches.
     #[tokio::test(flavor = "multi_thread")]
     async fn too_many_pages_and_pages_of_an_image_are_refused() {
@@ -1229,19 +1229,19 @@ mod tests {
         let contains = |(error, attached): (Option<String>, usize), needle: &str| {
             (error.is_some_and(|error| error.contains(needle)), attached)
         };
-        let range = refused(r#"(attach-image "doc.pdf" #:pages "1-11")"#).await;
-        let two = refused(r#"(attach-image "doc.pdf" "doc.pdf" #:pages "1-6")"#).await;
-        let image = refused(r#"(attach-image "shot.png" #:pages 1)"#).await;
+        let range = refused(r#"(attach-image "doc.pdf" pages: "1-11")"#).await;
+        let two = refused(r#"(attach-image "doc.pdf" "doc.pdf" pages: "1-6")"#).await;
+        let image = refused(r#"(attach-image "shot.png" pages: 1)"#).await;
         assert_eq!(
             (
                 contains(
                     range,
-                    "#:pages asks for 11 pages; one call attaches at most 10"
+                    "pages: asks for 11 pages; one call attaches at most 10"
                 ),
                 contains(two, "this call asks for 12 PDF pages"),
                 contains(
                     image,
-                    "#:pages picks pages of a PDF, and shot.png is not a PDF"
+                    "pages: picks pages of a PDF, and shot.png is not a PDF"
                 ),
             ),
             ((true, 0), (true, 0), (true, 0))

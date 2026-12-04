@@ -538,7 +538,7 @@ pub(crate) fn register_agent_message_host_handlers_with_clock<
         host_handler(|_payload| {
             Box::pin(async {
                 Err(anyhow::anyhow!(
-                    "agent_message.list_agents was removed; the family roster is `(job-list #:kind \"agents\")`."
+                    "agent_message.list_agents was removed; the family roster is `(job-list kind: \"agents\")`."
                 ))
             })
         }),

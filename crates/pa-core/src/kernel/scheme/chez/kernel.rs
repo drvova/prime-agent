@@ -1127,7 +1127,7 @@ mod tests {
                     // A session value, behind its contract.
                     "(session-info \"cwd\")",
                     // A contract's refusal: the kernel's own primitive.
-                    "(fs-read \"a.txt\" #:nope 1)",
+                    "(fs-read \"a.txt\" nope: 1)",
                     // A primitive's body, behind the call policy.
                     "(fs-read \"a.txt\")",
                     // A kernel source of pure Scheme (miniKanren).

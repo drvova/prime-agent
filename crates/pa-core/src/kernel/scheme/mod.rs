@@ -88,16 +88,16 @@ const HOST_BRIDGE: &str = r#"
         (hash-ref reply 'value))))
 "#;
 
-/// `(session-info [section] #:refresh)`, defined once the host API and the
+/// `(session-info [section] refresh:)`, defined once the host API and the
 /// skill loader are: what this session runs with, as one hash or one of its
 /// sections.
-const SESSION_INFO: &str = r##"
+const SESSION_INFO: &str = r#"
 ;; The session's facts: {id, cwd, artifact-dir, model, settings, usage,
 ;; skills-unavailable}, or the one `section` names. `id` and `artifact-dir`
-;; are #f when the host gave none; #:refresh #t re-reads the usage quotas.
+;; are #f when the host gave none; refresh: #t re-reads the usage quotas.
 ;; Three sections are only read by name: "cell" is the running cell's id;
-;; "models" the models backed by the user's credentials that match #:query,
-;; at most #:limit, a list of {provider, id, name, selector, image_input};
+;; "models" the models backed by the user's credentials that match query:,
+;; at most limit:, a list of {provider, id, name, selector, image_input};
 ;; "effort" the session's thinking level, and with `level` it changes it
 ;; from the next model call ("off", "minimal", "low", "medium", "high",
 ;; "xhigh", "max") and returns the effective level, raising unless the user
@@ -106,7 +106,7 @@ const SESSION_INFO: &str = r##"
 ;; running cell's steps so far); with `steps` it sets the limit for this cell
 ;; from its next slice and for the session's later cells (0 for none).
 ;; "name" only sets: with `new-name` it renames this session,
-;; or the direct child #:session-id gives (a session id, a spawn handle, or a
+;; or the direct child session-id: gives (a session id, a spawn handle, or a
 ;; subagent row; never the child's name), and returns the name the host
 ;; settled on. Names are unique among siblings. "reload" only acts: it
 ;; re-reads the skills, prompt templates, and `AGENTS.md` context files like
@@ -115,12 +115,12 @@ const SESSION_INFO: &str = r##"
 ;; diagnostics}. The Scheme source of new or changed
 ;; skills loads when this cell ends, so their functions are callable from the
 ;; next cell; the system prompt's skill list follows from the next model call.
-(define (session-info [section #f]
+(define/kw (session-info [section #f]
                       [value #f]
-                      #:refresh [refresh #f]
-                      #:query [query #f]
-                      #:limit [limit #f]
-                      #:session-id [session-id #f])
+                      refresh: [refresh #f]
+                      query: [query #f]
+                      limit: [limit #f]
+                      session-id: [session-id #f])
   (let ([part
          (lambda (name)
            (cond
@@ -143,7 +143,7 @@ const SESSION_INFO: &str = r##"
              [(equal? name "models")
               (hash-ref (%host-call "rlm.find_models"
                                     (hash 'query (or query "")
-                                          'limit (%integer "session-info" "#:limit" (or limit 8))))
+                                          'limit (%integer "session-info" "limit:" (or limit 8))))
                         'models)]
              [(and (equal? name "effort") value)
               (hash-ref (%host-call "model.set_effort" (hash 'level value)) 'thinkingLevel)]
@@ -170,9 +170,9 @@ const SESSION_INFO: &str = r##"
       [(and value (not (member section (list "effort" "step-budget" "name"))))
        (error "session-info: only the effort, step-budget and name sections take a value")]
       [(and session-id (not (equal? section "name")))
-       (error "session-info: #:session-id says whom the name section renames")]
+       (error "session-info: session-id: says whom the name section renames")]
       [(and (or query limit) (not (equal? section "models")))
-       (error "session-info: #:query and #:limit read the \"models\" section")]
+       (error "session-info: query: and limit: read the \"models\" section")]
       [section (part section)]
       [else
        (foldl (lambda (name info) (hash-insert info (string->symbol name) (part name)))
@@ -186,22 +186,22 @@ const SESSION_INFO: &str = r##"
   (%deprecated "cell-id")
   (session-info "cell"))
 
-(define (rlm-find-models [query ""] #:limit [limit 8])
+(define/kw (rlm-find-models [query ""] limit: [limit 8])
   (%deprecated "rlm-find-models")
-  (session-info "models" #:query query #:limit limit))
+  (session-info "models" query: query limit: limit))
 
 (define (model-set-effort level)
   (%deprecated "model-set-effort")
   (session-info "effort" level))
 
-(define (rlm-rename new-name #:session-id [session-id #f])
+(define/kw (rlm-rename new-name session-id: [session-id #f])
   (%deprecated "rlm-rename")
-  (session-info "name" new-name #:session-id session-id))
+  (session-info "name" new-name session-id: session-id))
 
 (define (rlm-reload)
   (%deprecated "rlm-reload")
   (session-info "reload"))
-"##;
+"#;
 
 /// How long a stopped cell waits for the host to take back the question it
 /// had open.
@@ -299,7 +299,7 @@ pub struct SchemeKernelOptions {
     pub cell_window: CellWindow,
     /// Hears each cell that moves to the background, and how it ends.
     pub on_background_cell: Option<BackgroundCellObserver>,
-    /// Hears each `job-wait #:until` wait a cell makes, and how it ends.
+    /// Hears each `job-wait until:` wait a cell makes, and how it ends.
     pub on_cell_wait: Option<CellWaitObserver>,
     /// Hears each `api-help` call a cell makes, searches included.
     pub on_reference_lookup: Option<ReferenceLookupObserver>,

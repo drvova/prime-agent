@@ -1,9 +1,9 @@
 //! Call contracts: every kernel function refuses a call it does not declare,
 //! before the function runs, with an error the model repairs from in one step.
 //!
-//! The dialect binds `#:keyword` arguments by counting them, as Steel did: a
+//! The dialect binds keyword arguments (`name:`) by counting them, as Steel did: a
 //! call may pass any keyword as long as it passes no more than the function
-//! declares, so a misspelt option (`#:timout-ms`) binds nothing, the declared
+//! declares, so a misspelt option (`timout-ms:`) binds nothing, the declared
 //! one keeps its default, and the call runs as if the option were absent. It
 //! also takes the first of a repeated keyword, and answers a keyword with no
 //! value with an arity error that names neither.
@@ -11,7 +11,7 @@
 //! `KernelEngine::load` is how the kernel's Scheme sources (and skills'
 //! sources) reach the engine: it runs the source, then reads the same text
 //! as Steel's parser read it ([`super::reader`], [`contracts_of`]) and puts
-//! each public `(define (name ...) ...)` behind a check built from its own
+//! each public `(define/kw (name ...) ...)` or `(define (name ...) ...)` behind a check built from its own
 //! parameter list. The accepted keywords are therefore the ones the
 //! definition binds; no second list exists to drift from it. A refused call
 //! reaches neither the function's defaults nor its body:

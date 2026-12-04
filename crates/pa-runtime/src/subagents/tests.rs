@@ -362,7 +362,7 @@ fn eval_cell(code: &str) -> Value {
 
 /// The parent's turn: spawns `kid` with `task`, then ends.
 fn spawn_kid(task: &str) -> Value {
-    eval_cell(&format!("(rlm-spawn \"{task}\" #:name \"kid\")"))
+    eval_cell(&format!("(rlm-spawn \"{task}\" name: \"kid\")"))
 }
 
 /// A spawned child runs its task as its own session, and its `done`
@@ -465,7 +465,7 @@ async fn a_collect_returns_once_the_child_settles() {
     let mut bed = bed(json!({
         "responses": [
             eval_cell(
-                "(rlm-spawn \"answer\" #:name \"kid\") \
+                "(rlm-spawn \"answer\" name: \"kid\") \
                  (hash-ref (car (job-wait (list \"kid\") 60)) 'answer_text)",
             ),
             { "text": "COLLECTED" },
@@ -492,7 +492,7 @@ async fn a_collect_returns_once_the_child_settles() {
 async fn a_childs_done_reaches_the_parents_stream_before_its_collect_returns() {
     let mut bed = bed(json!({
         "responses": [
-            eval_cell("(rlm-spawn \"answer\" #:name \"kid\") (job-wait (list \"kid\") 60)"),
+            eval_cell("(rlm-spawn \"answer\" name: \"kid\") (job-wait (list \"kid\") 60)"),
             { "text": "COLLECTED" },
         ],
         "children": { "kid": [{ "text": "kid answered" }] },
@@ -522,7 +522,7 @@ async fn a_collect_ends_with_its_cancelled_cell() {
     let mut bed = bed(json!({
         "responses": [
             eval_cell(&format!(
-                "(rlm-spawn \"{HOLD_TASK}\" #:name \"kid\") (job-wait (list \"kid\") 600)"
+                "(rlm-spawn \"{HOLD_TASK}\" name: \"kid\") (job-wait (list \"kid\") 600)"
             )),
             { "text": "never read" },
         ],
@@ -641,7 +641,7 @@ async fn a_childs_late_receipt_holds_and_wakes_its_ancestors() {
 async fn an_inbox_message_wakes_an_idle_sibling_with_todays_row() {
     let bed = bed(json!({
         "responses": [
-            eval_cell("(rlm-spawn \"go\" #:name \"a\") (rlm-spawn \"go\" #:name \"b\")"),
+            eval_cell("(rlm-spawn \"go\" name: \"a\") (rlm-spawn \"go\" name: \"b\")"),
             { "text": "WAITING" },
             { "text": "PARENT" },
             { "text": "PARENT" },
@@ -824,7 +824,7 @@ async fn a_clients_follow_up_to_a_busy_session_queues_behind_its_turn() {
 async fn a_background_commands_end_runs_a_follow_up_turn_through_its_topic() {
     let mut bed = bed(json!({
         "responses": [
-            eval_cell("(hash-ref (bash \"sleep 1; echo hi\" #:background #t) 'running)"),
+            eval_cell("(hash-ref (bash \"sleep 1; echo hi\" background: #t) 'running)"),
             { "text": "STARTED" },
             { "text": "SAW IT" },
         ],
@@ -948,7 +948,7 @@ async fn a_roots_family_lists_the_other_roots_as_siblings() {
 async fn a_reopened_family_builds_a_child_only_once_one_is_used() {
     let first = bed(json!({
         "responses": [
-            eval_cell("(rlm-spawn \"go\" #:name \"a\") (rlm-spawn \"go\" #:name \"b\") (job-wait (job-list #:kind \"child\") 60)"),
+            eval_cell("(rlm-spawn \"go\" name: \"a\") (rlm-spawn \"go\" name: \"b\") (job-wait (job-list kind: \"child\") 60)"),
             { "text": "SPAWNED" },
             { "text": "PARENT" },
             { "text": "PARENT" },

@@ -271,16 +271,16 @@ async fn read_grep_glob_and_find_take_their_options_as_keywords() {
     let kernel = kernel_in(dir.path()).await;
     let seen = run(
         kernel.as_ref(),
-        "(define view (fs-read \"src/alpha.rs\" #:start 2 #:end 3))
+        "(define view (fs-read \"src/alpha.rs\" start: 2 end: 3))
          (list
            (list (hash-ref view 'path) (hash-ref view 'total-lines)
                  (map (lambda (row) (list (hash-ref row 'line) (hash-ref row 'text)))
                       (hash-ref view 'lines)))
            (map (lambda (found) (list (hash-ref found 'path) (hash-ref found 'line) (hash-ref found 'text)))
-                (hash-ref (fs-grep \"needle\" #:glob \"*.rs\") 'matches))
-           (map (lambda (entry) (hash-ref entry 'path)) (hash-ref (fs-find #:glob \"**/*.txt\") 'entries))
+                (hash-ref (fs-grep \"needle\" glob: \"*.rs\") 'matches))
+           (map (lambda (entry) (hash-ref entry 'path)) (hash-ref (fs-find glob: \"**/*.txt\") 'entries))
            (map (lambda (entry) (list (hash-ref entry 'path) (hash-ref entry 'kind)))
-                (hash-ref (fs-find #:name \"*.md\" #:kind 'file) 'entries)))",
+                (hash-ref (fs-find name: \"*.md\" kind: 'file) 'entries)))",
         None,
         None,
     )

@@ -1,4 +1,4 @@
-//! Headless e2e for a kernel user ping (`agent-send #:to 'user`): the daemon's `kernel_notification` session event
+//! Headless e2e for a kernel user ping (`agent-send to: 'user`): the daemon's `kernel_notification` session event
 //! renders as one notice row with its level's mark, mid-turn, without the turn waiting on it.
 #![cfg(unix)]
 

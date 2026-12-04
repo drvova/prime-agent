@@ -21,12 +21,12 @@ pub(crate) const MCP_CALLED_REQUEST: &str = "mcp.called";
 /// The form a tool call was made through.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum McpCallForm {
-    /// A server's namespace function, `(server/tool #:option ...)`.
+    /// A server's namespace function, `(server/tool option: ...)`.
     Namespace,
     /// `(mcp-call server tool arguments)`.
     McpCall,
     /// Not a call: a subscribed resource's update queued for the model
-    /// (`mcp-list #:kind "resources" #:subscribe #t`).
+    /// (`mcp-list kind: "resources" subscribe: #t`).
     ResourceUpdate,
     /// Not a call: the session joined a stdio server another session in the
     /// process already runs, instead of starting its own.

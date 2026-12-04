@@ -715,7 +715,7 @@ async fn an_edit_of_unread_lines_is_applied_with_a_note() {
     let mut texts = vec![
         value(
             kernel.as_ref(),
-            r#"(hash-ref (fs-read "long.txt" #:start 1 #:end 10) 'end)"#,
+            r#"(hash-ref (fs-read "long.txt" start: 1 end: 10) 'end)"#,
         )
         .await,
         // Unread: noted.
@@ -750,7 +750,7 @@ async fn an_edit_of_unread_lines_is_applied_with_a_note() {
 }
 
 /// `fs-edit` and `fs-write` refuse a generated file (a generator's header
-/// marker, a lockfile by name) and write nothing; `#:force #t` changes it
+/// marker, a lockfile by name) and write nothing; `force: #t` changes it
 /// anyway. Both the refusals and the forced calls are counted.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_generated_file_is_refused_unless_forced() {
@@ -773,8 +773,8 @@ async fn a_generated_file_is_refused_unless_forced() {
     for cell in [
         r#"(fs-edit "kinds.go" (hash 'old "A = 1" 'new "A = 2"))"#,
         r#"(fs-write "Cargo.lock" "version = 3\n")"#,
-        r#"(hash-ref (fs-edit "kinds.go" (hash 'old "A = 1" 'new "A = 2") #:force #t) 'matched-by)"#,
-        r#"(hash-ref (fs-write "Cargo.lock" "version = 3\n" #:force #t) 'created)"#,
+        r#"(hash-ref (fs-edit "kinds.go" (hash 'old "A = 1" 'new "A = 2") force: #t) 'matched-by)"#,
+        r#"(hash-ref (fs-write "Cargo.lock" "version = 3\n" force: #t) 'created)"#,
     ] {
         outcomes.push(value(kernel.as_ref(), cell).await);
     }
@@ -800,11 +800,11 @@ async fn a_generated_file_is_refused_unless_forced() {
             vec![
                 Err("Error: Generic: fs-edit: kinds.go is a generated file (its header says \"DO NOT EDIT\"), \
                      so a hand edit is lost the next time it is generated: change what it is generated from \
-                     and run its generator, or pass #:force #t to fs-edit to change it anyway; nothing was written"
+                     and run its generator, or pass force: #t to fs-edit to change it anyway; nothing was written"
                     .to_string()),
                 Err("Error: Generic: fs-write: Cargo.lock is a lockfile (Cargo.lock), so a hand edit is lost the \
                      next time it is generated: change its manifest and let the package manager regenerate it, \
-                     or pass #:force #t to fs-write to change it anyway; nothing was written"
+                     or pass force: #t to fs-write to change it anyway; nothing was written"
                     .to_string()),
                 Ok(json!("exact")),
                 Ok(json!(false)),
@@ -1230,27 +1230,27 @@ async fn keywords_send_the_payload_their_options_hash_sent() {
     let kernel = kernel_over(handlers, dir.path()).await;
     let calls = [
         (
-            r#"(fs-read "a.rs" #:start 2 #:end 3)"#,
+            r#"(fs-read "a.rs" start: 2 end: 3)"#,
             r#"(fs-read "a.rs" (hash 'start 2 'end 3))"#,
         ),
         (
-            r#"(fs-grep "x" #:path "src" #:glob (list "*.rs") #:case "smart" #:context 2 #:max-results 5)"#,
+            r#"(fs-grep "x" path: "src" glob: (list "*.rs") case: "smart" context: 2 max-results: 5)"#,
             r#"(fs-grep "x" (hash 'path "src" 'glob (list "*.rs") 'case "smart" 'context 2 'max-results 5))"#,
         ),
         (
-            r#"(fs-find #:glob "**/*.rs" #:hidden #t #:gitignore #f)"#,
+            r#"(fs-find glob: "**/*.rs" hidden: #t gitignore: #f)"#,
             r#"(fs-find (hash 'glob "**/*.rs" 'hidden #t 'gitignore #f))"#,
         ),
         (
-            r#"(fs-find #:name "*.md" #:kind "file" #:max-depth 2)"#,
+            r#"(fs-find name: "*.md" kind: "file" max-depth: 2)"#,
             r#"(fs-find (hash 'name "*.md" 'kind "file" 'max-depth 2))"#,
         ),
         (
-            r#"(fs-symbol "parse" #:max-references 5)"#,
+            r#"(fs-symbol "parse" max-references: 5)"#,
             r#"(fs-symbol "parse" (hash 'max-references 5))"#,
         ),
         (
-            r#"(fs-edit "a.rs" (hash 'delete "1:abc") #:on-stale 'return #:view (hash 'lines (list "1:abc")))"#,
+            r#"(fs-edit "a.rs" (hash 'delete "1:abc") on-stale: 'return view: (hash 'lines (list "1:abc")))"#,
             r#"(fs-edit "a.rs" (hash 'delete "1:abc") (hash 'on-stale 'return 'view (hash 'lines (list "1:abc"))))"#,
         ),
     ];

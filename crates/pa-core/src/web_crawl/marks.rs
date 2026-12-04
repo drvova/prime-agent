@@ -1,4 +1,4 @@
-//! Set-of-marks for `web-read #:save path #:marks #t`: the page's visible
+//! Set-of-marks for `web-read save: path marks: #t`: the page's visible
 //! interactive elements, read from its DOM just before the screenshot, each
 //! drawn on the PNG as a numbered box, and returned as the legend a model
 //! names an element by ("mark 7") instead of guessing pixel coordinates.

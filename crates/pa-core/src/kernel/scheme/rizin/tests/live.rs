@@ -43,7 +43,7 @@ async fn the_installed_rizin_answers_over_its_pipe_and_its_death_is_reported() {
             r#"(begin (define s (rz-open "/bin/sh"))
                       (list (hash-ref s 'alive) (hash-ref s 'debug) (string? (hash-ref s 'version))))"#,
             r#"(rz-cmd s "pr 8 @ 0")"#,
-            r#"(hash-ref (hash-ref (rz-cmd s "ij" #:json #t) 'core) 'file)"#,
+            r#"(hash-ref (hash-ref (rz-cmd s "ij" json: #t) 'core) 'file)"#,
             r#"(starts-with? (rz-cmd s "aoi 1 @ entry0") "0x")"#,
             r#"(let* ([text (rz-cmd s "px 4000000 @ 0")]
                       [marks (filter (lambda (line) (starts-with? line "[")) (split-many text "\n"))])
@@ -51,7 +51,7 @@ async fn the_installed_rizin_answers_over_its_pipe_and_its_death_is_reported() {
                        (starts-with? text "- offset -")
                        (map (lambda (mark) (substring mark 0 5)) marks)))"#,
             r#"(rz-cmd s (string-append "!kill -KILL " (number->string (hash-ref s 'pid))))"#,
-            r#"(hash-ref (car (job-list #:kind "rz")) 'alive)"#,
+            r#"(hash-ref (car (job-list kind: "rz")) 'alive)"#,
         ],
     )
     .await;
@@ -103,8 +103,8 @@ async fn a_running_command_and_a_debuggee_are_interrupted_and_die_with_the_kerne
         kernel.as_ref(),
         &[&format!(
             r#"(begin (define s (rz-open "/bin/sh"))
-                      (define d (rz-open "{sleep}" #:debug #t #:args (list "100")))
-                      (list (hash-ref s 'pid) (hash-ref d 'pid) (hash-ref (car (rz-cmd d "dpj" #:json #t)) 'pid)))"#
+                      (define d (rz-open "{sleep}" debug: #t args: (list "100")))
+                      (list (hash-ref s 'pid) (hash-ref d 'pid) (hash-ref (car (rz-cmd d "dpj" json: #t)) 'pid)))"#
         )],
     )
     .await
@@ -114,14 +114,14 @@ async fn a_running_command_and_a_debuggee_are_interrupted_and_die_with_the_kerne
     let limited_at = Instant::now();
     let limited = values(
         kernel.as_ref(),
-        &[r#"(rz-cmd s "!sleep 100" #:timeout-ms 300)"#],
+        &[r#"(rz-cmd s "!sleep 100" timeout-ms: 300)"#],
     )
     .await;
     let limited_took = limited_at.elapsed();
     // Stopped once rizin has started the command's program.
     let (in_command, command_stop_took) = stopped_when(
         kernel.as_ref(),
-        r#"(rz-cmd s "!sleep 100" #:timeout-ms #f)"#,
+        r#"(rz-cmd s "!sleep 100" timeout-ms: #f)"#,
         async {
             while !std::fs::read_dir("/proc").unwrap().flatten().any(|entry| {
                 entry
@@ -140,7 +140,7 @@ async fn a_running_command_and_a_debuggee_are_interrupted_and_die_with_the_kerne
     // Stopped once the debugged program has left its tracing stop: it runs.
     let (in_debuggee, debuggee_stop_took) = stopped_when(
         kernel.as_ref(),
-        r#"(rz-cmd d "dc" #:timeout-ms #f)"#,
+        r#"(rz-cmd d "dc" timeout-ms: #f)"#,
         async {
             while process(debuggee).is_none_or(|(state, _)| state == 't') {
                 tokio::time::sleep(Duration::from_millis(5)).await;
@@ -152,8 +152,8 @@ async fn a_running_command_and_a_debuggee_are_interrupted_and_die_with_the_kerne
         kernel.as_ref(),
         &[
             r#"(rz-cmd s "echo alive")"#,
-            r#"(hash? (rz-cmd d "drj" #:json #t))"#,
-            r#"(map (lambda (session) (hash-ref session 'alive)) (job-list #:kind "rz"))"#,
+            r#"(hash? (rz-cmd d "drj" json: #t))"#,
+            r#"(map (lambda (session) (hash-ref session 'alive)) (job-list kind: "rz"))"#,
         ],
     )
     .await;

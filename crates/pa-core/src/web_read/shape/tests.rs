@@ -88,7 +88,7 @@ fn a_page_nested_past_the_bound_is_refused() {
     .map(|error| format!("{error:#}"));
     assert_eq!(
         error,
-        Some(format!("the page nests {} elements deep, past the {MAX_NESTING} spider's parsers are given; read it without #:format, #:transform or extraction", MAX_NESTING + 12))
+        Some(format!("the page nests {} elements deep, past the {MAX_NESTING} spider's parsers are given; read it without format:, transform: or extraction", MAX_NESTING + 12))
     );
 }
 
@@ -155,7 +155,10 @@ async fn a_read_shapes_html_and_notes_other_kinds() {
             (
                 "markdown",
                 "# Plain".to_string(),
-                vec!["#:format and #:transform shape HTML pages; this text/markdown is shown as usual".to_string()],
+                vec![
+                    "format: and transform: shape HTML pages; this text/markdown is shown as usual"
+                        .to_string()
+                ],
             ),
         )
     );

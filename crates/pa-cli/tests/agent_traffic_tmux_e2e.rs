@@ -111,17 +111,17 @@ fn start(dir: &Path) -> Pane {
 (if (not (= 0 (hash-ref (bash (string-append "test -e '" marker "'")) 'exit-code)))
     (begin
       (fs-write marker "")
-      (rlm-spawn "say hello to your sibling" #:name "alpha")
-      (rlm-spawn "say hello to your sibling" #:name "beta"))
+      (rlm-spawn "say hello to your sibling" name: "alpha")
+      (rlm-spawn "say hello to your sibling" name: "beta"))
     (let loop ([tries 600])
       (let ([siblings (filter (lambda (agent)
                                 (and (equal? (hash-try-get agent 'relationship) "sibling")
                                      (string? (hash-try-get agent 'sessionName))))
-                              (hash-ref (job-list #:kind "agents") 'agents))])
+                              (hash-ref (job-list kind: "agents") 'agents))])
         (cond
           [(pair? siblings)
            (agent-send "contract ready for review"
-                               #:to (hash-ref (car siblings) 'sessionName))]
+                               to: (hash-ref (car siblings) 'sessionName))]
           [(> tries 0) (bash "sleep 0.05") (loop (- tries 1))]
           [else (error "no sibling appeared")]))))
 "#,

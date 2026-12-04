@@ -500,7 +500,7 @@ async fn message_host_handler_round_trip() {
     let removed = send_request(&list_agents, json!({})).unwrap_err();
     assert_eq!(
         removed.to_string(),
-        "agent_message.list_agents was removed; the family roster is `(job-list #:kind \"agents\")`."
+        "agent_message.list_agents was removed; the family roster is `(job-list kind: \"agents\")`."
     );
 }
 

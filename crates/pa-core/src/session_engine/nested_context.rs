@@ -228,7 +228,7 @@ fn nested_context_row(label: &str, content: &str, timestamp: u64) -> CustomMessa
         // Writing to a string cannot fail.
         let _ = write!(
             text,
-            "\n[truncated: lines 1-{shown_lines} of {}; read the rest with `(fs-read \"{label}\" #:start {})`]",
+            "\n[truncated: lines 1-{shown_lines} of {}; read the rest with `(fs-read \"{label}\" start: {})`]",
             content.lines().count(),
             shown_lines + 1
         );

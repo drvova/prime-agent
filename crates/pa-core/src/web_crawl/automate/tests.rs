@@ -238,7 +238,7 @@ async fn without_the_users_setting_it_is_refused() {
     assert!(
         error
             .to_string()
-            .starts_with("web-automate and web-crawl #:automate are off: they spend model tokens on the user's account, so only the user can turn them on"),
+            .starts_with("web-automate and web-crawl automate: are off: they spend model tokens on the user's account, so only the user can turn them on"),
         "{error}"
     );
 }
@@ -307,7 +307,7 @@ async fn a_stopped_cell_stops_its_automation() {
         .unwrap();
     let signal = AbortSignal::new();
     let cell = format!(
-        "(web-automate \"{}/\" \"place the order\" #:timeout 600)",
+        "(web-automate \"{}/\" \"place the order\" timeout: 600)",
         site.base
     );
     let running = kernel.execute(
@@ -343,7 +343,7 @@ async fn a_stopped_cell_stops_its_automation() {
     );
 }
 
-/// `web-crawl #:automate`: spider hands each rendered page to the user's
+/// `web-crawl automate:`: spider hands each rendered page to the user's
 /// model before it is read. The model's requests go out on pa-core's client
 /// (the session's proxy, which `spider_agent`'s own client would not use:
 /// nothing listens at the endpoint itself, so only a request through the
@@ -430,7 +430,7 @@ async fn an_automated_crawl_runs_the_model_on_each_page_on_the_sessions_client()
     );
 }
 
-/// `#:automate` runs only with the user's `web.crawl.ai` and in a rendered
+/// `automate:` runs only with the user's `web.crawl.ai` and in a rendered
 /// crawl: without the setting the crawl is refused before anything runs,
 /// and a smart crawl refuses the option.
 #[tokio::test]
@@ -448,7 +448,7 @@ async fn an_automated_crawl_needs_the_users_setting_and_the_browser() {
     );
     assert_eq!(
         (
-            off.starts_with("web-automate and web-crawl #:automate are off:"),
+            off.starts_with("web-automate and web-crawl automate: are off:"),
             smart.as_str(),
         ),
         (
@@ -482,7 +482,7 @@ async fn a_stopped_cell_stops_its_automated_crawl() {
         .unwrap();
     let signal = AbortSignal::new();
     let cell = format!(
-        "(web-crawl \"{}/\" #:render #t #:max-pages 1 #:automate \"place the order\" #:timeout 600)",
+        "(web-crawl \"{}/\" render: #t max-pages: 1 automate: \"place the order\" timeout: 600)",
         site.base
     );
     let running = kernel.execute(

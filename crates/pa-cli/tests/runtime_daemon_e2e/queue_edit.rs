@@ -35,7 +35,7 @@ fn responses() -> Value {
     json!([
         cell(
             "Running the wedge cell.",
-            "(bash \"sleep 300\" #:wait-ms #f)"
+            "(bash \"sleep 300\" wait-ms: #f)"
         ),
         "one",
         "two",

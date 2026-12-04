@@ -17,22 +17,22 @@
 //! call ends with its cell: a stopped cell does not wait for a long search.
 //!
 //! Beyond what `native.rs` lists:
-//! - `(fs-read path #:start #:end)` in a session that keeps paged-out output
+//! - `(fs-read path start: end:)` in a session that keeps paged-out output
 //!   also returns `'related`: the file's likely next reads (its tests, the
 //!   workspace files it imports, the files calling what it defines), each a
 //!   hash of `'path`, `'why` (`"test"`, `"import"`, `"caller"`) and `'handle`
 //!   (the whole file, for `output-read`), named in the last line of `'text`.
-//! - `(fs-symbol name #:max-references)` returns where one identifier is defined and
+//! - `(fs-symbol name max-references:)` returns where one identifier is defined and
 //!   used: `'name`, `'definitions` and `'references` (each a hash of `'path`,
 //!   `'line`, `'text`; a definition also `'kind` and `'handle`, its source for
 //!   `output-read`), `'truncated`, `'partial` (the index is still building),
-//!   `'text`. Option: `#:max-references` (default 50).
-//! - `(fs-edit path edits #:view #:on-stale)` also takes a row of `fs-read`'s
+//!   `'text`. Option: `max-references:` (default 50).
+//! - `(fs-edit path edits view: on-stale:)` also takes a row of `fs-read`'s
 //!   `'lines` (or of a hunk) wherever it takes an anchor, and with the option
-//!   `#:view` (an `fs-read` view) a 1-based line number of that view. Its
+//!   `view:` (an `fs-read` view) a 1-based line number of that view. Its
 //!   result carries
 //!   `'check`: the edited file's check (`[check: ...]` and any diagnostics,
-//!   also the last lines of `'text`), or `#f`. With `#:on-stale 'return` a
+//!   also the last lines of `'text`), or `#f`. With `on-stale: 'return` a
 //!   patch with stale anchors returns its rejection (`'applied`
 //!   `#f`, `'stale`, `'lines`, `'text`) instead of raising.
 //! - `(fs-write path text)` creates the file, or replaces all of it, with
@@ -44,11 +44,11 @@
 //!   occurrence of a string instead, found exactly or, failing that, by the
 //!   first normalization that finds it (`edit_replace`): `'path`,
 //!   `'start-line`, `'matched-by`, `'check`, `'text`.
-//! - `(fs-find #:glob pattern ...)` lists the paths matching a glob
+//! - `(fs-find glob: pattern ...)` lists the paths matching a glob
 //!   (`"**/*.rs"`) instead of matching file names.
 //! - `fs-edit` and `fs-write` refuse a generated file (a lockfile, or a
 //!   generator's marker in its header: [`generated`]) unless the call passes
-//!   `#:force #t`, and an `'old`/`'new` edit of lines the kernel has not seen in
+//!   `force: #t`, and an `'old`/`'new` edit of lines the kernel has not seen in
 //!   the file's current state gains a line saying so ([`seen_lines`]).
 
 use std::path::{Path, PathBuf};
@@ -71,20 +71,20 @@ use seen_lines::{Change, SeenLines, Stamp};
 /// The Scheme side of the file tools, defined in every session engine after
 /// the native tools' `%native`.
 pub(super) const TOOLS: &str = r#"
-(define (fs-symbol name [legacy-options #f] #:max-references [max-references void])
+(define/kw (fs-symbol name [legacy-options #f] max-references: [max-references void])
   (%native "fs-symbol"
            (hash-insert (%tool-options "fs-symbol" "name" legacy-options
                                   'max-references max-references)
                         'name name)))
 ;; `edits` is the patch, data rather than options: it stays a hash or a list.
-(define (fs-edit path edits [legacy-options #f]
-                 #:view [view void] #:on-stale [on-stale void] #:force [force void])
+(define/kw (fs-edit path edits [legacy-options #f]
+                 view: [view void] on-stale: [on-stale void] force: [force void])
   (%native "fs-edit"
            (hash-insert (hash-insert (%tool-options "fs-edit" "path edits" legacy-options
                                                'view view 'on-stale on-stale 'force force)
                                      'path path)
                         'edits edits)))
-(define (fs-write path text #:force [force void])
+(define/kw (fs-write path text force: [force void])
   (%native "fs-write"
            (hash-insert (hash-insert (%tool-options "fs-write" "path text" #f 'force force)
                                      'path path)
@@ -553,7 +553,7 @@ impl Files {
         reply["check"] = json!(check);
     }
 
-    /// `(fs-symbol name #:max-references)`: where one identifier is defined and used.
+    /// `(fs-symbol name max-references:)`: where one identifier is defined and used.
     fn symbol(&self, cell: &AbortSignal, options: &Value) -> anyhow::Result<Value> {
         let fields = options
             .as_object()
@@ -628,7 +628,7 @@ impl Files {
         Ok(reply)
     }
 
-    /// `(fs-edit path edits #:view #:on-stale)`: one atomic patch of anchored edits,
+    /// `(fs-edit path edits view: on-stale:)`: one atomic patch of anchored edits,
     /// then the edited file's check.
     fn edit(&self, cell: &AbortSignal, options: &Value) -> anyhow::Result<Value> {
         let mut payload = payload("fs-edit", options, EDIT, "path", &self.cwd)?;

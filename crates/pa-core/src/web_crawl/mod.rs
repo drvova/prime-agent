@@ -76,7 +76,7 @@ const DELAY_MS: u64 = 250;
 const PAGE_TIMEOUT: Duration = Duration::from_secs(30);
 /// The largest page body a rendered crawl keeps.
 const RENDERED_PAGE_BYTES: f64 = 8.0 * 1024.0 * 1024.0;
-/// Model rounds `#:automate` runs on each page: a crawl multiplies them.
+/// Model rounds `automate:` runs on each page: a crawl multiplies them.
 const AUTOMATE_STEPS: usize = 3;
 /// What a crawl announces itself as unless the user's settings say otherwise.
 const USER_AGENT: &str =
@@ -112,7 +112,7 @@ pub(crate) struct CrawlRequest {
     /// Which cookies the browser starts with and keeps.
     pub(crate) cookies: CookieScope,
     /// The goal the user's `web.crawl.ai` model works toward on each page
-    /// before it is read (`#:automate`).
+    /// before it is read (`automate:`).
     pub(crate) automate: Option<String>,
 }
 
@@ -181,23 +181,23 @@ pub(crate) struct CrawlOutcome {
 /// What a crawl asked done to each page: counts for adoption telemetry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) struct PageWork {
-    /// A `#:format` or a `#:transform`.
+    /// A `format:` or a `transform:`.
     pub(crate) shaped: bool,
-    /// An `#:extract`.
+    /// An `extract:`.
     pub(crate) extracted: bool,
     /// The browser started with cookies the session's jar held for the site.
     pub(crate) session_cookies: bool,
-    /// Model requests `#:automate` made, over all pages; `None` without it.
+    /// Model requests `automate:` made, over all pages; `None` without it.
     pub(crate) automation_calls: Option<u32>,
 }
 
-/// What adoption telemetry learns of one `web-read #:select` (`web.extract`).
+/// What adoption telemetry learns of one `web-read select:` (`web.extract`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ExtractOutcome {
     pub(crate) ok: bool,
 }
 
-/// What adoption telemetry learns of one `web-read #:save` capture.
+/// What adoption telemetry learns of one `web-read save:` capture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct CaptureOutcome {
     /// A screenshot (with or without a set-of-marks overlay) or a PDF.
@@ -224,7 +224,7 @@ pub(crate) struct Crawl {
     pub(crate) elapsed: Duration,
     /// The WARC file written and the records in it.
     pub(crate) warc: Option<(String, u64)>,
-    /// What `#:automate` cost over all pages: model requests and tokens.
+    /// What `automate:` cost over all pages: model requests and tokens.
     pub(crate) automation: Option<(u32, u64)>,
 }
 
@@ -266,7 +266,7 @@ impl WebCrawlEngine {
     ///
     /// An invalid include or exclude pattern, a render with no browser (or
     /// one that would not start), a start page that could not be read, or
-    /// `#:automate` without its model.
+    /// `automate:` without its model.
     #[tracing::instrument(skip_all, fields(host = request.url.host_str().unwrap_or_default()))]
     pub(crate) async fn crawl(
         &self,
@@ -362,7 +362,7 @@ impl WebCrawlEngine {
                 configs.client = Some(automate::client()?);
                 website.with_remote_multimodal(Some(configs));
             }
-            (Some(_), None) => bail!("web.crawl #:automate needs the user's web.crawl.ai model"),
+            (Some(_), None) => bail!("web.crawl automate: needs the user's web.crawl.ai model"),
             (None, Some(_) | None) => {}
         }
         // spider reads robots.txt and the sitemap with this one.
@@ -419,7 +419,7 @@ impl WebCrawlEngine {
         drop(browser);
         if deadline_hit {
             notes.push(format!(
-                "stopped at the {}s deadline; pass a longer #:timeout or a narrower #:include",
+                "stopped at the {}s deadline; pass a longer timeout: or a narrower include:",
                 request.timeout.as_secs()
             ));
         }
@@ -432,7 +432,7 @@ impl WebCrawlEngine {
         let reached_limit = collected.pages.len() >= request.max_pages as usize;
         if reached_limit {
             notes.push(format!(
-                "stopped at #:max-pages {}; pass a larger one (at most {MAX_PAGES}) for more",
+                "stopped at max-pages: {}; pass a larger one (at most {MAX_PAGES}) for more",
                 request.max_pages
             ));
         }
@@ -484,7 +484,7 @@ struct Collected<'a> {
     chars: usize,
     /// Pages the broadcast dropped before they were taken.
     missed: u64,
-    /// Model requests and tokens `#:automate` spent on the pages taken.
+    /// Model requests and tokens `automate:` spent on the pages taken.
     model_calls: u32,
     model_tokens: u64,
     /// The WARC file and the records written to it; `None` once a write
@@ -622,7 +622,7 @@ impl<'a> Collected<'a> {
     }
 
     /// Add `page` to the result, with what was extracted from it and what
-    /// `#:automate`'s model spent on it, or page it out once the budget is
+    /// `automate:`'s model spent on it, or page it out once the budget is
     /// spent (the extraction and the usage stay).
     fn keep(
         &mut self,
@@ -722,7 +722,7 @@ impl Crawl {
         }
         if let Some((calls, tokens)) = self.automation {
             lines.push(format!(
-                "#:automate: {calls} model request{} ({tokens} tokens), billed to the user's web.crawl.ai account",
+                "automate:: {calls} model request{} ({tokens} tokens), billed to the user's web.crawl.ai account",
                 if calls == 1 { "" } else { "s" }
             ));
         }

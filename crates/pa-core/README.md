@@ -144,7 +144,7 @@ the kernel's `web-crawl` reaches. The `spider` crate (vendored, see
 (always honoured), same host, depth, page limit, include/exclude regexes,
 sitemap, a polite delay and concurrency — and hands each URL to
 `web_read`'s bounded fetcher; each page is rendered by `web_read`'s
-renderer into the same object `web.read` returns. `#:render` drives a local
+renderer into the same object `web.read` returns. `render:` drives a local
 headless Chrome that `web_crawl::browser` starts under the session's
 program rules (own process group or Windows job, orphan journal, killed
 with the crawl). Results are bounded (200 pages, a per-page cut, a total
@@ -219,7 +219,7 @@ made and not removed, which `dispose_kernel` names in the session-end notice. Ad
 ride the `agent worktrees` event. Non-goals: git operations on the host, and any name, path,
 or diff in telemetry.
 
-Parallel hypotheses (`kernel::hypotheses`): the kernel's `rlm-spawn #:approaches` makes one `worktree`
+Parallel hypotheses (`kernel::hypotheses`): the kernel's `rlm-spawn approaches:` makes one `worktree`
 and spawns one child per approach, runs the acceptance check in each checkout, ranks the
 approaches (passing first, then the smaller diff), and removes every worktree but the winner's; it
 refuses at the RLM depth bound before making any, and each child's boot goes through session-boot
@@ -289,7 +289,7 @@ rizin is linked: each open session is a `rizin -q0` child in its own process gro
 through the session's scope, that reads one command per line and whose replies are delimited by
 an echoed token. A reader thread per session keeps a bounded part of each reply (its first 8 MiB
 and last 256 KiB) whatever rizin writes; a text reply over 768 KiB reaches the cell cut around a
-spill handle. A command ends with its reply, its `#:timeout-ms`, or its cell: rizin is then
+spill handle. A command ends with its reply, its `timeout-ms:`, or its cell: rizin is then
 interrupted (SIGINT to its group) and killed if it does not answer within 2 s, after which the
 session reports itself dead with rizin's exit status and last output. Every rizin and what it
 started (a debuggee) is killed when the kernel is killed, the lifetime ends, or the registry is
@@ -339,7 +339,7 @@ blocks. No policy asks nothing.
 
 Call contracts (`kernel::scheme::contracts`): every kernel function refuses a call it does not
 declare before the function runs, naming what it accepts and the nearest accepted name: an unknown
-`#:keyword` (the dialect's own binding only counts keywords, so it binds a misspelt one to
+`keyword:` (the dialect's own binding only counts keywords, so it binds a misspelt one to
 nothing), a keyword given twice or without a value, too few or too many arguments, and a symbol
 where an optional argument is given (the dialect passes over it). The contract is read from each
 `(define (name ...) ...)` when its source is loaded through `KernelEngine::load`, which is how
@@ -355,7 +355,7 @@ Chez front end and golden corpus (`kernel::scheme::chez`, `kernel::scheme::golde
 kernel runs on embedded Chez Scheme (`pa-chez`), its only engine, and cells speak Steel's
 dialect. The front end reads a cell with the dialect's reader (`kernel::scheme::reader`, held to
 what Steel's reader read by `reader/steels_reads.jsonl`), writes it back as Chez text (a keyword
-`#:k` is the symbol named `#:k`, as Steel passed it at run time), and runs it in a sandbox
+`k:` is the symbol named `k:`, as Steel passed it at run time), and runs it in a sandbox
 exposing the names `chez/whitelist.txt` lists, under the cell protocol of the compatibility
 prelude (`chez/prelude/`: the result is the last non-void value, printed and raised as Steel
 did). The golden corpus (`golden/corpus/`: the sequences, and `expected.jsonl` with the
@@ -403,7 +403,7 @@ event. Always on a shell process: persistent shells (they outlive the daemon), t
 commands, and a hypothesis's check command. Non-goals: the interpreter and the utilities
 themselves (`pa-shell`).
 
-Elevated commands (`kernel::scheme::native::bash_elevated`): `(bash command #:elevated #t)`
+Elevated commands (`kernel::scheme::native::bash_elevated`): `(bash command elevated: #t)`
 runs one command with administrator or root rights once the user consents through the system's own
 prompt, as a job like any other (captured output, waits, kills), never queued. Linux and macOS: no
 lasting root process; each command goes through `sudo -A` with a graphical askpass program, `pkexec`,
@@ -424,7 +424,7 @@ its text is scanned for git steps that would lose work (`reset --hard`, `checkou
 unmerged commits; `stash drop`/`clear`; a forced or deleting push to `main`, `master` or the
 remote's default branch), each judged by asking git in its directory; one that would lose
 something refuses the call. On the built-in shell each git program is judged again as it
-starts (`Programs::spawn`). `#:allow-destructive #t` runs it after pinning the working tree
+starts (`Programs::spawn`). `allow-destructive: #t` runs it after pinning the working tree
 (through a scratch index) or the dropped commits under `refs/prime-agent/snapshots/`, and
 prints the recovery command. Refusals and overrides are counted through the fire-and-forget
 `git_guard.fact` host request (`kernel::git_guard_runs`) on the `agent elevated commands`
@@ -500,7 +500,7 @@ public API.
 Kernel API reference (`prompts::layers`): one doc file per topic under `src/prompts/capabilities/`
 documents every model-facing function of the Scheme kernel. The core prompt layer splices each
 function's call form from them, and the kernel serves a function's full entry on demand through
-`(api-help ...)`, and `(api-help #:search query)` ranks its passages (function entries, bullets,
+`(api-help ...)`, and `(api-help search: query)` ranks its passages (function entries, bullets,
 paragraphs) against a query with BM25 (`prompts/layers/reference.rs`), so a cell finds a function
 by what it does. `tests/prompt_guards.rs` holds the reference equal to the functions the kernel's
 sources define. Public surface: `API_DOCS`, `documented_calls`, `CORE_LAYER`.
@@ -510,7 +510,7 @@ the `event-*` kernel functions, each parsed into a typed `pa_types::events::Even
 sent through an `EventBusController`; the bus itself lives in the runtime (pa-runtime: the runtime daemon's, or a
 headless run's). A run without one registers `NoEventBus`, which refuses
 every call with the reason; a runtime session replaces it with the runtime's controller.
-`event-define`'s `#:timer`, `#:watch` and `#:webhook` make a timer, folder-watch or webhook
+`event-define`'s `timer:`, `watch:` and `webhook:` make a timer, folder-watch or webhook
 source, which `agent_state::EventBusState::apply` takes from either runtime (its runtime refuses
 what it cannot run: a headless run, a webhook) and stores only where its runtime keeps them
 (`StoredSources::Every`). A webhook's record holds its URL and which secrets authenticate it,
@@ -596,7 +596,7 @@ result's `todoList` detail), so the transcript records each plan change; a settl
 shows likewise (the `question` display MIME, every one kept as the `questions` detail). A choice
 question also takes the user's own typed answer (`allowOther`; a host confirmation never does),
 and a timed question carries its deadline (`expiresAtMs`) for the surfaces' countdown.
-The kernel's user ping, `agent-send #:to 'user`, rides the same hub (`notify.send`: an
+The kernel's user ping, `agent-send to: 'user`, rides the same hub (`notify.send`: an
 `InteractionEvent::Notified` published fire-and-forget, `delivered` answered at once from the
 surface's presence). The `model.set_effort` switch (`session_engine::effort_switch`) is gated on
 the global-only `replCanChangeEffort` setting (on unless set `false`) and hands the validated level to the embedding's

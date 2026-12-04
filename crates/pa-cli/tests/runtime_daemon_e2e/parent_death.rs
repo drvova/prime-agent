@@ -48,7 +48,7 @@ async fn a_parent_crash_closes_its_running_child_and_relists_it_as_failed() {
     let cwd = bed.dir.path().join("work");
     std::fs::create_dir_all(&cwd).unwrap();
     let marker = bed.dir.path().join("cell-blocked");
-    let spawn = record(r#"(rlm-spawn "hold on" #:name "kid")"#, "spawn", &records);
+    let spawn = record(r#"(rlm-spawn "hold on" name: "kid")"#, "spawn", &records);
     let _daemon = bed.runtime_daemon_with(
         &json!({
             "responses": [
@@ -138,7 +138,7 @@ async fn a_spawned_childs_ledger_names_its_spawning_request_and_the_parent_recor
     let cwd = bed.dir.path().join("work");
     std::fs::create_dir_all(&cwd).unwrap();
     let spawn = record(
-        r#"(rlm-spawn "child task text" #:name "kid")"#,
+        r#"(rlm-spawn "child task text" name: "kid")"#,
         "spawn",
         &records,
     );

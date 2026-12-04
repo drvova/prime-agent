@@ -1,4 +1,4 @@
-//! Parallel hypotheses: `(rlm-spawn task #:approaches (list ...) #:check ...)`.
+//! Parallel hypotheses: `(rlm-spawn task approaches: (list ...) check: ...)`.
 //!
 //! Each approach gets its own worktree and one child spawned in it. Once the
 //! children settle (or the time runs out, and the stragglers are aborted),
@@ -133,13 +133,13 @@ impl Hypotheses {
             | Value::String(_)
             | Value::Array(_)
             | Value::Object(_) => bail!(
-                "#:check must be a shell command string or a procedure taking the checkout path"
+                "check: must be a shell command string or a procedure taking the checkout path"
             ),
         };
         let timeout_ms = options["timeout_ms"]
             .as_u64()
             .filter(|limit| *limit > 0)
-            .ok_or_else(|| anyhow!("#:timeout-ms must be a positive integer"))?;
+            .ok_or_else(|| anyhow!("timeout-ms: must be a positive integer"))?;
         let better = options["better"] == true;
 
         // A session at its depth bound refuses before any worktree is made.
@@ -149,7 +149,7 @@ impl Hypotheses {
         let max_depth = host["rlmMaxDepth"]["maxDepth"].as_u64().unwrap_or(0);
         if max_depth > 0 && depth + 1 > max_depth {
             bail!(
-                "rlm-spawn #:approaches needs one level of children, but this session is at rlm depth {depth} of max {max_depth}"
+                "rlm-spawn approaches: needs one level of children, but this session is at rlm depth {depth} of max {max_depth}"
             );
         }
 
@@ -481,7 +481,7 @@ pub(super) fn register(
                 .and_then(|options| {
                     admission.admit(crate::kernel::call_policy::CallKind::Native {
                         family: crate::kernel::call_policy::NativeFamily::Hypotheses,
-                        name: "rlm-spawn #:approaches",
+                        name: "rlm-spawn approaches:",
                     })?;
                     runtime.block_on(async {
                         match operation.as_str() {
@@ -656,7 +656,7 @@ mod tests {
                                   (if (hash-ref row 'worktree) #t #f)))
                           (hash-ref table 'rows))
                      (if (hash-ref table 'winner) (hash-ref (hash-ref table 'winner) 'approach) #f)
-                     (length (job-list #:kind \"worktree\"))
+                     (length (job-list kind: \"worktree\"))
                      (length (split-many (hash-ref table 'text) \"\\n\"))))"
         )
     }
@@ -674,9 +674,9 @@ mod tests {
             kernel.as_ref(),
             &decided(
                 r#"(rlm-spawn "make the check pass"
-                              #:approaches (list "change nothing" "big marker" "slow marker" "marker")
-                              #:check "test -f fixed.txt"
-                              #:timeout-ms 5000)"#,
+                              approaches: (list "change nothing" "big marker" "slow marker" "marker")
+                              check: "test -f fixed.txt"
+                              timeout-ms: 5000)"#,
             ),
         )
         .await;
@@ -734,11 +734,11 @@ mod tests {
         let kernel = kernel_in(&root, handlers).await;
         let mut tables = Vec::new();
         for check in [
-            r#"(lambda (path) (pair? (hash-ref (fs-find #:glob "fixed.txt" #:path path) 'entries)))"#,
-            r#"(lambda (path) (if (pair? (hash-ref (fs-find #:glob "fixed.txt" #:path path) 'entries)) 3 (error "no marker")))"#,
+            r#"(lambda (path) (pair? (hash-ref (fs-find glob: "fixed.txt" path: path) 'entries)))"#,
+            r#"(lambda (path) (if (pair? (hash-ref (fs-find glob: "fixed.txt" path: path) 'entries)) 3 (error "no marker")))"#,
         ] {
             let run = format!(
-                r#"(rlm-spawn "make the check pass" #:approaches (list "change nothing" "marker") #:check {check})"#
+                r#"(rlm-spawn "make the check pass" approaches: (list "change nothing" "marker") check: {check})"#
             );
             tables.push(evaluate(kernel.as_ref(), &decided(&run)).await);
         }
@@ -810,7 +810,7 @@ mod tests {
         let kernel = kernel_in(&root, handlers).await;
         let signal = AbortSignal::new();
         let mut running = std::pin::pin!(kernel.execute(
-            r#"(rlm-spawn "make the check pass" #:approaches (list "marker" "big marker") #:check "test -f fixed.txt")"#,
+            r#"(rlm-spawn "make the check pass" approaches: (list "marker" "big marker") check: "test -f fixed.txt")"#,
             KernelExecuteOptions {
                 signal: Some(signal.clone()),
                 timeout_ms: None,
@@ -843,7 +843,7 @@ mod tests {
             (
                 stopped.unwrap().status,
                 aborted,
-                evaluate(kernel.as_ref(), r#"(job-list #:kind "worktree")"#).await,
+                evaluate(kernel.as_ref(), r#"(job-list kind: "worktree")"#).await,
             ),
             (
                 ExecuteStatus::Aborted,
@@ -857,7 +857,7 @@ mod tests {
     }
 
     /// A session at its depth bound, or a malformed run (a single child's
-    /// keyword with `#:approaches`, or a fan-out's without it), is refused
+    /// keyword with `approaches:`, or a fan-out's without it), is refused
     /// before any worktree is made or child spawned.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_run_that_cannot_have_children_is_refused_before_it_starts() {
@@ -867,25 +867,25 @@ mod tests {
         let kernel = kernel_in(&root, handlers).await;
         let mut refused = Vec::new();
         for run in [
-            r#"(rlm-spawn "task" #:approaches (list "one way" "another") #:check "true")"#,
-            r#"(rlm-spawn "task" #:approaches (list "one way" "one way") #:check "true")"#,
-            r#"(rlm-spawn "task" #:approaches (list "one way" "another"))"#,
-            r#"(rlm-spawn "task" #:approaches (list "one way" "another") #:check "true" #:name "lane")"#,
-            r#"(rlm-spawn "task" #:name "lane" #:check "true")"#,
+            r#"(rlm-spawn "task" approaches: (list "one way" "another") check: "true")"#,
+            r#"(rlm-spawn "task" approaches: (list "one way" "one way") check: "true")"#,
+            r#"(rlm-spawn "task" approaches: (list "one way" "another"))"#,
+            r#"(rlm-spawn "task" approaches: (list "one way" "another") check: "true" name: "lane")"#,
+            r#"(rlm-spawn "task" name: "lane" check: "true")"#,
         ] {
             refused.push(evaluate(kernel.as_ref(), run).await);
         }
-        refused.push(evaluate(kernel.as_ref(), r#"(job-list #:kind "worktree")"#).await);
+        refused.push(evaluate(kernel.as_ref(), r#"(job-list kind: "worktree")"#).await);
         let raised = |reason: &str| Err(format!("Error: Generic:  rlm-spawn: {reason}"));
         assert_eq!(
             (refused, received.lock().unwrap().clone()),
             (
                 vec![
-                    raised("rlm-spawn #:approaches needs one level of children, but this session is at rlm depth 1 of max 1"),
+                    raised("rlm-spawn approaches: needs one level of children, but this session is at rlm depth 1 of max 1"),
                     raised("approaches must be distinct"),
-                    raised("#:approaches needs #:check, a shell command string or a procedure taking the checkout path"),
-                    raised("#:approaches names each child and gives it its own worktree, so it takes no #:name, #:model, #:thinking, #:cwd or #:root"),
-                    raised("#:check and #:timeout-ms go with #:approaches"),
+                    raised("approaches: needs check:, a shell command string or a procedure taking the checkout path"),
+                    raised("approaches: names each child and gives it its own worktree, so it takes no name:, model:, thinking:, cwd: or root:"),
+                    raised("check: and timeout-ms: go with approaches:"),
                     Ok(json!([])),
                 ],
                 Vec::<Value>::new(),
@@ -901,7 +901,7 @@ mod tests {
         let root = pa_types::platform::canonicalize(dir.path()).unwrap();
         let (handlers, _received) = host(3, None);
         let kernel = kernel_in(&root, handlers).await;
-        let cell = r#"(display (hash-ref (hash-ref (rlm-hypotheses "make the check pass" (list "change nothing" "marker") #:check "test -f fixed.txt" #:timeout-ms 5000) 'winner) 'approach))"#;
+        let cell = r#"(display (hash-ref (hash-ref (rlm-hypotheses "make the check pass" (list "change nothing" "marker") check: "test -f fixed.txt" timeout-ms: 5000) 'winner) 'approach))"#;
         let mut printed = Vec::new();
         for _ in 0..2 {
             let result = kernel
@@ -926,7 +926,7 @@ mod tests {
         assert_eq!(
             printed,
             vec![
-                Ok("rlm-hypotheses is deprecated and goes away in the next release: use (rlm-spawn task #:approaches (list ...) #:check #:timeout-ms #:better)\nmarker".to_string()),
+                Ok("rlm-hypotheses is deprecated and goes away in the next release: use (rlm-spawn task approaches: (list ...) check: timeout-ms: better:)\nmarker".to_string()),
                 Ok("marker".to_string()),
             ]
         );

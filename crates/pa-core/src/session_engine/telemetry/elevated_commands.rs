@@ -1,7 +1,7 @@
 //! `agent elevated commands` (v2): `bash` commands the model asked to run
 //! elevated (`'elevated #t`), by how their consent step ended and the route
 //! that asked for it, and the destructive git commands the `bash` guard
-//! refused or ran under `#:allow-destructive` (counts only: never a command,
+//! refused or ran under `allow-destructive:` (counts only: never a command,
 //! output, or anything the user typed). The `bash` capability's rule file
 //! names the event; session end emits it through the generic capability
 //! counter.

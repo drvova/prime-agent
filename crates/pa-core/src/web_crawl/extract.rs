@@ -1,8 +1,8 @@
 //! Extraction with spider's selectors (`spider_utils`): a map of names to
 //! CSS selectors or `XPath` expressions, and for each name the values its
-//! selectors found on a page. The kernel's `(web-read source #:select
+//! selectors found on a page. The kernel's `(web-read source select:
 //! selectors ...)` reaches it through the `web.extract` host request, and
-//! `(web-crawl ... #:extract selectors)` runs it on every HTML page.
+//! `(web-crawl ... extract: selectors)` runs it on every HTML page.
 //!
 //! A CSS match gives the element's text, or for `meta` its `content`, for
 //! `link` its `href`, for `script` its `src`, and for `img`/`source` its

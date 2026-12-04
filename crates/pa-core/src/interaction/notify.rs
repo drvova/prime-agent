@@ -1,4 +1,4 @@
-//! The `notify.send` host request: the kernel's non-blocking user ping (`agent-send #:to 'user`).
+//! The `notify.send` host request: the kernel's non-blocking user ping (`agent-send to: 'user`).
 //!
 //! `notify.send {message, level?}` publishes one [`KernelNotification`] to the attached surfaces
 //! and replies `{delivered}` at once: `true` when a user is attached to see it, `false` when the

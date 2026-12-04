@@ -75,7 +75,7 @@ pub(super) struct Programs {
     scope: Option<Arc<pa_types::session_scope::SessionScope>>,
     /// The session's `git_guard.fact` count and the runtime that sends it,
     /// while the git guard is armed for the job; `None` under
-    /// `#:allow-destructive`.
+    /// `allow-destructive:`.
     git_guard: Option<(Option<HostHandlerFn>, tokio::runtime::Handle)>,
     #[cfg(windows)]
     container: super::winjob::JobObject,

@@ -1,4 +1,4 @@
-//! PDF pages for `(attach-image "doc.pdf" #:pages ...)`: each page rendered
+//! PDF pages for `(attach-image "doc.pdf" pages: ...)`: each page rendered
 //! to a PNG by poppler's `pdftoppm`, its page count and sizes read by
 //! `pdfinfo`, both found on the session's `PATH` (nothing is bundled; a
 //! missing poppler is the call's error naming what to install). The PNGs go
@@ -33,12 +33,12 @@ const NO_POPPLER: &str = "attach-image: rendering PDF pages needs poppler's `pdf
 poppler-utils`, Fedora: `sudo dnf install poppler-utils`, macOS: `brew install poppler`, Windows: \
 `scoop install poppler`)";
 
-/// The pages `#:pages` names, 1-based, in the order asked.
+/// The pages `pages:` names, 1-based, in the order asked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::kernel::scheme) struct Pages(pub(super) Vec<u32>);
 
 impl Pages {
-    /// The pages of `#:pages`, as the cell passed it: a page number, a list
+    /// The pages of `pages:`, as the cell passed it: a page number, a list
     /// of them, or a string of numbers and ranges (`"2-5"`, `"1,3,7-9"`).
     ///
     /// # Errors
@@ -48,13 +48,13 @@ impl Pages {
     pub(in crate::kernel::scheme) fn parse(value: &Value) -> anyhow::Result<Option<Self>> {
         let wrong = || {
             anyhow!(
-                "attach-image: #:pages takes a page number, a list of them, or a string of \
+                "attach-image: pages: takes a page number, a list of them, or a string of \
                  numbers and ranges such as \"2-5\" or \"1,3,7-9\"; pages count from 1"
             )
         };
         let too_many = |count: u64| {
             anyhow!(
-                "attach-image: #:pages asks for {count} pages; one call attaches at most \
+                "attach-image: pages: asks for {count} pages; one call attaches at most \
                  {MAX_PAGES} PDF pages, so ask for the rest in another call"
             )
         };
@@ -169,7 +169,7 @@ pub(super) fn render(
     for &number in &pages.0 {
         if number > count {
             bail!(
-                "attach-image: {shown} has {count} page(s); #:pages asks for page {number}. \
+                "attach-image: {shown} has {count} page(s); pages: asks for page {number}. \
                  Pages count from 1."
             );
         }

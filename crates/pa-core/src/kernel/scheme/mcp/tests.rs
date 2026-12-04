@@ -133,16 +133,16 @@ async fn a_stdio_server_is_opened_once_and_its_tools_resources_and_prompts_answe
         kernel.as_ref(),
         &[
             r#"(mcp-list "files")"#,
-            r#"(mcp-list "files" #:tool "pid")"#,
+            r#"(mcp-list "files" tool: "pid")"#,
             r#"(mcp-call "files" "echo" (hash 'message "hello"))"#,
             r#"(mcp-call "files" "shape")"#,
             r#"(mcp-call "files" "ask")"#,
             r#"(equal? (mcp-call "files" "pid") (mcp-call "files" "pid"))"#,
-            r#"(mcp-list "files" #:kind "resources")"#,
-            r#"(mcp-list "files" #:kind "templates")"#,
-            r#"(mcp-list "files" #:kind "resources" #:uri "memo://one")"#,
-            r#"(mcp-list "files" #:kind "prompts")"#,
-            r#"(mcp-list "files" #:kind "prompts" #:name "greet" #:arguments (hash 'who "Ada"))"#,
+            r#"(mcp-list "files" kind: "resources")"#,
+            r#"(mcp-list "files" kind: "templates")"#,
+            r#"(mcp-list "files" kind: "resources" uri: "memo://one")"#,
+            r#"(mcp-list "files" kind: "prompts")"#,
+            r#"(mcp-list "files" kind: "prompts" name: "greet" arguments: (hash 'who "Ada"))"#,
         ],
     )
     .await;
@@ -236,17 +236,17 @@ async fn the_old_names_answer_as_mcp_list_and_a_kind_refuses_an_option_it_does_n
         .unwrap();
     let mut returned = Vec::new();
     for cell in [
-        r#"(equal? (mcp-tools "files" #:tool "pid") (mcp-list "files" #:tool "pid"))"#,
+        r#"(equal? (mcp-tools "files" tool: "pid") (mcp-list "files" tool: "pid"))"#,
         r#"(equal? (mcp-tools "files") (mcp-list "files"))"#,
-        r#"(equal? (mcp-resources "files" #:templates #t) (mcp-list "files" #:kind "templates"))"#,
-        r#"(equal? (mcp-prompts "files") (mcp-list "files" #:kind "prompts"))"#,
-        r#"(equal? (mcp-status) (mcp-list #:kind "connections"))"#,
-        r#"(equal? (mcp-plugins #:limit 3) (mcp-list #:kind "catalog" #:limit 3))"#,
-        r#"(mcp-list "files" #:kind "resources" #:tool "pid")"#,
-        r#"(mcp-list "files" #:kind "templates" #:uri "memo://one")"#,
-        r#"(mcp-list "files" #:kind "catalog")"#,
-        r#"(mcp-list #:kind "prompts")"#,
-        r#"(mcp-list "files" #:kind "servers")"#,
+        r#"(equal? (mcp-resources "files" templates: #t) (mcp-list "files" kind: "templates"))"#,
+        r#"(equal? (mcp-prompts "files") (mcp-list "files" kind: "prompts"))"#,
+        r#"(equal? (mcp-status) (mcp-list kind: "connections"))"#,
+        r#"(equal? (mcp-plugins limit: 3) (mcp-list kind: "catalog" limit: 3))"#,
+        r#"(mcp-list "files" kind: "resources" tool: "pid")"#,
+        r#"(mcp-list "files" kind: "templates" uri: "memo://one")"#,
+        r#"(mcp-list "files" kind: "catalog")"#,
+        r#"(mcp-list kind: "prompts")"#,
+        r#"(mcp-list "files" kind: "servers")"#,
     ] {
         let result = kernel.execute(cell, NO_OPTIONS).await.unwrap();
         returned.push(match result.error {
@@ -267,26 +267,26 @@ async fn the_old_names_answer_as_mcp_list_and_a_kind_refuses_an_option_it_does_n
             Ok((
                 format!(
                     "mcp-tools is deprecated and goes away in the next release: use {}\n{MOUNTED}",
-                    r#"(mcp-list [server] #:kind "tools")"#
+                    r#"(mcp-list [server] kind: "tools")"#
                 ),
                 Some("#true".to_string())
             )),
             Ok((String::new(), Some("#true".to_string()))),
             told(
                 "mcp-resources",
-                r#"(mcp-list server #:kind "resources") or #:kind "templates""#
+                r#"(mcp-list server kind: "resources") or kind: "templates""#
             ),
-            told("mcp-prompts", r#"(mcp-list server #:kind "prompts")"#),
-            told("mcp-status", r#"(mcp-list [servers] #:kind "connections")"#),
-            told("mcp-plugins", r#"(mcp-list #:kind "catalog")"#),
+            told("mcp-prompts", r#"(mcp-list server kind: "prompts")"#),
+            told("mcp-status", r#"(mcp-list [servers] kind: "connections")"#),
+            told("mcp-plugins", r#"(mcp-list kind: "catalog")"#),
             refused(
-                r#"#:tool does not apply to #:kind "resources", which takes #:uri #:subscribe #:remove"#
+                r#"tool: does not apply to kind: "resources", which takes uri: subscribe: remove:"#
             ),
-            refused(r#"#:uri does not apply to #:kind "templates", which takes no options"#),
-            refused(r#"#:kind "catalog" takes no server"#),
-            refused(r#"#:kind "prompts" needs a server"#),
+            refused(r#"uri: does not apply to kind: "templates", which takes no options"#),
+            refused(r#"kind: "catalog" takes no server"#),
+            refused(r#"kind: "prompts" needs a server"#),
             refused(
-                r#"#:kind is "tools", "resources", "templates", "prompts", "connections" or "catalog""#
+                r#"kind: is "tools", "resources", "templates", "prompts", "connections" or "catalog""#
             ),
         ]
     );
@@ -308,7 +308,7 @@ async fn a_tool_error_a_server_error_and_a_refused_call_raise() {
         kernel.as_ref(),
         &[
             r#"(mcp-call "files" "fail")"#,
-            r#"(mcp-list "files" #:kind "resources" #:uri "memo://missing")"#,
+            r#"(mcp-list "files" kind: "resources" uri: "memo://missing")"#,
             r#"(mcp-call "files" "secret")"#,
             r#"(mcp-call "files" "absent")"#,
             r#"(mcp-call "files" "echo" 5)"#,
@@ -393,10 +393,10 @@ async fn a_servers_tools_are_functions_kept_across_kernels_and_retired_when_it_g
         kernel.as_ref(),
         &[
             r#"(length (mcp-list "files"))"#,
-            r#"(files/echo #:message "hi")"#,
-            r#"(equal? (files/echo #:message "x") (mcp-call "files" "echo" (hash 'message "x")))"#,
+            r#"(files/echo message: "hi")"#,
+            r#"(equal? (files/echo message: "x") (mcp-call "files" "echo" (hash 'message "x")))"#,
             r#"(files/echo (hash 'message "from the hash"))"#,
-            r#"(files/echo #:mesage "x")"#,
+            r#"(files/echo mesage: "x")"#,
         ],
     )
     .await;
@@ -419,7 +419,7 @@ async fn a_servers_tools_are_functions_kept_across_kernels_and_retired_when_it_g
         .ensure(None, None)
         .await
         .unwrap();
-    let second = values(kept.as_ref(), &[r#"(files/echo #:message "again")"#]).await;
+    let second = values(kept.as_ref(), &[r#"(files/echo message: "again")"#]).await;
     let gone = SchemeKernelProvisioner::new(configured(json!({})), "/")
         .with_agent_dir(agent_dir.path())
         .ensure(None, None)
@@ -430,7 +430,7 @@ async fn a_servers_tools_are_functions_kept_across_kernels_and_retired_when_it_g
         &[
             "(procedure? files/echo)",
             "(mcp-reload)",
-            r#"(files/echo #:message "x")"#,
+            r#"(files/echo message: "x")"#,
         ],
     )
     .await;
@@ -443,7 +443,7 @@ async fn a_servers_tools_are_functions_kept_across_kernels_and_retired_when_it_g
                 Ok(json!(true)),
                 Ok(json!("from the hash")),
                 Err(
-                    "Error: Generic: files/echo: unknown option #:mesage. Did you mean #:message? files/echo accepts #:message"
+                    "Error: Generic: files/echo: unknown option mesage:. Did you mean message:? files/echo accepts message:"
                         .to_string()
                 ),
             ],
@@ -455,7 +455,7 @@ async fn a_servers_tools_are_functions_kept_across_kernels_and_retired_when_it_g
                 Ok(json!(true)),
                 Ok(Value::Null),
                 Err(
-                    "Error: Generic: files/echo: MCP server 'files' is no longer configured; see (mcp-list #:kind \"connections\")"
+                    "Error: Generic: files/echo: MCP server 'files' is no longer configured; see (mcp-list kind: \"connections\")"
                         .to_string()
                 ),
             ],
@@ -465,7 +465,7 @@ async fn a_servers_tools_are_functions_kept_across_kernels_and_retired_when_it_g
 
 /// What the cell that opens the fixture's `files` server prints at its end.
 #[cfg(unix)]
-const MOUNTED: &str = "[mcp] files is mounted: call its tools as functions from the next cell: (files/echo #:message), (files/pid), (files/fail), (files/hang), (files/shape), (files/ask), (files/secret)\n";
+const MOUNTED: &str = "[mcp] files is mounted: call its tools as functions from the next cell: (files/echo message:), (files/pid), (files/fail), (files/hang), (files/shape), (files/ask), (files/secret)\n";
 
 #[cfg(unix)]
 /// The cell that opens a server ends by naming the functions its tools became, once: a later
@@ -484,7 +484,7 @@ async fn the_cell_that_mounts_a_server_names_its_functions_once() {
             .unwrap();
         for cell in [
             r#"(mcp-call "files" "echo" (hash 'message "a"))"#,
-            r#"(files/echo #:message "b")"#,
+            r#"(files/echo message: "b")"#,
         ] {
             printed.push(kernel.execute(cell, NO_OPTIONS).await.unwrap().stdout);
         }
@@ -555,11 +555,11 @@ async fn a_subscribed_resources_update_is_told_once_by_the_next_cell() {
         .unwrap();
     let mut printed = Vec::new();
     for cell in [
-        r#"(hash-ref (car (hash-ref (mcp-list "files" #:kind "resources" #:uri "memo://one" #:subscribe #t) 'contents)) 'text)"#,
-        r#"(files/echo #:message "touch")"#,
+        r#"(hash-ref (car (hash-ref (mcp-list "files" kind: "resources" uri: "memo://one" subscribe: #t) 'contents)) 'text)"#,
+        r#"(files/echo message: "touch")"#,
         "(+ 1 1)",
-        r#"(mcp-list "files" #:kind "resources" #:uri "memo://one" #:subscribe #t #:remove #t)"#,
-        r#"(files/echo #:message "touch")"#,
+        r#"(mcp-list "files" kind: "resources" uri: "memo://one" subscribe: #t remove: #t)"#,
+        r#"(files/echo message: "touch")"#,
     ] {
         let result = kernel.execute(cell, NO_OPTIONS).await.unwrap();
         printed.push((
@@ -568,7 +568,7 @@ async fn a_subscribed_resources_update_is_told_once_by_the_next_cell() {
             result.error.map(|error| error.evalue),
         ));
     }
-    let listed = "[mcp] files: its resource list changed; (mcp-list \"files\" #:kind \"resources\") lists it\n";
+    let listed = "[mcp] files: its resource list changed; (mcp-list \"files\" kind: \"resources\") lists it\n";
     let touched = Some("\"touch\"".to_string());
     assert_eq!(
         (printed, fixture.log("files")),
@@ -581,7 +581,7 @@ async fn a_subscribed_resources_update_is_told_once_by_the_next_cell() {
                 ),
                 (
                     format!(
-                        "[mcp] files: resource memo://one changed; read it again with (mcp-list \"files\" #:kind \"resources\" #:uri \"memo://one\")\n{listed}"
+                        "[mcp] files: resource memo://one changed; read it again with (mcp-list \"files\" kind: \"resources\" uri: \"memo://one\")\n{listed}"
                     ),
                     touched.clone(),
                     None,
@@ -625,7 +625,7 @@ async fn a_changed_tool_list_is_listed_again_and_its_namespace_follows() {
     // server.
     for cell in [
         r#"(string? (mcp-call "files" "pid"))"#,
-        r#"(files/echo #:message "relist")"#,
+        r#"(files/echo message: "relist")"#,
         r#"(length (mcp-list "files"))"#,
         "(procedure? files/added)",
     ] {
@@ -642,7 +642,7 @@ async fn a_changed_tool_list_is_listed_again_and_its_namespace_follows() {
         (printed, returned, listings),
         (
             format!(
-                "{MOUNTED}[mcp] files changed its tools; from the next cell its functions are: (files/echo #:message), (files/pid), (files/fail), (files/hang), (files/shape), (files/ask), (files/secret), (files/added)\n"
+                "{MOUNTED}[mcp] files changed its tools; from the next cell its functions are: (files/echo message:), (files/pid), (files/fail), (files/hang), (files/shape), (files/ask), (files/secret), (files/added)\n"
             ),
             vec![
                 Some("#true".to_string()),
@@ -656,7 +656,7 @@ async fn a_changed_tool_list_is_listed_again_and_its_namespace_follows() {
 }
 
 #[cfg(unix)]
-/// A server's `resultTransforms` reshape what `mcp-call` returns, `#:raw #t` returns the result as
+/// A server's `resultTransforms` reshape what `mcp-call` returns, `raw: #t` returns the result as
 /// the server sent it, and a transform that fails is the call's error.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_servers_result_transforms_apply_unless_the_call_asks_for_the_raw_result() {
@@ -676,7 +676,7 @@ async fn a_servers_result_transforms_apply_unless_the_call_asks_for_the_raw_resu
         kernel.as_ref(),
         &[
             r#"(mcp-call "files" "echo" (hash 'message "[1,2]"))"#,
-            r#"(mcp-call "files" "echo" (hash 'message "[1,2]") #:raw #t)"#,
+            r#"(mcp-call "files" "echo" (hash 'message "[1,2]") raw: #t)"#,
             r#"(mcp-call "files" "shape")"#,
         ],
     )
@@ -877,13 +877,13 @@ async fn a_login_reports_the_hosts_outcome_and_a_reload_reopens_the_server() {
         kernel.as_ref(),
         &[
             pid,
-            r#"(mcp-reload "files" #:login #t)"#,
+            r#"(mcp-reload "files" login: #t)"#,
             pid,
             r#"(begin (mcp-reload) "reloaded")"#,
             pid,
-            r#"(mcp-reload "headless" #:login #t)"#,
-            r#"(mcp-reload "denied" #:login #t)"#,
-            "(mcp-reload #:login #t)",
+            r#"(mcp-reload "headless" login: #t)"#,
+            r#"(mcp-reload "denied" login: #t)"#,
+            "(mcp-reload login: #t)",
         ],
     )
     .await;
@@ -905,9 +905,7 @@ async fn a_login_reports_the_hosts_outcome_and_a_reload_reopens_the_server() {
                     "status": "failed",
                     "message": "the login did not complete; ask the user to run /mcp login denied in Prime Agent",
                 })),
-                Err(
-                    "Error: Generic: mcp-reload: #:login needs the server to log in to".to_string()
-                ),
+                Err("Error: Generic: mcp-reload: login: needs the server to log in to".to_string()),
             ],
             (true, true),
             true
@@ -959,12 +957,12 @@ async fn the_inventory_is_the_hosts_without_secrets_and_a_search_reports_its_sco
     let returned = values(
         kernel.as_ref(),
         &[
-            r#"(mcp-list #:kind "connections")"#,
-            r#"(mcp-list #:kind "catalog" #:connection-status "not_connected" #:limit 5.0 #:cursor "page-1")"#,
-            r#"(mcp-list #:kind "catalog" #:search " notion ")"#,
-            r#"(mcp-list #:search "ECHO")"#,
-            r#"(mcp-list "files" #:search "a" #:limit 2)"#,
-            r#"(mcp-list #:kind "catalog" #:limit 500)"#,
+            r#"(mcp-list kind: "connections")"#,
+            r#"(mcp-list kind: "catalog" connection-status: "not_connected" limit: 5.0 cursor: "page-1")"#,
+            r#"(mcp-list kind: "catalog" search: " notion ")"#,
+            r#"(mcp-list search: "ECHO")"#,
+            r#"(mcp-list "files" search: "a" limit: 2)"#,
+            r#"(mcp-list kind: "catalog" limit: 500)"#,
         ],
     )
     .await;
@@ -1033,7 +1031,7 @@ async fn the_background_listing_opens_each_server_once_and_reports_a_failing_one
     let kernel = provisioner.ensure(None, None).await.unwrap();
     let from_a_cell = values(
         kernel.as_ref(),
-        &[r#"(mcp-list (list "files" "ghost") #:kind "connections" #:timeout-ms 20000)"#],
+        &[r#"(mcp-list (list "files" "ghost") kind: "connections" timeout-ms: 20000)"#],
     )
     .await;
     let listing = json!([
@@ -1183,15 +1181,15 @@ async fn a_shared_servers_resource_update_reaches_only_the_subscribed_session() 
     for (kernel, cell) in [
         (
             &subscribed,
-            r#"(mcp-list "files" #:kind "resources" #:uri "memo://one" #:subscribe #t)"#,
+            r#"(mcp-list "files" kind: "resources" uri: "memo://one" subscribe: #t)"#,
         ),
         (&toucher, r#"(mcp-call "files" "pid")"#),
-        (&toucher, r#"(files/echo #:message "touch")"#),
+        (&toucher, r#"(files/echo message: "touch")"#),
         (&subscribed, "(+ 1 1)"),
     ] {
         printed.push(kernel.execute(cell, NO_OPTIONS).await.unwrap().stdout);
     }
-    let listed = "[mcp] files: its resource list changed; (mcp-list \"files\" #:kind \"resources\") lists it\n";
+    let listed = "[mcp] files: its resource list changed; (mcp-list \"files\" kind: \"resources\") lists it\n";
     let subscriptions = fixture
         .log("files")
         .iter()
@@ -1203,7 +1201,7 @@ async fn a_shared_servers_resource_update_reaches_only_the_subscribed_session() 
             &[
                 listed.to_string(),
                 format!(
-                    "[mcp] files: resource memo://one changed; read it again with (mcp-list \"files\" #:kind \"resources\" #:uri \"memo://one\")\n{listed}"
+                    "[mcp] files: resource memo://one changed; read it again with (mcp-list \"files\" kind: \"resources\" uri: \"memo://one\")\n{listed}"
                 ),
             ][..],
             1,

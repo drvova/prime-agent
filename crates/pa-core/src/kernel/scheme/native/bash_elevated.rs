@@ -1,4 +1,4 @@
-//! `(bash command #:elevated #t)`: one command run with the machine's
+//! `(bash command elevated: #t)`: one command run with the machine's
 //! highest rights (Administrator on Windows, root on Linux and macOS) once
 //! the user has consented through the operating system's own prompt, its
 //! output captured and its result shaped as any command's.

@@ -92,7 +92,7 @@ fn job_of(response: &Value) -> Option<String> {
 /// (a foreground one would end the turn at the yield).
 fn responses(release: &Path) -> Value {
     let poll = format!("until [ -f '{}' ]; do sleep 0.05; done", release.display());
-    let hold = format!("(job-wait (hash-ref (bash {poll:?} #:background #t) 'job) 600)");
+    let hold = format!("(job-wait (hash-ref (bash {poll:?} background: #t) 'job) 600)");
     json!([cell("Holding.", &hold), "held"])
 }
 

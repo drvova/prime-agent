@@ -55,7 +55,7 @@ async fn every_way_a_kernel_ends_kills_its_rizins() {
         ended_after(
             ending,
             provisioner(SchemeKernelOptions::default(), &fake),
-            r#"(begin (rz-open "/bin/a") (rz-open "/bin/b" #:debug #t) #t)"#,
+            r#"(begin (rz-open "/bin/a") (rz-open "/bin/b" debug: #t) #t)"#,
         )
         .await
         .unwrap();
@@ -89,7 +89,7 @@ async fn a_rizin_that_dies_or_is_too_old_is_reported_and_not_kept() {
         }))));
     let old = values(
         kernel.as_ref(),
-        &[r#"(rz-open "/bin/app")"#, r#"(job-list #:kind "rz")"#],
+        &[r#"(rz-open "/bin/app")"#, r#"(job-list kind: "rz")"#],
     )
     .await;
     let dead = "rizin ended (signal: 11 (SIGSEGV)); its last output:\nSegmentation fault";
@@ -147,7 +147,7 @@ fn without_rizin_on_the_sessions_path_an_open_says_how_to_install_it() {
             .unwrap();
             let refused = values(
                 kernel.as_ref(),
-                &[r#"(rz-open "/bin/sh")"#, r#"(job-list #:kind "rz")"#],
+                &[r#"(rz-open "/bin/sh")"#, r#"(job-list kind: "rz")"#],
             )
             .await;
             (refused, counted(&facts, 1))

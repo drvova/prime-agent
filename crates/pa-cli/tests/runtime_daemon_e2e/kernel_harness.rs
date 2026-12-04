@@ -1,5 +1,5 @@
 //! A saved session's kernel on the runtime daemon writes the session-local
-//! harness store (`harness-put` without `#:global`, kept under the session's
+//! harness store (`harness-put` without `global:`, kept under the session's
 //! artifact dir), and the agent dir's global store only when asked (the
 //! supervisor's `kernel_harness_env_e2e`).
 
@@ -18,9 +18,9 @@ fn harness_cell(receipt: &Path) -> String {
   (with-handler
     (lambda (e) (hash 'ok #f 'error (to-string e)))
     (begin
-      (harness-put "memory" "kernel-local-memory" "persisted from the session kernel" #:title "kernel session-local memory")
-      (hash-ref (hash-ref (hash-ref (harness-query #:view "state") 'entries) 'memory) 'kernel-local-memory)
-      (harness-put "memory" "kernel-global-memory" "persisted from the session kernel" #:title "kernel global memory" #:global #t)
+      (harness-put "memory" "kernel-local-memory" "persisted from the session kernel" title: "kernel session-local memory")
+      (hash-ref (hash-ref (hash-ref (harness-query view: "state") 'entries) 'memory) 'kernel-local-memory)
+      (harness-put "memory" "kernel-global-memory" "persisted from the session kernel" title: "kernel global memory" global: #t)
       (hash 'ok #t 'error ""))))
 (fs-write {receipt:?} (value->jsexpr-string receipt))
 "#,

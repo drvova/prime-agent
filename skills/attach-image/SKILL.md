@@ -33,8 +33,8 @@ compute over it. Use `attach-image` when you need to *see* the image.
 ```scheme
 (attach-image "diagram.png")
 (attach-image "a.png" "b.jpg")
-(attach-image "report.pdf" #:pages (list 1 3))   ; PDF pages 1 and 3
-(attach-image "scan.pdf" #:pages "2-4")          ; a page range
+(attach-image "report.pdf" pages: (list 1 3))   ; PDF pages 1 and 3
+(attach-image "scan.pdf" pages: "2-4")          ; a page range
 ```
 
 It returns a line saying what was loaded. Large images are resized and
@@ -45,7 +45,7 @@ images are rejected by size and pixel count before full processing. The
 original file is left untouched.
 
 A PDF loads its pages rendered as images (charts, scans, layouts its text
-does not show): the first page by default, or those `#:pages` names, at most
+does not show): the first page by default, or those `pages:` names, at most
 10 in a call. Each is named `report.pdf page N of M`. Rendering needs poppler
 (`pdftoppm` and `pdfinfo`) on PATH; the error says how to install it.
 
@@ -53,9 +53,9 @@ To read one fact off an image without loading it into your context, ask a
 vision model about it instead; the answer is the call's value:
 
 ```scheme
-(attach-image "screenshot.png" #:ask "What does the error dialog say?")
-(attach-image "screenshot.png" #:crop (list 0 0 800 200) #:ask "Which tab is selected?")
-(attach-image "report.pdf" #:pages 3 #:ask "What is the Q3 total in the chart?")
+(attach-image "screenshot.png" ask: "What does the error dialog say?")
+(attach-image "screenshot.png" crop: (list 0 0 800 200) ask: "Which tab is selected?")
+(attach-image "report.pdf" pages: 3 ask: "What is the Q3 total in the chart?")
 ```
 
 It asks your own model when it takes images, else the `imageModel` setting's.

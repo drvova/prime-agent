@@ -1,5 +1,5 @@
 //! Scheme syntax highlighting for the kernel cell card: strings, comments,
-//! numbers and booleans, `#:keyword` arguments, quoted symbols, and the head
+//! numbers and booleans, `keyword:` arguments, quoted symbols, and the head
 //! of each form (a special form as a keyword, one of the kernel's own
 //! functions as a function name). One linear pass over the cell's tokens,
 //! total over any text: a cell still streaming in has unbalanced parens and
@@ -118,7 +118,7 @@ mod tests {
     fn a_cell_is_coloured_by_token_class() {
         let palette = palette();
         let rows = highlight_scheme(
-            "(define n (fs-read \"a.rs\" #:start 1)) ; why\n(list 'ok #t n)",
+            "(define n (fs-read \"a.rs\" start: 1)) ; why\n(list 'ok #t n)",
             &palette,
         );
         let plain = ratatui::style::Style::default();
@@ -137,7 +137,7 @@ mod tests {
                     (" ", plain),
                     ("\"a.rs\"", palette.string),
                     (" ", plain),
-                    ("#:start", palette.variable),
+                    ("start:", palette.variable),
                     (" ", plain),
                     ("1", palette.number),
                     (")) ", plain),

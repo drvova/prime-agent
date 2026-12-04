@@ -2,7 +2,7 @@
 //! `rlm_children_e2e` cases on a spawn's gates), each made by the sessions'
 //! own kernels:
 //!
-//! - a child spawned with a relative `#:cwd` runs in that directory and
+//! - a child spawned with a relative `cwd:` runs in that directory and
 //!   loads only its project context; a missing directory refuses the spawn;
 //! - a session at the recursion bound may not spawn;
 //! - a name is admitted once among a parent's children: a second spawn of it
@@ -68,13 +68,13 @@ async fn a_spawn_with_a_relative_cwd_starts_the_child_in_that_directory() {
     let spawns = format!(
         "{}\n{}",
         record(
-            r#"(rlm-spawn "ship the lane" #:name "worker-cwd" #:cwd "../project")"#,
+            r#"(rlm-spawn "ship the lane" name: "worker-cwd" cwd: "../project")"#,
             "spawn",
             &records
         ),
         record(
             &format!(
-                r#"(rlm-spawn "ship the lane" #:name "worker-missing" #:cwd {:?})"#,
+                r#"(rlm-spawn "ship the lane" name: "worker-missing" cwd: {:?})"#,
                 missing.display().to_string()
             ),
             "missing",
@@ -154,7 +154,7 @@ async fn a_session_at_the_recursion_bound_may_not_spawn() {
     // The root spawns `mid` (depth 1), `mid` spawns `low` (depth 2, the
     // default bound), and `low` tries to spawn.
     let collect = |name: &str| format!(r"(job-wait (list {name:?}) 60)");
-    let spawn = |name: &str| format!(r#"(rlm-spawn "go deeper" #:name {name:?})"#);
+    let spawn = |name: &str| format!(r#"(rlm-spawn "go deeper" name: {name:?})"#);
     let low = record(&spawn("too-deep"), "too-deep", &records);
     let _daemon = bed.runtime_daemon(&json!({
         "responses": [cell("spawning", &format!("{}\n{}", spawn("mid"), collect("mid"))), "done"],
@@ -178,13 +178,13 @@ async fn a_name_is_admitted_once_among_a_parents_children_until_it_is_deleted() 
     let bed = Bed::new();
     let records = bed.dir.path().join("records");
     std::fs::create_dir_all(&records).unwrap();
-    let spawn = r#"(rlm-spawn "twin task" #:name "twin-worker")"#;
+    let spawn = r#"(rlm-spawn "twin task" name: "twin-worker")"#;
     let cells = format!(
         "{}\n{}\n(job-wait (list \"twin-worker\") 60)\n{}\n{}",
         record(spawn, "first", &records),
         record(spawn, "second", &records),
         record(
-            r#"(job-cancel "twin-worker" #:delete #t)"#,
+            r#"(job-cancel "twin-worker" delete: #t)"#,
             "delete",
             &records
         ),

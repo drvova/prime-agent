@@ -59,7 +59,7 @@ fn children() -> (HostRequestHandlers, Arc<Mutex<Vec<Value>>>) {
 }
 
 /// A hash names its own kind and a bare id is looked up (a `bash` job's id
-/// is a job, an integer a rizin session, any other string a child); `#:kind`
+/// is a job, an integer a rizin session, any other string a child); `kind:`
 /// says it instead; an option of one kind is refused on another, and a verb
 /// a kind does not answer, before anything is sent; `job-list` without a
 /// kind gives each kind's list under its name, and with `"agents"` the
@@ -79,23 +79,23 @@ async fn a_handle_names_its_kind_and_another_kinds_option_is_refused() {
     .unwrap();
     let mut answers = Vec::new();
     for cell in [
-        r#"(define job (bash "echo hi" #:background #t)) (hash-ref (job-wait (hash-ref job 'job)) 'exit-code)"#,
-        r"(hash-ref (job-status job #:tail 1) 'output)",
+        r#"(define job (bash "echo hi" background: #t)) (hash-ref (job-wait (hash-ref job 'job)) 'exit-code)"#,
+        r"(hash-ref (job-status job tail: 1) 'output)",
         r#"(hash-ref (job-status "worker") 'status)"#,
         r#"(hash-ref (job-cancel (hash 'rlm_child_id "sub-1")) 'outcome)"#,
         r"(let ([all (job-list)]) (map (lambda (kind) (length (hash-ref all kind))) (list 'cell 'bash 'child)))",
-        r#"(job-status "worker" #:tail 3)"#,
-        "(job-cancel job #:delete #t)",
-        r#"(job-wait "worker" 1 #:kind "run")"#,
+        r#"(job-status "worker" tail: 3)"#,
+        "(job-cancel job delete: #t)",
+        r#"(job-wait "worker" 1 kind: "run")"#,
         r#"(job-status (hash 'name "worker"))"#,
         "(job-wait 3)",
         r#"(job-status (hash 'session 7 'target "/bin/app"))"#,
-        r#"(job-cancel "lane-a" #:force #t)"#,
+        r#"(job-cancel "lane-a" force: #t)"#,
         r#"(job-list "worker")"#,
-        r#"(job-status "worker" #:kind "agents")"#,
-        r#"(hash-ref (job-list #:kind "agents") 'current)"#,
-        r#"(job-wait "worker" #:sender "beta")"#,
-        r#"(job-wait "worker" #:kind "message" #:timeout-ms 5)"#,
+        r#"(job-status "worker" kind: "agents")"#,
+        r#"(hash-ref (job-list kind: "agents") 'current)"#,
+        r#"(job-wait "worker" sender: "beta")"#,
+        r#"(job-wait "worker" kind: "message" timeout-ms: 5)"#,
     ] {
         let result = run(kernel.as_ref(), cell, None).await;
         answers.push(result.error.map_or_else(
@@ -112,18 +112,18 @@ async fn a_handle_names_its_kind_and_another_kinds_option_is_refused() {
                 Ok("\"done\"".to_string()),
                 Ok("\"idle\"".to_string()),
                 Ok("(0 1 1)".to_string()),
-                Err("Error: Generic:  job-status: #:tail is for a bash job, not a child job".to_string()),
-                Err("Error: Generic:  job-cancel: #:delete is for a child job, not a bash job".to_string()),
-                Err("Error: Generic:  job-wait: #:kind is one of cell, bash, child, rz, worktree, agents, not run".to_string()),
+                Err("Error: Generic:  job-status: tail: is for a bash job, not a child job".to_string()),
+                Err("Error: Generic:  job-cancel: delete: is for a child job, not a bash job".to_string()),
+                Err("Error: Generic:  job-wait: kind: is one of cell, bash, child, rz, worktree, agents, not run".to_string()),
                 Err("Error: Generic:  job-status: the hash is no job's: it has none of 'cell, 'job, 'rlm_child_id, 'session, 'repo".to_string()),
                 Err("Error: Generic: job-wait: an rz session has nothing to wait for".to_string()),
                 Err("Error: Generic:  job-status: no rizin session 7 in this kernel".to_string()),
-                Err("Error: Generic:  job-cancel: #:force is for a worktree, not a child job".to_string()),
+                Err("Error: Generic:  job-cancel: force: is for a worktree, not a child job".to_string()),
                 Err("Error: Generic:  job-list: a target is for the agents roster, not every kind's list".to_string()),
-                Err(r#"Error: Generic: job-status: the agents roster is read with (job-list #:kind "agents")"#.to_string()),
+                Err(r#"Error: Generic: job-status: the agents roster is read with (job-list kind: "agents")"#.to_string()),
                 Ok("\"me\"".to_string()),
-                Err(r#"Error: Generic: job-wait: #:timeout-ms, #:sender and #:sender-role are for #:kind "message" (#:timeout-ms also for #:until)"#.to_string()),
-                Err(r#"Error: Generic: job-wait: #:kind "message" takes no handle or seconds; bound it with #:timeout-ms"#.to_string()),
+                Err(r#"Error: Generic: job-wait: timeout-ms:, sender: and sender-role: are for kind: "message" (timeout-ms: also for until:)"#.to_string()),
+                Err(r#"Error: Generic: job-wait: kind: "message" takes no handle or seconds; bound it with timeout-ms:"#.to_string()),
             ],
             vec![
                 json!({"type": "rlm.collect", "targets": ["worker"], "timeout_ms": 0}),
@@ -181,7 +181,7 @@ async fn a_deprecated_alias_says_so_once_per_session() {
     for cell in [
         "(bash-jobs)",
         "(bash-jobs)",
-        "(job-list #:kind \"bash\")",
+        "(job-list kind: \"bash\")",
         "(hash-ref (agent-roster) 'current)",
         "(hash-ref (agent-roster) 'current)",
     ] {
@@ -195,7 +195,7 @@ async fn a_deprecated_alias_says_so_once_per_session() {
     )
     .await;
     let id = long.backgrounded_cell.unwrap();
-    for cell in ["(cell-status)", "(job-list #:kind \"cell\")"] {
+    for cell in ["(cell-status)", "(job-list kind: \"cell\")"] {
         let result = run(kernel.as_ref(), cell, None).await;
         printed.push((
             result.stdout,
@@ -212,7 +212,7 @@ async fn a_deprecated_alias_says_so_once_per_session() {
             (
                 line(
                     "bash-jobs",
-                    r#"(job-list #:kind "bash"), or (job-list #:persistent #t)"#
+                    r#"(job-list kind: "bash"), or (job-list persistent: #t)"#
                 ),
                 Some("()".to_string())
             ),
@@ -221,7 +221,7 @@ async fn a_deprecated_alias_says_so_once_per_session() {
             (
                 line(
                     "agent-roster",
-                    r#"(job-list [target] #:kind "agents" #:children #:recent #:limit #:max-chars)"#
+                    r#"(job-list [target] kind: "agents" children: recent: limit: max-chars:)"#
                 ),
                 Some("\"me\"".to_string())
             ),

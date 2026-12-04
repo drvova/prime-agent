@@ -124,7 +124,7 @@ async fn api_help_prints_the_topics_a_topic_and_one_function() {
     );
 }
 
-/// `(api-help #:search query)` ranks the reference: a function's name puts its entry first, a
+/// `(api-help search: query)` ranks the reference: a function's name puts its entry first, a
 /// description of what a function does finds it, a query no passage shares a word with says so
 /// and lists the topics, and a limit below 1 is refused. The session's observer hears each search
 /// that ran and whether it found a passage.
@@ -143,10 +143,10 @@ async fn api_help_search_ranks_the_reference_by_the_querys_words() {
     .unwrap();
     let mut printed = Vec::new();
     for cell in [
-        "(api-help #:search \"fs-read\" #:limit 1)",
-        "(api-help #:search \"kill a background job\")",
-        "(api-help #:search \"xyzzy\")",
-        "(api-help #:search \"fs-read\" #:limit 0)",
+        "(api-help search: \"fs-read\" limit: 1)",
+        "(api-help search: \"kill a background job\")",
+        "(api-help search: \"xyzzy\")",
+        "(api-help search: \"fs-read\" limit: 0)",
     ] {
         let result = kernel.execute(cell, NO_OPTIONS).await.unwrap();
         printed.push((result.status, result.stdout));

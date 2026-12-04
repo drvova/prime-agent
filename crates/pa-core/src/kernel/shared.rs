@@ -70,7 +70,7 @@ pub enum StepBudgetFact {
 /// Receives each [`StepBudgetFact`] the kernel reports.
 pub type StepBudgetObserver = Arc<dyn Fn(StepBudgetFact) + Send + Sync>;
 
-/// One `job-wait #:until` wait inside a cell, for adoption counts (never a
+/// One `job-wait until:` wait inside a cell, for adoption counts (never a
 /// condition, a value, or a duration).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CellWaitFact {
@@ -91,9 +91,9 @@ pub type CellWaitObserver = Arc<dyn Fn(CellWaitFact) + Send + Sync>;
 pub enum ReferenceLookupFact {
     /// An `api-help` call.
     Help,
-    /// An `(api-help #:search ...)` call that printed at least one passage.
+    /// An `(api-help search: ...)` call that printed at least one passage.
     SearchFound,
-    /// An `(api-help #:search ...)` call that matched nothing.
+    /// An `(api-help search: ...)` call that matched nothing.
     SearchMissed,
 }
 

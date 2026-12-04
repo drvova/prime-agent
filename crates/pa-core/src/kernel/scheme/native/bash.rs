@@ -5,7 +5,7 @@
 //! built-in shell inside this process (`bash_engine.rs`), as the session's
 //! settings say; everything below holds for both.
 //!
-//! - `(bash command #:timeout-ms ...)` starts the command and waits for it. It
+//! - `(bash command timeout-ms: ...)` starts the command and waits for it. It
 //!   returns its result: `'running` `#f`, `'exit-code`, `'output` (stdout and
 //!   stderr together, in the order written), `'truncated`, `'timed-out`,
 //!   `'duration-ms`, `'cached`, `'job`, `'pid`, `'handle` (the output's
@@ -23,15 +23,15 @@
 //!   through `job-wait`. Without notices the wait has no window.
 //!
 //!   Options, as keywords (or, for one release, one hash of the same names):
-//!   `#:wait-ms` (this call's window, in any session; `#f` for
-//!   none), `#:timeout-ms` (kill the command after this long, and wait for it
+//!   `wait-ms:` (this call's window, in any session; `#f` for
+//!   none), `timeout-ms:` (kill the command after this long, and wait for it
 //!   until then without a window; default none),
-//!   `#:background` (`#t`: do not wait, return the job: `'job`, `'pid`,
-//!   `'command`, `'running`, `'queued`, `'persistent`), `#:persistent` (`#t`:
+//!   `background:` (`#t`: do not wait, return the job: `'job`, `'pid`,
+//!   `'command`, `'running`, `'queued`, `'persistent`), `persistent:` (`#t`:
 //!   a shell that outlives the kernel, see `bash_persistent.rs`),
-//!   `#:elevated` (`#t`: run with administrator or root rights once the
+//!   `elevated:` (`#t`: run with administrator or root rights once the
 //!   user consents through the system's prompt, see `bash_elevated.rs`),
-//!   `#:allow-destructive` (`#t`: run a git command that would lose work,
+//!   `allow-destructive:` (`#t`: run a git command that would lose work,
 //!   after a snapshot of it, see `bash_git_guard.rs`).
 //!
 //! A job is read, waited for, killed and listed with the job verbs
@@ -40,17 +40,17 @@
 //!
 //! - `bash-wait` (`(job-wait job [seconds])`) waits for a job, for `seconds`
 //!   or the session's window, and returns its result or a snapshot.
-//! - `bash-output` (`(job-status job #:tail)`) returns where a job stands and
+//! - `bash-output` (`(job-status job tail:)`) returns where a job stands and
 //!   what it has written so far (its last `'lines` when given), output after
 //!   its result included: a finished job's result with `'output` replaced by
 //!   that text, or the job's handle with `'exit-code` `#f` and `'output`.
 //!   `'running` is whether anything of the job still runs.
-//! - `bash-kill` (`(job-cancel job #:signal #:grace-ms)`) signals the job's
+//! - `bash-kill` (`(job-cancel job signal: grace-ms:)`) signals the job's
 //!   whole process group and returns whether it was still running. Options:
 //!   `'signal` (`'term`, the default, or `'kill`), `'grace-ms` (how long
 //!   after a `'term` the group is killed; default 5000).
-//! - `bash-jobs` and `bash-persistent-shells` (`(job-list #:kind "bash")`,
-//!   `(job-list #:persistent #t)`) list the kernel's jobs, or its persistent
+//! - `bash-jobs` and `bash-persistent-shells` (`(job-list kind: "bash")`,
+//!   `(job-list persistent: #t)`) list the kernel's jobs, or its persistent
 //!   shells, re-attached ones included.
 //!
 //! A job argument is a job id or any hash `bash` returns.
@@ -141,11 +141,11 @@ pub(super) const SCHEME: &str = r#"
       (begin (displayln (hash-ref result 'announce)) (hash-remove result 'announce))
       result))
 
-(define (bash command [legacy-options #f]
-              #:timeout-ms [timeout-ms void] #:wait-ms [wait-ms void]
-              #:background [background void] #:persistent [persistent void]
-              #:elevated [elevated void]
-              #:allow-destructive [allow-destructive void])
+(define/kw (bash command [legacy-options #f]
+              timeout-ms: [timeout-ms void] wait-ms: [wait-ms void]
+              background: [background void] persistent: [persistent void]
+              elevated: [elevated void]
+              allow-destructive: [allow-destructive void])
   (%bash-settled
    (%native "bash"
             (hash-insert (%tool-options "bash" "command" legacy-options
@@ -1052,7 +1052,7 @@ pub(super) fn call(
                 bail!("the cell was stopped before the command started");
             }
             // A git command that would lose work is refused before anything
-            // of the script runs; under `#:allow-destructive` its snapshot
+            // of the script runs; under `allow-destructive:` its snapshot
             // is saved and the cell prints how to get it back.
             let recovery = git_guard::check(session, script, guard)?;
             // An allowlisted read-only command whose inputs are unchanged
@@ -1179,7 +1179,7 @@ pub(super) fn call(
                 let wanted = lines
                     .as_u64()
                     .and_then(|lines| usize::try_from(lines).ok())
-                    .ok_or_else(|| anyhow!("#:tail must be a non-negative integer"))?;
+                    .ok_or_else(|| anyhow!("tail: must be a non-negative integer"))?;
                 let all: Vec<&str> = text.lines().collect();
                 text = all[all.len().saturating_sub(wanted)..].join("\n");
             }

@@ -125,7 +125,7 @@ async fn stopping_the_attached_session_clears_its_shells_from_the_dock() {
     .expect("temp dir");
     let script = running_script(
         dir.path(),
-        "(define job (bash \"sleep 300\" #:background #t))",
+        "(define job (bash \"sleep 300\" background: #t))",
     );
     let daemon = RuntimeDaemon::spawn_with(dir.path(), |command| {
         command.env("PRIME_AGENT_FAUX_SCRIPT", &script);

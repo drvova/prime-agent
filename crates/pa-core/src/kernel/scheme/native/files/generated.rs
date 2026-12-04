@@ -1,5 +1,5 @@
 //! Files a generator owns, which `fs-edit` and `fs-write` refuse unless the
-//! call passes `#:force #t`: a known lockfile, or a file whose first
+//! call passes `force: #t`: a known lockfile, or a file whose first
 //! [`HEADER_LINES`] lines carry a generator's marker ([`MARKERS`]). A hand
 //! edit of either is lost or undone the next time its generator runs.
 
@@ -60,7 +60,7 @@ impl Generated {
         })
     }
 
-    /// The error a call without `#:force #t` raises for `shown`.
+    /// The error a call without `force: #t` raises for `shown`.
     pub(super) fn refusal(self, tool: &str, shown: &str) -> String {
         let (what, how) = match self {
             Generated::Lockfile(name) => (
@@ -74,7 +74,7 @@ impl Generated {
         };
         format!(
             "{shown} {what}, so a hand edit is lost the next time it is generated: {how}, \
-             or pass #:force #t to {tool} to change it anyway; nothing was written"
+             or pass force: #t to {tool} to change it anyway; nothing was written"
         )
     }
 }

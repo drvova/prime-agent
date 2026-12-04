@@ -186,7 +186,7 @@ fn a_file_past_the_cap_is_cut_at_a_line_with_where_the_rest_starts() {
         CustomMessage {
             custom_type: NESTED_CONTEXT_CUSTOM_TYPE.to_string(),
             content: UserContent::Text(format!(
-                "[nested-context crates/foo/AGENTS.md]\n\nThe project instructions for `crates/foo/`, loaded because a cell worked there. They apply to the files under that directory, beside the project context in the system prompt.\n\n{}\n[truncated: lines 1-{kept} of {}; read the rest with `(fs-read \"crates/foo/AGENTS.md\" #:start {})`]",
+                "[nested-context crates/foo/AGENTS.md]\n\nThe project instructions for `crates/foo/`, loaded because a cell worked there. They apply to the files under that directory, beside the project context in the system prompt.\n\n{}\n[truncated: lines 1-{kept} of {}; read the rest with `(fs-read \"crates/foo/AGENTS.md\" start: {})`]",
                 line.repeat(kept),
                 kept + 5,
                 kept + 1

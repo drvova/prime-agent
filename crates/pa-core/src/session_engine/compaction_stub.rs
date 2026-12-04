@@ -6,7 +6,7 @@
 //! call's plan note (its code's first `;` comment line, else the start of its first line) with
 //! its tool call id; and each final reply's first line. It counts what was removed and says how
 //! to read it back: the removed rows stay in the transcript, and `history-read` reads this
-//! session's own rows, compacted ones included (`#:tool-call id` reads one call). The previous
+//! session's own rows, compacted ones included (`tool-call: id` reads one call). The previous
 //! compaction's text rides at its head, so nothing an earlier compaction kept is lost. The
 //! whole stub is capped: past [`STUB_MAX_CHARS`] the oldest removed lines go first, and the
 //! stub says how many.
@@ -88,7 +88,7 @@ pub(crate) fn stub_summary(removed: &[AgentMessage], previous: Option<&str>) -> 
         count => format!("{count} {many}"),
     };
     let head = format!(
-        "[compacted without a summary: {}, {} and {} were removed from the context. Their full rows stay in this session's transcript: read them with `(history-read #:start 0 #:limit 20)` (oldest first), or one call's code and result with `(history-read #:tool-call id)` using an id below.]",
+        "[compacted without a summary: {}, {} and {} were removed from the context. Their full rows stay in this session's transcript: read them with `(history-read start: 0 limit: 20)` (oldest first), or one call's code and result with `(history-read tool-call: id)` using an id below.]",
         count(prompts, "user prompt", "user prompts"),
         count(calls, "tool call", "tool calls"),
         count(replies, "reply", "replies"),

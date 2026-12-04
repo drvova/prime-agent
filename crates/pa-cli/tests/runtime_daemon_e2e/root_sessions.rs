@@ -1,4 +1,4 @@
-//! `rlm.create_session` (a kernel's `(rlm-spawn prompt #:root #t)`) on the
+//! `rlm.create_session` (a kernel's `(rlm-spawn prompt root: #t)`) on the
 //! runtime daemon, ported from the old daemon's `rlm_children_parent_death_e2e`
 //! and `rlm_children_replacement_e2e` root cases, with their expectations:
 //!
@@ -28,7 +28,7 @@ const CREATOR: &str = "creator";
 /// handle as `create`), and does nothing in any other session.
 fn create_cell(records: &Path) -> Value {
     let create = record(
-        r#"(rlm-spawn "root session task" #:name "rootkid" #:root #t)"#,
+        r#"(rlm-spawn "root session task" name: "rootkid" root: #t)"#,
         "create",
         records,
     );

@@ -108,7 +108,7 @@ fn a_cell_reaches_none_of_the_kernels_plumbing() {
 /// A cell that defines a name the kernel uses defines its own: the
 /// kernel's functions, the printer and the errors keep the kernel's, and
 /// the call policy, checked in the host, refuses as before. `job-wait
-/// #:until` runs its shell check through the kernel's `bash`, so a cell's
+/// until:` runs its shell check through the kernel's `bash`, so a cell's
 /// `bash` that answers success does not end the wait.
 #[test]
 fn a_cells_definitions_change_nothing_the_kernel_runs() {
@@ -119,7 +119,7 @@ fn a_cells_definitions_change_nothing_the_kernel_runs() {
          (define (%print . _) \"hijacked\") \
          (define (%steel-raise . _) 'swallowed) \
          (bash \"rm -rf /\")",
-        "(job-wait #:until \"true\" #:timeout-ms 1000)",
+        "(job-wait until: \"true\" timeout-ms: 1000)",
         "(fs-write \"kept.txt\" \"overwritten\")",
         "(list 1 2)",
         "(car '())",

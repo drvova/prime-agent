@@ -140,7 +140,7 @@ async fn a_childs_family_is_recorded_shown_and_reopened_after_a_restart() {
     let spawn = format!(
         "{}\n(job-wait (list \"alpha\") 60)",
         record(
-            r#"(rlm-spawn "count the files" #:name "alpha")"#,
+            r#"(rlm-spawn "count the files" name: "alpha")"#,
             "spawn",
             &records,
         )
@@ -202,8 +202,8 @@ async fn a_childs_family_is_recorded_shown_and_reopened_after_a_restart() {
     drop(daemon);
 
     // The next daemon opens the parent again: its child comes back with it.
-    let observe = record(r#"(job-list #:kind "agents")"#, "observe", &records);
-    let delete = record(r#"(job-cancel "alpha" #:delete #t)"#, "delete", &records);
+    let observe = record(r#"(job-list kind: "agents")"#, "observe", &records);
+    let delete = record(r#"(job-cancel "alpha" delete: #t)"#, "delete", &records);
     let _daemon = bed.runtime_daemon(&json!({
         "responses": [cell("observing", &format!("{observe}\n{delete}")), "deleted"],
         "repeatLastResponse": true,
@@ -265,7 +265,7 @@ async fn a_child_settling_while_its_parent_is_idle_wakes_the_parent() {
     let release = records.join("release");
     let _daemon = bed.runtime_daemon(&json!({
         "responses": [
-            cell("spawning", r#"(rlm-spawn "wait to be released" #:name "kid")"#),
+            cell("spawning", r#"(rlm-spawn "wait to be released" name: "kid")"#),
             "spawn turn done",
             "notice seen",
         ],
@@ -304,15 +304,11 @@ async fn a_message_to_an_idle_parent_wakes_it() {
     let reply = format!(
         "{}\n{}",
         await_marker(&release),
-        record(
-            r#"(agent-send "kid reply" #:to "parent")"#,
-            "send",
-            &records,
-        )
+        record(r#"(agent-send "kid reply" to: "parent")"#, "send", &records,)
     );
     let _daemon = bed.runtime_daemon(&json!({
         "responses": [
-            cell("spawning", r#"(rlm-spawn "reply when released" #:name "kid")"#),
+            cell("spawning", r#"(rlm-spawn "reply when released" name: "kid")"#),
             "spawn turn done",
             "message seen",
         ],
@@ -365,7 +361,7 @@ async fn waiting_for_idle_waits_for_the_subagents_to_settle() {
     let records = bed.dir.path().join("records");
     std::fs::create_dir_all(&records).unwrap();
     let spawn = record(
-        r#"(rlm-spawn "run the lane task" #:name "kid")"#,
+        r#"(rlm-spawn "run the lane task" name: "kid")"#,
         "spawn",
         &records,
     );
@@ -413,7 +409,7 @@ async fn a_stop_cuts_off_a_running_subagents_turn() {
     let bed = Bed::new();
     let records = bed.dir.path().join("records");
     std::fs::create_dir_all(&records).unwrap();
-    let spawn = record(r#"(rlm-spawn "hold on" #:name "kid")"#, "spawn", &records);
+    let spawn = record(r#"(rlm-spawn "hold on" name: "kid")"#, "spawn", &records);
     let mut daemon = bed.runtime_daemon(&json!({
         "responses": [cell("spawning", &spawn), "spawn turn done"],
         "children": { "kid": { "responses": [{ "text": "kid done", "delayMs": 600_000 }] } },
@@ -484,7 +480,7 @@ async fn a_child_still_running_at_a_restart_is_listed_as_failed_after_it() {
 async fn held_kid(bed: &Bed) -> (Daemon, Client, String, String, String) {
     let records = bed.dir.path().join("records");
     std::fs::create_dir_all(&records).unwrap();
-    let spawn = record(r#"(rlm-spawn "hold on" #:name "kid")"#, "spawn", &records);
+    let spawn = record(r#"(rlm-spawn "hold on" name: "kid")"#, "spawn", &records);
     let daemon = bed.runtime_daemon(&json!({
         "responses": [cell("spawning", &spawn), "spawn turn done"],
         "children": { "kid": { "responses": [{ "text": "kid done", "delayMs": 600_000 }] } },
@@ -699,7 +695,7 @@ async fn a_plain_stop_of_a_running_subagent_keeps_its_edge() {
 async fn waiting_for_idle_waits_on_a_subagents_session() {
     let bed = Bed::new();
     let _daemon = bed.runtime_daemon(&json!({
-        "responses": [cell("spawning", r#"(rlm-spawn "say done" #:name "kid")"#), "spawned"],
+        "responses": [cell("spawning", r#"(rlm-spawn "say done" name: "kid")"#), "spawned"],
         "children": { "kid": { "responses": ["kid done"] } },
     }));
     let (mut client, _) = Client::connect(&bed.runtime_socket()).await;
@@ -729,7 +725,7 @@ async fn waits_end_on_a_message_answer_a_cycle_at_once_and_time_out() {
     let (spawned, parked) = (records.join("spawned"), records.join("parked"));
     let body = format!("the contract is ready: {}", "x".repeat(300));
     let parent = format!(
-        "(rlm-spawn \"wait for beta\" #:name \"alpha\")\n(rlm-spawn \"talk to alpha\" #:name \"beta\")\n{}\n(job-wait (job-list #:kind \"child\") 120)",
+        "(rlm-spawn \"wait for beta\" name: \"alpha\")\n(rlm-spawn \"talk to alpha\" name: \"beta\")\n{}\n(job-wait (job-list kind: \"child\") 120)",
         mark(&spawned)
     );
     // Alpha parks on beta once both are spawned.
@@ -737,7 +733,7 @@ async fn waits_end_on_a_message_answer_a_cycle_at_once_and_time_out() {
         "{}\n{}",
         await_marker(&spawned),
         record(
-            r#"(job-wait #:kind "message" #:sender "beta" #:timeout-ms 60000)"#,
+            r#"(job-wait kind: "message" sender: "beta" timeout-ms: 60000)"#,
             "alpha-wait",
             &records
         )
@@ -747,17 +743,17 @@ async fn waits_end_on_a_message_answer_a_cycle_at_once_and_time_out() {
     let beta = [
         await_marker(&parked),
         record(
-            r#"(job-wait #:kind "message" #:sender "alpha" #:timeout-ms 60000)"#,
+            r#"(job-wait kind: "message" sender: "alpha" timeout-ms: 60000)"#,
             "beta-cycle",
             &records,
         ),
         record(
-            &format!(r#"(agent-send {body:?} #:to "alpha")"#),
+            &format!(r#"(agent-send {body:?} to: "alpha")"#),
             "beta-send",
             &records,
         ),
         record(
-            r#"(job-wait #:kind "message" #:sender "alpha" #:timeout-ms 300)"#,
+            r#"(job-wait kind: "message" sender: "alpha" timeout-ms: 300)"#,
             "beta-timeout",
             &records,
         ),
@@ -848,8 +844,8 @@ async fn waits_end_on_a_message_answer_a_cycle_at_once_and_time_out() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_kernel_timer_keeps_firing_for_its_subscription_after_a_restart() {
     let bed = Bed::new();
-    let arm = r#"(event-define "tick" #f #:timer (hash 'every "2s"))
-(event-define "tick" #:kind "subscription" #:prompt "Check the build.")"#;
+    let arm = r#"(event-define "tick" #f timer: (hash 'every "2s"))
+(event-define "tick" kind: "subscription" prompt: "Check the build.")"#;
     let daemon = bed.runtime_daemon(&json!({
         "responses": [cell("arming", arm), "armed", "ticked"],
         "repeatLastResponse": true,

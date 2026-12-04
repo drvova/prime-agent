@@ -71,7 +71,7 @@ async fn one_cell_loop_pays_a_model_call_only_per_decision_up_to_the_bound() {
                                       (lambda (raised) (list (error-object-message raised)))
                                       (rlm-decide (string-append \"attempt \" (number->string step) \" failed; next?\")
                                                   (list \"stop\" \"retry\")
-                                                  #:context \"1 failed\"))])
+                                                  context: \"1 failed\"))])
                         (if (pair? choice)
                             (cons (car choice) picked)
                             (attempts (+ step 1) (cons choice picked))))))

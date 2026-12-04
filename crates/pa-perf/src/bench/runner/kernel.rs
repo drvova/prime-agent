@@ -109,7 +109,7 @@ pub(super) fn scripts(socket: &Path, scenario: Scenario, run: usize) -> anyhow::
             ]);
             let parent_cell = format!(
                 "(define started (current-milliseconds))\n\
-                 (rlm-spawn \"run the perf cell\" #:name {CHILD_NAME:?})\n\
+                 (rlm-spawn \"run the perf cell\" name: {CHILD_NAME:?})\n\
                  (fs-write {spawned:?} (number->string started))",
                 spawned = spawned.display().to_string(),
             );

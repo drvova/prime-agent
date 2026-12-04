@@ -242,7 +242,7 @@ async fn a_crawl_stops_at_its_page_limit() {
         (
             2,
             true,
-            vec!["stopped at #:max-pages 2; pass a larger one (at most 200) for more".to_string()]
+            vec!["stopped at max-pages: 2; pass a larger one (at most 200) for more".to_string()]
         )
     );
 }
@@ -502,7 +502,7 @@ async fn a_stopped_cell_stops_its_crawl() {
         .await
         .unwrap();
     let signal = AbortSignal::new();
-    let cell = format!("(web-crawl \"{}/\" #:timeout 600)", site.base);
+    let cell = format!("(web-crawl \"{}/\" timeout: 600)", site.base);
     let running = kernel.execute(
         &cell,
         KernelExecuteOptions {
@@ -771,8 +771,8 @@ async fn a_crawl_goes_through_its_proxies_in_turn() {
     );
 }
 
-/// A rendered crawl with `#:block`, `#:init-script`, `#:locale` and
-/// `#:timezone`: the browser never asks for the blocked image, runs the init
+/// A rendered crawl with `block:`, `init-script:`, `locale:` and
+/// `timezone:`: the browser never asks for the blocked image, runs the init
 /// script first, and shows the page the locale and time zone asked for.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_rendered_crawl_blocks_injects_and_emulates() {
@@ -837,7 +837,7 @@ async fn a_rendered_crawl_blocks_injects_and_emulates() {
     );
 }
 
-/// `web-read #:save` writes a PNG of the page and, with `#:format "pdf"`, a PDF, each
+/// `web-read save:` writes a PNG of the page and, with `format: "pdf"`, a PDF, each
 /// under the session's working directory, and neither leaves a browser.
 #[tokio::test(flavor = "multi_thread")]
 async fn captures_write_a_png_and_a_pdf_and_leave_no_browser() {
@@ -898,7 +898,7 @@ async fn captures_write_a_png_and_a_pdf_and_leave_no_browser() {
     );
 }
 
-/// `web-read #:save path #:marks #t` lists the page's visible interactive
+/// `web-read save: path marks: #t` lists the page's visible interactive
 /// elements as its marks, with a selector and their centre, and passes over
 /// a hidden, an off-screen, a covered and a nested one.
 #[tokio::test(flavor = "multi_thread")]
@@ -991,7 +991,7 @@ async fn basic_credentials_open_a_protected_site() {
     );
 }
 
-/// `#:mode 'smart` reads every page over HTTP and loads in the browser only
+/// `mode: 'smart` reads every page over HTTP and loads in the browser only
 /// the page whose HTML asks for JavaScript (an app shell loading its
 /// bundles): the app page reads as the
 /// browser shows it, and the plain page is never rendered.
@@ -1081,7 +1081,7 @@ async fn a_smart_crawl_renders_only_the_page_that_needs_it() {
     );
 }
 
-/// `#:warc` appends one WARC response record per response the crawl
+/// `warc:` appends one WARC response record per response the crawl
 /// received, under the session's working directory, and the result says
 /// where and how many.
 #[tokio::test(flavor = "multi_thread")]
@@ -1124,8 +1124,8 @@ async fn a_crawl_archives_every_response_to_its_warc_file() {
     );
 }
 
-/// Every HTML page of a crawl is shaped by `#:format` and carries what
-/// `#:extract` found on it.
+/// Every HTML page of a crawl is shaped by `format:` and carries what
+/// `extract:` found on it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_crawl_formats_and_extracts_every_page() {
     let site = Site::start(false).await;
@@ -1173,7 +1173,7 @@ async fn a_crawl_formats_and_extracts_every_page() {
 
 /// A cookie a page sets in one rendered crawl reaches the site from the
 /// session's next rendered crawl, a capture's cookie reaches the crawl
-/// after it, and a crawl with `#:cookies #f` starts with the user's own
+/// after it, and a crawl with `cookies: #f` starts with the user's own
 /// cookies only: the session's jar, through its host, across separate
 /// calls. The capture sends the user's `web.crawl.cookies` too (it used to
 /// fail setting them on its blank page).

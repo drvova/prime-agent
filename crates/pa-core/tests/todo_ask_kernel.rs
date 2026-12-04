@@ -163,8 +163,8 @@ async fn todo_and_ask_round_trip_through_a_real_kernel_and_survive_a_reload() {
                                         (hash-ref item 'text) (hash-try-get item 'note))))
                      (hash-ref todos 'items)))
          (define created (todo (list \"read the schema\" (hash 'text \"migrate\" 'status \"in_progress\"))))
-         (define todos (todo (hash 'id \"1\" 'status \"done\" 'note \"3 tables\") #:merge #t))
-         (define answer (ask \"Which database?\" (list \"sqlite\" \"postgres\") #:default \"sqlite\"))
+         (define todos (todo (hash 'id \"1\" 'status \"done\" 'note \"3 tables\") merge: #t))
+         (define answer (ask \"Which database?\" (list \"sqlite\" \"postgres\") default: \"sqlite\"))
          (show todos)
          (displayln (list (hash-ref answer 'status) (hash-ref answer 'answer)))",
     )
@@ -210,7 +210,7 @@ async fn todo_and_ask_round_trip_through_a_real_kernel_and_survive_a_reload() {
                      (hash-ref todos 'items)))
          (show (todo))
          (define started (current-milliseconds))
-         (define answer (ask \"Still there?\" (list \"yes\" \"no\") #:default \"yes\" #:timeout 600))
+         (define answer (ask \"Still there?\" (list \"yes\" \"no\") default: \"yes\" timeout: 600))
          (displayln (list (hash-ref answer 'status) (hash-ref answer 'answer)
                           (< (- (current-milliseconds) started) 5000)))",
     )

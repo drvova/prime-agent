@@ -124,7 +124,7 @@ pub(in crate::catalog) const AGENT_PREFETCH: EventRule = EventRule {
 /// as not found while `new-str` is in the file once (the edit looks already applied); and, since
 /// the CRLF/LF line-ending step and the edit-safety checks, edits matched with line endings read
 /// alike, `fs-edit`s warned for changing lines the session had not read in the file's current
-/// state, and `fs-edit`/`fs-write` calls on a generated file refused or forced with `#:force #t`.
+/// state, and `fs-edit`/`fs-write` calls on a generated file refused or forced with `force: #t`.
 /// Counts only: never a path, a string, or file content.
 pub(in crate::catalog) const AGENT_EDIT_MATCHES: EventRule = EventRule {
     name: "agent edit matches",

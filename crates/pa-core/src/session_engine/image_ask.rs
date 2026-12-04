@@ -1,5 +1,5 @@
 //! `image.describe`: one standalone request that shows images to a model that can see them and
-//! returns its text, for `(attach-image path #:ask question)` and for `attach-image` on a session
+//! returns its text, for `(attach-image path ask: question)` and for `attach-image` on a session
 //! whose model takes no images (the image is described as text instead of attached).
 //!
 //! The request is the images, already fitted by the kernel, and the question (or, without one, a
@@ -81,18 +81,18 @@ fn parse_request(data: &Value) -> anyhow::Result<DescribeRequest> {
     let question = match data.get("question") {
         None | Some(Value::Null) => None,
         Some(Value::String(question)) if question.trim().is_empty() => {
-            bail!("attach-image: #:ask takes a non-empty question")
+            bail!("attach-image: ask: takes a non-empty question")
         }
         Some(Value::String(question)) => {
             let count = question.chars().count();
             if count > QUESTION_CHARS_MAX {
                 bail!(
-                    "attach-image: the #:ask question is at most {QUESTION_CHARS_MAX} characters (got {count})"
+                    "attach-image: the ask: question is at most {QUESTION_CHARS_MAX} characters (got {count})"
                 );
             }
             Some(question.clone())
         }
-        Some(other) => bail!("attach-image: #:ask takes a question string, not {other}"),
+        Some(other) => bail!("attach-image: ask: takes a question string, not {other}"),
     };
     let viewer = match data.get("viewer").and_then(Value::as_str) {
         Some("session") => Viewer::Session,

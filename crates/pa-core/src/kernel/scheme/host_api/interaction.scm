@@ -1,16 +1,16 @@
 ;; Talking to the user: questions and the todo list (a ping is
-;; `agent-send #:to 'user`, in agents.scm).
+;; `agent-send to: 'user`, in agents.scm).
 
 ;; Ask the user `question` and wait for the answer: {status, answer}.
 ;; `choices` (a list of at least two strings) makes it a choice question;
-;; without them the user types free text. #:multi #t lets the user pick any
-;; number of choices (the answer is then a list). #:default is the answer on
-;; a timeout or when nobody can answer; #:timeout is in seconds. status is
+;; without them the user types free text. multi: #t lets the user pick any
+;; number of choices (the answer is then a list). default: is the answer on
+;; a timeout or when nobody can answer; timeout: is in seconds. status is
 ;; "answered", "declined", "timed_out", "no_user", or "cancelled"; answer is
-;; a string, a list for #:multi, or #f when there is none.
-(define (ask question [choices #f] #:multi [multi #f] #:default [default #f] #:timeout [timeout #f])
+;; a string, a list for multi:, or #f when there is none.
+(define/kw (ask question [choices #f] multi: [multi #f] default: [default #f] timeout: [timeout #f])
   (when (and multi (not choices))
-    (error "ask: #:multi needs choices"))
+    (error "ask: multi: needs choices"))
   (let* ([reply (%host-call "question.ask"
                             (%options (hash 'id (%fresh-id)
                                             'text question
@@ -37,26 +37,26 @@
 ;; when none was set); with them the list is created or replaced and the
 ;; whole list returned. Each item is its text, or a hash with 'text and
 ;; optional 'id, 'status ("pending", "in_progress", "done") and 'note. An
-;; empty list clears it. With #:merge #t the list is kept and each item (one
+;; empty list clears it. With merge: #t the list is kept and each item (one
 ;; hash or a list of them) changes the item its 'id names: its 'status,
 ;; 'text, or 'note ("" clears the note).
-(define (todo [items #f] #:merge [merge #f])
+(define/kw (todo [items #f] merge: [merge #f])
   (cond
-    [(and merge (not items)) (error "todo: #:merge needs at least one item to change")]
+    [(and merge (not items)) (error "todo: merge: needs at least one item to change")]
     [(not items) (%host-call "todo.get" (hash))]
     [merge
      (let ([changes (if (hash? items) (list items) items)])
        (when (null? changes)
-         (error "todo: #:merge needs at least one item to change"))
+         (error "todo: merge: needs at least one item to change"))
        (foldl (lambda (change latest)
                 (unless (and (hash? change) (hash-contains? change 'id))
-                  (error "todo: with #:merge each item is a hash with the 'id it changes"))
+                  (error "todo: with merge: each item is a hash with the 'id it changes"))
                 (let ([fields (hash-remove change 'id)])
                   (when (= (hash-length fields) 0)
-                    (error "todo: a #:merge item changes at least one of 'status, 'text, 'note"))
+                    (error "todo: a merge: item changes at least one of 'status, 'text, 'note"))
                   (for-each (lambda (key)
                               (unless (member key (list 'status 'text 'note))
-                                (error (string-append "todo: a #:merge item takes 'id, 'status, 'text and 'note, not '"
+                                (error (string-append "todo: a merge: item takes 'id, 'status, 'text and 'note, not '"
                                                       (symbol->string key)))))
                             (hash-keys->list fields))
                   (%todo-changed (%host-call "todo.update" (hash-insert fields 'id (hash-ref change 'id))))))
@@ -67,19 +67,19 @@
       (%host-call "todo.set"
                   (hash 'items (map (lambda (item) (if (string? item) (hash 'text item) item)) items))))]))
 
-;; The user ping `agent-send #:to 'user` absorbed, kept callable for one
+;; The user ping `agent-send to: 'user` absorbed, kept callable for one
 ;; release as a deprecated alias (`deprecated/aliases.txt`); the next release
 ;; deletes it.
-(define (notify message #:level [level "info"])
+(define/kw (notify message level: [level "info"])
   (%deprecated "notify")
-  (agent-send message #:to 'user #:level level))
+  (agent-send message to: 'user level: level))
 
 ;; The todo functions `todo` replaced, kept callable for one release as
 ;; deprecated aliases (`deprecated/aliases.txt`); the next release deletes
 ;; them.
-(define (todo-set items #:merge [merge #f])
+(define/kw (todo-set items merge: [merge #f])
   (%deprecated "todo-set")
-  (todo items #:merge merge))
+  (todo items merge: merge))
 
 (define (todo-get)
   (%deprecated "todo-get")
