@@ -13,6 +13,7 @@ use serde_json::{json, Value};
 
 use super::program::{LaunchError, Process, Program, Running};
 use super::session::{HEAD_CAP, INTERRUPT_GRACE, TAIL_CAP};
+use crate::kernel::scheme::reader::{read, Datum, DatumKind};
 use crate::kernel::scheme::{SchemeKernelOptions, SchemeKernelProvisioner};
 use crate::kernel::shared::{host_handler, HostRequestHandlers, HostRequestPayload};
 use crate::tools::kernel_cell::{
@@ -264,7 +265,7 @@ fn provisioner(options: SchemeKernelOptions, fake: &Arc<Fake>) -> SchemeKernelPr
 async fn values(kernel: &dyn KernelExecutor, expressions: &[&str]) -> Vec<Result<Value, String>> {
     let mut values = Vec::new();
     for expression in expressions {
-        let cell = format!("(display (value->jsexpr-string {expression}))");
+        let cell = shown(expression);
         let result = kernel.execute(&cell, NO_OPTIONS).await.unwrap();
         values.push(match result.error {
             None => Ok(serde_json::from_str(&result.stdout).unwrap()),
@@ -272,6 +273,29 @@ async fn values(kernel: &dyn KernelExecutor, expressions: &[&str]) -> Vec<Result
         });
     }
     values
+}
+
+/// `expression` as a cell that displays its value as JSON. A `(begin form
+/// ... last)` stands at the cell's top level, where a definition in it
+/// defines a global: its forms come first and only `last` is displayed.
+fn shown(expression: &str) -> String {
+    let forms = read(expression).unwrap();
+    let text = |datum: &Datum| &expression[datum.span.start..datum.span.end];
+    if let [form] = forms.as_slice() {
+        if let DatumKind::List { items, tail: None, .. } = &form.kind {
+            if let [head, before @ .., last] = items.as_slice() {
+                if text(head) == "begin" {
+                    let before: Vec<&str> = before.iter().map(text).collect();
+                    return format!(
+                        "{} (display (value->jsexpr-string {}))",
+                        before.join(" "),
+                        text(last)
+                    );
+                }
+            }
+        }
+    }
+    format!("(display (value->jsexpr-string {expression}))")
 }
 
 /// Run `cell` and stop it once `ready` says it is under way: its status and
