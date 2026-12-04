@@ -27,7 +27,7 @@
 ;; Chez's versions through the `%chez-` names below, never the rebound ones, because a
 ;; top-level reference reads the binding current when it runs.
 
-(define %chez-void (lambda () (if #f #f)))
+(define %chez-void void)
 (define %chez-values values)
 (define %chez-call-with-values call-with-values)
 (define %chez-display display)
@@ -36,7 +36,7 @@
 ;; Chez's `eval`: Steel's (checks.ss) refuses code nested past the kernel's depth first.
 (define %chez-eval eval)
 
-;; Steel's void: a value, not a procedure (`(void)` is an application of a non-procedure).
+;; The void object, `(void)`.
 (define %void (if #f #f))
 
 (define (%void? value) (eq? value %void))
@@ -66,14 +66,15 @@
 ;; environment are kept (the kernel's own sources reference names a cell cannot).
 (define %visible-cache (make-eq-hashtable))
 
-;; What the sandbox binds `name` to: 'value, 'syntax (a keyword: evaluating it is a syntax
-;; error), or 'unbound.
+;; What the sandbox binds `name` to: 'value, 'syntax (a keyword: reading its value is an
+;; error), or 'unbound. The value is read, never evaluated: an identifier macro (`void`) would
+;; run.
 (define (%binding-kind name)
   (guard (c [(and (condition? c) (message-condition? c)
                   (equal? (condition-message c) "variable ~:s is not bound"))
              'unbound]
             [#t 'syntax])
-    (%chez-eval name)
+    (top-level-value name)
     'value))
 
 ;; Whether a cell may reference `name`: bound, and not one of Chez's own names that Steel

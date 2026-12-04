@@ -556,8 +556,8 @@
 {"sequence":"builtins/control/4","index":3,"expected":{"result":"#\\a","output":"","error_output":"","error":null}}
 {"sequence":"builtins/control/4","index":4,"expected":{"result":"sym","output":"","error_output":"","error":null}}
 {"sequence":"builtins/control/4","index":5,"expected":{"result":"kw:","output":"","error_output":"","error":null}}
-{"sequence":"builtins/control/4","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Error: BadSyntax: Function application not a procedure or function type not supported: #<void>"}}
-{"sequence":"builtins/control/4","index":7,"expected":{"result":null,"output":"","error_output":"","error":null}}
+{"sequence":"builtins/control/4","index":6,"expected":{"result":null,"output":"","error_output":"","error":null}}
+{"sequence":"builtins/control/4","index":7,"expected":{"result":null,"output":"void is a procedure now and the value goes away in the next release: use (void)\n","error_output":"","error":null}}
 {"sequence":"builtins/control/4","index":8,"expected":{"result":"#true","output":"","error_output":"","error":null}}
 {"sequence":"builtins/control/4","index":9,"expected":{"result":"(#<void> 1)","output":"","error_output":"","error":null}}
 {"sequence":"builtins/control/4","index":10,"expected":{"result":null,"output":"","error_output":"","error":null}}
@@ -585,8 +585,8 @@
 {"sequence":"divergence/sort","index":0,"expected":{"result":"(1 2 3)","output":"","error_output":"","error":null}}
 {"sequence":"divergence/sort","index":1,"expected":{"result":"(3.5 2 1)","output":"","error_output":"","error":null}}
 {"sequence":"divergence/sort","index":2,"expected":{"result":"(\"a\" \"b\")","output":"","error_output":"","error":null}}
-{"sequence":"divergence/void","index":0,"expected":{"result":null,"output":"","error_output":"","error":null}}
-{"sequence":"divergence/void","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Error: BadSyntax: Function application not a procedure or function type not supported: #<void>"}}
+{"sequence":"divergence/void","index":0,"expected":{"result":null,"output":"void is a procedure now and the value goes away in the next release: use (void)\n","error_output":"","error":null}}
+{"sequence":"divergence/void","index":1,"expected":{"result":null,"output":"","error_output":"","error":null}}
 {"sequence":"divergence/void","index":2,"expected":{"result":"#true","output":"","error_output":"","error":null}}
 {"sequence":"divergence/void","index":3,"expected":{"result":"(#<void>)","output":"","error_output":"","error":null}}
 {"sequence":"divergence/void","index":4,"expected":{"result":null,"output":"#<void>\n","error_output":"","error":null}}
@@ -844,7 +844,7 @@
 {"sequence":"2c/tier1/8","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: time/sleep-ms takes a count of milliseconds"}}
 {"sequence":"2c/tier1/8","index":5,"expected":{"result":"42","output":"","error_output":"","error":null}}
 {"sequence":"2c/tier1/8","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Error: ArityMismatch: function expected 1 arguments, found 0"}}
-{"sequence":"2c/tier1/8","index":7,"expected":{"result":"#true","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier1/8","index":7,"expected":{"result":"#true","output":"void is a procedure now and the value goes away in the next release: use (void)\n","error_output":"","error":null}}
 {"sequence":"2c/tier1/8","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Error: ArityMismatch: void? expected 1 arguments, got 2"}}
 {"sequence":"2c/tier1/8","index":9,"expected":{"result":"#true","output":"","error_output":"","error":null}}
 {"sequence":"2c/tier1/8","index":10,"expected":{"result":"#false","output":"","error_output":"","error":null}}
@@ -1048,10 +1048,10 @@
 {"sequence":"kernel/number-bounds/1","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: the count is over 16777216, the most elements the kernel builds in one call: build it in pieces, or keep the data in a file"}}
 {"sequence":"kernel/number-bounds/1","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: the number is over 16777216 bits, the most the kernel builds in one call: use an inexact number or a smaller exponent"}}
 {"sequence":"kernel/number-bounds/1","index":7,"expected":{"result":"(10000000000000000 1e20 200000000 1500 #(1 1 1))","output":"","error_output":"","error":null}}
-{"sequence":"semantics/void","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Error: BadSyntax: Function application not a procedure or function type not supported: #<void>"}}
-{"sequence":"semantics/void","index":1,"expected":{"result":"(#<void>)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/void","index":0,"expected":{"result":null,"output":"","error_output":"","error":null}}
+{"sequence":"semantics/void","index":1,"expected":{"result":"(#<void>)","output":"void is a procedure now and the value goes away in the next release: use (void)\n","error_output":"","error":null}}
 {"sequence":"semantics/void","index":2,"expected":{"result":"(#true #true #true)","output":"","error_output":"","error":null}}
-{"sequence":"semantics/void","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Error: BadSyntax: Function application not a procedure or function type not supported: #<void>"}}
+{"sequence":"semantics/void","index":3,"expected":{"result":"#true","output":"","error_output":"","error":null}}
 {"sequence":"semantics/void","index":4,"expected":{"result":"(#<void>)","output":"","error_output":"","error":null}}
 {"sequence":"semantics/values","index":0,"expected":{"result":"(3)","output":"","error_output":"","error":null}}
 {"sequence":"semantics/values","index":1,"expected":{"result":"(1 2)","output":"","error_output":"","error":null}}
@@ -1159,7 +1159,7 @@
 {"sequence":"semantics/unchanged","index":9,"expected":{"result":null,"output":"","error_output":"","error":null}}
 {"sequence":"semantics/unchanged","index":10,"expected":{"result":"(2 5 2 120)","output":"","error_output":"","error":null}}
 {"sequence":"semantics/unchanged","index":11,"expected":{"result":"2","output":"1","error_output":"","error":null}}
-{"sequence":"semantics/notices","index":0,"expected":{"result":"(#<void>)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/notices","index":0,"expected":{"result":"(#<void>)","output":"void is a procedure now and the value goes away in the next release: use (void)\n","error_output":"","error":null}}
 {"sequence":"semantics/notices","index":1,"expected":{"result":"(#<void>)","output":"","error_output":"","error":null}}
 {"sequence":"semantics/notices","index":2,"expected":{"result":"(1 2)","output":"","error_output":"","error":null}}
 {"sequence":"semantics/notices","index":3,"expected":{"result":"(1 2)","output":"","error_output":"","error":null}}

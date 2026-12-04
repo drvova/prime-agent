@@ -142,10 +142,10 @@ pub(super) const SCHEME: &str = r#"
       result))
 
 (define/kw (bash command [legacy-options #f]
-              timeout-ms: [timeout-ms void] wait-ms: [wait-ms void]
-              background: [background void] persistent: [persistent void]
-              elevated: [elevated void]
-              allow-destructive: [allow-destructive void])
+              timeout-ms: [timeout-ms (void)] wait-ms: [wait-ms (void)]
+              background: [background (void)] persistent: [persistent (void)]
+              elevated: [elevated (void)]
+              allow-destructive: [allow-destructive (void)])
   (%bash-settled
    (%native "bash"
             (hash-insert (%tool-options "bash" "command" legacy-options

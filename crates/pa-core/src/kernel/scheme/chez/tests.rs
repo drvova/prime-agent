@@ -34,7 +34,7 @@ fn datums_are_written_as_chez_reads_them() {
              `(a ,b ,@c) #(1 x) #u8(1 2) (fn (x) x) '|odd sym| (1+ 2) [list +1 -] '(x ...)"
         ),
         vec![
-            "(%keyword-notice \"#:k\")".to_string(),
+            "(%semantics-notice (quote keyword) \"#:k\")".to_string(),
             "(f 1 (quote |#:k|) 3)".to_string(),
             "(quote (a k: |#:k| \"q\\\"\\n\" #\\x3bb #\\x20 1/2 -0.5 #t))".to_string(),
             "(quasiquote (a (unquote b) (unquote-splicing c)))".to_string(),
@@ -198,7 +198,7 @@ fn cells_run_in_a_session_under_the_cell_protocol() {
     assert_eq!(
         session_runs(&[
             "(define (twice x) (* 2 x))",
-            "(displayln \"hi\" 1) (twice 21) void",
+            "(displayln \"hi\" 1) (twice 21) (void)",
             "(begin (define kept 1) kept)",
             "(displayln \"before\") (car '()) (displayln \"after\")",
             "(1 2",
@@ -253,7 +253,7 @@ fn values_print_as_steel_prints_them() {
             r#"(list #t #f 'sym kw: 'kw: "q\"\n\t" #\a #\space #\x300 (string->symbol "a b"))"#,
             "(list 1 7/2 1.0 0.1 1e21 1e-5 123456789.123 1.2345678901234567e16 (/ 0. 0.) \
              (/ -1. 0.) (expt 2 70) (sqrt -4.0))",
-            r#"(list (cons 1 2) (cons 1 (cons 2 3)) (vector 1 "a") #u8(1 255) (box "s") void '())"#,
+            r#"(list (cons 1 2) (cons 1 (cons 2 3)) (vector 1 "a") #u8(1 255) (box "s") (void) '())"#,
             "(list car (lambda (x) x) values error)",
             r#"(display (list "a" #\b 'c 1.5 (cons 1 (cons 2 3)) (box "s") #t))"#,
             r#"(displayln "a" 1) (displayln) (write "w") (newline) (display (with-handler (lambda (e) e) (error "x")))"#,
@@ -307,7 +307,7 @@ fn errors_render_as_steel_renders_them() {
             r#"(displayln "never") (define (later) (also-undefined)) 1"#,
             "(raise 'oops)",
             "((lambda (a) a))",
-            "(void)",
+            "(5)",
             "(error-object-message 5)",
             "(vector-ref (vector 1 2) 9)",
             r#"(substring "hello" 3 10)"#,
@@ -356,7 +356,7 @@ fn errors_render_as_steel_renders_them() {
                 "",
                 Some(
                     "Error: BadSyntax: Function application not a procedure or function type not \
-                     supported: #<void>"
+                     supported: 5"
                 )
             ),
             cell(
@@ -400,7 +400,7 @@ fn definitions_behave_as_steels() {
             "(struct cell (v) mutable: transparent:) (define c (cell 1)) (set-cell-v! c 2) (list c (cell-v c))",
             "(define-values (q r) (values 1 2)) (list q r (values 3) (call-with-values (lambda () (values 1 2)) +))",
             "(define x 5) (set! x 6)",
-            "(list x void (void? void))",
+            "(list x (void) (void? (void)))",
             "(define ((curried a) b) (list a b)) ((curried 1) 2)",
         ]),
         [

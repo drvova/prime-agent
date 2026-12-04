@@ -113,7 +113,7 @@ const TOOLS: &str = r#"
 
 ;; The options of a call to `name`, whose positional `arguments` are written
 ;; as its keyword form writes them: the keywords `pairs` gives (each name,
-;; then its value; one left at its default, `void`, is not given). For one
+;; then its value; one left at its default, `(void)`, is not given). For one
 ;; release a call may pass its options as one hash, `legacy`, instead: the
 ;; hash is the options, and the first such call of each function in a kernel
 ;; prints its deprecation notice. A call that passes both is refused.
@@ -138,18 +138,18 @@ const TOOLS: &str = r#"
        (%deprecated-options name (%keyword-form name arguments (%option-names legacy)))
        legacy])))
 
-(define/kw (fs-read path [legacy-options #f] start: [start void] end: [end void])
+(define/kw (fs-read path [legacy-options #f] start: [start (void)] end: [end (void)])
   (%native "fs-read"
            (hash-insert (%tool-options "fs-read" "path" legacy-options 'start start 'end end)
                         'path path)))
 
 (define/kw (fs-grep pattern [legacy-options #f]
-                 path: [path void] glob: [glob void] type: [file-type void]
-                 case: [case-mode void] literal: [literal void] word: [word void]
-                 multiline: [multiline void] context: [context void]
-                 before: [before void] after: [after void] hidden: [hidden void]
-                 gitignore: [gitignore void] max-results: [max-results void]
-                 max-per-file: [max-per-file void] max-columns: [max-columns void])
+                 path: [path (void)] glob: [glob (void)] type: [file-type (void)]
+                 case: [case-mode (void)] literal: [literal (void)] word: [word (void)]
+                 multiline: [multiline (void)] context: [context (void)]
+                 before: [before (void)] after: [after (void)] hidden: [hidden (void)]
+                 gitignore: [gitignore (void)] max-results: [max-results (void)]
+                 max-per-file: [max-per-file (void)] max-columns: [max-columns (void)])
   (%native "fs-grep"
            (hash-insert (%tool-options "fs-grep" "pattern" legacy-options
                                   'path path 'glob glob 'type file-type 'case case-mode
@@ -161,10 +161,10 @@ const TOOLS: &str = r#"
                         'pattern pattern)))
 
 (define/kw (fs-find [legacy-options #f]
-                 path: [path void] glob: [glob void] name: [name void]
-                 kind: [kind void] ignore-case: [ignore-case void]
-                 max-depth: [max-depth void] hidden: [hidden void]
-                 gitignore: [gitignore void] max-results: [max-results void])
+                 path: [path (void)] glob: [glob (void)] name: [name (void)]
+                 kind: [kind (void)] ignore-case: [ignore-case (void)]
+                 max-depth: [max-depth (void)] hidden: [hidden (void)]
+                 gitignore: [gitignore (void)] max-results: [max-results (void)])
   (%native "fs-find"
            (%tool-options "fs-find" "" legacy-options
                      'path path 'glob glob 'name name 'kind kind 'ignore-case ignore-case

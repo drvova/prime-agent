@@ -51,8 +51,8 @@
 //! inside a quotation it is the bare symbol, and the printer writes it
 //! `name:`. The old spelling `#:name` is read as the same keyword for one
 //! release: a cell that spells one starts with a call of
-//! `%keyword-notice`, which tells the kernel's first such cell how it is
-//! written now.
+//! `%semantics-notice` (subject `keyword`), which tells the kernel's first
+//! such cell how it is written now.
 
 use std::fmt::Write as _;
 
@@ -114,7 +114,8 @@ mod helpers {
     pub(super) const GLOBAL_DEFINE: &str = "#{%global-define pa-kernel-%global-define}";
     pub(super) const LAMBDA_KW: &str = "#{%lambda/kw pa-kernel-%lambda/kw}";
     pub(super) const DEFINE_KW: &str = "#{define/kw pa-kernel-define/kw}";
-    pub(super) const KEYWORD_NOTICE: &str = "#{%keyword-notice pa-kernel-%keyword-notice}";
+    pub(super) const SEMANTICS_NOTICE: &str =
+        "#{%semantics-notice pa-kernel-%semantics-notice}";
 }
 
 /// Who wrote the source the front end reads.
@@ -145,7 +146,7 @@ pub(crate) fn translate(source: &str, dialect: Dialect) -> Result<Translated, Un
         .collect();
     let mut translated = Vec::with_capacity(forms.len() + 1);
     if let (Dialect::Cell, Some(keyword)) = (dialect, &code.old_spelling) {
-        let mut notice = format!("({} ", helpers::KEYWORD_NOTICE);
+        let mut notice = format!("({} (quote keyword) ", helpers::SEMANTICS_NOTICE);
         write_string(keyword, &mut notice);
         notice.push(')');
         translated.push(notice);
