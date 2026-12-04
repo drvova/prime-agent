@@ -76,3 +76,41 @@ fn a_cell_that_raises_its_own_budget_runs_to_its_end() {
         )
     );
 }
+
+/// A cell stopped inside a procedure that sets a printer parameter for its own extent
+/// (`number->string` sets `print-radix` and `print-precision`) leaves the printer as it was:
+/// the next cell's value is written as before, not in the radix the stopped cell printed in.
+/// Where a slice ends in the loop varies, so twenty stops land inside it.
+#[test]
+fn a_cell_stopped_inside_number_to_string_leaves_the_printer_as_it_was() {
+    let activation = Activation::enter().expect("boot Chez");
+    let mut names = BASE.to_vec();
+    names.push("number->string");
+    let mut sandbox = Sandbox::new(&activation, &names, &[]).expect("build the sandbox");
+    let budget = StepBudget::new(1_000_000);
+    let cancel = CancelToken::new();
+
+    let runs: Vec<(CellOutcome, CellReport)> = (0..20)
+        .map(|_| {
+            let stopped = sandbox.run_cell(
+                &activation,
+                "(let loop () (number->string 255 16) (loop))",
+                &cancel,
+                &budget,
+            );
+            let next = sandbox.run_cell(&activation, "(list 3 1.5)", &cancel, &budget);
+            (stopped.outcome, next)
+        })
+        .collect();
+
+    assert_eq!(
+        runs,
+        vec![
+            (
+                CellOutcome::StepBudgetExhausted(1_000_000),
+                value("(3 1.5)")
+            );
+            20
+        ]
+    );
+}

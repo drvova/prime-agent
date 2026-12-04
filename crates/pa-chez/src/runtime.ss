@@ -19,6 +19,10 @@
   (define host-call (foreign-procedure __collect_safe "pa_chez_host_call" (uptr u8* uptr) iptr))
   ;; Copies the waiting reply into a bytevector of its length and clears the slot.
   (define host-reply-take (foreign-procedure "pa_chez_host_reply_take" (u8*) void))
+  ;; The bytes in a generation (or the heap) given its `bytes-allocated` count, which can wrap
+  ;; below zero to just under 2^64; such a count reads as 0, and every result is below 2^62
+  ;; (src/collection.rs). Every count the runtime acts on is read through it.
+  (define counted-bytes (foreign-procedure "pa_chez_generation_bytes" (uptr) uptr))
   ;; The collection policy (src/collection.rs). Called only from the collect-request handler,
   ;; while every other thread waits at the rendezvous; none blocks.
   ;; The generation to collect at this trip, each into the next, or -1 to move everything young
@@ -51,9 +55,13 @@
   ;; that leaves the cell at once and never returns, or #f between cells.
   (define cell-exit (make-thread-parameter #f))
 
+  (define (generation-bytes g) (counted-bytes (bytes-allocated g)))
+
+  (define (heap-bytes) (counted-bytes (bytes-allocated)))
+
   (define (heap-over-cap?)
     (let ([cap (heap-cap)])
-      (and (> cap 0) (> (bytes-allocated) cap))))
+      (and (> cap 0) (> (heap-bytes) cap))))
 
   (define (condition-text c)
     (call-with-string-output-port (lambda (p) (display-condition c p))))
@@ -148,7 +156,10 @@
   ;; every thunk would run once per slice. A cell leaves through `cell-exit` (also when it
   ;; finishes): the winders, the exception handlers and the parameters the cell's run sets
   ;; are put back as they were before it, and none of the cell's own `after` thunks run, so a
-  ;; stop lands within one slice whatever the cell was doing. Going through the current
+  ;; stop lands within one slice whatever the cell was doing. The printer's parameters are
+  ;; put back too: Chez's own procedures set them for their extent (`number->string` and
+  ;; `format` set `print-radix`), and one stopped there would otherwise leave every later
+  ;; cell's value and error written in its radix. Going through the current
   ;; cell's exit also means a continuation an earlier cell kept, and calls again, ends in this
   ;; cell's run, never in the earlier one's long-returned foreign call.
   (define (run-cell env src)
@@ -165,6 +176,12 @@
             [errors (current-error-port)]
             [input (current-input-port)]
             [graph (print-graph)]
+            [radix (print-radix)]
+            [precision (print-precision)]
+            [depth (print-level)]
+            [items (print-length)]
+            [gensyms (print-gensym)]
+            [unicode (print-unicode)]
             [timer (timer-interrupt-handler)])
         (let ([result
                (call/cc
@@ -195,13 +212,19 @@
           (current-error-port errors)
           (current-input-port input)
           (print-graph graph)
+          (print-radix radix)
+          (print-precision precision)
+          (print-level depth)
+          (print-length items)
+          (print-gensym gensyms)
+          (print-unicode unicode)
           ;; A cell the cap stopped asks for a full collection, which reclaims what it built
           ;; and renews the verdict. It cannot collect itself: Chez refuses `collect` while
           ;; another thread is active, and that raise would end the process. The collection
           ;; is made by the collect-request handler at the rendezvous, where collecting with
           ;; several threads active is allowed; `collect-rendezvous` returns once it is done.
           (if (fx= (car result) 3)
-              (let ([before (bytes-allocated)])
+              (let ([before (heap-bytes)])
                 (set! full-collection-requested? #t)
                 (collect-rendezvous)
                 (finish 3 (format "heap cap of ~a bytes exceeded (~a bytes allocated)"
@@ -226,7 +249,7 @@
     (let ([g (collect-maximum-generation)] [witness (list 'oldest)])
       (collect g g)
       (set! oldest-witness (weak-cons witness '()))
-      (collect-full-done (bytes-allocated g))))
+      (collect-full-done (generation-bytes g))))
 
   ;; The heap cap's full collection: the oldest generation's survivors are marked in place, so
   ;; it needs no room for a copy of the live data while the heap is over the cap.
@@ -245,31 +268,39 @@
   ;; in place, when the heap is over the cap or a cell the cap stopped asked for it; or
   ;; everything, when a collection the runtime did not make collected the oldest generation
   ;; and its live data has to be measured again.
+  ;;
+  ;; The thread that takes the collection may be any session's cell, so the handler never
+  ;; raises into it: a failure of the policy's collections makes a full collection instead
+  ;; (recorded with the policy like any other), or, if that fails too, none at this trip. The
+  ;; heap cap's verdict reads only counts `counted-bytes` accepts whatever they are.
   (collect-maximum-generation (max-generation))
   (in-place-minimum-generation copy-every-generation)
   (collect-trip-bytes (collect-trip))
   (collect-request-handler
     (lambda ()
-      (cond
-        [full-collection-requested?
-         (set! full-collection-requested? #f)
-         (collect-full-in-place)]
-        [(bwp-object? (car oldest-witness))
-         (if (heap-over-cap?) (collect-full-in-place) (collect-full))]
-        [else
-         (let* ([oldest (collect-maximum-generation)]
-                [old (fx- oldest 1)]
-                [young (let loop ([g 1] [n 0])
-                         (if (fx= g old) n (loop (fx+ g 1) (+ n (bytes-allocated g)))))]
-                [g (collect-young young)])
-           (if (fx< g 0)
-               (collect (fx- old 1) old old)
-               (collect g 1 (fx+ g 1)))
-           (let ([due (collect-old (bytes-allocated old) (bytes-allocated oldest))])
-             (cond
-               [(heap-over-cap?) (collect-full-in-place)]
-               [(fx= due 2) (collect-full)]
-               [(fx= due 1) (collect old 1 oldest)])))])
+      (guard (c [#t (guard (c [#t #f])
+                      (in-place-minimum-generation copy-every-generation)
+                      (collect-full))])
+        (cond
+          [full-collection-requested?
+           (set! full-collection-requested? #f)
+           (collect-full-in-place)]
+          [(bwp-object? (car oldest-witness))
+           (if (heap-over-cap?) (collect-full-in-place) (collect-full))]
+          [else
+           (let* ([oldest (collect-maximum-generation)]
+                  [old (fx- oldest 1)]
+                  [young (let loop ([g 1] [n 0])
+                           (if (fx= g old) n (loop (fx+ g 1) (+ n (generation-bytes g)))))]
+                  [g (collect-young young)])
+             (if (fx< g 0)
+                 (collect (fx- old 1) old old)
+                 (collect g 1 (fx+ g 1)))
+             (let ([due (collect-old (generation-bytes old) (generation-bytes oldest))])
+               (cond
+                 [(heap-over-cap?) (collect-full-in-place)]
+                 [(fx= due 2) (collect-full)]
+                 [(fx= due 1) (collect old 1 oldest)])))]))
       (set! over-cap? (heap-over-cap?))))
   ;; At boot, while this is the only thread that runs Scheme: places the first witness and
   ;; measures the oldest generation, so no collection of it goes unrecorded from the start.

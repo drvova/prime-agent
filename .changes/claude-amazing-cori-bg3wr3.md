@@ -1,0 +1,2 @@
+- Fixed a kernel cell stopped while formatting a number in hex leaving every later cell's result blank and its errors unreported.
+- Fixed a rare kernel error ("invalid foreign-procedure argument") that a garbage collection tripped by one session's work could raise into another session's running cell or kernel start.

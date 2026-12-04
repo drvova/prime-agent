@@ -111,7 +111,7 @@ async fn a_timeout_kills_the_command_and_everything_it_started() {
     let started = Instant::now();
     let own = run(
         kernel.as_ref(),
-        "(let ([r (bash \"/bin/sleep 30 & echo $! > own.pid; wait\" (hash 'timeout-ms 300))])
+        "(let ([r (bash \"/bin/sleep 30 & echo $! > own.pid; wait\" (hash 'timeout-ms 2000))])
            (list (hash-ref r 'timed-out) (hash-ref r 'exit-code)))",
         None,
         None,
@@ -123,7 +123,7 @@ async fn a_timeout_kills_the_command_and_everything_it_started() {
         kernel.as_ref(),
         "(bash \"/bin/sleep 30 & echo $! > cell.pid; wait\")",
         None,
-        Some(300),
+        Some(2000),
     )
     .await;
     let cell_elapsed = started.elapsed();

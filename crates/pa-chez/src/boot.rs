@@ -121,6 +121,10 @@ fn boot_once() -> Result<Runtime, BootError> {
                 cancel::cancel_requested as extern "C" fn() -> c_int as *mut c_void,
             ),
             (
+                c"pa_chez_generation_bytes",
+                collection::generation_bytes as extern "C" fn(usize) -> usize as *mut c_void,
+            ),
+            (
                 c"pa_chez_collect_young",
                 collection::young as extern "C" fn(usize) -> isize as *mut c_void,
             ),
