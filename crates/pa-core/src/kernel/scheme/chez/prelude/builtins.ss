@@ -251,8 +251,14 @@
 
 (define %chez-exact? exact?)
 (define %chez-inexact? inexact?)
-(define exact? (%builtin got "exact?" (x) (and (number? x) (%chez-exact? x))))
-(define inexact? (%builtin got "inexact?" (x) (and (number? x) (%chez-inexact? x))))
+;; Of a number only, as Chez's.
+(define (%exactness-of label chez)
+  (%builtin got label (x)
+    (if (number? x)
+        (chez x)
+        (%raise-type (string-append label " expects a number, found: " (%written x))))))
+(define exact? (%exactness-of "exact?" %chez-exact?))
+(define inexact? (%exactness-of "inexact?" %chez-inexact?))
 
 ;; Applying what is not a procedure in tail position, as `force` and `call/cc` do.
 (define (%tail-call-error value)

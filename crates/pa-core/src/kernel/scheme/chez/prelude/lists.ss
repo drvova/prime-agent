@@ -267,8 +267,13 @@
 (define (fold func accum lst) (foldl func accum lst))
 (define (reduce func accum lst) (foldl func accum lst))
 
-(define (max x . rest) (fold (lambda (y z) (if (> y z) y z)) x rest))
-(define (min x . rest) (fold (lambda (y z) (if (< y z) y z)) x rest))
+;; Chez's `max` and `min` (an inexact argument makes the result inexact), each argument real.
+(define (max x . rest)
+  (for-each (lambda (value) (unless (real? value) (%not-real value))) (%chez-cons x rest))
+  (apply %chez-max x rest))
+(define (min x . rest)
+  (for-each (lambda (value) (unless (real? value) (%not-real value))) (%chez-cons x rest))
+  (apply %chez-min x rest))
 
 (define mem-helper
   (lambda (pred op) (lambda (acc next) (if (and (not acc) (pred (op next))) next acc))))
@@ -336,10 +341,9 @@
     [(pair? lst) (append (flatten (car lst)) (flatten (cdr lst)))]
     [else (list lst)]))
 
-(define (gcd a b) (cond [(= b 0) (abs a)] [else (gcd b (modulo a b))]))
-
-(define (lcm a b)
-  (if (or (zero? a) (zero? b)) 0 (abs (* b (floor (/ a (gcd a b)))))))
+;; Chez's `gcd` and `lcm`, of any number of integers.
+(define gcd %chez-gcd)
+(define lcm %chez-lcm)
 
 (define (for-each func lst)
   (cond

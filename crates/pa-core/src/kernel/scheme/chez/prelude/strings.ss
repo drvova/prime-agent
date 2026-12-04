@@ -345,11 +345,10 @@
 (define integer->char
   (%builtin got "integer->char" (n)
     (unless (and (integer? n) (exact? n)) (%expected-number "integer->char" n))
-    (let ([n (modulo n (expt 2 32))])
-      (if (or (> n #x10FFFF) (<= #xD800 n #xDFFF))
-          (%raise-conversion (string-append "integer " (%count n)
-                                            " is out of range for a character"))
-          (%chez-integer->char n)))))
+    (if (or (< n 0) (> n #x10FFFF) (<= #xD800 n #xDFFF))
+        (%raise-conversion (string-append "integer " (%count n)
+                                          " is out of range for a character"))
+        (%chez-integer->char n))))
 
 ;; Symbols.
 (define string->symbol
@@ -377,17 +376,17 @@
       (%raise-type (string-append "concat-symbol expected only symbols, found ["
                                   (%join (%chez-map %debug symbols) ", ") "]"))))
 
-;; Numbers as text. `number->string` writes a float as Rust's `{:?}` and other radixes in
-;; lowercase digits; `string->number` reads Steel's number syntax, where `_` may separate
-;; digits, and refuses an exact number over the size guard (checks.ss `%guard-number-text`).
+;; Numbers as text. `number->string` writes a float as Rust's `{:?}` (the printer's form) and
+;; other numbers as Chez does, in radixes from 2 to 36; `string->number` reads Chez's number
+;; syntax and refuses an exact number over the size guard (checks.ss `%guard-number-text`).
 (define (%radix who rest)
   (and (pair? rest)
        (begin
          (%rest-int (car rest))
          (let ([radix (car rest)])
-           (unless (<= 2 radix 16)
+           (unless (<= 2 radix 36)
              (%raise-contract
-               (string-append "radix value given to string->number must be between 2 and 16, "
+               (string-append "radix value given to string->number must be between 2 and 36, "
                               "found: " (%count radix))))
            radix))))
 
@@ -399,7 +398,7 @@
        (string-append (%number-text re radix)
                       (if (or (negative? im) (and (inexact? im) (not (%chez-finite? im)))) "" "+")
                       (%number-text im radix) "i"))]
-    [(and radix (not (= radix 10))) (%chez-string-downcase (%chez-number->string n radix))]
+    [(and radix (not (= radix 10))) (%chez-number->string n radix)]
     [else (%chez-number->string n)]))
 
 (define (number->string . arguments)
@@ -414,12 +413,7 @@
   (%required "string->number" 1 arguments)
   (let ([text (car arguments)])
     (%check-string "string->number" text)
-    (let* ([radix (%radix "string->number" (cdr arguments))]
-           [plain (if (and (%string-find text "_" 0)
-                           (> (string-length text) 0)
-                           (not (char=? (string-ref text 0) #\_)))
-                      (%join (%string-split text "_") "")
-                      text)])
-      (%guard-number-text plain (or radix 10))
+    (let ([radix (%radix "string->number" (cdr arguments))])
+      (%guard-number-text text (or radix 10))
       (guard (c [#t #f])
-        (if radix (%chez-string->number plain radix) (%chez-string->number plain))))))
+        (if radix (%chez-string->number text radix) (%chez-string->number text))))))

@@ -509,7 +509,7 @@
 {"sequence":"builtins/numbers/2","index":11,"expected":{"result":"5","output":"","error_output":"","error":null}}
 {"sequence":"builtins/numbers/3","index":0,"expected":{"result":"2","output":"","error_output":"","error":null}}
 {"sequence":"builtins/numbers/3","index":1,"expected":{"result":"-1","output":"","error_output":"","error":null}}
-{"sequence":"builtins/numbers/3","index":2,"expected":{"result":"\"ff\"","output":"","error_output":"","error":null}}
+{"sequence":"builtins/numbers/3","index":2,"expected":{"result":"\"FF\"","output":"","error_output":"","error":null}}
 {"sequence":"builtins/numbers/3","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: + expects a number, found: \"2\""}}
 {"sequence":"builtins/numbers/3","index":4,"expected":{"result":"#true","output":"","error_output":"","error":null}}
 {"sequence":"builtins/numbers/3","index":5,"expected":{"result":"#true","output":"","error_output":"","error":null}}
@@ -816,13 +816,13 @@
 {"sequence":"2c/tier1/6","index":0,"expected":{"result":"\"a/b/c\"","output":"","error_output":"","error":null}}
 {"sequence":"2c/tier1/6","index":1,"expected":{"result":"\"-a-b-c-\"","output":"","error_output":"","error":null}}
 {"sequence":"2c/tier1/6","index":2,"expected":{"result":"42","output":"","error_output":"","error":null}}
-{"sequence":"2c/tier1/6","index":3,"expected":{"result":"1000","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier1/6","index":3,"expected":{"result":"#false","output":"","error_output":"","error":null}}
 {"sequence":"2c/tier1/6","index":4,"expected":{"result":"#false","output":"","error_output":"","error":null}}
 {"sequence":"2c/tier1/6","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: string->number: Cannot convert steel value: x to steel string"}}
-{"sequence":"2c/tier1/6","index":6,"expected":{"result":"\"ff\"","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier1/6","index":6,"expected":{"result":"\"FF\"","output":"","error_output":"","error":null}}
 {"sequence":"2c/tier1/6","index":7,"expected":{"result":"\"1.5\"","output":"","error_output":"","error":null}}
 {"sequence":"2c/tier1/6","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: number->string expects a number type, found: x"}}
-{"sequence":"2c/tier1/6","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Error: ContractViolation: radix value given to string->number must be between 2 and 16, found: 1"}}
+{"sequence":"2c/tier1/6","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Error: ContractViolation: radix value given to string->number must be between 2 and 36, found: 1"}}
 {"sequence":"2c/tier1/6","index":10,"expected":{"result":"\"STRASSE\"","output":"","error_output":"","error":null}}
 {"sequence":"2c/tier1/6","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: string-upcase: Cannot convert steel value: x to steel string"}}
 {"sequence":"2c/tier1/7","index":0,"expected":{"result":"\"1 a b (1 \\\"x\\\")\"","output":"","error_output":"","error":null}}
@@ -889,13 +889,13 @@
 {"sequence":"2c/tier2/4","index":0,"expected":{"result":"2.0","output":"","error_output":"","error":null}}
 {"sequence":"2c/tier2/4","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: log: division by zero (log 0 2.718281828459045)"}}
 {"sequence":"2c/tier2/4","index":2,"expected":{"result":"1","output":"","error_output":"","error":null}}
-{"sequence":"2c/tier2/4","index":3,"expected":{"result":"0.0","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier2/4","index":3,"expected":{"result":"0","output":"","error_output":"","error":null}}
 {"sequence":"2c/tier2/4","index":4,"expected":{"result":"0+2i","output":"","error_output":"","error":null}}
 {"sequence":"2c/tier2/4","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: abs expects a real number, found: x"}}
 {"sequence":"2c/tier2/4","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: even? requires an integer, found: 'x"}}
 {"sequence":"2c/tier2/4","index":7,"expected":{"result":"8","output":"","error_output":"","error":null}}
 {"sequence":"2c/tier2/4","index":8,"expected":{"result":"1024","output":"","error_output":"","error":null}}
-{"sequence":"2c/tier2/4","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Error: ArityMismatch: = expected 2 arguments, got 3"}}
+{"sequence":"2c/tier2/4","index":9,"expected":{"result":"#true","output":"","error_output":"","error":null}}
 {"sequence":"2c/tier2/4","index":10,"expected":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: expected real numbers, found: x"}}
 {"sequence":"2c/tier2/4","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: + expects a number, found: 'x"}}
 {"sequence":"2c/tier2/5","index":0,"expected":{"result":"#(1 2 3)","output":"","error_output":"","error":null}}
@@ -934,7 +934,7 @@
 {"sequence":"2c/tier2/7","index":9,"expected":{"result":"2","output":"","error_output":"","error":null}}
 {"sequence":"2c/tier2/7","index":10,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: Key not found: c:"}}
 {"sequence":"2c/tier2/7","index":11,"expected":{"result":"#true","output":"","error_output":"","error":null}}
-{"sequence":"2c/tier2/8","index":0,"expected":{"result":"#false","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier2/8","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: exact? expects a number, found: x"}}
 {"sequence":"2c/tier2/8","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Error: ArityMismatch: make_mutable_box expects exactly 1 arguments, found: 2"}}
 {"sequence":"2c/tier2/8","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Error: BadSyntax: Function application not a procedure or function type not supported: 1"}}
 {"sequence":"int/equal/1","index":0,"expected":{"result":"#true","output":"","error_output":"","error":null}}
@@ -1094,26 +1094,26 @@
 {"sequence":"semantics/equivalence","index":7,"expected":{"result":"(#false #true #true #true)","output":"","error_output":"","error":null}}
 {"sequence":"semantics/equivalence","index":8,"expected":{"result":"(#true #true)","output":"","error_output":"","error":null}}
 {"sequence":"semantics/equivalence","index":9,"expected":{"result":"#false","output":"","error_output":"","error":null}}
-{"sequence":"semantics/numbers/1","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Error: ArityMismatch: = expected 2 arguments, got 3"}}
+{"sequence":"semantics/numbers/1","index":0,"expected":{"result":"#true","output":"","error_output":"","error":null}}
 {"sequence":"semantics/numbers/1","index":1,"expected":{"result":"(#true #true)","output":"","error_output":"","error":null}}
-{"sequence":"semantics/numbers/1","index":2,"expected":{"result":"(3 1 3 1.5)","output":"","error_output":"","error":null}}
-{"sequence":"semantics/numbers/1","index":3,"expected":{"result":"(0.0 1.0 0.0 0.0 0.0 0.0 1)","output":"","error_output":"","error":null}}
-{"sequence":"semantics/numbers/1","index":4,"expected":{"result":"(0.479425538604203 2.718281828459045 7.3890560989306495 1.6487212707001282)","output":"","error_output":"","error":null}}
-{"sequence":"semantics/numbers/1","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Error: ArityMismatch: atan expected 1 arguments, got 2"}}
-{"sequence":"semantics/numbers/1","index":6,"expected":{"result":"(+nan.0 +nan.0)","output":"","error_output":"","error":null}}
-{"sequence":"semantics/numbers/1","index":7,"expected":{"result":"(0.0 3.141592653589793 0.0 1.0 1.7551651237807455+0.958851077208406i)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/numbers/1","index":2,"expected":{"result":"(3.0 1.0 3 1.5)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/numbers/1","index":3,"expected":{"result":"(0 1 0 0 0 0 1)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/numbers/1","index":4,"expected":{"result":"(0.479425538604203 2.718281828459045 7.38905609893065 1.6487212707001282)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/numbers/1","index":5,"expected":{"result":"0.7853981633974483","output":"","error_output":"","error":null}}
+{"sequence":"semantics/numbers/1","index":6,"expected":{"result":"(1.5707963267948966-1.3169578969248166i 0.0+1.3169578969248166i)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/numbers/1","index":7,"expected":{"result":"(0 3.141592653589793 0 1 1.7551651237807455+0.958851077208406i)","output":"","error_output":"","error":null}}
 {"sequence":"semantics/numbers/1","index":8,"expected":{"result":"(0 2.0 3.0 1.0)","output":"","error_output":"","error":null}}
 {"sequence":"semantics/numbers/1","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: log: division by zero (log 0 2.718281828459045)"}}
 {"sequence":"semantics/numbers/1","index":10,"expected":{"result":"(6 12)","output":"","error_output":"","error":null}}
-{"sequence":"semantics/numbers/1","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Error: ArityMismatch: function expected 2 arguments, found 3"}}
-{"sequence":"semantics/numbers/2","index":0,"expected":{"result":"#false","output":"","error_output":"","error":null}}
-{"sequence":"semantics/numbers/2","index":1,"expected":{"result":"#false","output":"","error_output":"","error":null}}
+{"sequence":"semantics/numbers/1","index":11,"expected":{"result":"(3 12 0 1)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/numbers/2","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: exact? expects a number, found: a"}}
+{"sequence":"semantics/numbers/2","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: inexact? expects a number, found: \"x\""}}
 {"sequence":"semantics/numbers/2","index":2,"expected":{"result":"(#true #true)","output":"","error_output":"","error":null}}
-{"sequence":"semantics/numbers/2","index":3,"expected":{"result":"#\\A","output":"","error_output":"","error":null}}
+{"sequence":"semantics/numbers/2","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Error: ConversionError: integer 4294967361 is out of range for a character"}}
 {"sequence":"semantics/numbers/2","index":4,"expected":{"result":"#\\A","output":"","error_output":"","error":null}}
-{"sequence":"semantics/numbers/2","index":5,"expected":{"result":"(1000 255 1000.0)","output":"","error_output":"","error":null}}
-{"sequence":"semantics/numbers/2","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Error: ContractViolation: radix value given to string->number must be between 2 and 16, found: 36"}}
-{"sequence":"semantics/numbers/2","index":7,"expected":{"result":"(\"ff\" \"11111111\" \"-ff\" \"1/ff\")","output":"","error_output":"","error":null}}
+{"sequence":"semantics/numbers/2","index":5,"expected":{"result":"(#false 255 1000.0)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/numbers/2","index":6,"expected":{"result":"35","output":"","error_output":"","error":null}}
+{"sequence":"semantics/numbers/2","index":7,"expected":{"result":"(\"FF\" \"11111111\" \"-FF\" \"1/FF\")","output":"","error_output":"","error":null}}
 {"sequence":"semantics/numbers/2","index":8,"expected":{"result":"(-0.0 -inf.0 #false -0.0)","output":"","error_output":"","error":null}}
 {"sequence":"semantics/numbers/2","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: returned 2 values to single value return context"}}
 {"sequence":"semantics/vectors","index":0,"expected":{"result":null,"output":"","error_output":"","error":null}}
