@@ -1048,3 +1048,120 @@
 {"sequence":"kernel/number-bounds/1","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: the count is over 16777216, the most elements the kernel builds in one call: build it in pieces, or keep the data in a file"}}
 {"sequence":"kernel/number-bounds/1","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: the number is over 16777216 bits, the most the kernel builds in one call: use an inexact number or a smaller exponent"}}
 {"sequence":"kernel/number-bounds/1","index":7,"expected":{"result":"(10000000000000000 1e20 200000000 1500 #(1 1 1))","output":"","error_output":"","error":null}}
+{"sequence":"semantics/void","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Error: BadSyntax: Function application not a procedure or function type not supported: #<void>"}}
+{"sequence":"semantics/void","index":1,"expected":{"result":"(#<void>)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/void","index":2,"expected":{"result":"(#true #true #true)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/void","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Error: BadSyntax: Function application not a procedure or function type not supported: #<void>"}}
+{"sequence":"semantics/void","index":4,"expected":{"result":"(#<void>)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/values","index":0,"expected":{"result":"(3)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/values","index":1,"expected":{"result":"(1 2)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/values","index":2,"expected":{"result":"1","output":"","error_output":"","error":null}}
+{"sequence":"semantics/values","index":3,"expected":{"result":"1","output":"","error_output":"","error":null}}
+{"sequence":"semantics/values","index":4,"expected":{"result":"()","output":"","error_output":"","error":null}}
+{"sequence":"semantics/values","index":5,"expected":{"result":"3","output":"","error_output":"","error":null}}
+{"sequence":"semantics/values","index":6,"expected":{"result":"(1 2)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/values","index":7,"expected":{"result":"(4 1)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/values","index":8,"expected":{"result":"(4 1)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/values","index":9,"expected":{"result":"(a . b)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/set","index":0,"expected":{"result":null,"output":"","error_output":"","error":null}}
+{"sequence":"semantics/set","index":1,"expected":{"result":"5","output":"","error_output":"","error":null}}
+{"sequence":"semantics/set","index":2,"expected":{"result":"(6 7)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/set","index":3,"expected":{"result":"7","output":"","error_output":"","error":null}}
+{"sequence":"semantics/set","index":4,"expected":{"result":"7","output":"","error_output":"","error":null}}
+{"sequence":"semantics/set","index":5,"expected":{"result":"8","output":"","error_output":"","error":null}}
+{"sequence":"semantics/expression-define","index":0,"expected":{"result":null,"output":"1","error_output":"","error":null}}
+{"sequence":"semantics/expression-define","index":1,"expected":{"result":"1","output":"","error_output":"","error":null}}
+{"sequence":"semantics/expression-define","index":2,"expected":{"result":null,"output":"","error_output":"","error":null}}
+{"sequence":"semantics/expression-define","index":3,"expected":{"result":"2","output":"","error_output":"","error":null}}
+{"sequence":"semantics/expression-define","index":4,"expected":{"result":"3","output":"","error_output":"","error":null}}
+{"sequence":"semantics/expression-define","index":5,"expected":{"result":"4","output":"","error_output":"","error":null}}
+{"sequence":"semantics/curried-define","index":0,"expected":{"result":null,"output":"","error_output":"","error":null}}
+{"sequence":"semantics/curried-define","index":1,"expected":{"result":"(2 1)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/curried-define","index":2,"expected":{"result":"5","output":"","error_output":"","error":null}}
+{"sequence":"semantics/cell-parameters","index":0,"expected":{"result":null,"output":"","error_output":"","error":null}}
+{"sequence":"semantics/cell-parameters","index":1,"expected":{"result":"((1 10) (1 2))","output":"","error_output":"","error":null}}
+{"sequence":"semantics/cell-parameters","index":2,"expected":{"result":null,"output":"","error_output":"","error":null}}
+{"sequence":"semantics/cell-parameters","index":3,"expected":{"result":"((1 1) (1 5))","output":"","error_output":"","error":null}}
+{"sequence":"semantics/cell-parameters","index":4,"expected":{"result":"(1 2)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/cell-parameters","index":5,"expected":{"result":"(1 (2 3))","output":"","error_output":"","error":null}}
+{"sequence":"semantics/equivalence","index":0,"expected":{"result":"(#true #true #true)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/equivalence","index":1,"expected":{"result":"(#true #true #true)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/equivalence","index":2,"expected":{"result":"(#true #true #true)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/equivalence","index":3,"expected":{"result":"(#true #true #false #false)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/equivalence","index":4,"expected":{"result":"((100000000000000000000) (1.5) (\"a\"))","output":"","error_output":"","error":null}}
+{"sequence":"semantics/equivalence","index":5,"expected":{"result":"((\"k\" . 1) (2 . two) (\"k\" . 1))","output":"","error_output":"","error":null}}
+{"sequence":"semantics/equivalence","index":6,"expected":{"result":"(matched matched matched)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/equivalence","index":7,"expected":{"result":"(#true #false #true #true)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/equivalence","index":8,"expected":{"result":"(#true #true)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/equivalence","index":9,"expected":{"result":"#true","output":"","error_output":"","error":null}}
+{"sequence":"semantics/numbers/1","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Error: ArityMismatch: = expected 2 arguments, got 3"}}
+{"sequence":"semantics/numbers/1","index":1,"expected":{"result":"(#true #true)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/numbers/1","index":2,"expected":{"result":"(3 1 3 1.5)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/numbers/1","index":3,"expected":{"result":"(0.0 1.0 0.0 0.0 0.0 0.0 1)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/numbers/1","index":4,"expected":{"result":"(0.479425538604203 2.718281828459045 7.3890560989306495 1.6487212707001282)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/numbers/1","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Error: ArityMismatch: atan expected 1 arguments, got 2"}}
+{"sequence":"semantics/numbers/1","index":6,"expected":{"result":"(+nan.0 +nan.0)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/numbers/1","index":7,"expected":{"result":"(0.0 3.141592653589793 0.0 1.0 1.7551651237807455+0.958851077208406i)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/numbers/1","index":8,"expected":{"result":"(0 2.0 3.0 1.0)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/numbers/1","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: log: division by zero (log 0 2.718281828459045)"}}
+{"sequence":"semantics/numbers/1","index":10,"expected":{"result":"(6 12)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/numbers/1","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Error: ArityMismatch: function expected 2 arguments, found 3"}}
+{"sequence":"semantics/numbers/2","index":0,"expected":{"result":"#false","output":"","error_output":"","error":null}}
+{"sequence":"semantics/numbers/2","index":1,"expected":{"result":"#false","output":"","error_output":"","error":null}}
+{"sequence":"semantics/numbers/2","index":2,"expected":{"result":"(#true #true)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/numbers/2","index":3,"expected":{"result":"#\\A","output":"","error_output":"","error":null}}
+{"sequence":"semantics/numbers/2","index":4,"expected":{"result":"#\\A","output":"","error_output":"","error":null}}
+{"sequence":"semantics/numbers/2","index":5,"expected":{"result":"(1000 255 1000.0)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/numbers/2","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Error: ContractViolation: radix value given to string->number must be between 2 and 16, found: 36"}}
+{"sequence":"semantics/numbers/2","index":7,"expected":{"result":"(\"ff\" \"11111111\" \"-ff\" \"1/ff\")","output":"","error_output":"","error":null}}
+{"sequence":"semantics/numbers/2","index":8,"expected":{"result":"(0.0 +inf.0 #true -0.0)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/numbers/2","index":9,"expected":{"result":"((4 0))","output":"","error_output":"","error":null}}
+{"sequence":"semantics/vectors","index":0,"expected":{"result":null,"output":"","error_output":"","error":null}}
+{"sequence":"semantics/vectors","index":1,"expected":{"result":"#(9 2 3)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/vectors","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: vector-set!: Cannot convert steel value: #(1 2) to steel mutable vector"}}
+{"sequence":"semantics/vectors","index":3,"expected":{"result":"#(7 7)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/vectors","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: vector-fill!: Cannot convert steel value: #(1 2) to steel mutable vector"}}
+{"sequence":"semantics/vectors","index":5,"expected":{"result":null,"output":"","error_output":"","error":null}}
+{"sequence":"semantics/vectors","index":6,"expected":{"result":"(#true #true #false 4)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/vectors","index":7,"expected":{"result":"(#true #true #true)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/vectors","index":8,"expected":{"result":"(#(1) 2 2 2)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/vectors","index":9,"expected":{"result":"(#(x x) #(1 2) (1 2) #true)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/vectors","index":10,"expected":{"result":"(#(1 2) 2)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/lists","index":0,"expected":{"result":"(11 22)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/lists","index":1,"expected":{"result":"(11 22)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/lists","index":2,"expected":{"result":"(3 2 1)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/lists","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: car expected a list or pair, found: 2"}}
+{"sequence":"semantics/lists","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Error: ArityMismatch: function expected 2 arguments, found 3"}}
+{"sequence":"semantics/lists","index":5,"expected":{"result":null,"output":"12","error_output":"","error":null}}
+{"sequence":"semantics/lists","index":6,"expected":{"result":"(1 2 3)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/lists","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: car expected a list or pair, found: #<function:<>"}}
+{"sequence":"semantics/lists","index":8,"expected":{"result":"((0 . d) (0 . f) (0 . b) (1 . e) (1 . c) (1 . a))","output":"","error_output":"","error":null}}
+{"sequence":"semantics/lists","index":9,"expected":{"result":"(6 (1 . (2 . 3)) (2 1) (2 3) 2 2)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/strings","index":0,"expected":{"result":"(#true \"u\" #true)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/strings","index":1,"expected":{"result":"(u #true)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/ports","index":0,"expected":{"result":"#\\a","output":"","error_output":"","error":null}}
+{"sequence":"semantics/ports","index":1,"expected":{"result":"#\\a","output":"","error_output":"","error":null}}
+{"sequence":"semantics/ports","index":2,"expected":{"result":null,"output":"","error_output":"","error":null}}
+{"sequence":"semantics/ports","index":3,"expected":{"result":"#\\a","output":"","error_output":"","error":null}}
+{"sequence":"semantics/arity","index":0,"expected":{"result":"#false","output":"","error_output":"","error":null}}
+{"sequence":"semantics/arity","index":1,"expected":{"result":"(#true #false)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/arity","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Error: ArityMismatch: make_mutable_box expects exactly 1 arguments, found: 2"}}
+{"sequence":"semantics/arity","index":3,"expected":{"result":"1","output":"","error_output":"","error":null}}
+{"sequence":"semantics/unchanged","index":0,"expected":{"result":null,"output":"","error_output":"","error":null}}
+{"sequence":"semantics/unchanged","index":1,"expected":{"result":"(#<void> #<void> #<void>)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/unchanged","index":2,"expected":{"result":null,"output":"","error_output":"","error":null}}
+{"sequence":"semantics/unchanged","index":3,"expected":{"result":null,"output":"","error_output":"","error":null}}
+{"sequence":"semantics/unchanged","index":4,"expected":{"result":"(y y y)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/unchanged","index":5,"expected":{"result":"(2 1 0)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/unchanged","index":6,"expected":{"result":"6","output":"","error_output":"","error":null}}
+{"sequence":"semantics/unchanged","index":7,"expected":{"result":"((1 2) (2 3))","output":"","error_output":"","error":null}}
+{"sequence":"semantics/unchanged","index":8,"expected":{"result":null,"output":"","error_output":"","error":null}}
+{"sequence":"semantics/unchanged","index":9,"expected":{"result":null,"output":"","error_output":"","error":null}}
+{"sequence":"semantics/unchanged","index":10,"expected":{"result":"(2 5 2 120)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/unchanged","index":11,"expected":{"result":"2","output":"1","error_output":"","error":null}}
+{"sequence":"semantics/notices","index":0,"expected":{"result":"(#<void>)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/notices","index":1,"expected":{"result":"(#<void>)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/notices","index":2,"expected":{"result":"(1 2)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/notices","index":3,"expected":{"result":"(1 2)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/notices","index":4,"expected":{"result":null,"output":"","error_output":"","error":null}}
+{"sequence":"semantics/notices","index":5,"expected":{"result":null,"output":"","error_output":"","error":null}}
