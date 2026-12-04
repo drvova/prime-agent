@@ -151,7 +151,9 @@ impl Walker {
             "define" | "define/contract" | "define/kw" => {
                 let target = items.get(1);
                 // `(define (f a) ...)`: the name is the signature's head.
-                let target = target.and_then(list_of).map_or(target, |(inner, _)| inner.first());
+                let target = target
+                    .and_then(list_of)
+                    .map_or(target, |(inner, _)| inner.first());
                 names.extend(target.and_then(name_of).map(str::to_string));
             }
             "define-values" => {

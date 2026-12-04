@@ -282,7 +282,10 @@ fn shown(expression: &str) -> String {
     let forms = read(expression).unwrap();
     let text = |datum: &Datum| &expression[datum.span.start..datum.span.end];
     if let [form] = forms.as_slice() {
-        if let DatumKind::List { items, tail: None, .. } = &form.kind {
+        if let DatumKind::List {
+            items, tail: None, ..
+        } = &form.kind
+        {
             if let [head, before @ .., last] = items.as_slice() {
                 if text(head) == "begin" {
                     let before: Vec<&str> = before.iter().map(text).collect();

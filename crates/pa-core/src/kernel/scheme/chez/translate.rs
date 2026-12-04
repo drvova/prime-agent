@@ -112,8 +112,7 @@ const ANONYMOUS: &str = "anonymous function";
 mod helpers {
     pub(super) const LAMBDA_KW: &str = "#{%lambda/kw pa-kernel-%lambda/kw}";
     pub(super) const DEFINE_KW: &str = "#{define/kw pa-kernel-define/kw}";
-    pub(super) const SEMANTICS_NOTICE: &str =
-        "#{%semantics-notice pa-kernel-%semantics-notice}";
+    pub(super) const SEMANTICS_NOTICE: &str = "#{%semantics-notice pa-kernel-%semantics-notice}";
 }
 
 /// Who wrote the source the front end reads.

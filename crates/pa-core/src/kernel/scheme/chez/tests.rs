@@ -661,10 +661,19 @@ fn every_amplifier_refuses_an_oversized_request() {
         ("(eval '(iota 16777217))", TOO_MANY),
         ("(eval '(make-eq-hashtable 16777217))", TOO_MANY),
         ("(eval '(make-eqv-hashtable -1))", NEGATIVE),
-        ("(eval '(make-hashtable equal-hash equal? 16777217))", TOO_MANY),
+        (
+            "(eval '(make-hashtable equal-hash equal? 16777217))",
+            TOO_MANY,
+        ),
         ("(eval '(bitwise-arithmetic-shift 1 16777216))", TOO_BIG),
-        ("(eval '(bitwise-arithmetic-shift-left 1 16777216))", TOO_BIG),
-        ("(eval '(bitwise-arithmetic-shift-right 1 -16777216))", TOO_BIG),
+        (
+            "(eval '(bitwise-arithmetic-shift-left 1 16777216))",
+            TOO_BIG,
+        ),
+        (
+            "(eval '(bitwise-arithmetic-shift-right 1 -16777216))",
+            TOO_BIG,
+        ),
     ];
     let open_cells: Vec<&str> = open.iter().map(|(code, _)| *code).collect();
     let kernel_cells: Vec<&str> = kernel_only.iter().map(|(code, _)| *code).collect();
