@@ -3,10 +3,10 @@
 //! each probe reaches for the kernel's own plumbing, another environment,
 //! the machine or native code, and is refused.
 
-use super::super::diff::{kernel, CellRun};
+use super::super::golden::{kernel, CellRun};
 
 /// The cells, in order, in one new Chez session kernel under a policy that
-/// refuses every call (`diff::kernel`).
+/// refuses every call (`golden::kernel`).
 fn kernel_runs(cells: &[&str]) -> Vec<CellRun> {
     let dir = tempfile::tempdir().unwrap();
     let cells: Vec<String> = cells.iter().map(|cell| (*cell).to_string()).collect();

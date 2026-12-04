@@ -1,32 +1,20 @@
-//! The replay of the committed corpus, and its builtin census.
+//! The replay of the committed golden corpus, and its builtin census.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
 use serde::{Deserialize, Serialize};
 
-use super::{canonical, replay, usage, Accepted, CellRun, Outcome, Sequence, CPU_SATURATION_LOCK};
-
-/// The share of the corpus's cells the kernel must match (an accepted
-/// divergence counting when the kernel gives its pinned result): every cell
-/// (1036 of 1036). A ratchet: it rose with each step of the move to Chez,
-/// and stays at every cell now that Chez is the kernel's only engine.
-const MATCH_RATE_FLOOR: f64 = 1.0;
+use super::{canonical, replay, usage, CellRun, Outcome, Sequence, CPU_SATURATION_LOCK};
 
 /// Set to `1` to write the kernel's results on the corpus as the new
-/// record, keeping Steel's for the accepted divergences, instead of
-/// comparing them with it.
-const BLESS_ENV: &str = "PA_KERNEL_DIFF_BLESS";
+/// record instead of comparing them with it (`make kernel-golden BLESS=1`).
+const BLESS_ENV: &str = "PA_KERNEL_GOLDEN_BLESS";
 
 /// The corpus: cell sequences from the kernel's tests, the reference and
 /// prompt examples, a normal and an error case for each builtin the
-/// reference documents, and the known divergences from Steel.
+/// reference documents, and the dialect's known corner cases.
 const SEQUENCES: &str = include_str!("corpus/sequences.jsonl");
-
-/// The cells on which the kernel is meant to differ from Steel's recorded
-/// results, each with its reason and the result the kernel must give
-/// instead.
-const ACCEPTED: &str = include_str!("corpus/accepted.jsonl");
 
 /// How many changed cells a failure lists, and how many characters of each
 /// changed field it shows.
@@ -36,11 +24,10 @@ const FIELD_CHARS_SHOWN: usize = 300;
 /// Where the record of the corpus's results is, one cell per line.
 fn record_path() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("src/kernel/scheme/diff/corpus/expected.jsonl")
+        .join("src/kernel/scheme/golden/corpus/expected.jsonl")
 }
 
-/// One cell's recorded result: Steel's, or the kernel's once a bless wrote
-/// it.
+/// One cell's recorded result: the kernel's, as the last bless wrote it.
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 struct Recorded {
     sequence: String,
@@ -62,19 +49,13 @@ fn shown(text: Option<&str>) -> String {
     }
 }
 
-/// The corpus replayed on the kernel matches its record, cell for cell, at
-/// [`MATCH_RATE_FLOOR`]. With [`BLESS_ENV`] set, the record is rewritten
-/// from the kernel's results first (an accepted divergence keeps Steel's
-/// recorded result, which its reason is about), so a deliberate change shows
-/// as the record's diff.
+/// The corpus replayed on the kernel gives exactly its record, every cell.
+/// With [`BLESS_ENV`] set, the record is rewritten from the kernel's
+/// results first, so a deliberate change shows as the record's diff.
 #[test]
 fn the_kernel_gives_the_corpus_recorded_results() {
     let _saturating = CPU_SATURATION_LOCK.blocking_lock();
     let sequences: Vec<Sequence> = SEQUENCES
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
-    let accepted: Vec<Accepted> = ACCEPTED
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
@@ -91,29 +72,22 @@ fn the_kernel_gives_the_corpus_recorded_results() {
             .map(|cell| ((cell.sequence, cell.index), cell.expected))
             .collect()
     };
-    let mut report = replay(&sequences, &by_cell(read()), &accepted).unwrap();
+    let mut report = replay(&sequences, &by_cell(read())).unwrap();
     if std::env::var(BLESS_ENV).is_ok_and(|bless| bless == "1") {
         let lines: Vec<String> = report
             .per_cell
             .iter()
             .map(|cell| {
-                let divergence = accepted.iter().any(|divergence| {
-                    divergence.sequence == cell.sequence && divergence.index == cell.index
-                });
-                let expected = match (&cell.expected, divergence) {
-                    (Some(recorded), true) => recorded.clone(),
-                    (Some(_) | None, _) => cell.chez.clone(),
-                };
                 serde_json::to_string(&Recorded {
                     sequence: cell.sequence.clone(),
                     index: cell.index,
-                    expected,
+                    expected: cell.got.clone(),
                 })
                 .unwrap()
             })
             .collect();
         std::fs::write(record_path(), lines.join("\n") + "\n").unwrap();
-        report = replay(&sequences, &by_cell(read()), &accepted).unwrap();
+        report = replay(&sequences, &by_cell(read())).unwrap();
     }
     eprintln!("{}", report.summary(20));
     let changed: Vec<String> = report
@@ -122,18 +96,11 @@ fn the_kernel_gives_the_corpus_recorded_results() {
         .filter(|cell| matches!(cell.outcome, Outcome::Differ(_)))
         .map(|cell| {
             let mut text = format!("{} cell {}", cell.sequence, cell.index);
-            let wanted = accepted
-                .iter()
-                .find(|divergence| {
-                    divergence.sequence == cell.sequence && divergence.index == cell.index
-                })
-                .map(|divergence| &divergence.chez)
-                .or(cell.expected.as_ref());
-            let Some(wanted) = wanted else {
+            let Some(wanted) = &cell.expected else {
                 text.push_str(": not in the record");
                 return text;
             };
-            let got = &cell.chez;
+            let got = &cell.got;
             for (field, before, after) in [
                 ("result", wanted.result.as_deref(), got.result.as_deref()),
                 ("output", Some(&*wanted.output), Some(&*got.output)),
@@ -157,12 +124,11 @@ fn the_kernel_gives_the_corpus_recorded_results() {
         })
         .collect();
     assert!(
-        report.match_rate() >= MATCH_RATE_FLOOR,
-        "the kernel matched {:.3} of the corpus, under the floor of {MATCH_RATE_FLOOR}. If a \
-         change is intended, run the test again with {BLESS_ENV}=1 and review the record's \
-         diff. {} cells differ{}:\n{}",
-        report.match_rate(),
+        changed.is_empty(),
+        "{} of {} corpus cells differ from their record{}. If the change is intended, run \
+         `make kernel-golden BLESS=1` and review the record's diff:\n{}",
         changed.len(),
+        report.cells,
         if changed.len() > CHANGES_SHOWN {
             format!(", the first {CHANGES_SHOWN} shown")
         } else {

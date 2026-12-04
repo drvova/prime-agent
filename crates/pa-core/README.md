@@ -351,20 +351,20 @@ class and rides the `agent kernel call refusals` event. Non-goals: checking or c
 types, a function with a rest parameter (it reads its own rest list), and functions a cell defines
 for itself.
 
-Chez front end and differential corpus (`kernel::scheme::chez`, `kernel::scheme::diff`): the
+Chez front end and golden corpus (`kernel::scheme::chez`, `kernel::scheme::golden`): the
 kernel runs on embedded Chez Scheme (`pa-chez`), its only engine, and cells speak Steel's
 dialect. The front end reads a cell with the dialect's reader (`kernel::scheme::reader`, held to
 what Steel's reader read by `reader/steels_reads.jsonl`), writes it back as Chez text (a keyword
 `#:k` is the symbol named `#:k`, as Steel passed it at run time), and runs it in a sandbox
 exposing the names `chez/whitelist.txt` lists, under the cell protocol of the compatibility
 prelude (`chez/prelude/`: the result is the last non-void value, printed and raised as Steel
-did). The differential corpus (`diff/corpus/`: the sequences, `expected.jsonl` with Steel's
-recorded results, `accepted.jsonl` with the deliberate divergences from them) is replayed on a
-session kernel built as a session's is, each sequence in a fresh directory with every
-side-effecting call refused, and each cell's result, output, error output and error text
-(printed hashes with their entries sorted) must match its record, every cell of it
-(`make kernel-diff`; `BLESS=1` rewrites the record from the kernel's results). Non-goals here:
-a second engine.
+did). The golden corpus (`golden/corpus/`: the sequences, and `expected.jsonl` with the
+kernel's own recorded results) is replayed on a session kernel built as a session's is, each
+sequence in a fresh directory with every side-effecting call refused, and each cell's result,
+output, error output and error text (printed hashes with their entries sorted) must match its
+record exactly, every cell of it (`make kernel-golden`). A change to what a cell answers
+re-records it (`BLESS=1`), and the record's diff is the change's list of user-visible
+differences, which review reads. Non-goals here: a second engine.
 
 The `kernelBackend` global setting, which chose the engine in earlier releases, still loads
 and is ignored: the first session the process starts while it is set writes a one-time notice

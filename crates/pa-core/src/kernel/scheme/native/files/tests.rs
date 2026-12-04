@@ -582,7 +582,7 @@ async fn a_miss_shows_the_closest_lines_or_that_the_edit_looks_applied() {
 /// with the right region.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_closest_lines_of_a_100k_line_file_come_back_in_bounded_time() {
-    let _unsaturated = crate::kernel::scheme::diff::CPU_SATURATION_LOCK
+    let _unsaturated = crate::kernel::scheme::golden::CPU_SATURATION_LOCK
         .lock()
         .await;
     let dir = tempfile::tempdir().unwrap();

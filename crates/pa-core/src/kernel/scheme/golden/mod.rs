@@ -1,13 +1,15 @@
-//! The differential corpus: the dialect's recorded results replayed against
-//! the kernel.
+//! The golden corpus: the kernel's own results, recorded and replayed.
 //!
-//! The corpus pins the language cells speak. Its cells were run on Steel,
-//! whose results were recorded (`corpus/expected.jsonl`); the kernel on
-//! Chez must give the same. A [`Sequence`] is cells that share one session,
-//! so a definition in one is seen by the next. Each sequence runs in a fresh
-//! empty working directory, in a session kernel built exactly as a
-//! session's is ([`SchemeKernelProvisioner`](super::SchemeKernelProvisioner)),
-//! so the kernel's own functions exist. It touches nothing: its call policy
+//! The corpus pins the language cells speak. Its cells' results on the
+//! kernel are recorded (`corpus/expected.jsonl`), and the kernel must give
+//! exactly those, every cell. A change to what a cell answers re-records
+//! the corpus (a bless), so the record's diff is the change's list of
+//! user-visible differences, which review reads. A [`Sequence`] is cells
+//! that share one session, so a definition in one is seen by the next. Each
+//! sequence runs in a fresh empty working directory, in a session kernel
+//! built exactly as a session's is
+//! ([`SchemeKernelProvisioner`](super::SchemeKernelProvisioner)), so the
+//! kernel's own functions exist. It touches nothing: its call policy
 //! refuses every host request and every side-effecting native (files,
 //! commands, the network, subagents), so a cell that calls one shows the
 //! refusal.
@@ -16,15 +18,9 @@
 //! last non-void form, what it printed to its output and error ports, and
 //! the text of the error it ended with ([`Field`]), with every printed
 //! hash's entries sorted ([`canonical`]). The working directory reads as
-//! `$CWD`. The [`Report`] gives the match rate, the builtins the differing
+//! `$CWD`. The [`Report`] gives the counts, the builtins the differing
 //! cells call, and how often each builtin (the names a cell can reach,
 //! `chez/open_globals.txt`) is called in call position.
-//!
-//! Some cells are meant to differ from Steel's results: where the kernel
-//! deliberately behaves otherwise than Steel did (a redefined function is
-//! seen by its earlier callers), an [`Accepted`] divergence names the cell,
-//! says why, and pins the result the kernel must give instead. Such a cell
-//! counts as matched only when the kernel gives exactly that.
 
 mod canonical;
 pub(super) mod kernel;
@@ -84,24 +80,11 @@ pub(crate) enum Field {
     Error,
 }
 
-/// A cell whose result on the kernel intentionally differs from Steel's
-/// recorded one, and the result the kernel must give instead.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct Accepted {
-    pub(crate) sequence: String,
-    pub(crate) index: usize,
-    /// Why the kernel differs from Steel here.
-    pub(crate) reason: String,
-    pub(crate) chez: CellRun,
-}
-
 /// How one cell compared.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case", tag = "kind", content = "detail")]
 pub(crate) enum Outcome {
     Match,
-    /// An accepted divergence: the kernel gave the result pinned for it.
-    Accepted,
     /// The fields that differ (every field for a cell with no record).
     Differ(Vec<Field>),
 }
@@ -118,12 +101,11 @@ pub(crate) struct CellDiff {
     /// The recorded result, `None` for a cell the record does not have.
     pub(crate) expected: Option<CellRun>,
     /// What the kernel gave.
-    pub(crate) chez: CellRun,
+    pub(crate) got: CellRun,
 }
 
 /// Replays every sequence on the kernel and compares each cell with its
-/// recorded result in `expected` (by sequence and index), the cells
-/// `accepted` names with their pinned results instead. It builds its own
+/// recorded result in `expected` (by sequence and index). It builds its own
 /// async runtime, so it must not be called from one.
 ///
 /// # Errors
@@ -132,16 +114,17 @@ pub(crate) struct CellDiff {
 pub(crate) fn replay(
     sequences: &[Sequence],
     expected: &HashMap<(String, usize), CellRun>,
-    accepted: &[Accepted],
 ) -> anyhow::Result<Report> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
-    let root =
-        std::env::temp_dir().join(format!("pa-kernel-diff-{}", uuid::Uuid::new_v4().simple()));
+    let root = std::env::temp_dir().join(format!(
+        "pa-kernel-golden-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
     let compared = runtime.block_on(async {
         futures::stream::iter(sequences.iter().enumerate())
-            .map(|(at, sequence)| compare(sequence, root.join(at.to_string()), expected, accepted))
+            .map(|(at, sequence)| compare(sequence, root.join(at.to_string()), expected))
             .buffered(PARALLEL_SEQUENCES)
             .collect::<Vec<_>>()
             .await
@@ -160,7 +143,6 @@ async fn compare(
     sequence: &Sequence,
     dir: PathBuf,
     expected: &HashMap<(String, usize), CellRun>,
-    accepted: &[Accepted],
 ) -> anyhow::Result<Vec<CellDiff>> {
     std::fs::create_dir_all(&dir)?;
     let runs = kernel::run(&sequence.cells, &dir).await?;
@@ -170,19 +152,12 @@ async fn compare(
         .iter()
         .zip(runs)
         .enumerate()
-        .map(|(index, (code, chez))| {
+        .map(|(index, (code, got))| {
             let builtins = usage::builtins_called(code, &mut defined);
             let recorded = expected.get(&(sequence.name.clone(), index)).cloned();
-            let divergence = accepted.iter().find(|divergence| {
-                divergence.sequence == sequence.name && divergence.index == index
-            });
-            let outcome = match (divergence, &recorded) {
-                (Some(divergence), _) => match Outcome::from_runs(&divergence.chez, &chez) {
-                    Outcome::Match => Outcome::Accepted,
-                    differ @ (Outcome::Accepted | Outcome::Differ(_)) => differ,
-                },
-                (None, Some(recorded)) => Outcome::from_runs(recorded, &chez),
-                (None, None) => Outcome::Differ(vec![
+            let outcome = match &recorded {
+                Some(recorded) => Outcome::from_runs(recorded, &got),
+                None => Outcome::Differ(vec![
                     Field::Result,
                     Field::Output,
                     Field::ErrorOutput,
@@ -196,7 +171,7 @@ async fn compare(
                 builtins,
                 outcome,
                 expected: recorded,
-                chez,
+                got,
             }
         })
         .collect())
@@ -216,15 +191,15 @@ impl CellRun {
 }
 
 impl Outcome {
-    fn from_runs(expected: &CellRun, chez: &CellRun) -> Self {
+    fn from_runs(expected: &CellRun, got: &CellRun) -> Self {
         let fields: Vec<Field> = [
-            (Field::Result, expected.result == chez.result),
-            (Field::Output, expected.output == chez.output),
+            (Field::Result, expected.result == got.result),
+            (Field::Output, expected.output == got.output),
             (
                 Field::ErrorOutput,
-                expected.error_output == chez.error_output,
+                expected.error_output == got.error_output,
             ),
-            (Field::Error, expected.error == chez.error),
+            (Field::Error, expected.error == got.error),
         ]
         .into_iter()
         .filter_map(|(field, same)| (!same).then_some(field))

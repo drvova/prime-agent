@@ -2,8 +2,8 @@
 //! session (`pa-chez`, through the front end in [`chez`]), living in this
 //! process instead of a child interpreter. Cells speak Steel's dialect:
 //! Steel's reader, keywords, printer and error texts, which the front end
-//! and its compatibility prelude reproduce (the differential corpus in
-//! `diff/` holds them to Steel's recorded results).
+//! and its compatibility prelude reproduce (the golden corpus in `golden/`
+//! records what the kernel answers).
 //!
 //! Building an engine (a sandbox with the prelude and the kernel's own
 //! Scheme) takes about half a second, so the process keeps spare engines
@@ -31,9 +31,9 @@ mod cell;
 mod chez;
 mod contracts;
 mod deprecated;
-#[cfg(test)]
-mod diff;
 mod engine;
+#[cfg(test)]
+mod golden;
 mod host_api;
 #[cfg(test)]
 mod interleavings;
