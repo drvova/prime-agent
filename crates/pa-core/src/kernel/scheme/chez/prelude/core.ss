@@ -4,8 +4,10 @@
 ;; void value; and the cell protocol with its free-identifier check.
 ;;
 ;; Reserved names. Every name the prelude defines for its own use starts with `%` (Steel's
-;; kernel plumbing uses the same prefix, `%raise`, `%contract-check`). The others are Steel's own
-;; names, defined to behave as Steel's do.
+;; kernel plumbing uses the same prefix, `%raise`, `%contract-check`). A name R6RS or Chez also
+;; defines answers what R6RS and Chez define, behind Steel's argument checks and error texts
+;; until those change; a Steel-only name behaves as Steel's does. The free-identifier check and
+;; the left-to-right evaluation order below are the kernel's own rules.
 ;;
 ;; Two environments. Everything here, and the kernel after it, is evaluated in the sandbox's own
 ;; environment, the kernel's. A cell runs in another, the cells' environment (`%open-cells!`
@@ -109,7 +111,7 @@
       [else (caar references)])))
 
 ;; ---------------------------------------------------------------------------------------------
-;; Evaluation order. Steel evaluates a call's arguments left to right, then the function; Chez
+;; Evaluation order, a kernel rule: a call's arguments left to right, then the function; Chez
 ;; in no set order, and the same for a `let`'s bindings and a `letrec`'s. So a form is not
 ;; evaluated as it is written: it is first expanded (`expand`, in the environment it runs in,
 ;; so its macros, the cell's own `define-syntax` and `syntax-rules` ones included, are
@@ -207,7 +209,7 @@
                  (loop (cdr raw) (cdr arguments) (fx+ at 1) (cons (car arguments) names))])))))
     in-order))
 
-;; Evaluates `form` in the interaction environment with Steel's evaluation order.
+;; Evaluates `form` in the interaction environment with the kernel's evaluation order.
 (define %ordered-eval
   (let ([eval eval] [expand expand])
     (lambda (form)

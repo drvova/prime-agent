@@ -10,7 +10,8 @@ Cells and values
 - The cell's result is the value of its last form, printed as data: a string in quotes with escapes, a hash as `#<hashmap {...}>`. Print with `(displayln x ...)` or `(display x)` to read text as it is: `(displayln (hash-ref (fs-read "a.rs") 'text))`.
 - Secret-like values in what a cell prints, returns or raises (API keys and tokens, private keys, `NAME=value` lines whose name says secret) reach you as `[REDACTED:<kind>]`, and the result ends with a note counting them. Only your view is masked: the files, the commands and the cell's own values hold the real text, so pass a secret along by reading it into a variable, never by copying it from a result.
 - Numbers: `(/ 7 2)` is the exact `7/2`; use `quotient`, `exact->inexact`, `(exact (round x))`.
-- `void` is a value, not a function: write `void`, test with `(void? x)`. A JSON null from a host reply is `void` or `#f`.
+- `void` is a procedure: `(void)` is the no-value value, tested with `(void? x)`. A JSON null from a host reply is `(void)` or `#f`.
+- `eq?` is identity: compare numbers with `=` or `eqv?`, and strings with `string=?` or `equal?`.
 
 Data
 
@@ -18,7 +19,7 @@ Data
 - Lists: `list`, `cons`, `car`, `cdr`, `first`, `rest`, `last`, `list-ref`, `length`, `append`, `reverse`, `take`, `range`, `map`, `filter`, `foldl`, `for-each`, `apply`, `member`, `assoc`, `(sort < lst)`.
 - Hashes are immutable maps, usually with symbol keys: `(hash 'a 1 'b 2)`, `(hash-ref h 'a)` (raises when the key is missing), `(hash-try-get h 'a)` (`#f` when missing), `(hash-contains? h 'a)`, `(hash-insert h 'c 3)` (a new hash), `hash-remove`, `hash-keys->list`, `hash-values->list`, `hash->list`, `hash-length`.
 - JSON: `(string->jsexpr text)` (objects become hashes with symbol keys, numbers floats) and `(value->jsexpr-string value)`.
-- Control: `define`, `lambda`, `let`, `let*`, named `let` for loops, `if`, `cond`, `case`, `when`, `unless`, `begin`, `set!`, `do`, `define-values`, `struct`.
+- Control: `define` (at the top level or at the start of a body), `lambda`, `case-lambda`, `let`, `let*`, named `let` for loops, `if`, `cond`, `case`, `when`, `unless`, `begin`, `set!`, `do`, `define-values`, `struct`. `values` returns several values: take them with `call-with-values` or `define-values`.
 
 Calling the API
 

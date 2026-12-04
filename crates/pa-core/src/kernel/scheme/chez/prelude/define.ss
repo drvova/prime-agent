@@ -1,4 +1,4 @@
-;; define.ss: Steel's definitions and core values beyond Chez's.
+;; define.ss: Steel's definitions beyond Chez's, and the compatibility paths' notices.
 ;;
 ;; Keyword and optional parameters are lowered here, by the macros `%lambda/kw` and
 ;; `define/kw` below, into a rest list read by the `%plist-*` procedures, exactly as Steel's
