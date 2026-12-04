@@ -18,8 +18,8 @@
 //! through one host function, its Scheme sources loaded through the cell
 //! protocol, and one long-lived thread per session. The compatibility
 //! runtime (the dialect's printer, errors, definitions, values, hashes and
-//! builtins) is the prelude; the differential corpus (`super::diff`) holds
-//! it to Steel's recorded results.
+//! builtins) is the prelude; the golden corpus (`super::golden`) records
+//! what it answers.
 
 #[cfg(test)]
 mod confinement_tests;

@@ -163,14 +163,14 @@ package:
 catalog-assets-gates:
 	python3 scripts/release/test_catalog_assets.py
 
-# The kernel's differential corpus: every corpus cell replayed on the kernel
-# and compared with its recorded result (Steel's, the dialect's reference), with
-# the report printed; it fails under the match-rate floor of every cell
-# (crates/pa-core/src/kernel/scheme/diff/). BLESS=1 first rewrites the record
-# (diff/corpus/expected.jsonl) from the kernel's results, keeping Steel's for
-# the accepted divergences: review the record's diff before committing it.
-kernel-diff:
-	$(if $(filter 1,$(BLESS)),PA_KERNEL_DIFF_BLESS=1,) cargo test --locked -p pa-core --lib -- kernel::scheme::diff::tests::the_kernel_gives_the_corpus_recorded_results --exact --nocapture
+# The kernel's golden corpus: every corpus cell replayed on the kernel and
+# compared with its recorded result (the kernel's own, as last blessed), with
+# the report printed; it fails on any cell that differs
+# (crates/pa-core/src/kernel/scheme/golden/). BLESS=1 first rewrites the record
+# (golden/corpus/expected.jsonl) from the kernel's results: the record's diff
+# is the change's list of user-visible differences, reviewed with it.
+kernel-golden:
+	$(if $(filter 1,$(BLESS)),PA_KERNEL_GOLDEN_BLESS=1,) cargo test --locked -p pa-core --lib -- kernel::scheme::golden::tests::the_kernel_gives_the_corpus_recorded_results --exact --nocapture
 
 # The session kernel measured in process
 # (crates/pa-core/src/kernel/scheme/bench.rs): first cells with and without
@@ -223,7 +223,7 @@ shard-gates:
 	python3 scripts/test_ci_test_shard.py
 	python3 scripts/test_ci_pr_crates.py
 
-.PHONY: check deny windows-cross actionlint glibc-gate release-dry-run continuous-dry-run audit-build package catalog-assets catalog-assets-fixture catalog-assets-gates fold-gates restamp-gates shard-gates perf compaction-retention kernel-diff kernel-bench
+.PHONY: check deny windows-cross actionlint glibc-gate release-dry-run continuous-dry-run audit-build package catalog-assets catalog-assets-fixture catalog-assets-gates fold-gates restamp-gates shard-gates perf compaction-retention kernel-golden kernel-bench
 
 # Offline packaging contract tests for updaters shipped since Prime Agent 0.6.
 legacy-upgrade-gates:

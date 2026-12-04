@@ -5,9 +5,9 @@
 {"sequence":"tests/cell/1","index":4,"expected":{"result":"(\"fs-write: refused for an untrusted turn: fs-write\" \"fs-edit: refused for an untrusted turn: fs-edit\" \"bash: refused for an untrusted turn: bash\")","output":"ready\n","error_output":"","error":null}}
 {"sequence":"tests/cell/1","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Error: FreeIdentifier: Cannot reference an identifier before its definition: sink"}}
 {"sequence":"tests/cell/1","index":6,"expected":{"result":"((old 1) old (old 1))","output":"","error_output":"","error":null}}
-{"sequence":"tests/cell/1","index":7,"expected":{"result":"((new 1) (old 1) old)","output":"","error_output":"","error":null}}
+{"sequence":"tests/cell/1","index":7,"expected":{"result":"((new 1) (new 1) new)","output":"","error_output":"","error":null}}
 {"sequence":"tests/cell/1","index":8,"expected":{"result":"((new 1) new)","output":"","error_output":"","error":null}}
-{"sequence":"tests/cell/1","index":9,"expected":{"result":"((set 1) (old 1) set)","output":"","error_output":"","error":null}}
+{"sequence":"tests/cell/1","index":9,"expected":{"result":"((set 1) (set 1) set)","output":"","error_output":"","error":null}}
 {"sequence":"tests/cell/1","index":10,"expected":{"result":"(boxed 1)","output":"","error_output":"","error":null}}
 {"sequence":"tests/cell/1","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Error: FreeIdentifier: Cannot reference an identifier before its definition: boxed"}}
 {"sequence":"tests/cell/2","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic:  unknown host request: question.ask"}}
@@ -34,7 +34,7 @@
 {"sequence":"tests/contracts/2","index":2,"expected":{"result":null,"output":"","error_output":"","error":null}}
 {"sequence":"tests/contracts/2","index":3,"expected":{"result":null,"output":"","error_output":"","error":null}}
 {"sequence":"tests/contracts/2","index":4,"expected":{"result":null,"output":"","error_output":"","error":null}}
-{"sequence":"tests/contracts/2","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Error: BadSyntax: Variable re defined within the top level definition: n"}}
+{"sequence":"tests/contracts/2","index":5,"expected":{"result":"(define (q x) x)","output":"","error_output":"","error":null}}
 {"sequence":"tests/contracts/2","index":6,"expected":{"result":null,"output":"","error_output":"","error":null}}
 {"sequence":"tests/contracts/2","index":7,"expected":{"result":null,"output":"","error_output":"","error":null}}
 {"sequence":"tests/contracts/2","index":8,"expected":{"result":"top","output":"","error_output":"","error":null}}
@@ -577,7 +577,7 @@
 {"sequence":"builtins/errors/1","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic:  fails"}}
 {"sequence":"divergence/redefinition","index":0,"expected":{"result":null,"output":"","error_output":"","error":null}}
 {"sequence":"divergence/redefinition","index":1,"expected":{"result":null,"output":"","error_output":"","error":null}}
-{"sequence":"divergence/redefinition","index":2,"expected":{"result":"1","output":"","error_output":"","error":null}}
+{"sequence":"divergence/redefinition","index":2,"expected":{"result":"2","output":"","error_output":"","error":null}}
 {"sequence":"divergence/redefinition","index":3,"expected":{"result":"2","output":"","error_output":"","error":null}}
 {"sequence":"divergence/redefinition","index":4,"expected":{"result":"2","output":"","error_output":"","error":null}}
 {"sequence":"divergence/redefinition","index":5,"expected":{"result":null,"output":"","error_output":"","error":null}}

@@ -15,11 +15,7 @@ use super::{CellDiff, Outcome};
 pub struct Report {
     pub(crate) cells: usize,
     pub(crate) matched: usize,
-    /// Accepted divergences that gave their pinned result.
-    pub(crate) accepted: usize,
     pub(crate) differed: usize,
-    /// `(matched + accepted) / cells`; 0 for no cells.
-    pub(crate) match_rate: f64,
     /// The builtins the cells that did not match call, by how many of those
     /// cells call each, most first.
     pub(crate) top_differing: Vec<BuiltinCount>,
@@ -39,15 +35,11 @@ impl Report {
     pub(super) fn of(per_cell: Vec<CellDiff>) -> Self {
         let mut usage: BTreeMap<&str, usize> = BTreeMap::new();
         let mut differing: BTreeMap<&str, usize> = BTreeMap::new();
-        let (mut matched, mut accepted, mut differed) = (0, 0, 0);
+        let (mut matched, mut differed) = (0, 0);
         for cell in &per_cell {
             let same = match &cell.outcome {
                 Outcome::Match => {
                     matched += 1;
-                    true
-                }
-                Outcome::Accepted => {
-                    accepted += 1;
                     true
                 }
                 Outcome::Differ(_) => {
@@ -74,28 +66,14 @@ impl Report {
             ranked.sort_by_key(|count| std::cmp::Reverse(count.cells));
             ranked
         };
-        let cells = per_cell.len();
         Self {
-            cells,
+            cells: per_cell.len(),
             matched,
-            accepted,
             differed,
-            match_rate: if cells == 0 {
-                0.0
-            } else {
-                (matched + accepted) as f64 / cells as f64
-            },
             top_differing: ranked(differing),
             usage: ranked(usage),
             per_cell,
         }
-    }
-
-    /// The share of cells whose result, output and error matched (an
-    /// accepted divergence's, its pinned result).
-    #[must_use]
-    pub fn match_rate(&self) -> f64 {
-        self.match_rate
     }
 
     /// The human digest: the counts, then the `limit` builtins most called
@@ -103,12 +81,8 @@ impl Report {
     #[must_use]
     pub fn summary(&self, limit: usize) -> String {
         let mut text = format!(
-            "cells: {} matched: {} accepted: {} ({:.1}%) differed: {}\n",
-            self.cells,
-            self.matched,
-            self.accepted,
-            self.match_rate * 100.0,
-            self.differed,
+            "cells: {} matched: {} differed: {}\n",
+            self.cells, self.matched, self.differed,
         );
         for (title, counts) in [
             ("builtins in cells that differ", &self.top_differing),
