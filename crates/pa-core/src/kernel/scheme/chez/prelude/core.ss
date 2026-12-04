@@ -108,10 +108,6 @@
        (loop (cdr references))]
       [else (caar references)])))
 
-;; Each form as it is evaluated; a later file replaces this (builtins.ss interns the
-;; cell's string literals, as Steel's compiler keeps one copy of each constant).
-(define (%cell-form form) form)
-
 ;; ---------------------------------------------------------------------------------------------
 ;; Evaluation order. Steel evaluates a call's arguments left to right, then the function; Chez
 ;; in no set order, and the same for a `let`'s bindings and a `letrec`'s. So a form is not
@@ -145,7 +141,7 @@
 
 ;; It runs once every file has loaded, so it holds Chez's procedures as this file sees them (a
 ;; later file binds Steel's under some of their names) and dispatches with `cond` and `eq?`
-;; (`case` expands to a call of the `memv` a later file rebinds).
+;; (Chez's `case` expands to a call of `member`, which a later file rebinds behind Steel's checks).
 (define %in-order
   (let ([pair? pair?] [symbol? symbol?] [null? null?] [not not] [eq? eq?] [car car] [cdr cdr]
         [cadr cadr] [cddr cddr] [caar caar] [cadar cadar] [caddr caddr] [cons cons]
@@ -246,7 +242,7 @@
                 (string-append "V" (%join (%chez-map (lambda (value) (%print value 'write)) last)
                                           "\n"))))
           (loop (cdr forms)
-                (%form-results last (lambda () (%ordered-eval (%cell-form (car forms))))))))))
+                (%form-results last (lambda () (%ordered-eval (car forms)))))))))
 
 ;; The values a cell (or `eval-string`) answers once `thunk`, its next form, has run, given
 ;; `last`, the values it answered before (a list, empty for none): the form's values, unless

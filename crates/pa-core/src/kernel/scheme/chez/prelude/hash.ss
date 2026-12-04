@@ -61,7 +61,8 @@
   %hash-seq)
 
 ;; ---------------------------------------------------------------------------------------------
-;; Steel's equality and a hash that agrees with it.
+;; Equality and a hash that agrees with it: Chez's `equal?`, extended to the kernel's own records
+;; (the hash map and set, `%struct`) and the registered views (`%equal-extend!`).
 
 (define %equal-extensions '())
 
@@ -74,7 +75,6 @@
 
 (define (%steel-equal? a b)
   (cond
-    [(and (flonum? a) (flonum? b)) (= a b)]
     [(eq? a b) #t]
     [(and (pair? a) (pair? b))
      (let loop ([a a] [b b])
@@ -119,7 +119,7 @@
   (cond
     [(symbol? value) (bitwise-and (symbol-hash value) %hash-mask)]
     [(string? value) (bitwise-and (string-hash value) %hash-mask)]
-    ;; 0.0 and -0.0 are equal.
+    ;; 0.0 and -0.0 hash alike (they are not `equal?`, which a hash allows).
     [(flonum? value) (%hash-mix 7 (equal-hash (if (= value 0.0) 0.0 value)))]
     [(pair? value)
      (let loop ([value value] [h 17])

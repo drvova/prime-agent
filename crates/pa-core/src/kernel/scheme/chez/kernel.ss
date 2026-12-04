@@ -152,4 +152,4 @@
                         last
                         (lambda ()
                           (%ordered-eval
-                            (%cell-form (%chez-read (%chez-open-input-string (car forms))))))))))))))
+                            (%chez-read (%chez-open-input-string (car forms)))))))))))))

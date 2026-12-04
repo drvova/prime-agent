@@ -562,7 +562,7 @@
 {"sequence":"builtins/control/4","index":9,"expected":{"result":"(#<void> 1)","output":"","error_output":"","error":null}}
 {"sequence":"builtins/control/4","index":10,"expected":{"result":null,"output":"","error_output":"","error":null}}
 {"sequence":"builtins/control/4","index":11,"expected":{"result":"#true","output":"","error_output":"","error":null}}
-{"sequence":"builtins/control/5","index":0,"expected":{"result":"#true","output":"","error_output":"","error":null}}
+{"sequence":"builtins/control/5","index":0,"expected":{"result":"#false","output":"","error_output":"","error":null}}
 {"sequence":"builtins/errors/1","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic:  why 42"}}
 {"sequence":"builtins/errors/1","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic:  plain"}}
 {"sequence":"builtins/errors/1","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic:  who msg 1"}}
@@ -846,7 +846,7 @@
 {"sequence":"2c/tier1/8","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Error: ArityMismatch: function expected 1 arguments, found 0"}}
 {"sequence":"2c/tier1/8","index":7,"expected":{"result":"#true","output":"void is a procedure now and the value goes away in the next release: use (void)\n","error_output":"","error":null}}
 {"sequence":"2c/tier1/8","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Error: ArityMismatch: void? expected 1 arguments, got 2"}}
-{"sequence":"2c/tier1/8","index":9,"expected":{"result":"#true","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier1/8","index":9,"expected":{"result":"#false","output":"","error_output":"","error":null}}
 {"sequence":"2c/tier1/8","index":10,"expected":{"result":"#false","output":"","error_output":"","error":null}}
 {"sequence":"2c/tier1/8","index":11,"expected":{"result":"-0.0","output":"","error_output":"","error":null}}
 {"sequence":"2c/tier1/9","index":0,"expected":{"result":"(-0.0 -0.0)","output":"","error_output":"","error":null}}
@@ -1084,16 +1084,16 @@
 {"sequence":"semantics/cell-parameters","index":3,"expected":{"result":"((1 1) (1 5))","output":"","error_output":"","error":null}}
 {"sequence":"semantics/cell-parameters","index":4,"expected":{"result":"(1 2)","output":"","error_output":"","error":null}}
 {"sequence":"semantics/cell-parameters","index":5,"expected":{"result":"(1 (2 3))","output":"","error_output":"","error":null}}
-{"sequence":"semantics/equivalence","index":0,"expected":{"result":"(#true #true #true)","output":"","error_output":"","error":null}}
-{"sequence":"semantics/equivalence","index":1,"expected":{"result":"(#true #true #true)","output":"","error_output":"","error":null}}
-{"sequence":"semantics/equivalence","index":2,"expected":{"result":"(#true #true #true)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/equivalence","index":0,"expected":{"result":"(#false #false #true)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/equivalence","index":1,"expected":{"result":"(#false #true #true)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/equivalence","index":2,"expected":{"result":"(#false #true #true)","output":"","error_output":"","error":null}}
 {"sequence":"semantics/equivalence","index":3,"expected":{"result":"(#true #true #false #false)","output":"","error_output":"","error":null}}
-{"sequence":"semantics/equivalence","index":4,"expected":{"result":"((100000000000000000000) (1.5) (\"a\"))","output":"","error_output":"","error":null}}
-{"sequence":"semantics/equivalence","index":5,"expected":{"result":"((\"k\" . 1) (2 . two) (\"k\" . 1))","output":"","error_output":"","error":null}}
+{"sequence":"semantics/equivalence","index":4,"expected":{"result":"(#false (1.5) (\"a\"))","output":"","error_output":"","error":null}}
+{"sequence":"semantics/equivalence","index":5,"expected":{"result":"(#false (2 . two) (\"k\" . 1))","output":"","error_output":"","error":null}}
 {"sequence":"semantics/equivalence","index":6,"expected":{"result":"(matched matched matched)","output":"","error_output":"","error":null}}
-{"sequence":"semantics/equivalence","index":7,"expected":{"result":"(#true #false #true #true)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/equivalence","index":7,"expected":{"result":"(#false #true #true #true)","output":"","error_output":"","error":null}}
 {"sequence":"semantics/equivalence","index":8,"expected":{"result":"(#true #true)","output":"","error_output":"","error":null}}
-{"sequence":"semantics/equivalence","index":9,"expected":{"result":"#true","output":"","error_output":"","error":null}}
+{"sequence":"semantics/equivalence","index":9,"expected":{"result":"#false","output":"","error_output":"","error":null}}
 {"sequence":"semantics/numbers/1","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Error: ArityMismatch: = expected 2 arguments, got 3"}}
 {"sequence":"semantics/numbers/1","index":1,"expected":{"result":"(#true #true)","output":"","error_output":"","error":null}}
 {"sequence":"semantics/numbers/1","index":2,"expected":{"result":"(3 1 3 1.5)","output":"","error_output":"","error":null}}

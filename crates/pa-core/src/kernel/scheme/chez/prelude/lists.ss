@@ -187,7 +187,7 @@
   (%builtin got "memq" (value lst)
     (%check-list "memq" lst)
     (let loop ([lst lst])
-      (cond [(null? lst) #f] [(%eq? value (car lst)) lst] [else (loop (cdr lst))]))))
+      (cond [(null? lst) #f] [(%chez-eq? value (car lst)) lst] [else (loop (cdr lst))]))))
 
 (define list-contains
   (%builtin got "list-contains" (value lst)
@@ -286,7 +286,7 @@
   (cond [(null? lst) #f] [(equal? (car (car lst)) obj) (car lst)] [else (assoc obj (cdr lst))]))
 
 (define (assq obj lst)
-  (cond [(null? lst) #f] [(%eq? (car (car lst)) obj) (car lst)] [else (assq obj (cdr lst))]))
+  (cond [(null? lst) #f] [(%chez-eq? (car (car lst)) obj) (car lst)] [else (assq obj (cdr lst))]))
 
 (define (assv obj lst)
   (cond [(null? lst) #f] [(eqv? (car (car lst)) obj) (car lst)] [else (assv obj (cdr lst))]))
