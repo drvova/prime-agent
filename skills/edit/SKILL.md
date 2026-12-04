@@ -27,7 +27,7 @@ retyped and a stale file is rejected instead of corrupted:
 ```scheme
 (define view (fs-read "pkg/file.py"))
 (displayln (hash-ref view 'text))
-(fs-edit "pkg/file.py" (hash 'replace 12 'text "new line") #:view view)
+(fs-edit "pkg/file.py" (hash 'replace 12 'text "new line") view: view)
 ```
 
 `(api-help "fs-edit")` prints the reference of both.

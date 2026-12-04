@@ -699,7 +699,7 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
         }),
     ));
     super::decision::register_decide_handler(&mut handlers, &decision_host);
-    // `image.describe`: `attach-image #:ask` and the text-only session's image description, one
+    // `image.describe`: `attach-image ask:` and the text-only session's image description, one
     // standalone call billed to the session; the asker binds once the agent exists.
     let image_ask_host = std::sync::Arc::new(super::image_ask::ImageAskHost::default());
     super::image_ask::register_image_ask_handler(&mut handlers, &image_ask_host);
@@ -912,7 +912,7 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
         }),
     );
     // `git_guard.fact`: destructive git commands refused or run under
-    // `#:allow-destructive` (telemetry counts).
+    // `allow-destructive:` (telemetry counts).
     crate::kernel::git_guard_runs::register_git_guard_handler(
         &mut handlers,
         config.telemetry.is_some().then(|| {

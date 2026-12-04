@@ -126,7 +126,7 @@ async fn a_prompt_queued_behind_a_turn_streams_the_old_queue_view_through_its_ph
     let cwd = bed.dir.path().join("work");
     std::fs::create_dir_all(&cwd).unwrap();
     let _daemon = bed.runtime_daemon(&json!({ "responses": [
-        cell("Sleeping.", "(bash \"sleep 2\" #:wait-ms #f)\n(displayln \"slept\")"),
+        cell("Sleeping.", "(bash \"sleep 2\" wait-ms: #f)\n(displayln \"slept\")"),
         "slept",
         "the queued reply",
     ]}));
@@ -197,7 +197,7 @@ async fn a_steer_the_running_turn_takes_is_listed_until_its_row_settles() {
     std::fs::create_dir_all(&cwd).unwrap();
     let _daemon = bed.runtime_daemon(&json!({ "responses": [
         cell("First.", "(displayln \"one\")"),
-        cell("Sleeping.", "(bash \"sleep 2\" #:wait-ms #f)\n(displayln \"slept\")"),
+        cell("Sleeping.", "(bash \"sleep 2\" wait-ms: #f)\n(displayln \"slept\")"),
         "the steered reply",
     ]}));
     let mut session = Attached::open(&bed, &cwd).await;

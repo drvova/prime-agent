@@ -1,20 +1,20 @@
 //! The job verbs: one set of functions for every kind of background work a
 //! cell holds a handle to.
 //!
-//! - `(job-status handle #:kind #:tail)`: where it stands, without
+//! - `(job-status handle kind: tail:)`: where it stands, without
 //!   waiting.
-//! - `(job-wait handle [seconds] #:kind)`: wait for it, for a bounded time;
-//!   `(job-wait #:kind "message" #:timeout-ms #:sender #:sender-role)` waits
+//! - `(job-wait handle [seconds] kind:)`: wait for it, for a bounded time;
+//!   `(job-wait kind: "message" timeout-ms: sender: sender-role:)` waits
 //!   for a family member's direct message instead.
-//! - `(job-cancel handle #:kind #:signal #:grace-ms #:delete #:force)`: stop
+//! - `(job-cancel handle kind: signal: grace-ms: delete: force:)`: stop
 //!   it.
-//! - `(job-list [target] #:kind #:persistent #:children #:recent #:limit
-//!   #:max-chars)`: the jobs there are, or the family roster.
+//! - `(job-list [target] kind: persistent: children: recent: limit:
+//!   max-chars:)`: the jobs there are, or the family roster.
 //!
 //! A handle is a background cell's id or state, a `bash` job's id, result or
 //! snapshot, a direct child's name, id, spawn handle or row (a list of them
 //! for a joint wait), a rizin session's id or
-//! hash, or a worktree's row (its name with `#:kind "worktree"`). Each verb
+//! hash, or a worktree's row (its name with `kind: "worktree"`). Each verb
 //! routes to the operation its kind already had (`%cell`, the `bash-*`
 //! natives, the `rlm.*` host requests, `%rz-call`,
 //! `%worktree-call`, the `agent_observe.*` requests), which keep their own

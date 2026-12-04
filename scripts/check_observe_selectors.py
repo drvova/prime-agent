@@ -34,23 +34,23 @@ class ObserveClient(Wire2Client):
 
 
 PRINT = '(displayln (string-append "OBSERVE_SELECTORS_PARITY=" (value->jsexpr-string %s)))\n'
-CHILDREN = "(hash 'children (job-list #:kind \"agents\" #:children #t))"
+CHILDREN = "(hash 'children (job-list kind: \"agents\" children: #t))"
 
 
 def cell(selectors):
-    """One cell: the roster, then the agents `job-list` and its `#:recent` per selector."""
+    """One cell: the roster, then the agents `job-list` and its `recent:` per selector."""
     pairs = ' '.join("(list %s %s)" % (json.dumps(label), json.dumps(target))
                      for label, target in selectors.items())
     return """(define (observed read)
   (with-handler (lambda (e) (hash 'error (to-string e))) (hash 'value (read))))
 (define (selector-row target)
-  (hash 'get (observed (lambda () (hash 'agent (job-list target #:kind "agents"))))
-        'recent (observed (lambda () (job-list target #:kind "agents" #:recent #t #:limit 8 #:max-chars 800)))))
+  (hash 'get (observed (lambda () (hash 'agent (job-list target kind: "agents"))))
+        'recent (observed (lambda () (job-list target kind: "agents" recent: #t limit: 8 max-chars: 800)))))
 (define selector-rows
   (foldl (lambda (pair rows) (hash-insert rows (string->symbol (car pair)) (selector-row (cadr pair))))
          (hash)
          (list """ + pairs + """)))
-""" + PRINT % "(hash 'roster (job-list #:kind \"agents\") 'selectors selector-rows)"
+""" + PRINT % "(hash 'roster (job-list kind: \"agents\") 'selectors selector-rows)"
 
 
 class Provider(http.server.ThreadingHTTPServer):
@@ -299,8 +299,8 @@ def run_case(binary, root, observation):
         # Parentless roots are siblings in both products. An actual child of
         # that sibling is outside this root's nuclear family (nephew/niece).
         provider.phase = 'foreign_spawn_setup'
-        provider.code = ('(rlm-spawn "OBSERVE_TASK_FOREIGN" #:name "observe-foreign-child" '
-                         '#:model "fixture/observe-fixture")\n' + PRINT % CHILDREN)
+        provider.code = ('(rlm-spawn "OBSERVE_TASK_FOREIGN" name: "observe-foreign-child" '
+                         'model: "fixture/observe-fixture")\n' + PRINT % CHILDREN)
         client.call('prompt_and_wait', timeout_seconds=90, activeSessionId=other_parent['active'],
                     message='Spawn an actual child in the other parent family.')
         foreign_setup = current_probe(provider.requests['foreign_spawn_setup'], 'foreign_spawn_setup')
@@ -320,15 +320,15 @@ def run_case(binary, root, observation):
         foreign = {'active': foreign_row['active_session_id'], 'durable': foreign_row['session_id'], 'raw': foreign_row}
         created['observe-foreign-child'] = foreign
         provider.phase = 'foreign_topology'
-        provider.code = PRINT % "(hash 'agent (job-list \"observe-foreign-child\" #:kind \"agents\"))"
+        provider.code = PRINT % "(hash 'agent (job-list \"observe-foreign-child\" kind: \"agents\"))"
         client.call('prompt_and_wait', timeout_seconds=90, activeSessionId=other_parent['active'],
                     message='Observe the actual foreign child parent edges.')
         foreign_agent = current_probe(provider.requests['foreign_topology'], 'foreign_topology')['agent']
         observation['foreign_agent'] = foreign_agent
         validate_foreign_agent(foreign_agent, foreign, other_parent, parent)
         provider.phase = 'spawn_setup'
-        provider.code = ('(rlm-spawn "OBSERVE_TASK_A" #:name "observe-child-a" #:model "fixture/observe-fixture")\n'
-                         '(rlm-spawn "OBSERVE_TASK_B" #:name "observe-child-b" #:model "fixture/observe-fixture")\n'
+        provider.code = ('(rlm-spawn "OBSERVE_TASK_A" name: "observe-child-a" model: "fixture/observe-fixture")\n'
+                         '(rlm-spawn "OBSERVE_TASK_B" name: "observe-child-b" model: "fixture/observe-fixture")\n'
                          + PRINT % CHILDREN)
         client.call('prompt_and_wait', timeout_seconds=90, activeSessionId=parent['active'], message='Run actual resident selector spawn setup.')
         setup = current_probe(provider.requests['spawn_setup'], 'spawn_setup')

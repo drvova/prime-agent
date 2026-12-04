@@ -40,7 +40,7 @@ fn responses() -> Value {
     json!([
         cell(
             "Starting it.",
-            "(begin (bash \"echo started; /bin/sleep 600\" #:background #t) 'ok)"
+            "(begin (bash \"echo started; /bin/sleep 600\" background: #t) 'ok)"
         ),
         "started it",
     ])

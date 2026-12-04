@@ -36,7 +36,7 @@ use pa_chez::{Activation, CancelToken, CellOutcome, HostFunction, StepBudget};
 use serde_json::Value;
 
 use super::spares::Spares;
-use super::{translate, written_bytes, ChezCell, ChezSession, Untranslatable};
+use super::{translate, written_bytes, ChezCell, ChezSession, Dialect, Untranslatable};
 use crate::kernel::scheme::contracts;
 use crate::kernel::scheme::engine::{
     Arguments, Arity, Interrupter, KernelEngine, OutputSink, PrimitiveCall, Reply, Shape, Step,
@@ -253,6 +253,7 @@ impl ChezEngine {
         &mut self,
         source: &str,
         runner: &str,
+        dialect: Dialect,
         steps: &StepBudget,
     ) -> Result<(ChezCell, Vec<String>), String> {
         let activation = Activation::enter().map_err(|error| error.to_string())?;
@@ -262,7 +263,7 @@ impl ChezEngine {
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
         self.session
-            .run_as(&activation, source, &token, steps, runner)
+            .run_as(&activation, source, &token, steps, runner, dialect)
             .map_err(|reason| match reason {
                 Untranslatable::TooDeep => crate::kernel::scheme::limits::source_refusal(source)
                     .unwrap_or_else(|| {
@@ -322,7 +323,7 @@ impl ChezEngine {
             Place::Kernel => "%cell-run",
             Place::Cells => "%cells-run",
         };
-        let (ran, defines) = self.run(source, runner, &StepBudget::unlimited())?;
+        let (ran, defines) = self.run(source, runner, Dialect::Kernel, &StepBudget::unlimited())?;
         if let Some(error) = ran.error {
             return Err(error);
         }
@@ -537,7 +538,7 @@ impl KernelEngine for ChezEngine {
 
     fn run_cell(&mut self, code: &str) -> Result<Option<String>, String> {
         let steps = self.steps.clone();
-        let (ran, _) = self.run(code, "%kernel-cell-run", &steps)?;
+        let (ran, _) = self.run(code, "%kernel-cell-run", Dialect::Cell, &steps)?;
         // What reached the sandbox's own ports instead of the cell's.
         if let Some(sink) = &self.sink {
             for (stream, text) in [
@@ -571,7 +572,7 @@ fn translate_source(arguments: &Arguments) -> Result<Reply, String> {
     if let Some(refusal) = crate::kernel::scheme::limits::source_refusal(source) {
         return refused("Generic", refusal);
     }
-    match super::translate::translate(source) {
+    match super::translate::translate(source, Dialect::Cell) {
         Ok(translated) => Ok(Reply::Data(
             serde_json::json!({
                 "forms": translated.forms,
@@ -1126,7 +1127,7 @@ mod tests {
                     // A session value, behind its contract.
                     "(session-info \"cwd\")",
                     // A contract's refusal: the kernel's own primitive.
-                    "(fs-read \"a.txt\" #:nope 1)",
+                    "(fs-read \"a.txt\" nope: 1)",
                     // A primitive's body, behind the call policy.
                     "(fs-read \"a.txt\")",
                     // A kernel source of pure Scheme (miniKanren).

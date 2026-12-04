@@ -1,9 +1,9 @@
 //! Call contracts: every kernel function refuses a call it does not declare,
 //! before the function runs, with an error the model repairs from in one step.
 //!
-//! The dialect binds `#:keyword` arguments by counting them, as Steel did: a
+//! The dialect binds keyword arguments (`name:`) by counting them, as Steel did: a
 //! call may pass any keyword as long as it passes no more than the function
-//! declares, so a misspelt option (`#:timout-ms`) binds nothing, the declared
+//! declares, so a misspelt option (`timout-ms:`) binds nothing, the declared
 //! one keeps its default, and the call runs as if the option were absent. It
 //! also takes the first of a repeated keyword, and answers a keyword with no
 //! value with an arity error that names neither.
@@ -11,7 +11,7 @@
 //! `KernelEngine::load` is how the kernel's Scheme sources (and skills'
 //! sources) reach the engine: it runs the source, then reads the same text
 //! as Steel's parser read it ([`super::reader`], [`contracts_of`]) and puts
-//! each public `(define (name ...) ...)` behind a check built from its own
+//! each public `(define/kw (name ...) ...)` or `(define (name ...) ...)` behind a check built from its own
 //! parameter list. The accepted keywords are therefore the ones the
 //! definition binds; no second list exists to drift from it. A refused call
 //! reaches neither the function's defaults nor its body:
@@ -46,7 +46,7 @@ use serde_json::json;
 use crate::kernel::call_refusals::CallRefusal;
 use crate::kernel::shared::{HostHandlerFn, HostRequestHandlers, HostRequestPayload};
 
-use super::reader::{self, Datum, DatumKind, ReadAs, ReadError, SyntaxWord};
+use super::reader::{self, spelled, Datum, DatumKind, ReadAs, ReadError, SyntaxWord};
 
 #[cfg(test)]
 mod tests;
@@ -54,7 +54,8 @@ mod tests;
 /// How a refused name is written back to the model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Spelling {
-    /// A keyword argument, `#:name` (the name carries its `#:`).
+    /// A keyword argument, written `name:` (the name, as the kernel holds
+    /// it, carries a `#:`).
     Keyword,
     /// A key of an options hash, `'name`.
     HashKey,
@@ -84,7 +85,7 @@ pub(super) fn undeclared(
     accepted: &[&str],
 ) -> Undeclared {
     let (noun, written): (&str, fn(&str) -> String) = match spelling {
-        Spelling::Keyword => ("option", str::to_string),
+        Spelling::Keyword => ("option", spelled),
         Spelling::HashKey => ("option", |name| format!("'{name}")),
         Spelling::ToolArgument => ("argument", |name| format!("{name:?}")),
     };
@@ -215,9 +216,10 @@ pub(super) fn refusal(call: &Call<'_>) -> Option<(CallRefusal, String)> {
         } else if seen.contains(&option) {
             Some((
                 CallRefusal::RepeatedOption,
-                format!("option {option} is given twice: pass it once"),
+                format!("option {} is given twice: pass it once", spelled(option)),
             ))
         } else if value.is_none() {
+            let option = spelled(option);
             Some((
                 CallRefusal::OptionWithoutValue,
                 format!("option {option} has no value: write {option} followed by its value"),
@@ -272,7 +274,7 @@ pub(super) struct Contract {
     pub(super) required: isize,
     pub(super) optional: isize,
     pub(super) variadic: bool,
-    /// The call form: `(name required [optional] #:keyword . rest)`.
+    /// The call form: `(name required [optional] keyword: . rest)`.
     pub(super) usage: String,
 }
 
@@ -289,14 +291,16 @@ static DECLARED: LazyLock<Mutex<HashMap<String, Arc<Vec<Contract>>>>> =
 /// by name, the last definition of a name winning (it is the one the engine
 /// holds).
 ///
-/// A definition is a form Steel's parser reads as one: `(define (name
-/// parameter ...) body ...)` or `(define name (lambda (parameter ...)
-/// body ...))`, in any spelling of `define` and `lambda`, read as code
-/// ([`ReadAs::Code`]) and not wrapped by a `;;@doc` comment. A form Steel
-/// could not lower (which the engine has refused already) declares nothing.
+/// A definition is `(define/kw (name parameter ...) body ...)`, or a form
+/// Steel's parser reads as one: `(define (name parameter ...) body ...)` or
+/// `(define name (lambda (parameter ...) body ...))`, in any spelling of
+/// `define` and `lambda`, read as code ([`ReadAs::Code`]) and not wrapped
+/// by a `;;@doc` comment. A keyword parameter is `name:` (or, for one
+/// release, `#:name`). A form Steel could not lower (which the engine has
+/// refused already) declares nothing.
 fn declared(source: &str) -> Result<Vec<Contract>, ReadError> {
     let mut contracts: BTreeMap<String, Contract> = BTreeMap::new();
-    for form in reader::read(source)? {
+    for form in reader::read_code(source)?.forms {
         let DatumKind::List {
             items,
             tail: None,
@@ -308,7 +312,7 @@ fn declared(source: &str) -> Result<Vec<Contract>, ReadError> {
         let (Some(head), Some(target)) = (items.first(), items.get(1)) else {
             continue;
         };
-        if !names(head, &[SyntaxWord::Define], &["define"]) {
+        if !names(head, &[SyntaxWord::Define], &["define", "define/kw"]) {
             continue;
         }
         let (name, parameters, rest) = match &target.kind {
@@ -402,7 +406,7 @@ fn declared(source: &str) -> Result<Vec<Contract>, ReadError> {
                 // The keyword's binding and default follow it.
                 parameters.next();
                 contract.keywords.push(keyword.clone());
-                let _ = write!(contract.usage, " {keyword}");
+                let _ = write!(contract.usage, " {}", spelled(keyword));
             } else if rest && parameters.peek().is_none() {
                 contract.variadic = true;
                 let _ = write!(contract.usage, " . {parameter}");

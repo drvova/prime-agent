@@ -27,7 +27,7 @@ two steps; don't ask them to set environment variables.
 (displayln (hash-ref found 'text))
 
 ;; Options are keywords: results, recency, one provider, seconds per request.
-(web-search "tokio select cancel safety" #:num-results 8 #:recency "year")
+(web-search "tokio select cancel safety" num-results: 8 recency: "year")
 
 ;; Read a result as markdown.
 (displayln (hash-ref (web-read (car (hash-ref found 'sources))) 'text))

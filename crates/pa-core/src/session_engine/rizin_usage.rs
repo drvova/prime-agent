@@ -15,11 +15,11 @@ use crate::kernel::shared::{host_handler, HostRequestHandlers};
 pub(crate) enum RizinFact {
     /// `rz-open` without the debugger.
     Open,
-    /// `rz-open` with `#:debug #t`.
+    /// `rz-open` with `debug: #t`.
     DebugOpen,
     /// `rz-cmd` that got its reply.
     Command,
-    /// `rz-cmd #:json #t` that got its reply.
+    /// `rz-cmd json: #t` that got its reply.
     JsonCommand,
     /// A command interrupted by its time limit or its cell's stop.
     Interrupted,

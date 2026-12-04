@@ -3,20 +3,20 @@
 //! this process: each open session is a `rizin` child that reads commands
 //! from a pipe, so a crash inside rizin ends that one child.
 //!
-//! - `(rz-open target #:write #:debug #:args #:arch #:bits #:base #:raw
-//!   #:analyze #:stdin #:flags #:timeout-ms)` starts a rizin on a file, a
+//! - `(rz-open target write: debug: args: arch: bits: base: raw:
+//!   analyze: stdin: flags: timeout-ms:)` starts a rizin on a file, a
 //!   URI or a pid and returns the session: `'session`, `'target`, `'pid`,
 //!   `'version`, `'debug`, `'write`, `'alive`, `'reason`, `'output`.
-//! - `(rz-cmd session command #:json #:timeout-ms)` runs one command line
-//!   and returns what it printed, errors included; with `#:json #t` it runs
+//! - `(rz-cmd session command json: timeout-ms:)` runs one command line
+//!   and returns what it printed, errors included; with `json: #t` it runs
 //!   a command's JSON form and returns the parsed value, with rizin's own
 //!   keys.
-//! - `(job-list #:kind "rz")` lists the kernel's sessions, dead ones
+//! - `(job-list kind: "rz")` lists the kernel's sessions, dead ones
 //!   included, and `(job-status session)` gives one (`jobs/api.scm`).
 //! - `(job-cancel session)` kills a session's rizin and forgets it.
 //!
 //! A command blocks its cell. It ends with rizin's reply, with its
-//! `#:timeout-ms`, or with the cell: on the last two rizin is interrupted
+//! `timeout-ms:`, or with the cell: on the last two rizin is interrupted
 //! (SIGINT to its process group, as Ctrl-C would) and stays usable, and a
 //! rizin that does not end the command within two seconds is killed, after
 //! which the session reports itself dead with the reason. A reply is read

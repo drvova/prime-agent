@@ -166,8 +166,8 @@ impl HostAccess {
 const HOST_DETAILS: &str = "`(api-help \"shell\")` has the details.";
 const HOST_ELEVATED_ADMINISTRATOR: &str = "This session runs elevated, as Administrator: every command has administrator rights with no consent prompt, so a mistake reaches the whole machine. Use those rights only for what the task needs.";
 const HOST_ELEVATED_ROOT: &str = "This session runs as root: every command has root rights with no `sudo`, so a mistake reaches the whole machine, and files it creates belong to root. Use those rights only for what the task needs.";
-const HOST_STANDARD_UAC: &str = "This session runs with the user's own rights, not elevated. A step that needs administrator rights runs with `(bash command #:elevated #t)`: Windows asks the user to approve it in a UAC prompt first, and its output and exit code come back as any command's.";
-const HOST_STANDARD_SUDO: &str = "This session runs with the user's own rights, not as root. A step that needs root runs with `(bash command #:elevated #t)`: the system asks the user for their password in a dialog of its own first (the password never passes through you), and its output and exit code come back as any command's.";
+const HOST_STANDARD_UAC: &str = "This session runs with the user's own rights, not elevated. A step that needs administrator rights runs with `(bash command elevated: #t)`: Windows asks the user to approve it in a UAC prompt first, and its output and exit code come back as any command's.";
+const HOST_STANDARD_SUDO: &str = "This session runs with the user's own rights, not as root. A step that needs root runs with `(bash command elevated: #t)`: the system asks the user for their password in a dialog of its own first (the password never passes through you), and its output and exit code come back as any command's.";
 const HOST_FALLBACK: &str = "If the user declines, or no prompt can be shown here, the result says so (`elevation declined:` or `elevation unavailable:`): then give the user the exact command to run themselves.";
 
 /// Build the system prompt (assembled text only).
@@ -365,7 +365,7 @@ fn environment_section(options: &BuildSystemPromptOptions) -> String {
 const IMAGE_INPUT_SEEN: &str = "Image input: this model can see images; to look at an image file (a screenshot, diagram, chart, or photo), call `(attach-image path)`: reading its bytes with `fs-read` or `bash` does not show it to you.";
 /// The environment line of a session whose model is text-only.
 const IMAGE_INPUT_UNSEEN: &str =
-    "Image input: this model cannot see images; `(attach-image path)` returns a text description of an image from the `imageModel` setting's model, and `#:ask question` its answer about it, when that setting is set, and raises otherwise.";
+    "Image input: this model cannot see images; `(attach-image path)` returns a text description of an image from the `imageModel` setting's model, and `ask: question` its answer about it, when that setting is set, and raises otherwise.";
 
 /// `prompt` with its environment image-input line stating `vision_capable`:
 /// a model switch changes what the session model can see, and
@@ -403,11 +403,11 @@ fn session_role_section(options: &BuildSystemPromptOptions, has_kernel: bool) ->
     }
     if has_kernel {
         lines.push(
-            "`(bash cmd)` waits up to 10 seconds and returns the moment the command finishes. For a command you expect to take longer (a build or test suite), ask for a longer wait up front: `(bash cmd #:wait-ms 120000)` (up to 600000). If the command is still running when the wait runs out, it returns a snapshot: `running` is `#t`, `exit-code` is `#f`, `output` is the newest output, `duration-ms` is the elapsed time, and `job` is the id `job-wait`, `job-status`, and `job-cancel` take. A completed result has `running` `#f` and an integer `exit-code`. The command keeps running after a snapshot; end the turn and collect the final result on the `[bash-done]` notification."
+            "`(bash cmd)` waits up to 10 seconds and returns the moment the command finishes. For a command you expect to take longer (a build or test suite), ask for a longer wait up front: `(bash cmd wait-ms: 120000)` (up to 600000). If the command is still running when the wait runs out, it returns a snapshot: `running` is `#t`, `exit-code` is `#f`, `output` is the newest output, `duration-ms` is the elapsed time, and `job` is the id `job-wait`, `job-status`, and `job-cancel` take. A completed result has `running` `#f` and an integer `exit-code`. The command keeps running after a snapshot; end the turn and collect the final result on the `[bash-done]` notification."
                 .to_string(),
         );
         lines.push(if options.daemonless {
-            "A cell still running when its `timeout` passes is interrupted: do not run long blocking work in a cell; start a long command with `(bash cmd #:background #t)` and check on it in later cells."
+            "A cell still running when its `timeout` passes is interrupted: do not run long blocking work in a cell; start a long command with `(bash cmd background: #t)` and check on it in later cells."
                 .to_string()
         } else {
             "A cell still running when its `timeout` passes continues in the background instead of being stopped, and keeps the engine: no other cell runs until it ends. Do not wait on it: end your turn or do work that needs no `eval`, and its `[cell-done]` notice brings the result."
@@ -429,12 +429,12 @@ fn session_role_section(options: &BuildSystemPromptOptions, has_kernel: bool) ->
         ));
         if has_kernel {
             lines.push(
-                "When a task calls for an answer, reply explicitly with `(agent-send message #:to \"parent\")`. Not every message or task needs a reply; continue cleanup after sending and go idle normally.".to_string(),
+                "When a task calls for an answer, reply explicitly with `(agent-send message to: \"parent\")`. Not every message or task needs a reply; continue cleanup after sending and go idle normally.".to_string(),
             );
         }
         if has_kernel {
             lines.push(
-                "For long-running work, report brief progress with `(agent-send \"...\" #:to \"parent\" #:progress #t)` (at most 512 characters, throttled to about one note per 10 seconds); the parent sees notes without needing a reply.".to_string(),
+                "For long-running work, report brief progress with `(agent-send \"...\" to: \"parent\" progress: #t)` (at most 512 characters, throttled to about one note per 10 seconds); the parent sees notes without needing a reply.".to_string(),
             );
         }
     }
@@ -497,7 +497,7 @@ fn format_generic_mcp_guidance(servers: &[String], functions: &[String]) -> Stri
     }
     if !functions.is_empty() {
         lines.push(
-            "These servers' tools are kernel functions, called with the tool's arguments as keywords: `(server/tool #:argument value ...)`; `(mcp-list \"server\")` gives a tool's schema, and a server mounted or changed later is announced by an `[mcp]` line in the cell's output.".to_string(),
+            "These servers' tools are kernel functions, called with the tool's arguments as keywords: `(server/tool argument: value ...)`; `(mcp-list \"server\")` gives a tool's schema, and a server mounted or changed later is announced by an `[mcp]` line in the cell's output.".to_string(),
         );
         lines.extend(functions.iter().map(|line| format!("- {line}")));
     }
@@ -593,7 +593,7 @@ mod tests {
             ],
             [
                 Some(format!(
-                    "{opening}Machine: the user's own computer (Windows), not a sandbox or container: what a command does, it does to their real system. This session runs with the user's own rights, not elevated. A step that needs administrator rights runs with `(bash command #:elevated #t)`: Windows asks the user to approve it in a UAC prompt first, and its output and exit code come back as any command's. If the user declines, or no prompt can be shown here, the result says so (`elevation declined:` or `elevation unavailable:`): then give the user the exact command to run themselves. `(api-help \"shell\")` has the details."
+                    "{opening}Machine: the user's own computer (Windows), not a sandbox or container: what a command does, it does to their real system. This session runs with the user's own rights, not elevated. A step that needs administrator rights runs with `(bash command elevated: #t)`: Windows asks the user to approve it in a UAC prompt first, and its output and exit code come back as any command's. If the user declines, or no prompt can be shown here, the result says so (`elevation declined:` or `elevation unavailable:`): then give the user the exact command to run themselves. `(api-help \"shell\")` has the details."
                 )),
                 Some(format!(
                     "{opening}Machine: the user's own computer (Linux), not a sandbox or container: what a command does, it does to their real system. This session runs as root: every command has root rights with no `sudo`, so a mistake reaches the whole machine, and files it creates belong to root. Use those rights only for what the task needs."
@@ -674,7 +674,7 @@ mod tests {
                 "Generic MCP connections are accessed through the `mcp-*` functions of the Scheme kernel, not as top-level native tool namespaces or installed skills.",
                 "Enabled generic MCP servers: `files`, `web`.",
                 "For `web`, first discover its tools with `(mcp-list \"web\")`, then call one with `(mcp-call \"web\" \"<tool>\" arguments)`.",
-                "These servers' tools are kernel functions, called with the tool's arguments as keywords: `(server/tool #:argument value ...)`; `(mcp-list \"server\")` gives a tool's schema, and a server mounted or changed later is announced by an `[mcp]` line in the cell's output.",
+                "These servers' tools are kernel functions, called with the tool's arguments as keywords: `(server/tool argument: value ...)`; `(mcp-list \"server\")` gives a tool's schema, and a server mounted or changed later is announced by an `[mcp]` line in the cell's output.",
                 "- `files`: files/echo, files/pid",
             ]
             .join("\n")
@@ -770,7 +770,7 @@ mod tests {
                         .to_string()
                 ),
                 Some(
-                    "Web crawls (the user's settings, which only they change): model-driven automation on (web-automate, web-crawl #:automate; each model request is billed to the user's account)."
+                    "Web crawls (the user's settings, which only they change): model-driven automation on (web-automate, web-crawl automate:; each model request is billed to the user's account)."
                         .to_string()
                 ),
                 None,

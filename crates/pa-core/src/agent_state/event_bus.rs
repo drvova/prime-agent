@@ -147,7 +147,7 @@ impl EventBusState {
                         .count()
                         <= 1,
                     "an event source is a timer, a watch or a webhook, not several: give one of \
-                     #:timer, #:watch and #:webhook"
+                     timer:, watch: and webhook:"
                 );
                 let kind = match (&timer, &watch, &webhook) {
                     (Some(_), _, _) => EventSourceKind::Timer,
@@ -258,7 +258,7 @@ impl EventBusState {
                     {
                         bail!(
                             "event source {name:?} is defined already as a {} source; remove it \
-                             (event-define name #:remove #t) before defining it again",
+                             (event-define name remove: #t) before defining it again",
                             existing.kind().as_str()
                         )
                     }
@@ -271,7 +271,7 @@ impl EventBusState {
                     {
                         bail!(
                             "event source {name:?} is defined already as a {} source; remove it \
-                             (event-define name #:remove #t) before defining it again another way",
+                             (event-define name remove: #t) before defining it again another way",
                             existing.kind().as_str()
                         )
                     }

@@ -158,7 +158,7 @@ async fn a_stub_compaction_makes_no_request_and_stores_the_removed_rows() {
             registration.call_count(),
         ),
         (
-            "[compacted without a summary: 1 user prompt, 1 tool call and 0 replies were removed from the context. Their full rows stay in this session's transcript: read them with `(history-read #:start 0 #:limit 20)` (oldest first), or one call's code and result with `(history-read #:tool-call id)` using an id below.]\n\n## Removed turns\n\n- user: Find the failing test\n  - eval call-1: run the suite to see what fails\n\n<user-messages>\nThe user's own messages from the compacted conversation, verbatim, newest first: [1] is the newest. Each still applies unless the user withdrew it later; where two disagree, the newer one (the lower number) wins.\n\n[1]\nFind the failing test\nand fix it\n</user-messages>",
+            "[compacted without a summary: 1 user prompt, 1 tool call and 0 replies were removed from the context. Their full rows stay in this session's transcript: read them with `(history-read start: 0 limit: 20)` (oldest first), or one call's code and result with `(history-read tool-call: id)` using an id below.]\n\n## Removed turns\n\n- user: Find the failing test\n  - eval call-1: run the suite to see what fails\n\n<user-messages>\nThe user's own messages from the compacted conversation, verbatim, newest first: [1] is the newest. Each still applies unless the user withdrew it later; where two disagree, the newer one (the lower number) wins.\n\n[1]\nFind the failing test\nand fix it\n</user-messages>",
             None,
             super::super::compaction::CompactionStrategy::Stub,
             super::super::compaction::CompactionStrategy::Summary,

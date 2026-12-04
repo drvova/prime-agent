@@ -27,7 +27,7 @@ CHILD = 'LEDGER_LIVENESS_CHILD_HOLD'
 NAME = 'ledger-fixture-child'
 BILLING = 'LEDGER_CACHE_BILLING_TURN'
 MARKER = 'LEDGER_LIVENESS_ADMITTED='
-CODE = """(define ledger-handle (rlm-spawn "LEDGER_LIVENESS_CHILD_HOLD" #:name "ledger-fixture-child"))
+CODE = """(define ledger-handle (rlm-spawn "LEDGER_LIVENESS_CHILD_HOLD" name: "ledger-fixture-child"))
 (displayln (string-append "LEDGER_LIVENESS_ADMITTED="
                           (value->jsexpr-string (hash 'child_id (hash-ref ledger-handle 'rlm_child_id)))))"""
 

@@ -1,12 +1,8 @@
 #{%global-define pa-kernel-%global-define}
-#{%optional-arity-error pa-kernel-%optional-arity-error}
-#{%plist-get-kwarg pa-kernel-%plist-get-kwarg}
-#{%plist-get-positional-arg pa-kernel-%plist-get-positional-arg}
-#{%plist-get-positional-arg-list pa-kernel-%plist-get-positional-arg-list}
-#{%plist-try-get pa-kernel-%plist-try-get}
-#{%plist-try-get-positional-arg pa-kernel-%plist-try-get-positional-arg}
-#{%plist-validate-args pa-kernel-%plist-validate-args}
+#{%keyword-notice pa-kernel-%keyword-notice}
+#{%lambda/kw pa-kernel-%lambda/kw}
 #{%set! pa-kernel-%set!}
+#{define/kw pa-kernel-define/kw}
 %memo-table-set!
 %string->render-markdown
 *

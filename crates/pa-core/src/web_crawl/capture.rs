@@ -1,6 +1,6 @@
 //! `web.capture`: one page loaded in a local headless Chrome and saved as a
-//! PNG screenshot or a PDF. The kernel's `(web-read url #:save path
-//! #:format "png"|"pdf" ...)` reaches it.
+//! PNG screenshot or a PDF. The kernel's `(web-read url save: path
+//! format: "png"|"pdf" ...)` reaches it.
 //!
 //! With `marks`, a screenshot also carries a set-of-marks overlay: the
 //! page's visible interactive elements numbered on the PNG, and their

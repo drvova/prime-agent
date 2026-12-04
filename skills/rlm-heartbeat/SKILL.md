@@ -12,25 +12,25 @@ read, replace, pause, resume, or clear that user-level heartbeat.
 Call them from the kernel:
 
 ```scheme
-(event-define "tests" #f #:kind "heartbeat" #:prompt "check test progress" #:timer (hash 'every "5m"))
-(event-define "build" #f #:kind "heartbeat" #:prompt "watch build" #:delivery-mode "follow_up")
-(event-list #:kind "heartbeat")
-(event-define "tests" #f #:kind "heartbeat" #:prompt "check test progress" #:status "pause")
-(event-define "tests" #:kind "heartbeat" #:remove #t)
+(event-define "tests" #f kind: "heartbeat" prompt: "check test progress" timer: (hash 'every "5m"))
+(event-define "build" #f kind: "heartbeat" prompt: "watch build" delivery-mode: "follow_up")
+(event-list kind: "heartbeat")
+(event-define "tests" #f kind: "heartbeat" prompt: "check test progress" status: "pause")
+(event-define "tests" kind: "heartbeat" remove: #t)
 ```
 
 ## API
 
-- `(event-list #:kind "heartbeat" #:include-inactive)` — list this session's
+- `(event-list kind: "heartbeat" include-inactive:)` — list this session's
   internal RLM heartbeats. By default this includes active and paused entries.
-- `(event-define name #f #:kind "heartbeat" #:prompt instruction #:timer
-  #:delivery-mode #:status)` — create the recurring heartbeat `name` for this
+- `(event-define name #f kind: "heartbeat" prompt: instruction timer:
+  delivery-mode: status:)` — create the recurring heartbeat `name` for this
   session, or update the one of that name (by label or id). The default
-  interval is every 5 minutes; `#:timer (hash 'every "10m")` sets another.
+  interval is every 5 minutes; `timer: (hash 'every "10m")` sets another.
   Multiple RLM heartbeats may run at once; their names distinguish them.
-  `#:delivery-mode` is `"steer"` (default) or `"follow_up"`; `#:status` may be
+  `delivery-mode:` is `"steer"` (default) or `"follow_up"`; `status:` may be
   `"pause"` or `"resume"`.
-- `(event-define name #:kind "heartbeat" #:remove #t)` — cancel one RLM
+- `(event-define name kind: "heartbeat" remove: #t)` — cancel one RLM
   heartbeat by name or id.
 
 ## Delivery mode

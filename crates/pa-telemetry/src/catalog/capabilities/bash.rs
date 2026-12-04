@@ -64,7 +64,7 @@ pub(in crate::catalog) const AGENT_BUILTIN_SHELL: EventRule = EventRule {
 /// could be shown) and by the route that asked (UAC, `sudo` with a graphical askpass, `pkexec`,
 /// `sudo -n`, or a session already elevated), and the destructive git commands (`reset --hard`,
 /// `clean -f`, a forced push to the default branch, ...) the `bash` guard refused or ran under
-/// `#:allow-destructive` after saving a snapshot. Counts only: never a command, output, or
+/// `allow-destructive:` after saving a snapshot. Counts only: never a command, output, or
 /// anything the user typed.
 pub(in crate::catalog) const AGENT_ELEVATED_COMMANDS: EventRule = EventRule {
     name: "agent elevated commands",

@@ -1,5 +1,5 @@
 //! The `git_guard.fact` host request: each destructive git command the
-//! kernel's `bash` guard stopped, or let run under `#:allow-destructive`
+//! kernel's `bash` guard stopped, or let run under `allow-destructive:`
 //! after saving a snapshot, so the session can count them (adoption
 //! telemetry). Never the command, a path, a branch, or output. The kernel
 //! sends it without awaiting the reply.
@@ -16,7 +16,7 @@ use crate::kernel::shared::{host_handler, HostRequestHandlers};
 pub(crate) enum GitGuardOutcome {
     /// The `bash` call was refused: nothing of it ran.
     Refused,
-    /// `#:allow-destructive #t`: a snapshot was saved and the command ran.
+    /// `allow-destructive: #t`: a snapshot was saved and the command ran.
     Overridden,
 }
 

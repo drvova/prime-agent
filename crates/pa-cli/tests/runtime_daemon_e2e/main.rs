@@ -92,7 +92,7 @@
 //!   pinned cards' hint: [`mcp_catalog`].
 //! - A session's lease after its daemon was killed or gave it up, and the
 //!   crash count of a revived session's lifetime (phase 10): [`leases`].
-//! - A subagent spawn's gates: its `#:cwd`, the recursion bound and a name
+//! - A subagent spawn's gates: its `cwd:`, the recursion bound and a name
 //!   admitted once (phase 10): [`spawn_gates`].
 //! - A goal rehydrated after its session's rebuild, and a prompt queued
 //!   behind the goal's continuations (phase 10): [`goal_recovery`].

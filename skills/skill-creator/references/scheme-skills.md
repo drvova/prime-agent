@@ -23,7 +23,7 @@ word-count/
 
 ```scheme
 ;; The `top` most frequent words of `text`: a list of (word . count) pairs.
-(define (word-count-run text #:top [top 5])
+(define/kw (word-count-run text top: [top 5])
   (let* ([words (split-whitespace text)]
          [counts (foldl (lambda (word counts)
                           (hash-insert counts word (+ 1 (or (hash-try-get counts word) 0))))
@@ -33,13 +33,14 @@ word-count/
     (take ranked (min top (length ranked)))))
 ```
 
-`SKILL.md` then documents it: "`(word-count-run text #:top)` returns the `#:top` (default 5) most frequent words as `(word . count)` pairs."
+`SKILL.md` then documents it: "`(word-count-run text top:)` returns the `top:` (default 5) most frequent words as `(word . count)` pairs."
 
 ## What the source can use
 
-- Everything a cell can: the kernel API (`bash`, `fs-read`, `web-read`, `mcp-call`, `rlm-spawn`, ...; `(api-help)` prints its reference) and the dialect's standard library. Optional arguments are keywords with defaults, `#:top [top 5]`.
+- Everything a cell can: the kernel API (`bash`, `fs-read`, `web-read`, `mcp-call`, `rlm-spawn`, ...; `(api-help)` prints its reference) and the dialect's standard library.
+- A function with options defines them with `define/kw`, which only a skill's source (and the kernel's own) can use: each option is a keyword written `name:` followed by its binding and default, `top: [top 5]`, and an optional positional argument is `[name default]`. A call passes it as `(word-count-run text top: 3)`, and the kernel refuses an option the definition does not declare before the function runs. A plain `define` is for a function without options.
 - There are no packages to depend on and no `import`. For work that needs another language, ship a script in the skill's `scripts/` directory and run it with `bash`, giving its absolute path.
-- A skill function runs inside the agent's kernel, so it can itself spawn sub-agents with `(rlm-spawn "subtask" #:name "worker")`.
+- A skill function runs inside the agent's kernel, so it can itself spawn sub-agents with `(rlm-spawn "subtask" name: "worker")`.
 - Code runs when the file loads, so keep the top level to definitions: no network, no commands, nothing slow.
 
 ## Verifying

@@ -6,7 +6,7 @@
 
 (define %job-kinds (list "cell" "bash" "child" "rz" "worktree" "agents"))
 
-;; How an error names a kind's job (#f is `job-list` without #:kind).
+;; How an error names a kind's job (#f is `job-list` without kind:).
 (define (%job-noun kind)
   (cond
     [(not kind) "every kind's list"]
@@ -15,19 +15,19 @@
     [(equal? kind "agents") "the agents roster"]
     [else (string-append "a " kind " job")]))
 
-;; The kind of `handle`: #:kind when given; else the hash's own key (a cell's
+;; The kind of `handle`: kind: when given; else the hash's own key (a cell's
 ;; state has 'cell, a bash result or job 'job, a spawn handle or child row
 ;; 'rlm_child_id, a rizin session an integer 'session, a worktree 'repo and
 ;; 'path); a list is children; an integer is a rizin session's id; a bare
 ;; string is looked up as a background cell, then a bash job, and anything
 ;; else is a child's name or id (a
-;; worktree's name says #:kind "worktree", since a child may share it).
+;; worktree's name says kind: "worktree", since a child may share it).
 (define (%job-kind who handle kind)
   (cond
     [kind
      (if (member kind %job-kinds)
          kind
-         (error (string-append who ": #:kind is one of cell, bash, child, rz, worktree,"
+         (error (string-append who ": kind: is one of cell, bash, child, rz, worktree,"
                                " agents, not "
                                (to-string kind))))]
     [(hash? handle)
@@ -68,7 +68,7 @@
 (define (%job-none who kind)
   (%native-raise (string-append who ": " (%job-noun kind)
                         (if (equal? kind "agents")
-                            " is read with (job-list #:kind \"agents\")"
+                            " is read with (job-list kind: \"agents\")"
                             " has nothing to wait for"))))
 
 ;; A bash operation's reply, its refusals worded for `who`.
@@ -114,13 +114,13 @@
       [else (error (string-append who ": no direct child is " (%child-selector who handle)))])))
 
 ;; Where a job stands, without waiting: a cell's state, a bash job's
-;; standing and output (#:tail lines), a child's collected row, a rizin
-;; session's row, a worktree's row (with #:diff #t its changes since it was made, the carried
+;; standing and output (tail: lines), a child's collected row, a rizin
+;; session's row, a worktree's row (with diff: #t its changes since it was made, the carried
 ;; changes excluded, as a patch string).
-(define (job-status handle #:kind [kind #f] #:tail [tail #f] #:diff [diff #f])
+(define/kw (job-status handle kind: [kind #f] tail: [tail #f] diff: [diff #f])
   (let ([kind (%job-kind "job-status" handle kind)])
-    (%job-only "job-status" kind "#:tail" tail "bash")
-    (%job-only "job-status" kind "#:diff" diff "worktree")
+    (%job-only "job-status" kind "tail:" tail "bash")
+    (%job-only "job-status" kind "diff:" diff "worktree")
     (cond
       [(equal? kind "cell") (%cell "status" (%job-id "job-status" handle 'cell))]
       [(equal? kind "bash")
@@ -144,42 +144,42 @@
 ;; otherwise. A cell's state, a bash job's result or snapshot, a child's row
 ;; (rows for a list of children, once they settle or one waits on you). A
 ;; rizin session, a worktree and the
-;; roster have nothing to wait for. #:kind "message" takes no handle: it
-;; waits up to #:timeout-ms (1 to 600000) for a family member's direct
-;; message, #:sender and #:sender-role narrowing whose counts: {outcome,
+;; roster have nothing to wait for. kind: "message" takes no handle: it
+;; waits up to timeout-ms: (1 to 600000) for a family member's direct
+;; message, sender: and sender-role: narrowing whose counts: {outcome,
 ;; messageId, senderName, senderRole, preview, blockedVia} with outcome
 ;; "message", "timeout", "cycle", or "no_sender".
 ;;
-;; #:until takes no handle either: it waits inside the turn until `check`
+;; until: takes no handle either: it waits inside the turn until `check`
 ;; holds, {status, value, checks, waited-ms}. `check` is a procedure of no
 ;; arguments (it holds when it returns anything but #f, and that is the
 ;; value) or a shell command (it holds when it exits 0; the value is its
 ;; last result, so a timeout still carries what it printed). It is checked
-;; at once, then every #:every seconds until #:timeout-ms (default 60000, at
+;; at once, then every every: seconds until timeout-ms: (default 60000, at
 ;; most 3600000) have passed; status is "met" or "timed_out". The wait
 ;; prints a line when it starts, every 30 seconds, and when it ends
-;; (#:label names what it waits for), and the cell's yield window does not
+;; (label: names what it waits for), and the cell's yield window does not
 ;; run while it waits (`%cell` "hold"); a stopped cell stops it at once.
-(define (job-wait [handle #f] [seconds #f]
-                  #:kind [kind #f]
-                  #:timeout-ms [timeout-ms #f]
-                  #:sender [sender #f]
-                  #:sender-role [sender-role #f]
-                  #:until [check #f]
-                  #:every [every #f]
-                  #:label [label #f])
+(define/kw (job-wait [handle #f] [seconds #f]
+                  kind: [kind #f]
+                  timeout-ms: [timeout-ms #f]
+                  sender: [sender #f]
+                  sender-role: [sender-role #f]
+                  until: [check #f]
+                  every: [every #f]
+                  label: [label #f])
   (cond
     [check
      (when (or handle seconds kind sender sender-role)
-       (%raise "job-wait: #:until waits on its own condition: it takes no handle, seconds, #:kind, #:sender or #:sender-role; bound it with #:timeout-ms"))
+       (%raise "job-wait: until: waits on its own condition: it takes no handle, seconds, kind:, sender: or sender-role:; bound it with timeout-ms:"))
      (unless (or (procedure? check) (string? check))
-       (%raise "job-wait: #:until is a procedure of no arguments or a shell command string"))
+       (%raise "job-wait: until: is a procedure of no arguments or a shell command string"))
      (let ([timeout-ms (or timeout-ms 60000)]
            [every (or every 1)])
        (unless (and (number? timeout-ms) (> timeout-ms 0) (<= timeout-ms 3600000))
-         (%raise "job-wait: #:timeout-ms is more than 0 and at most 3600000 with #:until"))
+         (%raise "job-wait: timeout-ms: is more than 0 and at most 3600000 with until:"))
        (unless (and (number? every) (>= every 0.05))
-         (%raise "job-wait: #:every is at least 0.05 seconds"))
+         (%raise "job-wait: every: is at least 0.05 seconds"))
        (let* ([test (if (string? check)
                         (lambda ()
                           (let ([run (bash check)])
@@ -222,17 +222,17 @@
                                 said)])
                   (time/sleep-ms (exact (round (min (* every 1000) (- end now)))))
                   (loop (+ checks 1) said))])))))]
-    [(or every label) (%raise "job-wait: #:every and #:label are for #:until")]
+    [(or every label) (%raise "job-wait: every: and label: are for until:")]
     [(equal? kind "message")
      (when (or handle seconds)
-       (%raise "job-wait: #:kind \"message\" takes no handle or seconds; bound it with #:timeout-ms"))
+       (%raise "job-wait: kind: \"message\" takes no handle or seconds; bound it with timeout-ms:"))
      (%host-call "agent_message.wait"
-                 (%options (hash 'timeout_ms (%integer "job-wait" "#:timeout-ms" timeout-ms))
+                 (%options (hash 'timeout_ms (%integer "job-wait" "timeout-ms:" timeout-ms))
                            'sender sender
                            'sender_role sender-role))]
     [(or timeout-ms sender sender-role)
-     (%raise "job-wait: #:timeout-ms, #:sender and #:sender-role are for #:kind \"message\" (#:timeout-ms also for #:until)")]
-    [(not handle) (%raise "job-wait: pass the job's handle, or #:kind \"message\"")]
+     (%raise "job-wait: timeout-ms:, sender: and sender-role: are for kind: \"message\" (timeout-ms: also for until:)")]
+    [(not handle) (%raise "job-wait: pass the job's handle, or kind: \"message\"")]
     [else
      (unless (or (not seconds) (and (number? seconds) (>= seconds 0)))
        (error "job-wait: seconds must be a non-negative number"))
@@ -247,21 +247,21 @@
          [else (%job-none "job-wait" kind)]))]))
 
 ;; Stop a job: a cell is interrupted, a bash job's process group signalled
-;; (#:signal, #:grace-ms), a child's turn aborted (deleted with #:delete #t),
+;; (signal:, grace-ms:), a child's turn aborted (deleted with delete: #t),
 ;; a rizin session closed (#t, or #f when there is no such
 ;; session), a worktree deleted (#t; unmerged changes refuse it unless
-;; #:force #t).
-(define (job-cancel handle
-                    #:kind [kind #f]
-                    #:signal [signal #f]
-                    #:grace-ms [grace-ms #f]
-                    #:delete [delete-child #f]
-                    #:force [force #f])
+;; force: #t).
+(define/kw (job-cancel handle
+                    kind: [kind #f]
+                    signal: [signal #f]
+                    grace-ms: [grace-ms #f]
+                    delete: [delete-child #f]
+                    force: [force #f])
   (let ([kind (%job-kind "job-cancel" handle kind)])
-    (%job-only "job-cancel" kind "#:signal" signal "bash")
-    (%job-only "job-cancel" kind "#:grace-ms" grace-ms "bash")
-    (%job-only "job-cancel" kind "#:delete" delete-child "child")
-    (%job-only "job-cancel" kind "#:force" force "worktree")
+    (%job-only "job-cancel" kind "signal:" signal "bash")
+    (%job-only "job-cancel" kind "grace-ms:" grace-ms "bash")
+    (%job-only "job-cancel" kind "delete:" delete-child "child")
+    (%job-only "job-cancel" kind "force:" force "worktree")
     (cond
       [(equal? kind "cell") (%cell "cancel" (%job-id "job-cancel" handle 'cell))]
       [(equal? kind "bash")
@@ -281,34 +281,34 @@
       [else (%job-none "job-cancel" kind)])))
 
 ;; The jobs of one kind as their kind lists them, or the background work's
-;; under its kind: {cell, bash, child}. #:persistent #t lists the
-;; bash persistent shells. #:kind "agents" is the family roster, read as
-;; `%agent-roster` reads it: `target`, #:children, #:recent, #:limit and
-;; #:max-chars are its options.
-(define (job-list [target #f]
-                  #:kind [kind #f]
-                  #:persistent [persistent #f]
-                  #:children [children #f]
-                  #:recent [recent #f]
-                  #:limit [limit #f]
-                  #:max-chars [max-chars #f])
+;; under its kind: {cell, bash, child}. persistent: #t lists the
+;; bash persistent shells. kind: "agents" is the family roster, read as
+;; `%agent-roster` reads it: `target`, children:, recent:, limit: and
+;; max-chars: are its options.
+(define/kw (job-list [target #f]
+                  kind: [kind #f]
+                  persistent: [persistent #f]
+                  children: [children #f]
+                  recent: [recent #f]
+                  limit: [limit #f]
+                  max-chars: [max-chars #f])
   (let ([kind (cond
                 [persistent (%job-kind "job-list" #f (or kind "bash"))]
                 [kind (%job-kind "job-list" #f kind)]
                 [else #f])])
-    (%job-only "job-list" kind "#:persistent" persistent "bash")
+    (%job-only "job-list" kind "persistent:" persistent "bash")
     (%job-only "job-list" kind "a target" target "agents")
-    (%job-only "job-list" kind "#:children" children "agents")
-    (%job-only "job-list" kind "#:recent" recent "agents")
-    (%job-only "job-list" kind "#:limit" limit "agents")
-    (%job-only "job-list" kind "#:max-chars" max-chars "agents")
+    (%job-only "job-list" kind "children:" children "agents")
+    (%job-only "job-list" kind "recent:" recent "agents")
+    (%job-only "job-list" kind "limit:" limit "agents")
+    (%job-only "job-list" kind "max-chars:" max-chars "agents")
     (cond
       ;; `let*`: the kinds are read in this order on every engine (a call's
       ;; arguments are evaluated in no set order on Chez).
       [(not kind)
-       (let* ([cell (job-list #:kind "cell")]
-              [bash (job-list #:kind "bash")]
-              [child (job-list #:kind "child")])
+       (let* ([cell (job-list kind: "cell")]
+              [bash (job-list kind: "bash")]
+              [child (job-list kind: "child")])
          (hash 'cell cell 'bash bash 'child child))]
       [(equal? kind "cell") (%cell "list")]
       [(equal? kind "bash")

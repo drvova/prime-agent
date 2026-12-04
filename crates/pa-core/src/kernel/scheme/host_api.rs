@@ -5,7 +5,7 @@
 //!
 //! Each wrapper builds the payload its Rust handler parses, sends it through
 //! `(%host-request type payload)`, and shapes the reply. Optional arguments
-//! are keyword arguments (`(rlm-spawn "task" #:name "worker")`); a
+//! are keyword arguments (`(rlm-spawn "task" name: "worker")`); a
 //! keyword a function does not declare is refused before the function runs
 //! (`contracts.rs`). Whole numbers in a reply come back as exact integers,
 //! and an integer argument given as `8.0` is sent as `8`.
@@ -165,7 +165,7 @@ mod tests {
             json!({"rlm_child_id": "c1", "status": "done", "settled": true, "duration_ms": 1200});
         let aborted = json!({"subagent": row, "outcome": "idle"});
         let throttled = json!({"accepted": false, "retry_after_ms": 4000});
-        let progress_refused = r#"Error: Generic: agent-send: #:progress reports to the parent; pass #:to "parent" and no #:all"#;
+        let progress_refused = r#"Error: Generic: agent-send: progress: reports to the parent; pass to: "parent" and no all:"#;
         let reloaded = json!({
             "skillsAdded": ["lint"],
             "skills": 4,
@@ -190,18 +190,18 @@ mod tests {
         let returned = values(
             kernel.as_ref(),
             &[
-                r#"(rlm-spawn "fix the parser" #:name "worker" #:model "p/m" #:thinking "high" #:cwd "sub" #:better #t)"#,
-                r#"(rlm-spawn "watch CI" #:name "ci" #:root #t)"#,
-                r#"(session-info "models" #:query "claude" #:limit 5.0)"#,
-                r#"(job-list #:kind "agents" #:children #t)"#,
+                r#"(rlm-spawn "fix the parser" name: "worker" model: "p/m" thinking: "high" cwd: "sub" better: #t)"#,
+                r#"(rlm-spawn "watch CI" name: "ci" root: #t)"#,
+                r#"(session-info "models" query: "claude" limit: 5.0)"#,
+                r#"(job-list kind: "agents" children: #t)"#,
                 r#"(job-wait (list " reviewer " (hash 'rlm_child_id "c1")) 0.5)"#,
-                r#"(job-list #:kind "child")"#,
-                r#"(job-cancel " worker " #:delete #t)"#,
+                r#"(job-list kind: "child")"#,
+                r#"(job-cancel " worker " delete: #t)"#,
                 r#"(job-cancel (hash 'rlm_child_id "c1"))"#,
-                r#"(session-info "name" "renamed" #:session-id "s1")"#,
-                r#"(agent-send "half done" #:to "parent" #:progress #t)"#,
-                r#"(agent-send "half done" #:to "worker" #:progress #t)"#,
-                r#"(agent-send "half done" #:to "parent" #:all #t #:progress #t)"#,
+                r#"(session-info "name" "renamed" session-id: "s1")"#,
+                r#"(agent-send "half done" to: "parent" progress: #t)"#,
+                r#"(agent-send "half done" to: "worker" progress: #t)"#,
+                r#"(agent-send "half done" to: "parent" all: #t progress: #t)"#,
                 "(end-turn)",
                 r#"(session-info "reload")"#,
             ],
@@ -259,7 +259,7 @@ mod tests {
         let kernel = kernel_over(handlers).await;
         let mut answers = Vec::new();
         for cell in [
-            r#"(rlm-decide "next?" (list "retry" "revert") #:context "the log") (rlm-decide "then?" (list "stop" "go on"))"#,
+            r#"(rlm-decide "next?" (list "retry" "revert") context: "the log") (rlm-decide "then?" (list "stop" "go on"))"#,
             r#"(rlm-decide "next?" (list "retry" "revert"))"#,
         ] {
             let result = kernel.execute(cell, NO_OPTIONS).await.unwrap();
@@ -329,11 +329,11 @@ mod tests {
         let returned = values(
             kernel.as_ref(),
             &[
-                r#"(history-read #:start -2 #:limit 1 #:role "user")"#,
-                r#"(hash-ref (history-read #:limit 0 #:role (list "user" "assistant") #:agent (hash 'rlm_child_id "c1")) 'total)"#,
-                r#"(hash-ref (history-read #:session (hash 'session_id "s9")) 'rows)"#,
-                r#"(history-read #:search "parser bug" #:limit 3)"#,
-                r#"(history-read #:tool-call "call_1")"#,
+                r#"(history-read start: -2 limit: 1 role: "user")"#,
+                r#"(hash-ref (history-read limit: 0 role: (list "user" "assistant") agent: (hash 'rlm_child_id "c1")) 'total)"#,
+                r#"(hash-ref (history-read session: (hash 'session_id "s9")) 'rows)"#,
+                r#"(history-read search: "parser bug" limit: 3)"#,
+                r#"(history-read tool-call: "call_1")"#,
             ],
         )
         .await;
@@ -397,13 +397,13 @@ mod tests {
         let returned = values(
             kernel.as_ref(),
             &[
-                r#"(agent-send "status?" #:to (hash 'relationship "child" 'sessionName "worker"))"#,
-                r#"(agent-send "done" #:to "parent")"#,
-                r#"(agent-send "stop" #:all #t)"#,
-                r#"(job-wait #:kind "message" #:timeout-ms 1000 #:sender-role "child")"#,
-                r#"(job-list #:kind "agents")"#,
-                r#"(job-list "worker" #:kind "agents")"#,
-                r#"(job-list "worker" #:kind "agents" #:recent #t #:limit 3)"#,
+                r#"(agent-send "status?" to: (hash 'relationship "child" 'sessionName "worker"))"#,
+                r#"(agent-send "done" to: "parent")"#,
+                r#"(agent-send "stop" all: #t)"#,
+                r#"(job-wait kind: "message" timeout-ms: 1000 sender-role: "child")"#,
+                r#"(job-list kind: "agents")"#,
+                r#"(job-list "worker" kind: "agents")"#,
+                r#"(job-list "worker" kind: "agents" recent: #t limit: 3)"#,
             ],
         )
         .await;
@@ -437,8 +437,8 @@ mod tests {
         );
     }
 
-    /// `#:to 'user` pings the user through `notify.send` and answers whether one saw it, while
-    /// the string `"user"` stays a family member's name; `#:level` is refused for any other
+    /// `to: 'user` pings the user through `notify.send` and answers whether one saw it, while
+    /// the string `"user"` stays a family member's name; `level:` is refused for any other
     /// target before the host hears of the call.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_message_to_the_user_symbol_is_a_notice_and_the_name_user_a_member() {
@@ -451,10 +451,10 @@ mod tests {
         let returned = values(
             kernel.as_ref(),
             &[
-                r#"(agent-send "tests pass" #:to 'user #:level "success")"#,
-                r#"(agent-send "looked?" #:to 'user)"#,
-                r#"(agent-send "status?" #:to "user")"#,
-                r#"(agent-send "done" #:to "parent" #:level "info")"#,
+                r#"(agent-send "tests pass" to: 'user level: "success")"#,
+                r#"(agent-send "looked?" to: 'user)"#,
+                r#"(agent-send "status?" to: "user")"#,
+                r#"(agent-send "done" to: "parent" level: "info")"#,
             ],
         )
         .await;
@@ -466,7 +466,7 @@ mod tests {
                     Ok(json!(true)),
                     Ok(receipt),
                     Err(
-                        "Error: Generic: agent-send: #:level applies with #:to 'user only"
+                        "Error: Generic: agent-send: level: applies with to: 'user only"
                             .to_string()
                     ),
                 ],
@@ -536,14 +536,14 @@ mod tests {
         let returned = values(
             kernel.as_ref(),
             &[
-                "(compact #:status #t)",
+                "(compact status: #t)",
                 "(compact)",
                 r#"(compact "keep the failing test")"#,
-                "(refine #:status #t)",
-                r#"(refine "the retry loop" #:global #t)"#,
+                "(refine status: #t)",
+                r#"(refine "the retry loop" global: #t)"#,
                 "(goal)",
-                r#"(goal "ship it" #:token-budget 50000 #:check "make check" #:verify "judge" #:max-cost-usd 2.5)"#,
-                "(goal #:complete #t)",
+                r#"(goal "ship it" token-budget: 50000 check: "make check" verify: "judge" max-cost-usd: 2.5)"#,
+                "(goal complete: #t)",
                 r#"(session-info "model")"#,
                 r#"(session-info "effort" "low")"#,
                 r#"(session-info "effort")"#,
@@ -591,7 +591,7 @@ mod tests {
     }
 
     /// `context-edit` sends one handle as a list, keeps the note with its target, and reads the
-    /// edits with `#:status`; `#:status` with an edit and `#:at` without a note refuse.
+    /// edits with `status:`; `status:` with an edit and `at:` without a note refuse.
     #[tokio::test(flavor = "multi_thread")]
     async fn context_edits_are_sent_from_a_cell() {
         let status = json!({"enabled": true, "dropped": ["a1b2c3d4"], "notes": {}});
@@ -603,11 +603,11 @@ mod tests {
         let returned = values(
             kernel.as_ref(),
             &[
-                r#"(context-edit #:drop "a1b2c3d4" #:note "dead end")"#,
-                r#"(context-edit #:restore (list "a1b2c3d4" "e5f6a7b8") #:note "" #:at "e5f6a7b8")"#,
-                "(context-edit #:status #t)",
-                r#"(context-edit #:status #t #:drop "a1b2c3d4")"#,
-                r#"(context-edit #:at "a1b2c3d4")"#,
+                r#"(context-edit drop: "a1b2c3d4" note: "dead end")"#,
+                r#"(context-edit restore: (list "a1b2c3d4" "e5f6a7b8") note: "" at: "e5f6a7b8")"#,
+                "(context-edit status: #t)",
+                r#"(context-edit status: #t drop: "a1b2c3d4")"#,
+                r#"(context-edit at: "a1b2c3d4")"#,
             ],
         )
         .await;
@@ -685,19 +685,19 @@ mod tests {
             kernel.as_ref(),
             &[
                 r#"(session-info "settings")"#,
-                r#"(session-info "usage" #:refresh #t)"#,
+                r#"(session-info "usage" refresh: #t)"#,
                 r#"(checkpoint "before refactor")"#,
-                "(checkpoint #:list #t)",
-                r#"(checkpoint #:restore "cp-1")"#,
-                r#"(event-define "ci" #f #:kind "schedule" #:prompt "check CI" #:timer (hash 'every 1800))"#,
-                r#"(event-list #:kind "schedule" #:include-inactive #t)"#,
-                r#"(event-define "job-1" #:kind "schedule" #:remove #t)"#,
-                r#"(event-list #:kind "heartbeat")"#,
-                r#"(event-define "fresh" #f #:kind "heartbeat" #:prompt "review the queue" #:timer (hash 'every "30m") #:delivery-mode "follow_up" #:status "pause")"#,
-                r#"(event-define "queue" #f #:kind "heartbeat" #:prompt "review it again")"#,
-                r#"(event-define "queue" #:kind "heartbeat" #:remove #t)"#,
-                r#"(better "fix the parser" #:cwd "sub")"#,
-                "(better #:status #t)",
+                "(checkpoint list: #t)",
+                r#"(checkpoint restore: "cp-1")"#,
+                r#"(event-define "ci" #f kind: "schedule" prompt: "check CI" timer: (hash 'every 1800))"#,
+                r#"(event-list kind: "schedule" include-inactive: #t)"#,
+                r#"(event-define "job-1" kind: "schedule" remove: #t)"#,
+                r#"(event-list kind: "heartbeat")"#,
+                r#"(event-define "fresh" #f kind: "heartbeat" prompt: "review the queue" timer: (hash 'every "30m") delivery-mode: "follow_up" status: "pause")"#,
+                r#"(event-define "queue" #f kind: "heartbeat" prompt: "review it again")"#,
+                r#"(event-define "queue" kind: "heartbeat" remove: #t)"#,
+                r#"(better "fix the parser" cwd: "sub")"#,
+                "(better status: #t)",
             ],
         )
         .await;
@@ -789,7 +789,7 @@ mod tests {
         assert_eq!(
             values(
                 kernel.as_ref(),
-                &[r#"(checkpoint "x")"#, r#"(checkpoint #:restore "cp-1")"#],
+                &[r#"(checkpoint "x")"#, r#"(checkpoint restore: "cp-1")"#],
             )
             .await,
             vec![Err(format!("Error: Generic:  {REFUSAL}")); 2]
@@ -811,13 +811,13 @@ mod tests {
         let returned = values(
             kernel.as_ref(),
             &[
-                r#"(ask "Which store?" (list "sqlite" "postgres") #:default "sqlite" #:timeout 30)"#,
-                r#"(ask "Which stores?" (list "sqlite" "postgres") #:multi #t #:default (list "sqlite" "postgres"))"#,
+                r#"(ask "Which store?" (list "sqlite" "postgres") default: "sqlite" timeout: 30)"#,
+                r#"(ask "Which stores?" (list "sqlite" "postgres") multi: #t default: (list "sqlite" "postgres"))"#,
                 r#"(ask "What should it be called?")"#,
                 r#"(todo (list "write the tests" (hash 'text "ship" 'status "in_progress" 'note "after review")))"#,
-                r#"(todo (hash 'id "1" 'status "done" 'note "green") #:merge #t)"#,
+                r#"(todo (hash 'id "1" 'status "done" 'note "green") merge: #t)"#,
                 "(todo)",
-                r#"(agent-send "tests pass" #:to 'user #:level "success")"#,
+                r#"(agent-send "tests pass" to: 'user level: "success")"#,
             ],
         )
         .await;
@@ -855,10 +855,10 @@ mod tests {
         let returned = values(
             kernel.as_ref(),
             &[
-                &format!(r#"(output-read "{handle}" #:info #t)"#),
-                &format!(r#"(output-read "{handle}" #:start 1 #:lines 2)"#),
-                &format!(r#"(output-read "{handle}" #:tail 1)"#),
-                &format!(r#"(output-read "{handle}" #:grep "^beta" #:context 0 #:max-matches 1)"#),
+                &format!(r#"(output-read "{handle}" info: #t)"#),
+                &format!(r#"(output-read "{handle}" start: 1 lines: 2)"#),
+                &format!(r#"(output-read "{handle}" tail: 1)"#),
+                &format!(r#"(output-read "{handle}" grep: "^beta" context: 0 max-matches: 1)"#),
                 r#"(output-read "out:0000000000")"#,
             ],
         )
@@ -905,17 +905,17 @@ mod tests {
             &[
                 r#"(rlm-spawn "fix the parser")"#,
                 r#"(job-wait "c1" -1)"#,
-                r#"(ask "Which?" #:multi #t)"#,
-                r#"(todo (hash 'id "1") #:merge #t)"#,
-                r#"(history-read #:search "parser" #:start 0)"#,
-                r#"(output-read "out:0123456789" #:grep "x" #:tail 3)"#,
-                r#"(output-read "out:0123456789" #:context 1)"#,
-                r#"(checkpoint "before" #:list #t)"#,
-                r#"(checkpoint "before" #:restore "cp-1")"#,
-                r#"(checkpoint #:list #t #:restore "cp-1")"#,
+                r#"(ask "Which?" multi: #t)"#,
+                r#"(todo (hash 'id "1") merge: #t)"#,
+                r#"(history-read search: "parser" start: 0)"#,
+                r#"(output-read "out:0123456789" grep: "x" tail: 3)"#,
+                r#"(output-read "out:0123456789" context: 1)"#,
+                r#"(checkpoint "before" list: #t)"#,
+                r#"(checkpoint "before" restore: "cp-1")"#,
+                r#"(checkpoint list: #t restore: "cp-1")"#,
                 r#"(session-info "name")"#,
-                r#"(session-info "id" #:session-id "s1")"#,
-                r#"(job-status "c1" #:kind "cell" #:diff #t)"#,
+                r#"(session-info "id" session-id: "s1")"#,
+                r#"(job-status "c1" kind: "cell" diff: #t)"#,
             ],
         )
         .await;
@@ -923,19 +923,19 @@ mod tests {
             (returned, received.lock().unwrap().clone()),
             (
                 vec![
-                    Err("Error: Generic:  rlm-spawn: #:name is required and must be a string".to_string()),
+                    Err("Error: Generic:  rlm-spawn: name: is required and must be a string".to_string()),
                     Err("Error: Generic:  job-wait: seconds must be a non-negative number".to_string()),
-                    Err("Error: Generic:  ask: #:multi needs choices".to_string()),
-                    Err("Error: Generic:  todo: a #:merge item changes at least one of 'status, 'text, 'note".to_string()),
-                    Err("Error: Generic:  history-read: #:search takes only #:limit; drop #:start, #:role, #:agent, #:session and #:tool-call".to_string()),
-                    Err("Error: Generic:  output-read: #:grep takes no #:start, #:lines, #:tail or #:info".to_string()),
-                    Err("Error: Generic:  output-read: #:context and #:max-matches apply with #:grep only".to_string()),
-                    Err("Error: Generic:  checkpoint: #:list takes no label".to_string()),
-                    Err("Error: Generic:  checkpoint: #:restore takes no label or #:list".to_string()),
-                    Err("Error: Generic:  checkpoint: #:restore takes no label or #:list".to_string()),
+                    Err("Error: Generic:  ask: multi: needs choices".to_string()),
+                    Err("Error: Generic:  todo: a merge: item changes at least one of 'status, 'text, 'note".to_string()),
+                    Err("Error: Generic:  history-read: search: takes only limit:; drop start:, role:, agent:, session: and tool-call:".to_string()),
+                    Err("Error: Generic:  output-read: grep: takes no start:, lines:, tail: or info:".to_string()),
+                    Err("Error: Generic:  output-read: context: and max-matches: apply with grep: only".to_string()),
+                    Err("Error: Generic:  checkpoint: list: takes no label".to_string()),
+                    Err("Error: Generic:  checkpoint: restore: takes no label or list:".to_string()),
+                    Err("Error: Generic:  checkpoint: restore: takes no label or list:".to_string()),
                     Err("Error: Generic:  session-info: the name section takes the new name".to_string()),
-                    Err("Error: Generic:  session-info: #:session-id says whom the name section renames".to_string()),
-                    Err("Error: Generic:  job-status: #:diff is for a worktree, not a cell job".to_string()),
+                    Err("Error: Generic:  session-info: session-id: says whom the name section renames".to_string()),
+                    Err("Error: Generic:  job-status: diff: is for a worktree, not a cell job".to_string()),
                 ],
                 Vec::new()
             )
@@ -1000,8 +1000,8 @@ mod tests {
         let returned = values(
             kernel.as_ref(),
             &[
-                r#"(history-read #:tool-call "call_30")"#,
-                r#"(history-read #:tool-call "call_500")"#,
+                r#"(history-read tool-call: "call_30")"#,
+                r#"(history-read tool-call: "call_500")"#,
             ],
         )
         .await;
@@ -1039,9 +1039,9 @@ mod tests {
         let returned = values(
             kernel.as_ref(),
             &[
-                r#"(event-define "ci" #f #:kind "schedule" #:prompt "check CI" #:timer (hash 'at 90))"#,
-                r#"(event-define "ci" #f #:kind "schedule" #:prompt "check CI" #:timer (hash 'at "in 30m"))"#,
-                r#"(event-define "ci" #f #:kind "schedule" #:prompt "check CI" #:timer (hash 'at -5))"#,
+                r#"(event-define "ci" #f kind: "schedule" prompt: "check CI" timer: (hash 'at 90))"#,
+                r#"(event-define "ci" #f kind: "schedule" prompt: "check CI" timer: (hash 'at "in 30m"))"#,
+                r#"(event-define "ci" #f kind: "schedule" prompt: "check CI" timer: (hash 'at -5))"#,
             ],
         )
         .await;
@@ -1097,8 +1097,8 @@ mod tests {
         let returned = values(
             kernel.as_ref(),
             &[
-                r#"(web-search "steel scheme site:example.org" #:provider "duckduckgo" #:num-results 5.0 #:recency "month" #:timeout 12.5)"#,
-                r#"(web-read (car (hash-ref (web-search "steel") 'sources)) #:max-chars 4000 #:section "steel")"#,
+                r#"(web-search "steel scheme site:example.org" provider: "duckduckgo" num-results: 5.0 recency: "month" timeout: 12.5)"#,
+                r#"(web-read (car (hash-ref (web-search "steel") 'sources)) max-chars: 4000 section: "steel")"#,
                 r#"(web-read " https://example.org/steel ")"#,
                 "(web-read 42)",
             ],

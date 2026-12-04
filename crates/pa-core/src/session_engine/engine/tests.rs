@@ -1008,7 +1008,7 @@ async fn a_model_switch_rewrites_the_image_input_line() {
         .into_iter()
         .map(|context| context.system_prompt.unwrap_or_default())
         .collect();
-    let text_only = "Image input: this model cannot see images; `(attach-image path)` returns a text description of an image from the `imageModel` setting's model, and `#:ask question` its answer about it, when that setting is set, and raises otherwise.";
+    let text_only = "Image input: this model cannot see images; `(attach-image path)` returns a text description of an image from the `imageModel` setting's model, and `ask: question` its answer about it, when that setting is set, and raises otherwise.";
     let vision = "Image input: this model can see images; to look at an image file (a screenshot, diagram, chart, or photo), call `(attach-image path)`: reading its bytes with `fs-read` or `bash` does not show it to you.";
     assert!(
         prompts[0].contains(text_only),

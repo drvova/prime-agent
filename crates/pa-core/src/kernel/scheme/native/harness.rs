@@ -3,7 +3,7 @@
 //! Memories, prompt notes, skills, subagent specs, and refinement events
 //! live in `harness/harness_state.json`: the session-local store under the
 //! session's artifact dir, or the cross-session one under the agent dir
-//! (`#:global #t`, or an id written `global:<id>`). The file is the one
+//! (`global: #t`, or an id written `global:<id>`). The file is the one
 //! `/refine` writes, and it is read and
 //! written here through [`crate::refinement`]'s own loader and locked
 //! writer, so every writer agrees on its format and its lock.
@@ -164,7 +164,7 @@ impl Harness {
     fn writable(dir: Option<PathBuf>) -> anyhow::Result<PathBuf> {
         dir.ok_or_else(|| {
             anyhow!(
-                "this session is not saved, so it has no local harness store; pass #:global #t to persist across sessions"
+                "this session is not saved, so it has no local harness store; pass global: #t to persist across sessions"
             )
         })
     }
@@ -405,11 +405,11 @@ impl Harness {
         let limit = options["max_entries_per_kind"]
             .as_u64()
             .and_then(|limit| usize::try_from(limit).ok())
-            .ok_or_else(|| anyhow!("#:max-entries-per-kind must be a non-negative integer"))?;
+            .ok_or_else(|| anyhow!("max-entries-per-kind: must be a non-negative integer"))?;
         let (state, file, scope_name) = Self::read(dir.as_deref(), scope);
         let mut lines = vec![
             format!("Harness state ({scope_name}): {file}"),
-            "Call contract: ids read [scope:id] and are accepted as written. Skill entries describe Scheme functions of installed skills (a reference naming the skill and the function, plus arguments): call them as their call pattern shows. An entry whose reference type is python predates the Scheme kernel and cannot be called. Spawn a subagent spec by composing a concise task prompt for (rlm-spawn task #:name \"worker\"): admission returns its handle at once, never the child's answer, and results arrive through agent messages or files.".to_string(),
+            "Call contract: ids read [scope:id] and are accepted as written. Skill entries describe Scheme functions of installed skills (a reference naming the skill and the function, plus arguments): call them as their call pattern shows. An entry whose reference type is python predates the Scheme kernel and cannot be called. Spawn a subagent spec by composing a concise task prompt for (rlm-spawn task name: \"worker\"): admission returns its handle at once, never the child's answer, and results arrive through agent messages or files.".to_string(),
         ];
         for (kind, name) in KINDS {
             let entries = Self::listed(&state, Some(kind));
@@ -492,7 +492,7 @@ impl Harness {
             .as_u64()
             .filter(|limit| *limit >= 1)
             .and_then(|limit| usize::try_from(limit).ok())
-            .ok_or_else(|| anyhow!("#:limit must be a positive integer"))?;
+            .ok_or_else(|| anyhow!("limit: must be a positive integer"))?;
         let kind = if options["kind"].is_null() {
             None
         } else {
@@ -715,15 +715,15 @@ mod tests {
         };
         let mut returned = Vec::new();
         for expression in [
-            seen(r#"(harness-put "memory" "global:deploy_steps" "run make release" #:title "Deploy steps")"#),
-            seen(r#"(harness-put "memory" "build_notes" "use make check" #:title "Build notes!" #:metadata (hash 'tag "ci"))"#),
-            seen(r#"(harness-put "prompt" "tone" "be brief" #:title "Tone" #:global #t)"#),
+            seen(r#"(harness-put "memory" "global:deploy_steps" "run make release" title: "Deploy steps")"#),
+            seen(r#"(harness-put "memory" "build_notes" "use make check" title: "Build notes!" metadata: (hash 'tag "ci"))"#),
+            seen(r#"(harness-put "prompt" "tone" "be brief" title: "Tone" global: #t)"#),
             seen(
-                r#"(harness-put "skill" "lint" "runs the linter" #:title "Lint" #:reference (hash 'type "scheme" 'skill "lint" 'callable "lint-run") #:arguments (hash 'path "str"))"#,
+                r#"(harness-put "skill" "lint" "runs the linter" title: "Lint" reference: (hash 'type "scheme" 'skill "lint" 'callable "lint-run") arguments: (hash 'path "str"))"#,
             ),
             r#"(harness-delete "memory" "build_notes")"#.to_string(),
             r#"(harness-delete "memory" "build_notes")"#.to_string(),
-            r#"(map symbol->string (hash-keys->list (hash-ref (hash-ref (harness-query #:view "state") 'entries) 'skill)))"#
+            r#"(map symbol->string (hash-keys->list (hash-ref (hash-ref (harness-query view: "state") 'entries) 'skill)))"#
                 .to_string(),
         ] {
             returned.push(evaluate(kernel.as_ref(), &expression).await.map(|mut value| {
@@ -812,11 +812,11 @@ mod tests {
             .unwrap();
         let mut refused = Vec::new();
         for expression in [
-            r#"(harness-put "memory" "title" (list "not" "text") #:global #t)"#,
-            r#"(harness-put "skill" "lint" "runs the linter" #:global #t)"#,
-            r#"(harness-put "skill" "lint" "runs the linter" #:reference (hash 'type "shell") #:global #t)"#,
-            r#"(harness-put "refinement" #f "" #:trigger "" #:changes "a change" #:global #t)"#,
-            r#"(harness-delete "memory" "missing" #:global #t)"#,
+            r#"(harness-put "memory" "title" (list "not" "text") global: #t)"#,
+            r#"(harness-put "skill" "lint" "runs the linter" global: #t)"#,
+            r#"(harness-put "skill" "lint" "runs the linter" reference: (hash 'type "shell") global: #t)"#,
+            r#"(harness-put "refinement" #f "" trigger: "" changes: "a change" global: #t)"#,
+            r#"(harness-delete "memory" "missing" global: #t)"#,
         ] {
             refused.push(evaluate(kernel.as_ref(), expression).await);
         }
@@ -838,7 +838,7 @@ mod tests {
                     raised("harness-put: skill entry 'lint' rejected: skill reference.type must be 'scheme'"),
                     raised("harness-put: refinement event rejected: trigger must be a non-empty string, got an empty string"),
                     Ok(json!(false)),
-                    raised("harness-put: this session is not saved, so it has no local harness store; pass #:global #t to persist across sessions"),
+                    raised("harness-put: this session is not saved, so it has no local harness store; pass global: #t to persist across sessions"),
                     raised("harness-query: Harness refinements are disabled in /settings"),
                 ],
                 PYTHON_WRITTEN.to_string(),
@@ -855,15 +855,15 @@ mod tests {
         let mut returned = Vec::new();
         for expression in [
             r#"(begin
-                 (harness-put "memory" "deploy_checklist" "run the deploy script, then verify" #:title "Deploy checklist" #:path "ops")
-                 (harness-put "memory" "deploy_rollback" "revert the deploy with the rollback script" #:title "Deploy rollback")
-                 (harness-put "subagent" "reviewer" "review the diff for 修复登录 regressions" #:title "Reviewer")
-                 (hash-ref (harness-put "refinement" #f "" #:trigger "the deploy failed twice" #:changes "create memory:deploy_rollback") 'id))"#,
+                 (harness-put "memory" "deploy_checklist" "run the deploy script, then verify" title: "Deploy checklist" path: "ops")
+                 (harness-put "memory" "deploy_rollback" "revert the deploy with the rollback script" title: "Deploy rollback")
+                 (harness-put "subagent" "reviewer" "review the diff for 修复登录 regressions" title: "Reviewer")
+                 (hash-ref (harness-put "refinement" #f "" trigger: "the deploy failed twice" changes: "create memory:deploy_rollback") 'id))"#,
             r#"(map (lambda (entry) (hash-ref entry 'id)) (harness-query "rollback deploy?"))"#,
-            r#"(map (lambda (entry) (hash-ref entry 'id)) (harness-query "deploy" #:kind "subagent"))"#,
-            r#"(map (lambda (entry) (hash-ref entry 'id)) (harness-query "登录 to" #:limit 1))"#,
-            r#"(refine "tests flake" #:plan-only #t)"#,
-            "(harness-query #:limit 1)",
+            r#"(map (lambda (entry) (hash-ref entry 'id)) (harness-query "deploy" kind: "subagent"))"#,
+            r#"(map (lambda (entry) (hash-ref entry 'id)) (harness-query "登录 to" limit: 1))"#,
+            r#"(refine "tests flake" plan-only: #t)"#,
+            "(harness-query limit: 1)",
         ] {
             returned.push(evaluate(kernel.as_ref(), expression).await);
         }
@@ -914,7 +914,7 @@ mod tests {
         // The alias prints its notice, so its record is read back by name.
         kernel
             .execute(
-                r#"(define recorded (refine-record "the deploy failed twice" (list "create memory:a" "update skill:b") #:evidence "two runs" #:outcome "passed" #:id "r1"))"#,
+                r#"(define recorded (refine-record "the deploy failed twice" (list "create memory:a" "update skill:b") evidence: "two runs" outcome: "passed" id: "r1"))"#,
                 KernelExecuteOptions {
                     signal: None,
                     timeout_ms: None,
@@ -928,10 +928,10 @@ mod tests {
         let mut returned = Vec::new();
         for expression in [
             "recorded",
-            r#"(harness-put "refinement" "r2" "" #:trigger "the deploy failed twice" #:changes (list "create memory:a" "update skill:b") #:evidence "two runs" #:outcome "passed")"#,
-            r#"(harness-put "refinement" #f "text" #:trigger "t" #:changes "c")"#,
-            r#"(harness-put "refinement" #f "" #:trigger "t" #:changes "c" #:title "x")"#,
-            r#"(harness-put "memory" "m" "text" #:trigger "t")"#,
+            r#"(harness-put "refinement" "r2" "" trigger: "the deploy failed twice" changes: (list "create memory:a" "update skill:b") evidence: "two runs" outcome: "passed")"#,
+            r#"(harness-put "refinement" #f "text" trigger: "t" changes: "c")"#,
+            r#"(harness-put "refinement" #f "" trigger: "t" changes: "c" title: "x")"#,
+            r#"(harness-put "memory" "m" "text" trigger: "t")"#,
         ] {
             returned.push(evaluate(kernel.as_ref(), expression).await.map(|mut row| {
                 if let Some(row) = row.as_object_mut() {
@@ -955,9 +955,9 @@ mod tests {
             vec![
                 recorded("r1"),
                 recorded("r2"),
-                raised("harness-put: a refinement is its #:trigger and #:changes; its content is the empty string"),
-                raised("harness-put: a refinement takes #:trigger, #:changes, #:evidence, #:outcome and #:global only"),
-                Err(r#"Error: Generic: harness-put: #:trigger, #:changes, #:evidence and #:outcome record a refinement; pass the kind "refinement""#.to_string()),
+                raised("harness-put: a refinement is its trigger: and changes:; its content is the empty string"),
+                raised("harness-put: a refinement takes trigger:, changes:, evidence:, outcome: and global: only"),
+                Err(r#"Error: Generic: harness-put: trigger:, changes:, evidence: and outcome: record a refinement; pass the kind "refinement""#.to_string()),
             ]
         );
     }

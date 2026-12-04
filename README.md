@@ -125,7 +125,7 @@ Google Cloud setup and the tool mapping.
 
 ## MCP tools in the system prompt
 
-The agent calls each MCP server's tools as kernel functions, `(server/tool #:argument value)`.
+The agent calls each MCP server's tools as kernel functions, `(server/tool argument: value)`.
 The `mcpPromptDocs` setting chooses how much of the tool catalog (each server's tools as
 they were when it last connected) the system prompt carries:
 
@@ -154,7 +154,7 @@ in order to each tool call's result before the agent sees it:
 - `{"maxChars": N}`: text longer than N characters is cut, with a note of how much.
 
 An unknown transform fails the server with an error naming the built-ins. The agent
-gets the untransformed result with `(mcp-call server tool arguments #:raw #t)`.
+gets the untransformed result with `(mcp-call server tool arguments raw: #t)`.
 
 ## Shared MCP servers
 
@@ -341,9 +341,9 @@ never mid-reply, so one request can carry spend past it.
 
 ### Images on any model
 
-`(attach-image path #:ask "question")` shows an image and a question to a model that sees
+`(attach-image path ask: "question")` shows an image and a question to a model that sees
 images in a request of its own and returns its answer, without putting the image in the
-session's context; it combines with `#:crop`. It asks the session's model when that takes
+session's context; it combines with `crop:`. It asks the session's model when that takes
 images, else the `imageModel` setting's (`"imageModel": "anthropic/claude-sonnet-4-5"` in
 settings.json). On a session whose model takes no images, a plain `(attach-image path)` has
 the `imageModel` describe the image as text (all visible text verbatim, the layout, notable

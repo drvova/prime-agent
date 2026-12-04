@@ -60,7 +60,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 assert name, 'No kernel tool offered'
                 delta = {'tool_calls': [{'index': 0, 'id': 'complete_goal', 'type': 'function',
                          'function': {'name': name, 'arguments': json.dumps({'code':
-                                      '(goal #:complete #t)'})}}]}
+                                      '(goal complete: #t)'})}}]}
                 finish = 'tool_calls'
             else:
                 delta, finish = {'content': SETTLED}, 'stop'
@@ -281,7 +281,7 @@ def main():
               'scope': {'new': 'Real PTY command, owned real daemon, persisted name and model initial prompt.',
                         'goal': 'Actual RPC image-bearing goal_context row and completed goal.',
                         'provider_images': 'Recorded only; existing model-routing limitation is not normalized into context-row evidence.',
-                        'goal_updates': 'Recorded only: RPC publishes before continuation, not on (goal #:complete #t); final completion is verified by get_state after agent_end.'}}
+                        'goal_updates': 'Recorded only: RPC publishes before continuation, not on (goal complete: #t); final completion is verified by get_state after agent_end.'}}
     try:
         assert sys.platform == 'linux', 'requires Linux hosted CI'
         binary = Path(os.environ['PA_RUST_BINARY']).resolve()

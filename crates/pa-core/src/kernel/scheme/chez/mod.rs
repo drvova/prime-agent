@@ -44,7 +44,7 @@ use pa_chez::{
 
 #[cfg(test)]
 use translate::translate;
-pub(crate) use translate::Untranslatable;
+pub(crate) use translate::{Dialect, Untranslatable};
 
 /// The compatibility prelude: Scheme files evaluated in each sandbox before
 /// its first cell, in this order. Each file says what it defines and what a
@@ -215,13 +215,15 @@ impl ChezSession {
             cancel,
             &StepBudget::unlimited(),
             "%cells-run",
+            Dialect::Cell,
         )
         .map(|(cell, _)| cell)
     }
 
     /// [`Self::run`] under the cell protocol's procedure `runner`, called
-    /// as `%cells-run` is, within `steps`: what the cell did, and the names
-    /// it defines at the top level (none when it was refused before it ran).
+    /// as `%cells-run` is, within `steps`, read as `dialect` writes it: what
+    /// the cell did, and the names it defines at the top level (none when it
+    /// was refused before it ran).
     ///
     /// # Errors
     /// As [`Self::run`].
@@ -232,6 +234,7 @@ impl ChezSession {
         cancel: &CancelToken,
         steps: &StepBudget,
         runner: &str,
+        dialect: Dialect,
     ) -> Result<(ChezCell, Vec<String>), Untranslatable> {
         let refused = |error: String| {
             (
@@ -244,7 +247,7 @@ impl ChezSession {
                 Vec::new(),
             )
         };
-        let translated = match translate::translate(source) {
+        let translated = match translate::translate(source, dialect) {
             Ok(translated) => translated,
             Err(Untranslatable::Read(error)) => {
                 return Ok(refused(format!("Error: Parse: {error}")))

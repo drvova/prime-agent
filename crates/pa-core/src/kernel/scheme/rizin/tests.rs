@@ -335,25 +335,25 @@ async fn the_functions_drive_rizin_over_its_pipe() {
     let returned = values(
         kernel.as_ref(),
         &[
-            r#"(begin (define s (rz-open "/bin/app" #:write #t #:arch "arm" #:bits 32 #:base 4096 #:raw #t #:analyze #t #:flags (list "-e" "bin.cache=true"))) s)"#,
-            r#"(begin (define d (rz-open "/bin/app" #:debug #t #:args (list "-v" "x") #:stdin "/tmp/in")) d)"#,
+            r#"(begin (define s (rz-open "/bin/app" write: #t arch: "arm" bits: 32 base: 4096 raw: #t analyze: #t flags: (list "-e" "bin.cache=true"))) s)"#,
+            r#"(begin (define d (rz-open "/bin/app" debug: #t args: (list "-v" "x") stdin: "/tmp/in")) d)"#,
             r#"(rz-cmd s "nul")"#,
             r#"(rz-cmd (hash-ref s 'session) "pdx 3 @ main")"#,
-            r#"(rz-cmd s "ij" #:json #t)"#,
-            r#"(number->string (hash-ref (rz-cmd s "drj" #:json #t) 'rax))"#,
-            r#"(rz-cmd s "warnj" #:json #t)"#,
-            r#"(rz-cmd s "nul" #:json #t)"#,
-            r#"(rz-cmd s "" #:json #t)"#,
-            r#"(job-list #:kind "rz")"#,
+            r#"(rz-cmd s "ij" json: #t)"#,
+            r#"(number->string (hash-ref (rz-cmd s "drj" json: #t) 'rax))"#,
+            r#"(rz-cmd s "warnj" json: #t)"#,
+            r#"(rz-cmd s "nul" json: #t)"#,
+            r#"(rz-cmd s "" json: #t)"#,
+            r#"(job-list kind: "rz")"#,
             "(job-status s)",
             "(job-cancel d)",
             "(job-cancel d)",
             "(job-status 2)",
             r#"(rz-cmd d "ij")"#,
             r#"(rz-cmd s "a\nb")"#,
-            r#"(rz-open "/bin/app" #:args (list "x"))"#,
+            r#"(rz-open "/bin/app" args: (list "x"))"#,
             r#"(rz-open "-")"#,
-            r#"(rz-cmd s "ij" #:timeout-ms 0)"#,
+            r#"(rz-cmd s "ij" timeout-ms: 0)"#,
         ],
     )
     .await;
@@ -388,7 +388,7 @@ async fn the_functions_drive_rizin_over_its_pipe() {
                 Err("Error: Generic:  job-status: no rizin session 2 in this kernel".to_string()),
                 Err("Error: Generic: rz-cmd: no such session (closed, or from before a kernel restart): open one with rz-open".to_string()),
                 Err("Error: Generic: rz-cmd: a command is one line of at most 8192 bytes: join commands with `;`".to_string()),
-                Err("Error: Generic: rz-open: args needs #:debug #t".to_string()),
+                Err("Error: Generic: rz-open: args needs debug: #t".to_string()),
                 Err("Error: Generic: rz-open: the target cannot be stdin: write the bytes to a file and open that".to_string()),
                 Err("Error: Generic: rz-cmd: timeout-ms must be a positive integer or #f".to_string()),
             ],
@@ -417,8 +417,8 @@ async fn the_functions_drive_rizin_over_its_pipe() {
     );
 }
 
-/// `rz-cmdj` runs `rz-cmd #:json #t`, `rz-sessions` lists what
-/// `(job-list #:kind "rz")` lists and `rz-close` closes as `job-cancel`
+/// `rz-cmdj` runs `rz-cmd json: #t`, `rz-sessions` lists what
+/// `(job-list kind: "rz")` lists and `rz-close` closes as `job-cancel`
 /// does, and each tells its notice once.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_rz_aliases_answer_as_their_replacements_and_tell_their_notices_once() {
@@ -430,10 +430,10 @@ async fn the_rz_aliases_answer_as_their_replacements_and_tell_their_notices_once
     let mut printed = Vec::new();
     for cell in [
         r#"(begin (define s (rz-open "/bin/app")) #t)"#,
-        r#"(equal? (rz-cmdj s "ij") (rz-cmd s "ij" #:json #t))"#,
-        r#"(equal? (rz-cmdj s "warnj") (rz-cmd s "warnj" #:json #t))"#,
-        r#"(equal? (rz-sessions) (job-list #:kind "rz"))"#,
-        r#"(equal? (rz-sessions) (job-list #:kind "rz"))"#,
+        r#"(equal? (rz-cmdj s "ij") (rz-cmd s "ij" json: #t))"#,
+        r#"(equal? (rz-cmdj s "warnj") (rz-cmd s "warnj" json: #t))"#,
+        r#"(equal? (rz-sessions) (job-list kind: "rz"))"#,
+        r#"(equal? (rz-sessions) (job-list kind: "rz"))"#,
         "(equal? (rz-close s) #t)",
         "(equal? (list (rz-close s) (job-cancel s)) (list #f #f))",
     ] {
@@ -450,11 +450,11 @@ async fn the_rz_aliases_answer_as_their_replacements_and_tell_their_notices_once
         vec![
             answered(""),
             answered(
-                "rz-cmdj is deprecated and goes away in the next release: use (rz-cmd session command #:json #t)\n"
+                "rz-cmdj is deprecated and goes away in the next release: use (rz-cmd session command json: #t)\n"
             ),
             answered(""),
             answered(
-                "rz-sessions is deprecated and goes away in the next release: use (job-list #:kind \"rz\")\n"
+                "rz-sessions is deprecated and goes away in the next release: use (job-list kind: \"rz\")\n"
             ),
             answered(""),
             answered(
@@ -501,7 +501,7 @@ async fn a_long_reply_is_cut_around_a_spill_handle_and_never_held_whole() {
             r#"(begin (define s (rz-open "/bin/app")) #t)"#,
             &shape("big 1000000"),
             &shape(&format!("big {written}")),
-            &format!(r#"(rz-cmd s "big {written}" #:json #t)"#),
+            &format!(r#"(rz-cmd s "big {written}" json: #t)"#),
         ],
     )
     .await;
@@ -540,7 +540,7 @@ async fn a_command_ends_with_its_limit_or_its_cell_and_a_deaf_rizin_is_killed() 
         kernel.as_ref(),
         &[
             r#"(begin (define s (rz-open "/bin/app")) #t)"#,
-            r#"(rz-cmd s "hang" #:timeout-ms 50)"#,
+            r#"(rz-cmd s "hang" timeout-ms: 50)"#,
         ],
     )
     .await;
@@ -549,13 +549,13 @@ async fn a_command_ends_with_its_limit_or_its_cell_and_a_deaf_rizin_is_killed() 
     fake.hanging.notified().await;
     let (stopped, stop_took) = stopped_when(
         kernel.as_ref(),
-        r#"(rz-cmd s "hang" #:timeout-ms #f)"#,
+        r#"(rz-cmd s "hang" timeout-ms: #f)"#,
         fake.hanging.notified(),
     )
     .await;
     let usable = values(
         kernel.as_ref(),
-        &[r#"(rz-cmd s "nul")"#, r#"(job-list #:kind "rz")"#],
+        &[r#"(rz-cmd s "nul")"#, r#"(job-list kind: "rz")"#],
     )
     .await;
 
@@ -572,9 +572,9 @@ async fn a_command_ends_with_its_limit_or_its_cell_and_a_deaf_rizin_is_killed() 
         kernel.as_ref(),
         &[
             r#"(begin (define deaf (rz-open "/bin/app")) #t)"#,
-            r#"(rz-cmd deaf "hang" #:timeout-ms 50)"#,
+            r#"(rz-cmd deaf "hang" timeout-ms: 50)"#,
             r#"(rz-cmd deaf "ij")"#,
-            r#"(cadr (job-list #:kind "rz"))"#,
+            r#"(cadr (job-list kind: "rz"))"#,
         ],
     )
     .await;
@@ -657,7 +657,7 @@ async fn a_command_whose_first_interrupt_is_lost_is_interrupted_again() {
         kernel.as_ref(),
         &[
             r#"(begin (define s (rz-open "/bin/app")) #t)"#,
-            r#"(rz-cmd s "hang" #:timeout-ms 50)"#,
+            r#"(rz-cmd s "hang" timeout-ms: 50)"#,
             r#"(rz-cmd s "nul")"#,
         ],
     )

@@ -1,4 +1,4 @@
-//! `(bash command #:elevated #t)` on real Windows, through the built
+//! `(bash command elevated: #t)` on real Windows, through the built
 //! binary: the session starts its elevated helper (`prime-agent
 //! --elevation-helper ...`, through `ShellExecuteExW`'s `runas`), which runs
 //! the session's elevated commands with their output piped back.
@@ -31,7 +31,7 @@ exit 7
 "#;
 
 /// The cell that runs [`PROBE`] elevated.
-const RUN_PROBE: &str = r#"(bash "powershell -NoProfile -ExecutionPolicy Bypass -File probe.ps1" #:elevated #t #:wait-ms 300000)"#;
+const RUN_PROBE: &str = r#"(bash "powershell -NoProfile -ExecutionPolicy Bypass -File probe.ps1" elevated: #t wait-ms: 300000)"#;
 
 /// Run `cells` as one print-mode turn of the built binary in `home` (also
 /// its working directory, holding [`PROBE`]) with the elevated shortcut off
@@ -97,7 +97,7 @@ fn the_elevated_helper_runs_captures_reuses_and_cancels() {
     let cell = format!(
         r#"(define probe-1 {RUN_PROBE})
 (define probe-2 {RUN_PROBE})
-(define job (bash "ping -n 600 127.0.0.1 > /dev/null & echo pid=$!; wait" #:elevated #t #:background #t))
+(define job (bash "ping -n 600 127.0.0.1 > /dev/null & echo pid=$!; wait" elevated: #t background: #t))
 (define (started tries)
   (let ([out (hash-ref (job-status job) 'output)])
     (if (or (string-contains? out "\n") (= tries 0))
@@ -105,7 +105,7 @@ fn the_elevated_helper_runs_captures_reuses_and_cancels() {
         (begin (job-wait job 1) (started (- tries 1))))))
 (define pid (trim (last (split-many (started 120) "pid="))))
 (define (alive? before)
-  (trim (hash-ref (bash (string-append "powershell -NoProfile -Command \"" before "[bool](Get-Process -Id " pid " -ErrorAction SilentlyContinue)\"") #:wait-ms 300000) 'output)))
+  (trim (hash-ref (bash (string-append "powershell -NoProfile -Command \"" before "[bool](Get-Process -Id " pid " -ErrorAction SilentlyContinue)\"") wait-ms: 300000) 'output)))
 (define alive-before (alive? ""))
 (define killed (job-cancel job))
 (define ended (job-wait job 60))
@@ -151,7 +151,7 @@ fn an_idle_elevated_helper_ends_and_the_next_command_starts_another() {
         r#"(define probe-1 {RUN_PROBE})
 (define helper-pid (let ([field (list-ref (split-whitespace (hash-ref probe-1 'output)) 2)])
   (substring field 7 (string-length field))))
-(define exited (bash (string-append "powershell -NoProfile -Command \"Wait-Process -Id " helper-pid " -Timeout 120 -ErrorAction SilentlyContinue; -not [bool](Get-Process -Id " helper-pid " -ErrorAction SilentlyContinue)\"") #:wait-ms 300000))
+(define exited (bash (string-append "powershell -NoProfile -Command \"Wait-Process -Id " helper-pid " -Timeout 120 -ErrorAction SilentlyContinue; -not [bool](Get-Process -Id " helper-pid " -ErrorAction SilentlyContinue)\"") wait-ms: 300000))
 (define probe-2 {RUN_PROBE})
 (fs-write {receipt:?} (value->jsexpr-string (hash
   'first (hash-ref probe-1 'output) 'exited (trim (hash-ref exited 'output)) 'second (hash-ref probe-2 'output))))"#,

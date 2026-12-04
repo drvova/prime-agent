@@ -145,7 +145,7 @@ fn a_value_the_card_already_shows_is_not_printed_again() {
         }),
     );
     let sent = cell(
-        "(agent-message-send \"Ping.\" #:receiver-role \"child\" #:receiver-name \"worker\")",
+        "(agent-message-send \"Ping.\" receiver-role: \"child\" receiver-name: \"worker\")",
         json!({
             "status": "ok",
             "durationMs": 3,
@@ -174,8 +174,8 @@ fn a_value_the_card_already_shows_is_not_printed_again() {
             ],
             vec![
                 " \u{2713} scheme \u{b7} agent-message-send Ping. \u{b7} \u{2191} 1 lines \u{b7} 3ms".to_string(),
-                " \u{2570}\u{2500} (agent-message-send \"Ping.\" #:receiver-role \"child\"".to_string(),
-                "    #:receiver-name \"worker\")".to_string(),
+                " \u{2570}\u{2500} (agent-message-send \"Ping.\" receiver-role: \"child\"".to_string(),
+                "    receiver-name: \"worker\")".to_string(),
                 String::new(),
                 " \u{2709} Agent message \u{b7} \u{2191} worker".to_string(),
                 " \u{2570}\u{2500} Ping.".to_string(),
@@ -194,7 +194,7 @@ fn a_cell_whose_work_goes_on_is_not_titled_done() {
         json!({ "status": "backgrounded", "backgroundCell": "ab12", "durationMs": 30000 }),
     );
     let job = cell(
-        "(bash \"npm run dev\" #:background #t)",
+        "(bash \"npm run dev\" background: #t)",
         json!({
             "status": "ok",
             "durationMs": 12,

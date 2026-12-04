@@ -29,7 +29,7 @@ use super::{ok, run_turn, Bed, Client};
 const FIRE_WAIT: Duration = Duration::from_secs(60);
 
 /// The heartbeat every test arms: every 10 s, the store's shortest.
-const HEARTBEAT: &str = r#"(event-define "liveness" #f #:kind "heartbeat" #:prompt "liveness ping" #:timer (hash 'every "every 10s"))"#;
+const HEARTBEAT: &str = r#"(event-define "liveness" #f kind: "heartbeat" prompt: "liveness ping" timer: (hash 'every "every 10s"))"#;
 
 /// A session's first turn runs `code`, every later one answers plainly.
 fn script(code: &str) -> Value {
@@ -379,7 +379,7 @@ async fn a_closed_session_cancels_and_archives_as_its_close_reason_says() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_scheduled_job_runs_its_prompt_as_a_turn() {
     let bed = Bed::new();
-    let _daemon = bed.runtime_daemon(&script(r#"(event-define "check" #f #:kind "schedule" #:prompt "the scheduled check" #:timer (hash 'at 1))"#));
+    let _daemon = bed.runtime_daemon(&script(r#"(event-define "check" #f kind: "schedule" prompt: "the scheduled check" timer: (hash 'at 1))"#));
     let (mut client, _) = Client::connect(&bed.runtime_socket()).await;
     let session = Session::create(&mut client).await;
     until(FIRE_WAIT, "the scheduled turn", async || {

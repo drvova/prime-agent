@@ -1,12 +1,17 @@
 use pa_chez::{Activation, CancelToken, StepBudget};
 
 use super::scope::{CellNames, Reference};
-use super::{translate, ChezCell, ChezSession, Untranslatable};
+use super::{translate, ChezCell, ChezSession, Dialect, Untranslatable};
 
-/// Each form of the translated source, with the front end's helper gensyms
-/// (`#{%rest pa-kernel-%rest}`) written by their pretty names.
+/// Each form of the translated cell, with the front end's helper gensyms
+/// (`#{%lambda/kw pa-kernel-%lambda/kw}`) written by their pretty names.
 fn translated(source: &str) -> Vec<String> {
-    translate(source)
+    translated_as(source, Dialect::Cell)
+}
+
+/// [`translated`], read as `dialect` writes it.
+fn translated_as(source: &str, dialect: Dialect) -> Vec<String> {
+    translate(source, dialect)
         .unwrap()
         .forms
         .into_iter()
@@ -25,12 +30,13 @@ fn translated(source: &str) -> Vec<String> {
 fn datums_are_written_as_chez_reads_them() {
     assert_eq!(
         translated(
-            "(f 1 #:k 3) '(a #:k \"q\\\"\\n\" #\\λ #\\space 1/2 -0.5 #t) \
+            "(f 1 k: 3) '(a k: #:k \"q\\\"\\n\" #\\λ #\\space 1/2 -0.5 #t) \
              `(a ,b ,@c) #(1 x) #u8(1 2) (fn (x) x) '|odd sym| (1+ 2) [list +1 -] '(x ...)"
         ),
         vec![
+            "(%keyword-notice \"#:k\")".to_string(),
             "(f 1 (quote |#:k|) 3)".to_string(),
-            "(quote (a |#:k| \"q\\\"\\n\" #\\x3bb #\\x20 1/2 -0.5 #t))".to_string(),
+            "(quote (a k: |#:k| \"q\\\"\\n\" #\\x3bb #\\x20 1/2 -0.5 #t))".to_string(),
             "(quasiquote (a (unquote b) (unquote-splicing c)))".to_string(),
             "(quote #(1 x))".to_string(),
             "(quote #vu8(1 2))".to_string(),
@@ -43,34 +49,44 @@ fn datums_are_written_as_chez_reads_them() {
     );
 }
 
-/// Keyword and optional parameters become a rest list read as Steel's
-/// expander reads it; `set!` returns the previous value; a `...` outside a
-/// macro is refused before anything runs.
+/// Keyword and optional parameters are handed to `%lambda/kw` (a keyword
+/// as its symbol, a default as code), which lowers them as Steel's expander
+/// does; a kernel source's `define/kw` is the macro's own; `set!` returns
+/// the previous value; a `...` outside a macro is refused before anything
+/// runs.
 #[test]
 fn steels_lowered_forms_are_lowered_as_steel_lowers_them() {
     assert_eq!(
         (
             translated(
-                ";;@doc\n;; adds\n(define (f x #:k [k 2] [y 1]) (list x k y)) \
-                 (lambda (#:z z) z) (set! x 1) (define (g . rest) rest)"
+                ";;@doc\n;; adds\n(define (f x k: [k (+ 1 1)] [y 1]) (list x k y)) \
+                 (lambda (z: z) z) (set! x 1) (define (g . rest) rest)"
             ),
-            translate("(list x ...)"),
+            translated_as(
+                "(define/kw (fs-read path [legacy-options #f] start: [start void] . more) more)",
+                Dialect::Kernel
+            ),
+            translate("(list x ...)", Dialect::Cell),
+            translate("(lambda (a k:) a)", Dialect::Cell),
         ),
         (
             vec![
-                "(define f (lambda (x . %rest) (if (%plist-validate-args %rest 0 0 1 1 #f) \
-                 ((lambda (k y) (list x k y)) (%plist-try-get %rest (quote |#:k|) 2) \
-                 (%plist-try-get-positional-arg %rest 0 1)) (%optional-arity-error \"f\"))))"
+                "(define f (%lambda/kw \"f\" (x |#:k| (k (+ 1 1)) (y 1)) (list x k y)))"
                     .to_string(),
-                "(lambda %rest (if (%plist-validate-args %rest 1 0 0 0 #f) ((lambda (z) z) \
-                 (%plist-get-kwarg %rest (quote |#:z|) (quote |anonymous function|))) \
-                 (%optional-arity-error \"anonymous function\")))"
-                    .to_string(),
+                "(%lambda/kw \"anonymous function\" (|#:z| z) z)".to_string(),
                 "(%set! x 1)".to_string(),
                 "(define g (lambda rest rest))".to_string(),
             ],
+            vec![
+                "(define/kw (fs-read . (path (legacy-options #f) |#:start| (start void) . more)) \
+                 more)"
+                    .to_string()
+            ],
             Err(Untranslatable::Refused(
                 "Error: UnexpectedToken: ...".to_string()
+            )),
+            Err(Untranslatable::Refused(
+                "Error: BadSyntax: keyword arg missing variable name: k:".to_string()
             )),
         )
     );
@@ -87,8 +103,9 @@ fn a_cells_free_references_are_read_with_the_heads_around_them() {
     };
     assert_eq!(
         translate(
-            "(define (f a #:k [k dflt]) (g a k b)) (let loop ([x 1]) (loop x)) '(q r) `(,u v) \
-             (struct pt (x)) (pt-x (my-macro z)) (define-syntax my-macro (syntax-rules () [(_ e) e]))"
+            "(define (f a k: [k dflt]) (g a k b)) (let loop ([x 1]) (loop x)) '(q r) `(,u v) \
+             (struct pt (x)) (pt-x (my-macro z)) (define-syntax my-macro (syntax-rules () [(_ e) e]))",
+            Dialect::Cell,
         )
         .unwrap()
         .names,
@@ -118,7 +135,7 @@ fn source_nested_past_the_kernels_limit_is_untranslatable() {
     let deep = format!("{}{}", "(".repeat(1_100), ")".repeat(1_100));
     let translated = std::thread::Builder::new()
         .stack_size(super::super::limits::cell_stack_bytes())
-        .spawn(move || translate(&deep))
+        .spawn(move || translate(&deep, Dialect::Cell))
         .unwrap()
         .join()
         .unwrap();
@@ -156,6 +173,7 @@ fn kernel_environment_runs(cells: &[&str]) -> Vec<ChezCell> {
                     &CancelToken::new(),
                     &StepBudget::unlimited(),
                     "%cell-run",
+                    Dialect::Kernel,
                 )
                 .unwrap()
                 .0
@@ -232,7 +250,7 @@ fn the_platform_builtins_name_the_platform_the_kernel_runs_on() {
 fn values_print_as_steel_prints_them() {
     assert_eq!(
         session_runs(&[
-            r#"(list #t #f 'sym '#:kw "q\"\n\t" #\a #\space #\x300 (string->symbol "a b"))"#,
+            r#"(list #t #f 'sym kw: 'kw: "q\"\n\t" #\a #\space #\x300 (string->symbol "a b"))"#,
             "(list 1 7/2 1.0 0.1 1e21 1e-5 123456789.123 1.2345678901234567e16 (/ 0. 0.) \
              (/ -1. 0.) (expt 2 70) (sqrt -4.0))",
             r#"(list (cons 1 2) (cons 1 (cons 2 3)) (vector 1 "a") #u8(1 255) (box "s") void '())"#,
@@ -243,7 +261,7 @@ fn values_print_as_steel_prints_them() {
         ]),
         [
             cell(
-                Some(r#"(#true #false sym #:kw "q\"\n\t" #\a #\space #\u0300 a b)"#),
+                Some(r#"(#true #false sym kw: kw: "q\"\n\t" #\a #\space #\u0300 a b)"#),
                 "",
                 None
             ),
@@ -370,16 +388,16 @@ fn errors_render_as_steel_renders_them() {
 fn definitions_behave_as_steels() {
     assert_eq!(
         session_runs(&[
-            r#"(define (greet name #:greeting [greeting "hi"] #:punct punct) (string-append greeting " " name punct))"#,
-            r#"(list (greet "bo" #:punct "!") (greet "bo" #:punct "." #:greeting "yo" ))"#,
-            r#"(greet "bo" #:nope 1 #:greeting "yo")"#,
-            r#"(greet "bo" #:punct)"#,
+            r#"(define (greet name greeting: [greeting "hi"] punct: punct) (string-append greeting " " name punct))"#,
+            r#"(list (greet "bo" punct: "!") (greet "bo" punct: "." greeting: "yo" ))"#,
+            r#"(greet "bo" nope: 1 greeting: "yo")"#,
+            r#"(greet "bo" punct:)"#,
             "(define (opt a [b 10] [c 20]) (list a b c)) (list (opt 1) (opt 1 2) (opt 1 'sym) (opt 1 2 3))",
-            "((lambda (#:z [z 1]) z) 4)",
-            "(define (rest-kw a #:k [k 1] . more) (list a k more)) (list (rest-kw 1) (rest-kw 1 #:k 5 6 7))",
+            "((lambda (z: [z 1]) z) 4)",
+            "(define (rest-kw a k: [k 1] . more) (list a k more)) (list (rest-kw 1) (rest-kw 1 k: 5 6 7))",
             "(struct point (x y)) (define p (point 1 2)) (list p (point-x p) (point? p) (point? 3) point)",
             "(point-y 5)",
-            "(struct cell (v) #:mutable #:transparent) (define c (cell 1)) (set-cell-v! c 2) (list c (cell-v c))",
+            "(struct cell (v) mutable: transparent:) (define c (cell 1)) (set-cell-v! c 2) (list c (cell-v c))",
             "(define-values (q r) (values 1 2)) (list q r (values 3) (call-with-values (lambda () (values 1 2)) +))",
             "(define x 5) (set! x 6)",
             "(list x void (void? void))",
@@ -388,7 +406,7 @@ fn definitions_behave_as_steels() {
         [
             cell(None, "", None),
             cell(Some(r#"("hi bo!" "yo bo.")"#), "", None),
-            cell(None, "", Some("Error: Generic: greet : Key not found: #:punct")),
+            cell(None, "", Some("Error: Generic: greet : Key not found: punct:")),
             cell(
                 None,
                 "",
@@ -417,6 +435,60 @@ fn definitions_behave_as_steels() {
             cell(Some("(6 #<void> #true)"), "", None),
             cell(Some("(2 1)"), "", None),
         ]
+    );
+}
+
+/// A keyword spelled the old way, `#:name`, is the same keyword for one
+/// release: in a call, a definition's parameters and quoted data. The first
+/// cell that spells one is told, once per kernel, how it is written now.
+#[test]
+fn a_hash_keyword_is_the_same_keyword_and_told_once() {
+    assert_eq!(
+        session_runs(&[
+            r#"(define (greet name #:punct [punct "!"]) (string-append name punct))"#,
+            r#"(list (greet "bo" #:punct ".") (greet "bo" punct: "?") (eq? '#:punct punct:))"#,
+            "(list 'start: (eq? 'start: start:))",
+        ]),
+        [
+            cell(
+                None,
+                "#:punct is deprecated and goes away in the next release: use punct:\n",
+                None
+            ),
+            cell(Some(r#"("bo." "bo?" #true)"#), "", None),
+            cell(Some("(start: #false)"), "", None),
+        ]
+    );
+}
+
+/// `define/kw` defines a function with keyword and optional parameters in
+/// a kernel source, as a cell's `define` with them does; a cell cannot name
+/// it.
+#[test]
+fn define_kw_is_the_kernels_own() {
+    assert_eq!(
+        (
+            kernel_environment_runs(&[
+                "(define/kw (f a k: [k 1] [b 2] . more) (list a k b more)) \
+                 (list (f 0) (f 0 k: 5 6 7 8))",
+                "(define/kw (g need: need) need) (g other: 1)",
+            ]),
+            session_runs(&["(define/kw (f a) a)"]),
+        ),
+        (
+            vec![
+                cell(Some("((0 1 2 ()) (0 5 6 (7 8)))"), "", None),
+                cell(None, "", Some("Error: Generic: g : Key not found: need:")),
+            ],
+            vec![cell(
+                None,
+                "",
+                Some(
+                    "Error: FreeIdentifier: Cannot reference an identifier before its \
+                     definition: define/kw"
+                )
+            )],
+        )
     );
 }
 

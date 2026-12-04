@@ -18,7 +18,7 @@
       [else
        (hash-insert (hash-insert row 'passed (if outcome #t #f)) 'check_exit (if outcome 0 1))])))
 
-;; The fan-out `rlm-spawn #:approaches` runs: try 2 to 6 distinct
+;; The fan-out `rlm-spawn approaches:` runs: try 2 to 6 distinct
 ;; `approaches` to `task`, one child per approach in its own worktree; once
 ;; the children settle, run `check` in each checkout and return the ranked
 ;; table {task, rows, winner, text}: passing approaches first, then those
@@ -38,10 +38,10 @@
 ;; the checks run leaves the worktrees in place.
 (define (%hypotheses-run task approaches check timeout-ms better)
   (unless (or (string? check) (function? check))
-    (error "rlm-spawn: #:approaches needs #:check, a shell command string or a procedure taking the checkout path"))
+    (error "rlm-spawn: approaches: needs check:, a shell command string or a procedure taking the checkout path"))
   (let ([request (hash 'task task
                        'approaches approaches
-                       'timeout_ms (%integer "rlm-spawn" "#:timeout-ms" timeout-ms)
+                       'timeout_ms (%integer "rlm-spawn" "timeout-ms:" timeout-ms)
                        'better (if better #t #f))])
     (if (string? check)
         (%hypotheses "run" (hash-insert request 'check check))
@@ -53,12 +53,12 @@
                                             (%hypothesis-checked row check)))
                                       (hash-ref (%hypotheses "run" request) 'rows)))))))
 
-;; The fan-out `rlm-spawn #:approaches` absorbed, kept callable for one
+;; The fan-out `rlm-spawn approaches:` absorbed, kept callable for one
 ;; release as a deprecated alias (`deprecated/aliases.txt`); the next release
 ;; deletes it.
-(define (rlm-hypotheses task approaches
-                        #:check [check #f]
-                        #:timeout-ms [timeout-ms 1800000]
-                        #:better [better #f])
+(define/kw (rlm-hypotheses task approaches
+                        check: [check #f]
+                        timeout-ms: [timeout-ms 1800000]
+                        better: [better #f])
   (%deprecated "rlm-hypotheses")
   (%hypotheses-run task approaches check timeout-ms better))

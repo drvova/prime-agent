@@ -59,14 +59,14 @@ async fn each_event_function_sends_its_typed_request() {
     let printed = run(
         handlers,
         &[
-            r#"(event-define "deploy.finished" (hash 'type "object") #:description "a deploy ended")"#,
+            r#"(event-define "deploy.finished" (hash 'type "object") description: "a deploy ended")"#,
             r#"(event-publish "deploy.finished" (hash 'env "prod"))"#,
-            r#"(event-define "deploy.finished" #:kind "subscription" #:prompt "check it" #:filter (hash 'env "prod") #:delivery-mode "steer" #:label "prod")"#,
-            r#"(event-define "deploy.finished" #:kind "subscription" #:prompt "any")"#,
-            r#"(event-define (hash 'id "sub-1") #:kind "subscription" #:remove #t)"#,
-            r#"(event-define "deploy.finished" #:remove #t)"#,
+            r#"(event-define "deploy.finished" kind: "subscription" prompt: "check it" filter: (hash 'env "prod") delivery-mode: "steer" label: "prod")"#,
+            r#"(event-define "deploy.finished" kind: "subscription" prompt: "any")"#,
+            r#"(event-define (hash 'id "sub-1") kind: "subscription" remove: #t)"#,
+            r#"(event-define "deploy.finished" remove: #t)"#,
             r"(event-list)",
-            r#"(event-define "deploy.finished" #:prompt "again" #:remove #t)"#,
+            r#"(event-define "deploy.finished" prompt: "again" remove: #t)"#,
         ],
     )
     .await;
@@ -78,7 +78,7 @@ async fn each_event_function_sends_its_typed_request() {
         ),
         (
             7,
-            Err("Error: Generic: event-define: #:remove takes only the name and #:kind; it is refused with a defining argument".to_string()),
+            Err("Error: Generic: event-define: remove: takes only the name and kind:; it is refused with a defining argument".to_string()),
             vec![
                 EventBusRequest::DefineSource {
                     name: "deploy.finished".to_string(),

@@ -1,7 +1,7 @@
 //! Isolated git worktrees for subagents: `worktree-create` and
 //! `worktree-merge`, and the list, diff and removal the job verbs send
-//! (`(job-list #:kind "worktree")`, `(job-status worktree #:diff #t)`,
-//! `(job-cancel worktree #:force)`) as the `worktree-list`, `worktree-diff`
+//! (`(job-list kind: "worktree")`, `(job-status worktree diff: #t)`,
+//! `(job-cancel worktree force:)`) as the `worktree-list`, `worktree-diff`
 //! and `worktree-remove` operations.
 //!
 //! A worktree is a private checkout of the session's repository under the
@@ -644,7 +644,7 @@ impl Worktrees {
             let (patch, current) = Self::delta(stop, &tree, &record.baseline).await?;
             if !patch.is_empty() && record.merged.as_deref() != Some(current.as_str()) {
                 bail!(
-                    "worktree '{}' has changes that were not merged; merge it first or pass #:force #t",
+                    "worktree '{}' has changes that were not merged; merge it first or pass force: #t",
                     tree.name
                 );
             }
@@ -874,22 +874,22 @@ pub(super) mod tests {
         );
         std::fs::write(checkout.join("notes.txt"), "ONE\ntwo\nthree\nfour\n").unwrap();
         std::fs::write(checkout.join("added.txt"), "new\n").unwrap();
-        let listed = evaluate(kernel.as_ref(), r#"(job-list #:kind "worktree")"#)
+        let listed = evaluate(kernel.as_ref(), r#"(job-list kind: "worktree")"#)
             .await
             .unwrap();
         let status = evaluate(
             kernel.as_ref(),
-            r#"(job-status (car (job-list #:kind "worktree")))"#,
+            r#"(job-status (car (job-list kind: "worktree")))"#,
         )
         .await
         .unwrap();
         let diff = evaluate(
             kernel.as_ref(),
-            r#"(job-status "lane-a" #:kind "worktree" #:diff #t)"#,
+            r#"(job-status "lane-a" kind: "worktree" diff: #t)"#,
         )
         .await
         .unwrap();
-        let dry = evaluate(kernel.as_ref(), r#"(worktree-merge "lane-a" #:dry-run #t)"#)
+        let dry = evaluate(kernel.as_ref(), r#"(worktree-merge "lane-a" dry-run: #t)"#)
             .await
             .unwrap();
         let untouched = std::fs::read_to_string(repo.join("notes.txt")).unwrap();
@@ -904,7 +904,7 @@ pub(super) mod tests {
         std::fs::hard_link(records.join("lane-a.json"), root.join("lane-a.before")).unwrap();
         let merged = evaluate(
             kernel.as_ref(),
-            r#"(worktree-merge (car (job-list #:kind "worktree")))"#,
+            r#"(worktree-merge (car (job-list kind: "worktree")))"#,
         )
         .await
         .unwrap();
@@ -923,12 +923,8 @@ pub(super) mod tests {
                 vec!["lane-a".to_string(), "lane-a.json".to_string()]
             )
         );
-        let removed = evaluate(
-            kernel.as_ref(),
-            r#"(job-cancel "lane-a" #:kind "worktree")"#,
-        )
-        .await;
-        let left = evaluate(kernel.as_ref(), r#"(job-list #:kind "worktree")"#).await;
+        let removed = evaluate(kernel.as_ref(), r#"(job-cancel "lane-a" kind: "worktree")"#).await;
+        let left = evaluate(kernel.as_ref(), r#"(job-list kind: "worktree")"#).await;
         let outcome = |status: &str| {
             json!({
                 "status": status,
@@ -1013,7 +1009,7 @@ pub(super) mod tests {
         let (kernel, _) = kernel_in(&root, &repo).await;
         let created = evaluate(
             kernel.as_ref(),
-            r#"(worktree-create "lane-b" #:carry-changes #f)"#,
+            r#"(worktree-create "lane-b" carry-changes: #f)"#,
         )
         .await
         .unwrap();
@@ -1024,25 +1020,17 @@ pub(super) mod tests {
         let conflicted = evaluate(kernel.as_ref(), r#"(worktree-merge "lane-b")"#)
             .await
             .unwrap();
-        let refused = evaluate(
-            kernel.as_ref(),
-            r#"(job-cancel "lane-b" #:kind "worktree")"#,
-        )
-        .await;
+        let refused = evaluate(kernel.as_ref(), r#"(job-cancel "lane-b" kind: "worktree")"#).await;
         let branched = evaluate(
             kernel.as_ref(),
-            r#"(worktree-merge "lane-b" #:strategy "branch")"#,
+            r#"(worktree-merge "lane-b" strategy: "branch")"#,
         )
         .await
         .unwrap();
-        let removed = evaluate(
-            kernel.as_ref(),
-            r#"(job-cancel "lane-b" #:kind "worktree")"#,
-        )
-        .await;
+        let removed = evaluate(kernel.as_ref(), r#"(job-cancel "lane-b" kind: "worktree")"#).await;
         let unknown = evaluate(
             kernel.as_ref(),
-            r#"(job-status "lane-b" #:kind "worktree" #:diff #t)"#,
+            r#"(job-status "lane-b" kind: "worktree" diff: #t)"#,
         )
         .await;
         assert_eq!(
@@ -1068,7 +1056,7 @@ pub(super) mod tests {
                     "ok": false,
                 }),
                 "one\nTWO-parent\nthree\n".to_string(),
-                Err("Error: Generic:  job-cancel: worktree 'lane-b' has changes that were not merged; merge it first or pass #:force #t".to_string()),
+                Err("Error: Generic:  job-cancel: worktree 'lane-b' has changes that were not merged; merge it first or pass force: #t".to_string()),
                 json!({
                     "status": "branch",
                     "files": ["notes.txt"],
@@ -1085,8 +1073,8 @@ pub(super) mod tests {
     }
 
     /// `worktree-list`, `worktree-diff` and `worktree-remove` answer as
-    /// `(job-list #:kind "worktree")`, `(job-status worktree #:diff #t)` and
-    /// `(job-cancel worktree #:force)` do, and each tells its notice once.
+    /// `(job-list kind: "worktree")`, `(job-status worktree diff: #t)` and
+    /// `(job-cancel worktree force:)` do, and each tells its notice once.
     #[tokio::test(flavor = "multi_thread")]
     async fn the_worktree_aliases_answer_as_the_job_verbs_and_tell_their_notices_once() {
         let dir = tempfile::tempdir().unwrap();
@@ -1096,12 +1084,12 @@ pub(super) mod tests {
         let mut printed = Vec::new();
         for cell in [
             r#"(begin (worktree-create "lane-c") #t)"#,
-            r#"(equal? (worktree-list) (job-list #:kind "worktree"))"#,
-            r#"(equal? (worktree-list) (job-list #:kind "worktree"))"#,
-            r#"(equal? (worktree-diff "lane-c") (job-status "lane-c" #:kind "worktree" #:diff #t))"#,
-            r#"(equal? (worktree-diff "lane-c") (job-status "lane-c" #:kind "worktree" #:diff #t))"#,
-            r#"(worktree-remove "lane-c" #:force #t)"#,
-            r#"(job-list #:kind "worktree")"#,
+            r#"(equal? (worktree-list) (job-list kind: "worktree"))"#,
+            r#"(equal? (worktree-list) (job-list kind: "worktree"))"#,
+            r#"(equal? (worktree-diff "lane-c") (job-status "lane-c" kind: "worktree" diff: #t))"#,
+            r#"(equal? (worktree-diff "lane-c") (job-status "lane-c" kind: "worktree" diff: #t))"#,
+            r#"(worktree-remove "lane-c" force: #t)"#,
+            r#"(job-list kind: "worktree")"#,
         ] {
             let result = kernel
                 .execute(
@@ -1126,17 +1114,17 @@ pub(super) mod tests {
             vec![
                 (String::new(), Some("#true".to_string())),
                 (
-                    notice("worktree-list", r#"(job-list #:kind "worktree")"#),
+                    notice("worktree-list", r#"(job-list kind: "worktree")"#),
                     Some("#true".to_string())
                 ),
                 (String::new(), Some("#true".to_string())),
                 (
-                    notice("worktree-diff", "(job-status worktree #:diff #t)"),
+                    notice("worktree-diff", "(job-status worktree diff: #t)"),
                     Some("#true".to_string())
                 ),
                 (String::new(), Some("#true".to_string())),
                 (
-                    notice("worktree-remove", "(job-cancel worktree #:force)"),
+                    notice("worktree-remove", "(job-cancel worktree force:)"),
                     Some("#true".to_string())
                 ),
                 (String::new(), Some("()".to_string())),

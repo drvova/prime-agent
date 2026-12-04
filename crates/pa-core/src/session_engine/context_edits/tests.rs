@@ -136,7 +136,7 @@ async fn edits_change_only_the_view_and_survive_reopening_the_transcript() {
     let expected = vec![
         vec!["ran the tests\n3 passed".to_string(), format!("[result {a}]")],
         vec![format!(
-            "[dropped {b}: looked in the wrong crate; note: wrong crate] (context-edit #:restore (list \"{b}\")) brings it back"
+            "[dropped {b}: looked in the wrong crate; note: wrong crate] (context-edit restore: (list \"{b}\")) brings it back"
         )],
         vec![
             "the bug is in parse()".to_string(),

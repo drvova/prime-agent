@@ -61,7 +61,7 @@ async fn recording() -> (Box<dyn KernelExecutor>, Arc<Mutex<Vec<Value>>>) {
 }
 
 /// `web-pdf`, `web-screenshot`, `web-capture` and `web-extract` send exactly
-/// what the `web-read #:save` and `web-read #:select` calls they stand for
+/// what the `web-read save:` and `web-read select:` calls they stand for
 /// send, and each prints its notice the first time only.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_alias_sends_what_its_replacement_sends_and_tells_its_notice_once() {
@@ -69,16 +69,16 @@ async fn an_alias_sends_what_its_replacement_sends_and_tells_its_notice_once() {
     let returned = printed(
         kernel.as_ref(),
         &[
-            r#"(web-pdf "https://example.org/" "a.pdf" #:background #t #:timeout 5)"#,
-            r#"(web-pdf "https://example.org/" "a.pdf" #:background #t #:timeout 5)"#,
-            r#"(web-read "https://example.org/" #:save "a.pdf" #:format "pdf" #:background #t #:timeout 5)"#,
-            r#"(web-screenshot "https://example.org/" "a.png" #:full-page #t)"#,
-            r#"(web-read "https://example.org/" #:save "a.png" #:full-page #t)"#,
-            r#"(web-capture "https://example.org/" "a.png" #:viewport (list 800 600) #:cookies #f)"#,
-            r#"(web-capture "https://example.org/" "a.png" #:viewport (list 800 600) #:cookies #f)"#,
-            r#"(web-read "https://example.org/" #:save "a.png" #:format 'png #:viewport (list 800 600) #:cookies #f)"#,
-            r#"(web-extract "<h1>x</h1>" (hash 'heading "h1") #:cookies #f)"#,
-            r#"(web-read "<h1>x</h1>" #:select (hash 'heading "h1") #:cookies #f)"#,
+            r#"(web-pdf "https://example.org/" "a.pdf" background: #t timeout: 5)"#,
+            r#"(web-pdf "https://example.org/" "a.pdf" background: #t timeout: 5)"#,
+            r#"(web-read "https://example.org/" save: "a.pdf" format: "pdf" background: #t timeout: 5)"#,
+            r#"(web-screenshot "https://example.org/" "a.png" full-page: #t)"#,
+            r#"(web-read "https://example.org/" save: "a.png" full-page: #t)"#,
+            r#"(web-capture "https://example.org/" "a.png" viewport: (list 800 600) cookies: #f)"#,
+            r#"(web-capture "https://example.org/" "a.png" viewport: (list 800 600) cookies: #f)"#,
+            r#"(web-read "https://example.org/" save: "a.png" format: 'png viewport: (list 800 600) cookies: #f)"#,
+            r#"(web-extract "<h1>x</h1>" (hash 'heading "h1") cookies: #f)"#,
+            r#"(web-read "<h1>x</h1>" select: (hash 'heading "h1") cookies: #f)"#,
         ],
     )
     .await;
@@ -88,18 +88,18 @@ async fn an_alias_sends_what_its_replacement_sends_and_tells_its_notice_once() {
         (returned, received.clone()),
         (
             vec![
-                told("web-pdf", r#"(web-read source #:save path #:format "pdf")"#),
+                told("web-pdf", r#"(web-read source save: path format: "pdf")"#),
                 Ok(String::new()),
                 Ok(String::new()),
                 told(
                     "web-screenshot",
-                    r#"(web-read source #:save path #:format "png")"#
+                    r#"(web-read source save: path format: "png")"#
                 ),
                 Ok(String::new()),
-                told("web-capture", "(web-read source #:save path #:format)"),
+                told("web-capture", "(web-read source save: path format:)"),
                 Ok(String::new()),
                 Ok(String::new()),
-                told("web-extract", "(web-read source #:select selectors)"),
+                told("web-extract", "(web-read source select: selectors)"),
                 Ok(String::new()),
             ],
             [2, 2, 2, 4, 4, 7, 7, 7, 9, 9]
@@ -109,7 +109,7 @@ async fn an_alias_sends_what_its_replacement_sends_and_tells_its_notice_once() {
     );
 }
 
-/// `web-read #:save` refuses a reading option, a reading format and an
+/// `web-read save:` refuses a reading option, a reading format and an
 /// option its file format does not take, `web-read` without it the capture's
 /// options and formats, and `web-capture` keeps its own refusals, each
 /// before the host hears of the call.
@@ -119,17 +119,17 @@ async fn an_option_the_format_or_reading_does_not_take_is_refused() {
     let returned = printed(
         kernel.as_ref(),
         &[
-            r#"(web-read "https://example.org/" #:save "a.png" #:landscape #t)"#,
-            r#"(web-read "https://example.org/" #:save "a.pdf" #:format 'pdf #:full-page #t)"#,
-            r#"(web-read "https://example.org/" #:save "a.png" #:format 'text)"#,
-            r#"(web-read "https://example.org/" #:save "a.png" #:section "intro")"#,
-            r#"(web-read "https://example.org/" #:save "a.png" #:select (hash 'h "h1"))"#,
-            r#"(web-read "https://example.org/" #:format "pdf")"#,
-            r#"(web-read "https://example.org/" #:full-page #t)"#,
-            r#"(web-read "https://example.org/" #:cookies #f)"#,
-            r#"(web-read "https://example.org/" #:render #t)"#,
-            r#"(web-read "https://example.org/" #:select (hash 'h "h1") #:max-chars 10)"#,
-            r#"(web-capture "https://example.org/" "a.gif" #:format "gif")"#,
+            r#"(web-read "https://example.org/" save: "a.png" landscape: #t)"#,
+            r#"(web-read "https://example.org/" save: "a.pdf" format: 'pdf full-page: #t)"#,
+            r#"(web-read "https://example.org/" save: "a.png" format: 'text)"#,
+            r#"(web-read "https://example.org/" save: "a.png" section: "intro")"#,
+            r#"(web-read "https://example.org/" save: "a.png" select: (hash 'h "h1"))"#,
+            r#"(web-read "https://example.org/" format: "pdf")"#,
+            r#"(web-read "https://example.org/" full-page: #t)"#,
+            r#"(web-read "https://example.org/" cookies: #f)"#,
+            r#"(web-read "https://example.org/" render: #t)"#,
+            r#"(web-read "https://example.org/" select: (hash 'h "h1") max-chars: 10)"#,
+            r#"(web-capture "https://example.org/" "a.gif" format: "gif")"#,
         ],
     )
     .await;
@@ -137,17 +137,17 @@ async fn an_option_the_format_or_reading_does_not_take_is_refused() {
         (returned, received.lock().unwrap().clone()),
         (
             [
-                r#"web-read: #:landscape does not apply to #:format "png""#,
-                r#"web-read: #:full-page does not apply to #:format "pdf""#,
-                r#"web-read: #:format with #:save is "png" or "pdf"; the read formats apply without it"#,
-                "web-read: #:section does not apply with #:save",
-                "web-read: #:select does not apply with #:save",
-                r#"web-read: #:format "pdf" applies with #:save only"#,
-                "web-read: #:full-page applies with #:save only",
-                "web-read: #:cookies applies with #:select or #:save only",
-                "web-read: #:render applies with #:select only",
-                "web-read: #:max-chars does not apply with #:select",
-                r#"web-capture: #:format is "png" or "pdf""#,
+                r#"web-read: landscape: does not apply to format: "png""#,
+                r#"web-read: full-page: does not apply to format: "pdf""#,
+                r#"web-read: format: with save: is "png" or "pdf"; the read formats apply without it"#,
+                "web-read: section: does not apply with save:",
+                "web-read: select: does not apply with save:",
+                r#"web-read: format: "pdf" applies with save: only"#,
+                "web-read: full-page: applies with save: only",
+                "web-read: cookies: applies with select: or save: only",
+                "web-read: render: applies with select: only",
+                "web-read: max-chars: does not apply with select:",
+                r#"web-capture: format: is "png" or "pdf""#,
             ]
             .map(|reason| Err(format!("Error: Generic: {reason}")))
             .to_vec(),
@@ -156,7 +156,7 @@ async fn an_option_the_format_or_reading_does_not_take_is_refused() {
     );
 }
 
-/// `notify` sends the ping `agent-send #:to 'user` sends and returns whether
+/// `notify` sends the ping `agent-send to: 'user` sends and returns whether
 /// a user saw it, and prints its notice the first time.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_notify_alias_sends_what_agent_send_to_the_user_sends() {
@@ -177,8 +177,8 @@ async fn the_notify_alias_sends_what_agent_send_to_the_user_sends() {
     let returned = printed(
         kernel.as_ref(),
         &[
-            r#"(display (equal? (notify "done" #:level "warning") (agent-send "done" #:to 'user #:level "warning")))"#,
-            r#"(display (notify "done" #:level "warning"))"#,
+            r#"(display (equal? (notify "done" level: "warning") (agent-send "done" to: 'user level: "warning")))"#,
+            r#"(display (notify "done" level: "warning"))"#,
         ],
     )
     .await;
@@ -189,7 +189,7 @@ async fn the_notify_alias_sends_what_agent_send_to_the_user_sends() {
             vec![
                 Ok(format!(
                     "{}#true",
-                    notice("notify", "(agent-send message #:to 'user #:level)")
+                    notice("notify", "(agent-send message to: 'user level:)")
                 )),
                 Ok("#true".to_string()),
             ],
@@ -235,11 +235,11 @@ async fn a_getter_setter_alias_sends_what_its_replacement_sends() {
             r#"(begin (todo-set (list "ship")) (display ""))"#,
             r#"(begin (todo (list "ship")) (display ""))"#,
             r#"(begin (refine-status) (display ""))"#,
-            r#"(begin (refine #:status #t) (display ""))"#,
-            r#"(begin (refine-run "the loop" #:global #t) (display ""))"#,
-            r#"(begin (refine "the loop" #:global #t) (display ""))"#,
+            r#"(begin (refine status: #t) (display ""))"#,
+            r#"(begin (refine-run "the loop" global: #t) (display ""))"#,
+            r#"(begin (refine "the loop" global: #t) (display ""))"#,
             r#"(begin (better-checks) (display ""))"#,
-            r#"(begin (better #:status #t) (display ""))"#,
+            r#"(begin (better status: #t) (display ""))"#,
             r#"(begin (better-evidence "out:0123456789") (display ""))"#,
         ],
     )
@@ -258,13 +258,13 @@ async fn a_getter_setter_alias_sends_what_its_replacement_sends() {
             vec![
                 told("todo-get", "(todo)"),
                 Ok(String::new()),
-                told("todo-set", "(todo items #:merge)"),
+                told("todo-set", "(todo items merge:)"),
                 Ok(String::new()),
-                told("refine-status", "(refine #:status #t)"),
+                told("refine-status", "(refine status: #t)"),
                 Ok(String::new()),
-                told("refine-run", "(refine [instructions] #:global #:plan-only)"),
+                told("refine-run", "(refine [instructions] global: plan-only:)"),
                 Ok(String::new()),
-                told("better-checks", "(better #:status #t)"),
+                told("better-checks", "(better status: #t)"),
                 Ok(String::new()),
                 told(
                     "better-evidence",
@@ -280,7 +280,7 @@ async fn a_getter_setter_alias_sends_what_its_replacement_sends() {
 }
 
 /// `history-search`, `output-grep`, `checkpoint-create` and `checkpoint-list`
-/// send what the `history-read #:search`, `output-read #:grep` and
+/// send what the `history-read search:`, `output-read grep:` and
 /// `checkpoint` calls they stand for send and return what those return; each
 /// prints its notice the first time.
 #[tokio::test(flavor = "multi_thread")]
@@ -313,10 +313,10 @@ async fn a_folded_read_or_checkpoint_alias_sends_what_its_replacement_sends() {
     let returned = printed(
         kernel.as_ref(),
         &[
-            r#"(display (equal? (history-search "parser bug" #:limit 3) (history-read #:search "parser bug" #:limit 3)))"#,
-            r#"(display (equal? (output-grep "out:0123456789" "^beta" #:context 0) (output-read "out:0123456789" #:grep "^beta" #:context 0)))"#,
+            r#"(display (equal? (history-search "parser bug" limit: 3) (history-read search: "parser bug" limit: 3)))"#,
+            r#"(display (equal? (output-grep "out:0123456789" "^beta" context: 0) (output-read "out:0123456789" grep: "^beta" context: 0)))"#,
             r#"(display (equal? (checkpoint-create "before") (checkpoint "before")))"#,
-            "(display (equal? (checkpoint-list) (checkpoint #:list #t)))",
+            "(display (equal? (checkpoint-list) (checkpoint list: #t)))",
         ],
     )
     .await;
@@ -329,13 +329,13 @@ async fn a_folded_read_or_checkpoint_alias_sends_what_its_replacement_sends() {
         ),
         (
             vec![
-                told("history-search", "(history-read #:search query #:limit)"),
+                told("history-search", "(history-read search: query limit:)"),
                 told(
                     "output-grep",
-                    "(output-read handle #:grep pattern #:context #:max-matches)"
+                    "(output-read handle grep: pattern context: max-matches:)"
                 ),
                 told("checkpoint-create", "(checkpoint [label])"),
-                told("checkpoint-list", "(checkpoint #:list #t)"),
+                told("checkpoint-list", "(checkpoint list: #t)"),
             ],
             [1, 3, 5, 7]
                 .map(|replacement| received[replacement].clone())
@@ -377,12 +377,12 @@ async fn a_goal_or_session_info_alias_sends_what_its_replacement_sends() {
         &[
             r#"(begin (goal-get) (display ""))"#,
             r#"(begin (goal) (display ""))"#,
-            r#"(begin (goal-create "ship it" #:token-budget 500 #:check "make check") (display ""))"#,
-            r#"(begin (goal "ship it" #:token-budget 500 #:check "make check") (display ""))"#,
+            r#"(begin (goal-create "ship it" token-budget: 500 check: "make check") (display ""))"#,
+            r#"(begin (goal "ship it" token-budget: 500 check: "make check") (display ""))"#,
             r#"(begin (goal-complete) (display ""))"#,
-            r#"(begin (goal #:complete #t) (display ""))"#,
-            r#"(begin (rlm-find-models "claude" #:limit 3) (display ""))"#,
-            r#"(begin (session-info "models" #:query "claude" #:limit 3) (display ""))"#,
+            r#"(begin (goal complete: #t) (display ""))"#,
+            r#"(begin (rlm-find-models "claude" limit: 3) (display ""))"#,
+            r#"(begin (session-info "models" query: "claude" limit: 3) (display ""))"#,
             r#"(display (model-set-effort "low"))"#,
             r#"(display (session-info "effort" "low"))"#,
             r#"(display (equal? (cell-id) (session-info "cell")))"#,
@@ -403,14 +403,14 @@ async fn a_goal_or_session_info_alias_sends_what_its_replacement_sends() {
                 Ok(String::new()),
                 Ok(notice(
                     "goal-create",
-                    "(goal objective #:token-budget #:check #:verify #:max-cost-usd)"
+                    "(goal objective token-budget: check: verify: max-cost-usd:)"
                 )),
                 Ok(String::new()),
-                Ok(notice("goal-complete", "(goal #:complete #t)")),
+                Ok(notice("goal-complete", "(goal complete: #t)")),
                 Ok(String::new()),
                 Ok(notice(
                     "rlm-find-models",
-                    r#"(session-info "models" #:query #:limit)"#
+                    r#"(session-info "models" query: limit:)"#
                 )),
                 Ok(String::new()),
                 Ok(format!(
@@ -430,8 +430,8 @@ async fn a_goal_or_session_info_alias_sends_what_its_replacement_sends() {
     );
 }
 
-/// `checkpoint-restore` and `rlm-rename` send what `(checkpoint #:restore
-/// id)` and `(session-info "name" new-name #:session-id)` send (the restore's
+/// `checkpoint-restore` and `rlm-rename` send what `(checkpoint restore:
+/// id)` and `(session-info "name" new-name session-id:)` send (the restore's
 /// question id aside, which is fresh per call) and return what those return;
 /// each prints its notice the first time.
 #[tokio::test(flavor = "multi_thread")]
@@ -466,8 +466,8 @@ async fn a_restore_or_rename_alias_sends_what_its_replacement_sends() {
     let returned = printed(
         kernel.as_ref(),
         &[
-            r#"(display (equal? (checkpoint-restore "cp-1") (checkpoint #:restore "cp-1")))"#,
-            r#"(display (equal? (rlm-rename "beta" #:session-id "s2") (session-info "name" "beta" #:session-id "s2")))"#,
+            r#"(display (equal? (checkpoint-restore "cp-1") (checkpoint restore: "cp-1")))"#,
+            r#"(display (equal? (rlm-rename "beta" session-id: "s2") (session-info "name" "beta" session-id: "s2")))"#,
             r#"(display (equal? (rlm-rename "beta") (session-info "name" "beta")))"#,
         ],
     )
@@ -482,13 +482,13 @@ async fn a_restore_or_rename_alias_sends_what_its_replacement_sends() {
             vec![
                 Ok(format!(
                     "{}#true",
-                    notice("checkpoint-restore", "(checkpoint #:restore id)")
+                    notice("checkpoint-restore", "(checkpoint restore: id)")
                 )),
                 Ok(format!(
                     "{}#true",
                     notice(
                         "rlm-rename",
-                        r#"(session-info "name" new-name #:session-id)"#
+                        r#"(session-info "name" new-name session-id:)"#
                     )
                 )),
                 Ok("#true".to_string()),
@@ -500,7 +500,7 @@ async fn a_restore_or_rename_alias_sends_what_its_replacement_sends() {
     );
 }
 
-/// `rlm-progress-note` sends the note `agent-send #:to "parent" #:progress #t`
+/// `rlm-progress-note` sends the note `agent-send to: "parent" progress: #t`
 /// sends and returns its reply, and prints its notice the first time.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_progress_note_alias_sends_what_agent_send_progress_sends() {
@@ -521,7 +521,7 @@ async fn the_progress_note_alias_sends_what_agent_send_progress_sends() {
     let returned = printed(
         kernel.as_ref(),
         &[
-            r#"(display (equal? (rlm-progress-note "half done") (agent-send "half done" #:to "parent" #:progress #t)))"#,
+            r#"(display (equal? (rlm-progress-note "half done") (agent-send "half done" to: "parent" progress: #t)))"#,
             r#"(begin (rlm-progress-note "half done") (display ""))"#,
         ],
     )
@@ -535,7 +535,7 @@ async fn the_progress_note_alias_sends_what_agent_send_progress_sends() {
                     "{}#true",
                     notice(
                         "rlm-progress-note",
-                        r#"(agent-send message #:to "parent" #:progress #t)"#
+                        r#"(agent-send message to: "parent" progress: #t)"#
                     )
                 )),
                 Ok(String::new()),
@@ -546,7 +546,7 @@ async fn the_progress_note_alias_sends_what_agent_send_progress_sends() {
 }
 
 /// `event-subscribe`, `event-unsubscribe` and `event-wait` send what the
-/// `event-define` and `job-wait #:kind "message"` calls they
+/// `event-define` and `job-wait kind: "message"` calls they
 /// stand for send and return what those return; each prints its notice the
 /// first time.
 #[tokio::test(flavor = "multi_thread")]
@@ -575,9 +575,9 @@ async fn a_subscription_or_message_wait_alias_sends_what_its_replacement_sends()
     let returned = printed(
         kernel.as_ref(),
         &[
-            r#"(display (equal? (event-subscribe "tick" "Check." #:filter (hash 'env "prod") #:delivery-mode "steer" #:label "ci") (event-define "tick" #:kind "subscription" #:prompt "Check." #:filter (hash 'env "prod") #:delivery-mode "steer" #:label "ci")))"#,
-            r#"(display (equal? (event-unsubscribe (hash 'id "sub-1")) (event-define (hash 'id "sub-1") #:kind "subscription" #:remove #t)))"#,
-            r#"(display (equal? (event-wait #:timeout-ms 500 #:sender "beta" #:sender-role "sibling") (job-wait #:kind "message" #:timeout-ms 500 #:sender "beta" #:sender-role "sibling")))"#,
+            r#"(display (equal? (event-subscribe "tick" "Check." filter: (hash 'env "prod") delivery-mode: "steer" label: "ci") (event-define "tick" kind: "subscription" prompt: "Check." filter: (hash 'env "prod") delivery-mode: "steer" label: "ci")))"#,
+            r#"(display (equal? (event-unsubscribe (hash 'id "sub-1")) (event-define (hash 'id "sub-1") kind: "subscription" remove: #t)))"#,
+            r#"(display (equal? (event-wait timeout-ms: 500 sender: "beta" sender-role: "sibling") (job-wait kind: "message" timeout-ms: 500 sender: "beta" sender-role: "sibling")))"#,
         ],
     )
     .await;
@@ -592,15 +592,15 @@ async fn a_subscription_or_message_wait_alias_sends_what_its_replacement_sends()
             vec![
                 told(
                     "event-subscribe",
-                    r#"(event-define source #:kind "subscription" #:prompt #:filter #:delivery-mode #:label)"#
+                    r#"(event-define source kind: "subscription" prompt: filter: delivery-mode: label:)"#
                 ),
                 told(
                     "event-unsubscribe",
-                    r#"(event-define id #:kind "subscription" #:remove #t)"#
+                    r#"(event-define id kind: "subscription" remove: #t)"#
                 ),
                 told(
                     "event-wait",
-                    r#"(job-wait #:kind "message" #:timeout-ms #:sender #:sender-role)"#
+                    r#"(job-wait kind: "message" timeout-ms: sender: sender-role:)"#
                 ),
             ],
             [1, 3, 5]
@@ -610,8 +610,8 @@ async fn a_subscription_or_message_wait_alias_sends_what_its_replacement_sends()
     );
 }
 
-/// `mcp-login` and `event-remove` send what the `mcp-reload #:login` and
-/// `event-define #:remove` calls they stand for send and return what those return; each prints its
+/// `mcp-login` and `event-remove` send what the `mcp-reload login:` and
+/// `event-define remove:` calls they stand for send and return what those return; each prints its
 /// notice the first time only.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_login_or_removal_alias_sends_what_its_replacement_sends() {
@@ -644,9 +644,9 @@ async fn a_login_or_removal_alias_sends_what_its_replacement_sends() {
     let returned = printed(
         kernel.as_ref(),
         &[
-            r#"(display (equal? (mcp-login "files") (mcp-reload "files" #:login #t)))"#,
-            r#"(display (equal? (event-remove "tick") (event-define "tick" #:remove #t)))"#,
-            r#"(display (and (equal? (mcp-login "files") (mcp-reload "files" #:login #t)) (equal? (event-remove "tick" #:kind "source") (event-define "tick" #:remove #t))))"#,
+            r#"(display (equal? (mcp-login "files") (mcp-reload "files" login: #t)))"#,
+            r#"(display (equal? (event-remove "tick") (event-define "tick" remove: #t)))"#,
+            r#"(display (and (equal? (mcp-login "files") (mcp-reload "files" login: #t)) (equal? (event-remove "tick" kind: "source") (event-define "tick" remove: #t))))"#,
         ],
     )
     .await;
@@ -656,8 +656,8 @@ async fn a_login_or_removal_alias_sends_what_its_replacement_sends() {
         (returned, received),
         (
             vec![
-                told("mcp-login", "(mcp-reload server #:login #t)"),
-                told("event-remove", "(event-define name #:kind #:remove #t)"),
+                told("mcp-login", "(mcp-reload server login: #t)"),
+                told("event-remove", "(event-define name kind: remove: #t)"),
                 Ok("#true".to_string()),
             ],
             [
@@ -675,8 +675,8 @@ async fn a_login_or_removal_alias_sends_what_its_replacement_sends() {
     );
 }
 
-/// `wait-until` waits as `job-wait #:until` does, its `#:timeout` seconds
-/// read as `#:timeout-ms`, and `rlm-reload` sends what `(session-info
+/// `wait-until` waits as `job-wait until:` does, its `timeout:` seconds
+/// read as `timeout-ms:`, and `rlm-reload` sends what `(session-info
 /// "reload")` sends and returns its report; each prints its notice the first
 /// time.
 #[tokio::test(flavor = "multi_thread")]
@@ -700,8 +700,8 @@ async fn a_condition_wait_or_reload_alias_does_what_its_replacement_does() {
     let returned = printed(
         kernel.as_ref(),
         &[
-            r#"(let ([w (wait-until (lambda () #f) #:timeout 0.3 #:every 0.1 #:label "the flag")]) (display (list (hash-ref w 'status) (hash-ref w 'value))))"#,
-            r#"(let ([w (job-wait #:until (lambda () #f) #:timeout-ms 300 #:every 0.1 #:label "the flag")]) (display (list (hash-ref w 'status) (hash-ref w 'value))))"#,
+            r#"(let ([w (wait-until (lambda () #f) timeout: 0.3 every: 0.1 label: "the flag")]) (display (list (hash-ref w 'status) (hash-ref w 'value))))"#,
+            r#"(let ([w (job-wait until: (lambda () #f) timeout-ms: 300 every: 0.1 label: "the flag")]) (display (list (hash-ref w 'status) (hash-ref w 'value))))"#,
             r#"(display (equal? (rlm-reload) (session-info "reload")))"#,
         ],
     )
@@ -714,7 +714,7 @@ async fn a_condition_wait_or_reload_alias_does_what_its_replacement_does() {
                     "{}{waited}",
                     notice(
                         "wait-until",
-                        "(job-wait #:until check #:timeout-ms #:every #:label)"
+                        "(job-wait until: check timeout-ms: every: label:)"
                     )
                 )),
                 Ok(waited.to_string()),
@@ -744,10 +744,10 @@ async fn an_options_hash_tells_its_notice_once_per_function_and_cannot_join_keyw
         &[
             r#"(begin (fs-find (hash 'glob "*.none" 'hidden #t)) (display ""))"#,
             r#"(begin (fs-find (hash 'glob "*.none")) (display ""))"#,
-            r#"(begin (fs-find #:glob "*.none") (display ""))"#,
+            r#"(begin (fs-find glob: "*.none") (display ""))"#,
             r#"(begin (bash "true" (hash 'timeout-ms 5000)) (display ""))"#,
-            r#"(begin (bash "true" #:timeout-ms 5000) (display ""))"#,
-            r#"(fs-read "a.txt" (hash 'start 1) #:end 2)"#,
+            r#"(begin (bash "true" timeout-ms: 5000) (display ""))"#,
+            r#"(fs-read "a.txt" (hash 'start 1) end: 2)"#,
             r#"(fs-read "a.txt" "1")"#,
         ],
     )
@@ -757,23 +757,23 @@ async fn an_options_hash_tells_its_notice_once_per_function_and_cannot_join_keyw
         vec![
             Ok(notice(
                 "fs-find's options hash",
-                "(fs-find #:glob value #:hidden value)"
+                "(fs-find glob: value hidden: value)"
             )),
             Ok(String::new()),
             Ok(String::new()),
             Ok(notice(
                 "bash's options hash",
-                "(bash command #:timeout-ms value)"
+                "(bash command timeout-ms: value)"
             )),
             Ok(String::new()),
             Err(
                 "Error: Generic: fs-read: options are given both as a hash and as keywords: \
-                 pass them all as keywords, (fs-read path #:end value #:start value)"
+                 pass them all as keywords, (fs-read path end: value start: value)"
                     .to_string()
             ),
             Err(
                 "Error: Generic: fs-read: its options are keywords, not a positional \
-                 argument: (fs-read path #:option value)"
+                 argument: (fs-read path option: value)"
                     .to_string()
             ),
         ]

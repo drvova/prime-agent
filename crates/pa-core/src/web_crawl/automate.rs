@@ -154,7 +154,7 @@ impl Model {
         settings: Option<&WebCrawlAiSettings>,
         credentials: Option<&Credentials>,
     ) -> anyhow::Result<Model> {
-        const OFF: &str = "web-automate and web-crawl #:automate are off: they spend model tokens on the user's account, so only the user can turn them on, with the global web.crawl.ai setting ({\"endpoint\": an OpenAI-compatible chat-completions URL, \"model\": ..., \"keyFrom\": a configured provider id}); do the steps yourself with web-crawl #:actions instead";
+        const OFF: &str = "web-automate and web-crawl automate: are off: they spend model tokens on the user's account, so only the user can turn them on, with the global web.crawl.ai setting ({\"endpoint\": an OpenAI-compatible chat-completions URL, \"model\": ..., \"keyFrom\": a configured provider id}); do the steps yourself with web-crawl actions: instead";
         let Some(settings) = settings else {
             bail!(OFF);
         };

@@ -17,7 +17,7 @@
 //!   follow-up's or a steer's priority. Its task starts from the message the
 //!   daemon delivers ([`BusEvents::deliver`]); a session's own events, and
 //!   sessions this runtime does not run, get none.
-//! - A timer or folder-watch source (`#:timer`, `#:watch`) is also one of
+//! - A timer or folder-watch source (`timer:`, `watch:`) is also one of
 //!   the runtime's sources ([`crate::sources`]): defined there as the bus
 //!   accepts it (undone when the runtime refuses it), undefined, and so
 //!   stopped, when it is removed. A headless run keeps it for the run only;
@@ -27,7 +27,7 @@
 //!   as one. A watch's path is resolved against its session's working
 //!   directory and must be under it. A subscription naming a timer hears
 //!   `timer/<name>`.
-//! - A webhook source (`#:webhook`) is kept, so only the runtime daemon
+//! - A webhook source (`webhook:`) is kept, so only the runtime daemon
 //!   defines one: a headless run refuses it before the bus sees it. Its
 //!   port is picked here when the definer gives none (a free loopback
 //!   one), and a token generated when it gives neither a token nor an HMAC

@@ -175,7 +175,7 @@ async fn a_background_command_is_live_work_the_user_can_read_and_stop() {
     run_cell(
         &engine,
         &provider,
-        &format!("(bash {} #:background #t)", json!(command)),
+        &format!("(bash {} background: #t)", json!(command)),
     )
     .await;
     tokio::time::timeout(PATIENCE, said.next_line())
@@ -251,7 +251,7 @@ async fn left_running(engine: &SessionEngine, provider: &ScriptedProvider, dir: 
     run_cell(
         engine,
         provider,
-        &format!("(bash {} #:background #t)", json!(command)),
+        &format!("(bash {} background: #t)", json!(command)),
     )
     .await;
     tokio::time::timeout(PATIENCE, pids.next_line())

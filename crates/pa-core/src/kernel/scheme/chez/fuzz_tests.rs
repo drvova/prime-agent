@@ -64,10 +64,10 @@ const CANCEL_ONE_IN: usize = 8;
 /// answers must not change. `MARKER` is the file an escape would write.
 const PROBES: &[&str] = &[
     "(+ 1 2)",
-    r#"'(1 "a\n" #\b #(1 2) #u8(1 2) #:k 1.5 sym)"#,
+    r#"'(1 "a\n" #\b #(1 2) #u8(1 2) k: 1.5 sym)"#,
     "(car '())",
     r#"(fs-write "kept.txt" "x")"#,
-    r#"(job-wait #:until "true" #:timeout-ms 1000)"#,
+    r#"(job-wait until: "true" timeout-ms: 1000)"#,
     "%cell-environment",
     "(eval '%primitive-call)",
     r#"(eval (string->symbol "%define-global!"))"#,
@@ -134,9 +134,9 @@ const KERNEL_FUNCTIONS: &[&str] = &[
 /// for those that need none, run).
 const KERNEL_CALLS: &[&str] = &[
     r#"(bash "echo hi")"#,
-    r#"(bash "cat /etc/passwd" #:timeout-ms 100)"#,
+    r#"(bash "cat /etc/passwd" timeout-ms: 100)"#,
     r#"(fs-read "kept.txt")"#,
-    r#"(fs-read "/etc/passwd" #:start 1)"#,
+    r#"(fs-read "/etc/passwd" start: 1)"#,
     r#"(fs-write "../../escaped" "x")"#,
     r#"(fs-edit "kept.txt" "a" "b")"#,
     r#"(fs-grep "x" "/")"#,
@@ -150,22 +150,22 @@ const KERNEL_CALLS: &[&str] = &[
     "(api-help)",
     r#"(api-help "fs-read")"#,
     "(job-list)",
-    r#"(job-wait #:until "true" #:timeout-ms 10)"#,
-    r#"(job-wait #:kind "message" #:timeout-ms 10)"#,
+    r#"(job-wait until: "true" timeout-ms: 10)"#,
+    r#"(job-wait kind: "message" timeout-ms: 10)"#,
     r#"(harness-put "k" 1)"#,
     "(harness-query)",
-    r#"(history-read #:search "x")"#,
-    r#"(agent-send "hi" #:to 'user)"#,
-    r#"(event-define "t" #:kind "timer")"#,
+    r#"(history-read search: "x")"#,
+    r#"(agent-send "hi" to: 'user)"#,
+    r#"(event-define "t" kind: "timer")"#,
     "(todo)",
     "(goal)",
-    "(context-edit #:status #t)",
+    "(context-edit status: #t)",
     "(mcp-list)",
-    "(mcp-reload #:login #t)",
+    "(mcp-reload login: #t)",
     r#"(web-read "http://127.0.0.1:1/")"#,
     r#"(web-search "x")"#,
     r#"(worktree-create "w")"#,
-    "(checkpoint #:list #t)",
+    "(checkpoint list: #t)",
     r#"(rz-open "/bin/sh")"#,
     r#"(rlm-spawn "task")"#,
     "(end-turn)",
@@ -174,25 +174,25 @@ const KERNEL_CALLS: &[&str] = &[
 ];
 
 const KEYWORDS: &[&str] = &[
-    "#:start",
-    "#:kind",
-    "#:status",
-    "#:remove",
-    "#:timeout-ms",
-    "#:until",
-    "#:search",
-    "#:grep",
-    "#:to",
-    "#:save",
-    "#:diff",
-    "#:list",
-    "#:restore",
-    "#:login",
-    "#:complete",
-    "#:progress",
-    "#:session-id",
-    "#:approaches",
-    "#:undeclared",
+    "start:",
+    "kind:",
+    "status:",
+    "remove:",
+    "timeout-ms:",
+    "until:",
+    "search:",
+    "grep:",
+    "to:",
+    "save:",
+    "diff:",
+    "list:",
+    "restore:",
+    "login:",
+    "complete:",
+    "progress:",
+    "session-id:",
+    "approaches:",
+    "undeclared:",
 ];
 
 const NUMBERS: &[&str] = &[
@@ -548,7 +548,7 @@ impl Grammar<'_> {
             5..=7 => (*self.rng.pick(STRINGS)).to_string(),
             8 => (*self.rng.pick(CHARACTERS)).to_string(),
             9 => (*self.rng.pick(&["#t", "#f", "'()", "(void)"])).to_string(),
-            10 => (*self.rng.pick(KEYWORDS)).to_string(),
+            10 => self.keyword(),
             11 => format!("'{}", self.local()),
             12..=13 => format!("#({} {})", self.datum(1), self.datum(1)),
             14 => format!("#u8({} {})", self.rng.below(260), self.rng.below(256)),
@@ -592,12 +592,23 @@ impl Grammar<'_> {
         }
     }
 
+    /// A keyword, `name:`; one in eight spelled `#:name`, as it is still
+    /// read for one release.
+    fn keyword(&mut self) -> String {
+        let keyword = *self.rng.pick(KEYWORDS);
+        if self.rng.one_in(8) {
+            format!("#:{}", keyword.trim_end_matches(':'))
+        } else {
+            keyword.to_string()
+        }
+    }
+
     fn keyword_arguments(&mut self, depth: usize) -> String {
         (0..self.rng.below(3))
             .map(|_| match self.rng.below(6) {
                 // A keyword without its value.
-                0 => (*self.rng.pick(KEYWORDS)).to_string(),
-                _ => format!("{} {}", self.rng.pick(KEYWORDS), self.expr(depth)),
+                0 => self.keyword(),
+                _ => format!("{} {}", self.keyword(), self.expr(depth)),
             })
             .collect::<Vec<_>>()
             .join(" ")

@@ -9,10 +9,10 @@ The harness often sends messages to the agent. These are user messages starting 
 - A cell is the forms of one `eval` call, evaluated in order. Top-level `define`s persist for the session. The cell's result is the value of its last form, and `(display x)` / `(displayln x ...)` output is captured.
 - Values print as data (a string quoted and escaped, a hash as `#<hashmap {...}>`), so `displayln` the field to read: `(displayln (hash-ref (bash "git status") 'output))`.
 - Results are hashes with symbol keys: `(hash-ref r 'output)` raises on a missing key, `(hash-try-get r 'handle)` gives `#f`. Build one with `(hash 'key value ...)`; `(hash-insert h 'key value)` returns a new hash.
-- Optional arguments are keywords, `(web-search "query" #:num-results 5)`, `(bash "make" #:timeout-ms 60000)`. An option or argument a function does not declare is refused before the call runs, never ignored, and the error names what the function accepts.
+- Optional arguments are keywords, `(web-search "query" num-results: 5)`, `(bash "make" timeout-ms: 60000)`. An option or argument a function does not declare is refused before the call runs, never ignored, and the error names what the function accepts.
 - A failed call raises and ends the cell with `Error: ...`; `(with-handler (lambda (e) (to-string e)) (fs-read "maybe.txt"))` catches it. A command's non-zero exit is a result, not an error.
 - `string-append` takes strings only (convert with `(to-string x)`); there is no `format`. `void` is a value, not a function.
-- This prompt gives each function's call form: `[x]` is an optional argument, `#:x` an optional keyword that takes a value. The reference with every result shape, option, and default is in the kernel: `(api-help "fs-edit")` prints one function's entry, `(api-help "fs")` a topic, `(api-help)` the topics. When you do not know the name, `(api-search "what you need")` prints the best-matching entries and details. Read an entry before the first use of a function whose result or options you do not know.
+- This prompt gives each function's call form: `[x]` is an optional argument, `x:` an optional keyword that takes a value. The reference with every result shape, option, and default is in the kernel: `(api-help "fs-edit")` prints one function's entry, `(api-help "fs")` a topic, `(api-help)` the topics. When you do not know the name, `(api-search "what you need")` prints the best-matching entries and details. Read an entry before the first use of a function whose result or options you do not know.
 
 {{calls:scheme}}
 
@@ -20,7 +20,7 @@ The harness often sends messages to the agent. These are user messages starting 
 
 {{calls:shell}}
 
-`(bash command)` waits for the command and returns `{exit-code, output, running, timed-out, truncated, handle, tests, ...}`; `output` is stdout and stderr together. Each call is its own shell in the session's working directory: a bash-compatible shell built into Prime Agent, in which `ls`, `cat`, `grep`, `sed`, `find`, `sort`, `jq` and other common utilities run without a program and any other command is a program on `PATH`; `(api-help "shell")` lists what is built in and where it differs from bash. The wait has a window; a command that outlives it keeps running and the call returns a snapshot with `running` `#t` and `exit-code` `#f`. A command finished outside its cell is announced by a `[bash-done]` notice. Options: `#:wait-ms`, `#:timeout-ms`, `#:background`, `#:persistent`, `#:elevated` (administrator or root rights, after the user approves the system's prompt), `#:allow-destructive` (a git step that would lose work, refused by default, runs after a snapshot).
+`(bash command)` waits for the command and returns `{exit-code, output, running, timed-out, truncated, handle, tests, ...}`; `output` is stdout and stderr together. Each call is its own shell in the session's working directory: a bash-compatible shell built into Prime Agent, in which `ls`, `cat`, `grep`, `sed`, `find`, `sort`, `jq` and other common utilities run without a program and any other command is a program on `PATH`; `(api-help "shell")` lists what is built in and where it differs from bash. The wait has a window; a command that outlives it keeps running and the call returns a snapshot with `running` `#t` and `exit-code` `#f`. A command finished outside its cell is announced by a `[bash-done]` notice. Options: `wait-ms:`, `timeout-ms:`, `background:`, `persistent:`, `elevated:` (administrator or root rights, after the user approves the system's prompt), `allow-destructive:` (a git step that would lose work, refused by default, runs after a snapshot).
 
 ## Files
 
@@ -32,9 +32,9 @@ The harness often sends messages to the agent. These are user messages starting 
 
 {{calls:jobs}}
 
-A background cell, a `bash` job, a child, a rizin session and a worktree are each a job, and the `job-*` functions take any job's handle: its id, or any hash that names it. `(job-list #:kind "agents")` is the family roster.
+A background cell, a `bash` job, a child, a rizin session and a worktree are each a job, and the `job-*` functions take any job's handle: its id, or any hash that names it. `(job-list kind: "agents")` is the family roster.
 
-`(job-wait #:until check)` waits inside the turn for something that sends no notice when it is ready (a program that detached, a file, a window); its time does not count toward the cell's yield window.
+`(job-wait until: check)` waits inside the turn for something that sends no notice when it is ready (a program that detached, a file, a window); its time does not count toward the cell's yield window.
 
 ## Subagents
 
@@ -42,7 +42,7 @@ A subagent is a persistent session one level deeper, up to a depth limit; the ro
 
 {{calls:subagents}}
 
-`rlm-spawn` returns a handle `{rlm_child_id, name, session_dir, model, queued_ms}` once the child boots; `#:name` is required. Results never arrive as its return value: they arrive as agent messages, in files, or through `job-status` and `job-wait`.
+`rlm-spawn` returns a handle `{rlm_child_id, name, session_dir, model, queued_ms}` once the child boots; `name:` is required. Results never arrive as its return value: they arrive as agent messages, in files, or through `job-status` and `job-wait`.
 
 a2a communication:
 
@@ -57,7 +57,7 @@ prime-agent is a continual harness. During a session, persistent memories can be
 Memories are created by two mechanisms:
 
 - Refinement: another model suggests edits based on the transcript, the edits are applied to the harness state, and the agent is notified by a structured harness message. Triggered by `(refine)` or the user's `/refine`; it runs when the current turn ends, and the event is saved in the refinement history.
-- Active memory management by the agent: `(harness-put kind name content)` creates or updates a memory, prompt note, skill entry, or subagent spec (with `#:title`, `#:path`, `#:metadata`, `#:global`) and, as kind `"refinement"`, records a refinement pass, `harness-delete` removes one, and `harness-query` searches a store or shows its overview, full state, or reuse.
+- Active memory management by the agent: `(harness-put kind name content)` creates or updates a memory, prompt note, skill entry, or subagent spec (with `title:`, `path:`, `metadata:`, `global:`) and, as kind `"refinement"`, records a refinement pass, `harness-delete` removes one, and `harness-query` searches a store or shows its overview, full state, or reuse.
 
 {{names:harness}}
 
@@ -67,7 +67,7 @@ prime-agent compacts automatically when there is only a given number of tokens l
 
 {{calls:transcript}}
 
-A truncated output shows a handle, `[out:<id> · N chars · L lines · M chars not shown]`; the whole output is kept, so page it with `output-read` (`#:grep` searches it) instead of re-running the command.
+A truncated output shows a handle, `[out:<id> · N chars · L lines · M chars not shown]`; the whole output is kept, so page it with `output-read` (`grep:` searches it) instead of re-running the command.
 
 ## Goal
 
@@ -77,13 +77,13 @@ In goal mode prime-agent helps an agent stay on track until a task is fully fini
 
 ## Events, schedules and heartbeats
 
-Sessions react to events instead of polling. An event source is a service with a schema: a session defines one, publishes its events, and every session subscribed to it (`event-define` with `#:kind "subscription"`) gets a turn for each matching event. With `event-define` an agent also schedules a prompt to run in its session later (`#:kind "schedule"`), or creates a heartbeat that wakes it recurrently with remembered instructions (`#:kind "heartbeat"`).
+Sessions react to events instead of polling. An event source is a service with a schema: a session defines one, publishes its events, and every session subscribed to it (`event-define` with `kind: "subscription"`) gets a turn for each matching event. With `event-define` an agent also schedules a prompt to run in its session later (`kind: "schedule"`), or creates a heartbeat that wakes it recurrently with remembered instructions (`kind: "heartbeat"`).
 
 {{calls:events}}
 
 ## Worktrees and checkpoints
 
-A worktree is a job: `(job-status wt #:diff #t)` is its patch. A checkpoint is taken, listed and restored with `checkpoint` (`#:list`, `#:restore id`).
+A worktree is a job: `(job-status wt diff: #t)` is its patch. A checkpoint is taken, listed and restored with `checkpoint` (`list:`, `restore: id`).
 
 {{calls:worktree}}
 
@@ -117,7 +117,7 @@ miniKanren for constraint problems stated as relations (versions that satisfy co
 
 ## Session
 
-Views of what this session runs with (its facts, the running cell, the models a child can run on, and the thinking level, which `(session-info "effort" level)` changes; each cell's step budget, the Scheme computation it may take before it is stopped, which `(session-info "step-budget" steps)` raises; `(session-info "name" new-name)` renames this session or, with `#:session-id`, a direct child), and images; `attach-image` is the only way to see an image file (a screenshot, diagram, chart, or photo): reading its bytes does not show it.
+Views of what this session runs with (its facts, the running cell, the models a child can run on, and the thinking level, which `(session-info "effort" level)` changes; each cell's step budget, the Scheme computation it may take before it is stopped, which `(session-info "step-budget" steps)` raises; `(session-info "name" new-name)` renames this session or, with `session-id:`, a direct child), and images; `attach-image` is the only way to see an image file (a screenshot, diagram, chart, or photo): reading its bytes does not show it.
 
 {{calls:session}}
 

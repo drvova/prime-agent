@@ -9,7 +9,7 @@
 //! diff driver). So the helper never reaches either:
 //!
 //! - `eval` accepts only calls of `fs-read`/`fs-grep`/`fs-find`/`fs-symbol` with
-//!   literal arguments (`(displayln (hash-ref (fs-read "src/lib.rs" #:start 1 #:end 80)
+//!   literal arguments (`(displayln (hash-ref (fs-read "src/lib.rs" start: 1 end: 80)
 //!   'text))`, one per form). The host reads the cell as data (nothing evaluates it) and runs
 //!   each call through the readers the kernel's own functions use
 //!   ([`crate::kernel::scheme::literal_reads`]). Anything
@@ -75,8 +75,8 @@ pub(crate) const EDIT_REFUSED: &str = "Refused: the /better helper is read-only.
 
 const EVAL_ACCEPTS: &str = "eval in this read-only helper accepts only file reads \
      with literal arguments, one call per form, e.g. `(displayln (hash-ref (fs-read \
-     \"src/lib.rs\" #:start 1 #:end 80) 'text))`, `(fs-grep \"fn parse\" #:path \"src\" \
-     #:glob \"*.rs\")`, `(fs-find #:glob \"**/*.toml\")`, `(fs-find #:name \"Makefile\")`, \
+     \"src/lib.rs\" start: 1 end: 80) 'text))`, `(fs-grep \"fn parse\" path: \"src\" \
+     glob: \"*.rs\")`, `(fs-find glob: \"**/*.toml\")`, `(fs-find name: \"Makefile\")`, \
      `(fs-symbol \"parse\")`.";
 
 const BASH_ACCEPTS: &str = "bash in this read-only helper runs only one read-only git command \

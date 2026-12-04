@@ -66,7 +66,7 @@ fn a_selector_that_is_neither_css_nor_xpath_is_refused() {
     );
 }
 
-/// `(web-read html #:select selectors)` from a cell: the HTML is read as given and
+/// `(web-read html select: selectors)` from a cell: the HTML is read as given and
 /// the result is a hash of each name to its values.
 #[tokio::test(flavor = "multi_thread")]
 async fn web_read_select_reads_given_html_from_a_cell() {
@@ -91,7 +91,7 @@ async fn web_read_select_reads_given_html_from_a_cell() {
         .await
         .unwrap();
     let cell = format!(
-        "(let ([found (web-read {PAGE:?} #:select (hash 'heading \"h1\" 'hrefs (list \"//a/@href\" \"//li[2]/a/@href\")))]) (list (hash-ref found 'heading) (hash-ref found 'hrefs)))"
+        "(let ([found (web-read {PAGE:?} select: (hash 'heading \"h1\" 'hrefs (list \"//a/@href\" \"//li[2]/a/@href\")))]) (list (hash-ref found 'heading) (hash-ref found 'hrefs)))"
     );
     let result = kernel
         .execute(

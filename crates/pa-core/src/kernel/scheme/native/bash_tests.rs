@@ -225,7 +225,7 @@ async fn a_background_job_is_tailed_polled_waited_and_listed(shell) {
         kernel.as_ref(),
         "(define (shown) (let ([tail (hash-ref (job-status job) 'output)]) (if (equal? tail \"\") (shown) tail)))
          (list (shown) (hash-ref (job-status job) 'exit-code) (hash-ref (job-status job) 'running)
-               (map (lambda (row) (hash-ref row 'status)) (job-list #:kind \"bash\")))",
+               (map (lambda (row) (hash-ref row 'status)) (job-list kind: \"bash\")))",
     )
     .await;
     write(&gate, "go\n").await;
@@ -235,8 +235,8 @@ async fn a_background_job_is_tailed_polled_waited_and_listed(shell) {
          (define (ended) (if (hash-ref (job-status job) 'running) (ended) (job-status job)))
          (list (hash-ref result 'exit-code) (hash-ref result 'output) (hash-ref result 'running)
                (hash-ref (ended) 'exit-code)
-               (hash-ref (job-status job #:tail 1) 'output)
-               (map (lambda (row) (list (hash-ref row 'status) (hash-ref row 'exit-code))) (job-list #:kind \"bash\")))",
+               (hash-ref (job-status job tail: 1) 'output)
+               (map (lambda (row) (list (hash-ref row 'status) (hash-ref row 'exit-code))) (job-list kind: \"bash\")))",
     )
     .await;
     assert_eq!(
@@ -312,7 +312,7 @@ async fn a_background_job_started_by_keyword_is_tailed_polled_waited_and_listed(
     let begun = value(
         kernel.as_ref(),
         "(define job (bash \"echo first; echo up > started; read -r line < gate; echo \\\"got $line\\\"\"
-                           #:background #t))
+                           background: #t))
          (list (hash-ref job 'running) (hash-ref job 'queued) (hash-ref job 'persistent))",
     )
     .await;
@@ -321,7 +321,7 @@ async fn a_background_job_started_by_keyword_is_tailed_polled_waited_and_listed(
         kernel.as_ref(),
         "(define (shown) (let ([tail (hash-ref (job-status job) 'output)]) (if (equal? tail \"\") (shown) tail)))
          (list (shown) (hash-ref (job-status job) 'exit-code) (hash-ref (job-status job) 'running)
-               (map (lambda (row) (hash-ref row 'status)) (job-list #:kind \"bash\")))",
+               (map (lambda (row) (hash-ref row 'status)) (job-list kind: \"bash\")))",
     )
     .await;
     write(&gate, "go\n").await;
@@ -331,8 +331,8 @@ async fn a_background_job_started_by_keyword_is_tailed_polled_waited_and_listed(
          (define (ended) (if (hash-ref (job-status job) 'running) (ended) (job-status job)))
          (list (hash-ref result 'exit-code) (hash-ref result 'output) (hash-ref result 'running)
                (hash-ref (ended) 'exit-code)
-               (hash-ref (job-status job #:tail 1) 'output)
-               (map (lambda (row) (list (hash-ref row 'status) (hash-ref row 'exit-code))) (job-list #:kind \"bash\")))",
+               (hash-ref (job-status job tail: 1) 'output)
+               (map (lambda (row) (list (hash-ref row 'status) (hash-ref row 'exit-code))) (job-list kind: \"bash\")))",
     )
     .await;
     assert_eq!(
@@ -457,7 +457,7 @@ async fn a_command_returns_at_its_own_end_while_what_it_started_runs_on(shell) {
     .await;
     let returned_within = called.elapsed();
     let left = std::fs::read_to_string(dir.path().join("left.pid")).unwrap();
-    let killed = value(kernel.as_ref(), "(job-cancel result #:signal \"kill\")").await;
+    let killed = value(kernel.as_ref(), "(job-cancel result signal: \"kill\")").await;
     assert_eq!(
         (
             returned.as_str(),
@@ -622,7 +622,7 @@ fn a_program_of_the_built_in_shell_is_journaled_while_it_runs() {
         let listed = journaled(&journal);
         value(
             kernel.as_ref(),
-            "(job-cancel job #:signal \"kill\")
+            "(job-cancel job signal: \"kill\")
              (define (ended) (if (hash-ref (job-status job) 'running) (ended) #t))
              (ended)",
         )
@@ -853,7 +853,7 @@ async fn a_command_over_the_job_limit_is_queued_until_a_slot_frees(shell) {
          (define third (bash \"echo third\" (hash 'background #t)))
          (list (hash-ref first 'queued) (hash-ref second 'queued) (hash-ref third 'queued)
                (hash-ref (job-wait third) 'output)
-               (hash-ref (cadr (job-list #:kind \"bash\")) 'status))",
+               (hash-ref (cadr (job-list kind: \"bash\")) 'status))",
     )
     .await;
     read(&started).await;
@@ -987,7 +987,7 @@ async fn a_persistent_shell_outlives_its_kernel_and_is_reattached_by_the_next() 
     let (_provisioner, second) = kernel_with(of_session()).await;
     let attached = value(
         second.as_ref(),
-        "(define shells (job-list #:persistent #t))
+        "(define shells (job-list persistent: #t))
          (map (lambda (shell) (list (hash-ref shell 'pid) (hash-ref shell 'running))) shells)",
     )
     .await;
@@ -1083,7 +1083,7 @@ async fn cancelling_a_background_cell_kills_its_command_and_keeps_its_jobs(shell
         kernel.as_ref(),
         &format!(
             "(list (hash-ref (job-status \"{cell}\") 'status) (hash-ref (job-status kept) 'running)
-                   (job-cancel kept #:signal \"kill\"))"
+                   (job-cancel kept signal: \"kill\"))"
         ),
     )
     .await;

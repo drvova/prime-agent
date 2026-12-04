@@ -727,7 +727,7 @@ result; files and commands are unchanged]"
         let diffs = cell_diffs(
             dir.path(),
             r#"(let ([view (fs-read "a.txt")])
-                 (fs-edit "a.txt" (hash 'replace 15 'text "changed") #:view view))"#,
+                 (fs-edit "a.txt" (hash 'replace 15 'text "changed") view: view))"#,
         )
         .await;
         let path = pa_types::platform::canonicalize(dir.path())

@@ -51,22 +51,22 @@ In print mode, RPC, and other non-interactive surfaces, `/better <prompt>` retur
 rewrite as the command's result message instead of filling an input box. Nothing is sent to
 the model there either.
 
-## From the kernel: `(better ...)` and `(rlm-spawn ... #:better #t)`
+## From the kernel: `(better ...)` and `(rlm-spawn ... better: #t)`
 
 The agent can call the same helper from its kernel:
 
 ```scheme
 (define deeper (better "fix the parser"))
-(define brief (better "Add a test for parse_expr in src/parser.rs" #:cwd "crates/parser" #:mode "brief"))
-(define child (rlm-spawn brief-text #:name "parser-tests" #:cwd "crates/parser" #:better #t))
+(define brief (better "Add a test for parse_expr in src/parser.rs" cwd: "crates/parser" mode: "brief"))
+(define child (rlm-spawn brief-text name: "parser-tests" cwd: "crates/parser" better: #t))
 ```
 
-`#:mode "brief"` checks a delegation brief against the repository from `cwd`: every path, name,
+`mode: "brief"` checks a delegation brief against the repository from `cwd`: every path, name,
 and command it mentions must exist there, or run read-only. The helper fixes what is wrong (a
 wrong path, a renamed symbol, a command that does not resolve, no way to tell the work is
 done) and returns the brief unchanged when nothing needs fixing. It starts from no
 conversation: a brief is checked against the repository, not against the chat.
-`(rlm-spawn ... #:better #t)` runs brief mode first and spawns the checked brief; the spawn
+`(rlm-spawn ... better: #t)` runs brief mode first and spawns the checked brief; the spawn
 still waits for a session-boot slot like every other spawn, and the helper's model calls pass
 the same provider admission as the session's own.
 
@@ -104,7 +104,7 @@ kept in the session's spill store under that `out:<id>` handle.
   last notice asks the model to say what still fails.
 - A new prompt without a block disarms the checks; a prompt with a new block replaces them.
 
-The same checks are readable from the kernel. `(better #:status #t)` returns where they stand
+The same checks are readable from the kernel. `(better status: #t)` returns where they stand
 (`status` is `none`, `pending`, `passed`, or `failed`, plus the checks, the rounds run, and the
 latest round's per-check results with each failure's raw reason). Every round's report is stored
 under the `out:<id>` handle its notice names: `(output-read "out:7f3a9c1e04")` reads it. Telemetry counts the rounds and the checks that passed

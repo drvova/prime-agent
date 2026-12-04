@@ -6,27 +6,30 @@
 //! something else), numbers, strings, characters, booleans, lists, vectors,
 //! bytevectors and the quotation forms.
 //!
-//! Two of Steel's forms are lowered here, because they are read whole:
+//! A few forms are handed to the prelude in a shape it lowers, because they
+//! are read whole:
 //!
-//! - a `define` or `lambda` with keyword or optional parameters becomes a
-//!   lambda over a rest list, as Steel's expander lowers it
-//!   (`expand_keyword_and_default_arguments` in
-//!   steel-core 0.8.3 `src/parser/expand_visitor.rs`): the plain parameters
-//!   before the first keyword or default stay, the rest list is checked
-//!   against the declared counts (`%plist-validate-args`, failing with
-//!   `Optional args - arity mismatch: <name>`), and each later parameter is
-//!   read from it by the `%plist-*` procedures of `prelude/define.ss`;
+//! - a `define` or `lambda` with keyword or optional parameters becomes
+//!   `(%lambda/kw "name" (parameter ...) body ...)`, which the macro of
+//!   `prelude/define.ss` lowers as Steel's expander does
+//!   (`expand_keyword_and_default_arguments` in steel-core 0.8.3
+//!   `src/parser/expand_visitor.rs`); the front end checks the parameter
+//!   list's shape first ([`check_parameters`]), refusing what Steel refuses,
+//!   and names the function as Steel does (after the `define` current once
+//!   its body is read, `anonymous function` otherwise);
+//! - in a kernel source or a skill's ([`Dialect::Kernel`]), `(define/kw (name
+//!   parameter ...) body ...)` is the prelude's `define/kw` macro; in a cell
+//!   it is no name of the cell's;
 //! - `set!` becomes `%set!`, which returns the previous value as Steel's does;
 //! - a `define` inside a `begin` that stands where an expression does
 //!   (`(display (begin (define x 1) x))`) defines a global, as on Steel,
 //!   where Chez allows a definition only at the top level or in a body: it
 //!   becomes `(%global-define (define ...))` (`prelude/define.ss`).
 //!
-//! Each of those helpers, and the rest list a lowered lambda takes, is
-//! written as a gensym ([`helpers`]): the cells' environment binds the
-//! helpers under them, and no Steel source spells one (a symbol is written
-//! between bars, [`write_symbol`]; `string->symbol` interns), so a cell
-//! neither calls nor rebinds them and a body cannot capture the rest list.
+//! Each of those helpers is written as a gensym ([`helpers`]): the cells'
+//! environment binds the helpers under them, and no Steel source spells one
+//! (a symbol is written between bars, [`write_symbol`]; `string->symbol`
+//! interns), so a cell neither calls nor rebinds them.
 //!
 //! A top-level `(require "module")` is refused as Steel's compiler refuses
 //! a module it cannot find: none of Steel's modules exists on Chez.
@@ -40,17 +43,21 @@
 //! written. A `...` outside a macro is refused as Steel's compiler refuses
 //! it, before anything runs.
 //!
-//! A keyword `#:name` is the symbol whose name is `#:name`, written `|#:name|`:
-//! that is the value Steel itself passes for a keyword at run time (a
-//! `SymbolV` named `#:name`, which the call contracts' `%contract-check`
-//! reads), so the compatibility runtime finds keyword arguments where Steel's
-//! lowered `define` does. In code a keyword is quoted, `'|#:name|`, since
-//! Steel evaluates it to itself; inside a quotation it is the bare symbol.
+//! A keyword is written `name:` in code ([`read_code`]: quoted, `'name:` is
+//! a symbol). The kernel holds it as the symbol whose name is `#:name`,
+//! written `|#:name|`: the value Steel itself passed for a keyword at run
+//! time, which the call contracts and the `%plist-*` procedures read. In
+//! code a keyword is quoted, `'|#:name|`, since it evaluates to itself;
+//! inside a quotation it is the bare symbol, and the printer writes it
+//! `name:`. The old spelling `#:name` is read as the same keyword for one
+//! release: a cell that spells one starts with a call of
+//! `%keyword-notice`, which tells the kernel's first such cell how it is
+//! written now.
 
 use std::fmt::Write as _;
 
 use super::super::limits::SOURCE_DEPTH;
-use super::super::reader::{Datum, DatumKind, Prefix, ReadError, SyntaxWord};
+use super::super::reader::{read_code, spelled, Datum, DatumKind, Prefix, ReadError, SyntaxWord};
 use super::scope::{self, CellNames};
 
 /// Why a cell has no Chez text.
@@ -105,18 +112,20 @@ const ANONYMOUS: &str = "anonymous function";
 mod helpers {
     pub(super) const SET: &str = "#{%set! pa-kernel-%set!}";
     pub(super) const GLOBAL_DEFINE: &str = "#{%global-define pa-kernel-%global-define}";
-    pub(super) const VALIDATE_ARGS: &str = "#{%plist-validate-args pa-kernel-%plist-validate-args}";
-    pub(super) const GET_POSITIONAL: &str =
-        "#{%plist-get-positional-arg pa-kernel-%plist-get-positional-arg}";
-    pub(super) const GET_POSITIONAL_LIST: &str =
-        "#{%plist-get-positional-arg-list pa-kernel-%plist-get-positional-arg-list}";
-    pub(super) const TRY_GET_POSITIONAL: &str =
-        "#{%plist-try-get-positional-arg pa-kernel-%plist-try-get-positional-arg}";
-    pub(super) const GET_KEYWORD: &str = "#{%plist-get-kwarg pa-kernel-%plist-get-kwarg}";
-    pub(super) const TRY_GET_KEYWORD: &str = "#{%plist-try-get pa-kernel-%plist-try-get}";
-    pub(super) const ARITY_ERROR: &str = "#{%optional-arity-error pa-kernel-%optional-arity-error}";
-    /// A lowered lambda's rest list: a local name, bound nowhere else.
-    pub(super) const REST: &str = "#{%rest pa-kernel-%rest}";
+    pub(super) const LAMBDA_KW: &str = "#{%lambda/kw pa-kernel-%lambda/kw}";
+    pub(super) const DEFINE_KW: &str = "#{define/kw pa-kernel-define/kw}";
+    pub(super) const KEYWORD_NOTICE: &str = "#{%keyword-notice pa-kernel-%keyword-notice}";
+}
+
+/// Who wrote the source the front end reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Dialect {
+    /// The kernel's own sources and a skill's: `define/kw` defines a
+    /// function with keyword and optional parameters.
+    Kernel,
+    /// A cell (and `eval-string`): `define/kw` is not one of its names, and
+    /// a keyword spelled `#:name` is told deprecated once per kernel.
+    Cell,
 }
 
 /// Reads `source` as Steel does and writes each top-level form as Chez text.
@@ -125,18 +134,26 @@ mod helpers {
 /// [`Untranslatable::Read`] when Steel's reader refuses the source,
 /// [`Untranslatable::Refused`] when Steel's compiler would,
 /// [`Untranslatable::TooDeep`] when it nests past [`SOURCE_DEPTH`].
-pub(crate) fn translate(source: &str) -> Result<Translated, Untranslatable> {
-    let forms = super::super::reader::read(source).map_err(Untranslatable::Read)?;
+pub(crate) fn translate(source: &str, dialect: Dialect) -> Result<Translated, Untranslatable> {
+    let code = read_code(source).map_err(Untranslatable::Read)?;
     // `;;@doc` lines wrap the form after them as `(@doc "lines" form)`: the
     // form itself is what runs.
-    let forms: Vec<&Datum> = forms
+    let forms: Vec<&Datum> = code
+        .forms
         .iter()
         .map(|form| scope::documented(form).unwrap_or(form))
         .collect();
-    let mut translated = Vec::with_capacity(forms.len());
+    let mut translated = Vec::with_capacity(forms.len() + 1);
+    if let (Dialect::Cell, Some(keyword)) = (dialect, &code.old_spelling) {
+        let mut notice = format!("({} ", helpers::KEYWORD_NOTICE);
+        write_string(keyword, &mut notice);
+        notice.push(')');
+        translated.push(notice);
+    }
     for form in &forms {
         let mut writer = Writer {
             place: Place::Definition,
+            dialect,
             ..Writer::default()
         };
         if let Some(module) = required_module(form) {
@@ -151,7 +168,7 @@ pub(crate) fn translate(source: &str) -> Result<Translated, Untranslatable> {
     }
     Ok(Translated {
         forms: translated,
-        names: scope::cell_names(&forms),
+        names: scope::cell_names(&forms, dialect),
     })
 }
 
@@ -208,8 +225,8 @@ enum Place {
     Unknown,
 }
 
-#[derive(Default)]
 struct Writer {
+    dialect: Dialect,
     /// Where the datum written next stands: set by the form around it, and
     /// taken by [`Self::datum`].
     place: Place,
@@ -221,20 +238,16 @@ struct Writer {
     templates: usize,
 }
 
-/// One parameter of a lambda whose parameters Steel lowers, after its plain
-/// ones.
-enum Parameter<'a> {
-    /// `#:key name` or `#:key [name default]`.
-    Keyword {
-        keyword: &'a str,
-        name: &'a Datum,
-        default: Option<&'a Datum>,
-    },
-    Positional(&'a Datum),
-    /// `[name default]`.
-    Default(&'a Datum, &'a Datum),
-    /// The rest parameter after a dot.
-    Rest(&'a Datum),
+impl Default for Writer {
+    fn default() -> Self {
+        Writer {
+            dialect: Dialect::Cell,
+            place: Place::default(),
+            out: String::new(),
+            define_name: None,
+            templates: 0,
+        }
+    }
 }
 
 impl Writer {
@@ -284,6 +297,9 @@ impl Writer {
                         }
                         (Some("define"), None) if items.len() >= 2 => {
                             return self.placed_define(items, place, depth);
+                        }
+                        (Some("define/kw"), None) if self.dialect == Dialect::Kernel => {
+                            return self.define_kw(items, depth);
                         }
                         (Some("begin"), None) => return self.begin(items, place, depth),
                         (Some("set!"), None) if items.len() == 3 => {
@@ -509,35 +525,17 @@ impl Writer {
         written
     }
 
-    /// `(lambda parameters body ...)`, lowered when a parameter is a keyword
-    /// or has a default. Steel names the function after the `define` current
-    /// once its body has been expanded, so a `define` in the body leaves it
-    /// anonymous.
+    /// `(lambda parameters body ...)`, handed to `%lambda/kw` when a
+    /// parameter is a keyword or has a default. Steel names the function
+    /// after the `define` current once its body has been expanded, so a
+    /// `define` in the body leaves it anonymous.
     fn lambda(
         &mut self,
         parameters: &Datum,
         body: &[Datum],
         depth: usize,
     ) -> Result<(), Untranslatable> {
-        // The parameters, with a dotted list after them (`(a . (b c))`)
-        // read as more of them.
-        let (items, tail) = match &parameters.kind {
-            DatumKind::List { items, tail, .. } => {
-                let mut items: Vec<&Datum> = items.iter().collect();
-                let mut tail = tail.as_deref();
-                while let Some(DatumKind::List {
-                    items: more,
-                    tail: after,
-                    ..
-                }) = tail.map(|tail| &tail.kind)
-                {
-                    items.extend(more);
-                    tail = after.as_deref();
-                }
-                (items, tail)
-            }
-            _ => (Vec::new(), Some(parameters)),
-        };
+        let (items, tail) = parameter_list(parameters);
         let lowered = items
             .iter()
             .any(|item| matches!(item.kind, DatumKind::Keyword(_) | DatumKind::List { .. }));
@@ -566,11 +564,7 @@ impl Writer {
             self.out.push(')');
             return Ok(());
         }
-        let plain = items
-            .iter()
-            .take_while(|item| !matches!(item.kind, DatumKind::Keyword(_) | DatumKind::List { .. }))
-            .count();
-        let lowering = Lowering::of(&items[plain..], tail)?;
+        check_parameters(&items)?;
         // The body first: the name is the one current after it.
         let mut body_text = std::mem::take(&mut self.out);
         self.body(body, depth)?;
@@ -579,113 +573,94 @@ impl Writer {
             .define_name
             .clone()
             .unwrap_or_else(|| ANONYMOUS.to_string());
-        if plain == 0 {
-            let _ = write!(self.out, "(lambda {}", helpers::REST);
-        } else {
-            self.out.push_str("(lambda (");
-            for item in &items[..plain] {
-                self.datum(item, Mode::Data, depth + 1)?;
-                self.out.push(' ');
-            }
-            let _ = write!(self.out, ". {})", helpers::REST);
+        let _ = write!(self.out, "({} ", helpers::LAMBDA_KW);
+        write_string(&function, &mut self.out);
+        self.out.push(' ');
+        self.parameters(&items, tail, depth)?;
+        self.out.push_str(&body_text);
+        self.out.push(')');
+        Ok(())
+    }
+
+    /// `(define/kw (name parameter ...) body ...)` in a kernel or skill
+    /// source: the `define/kw` macro (`prelude/define.ss`) under its gensym,
+    /// with its parameters as `%lambda/kw` takes them.
+    fn define_kw(&mut self, items: &[Datum], depth: usize) -> Result<(), Untranslatable> {
+        let bad = || {
+            Untranslatable::Refused(
+                "Error: BadSyntax: define/kw: expected (define/kw (name parameter ...) body ...)"
+                    .to_string(),
+            )
+        };
+        let target = items.get(1).ok_or_else(bad)?;
+        let DatumKind::List {
+            items: signature,
+            tail,
+            read_as,
+        } = &target.kind
+        else {
+            return Err(bad());
+        };
+        let name = signature.first().and_then(name_of).ok_or_else(bad)?;
+        let parameters = Datum {
+            kind: DatumKind::List {
+                items: signature[1..].to_vec(),
+                tail: tail.clone(),
+                read_as: *read_as,
+            },
+            span: target.span,
+        };
+        let (parameters, rest) = parameter_list(&parameters);
+        check_parameters(&parameters)?;
+        // `(name . (parameter ...))`, the signature `(name parameter ...)`.
+        let _ = write!(self.out, "({} (", helpers::DEFINE_KW);
+        write_symbol(name, &mut self.out);
+        self.out.push_str(" . ");
+        self.define_name = Some(name.to_string());
+        let written = self.parameters(&parameters, rest, depth).and_then(|()| {
+            self.out.push(')');
+            self.body(&items[2..], depth)
+        });
+        self.define_name = None;
+        written?;
+        self.out.push(')');
+        Ok(())
+    }
+
+    /// A parameter list as `%lambda/kw` takes it: a keyword as its symbol
+    /// (`#:key`), `[name default]` as `(name default)` with the default as
+    /// code, any other parameter as data, the rest parameter after a dot.
+    fn parameters(
+        &mut self,
+        items: &[&Datum],
+        tail: Option<&Datum>,
+        depth: usize,
+    ) -> Result<(), Untranslatable> {
+        if let (true, Some(rest)) = (items.is_empty(), tail) {
+            return self.datum(rest, Mode::Data, depth + 1);
         }
-        let _ = write!(
-            self.out,
-            " (if ({} {} {} {} {} {} {})",
-            helpers::VALIDATE_ARGS,
-            helpers::REST,
-            lowering.required_keywords,
-            lowering.required_positional,
-            lowering.optional_keywords,
-            lowering.optional_positional,
-            if tail.is_some() { "#t" } else { "#f" },
-        );
-        self.out.push_str(" ((lambda (");
-        for (at, parameter) in lowering.parameters.iter().enumerate() {
+        self.out.push('(');
+        for (at, item) in items.iter().enumerate() {
             if at > 0 {
                 self.out.push(' ');
             }
-            let bound = match parameter {
-                Parameter::Keyword { name, .. } => *name,
-                Parameter::Positional(name)
-                | Parameter::Rest(name)
-                | Parameter::Default(name, _) => name,
-            };
-            self.datum(bound, Mode::Data, depth + 1)?;
-        }
-        self.out.push(')');
-        self.out.push_str(&body_text);
-        self.out.push(')');
-        let mut positional = 0;
-        for parameter in &lowering.parameters {
-            self.out.push(' ');
-            match parameter {
-                Parameter::Keyword {
-                    keyword,
-                    default: Some(default),
-                    ..
-                } => {
-                    let _ = write!(
-                        self.out,
-                        "({} {} (quote ",
-                        helpers::TRY_GET_KEYWORD,
-                        helpers::REST
-                    );
-                    write_symbol(keyword, &mut self.out);
-                    self.out.push_str(") ");
-                    self.datum(default, Mode::Code, depth + 1)?;
+            match &item.kind {
+                DatumKind::Keyword(keyword) => write_symbol(keyword, &mut self.out),
+                DatumKind::List { items: pair, .. } if pair.len() == 2 => {
+                    self.out.push('(');
+                    self.datum(&pair[0], Mode::Data, depth + 1)?;
+                    self.out.push(' ');
+                    self.datum(&pair[1], Mode::Code, depth + 1)?;
                     self.out.push(')');
                 }
-                Parameter::Keyword {
-                    keyword,
-                    default: None,
-                    ..
-                } => {
-                    let _ = write!(
-                        self.out,
-                        "({} {} (quote ",
-                        helpers::GET_KEYWORD,
-                        helpers::REST
-                    );
-                    write_symbol(keyword, &mut self.out);
-                    self.out.push_str(") (quote ");
-                    write_symbol(&function, &mut self.out);
-                    self.out.push_str("))");
-                }
-                Parameter::Positional(_) => {
-                    let _ = write!(
-                        self.out,
-                        "({} {} {positional})",
-                        helpers::GET_POSITIONAL,
-                        helpers::REST
-                    );
-                    positional += 1;
-                }
-                Parameter::Default(_, default) => {
-                    let _ = write!(
-                        self.out,
-                        "({} {} {positional} ",
-                        helpers::TRY_GET_POSITIONAL,
-                        helpers::REST
-                    );
-                    self.datum(default, Mode::Code, depth + 1)?;
-                    self.out.push(')');
-                    positional += 1;
-                }
-                Parameter::Rest(_) => {
-                    let _ = write!(
-                        self.out,
-                        "({} {} {positional})",
-                        helpers::GET_POSITIONAL_LIST,
-                        helpers::REST
-                    );
-                    positional += 1;
-                }
+                _ => self.datum(item, Mode::Data, depth + 1)?,
             }
         }
-        let _ = write!(self.out, ") ({} ", helpers::ARITY_ERROR);
-        write_string(&function, &mut self.out);
-        self.out.push_str(")))");
+        if let Some(rest) = tail {
+            self.out.push_str(" . ");
+            self.datum(rest, Mode::Data, depth + 1)?;
+        }
+        self.out.push(')');
         Ok(())
     }
 
@@ -718,91 +693,75 @@ impl Writer {
     }
 }
 
-/// A lowered lambda's parameters after its plain ones, in the order Steel
-/// binds them (keywords first), and the counts its rest list is checked
-/// against.
-struct Lowering<'a> {
-    parameters: Vec<Parameter<'a>>,
-    required_keywords: usize,
-    required_positional: usize,
-    optional_keywords: usize,
-    optional_positional: usize,
+/// A parameter list's items, with a dotted list after them (`(a . (b c))`)
+/// read as more of them, and its rest parameter.
+fn parameter_list(parameters: &Datum) -> (Vec<&Datum>, Option<&Datum>) {
+    match &parameters.kind {
+        DatumKind::List { items, tail, .. } => {
+            let mut items: Vec<&Datum> = items.iter().collect();
+            let mut tail = tail.as_deref();
+            while let Some(DatumKind::List {
+                items: more,
+                tail: after,
+                ..
+            }) = tail.map(|tail| &tail.kind)
+            {
+                items.extend(more);
+                tail = after.as_deref();
+            }
+            (items, tail)
+        }
+        _ => (Vec::new(), Some(parameters)),
+    }
 }
 
-impl<'a> Lowering<'a> {
-    /// Reads `items` (the parameters from the first keyword or default on)
-    /// and the rest parameter as Steel's expander does, refusing what it
-    /// refuses.
-    fn of(items: &[&'a Datum], tail: Option<&'a Datum>) -> Result<Self, Untranslatable> {
-        let bad = |message: &str| Untranslatable::Refused(format!("Error: BadSyntax: {message}"));
-        let mut keywords = Vec::new();
-        let mut positionals = Vec::new();
-        let mut lowering = Lowering {
-            parameters: Vec::new(),
-            required_keywords: 0,
-            required_positional: 0,
-            optional_keywords: 0,
-            optional_positional: 0,
-        };
-        let mut seen_default = false;
-        let mut at = 0;
-        while at < items.len() {
-            let item = items[at];
-            match &item.kind {
-                DatumKind::Keyword(keyword) => {
-                    let Some(&value) = items.get(at + 1) else {
-                        return Err(bad(&format!(
-                            "keyword arg missing variable name: {keyword}"
-                        )));
-                    };
-                    if let DatumKind::List { items: pair, .. } = &value.kind {
-                        let [name, default] = pair.as_slice() else {
-                            return Err(bad("Missing default argument for keyword"));
-                        };
-                        lowering.optional_keywords += 1;
-                        keywords.push(Parameter::Keyword {
-                            keyword,
-                            name,
-                            default: Some(default),
-                        });
-                    } else {
-                        lowering.required_keywords += 1;
-                        keywords.push(Parameter::Keyword {
-                            keyword,
-                            name: value,
-                            default: None,
-                        });
+/// Refuses a parameter list with keyword or optional parameters that
+/// Steel's expander refuses, with its error: from the first keyword or
+/// default on, a keyword is followed by its name or `[name default]`, a
+/// default is `[name default]`, and no plain parameter follows a default.
+fn check_parameters(items: &[&Datum]) -> Result<(), Untranslatable> {
+    let bad = |message: &str| Untranslatable::Refused(format!("Error: BadSyntax: {message}"));
+    let plain = items
+        .iter()
+        .take_while(|item| !matches!(item.kind, DatumKind::Keyword(_) | DatumKind::List { .. }))
+        .count();
+    let items = &items[plain..];
+    let mut seen_default = false;
+    let mut at = 0;
+    while at < items.len() {
+        match &items[at].kind {
+            DatumKind::Keyword(keyword) => {
+                let Some(value) = items.get(at + 1) else {
+                    return Err(bad(&format!(
+                        "keyword arg missing variable name: {}",
+                        spelled(keyword)
+                    )));
+                };
+                if let DatumKind::List { items: pair, .. } = &value.kind {
+                    if pair.len() != 2 {
+                        return Err(bad("Missing default argument for keyword"));
                     }
-                    at += 2;
                 }
-                DatumKind::List { items: pair, .. } => {
-                    let [name, default] = pair.as_slice() else {
-                        return Err(bad("malformed default argument"));
-                    };
-                    seen_default = true;
-                    lowering.optional_positional += 1;
-                    positionals.push(Parameter::Default(name, default));
-                    at += 1;
+                at += 2;
+            }
+            DatumKind::List { items: pair, .. } => {
+                if pair.len() != 2 {
+                    return Err(bad("malformed default argument"));
                 }
-                _ => {
-                    if seen_default {
-                        return Err(bad(
-                            "positional arg without default found after default argument",
-                        ));
-                    }
-                    lowering.required_positional += 1;
-                    positionals.push(Parameter::Positional(item));
-                    at += 1;
+                seen_default = true;
+                at += 1;
+            }
+            _ => {
+                if seen_default {
+                    return Err(bad(
+                        "positional arg without default found after default argument",
+                    ));
                 }
+                at += 1;
             }
         }
-        if let Some(rest) = tail {
-            positionals.push(Parameter::Rest(rest));
-        }
-        lowering.parameters = keywords;
-        lowering.parameters.extend(positionals);
-        Ok(lowering)
     }
+    Ok(())
 }
 
 /// The modes of a list's head and of the rest of its items: a long-form

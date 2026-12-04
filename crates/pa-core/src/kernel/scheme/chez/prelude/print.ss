@@ -60,7 +60,10 @@
   (cond
     [(eq? mode 'debug)
      (cond
-       [(symbol? value) (string-append "'" (symbol->string value))]
+       [(symbol? value)
+        (if (%keyword-name? (symbol->string value))
+            (%symbol-text value)
+            (string-append "'" (symbol->string value)))]
        [(list? value) (string-append "'" (%print-builtin value 'write recur))]
        ;; A Chez vector is Steel's immutable vector, which Steel quotes too (`'#(1 2)`).
        [(vector? value) (string-append "'" (%print-builtin value 'write recur))]
@@ -69,7 +72,7 @@
     [(number? value) (%number->string value)]
     [(string? value) (if (eq? mode 'write) (%string-literal value) value)]
     [(char? value) (if (eq? mode 'write) (%char-literal value) (string value))]
-    [(symbol? value) (symbol->string value)]
+    [(symbol? value) (%symbol-text value)]
     [(null? value) "()"]
     [(list? value) (string-append "(" (items value mode) ")")]
     [(pair? value)
@@ -99,6 +102,19 @@
     [(box? value) (string-append "'#&" (recur (unbox value) 'write))]
     [(eof-object? value) "#<eof>"]
     [else (call-with-string-output-port (lambda (port) (%chez-write value port)))]))
+
+;; Whether a symbol's name is a keyword's: `#:` and a name after it.
+(define (%keyword-name? name)
+  (and (> (string-length name) 2) (char=? (string-ref name 0) #\#)
+       (char=? (string-ref name 1) #\:)))
+
+;; A symbol's text: a keyword (the symbol `#:name`, which a cell writes `name:`) as `name:`,
+;; any other symbol its name. A keyword evaluates to itself, so it is never quoted.
+(define (%symbol-text symbol)
+  (let ([name (symbol->string symbol)])
+    (if (%keyword-name? name)
+        (string-append (substring name 2 (string-length name)) ":")
+        name)))
 
 ;; Two upper-case hex digits.
 (define (%hex-byte byte)

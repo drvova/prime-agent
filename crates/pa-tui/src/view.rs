@@ -81,7 +81,7 @@ pub struct AgentView {
     pub pulse_frame: usize,
     /// The terminal title last written (OSC 0): a paint writes it only when it changes.
     pub(crate) terminal_title: Option<String>,
-    /// A kernel user ping (`agent-send #:to 'user`)'s terminal attention signal, written with the next frame.
+    /// A kernel user ping (`agent-send to: 'user`)'s terminal attention signal, written with the next frame.
     pub(crate) pending_attention: Option<crate::terminal_attention::Attention>,
     /// The `terminal.notifyOnTurnEnd` setting as read at startup and at each change in
     /// `/settings`: what an unfocused terminal is sent when the agent stops for the user. While

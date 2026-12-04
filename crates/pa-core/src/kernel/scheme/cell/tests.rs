@@ -171,10 +171,10 @@ async fn a_cells_host_calls_show_on_its_result_and_end_turn_marks_it() {
     let result = run(
         kernel.as_ref(),
         r#"(todo (list "write the tests"))
-           (ask "Which store?" (list "sqlite" "postgres") #:default "sqlite")
-           (agent-send "status?" #:to (hash 'relationship "child" 'sessionName "worker"))
-           (agent-send "status?" #:all #t)
-           (history-read #:limit 1 #:role "user")
+           (ask "Which store?" (list "sqlite" "postgres") default: "sqlite")
+           (agent-send "status?" to: (hash 'relationship "child" 'sessionName "worker"))
+           (agent-send "status?" all: #t)
+           (history-read limit: 1 role: "user")
            (fs-edit "notes.txt" (hash 'old "two" 'new "three"))
            (bash "true")
            (hash-ref (end-turn) 'endedTurn)"#,
@@ -485,7 +485,7 @@ async fn a_background_cells_agent_message_reaches_the_late_handler() {
     let (late, mut arrived) = tokio::sync::mpsc::unbounded_channel();
     let result = kernel
         .execute(
-            r#"(%host-request "gate.wait" (hash)) (agent-send "done" #:to "parent")"#,
+            r#"(%host-request "gate.wait" (hash)) (agent-send "done" to: "parent")"#,
             KernelExecuteOptions {
                 signal: None,
                 timeout_ms: None,
@@ -964,7 +964,7 @@ async fn a_cut_cells_output_is_previewed_by_information_and_pages_back_whole() {
     .await;
     let paged = run(
         kernel.as_ref(),
-        &format!("(display (hash-ref (output-read \"out:{id}\" #:start 1500 #:lines 3) 'text))"),
+        &format!("(display (hash-ref (output-read \"out:{id}\" start: 1500 lines: 3) 'text))"),
     )
     .await;
     let preview =
@@ -1066,7 +1066,7 @@ async fn a_question_answered_after_the_window_returns_in_its_own_call() {
     );
 }
 
-/// `job-wait #:until` checks until its condition holds and returns its value, in
+/// `job-wait until:` checks until its condition holds and returns its value, in
 /// the cell's own call however long past the window that takes. What it
 /// prints names the check that held, never the time it took: checks of
 /// 400 ms each take the wait well past the 1 s window here. The window runs
@@ -1079,8 +1079,8 @@ async fn job_wait_until_returns_when_its_condition_holds_inside_the_call() {
     let result = run(
         kernel.as_ref(),
         "(define checked 0)
-         (let ([waited (job-wait #:until (lambda () (set! checked (+ checked 1)) (time/sleep-ms 400) (and (>= checked 4) checked))
-                                 #:every 0.1)])
+         (let ([waited (job-wait until: (lambda () (set! checked (+ checked 1)) (time/sleep-ms 400) (and (>= checked 4) checked))
+                                 every: 0.1)])
            (list (hash-ref waited 'status) (hash-ref waited 'value) (hash-ref waited 'checks)))",
     )
     .await;
@@ -1113,7 +1113,7 @@ async fn job_wait_until_times_out_with_a_result_that_says_so() {
         .unwrap();
     let result = run(
         kernel.as_ref(),
-        r#"(let ([waited (job-wait #:until (lambda () (time/sleep-ms 250) #f) #:timeout-ms 300 #:every 0.1 #:label "the flag file")])
+        r#"(let ([waited (job-wait until: (lambda () (time/sleep-ms 250) #f) timeout-ms: 300 every: 0.1 label: "the flag file")])
              (list (hash-ref waited 'status) (hash-ref waited 'value)))"#,
     )
     .await;
@@ -1128,7 +1128,7 @@ async fn job_wait_until_times_out_with_a_result_that_says_so() {
     );
 }
 
-/// `#:until` waits on its own condition, so a handle or a message wait's
+/// `until:` waits on its own condition, so a handle or a message wait's
 /// keyword beside it is refused before anything is checked.
 #[tokio::test(flavor = "multi_thread")]
 async fn job_wait_until_refuses_a_handle_or_a_message_keyword() {
@@ -1136,12 +1136,12 @@ async fn job_wait_until_refuses_a_handle_or_a_message_keyword() {
         .ensure(None, None)
         .await
         .unwrap();
-    let refusal = "Error: Generic: job-wait: #:until waits on its own condition: it takes no handle, seconds, #:kind, #:sender or #:sender-role; bound it with #:timeout-ms";
+    let refusal = "Error: Generic: job-wait: until: waits on its own condition: it takes no handle, seconds, kind:, sender: or sender-role:; bound it with timeout-ms:";
     let mut refused = Vec::new();
     for cell in [
-        r#"(job-wait "cell-1" #:until (lambda () #t))"#,
-        r#"(job-wait #:kind "message" #:until (lambda () #t))"#,
-        r#"(job-wait #:until (lambda () #t) #:sender "beta")"#,
+        r#"(job-wait "cell-1" until: (lambda () #t))"#,
+        r#"(job-wait kind: "message" until: (lambda () #t))"#,
+        r#"(job-wait until: (lambda () #t) sender: "beta")"#,
     ] {
         let result = run(kernel.as_ref(), cell).await;
         refused.push((result.stdout, result.error.map(|error| error.evalue)));
@@ -1158,8 +1158,8 @@ async fn job_wait_until_takes_a_shell_command_that_holds_when_it_exits_0() {
     let (kernel, _facts) = windowed_kernel(HostRequestHandlers::new(), dir.path(), 100).await;
     let result = run_to_its_end(
         kernel.as_ref(),
-        r#"(bash "sleep 0.3 && echo ready > flag" #:background #t)
-           (let ([waited (job-wait #:until "test -f flag" #:every 0.05)])
+        r#"(bash "sleep 0.3 && echo ready > flag" background: #t)
+           (let ([waited (job-wait until: "test -f flag" every: 0.05)])
              (list (hash-ref waited 'status) (hash-ref (hash-ref waited 'value) 'exit-code)))"#,
     )
     .await;
@@ -1185,7 +1185,7 @@ async fn a_stop_ends_job_wait_until_at_once() {
     let result = tokio::time::timeout(
         PATIENCE,
         kernel.execute(
-            "(job-wait #:until (lambda () #f) #:timeout-ms 3600000 #:every 0.05)",
+            "(job-wait until: (lambda () #f) timeout-ms: 3600000 every: 0.05)",
             KernelExecuteOptions {
                 signal: Some(signal),
                 timeout_ms: None,

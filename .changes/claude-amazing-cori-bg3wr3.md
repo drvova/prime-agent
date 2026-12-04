@@ -1,2 +1,3 @@
 - Fixed a kernel cell stopped while formatting a number in hex leaving every later cell's result blank and its errors unreported.
 - Fixed a rare kernel error ("invalid foreign-procedure argument") that a garbage collection tripped by one session's work could raise into another session's running cell or kernel start.
+- Keyword arguments in the kernel are now written `name: value`, as in `(fs-read path start: 1 end: 40)`; the old `#:name value` spelling still works for one release and prints a one-time notice naming the new one.

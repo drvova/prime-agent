@@ -20,6 +20,7 @@
 //! runs off the thread's, and neither does dropping what it read.
 
 mod datum;
+mod keywords;
 mod lexer;
 mod number;
 mod parser;
@@ -31,6 +32,7 @@ use std::fmt;
 pub(crate) use datum::{Datum, DatumKind, ReadAs, Span, SyntaxWord};
 // Read by the Chez front end only (`kernel::scheme::chez`).
 pub(crate) use datum::Prefix;
+pub(crate) use keywords::{read_code, spelled};
 pub(crate) use parser::read;
 
 /// Why a source could not be read, and where.

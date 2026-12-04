@@ -63,7 +63,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         name = 'eval' if 'eval' in offered else None
         if count == 1:
             command = f'curl -s --max-time 90 http://127.0.0.1:{self.server.server_port}/background'
-            code = ('(define job (bash ' + json.dumps(command) + ' #:background #t))\n'
+            code = ('(define job (bash ' + json.dumps(command) + ' background: #t))\n'
                     '(displayln (string-append "PRINT_BASH_STARTED=" '
                     "(value->jsexpr-string (hash 'pid (hash-ref job 'pid)))))")
         elif count == 3:

@@ -6,8 +6,8 @@ description: Use external MCP services generically from the Scheme kernel - sear
 # MCP Services
 
 Every external service reachable over MCP uses the same three `mcp-*`
-functions of the Scheme kernel: `mcp-list` (by `#:kind`), `mcp-call` and
-`mcp-reload` (which logs in with `#:login #t`). Adding a service is data (a catalog entry plus a user
+functions of the Scheme kernel: `mcp-list` (by `kind:`), `mcp-call` and
+`mcp-reload` (which logs in with `login: #t`). Adding a service is data (a catalog entry plus a user
 login), never a new package, and there are no per-service skills to read.
 `(api-help "mcp")` prints the reference of every function.
 
@@ -15,12 +15,12 @@ login), never a new package, and there are no per-service skills to read.
 
 ```scheme
 ;; Supported catalog, one bounded page. More pages exist while nextCursor is a string.
-(define page (mcp-list #:kind "catalog" #:connection-status "not_connected" #:limit 50))
-(define results (mcp-list #:kind "catalog" #:search "notion"))     ; bounded search
-(define first-page (mcp-list #:kind "catalog"))             ; default: first 50 entries
+(define page (mcp-list kind: "catalog" connection-status: "not_connected" limit: 50))
+(define results (mcp-list kind: "catalog" search: "notion"))     ; bounded search
+(define first-page (mcp-list kind: "catalog"))             ; default: first 50 entries
 
 ;; The user's actual connections. connectionId is the server name everywhere below.
-(define connections (mcp-list #:kind "connections"))
+(define connections (mcp-list kind: "connections"))
 ```
 
 Catalog entries carry `connectionStatus` (`connected`, `pending`,
@@ -40,25 +40,25 @@ entry (e.g. "Connecting Notion would let me search your workspace directly")
 and tell the user to open `/plugins` (or run `/mcp login <service>`) to connect.
 Recommendations and catalog lookups never install anything, open a browser,
 use credentials, or request extra scopes. When a server needs the user to sign
-in, `(mcp-reload server #:login #t)` starts their interactive login and waits; if the user
+in, `(mcp-reload server login: #t)` starts their interactive login and waits; if the user
 connects mid-task, the connection works on the next call without a reload.
 
 ## Discover, then call
 
 ```scheme
 ;; Schemas come from the server.
-(define found (mcp-list "notion" #:search "search workspace documents"))
-(define tool (mcp-list "notion" #:tool "notion-search"))   ; {name, description, inputSchema}
-(define tools (mcp-list "notion"))                     ; full tool list with schemas (#:kind "tools")
+(define found (mcp-list "notion" search: "search workspace documents"))
+(define tool (mcp-list "notion" tool: "notion-search"))   ; {name, description, inputSchema}
+(define tools (mcp-list "notion"))                     ; full tool list with schemas (kind: "tools")
 
 (define result (mcp-call "notion" "notion-search" (hash 'query "roadmap")))
 ```
 
 - Discover before calling: don't assume tool names or arguments; read the
-  `inputSchema` with `(mcp-list server #:tool name)` and construct matching arguments.
+  `inputSchema` with `(mcp-list server tool: name)` and construct matching arguments.
 - `mcp-list` returns the complete inventory or raises — never a silent
   partial list.
-- `(mcp-list #:search query)` without a server searches at most 8 connections
+- `(mcp-list search: query)` without a server searches at most 8 connections
   the host reports as connected and reports its scope: `searched`,
   `unavailable` (per-connection failures as fixed, redaction-safe summaries),
   and `truncated` (narrow the query or pick a connection when it is set — the

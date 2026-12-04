@@ -67,7 +67,7 @@ pub(crate) enum ReadMethod {
     GithubReadme,
     GithubIssue,
     StackExchange,
-    /// An HTML page in a `#:format` or after a `#:transform`
+    /// An HTML page in a `format:` or after a `transform:`
     /// (`spider_transformations`).
     Transformed,
 }
@@ -114,7 +114,7 @@ pub(crate) enum ReadKind {
     Site,
     Pdf,
     Page,
-    /// A page shaped by `#:format` or `#:transform`.
+    /// A page shaped by `format:` or `transform:`.
     Transformed,
 }
 
@@ -532,7 +532,7 @@ pub(crate) async fn render(fetched: Fetched, shaping: &Shaping) -> anyhow::Resul
     let mut document = document?;
     if !shaping.is_default() && kind != Sniffed::Html {
         document.notes.push(format!(
-            "#:format and #:transform shape HTML pages; this {} is shown as usual",
+            "format: and transform: shape HTML pages; this {} is shown as usual",
             document.content_type
         ));
     }

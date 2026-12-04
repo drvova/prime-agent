@@ -29,14 +29,14 @@ fn write_script(dir: &Path) -> std::path::PathBuf {
         &script,
         json!({
             "responses": [
-                cell("spawning", r#"(rlm-spawn "ship the lane" #:name "worker-b")"#),
+                cell("spawning", r#"(rlm-spawn "ship the lane" name: "worker-b")"#),
                 "root done",
             ],
             "repeatLastResponse": true,
             "children": {
                 "worker-b": {
                     "responses": [
-                        cell("spawning", r#"(rlm-spawn "audit the lane" #:name "worker-c")"#),
+                        cell("spawning", r#"(rlm-spawn "audit the lane" name: "worker-c")"#),
                         "child answer",
                     ],
                     "repeatLastResponse": true,

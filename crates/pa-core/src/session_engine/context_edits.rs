@@ -17,7 +17,7 @@
 //! keeps through compaction, thinning and a restart (an ordinal shifts when compaction removes
 //! older results), but provider ids run to thirty characters; eight hex digits keep the marker a
 //! few tokens and tell a session's results apart. A full tool call id (as `history-read
-//! #:tool-call` and the thinning pointer name it) is accepted too, and a handle two results share
+//! tool-call:` and the thinning pointer name it) is accepted too, and a handle two results share
 //! is refused as ambiguous.
 //!
 //! The edits are loaded from the branch the session is built on: a tree move inside a running
@@ -226,7 +226,7 @@ impl ContextEdits {
                 .map(|value| {
                     let wanted = value
                         .as_str()
-                        .ok_or_else(|| anyhow!("context-edit: #:{field} takes result handles"))?;
+                        .ok_or_else(|| anyhow!("context-edit: {field}: takes result handles"))?;
                     resolve_handle(&results, wanted)
                 })
                 .collect()
@@ -243,7 +243,7 @@ impl ContextEdits {
             let targets = match data.get("at").and_then(Value::as_str) {
                 Some(at) => vec![resolve_handle(&results, at)?],
                 None if !edit.drop.is_empty() => edit.drop.clone(),
-                None => bail!("context-edit: #:note needs #:at, or results to #:drop"),
+                None => bail!("context-edit: note: needs at:, or results to drop:"),
             };
             edit.notes = targets
                 .into_iter()
@@ -251,7 +251,7 @@ impl ContextEdits {
                 .collect();
         }
         if edit == Edit::default() {
-            bail!("context-edit: name results to #:drop or #:restore, or a #:note");
+            bail!("context-edit: name results to drop: or restore:, or a note:");
         }
         runtime
             .session
@@ -359,7 +359,7 @@ fn with_edits(mut messages: Vec<AgentMessage>, edits: &Edits) -> Vec<AgentMessag
                 .collect();
             let reason = note.map_or(String::new(), |note| format!("; note: {note}"));
             result.content = vec![ToolResultContent::text(format!(
-                "[dropped {handle}: {first_line}{reason}] (context-edit #:restore (list \"{handle}\")) brings it back"
+                "[dropped {handle}: {first_line}{reason}] (context-edit restore: (list \"{handle}\")) brings it back"
             ))];
             continue;
         }

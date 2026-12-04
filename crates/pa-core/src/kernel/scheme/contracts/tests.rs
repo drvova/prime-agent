@@ -78,7 +78,10 @@ fn kernel_definitions() -> BTreeMap<String, Datum> {
             let source = text
                 .split_once("#[cfg(test)]\nmod tests {")
                 .map_or(text.as_str(), |(product, _)| product);
-            for (at, _) in source.match_indices("\n(define (") {
+            let openings = source
+                .match_indices("\n(define (")
+                .chain(source.match_indices("\n(define/kw ("));
+            for (at, _) in openings {
                 // The form's text: up to the parenthesis that closes it,
                 // strings and comments skipped.
                 let mut depth = 0_u32;
@@ -115,8 +118,9 @@ fn kernel_definitions() -> BTreeMap<String, Datum> {
                 }
                 let form =
                     &source[at + 1..end.unwrap_or_else(|| panic!("unclosed form in {name}"))];
-                let parsed =
-                    reader::read(form).unwrap_or_else(|error| panic!("{name}: {form}: {error}"));
+                let parsed = reader::read_code(form)
+                    .unwrap_or_else(|error| panic!("{name}: {form}: {error}"))
+                    .forms;
                 let [define] = &parsed[..] else {
                     panic!("{name}: not one definition: {form}");
                 };
@@ -195,33 +199,33 @@ async fn a_call_its_function_does_not_declare_is_refused_before_the_function_run
         .unwrap();
     let refused = [
         (
-            r#"(session-info "models" #:query "claude" #:limt 1)"#,
-            "session-info: unknown option #:limt. Did you mean #:limit? session-info accepts #:refresh #:query #:limit #:session-id",
+            r#"(session-info "models" query: "claude" limt: 1)"#,
+            "session-info: unknown option limt:. Did you mean limit:? session-info accepts refresh: query: limit: session-id:",
             CallRefusal::UnknownOption,
         ),
         (
-            r#"(job-status "worker" #:tial 5)"#,
-            "job-status: unknown option #:tial. Did you mean #:tail? job-status accepts #:kind #:tail #:diff",
+            r#"(job-status "worker" tial: 5)"#,
+            "job-status: unknown option tial:. Did you mean tail:? job-status accepts kind: tail: diff:",
             CallRefusal::UnknownOption,
         ),
         (
-            r#"(web-search "q" #:max-results 3)"#,
-            "web-search: unknown option #:max-results. Did you mean #:num-results? web-search accepts #:provider #:num-results #:recency #:timeout",
+            r#"(web-search "q" max-results: 3)"#,
+            "web-search: unknown option max-results:. Did you mean num-results:? web-search accepts provider: num-results: recency: timeout:",
             CallRefusal::UnknownOption,
         ),
         (
-            "(end-turn #:force #t)",
-            "end-turn: unknown option #:force. end-turn takes no options: (end-turn)",
+            "(end-turn force: #t)",
+            "end-turn: unknown option force:. end-turn takes no options: (end-turn)",
             CallRefusal::UnknownOption,
         ),
         (
-            r#"(bash "true" #:timout-ms 5000)"#,
-            "bash: unknown option #:timout-ms. Did you mean #:timeout-ms? bash accepts #:timeout-ms #:wait-ms #:background #:persistent #:elevated #:allow-destructive",
+            r#"(bash "true" timout-ms: 5000)"#,
+            "bash: unknown option timout-ms:. Did you mean timeout-ms:? bash accepts timeout-ms: wait-ms: background: persistent: elevated: allow-destructive:",
             CallRefusal::UnknownOption,
         ),
         (
-            "(fs-find #:max-result 1)",
-            "fs-find: unknown option #:max-result. Did you mean #:max-results? fs-find accepts #:path #:glob #:name #:kind #:ignore-case #:max-depth #:hidden #:gitignore #:max-results",
+            "(fs-find max-result: 1)",
+            "fs-find: unknown option max-result:. Did you mean max-results:? fs-find accepts path: glob: name: kind: ignore-case: max-depth: hidden: gitignore: max-results:",
             CallRefusal::UnknownOption,
         ),
         (
@@ -235,33 +239,33 @@ async fn a_call_its_function_does_not_declare_is_refused_before_the_function_run
             CallRefusal::UnknownOption,
         ),
         (
-            r#"(job-list "worker" #:kind "agents" #:recent #t #:limit 1 #:limit 2)"#,
-            "job-list: option #:limit is given twice: pass it once",
+            r#"(job-list "worker" kind: "agents" recent: #t limit: 1 limit: 2)"#,
+            "job-list: option limit: is given twice: pass it once",
             CallRefusal::RepeatedOption,
         ),
         (
-            r#"(session-info "models" #:query "claude" #:limit)"#,
-            "session-info: option #:limit has no value: write #:limit followed by its value",
+            r#"(session-info "models" query: "claude" limit:)"#,
+            "session-info: option limit: has no value: write limit: followed by its value",
             CallRefusal::OptionWithoutValue,
         ),
         (
             r#"(job-cancel "worker" "other")"#,
-            "job-cancel: expected 1 argument before any options, got 2: (job-cancel handle #:kind #:signal #:grace-ms #:delete #:force)",
+            "job-cancel: expected 1 argument before any options, got 2: (job-cancel handle kind: signal: grace-ms: delete: force:)",
             CallRefusal::Arity,
         ),
         (
-            r#"(job-wait "worker" 5 "other" #:kind "child")"#,
-            "job-wait: expected 0 to 2 arguments before any options, got 3: (job-wait [handle] [seconds] #:kind #:timeout-ms #:sender #:sender-role #:until #:every #:label)",
+            r#"(job-wait "worker" 5 "other" kind: "child")"#,
+            "job-wait: expected 0 to 2 arguments before any options, got 3: (job-wait [handle] [seconds] kind: timeout-ms: sender: sender-role: until: every: label:)",
             CallRefusal::Arity,
         ),
         (
             "(job-wait 'worker 5)",
-            "job-wait: the symbol 'worker cannot be passed in a call that gives an optional argument (it would be dropped): pass a string: (job-wait [handle] [seconds] #:kind #:timeout-ms #:sender #:sender-role #:until #:every #:label)",
+            "job-wait: the symbol 'worker cannot be passed in a call that gives an optional argument (it would be dropped): pass a string: (job-wait [handle] [seconds] kind: timeout-ms: sender: sender-role: until: every: label:)",
             CallRefusal::Arity,
         ),
         (
             r#"(bash "true" (hash) 5000)"#,
-            "bash: expected 1 to 2 arguments before any options, got 3: (bash command #:timeout-ms #:wait-ms #:background #:persistent #:elevated #:allow-destructive)",
+            "bash: expected 1 to 2 arguments before any options, got 3: (bash command timeout-ms: wait-ms: background: persistent: elevated: allow-destructive:)",
             CallRefusal::Arity,
         ),
     ];
@@ -314,8 +318,8 @@ async fn every_kernel_function_refuses_an_option_it_does_not_declare() {
         }
         let arguments = " \"x\"".repeat(required);
         probes.push((
-            format!("({name}{arguments} #:no-such-option 1)"),
-            format!("Error: Generic: {name}: unknown option #:no-such-option."),
+            format!("({name}{arguments} no-such-option: 1)"),
+            format!("Error: Generic: {name}: unknown option no-such-option:."),
         ));
         if optional.iter().any(|optional| optional == "options") {
             probes.push((

@@ -211,7 +211,7 @@ fn depth_responses() -> Value {
     json!([
         cell(
             "Spawning.",
-            r#"(rlm-spawn "hold until released" #:name "kid")"#
+            r#"(rlm-spawn "hold until released" name: "kid")"#
         ),
         "spawned",
         "notice seen",

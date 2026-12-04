@@ -33,7 +33,7 @@ const NOTE_BYTES: usize = 2 * 1024;
 /// stopped reading.
 const COMMAND_BYTES: usize = 8 * 1024;
 
-/// One open session, as `(job-list #:kind "rz")` lists it.
+/// One open session, as `(job-list kind: "rz")` lists it.
 struct Opened {
     session: Arc<Session>,
     target: String,
@@ -223,7 +223,7 @@ impl Registry {
                 let (debug, write) = (flag("debug"), flag("write"));
                 let program_arguments = list("args")?;
                 if !debug && !program_arguments.is_empty() {
-                    return Err("args needs #:debug #t".to_string());
+                    return Err("args needs debug: #t".to_string());
                 }
                 // Quiet, a NUL after each reply, and plain text: no colors, no
                 // prompts for a key, ASCII instead of box-drawing characters.

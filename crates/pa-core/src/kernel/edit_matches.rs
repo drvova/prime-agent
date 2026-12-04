@@ -3,7 +3,7 @@
 //! ladder) or why it found nothing, so the session can count it (adoption
 //! telemetry). The same request carries the edit-safety facts of any
 //! `fs-edit` or `fs-write`: an edit of lines the session had not read, and a
-//! generated file refused or edited with `#:force`. The kernel sends it
+//! generated file refused or edited with `force:`. The kernel sends it
 //! without awaiting the reply.
 
 use std::sync::Arc;
@@ -45,7 +45,7 @@ pub(crate) enum EditMatch {
     UnreadLines,
     /// Refused: the file is generated (a header marker or a lockfile).
     GeneratedRefused,
-    /// A generated file was edited or written with `#:force #t`.
+    /// A generated file was edited or written with `force: #t`.
     Forced,
 }
 

@@ -16,7 +16,7 @@
 //!
 //! Each is refused only when it would lose something (a clean tree, a merged
 //! branch, an empty stash let it run), with an error that names the command,
-//! what it would lose, and how to proceed. `#:allow-destructive #t` runs it
+//! what it would lose, and how to proceed. `allow-destructive: #t` runs it
 //! anyway, after a snapshot: the working tree (tracked and untracked files,
 //! through a scratch index, so the real one is untouched) or the commits
 //! about to become unreachable are pinned under `refs/prime-agent/snapshots/`,
@@ -57,7 +57,7 @@ const SNAPSHOT_REFS: &str = "refs/prime-agent/snapshots";
 /// The branches a forced push is refused for, beside the remote's default.
 const SHARED_BRANCHES: [&str; 2] = ["main", "master"];
 
-/// Whether the `bash` call passed `#:allow-destructive #t`.
+/// Whether the `bash` call passed `allow-destructive: #t`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Guard {
     Armed,
@@ -687,7 +687,7 @@ impl Git<'_> {
             };
             bail!(
                 "refused `{}`: it would {damage} in {}. {advice}, or pass \
-                 #:allow-destructive #t to bash to run it anyway (a snapshot of what it \
+                 allow-destructive: #t to bash to run it anyway (a snapshot of what it \
                  destroys is saved first)",
                 found.shown,
                 dir.display()
@@ -777,7 +777,7 @@ impl Git<'_> {
         };
         tally(GitGuardOutcome::Overridden);
         Ok(Some(format!(
-            "git guard: `{}` ran under #:allow-destructive; {recovery}",
+            "git guard: `{}` ran under allow-destructive:; {recovery}",
             found.shown
         )))
     }
@@ -823,7 +823,7 @@ pub(super) fn check(
                 .map_err(|error| match guard {
                     Guard::Armed => error,
                     Guard::Overridden => anyhow!(
-                        "refused `{}`: the snapshot #:allow-destructive saves first could not \
+                        "refused `{}`: the snapshot allow-destructive: saves first could not \
                  be saved: {error:#}",
                         found.shown
                     ),
@@ -836,7 +836,7 @@ pub(super) fn check(
 /// The built-in shell's own look at a program a script is about to start
 /// under an armed guard: a git command that would lose work is refused with
 /// the words [`check`] uses, judged on its real arguments, directory and
-/// environment. (Under `#:allow-destructive`, [`check`] already saved what
+/// environment. (Under `allow-destructive:`, [`check`] already saved what
 /// the script's text showed.)
 ///
 /// # Errors

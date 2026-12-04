@@ -143,24 +143,24 @@ async fn a_skills_function_refuses_an_option_it_does_not_declare() {
     skills.write(
         "lint",
         "skill.scm",
-        "(define (lint-run path #:fix [fix #f]) (list path fix))
+        "(define/kw (lint-run path fix: [fix #f]) (list path fix))
          (define (lint-all . paths) paths)",
     );
     let kernel = skills.kernel().await;
     let kernel = kernel.as_ref();
     assert_eq!(
         (
-            value(kernel, "(lint-run \"a.rs\" #:fix #t)").await,
-            value(kernel, "(lint-run \"a.rs\" #:fxi #t)").await,
-            value(kernel, "(lint-all \"a.rs\" \"#:fxi\")").await,
+            value(kernel, "(lint-run \"a.rs\" fix: #t)").await,
+            value(kernel, "(lint-run \"a.rs\" fxi: #t)").await,
+            value(kernel, "(lint-all \"a.rs\" \"fxi:\")").await,
         ),
         (
             Ok(json!(["a.rs", true])),
             Err(
-                "Error: Generic: lint-run: unknown option #:fxi. Did you mean #:fix? lint-run accepts #:fix"
+                "Error: Generic: lint-run: unknown option fxi:. Did you mean fix:? lint-run accepts fix:"
                     .to_string()
             ),
-            Ok(json!(["a.rs", "#:fxi"])),
+            Ok(json!(["a.rs", "fxi:"])),
         )
     );
 }

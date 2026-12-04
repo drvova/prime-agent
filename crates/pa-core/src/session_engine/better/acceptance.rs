@@ -569,7 +569,7 @@ mod tests {
     }
 
     /// A round's report is read from the kernel with `output-read` on the `out:<id>` handle its
-    /// notice names, and `(better #:status #t)` gives the latest round's per-check results: what
+    /// notice names, and `(better status: #t)` gives the latest round's per-check results: what
     /// the retired `better-evidence` answered.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_rounds_report_is_read_with_output_read_and_its_results_with_better_status() {
@@ -594,7 +594,7 @@ mod tests {
         let mut returned = Vec::new();
         for expression in [
             format!(r#"(hash-ref (output-read "{handle}") 'text)"#),
-            "(hash-ref (better #:status #t) 'last)".to_string(),
+            "(hash-ref (better status: #t) 'last)".to_string(),
         ] {
             let result = kernel
                 .execute(

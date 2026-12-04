@@ -7,11 +7,12 @@
 //!
 //! Accepted forms, one or more per cell:
 //!
-//! - `(fs-read "path" #:key value ...)`, `(fs-grep "pattern" #:key value ...)`,
-//!   `(fs-find #:key value ...)`, `(fs-symbol "name" #:key value ...)`, where each value is a
-//!   string, an integer, `#t`/`#f`, or a `(list ...)` of those; for one release, as the kernel's
-//!   functions do, the options may instead be one `(hash 'key value ...)` of the same names, but
-//!   not both;
+//! - `(fs-read "path" key: value ...)`, `(fs-grep "pattern" key: value ...)`,
+//!   `(fs-find key: value ...)`, `(fs-symbol "name" key: value ...)`, where each value is a
+//!   string, an integer, `#t`/`#f`, or a `(list ...)` of those; a keyword may also be spelled
+//!   `#:key`, as sessions saved before keywords were written `key:` spell it; for one release, as
+//!   the kernel's functions do, the options may instead be one `(hash 'key value ...)` of the
+//!   same names, but not both;
 //! - one of those inside `(displayln ...)`, `(display ...)`, or `(hash-ref ... 'text)`, the ways a
 //!   session prints a reader's result.
 //!
@@ -34,7 +35,7 @@ enum Datum {
     Int(i64),
     Bool(bool),
     Symbol(String),
-    /// An option's keyword, `#:name`, held without its `#:`.
+    /// An option's keyword, `name:` (or `#:name`), held without its colon.
     Keyword(String),
     Quoted(Box<Datum>),
 }
@@ -180,6 +181,12 @@ impl Reader<'_> {
                     word if word.len() > 2 && word.starts_with("#:") => {
                         Ok(Datum::Keyword(word[2..].to_string()))
                     }
+                    word if word
+                        .strip_suffix(':')
+                        .is_some_and(|stem| !stem.is_empty() && !stem.ends_with(':')) =>
+                    {
+                        Ok(Datum::Keyword(word[..word.len() - 1].to_string()))
+                    }
                     word if word.starts_with('#') => Err(format!("`{word}` is not accepted here")),
                     word => Ok(word
                         .parse::<i64>()
@@ -212,7 +219,7 @@ fn literal(datum: &Datum) -> Result<Value, String> {
         Datum::Symbol(name) => Err(format!(
             "`{name}` is a name, and only literal arguments are accepted"
         )),
-        Datum::Keyword(name) => Err(format!("`#:{name}` is an option, not a value")),
+        Datum::Keyword(name) => Err(format!("`{name}:` is an option, not a value")),
     }
 }
 
@@ -290,7 +297,7 @@ fn call(form: &Datum) -> Result<FsCall, String> {
                     }
                     _ => {
                         return Err(format!(
-                            "{}: options are keywords, `#:name value ...`",
+                            "{}: options are keywords, `name: value ...`",
                             op.name()
                         ));
                     }
@@ -299,7 +306,7 @@ fn call(form: &Datum) -> Result<FsCall, String> {
         }
         _ => {
             return Err(format!(
-                "{}: options are keywords, `#:name value ...`",
+                "{}: options are keywords, `name: value ...`",
                 op.name()
             ));
         }
