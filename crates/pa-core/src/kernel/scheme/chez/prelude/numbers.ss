@@ -46,7 +46,6 @@
 (define %chez-bitwise-ior bitwise-ior)
 (define %chez-bitwise-xor bitwise-xor)
 (define %chez-bitwise-not bitwise-not)
-(define %chez-bitwise-arithmetic-shift bitwise-arithmetic-shift)
 (define %chez-make-polar make-polar)
 (define %chez-max max)
 (define %chez-min min)

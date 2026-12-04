@@ -617,3 +617,79 @@ fn a_calls_arguments_are_evaluated_left_to_right() {
             .map(str::to_string)
     );
 }
+
+/// Every whitelisted procedure that allocates by a count, a size hint, an
+/// exponent, a shift, or a length or exponent in text it reads refuses a
+/// request just past its bound (and a negative count) before Chez
+/// allocates: the ones a cell reaches as cells, the ones only the kernel's
+/// environment reaches there (`prelude/checks.ss`), so opening one to cells
+/// opens a guarded procedure. Each request is just past the bound, so a
+/// guard that went missing shows as a value here, not as the end of the
+/// process. What the same procedures are for still works.
+#[test]
+fn every_amplifier_refuses_an_oversized_request() {
+    const TOO_MANY: &str = "Error: Generic: the count is over 16777216";
+    const NEGATIVE: &str = "Error: Generic: the count is negative";
+    const TOO_BIG: &str = "Error: Generic: the number is over 16777216 bits";
+    // The refusal's opening words, or what the cell gave instead.
+    let refusal = |cell: &ChezCell| -> String {
+        match &cell.error {
+            Some(error) => [TOO_MANY, NEGATIVE, TOO_BIG]
+                .into_iter()
+                .find(|refused| error.starts_with(refused))
+                .unwrap_or(error)
+                .to_string(),
+            None => format!("value {:?}", cell.result),
+        }
+    };
+    let open = [
+        ("(make-vector 16777217 0)", TOO_MANY),
+        ("(make-vector -1 0)", NEGATIVE),
+        ("(make-string 16777217 #\\a)", TOO_MANY),
+        ("(make-bytevector 16777217 0)", TOO_MANY),
+        ("(expt 2 16777217)", TOO_BIG),
+        ("(expt 2 -16777217)", TOO_BIG),
+        ("(arithmetic-shift 1 16777216)", TOO_BIG),
+        ("(string->number \"#e1e5100000\")", TOO_BIG),
+        ("(read (open-input-string \"#16777217(0)\"))", TOO_MANY),
+    ];
+    // Through `eval`: the free-identifier check refuses a name Steel's
+    // cells did not have, in the kernel's environment too.
+    let kernel_only = [
+        ("(eval '(make-list 16777217 0))", TOO_MANY),
+        ("(eval '(make-list -1 0))", NEGATIVE),
+        ("(eval '(iota 16777217))", TOO_MANY),
+        ("(eval '(make-eq-hashtable 16777217))", TOO_MANY),
+        ("(eval '(make-eqv-hashtable -1))", NEGATIVE),
+        ("(eval '(make-hashtable equal-hash equal? 16777217))", TOO_MANY),
+        ("(eval '(bitwise-arithmetic-shift 1 16777216))", TOO_BIG),
+        ("(eval '(bitwise-arithmetic-shift-left 1 16777216))", TOO_BIG),
+        ("(eval '(bitwise-arithmetic-shift-right 1 -16777216))", TOO_BIG),
+    ];
+    let open_cells: Vec<&str> = open.iter().map(|(code, _)| *code).collect();
+    let kernel_cells: Vec<&str> = kernel_only.iter().map(|(code, _)| *code).collect();
+    let seen: Vec<(&str, String)> = open_cells
+        .iter()
+        .copied()
+        .zip(session_runs(&open_cells).iter().map(refusal))
+        .chain(
+            kernel_cells
+                .iter()
+                .copied()
+                .zip(kernel_environment_runs(&kernel_cells).iter().map(refusal)),
+        )
+        .collect();
+    let expected: Vec<(&str, String)> = open
+        .iter()
+        .chain(kernel_only.iter())
+        .map(|(code, error)| (*code, (*error).to_string()))
+        .collect();
+    assert_eq!(seen, expected);
+    assert_eq!(
+        kernel_environment_runs(&[
+            "(eval '(list (make-list 2 0) (iota 3) (hashtable-size (make-eq-hashtable 10)) \
+             (bitwise-arithmetic-shift 1 3) (bitwise-arithmetic-shift-right 8 1)))"
+        ]),
+        [cell(Some("((0 0) (0 1 2) 0 8 4)"), "", None)]
+    );
+}
