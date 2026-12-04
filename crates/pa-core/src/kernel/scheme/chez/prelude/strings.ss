@@ -12,6 +12,7 @@
 (define %chez-string->number string->number)
 (define %chez-number->string number->string)
 (define %chez-string->symbol string->symbol)
+(define %chez-string->uninterned-symbol string->uninterned-symbol)
 (define %chez-symbol->string symbol->string)
 (define %chez-make-string make-string)
 (define %chez-string->utf8 string->utf8)
@@ -361,7 +362,7 @@
 (define string->uninterned-symbol
   (%builtin got "string->uninterned-symbol" (text)
     (%check-string "string->uninterned-symbol" text)
-    (%chez-string->symbol text)))
+    (%chez-string->uninterned-symbol text)))
 
 (define symbol->string
   (%builtin exactly "symbol_to_string" (symbol)

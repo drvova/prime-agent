@@ -246,7 +246,7 @@
 {"sequence":"tests/skills/2","index":6,"expected":{"result":"\"hello\"","output":"","error_output":"","error":null}}
 {"sequence":"tests/skills/2","index":7,"expected":{"result":null,"output":"","error_output":"","error":null}}
 {"sequence":"tests/skills/2","index":8,"expected":{"result":null,"output":"","error_output":"","error":null}}
-{"sequence":"tests/skills/2","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: index out of bounds, index given: 3, length of vector: 0"}}
+{"sequence":"tests/skills/2","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: Index out of bounds - attempted to access index: 3 with length: 0"}}
 {"sequence":"tests/skills/2","index":10,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic:  unknown host request: rlm.reload"}}
 {"sequence":"tests/skills/2","index":11,"expected":{"result":"(\"good day\" \"mended\" \"new\")","output":"","error_output":"","error":null}}
 {"sequence":"prompts/capabilities/events.md/1","index":0,"expected":{"result":"#<hashmap {\n    'properties: #<hashmap {\n        'env: #<hashmap {\n            'type: \"string\",\n        }>,\n    }>,\n    'required: '(\"env\"),\n    'type: \"object\",\n}>","output":"","error_output":"","error":null}}
@@ -447,7 +447,7 @@
 {"sequence":"builtins/lists/4","index":2,"expected":{"result":"#false","output":"","error_output":"","error":null}}
 {"sequence":"builtins/lists/4","index":3,"expected":{"result":"(\"b\" 2)","output":"","error_output":"","error":null}}
 {"sequence":"builtins/lists/4","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: car expected a list or pair, found: 5"}}
-{"sequence":"builtins/lists/4","index":5,"expected":{"result":"(1 2 3)","output":"","error_output":"","error":null}}
+{"sequence":"builtins/lists/4","index":5,"expected":{"result":"(1 2 3)","output":"(sort list less?) is deprecated and goes away in the next release: use (sort less? list)\n","error_output":"","error":null}}
 {"sequence":"builtins/lists/4","index":6,"expected":{"result":"(\"a\" \"b\" \"c\")","output":"","error_output":"","error":null}}
 {"sequence":"builtins/lists/4","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: #%list-sort: Cannot convert steel value: 5 to steel list"}}
 {"sequence":"builtins/lists/4","index":8,"expected":{"result":"()","output":"","error_output":"","error":null}}
@@ -582,7 +582,7 @@
 {"sequence":"divergence/redefinition","index":4,"expected":{"result":"2","output":"","error_output":"","error":null}}
 {"sequence":"divergence/redefinition","index":5,"expected":{"result":null,"output":"","error_output":"","error":null}}
 {"sequence":"divergence/redefinition","index":6,"expected":{"result":"2","output":"","error_output":"","error":null}}
-{"sequence":"divergence/sort","index":0,"expected":{"result":"(1 2 3)","output":"","error_output":"","error":null}}
+{"sequence":"divergence/sort","index":0,"expected":{"result":"(1 2 3)","output":"(sort list less?) is deprecated and goes away in the next release: use (sort less? list)\n","error_output":"","error":null}}
 {"sequence":"divergence/sort","index":1,"expected":{"result":"(3.5 2 1)","output":"","error_output":"","error":null}}
 {"sequence":"divergence/sort","index":2,"expected":{"result":"(\"a\" \"b\")","output":"","error_output":"","error":null}}
 {"sequence":"divergence/void","index":0,"expected":{"result":null,"output":"void is a procedure now and the value goes away in the next release: use (void)\n","error_output":"","error":null}}
@@ -646,7 +646,7 @@
 {"sequence":"2b/hash/2","index":8,"expected":{"result":"(#true #false #false)","output":"","error_output":"","error":null}}
 {"sequence":"2b/hash/2","index":9,"expected":{"result":"(#(a) #(1) #((a . 1)))","output":"","error_output":"","error":null}}
 {"sequence":"2b/hash/2","index":10,"expected":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: hash-keys->vector: Cannot convert steel value: 5 to hashmap"}}
-{"sequence":"2b/hash/2","index":11,"expected":{"result":"#<hashmap {\n    'k: #(1 x),\n    'l: '(\"s\" #\\a),\n    'm: (1 . 2),\n}>","output":"","error_output":"","error":null}}
+{"sequence":"2b/hash/2","index":11,"expected":{"result":"#<hashmap {\n    'k: '#(1 x),\n    'l: '(\"s\" #\\a),\n    'm: (1 . 2),\n}>","output":"","error_output":"","error":null}}
 {"sequence":"2b/hash/3","index":0,"expected":{"result":"#<hashmap {\n    'a: '(#<hashmap {\n        'b: 1,\n    }> 2),\n}>","output":"","error_output":"","error":null}}
 {"sequence":"2b/hash/3","index":1,"expected":{"result":null,"output":"#hash((a . #hash((b . s))) (c . (1 t)))","error_output":"","error":null}}
 {"sequence":"2b/hash/3","index":2,"expected":{"result":null,"output":"(#hash((a . 1)) #hash())\n","error_output":"","error":null}}
@@ -731,7 +731,7 @@
 {"sequence":"2b/json/3","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: string->jsexpr failed: invalid escape at line 1 column 8"}}
 {"sequence":"2b/json/4","index":0,"expected":{"result":"\"[1,2.5,1e+21,1e-7,0.1,100.0,1000000000000000.0,1e+16,123456789.125,0.000123,0.000015]\"","output":"","error_output":"","error":null}}
 {"sequence":"2b/json/4","index":1,"expected":{"result":"\"\\\"q\\\\\\\"\\\\\\\\/\\\\n\\\\t\\\\r é\\\\u0001\\\\b\\\\f\\u{7f}\\\"\"","output":"","error_output":"","error":null}}
-{"sequence":"2b/json/4","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: type not serializable"}}
+{"sequence":"2b/json/4","index":2,"expected":{"result":"\"{\\\"k\\\":[1,\\\"sym\\\",\\\"c\\\"]}\"","output":"","error_output":"","error":null}}
 {"sequence":"2b/json/4","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Error: ConversionError: Expected string"}}
 {"sequence":"2b/json/4","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: type not serializable"}}
 {"sequence":"2b/json/4","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: type not serializable"}}
@@ -747,7 +747,7 @@
 {"sequence":"2b/json/5","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Error: ArityMismatch: value->jsexpr-string expected 1 arguments, got 2"}}
 {"sequence":"2b/json/5","index":4,"expected":{"result":"\"{\\\"x\\\":[1.0,{\\\"y\\\":null}]}\"","output":"","error_output":"","error":null}}
 {"sequence":"2b/json/5","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: type not serializable"}}
-{"sequence":"2b/json/5","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: type not serializable"}}
+{"sequence":"2b/json/5","index":6,"expected":{"result":"(\"[]\" \"{}\" \"[]\")","output":"","error_output":"","error":null}}
 {"sequence":"2b/json/5","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: the value holds a number that is not finite (an infinity or not-a-number), which JSON between the kernel and its host does not carry"}}
 {"sequence":"2b/json/5","index":8,"expected":{"result":"\"\\\"sym\\\"\"","output":"","error_output":"","error":null}}
 {"sequence":"2b/json/5","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: type not serializable"}}
@@ -771,7 +771,7 @@
 {"sequence":"2c/tier1/2","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: car expected a list or pair, found: 5"}}
 {"sequence":"2c/tier1/2","index":4,"expected":{"result":"(1 3 5)","output":"","error_output":"","error":null}}
 {"sequence":"2c/tier1/2","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Error: BadSyntax: Function application not a procedure or function type not supported: 5"}}
-{"sequence":"2c/tier1/2","index":6,"expected":{"result":"(1 2 3)","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier1/2","index":6,"expected":{"result":"(1 2 3)","output":"(sort list less?) is deprecated and goes away in the next release: use (sort less? list)\n","error_output":"","error":null}}
 {"sequence":"2c/tier1/2","index":7,"expected":{"result":"((0 . a) (0 . d) (1 . b) (1 . c))","output":"","error_output":"","error":null}}
 {"sequence":"2c/tier1/2","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: #%list-sort: Cannot convert steel value: x to steel list"}}
 {"sequence":"2c/tier1/2","index":9,"expected":{"result":"b","output":"","error_output":"","error":null}}
@@ -788,7 +788,7 @@
 {"sequence":"2c/tier1/3","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: car expected a list or pair, found: 5"}}
 {"sequence":"2c/tier1/3","index":9,"expected":{"result":"10","output":"","error_output":"","error":null}}
 {"sequence":"2c/tier1/3","index":10,"expected":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: apply expects a list, found: 1"}}
-{"sequence":"2c/tier1/3","index":11,"expected":{"result":"(11 22)","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier1/3","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: map: lists (1 2) and (10 20 30) differ in length"}}
 {"sequence":"2c/tier1/4","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Error: BadSyntax: Function application not a procedure or function type not supported: 5"}}
 {"sequence":"2c/tier1/4","index":1,"expected":{"result":null,"output":"1ab","error_output":"","error":null}}
 {"sequence":"2c/tier1/4","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic:  for-each expected a list, found:  5"}}
@@ -863,7 +863,7 @@
 {"sequence":"2c/tier2/1","index":10,"expected":{"result":"(1 2 3)","output":"","error_output":"","error":null}}
 {"sequence":"2c/tier2/1","index":11,"expected":{"result":"#true","output":"","error_output":"","error":null}}
 {"sequence":"2c/tier2/2","index":0,"expected":{"result":"#true","output":"","error_output":"","error":null}}
-{"sequence":"2c/tier2/2","index":1,"expected":{"result":"#true","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier2/2","index":1,"expected":{"result":"#false","output":"","error_output":"","error":null}}
 {"sequence":"2c/tier2/2","index":2,"expected":{"result":"(\"k\" \"v=w\")","output":"","error_output":"","error":null}}
 {"sequence":"2c/tier2/2","index":3,"expected":{"result":"\"xxa\"","output":"","error_output":"","error":null}}
 {"sequence":"2c/tier2/2","index":4,"expected":{"result":"(#\\é #\\l)","output":"","error_output":"","error":null}}
@@ -898,11 +898,11 @@
 {"sequence":"2c/tier2/4","index":9,"expected":{"result":"#true","output":"","error_output":"","error":null}}
 {"sequence":"2c/tier2/4","index":10,"expected":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: expected real numbers, found: x"}}
 {"sequence":"2c/tier2/4","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: + expects a number, found: 'x"}}
-{"sequence":"2c/tier2/5","index":0,"expected":{"result":"#(1 2 3)","output":"","error_output":"","error":null}}
-{"sequence":"2c/tier2/5","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: index out of bounds, index given: 5, length of vector: 2"}}
+{"sequence":"2c/tier2/5","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: vector-push! expects a vector, found: '#(1 2)"}}
+{"sequence":"2c/tier2/5","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: Index out of bounds - attempted to access index: 5 with length: 2"}}
 {"sequence":"2c/tier2/5","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: Index out of bounds - attempted to access index: 5 with length: 2"}}
-{"sequence":"2c/tier2/5","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: vector-set!: Cannot convert steel value: #(1 2) to steel mutable vector"}}
-{"sequence":"2c/tier2/5","index":4,"expected":{"result":"#true","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier2/5","index":3,"expected":{"result":null,"output":"","error_output":"","error":null}}
+{"sequence":"2c/tier2/5","index":4,"expected":{"result":"#false","output":"","error_output":"","error":null}}
 {"sequence":"2c/tier2/5","index":5,"expected":{"result":"#true","output":"","error_output":"","error":null}}
 {"sequence":"2c/tier2/5","index":6,"expected":{"result":"(2 3)","output":"","error_output":"","error":null}}
 {"sequence":"2c/tier2/5","index":7,"expected":{"result":"#(a a)","output":"","error_output":"","error":null}}
@@ -953,7 +953,7 @@
 {"sequence":"int/member/1","index":2,"expected":{"result":"((Some 1) . 2)","output":"","error_output":"","error":null}}
 {"sequence":"int/member/1","index":3,"expected":{"result":"(#<hashmap {\n    'k: 1,\n}> found)","output":"","error_output":"","error":null}}
 {"sequence":"int/member/1","index":4,"expected":{"result":"#true","output":"","error_output":"","error":null}}
-{"sequence":"int/member/1","index":5,"expected":{"result":"(#<hashmap {\n    'a: #(1),\n}>)","output":"","error_output":"","error":null}}
+{"sequence":"int/member/1","index":5,"expected":{"result":"(#<hashmap {\n    'a: '#(1),\n}>)","output":"","error_output":"","error":null}}
 {"sequence":"int/member/1","index":6,"expected":{"result":"(#(1) . immutable)","output":"","error_output":"","error":null}}
 {"sequence":"int/keys/1","index":0,"expected":{"result":"v","output":"","error_output":"","error":null}}
 {"sequence":"int/keys/1","index":1,"expected":{"result":"v","output":"","error_output":"","error":null}}
@@ -964,8 +964,8 @@
 {"sequence":"int/keys/1","index":6,"expected":{"result":"1","output":"","error_output":"","error":null}}
 {"sequence":"int/keys/1","index":7,"expected":{"result":"#true","output":"","error_output":"","error":null}}
 {"sequence":"int/keys/1","index":8,"expected":{"result":"#true","output":"","error_output":"","error":null}}
-{"sequence":"int/print/1","index":0,"expected":{"result":"#<hashmap {\n    'a: #(1 2),\n    'b: '#(1 2),\n}>","output":"","error_output":"","error":null}}
-{"sequence":"int/print/1","index":1,"expected":{"result":"#<hashmap {\n    'v: #(1 2),\n}>","output":"","error_output":"","error":null}}
+{"sequence":"int/print/1","index":0,"expected":{"result":"#<hashmap {\n    'a: '#(1 2),\n    'b: '#(1 2),\n}>","output":"","error_output":"","error":null}}
+{"sequence":"int/print/1","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: vector-push! expects a vector, found: '#(1)"}}
 {"sequence":"int/print/1","index":2,"expected":{"result":"#<hashmap {\n    'e: '#(),\n    'm: '(#(c)),\n    'n: '(1 #(2 b)),\n}>","output":"","error_output":"","error":null}}
 {"sequence":"int/print/1","index":3,"expected":{"result":"#<hashmap {\n    'i: (Some #(1)),\n    'j: (Some (1 a)),\n    'k: (Some x),\n}>","output":"","error_output":"","error":null}}
 {"sequence":"int/print/1","index":4,"expected":{"result":"#<hashmap {\n    'r: (R x #(1)),\n}>","output":"","error_output":"","error":null}}
@@ -977,7 +977,7 @@
 {"sequence":"int/json/1","index":0,"expected":{"result":"\"[2,4,6]\"","output":"","error_output":"","error":null}}
 {"sequence":"int/json/1","index":1,"expected":{"result":"\"{\\\"a\\\":[2,3]}\"","output":"","error_output":"","error":null}}
 {"sequence":"int/json/1","index":2,"expected":{"result":"\"[\\\"xy\\\",[1],{}]\"","output":"","error_output":"","error":null}}
-{"sequence":"int/json/1","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: type not serializable"}}
+{"sequence":"int/json/1","index":3,"expected":{"result":"\"[1,2]\"","output":"","error_output":"","error":null}}
 {"sequence":"int/json/1","index":4,"expected":{"result":"\"[1,2]\"","output":"","error_output":"","error":null}}
 {"sequence":"int/json/1","index":5,"expected":{"result":"\"{\\\"v\\\":[1,2]}\"","output":"","error_output":"","error":null}}
 {"sequence":"int/json/1","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: the value holds a number that is not finite (an infinity or not-a-number), which JSON between the kernel and its host does not carry"}}
@@ -990,7 +990,7 @@
 {"sequence":"int/reduce/1","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: Hashmap iterator expects an iterable with two elements, found: ['a, 1, 2]"}}
 {"sequence":"int/reduce/1","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: Hashmap iterator expects an iterable with two elements, found: Gc(['a, 1, 2])"}}
 {"sequence":"int/reduce/1","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: Unable to convert: 5 to pair that can be used to construct a hashmap"}}
-{"sequence":"int/reduce/1","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: Unable to convert: #(a 1) to pair that can be used to construct a hashmap"}}
+{"sequence":"int/reduce/1","index":4,"expected":{"result":"#<hashmap {\n    'a: 1,\n}>","output":"","error_output":"","error":null}}
 {"sequence":"int/reduce/1","index":5,"expected":{"result":"2","output":"","error_output":"","error":null}}
 {"sequence":"int/reduce/1","index":6,"expected":{"result":"#<hashmap {\n    'a: 2,\n}>","output":"","error_output":"","error":null}}
 {"sequence":"int/reduce/1","index":7,"expected":{"result":"(#<reducer> #<function>)","output":"","error_output":"","error":null}}
@@ -1118,32 +1118,32 @@
 {"sequence":"semantics/numbers/2","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: returned 2 values to single value return context"}}
 {"sequence":"semantics/vectors","index":0,"expected":{"result":null,"output":"","error_output":"","error":null}}
 {"sequence":"semantics/vectors","index":1,"expected":{"result":"#(9 2 3)","output":"","error_output":"","error":null}}
-{"sequence":"semantics/vectors","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: vector-set!: Cannot convert steel value: #(1 2) to steel mutable vector"}}
+{"sequence":"semantics/vectors","index":2,"expected":{"result":"#(9 2)","output":"","error_output":"","error":null}}
 {"sequence":"semantics/vectors","index":3,"expected":{"result":"#(7 7)","output":"","error_output":"","error":null}}
-{"sequence":"semantics/vectors","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: vector-fill!: Cannot convert steel value: #(1 2) to steel mutable vector"}}
-{"sequence":"semantics/vectors","index":5,"expected":{"result":null,"output":"","error_output":"","error":null}}
-{"sequence":"semantics/vectors","index":6,"expected":{"result":"(#true #true #false 4)","output":"","error_output":"","error":null}}
-{"sequence":"semantics/vectors","index":7,"expected":{"result":"(#true #true #true)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/vectors","index":4,"expected":{"result":"#(0 0)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/vectors","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: vector-push! expects a vector, found: '#(9 2 3)"}}
+{"sequence":"semantics/vectors","index":6,"expected":{"result":"(#true #false #true 3)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/vectors","index":7,"expected":{"result":"(#false #true #false)","output":"","error_output":"","error":null}}
 {"sequence":"semantics/vectors","index":8,"expected":{"result":"(#(1) 2 2 2)","output":"","error_output":"","error":null}}
 {"sequence":"semantics/vectors","index":9,"expected":{"result":"(#(x x) #(1 2) (1 2) #true)","output":"","error_output":"","error":null}}
 {"sequence":"semantics/vectors","index":10,"expected":{"result":"(#(1 2) 2)","output":"","error_output":"","error":null}}
-{"sequence":"semantics/lists","index":0,"expected":{"result":"(11 22)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/lists","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: map: lists (1 2 3) and (10 20) differ in length"}}
 {"sequence":"semantics/lists","index":1,"expected":{"result":"(11 22)","output":"","error_output":"","error":null}}
 {"sequence":"semantics/lists","index":2,"expected":{"result":"(3 2 1)","output":"","error_output":"","error":null}}
 {"sequence":"semantics/lists","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: car expected a list or pair, found: 2"}}
-{"sequence":"semantics/lists","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Error: ArityMismatch: function expected 2 arguments, found 3"}}
+{"sequence":"semantics/lists","index":4,"expected":{"result":null,"output":"1122","error_output":"","error":null}}
 {"sequence":"semantics/lists","index":5,"expected":{"result":null,"output":"12","error_output":"","error":null}}
-{"sequence":"semantics/lists","index":6,"expected":{"result":"(1 2 3)","output":"","error_output":"","error":null}}
-{"sequence":"semantics/lists","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: car expected a list or pair, found: #<function:<>"}}
-{"sequence":"semantics/lists","index":8,"expected":{"result":"((0 . d) (0 . f) (0 . b) (1 . e) (1 . c) (1 . a))","output":"","error_output":"","error":null}}
+{"sequence":"semantics/lists","index":6,"expected":{"result":"(1 2 3)","output":"(sort list less?) is deprecated and goes away in the next release: use (sort less? list)\n","error_output":"","error":null}}
+{"sequence":"semantics/lists","index":7,"expected":{"result":"(1 2 3)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/lists","index":8,"expected":{"result":"((0 . b) (0 . d) (0 . f) (1 . a) (1 . c) (1 . e))","output":"","error_output":"","error":null}}
 {"sequence":"semantics/lists","index":9,"expected":{"result":"(6 (1 . (2 . 3)) (2 1) (2 3) 2 2)","output":"","error_output":"","error":null}}
-{"sequence":"semantics/strings","index":0,"expected":{"result":"(#true \"u\" #true)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/strings","index":0,"expected":{"result":"(#false \"u\" #true)","output":"","error_output":"","error":null}}
 {"sequence":"semantics/strings","index":1,"expected":{"result":"(u #true)","output":"","error_output":"","error":null}}
-{"sequence":"semantics/ports","index":0,"expected":{"result":"#\\a","output":"","error_output":"","error":null}}
-{"sequence":"semantics/ports","index":1,"expected":{"result":"#\\a","output":"","error_output":"","error":null}}
-{"sequence":"semantics/ports","index":2,"expected":{"result":null,"output":"","error_output":"","error":null}}
+{"sequence":"semantics/ports","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: read-char: not permitted on closed port #<input port string>"}}
+{"sequence":"semantics/ports","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: read-char: not permitted on closed port #<input port string>"}}
+{"sequence":"semantics/ports","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: put-string: not permitted on closed port #<output port string>"}}
 {"sequence":"semantics/ports","index":3,"expected":{"result":"#\\a","output":"","error_output":"","error":null}}
-{"sequence":"semantics/arity","index":0,"expected":{"result":"#false","output":"","error_output":"","error":null}}
+{"sequence":"semantics/arity","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Error: ArityMismatch: char? expected 1 arguments, got 0"}}
 {"sequence":"semantics/arity","index":1,"expected":{"result":"(#true #false)","output":"","error_output":"","error":null}}
 {"sequence":"semantics/arity","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Error: ArityMismatch: make_mutable_box expects exactly 1 arguments, found: 2"}}
 {"sequence":"semantics/arity","index":3,"expected":{"result":"1","output":"","error_output":"","error":null}}
@@ -1161,7 +1161,7 @@
 {"sequence":"semantics/unchanged","index":11,"expected":{"result":"2","output":"1","error_output":"","error":null}}
 {"sequence":"semantics/notices","index":0,"expected":{"result":"(#<void>)","output":"void is a procedure now and the value goes away in the next release: use (void)\n","error_output":"","error":null}}
 {"sequence":"semantics/notices","index":1,"expected":{"result":"(#<void>)","output":"","error_output":"","error":null}}
-{"sequence":"semantics/notices","index":2,"expected":{"result":"(1 2)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/notices","index":2,"expected":{"result":"(1 2)","output":"(sort list less?) is deprecated and goes away in the next release: use (sort less? list)\n","error_output":"","error":null}}
 {"sequence":"semantics/notices","index":3,"expected":{"result":"(1 2)","output":"","error_output":"","error":null}}
 {"sequence":"semantics/notices","index":4,"expected":{"result":null,"output":"optional and keyword parameters in a cell's define are deprecated and go away in the next release: use case-lambda\n","error_output":"","error":null}}
 {"sequence":"semantics/notices","index":5,"expected":{"result":null,"output":"","error_output":"","error":null}}

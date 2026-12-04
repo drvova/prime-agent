@@ -229,6 +229,16 @@
 (define curry (lambda (func arg1) (lambda (arg) (func arg1 arg))))
 (define curry2 (lambda (func arg1) (lambda (arg2 arg3) (func arg1 arg2 arg3))))
 
+;; `map` applies `function` in list order, a kernel rule (the order R6RS leaves unspecified),
+;; so the first error is the first bad item's; its lists are of one length, as R6RS's are.
+(define (%same-lengths who lists)
+  (let ([n (length (car lists))])
+    (for-each (lambda (lst)
+                (unless (= (length lst) n)
+                  (%raise-generic (string-append who ": lists " (%written (car lists)) " and "
+                                                 (%written lst) " differ in length"))))
+              (cdr lists))))
+
 (define (map function list1 . more-lists)
   (define (some? function list)
     (and (pair? list) (or (function (car list)) (some? function (cdr list)))))
@@ -245,6 +255,7 @@
   (if (null? more-lists)
       (map1 function '() list1)
       (let ([lists (%chez-cons list1 more-lists)])
+        (when (for-all list? lists) (%same-lengths "map" lists))
         (if (some? null? lists) '() (map-many function '() lists)))))
 
 ;; Steel evaluates a call's arguments left to right; where that order shows (which error a
@@ -345,15 +356,18 @@
 (define gcd %chez-gcd)
 (define lcm %chez-lcm)
 
-(define (for-each func lst)
+(define (for-each func lst . more-lists)
   (cond
     [(not (procedure? func))
      (%raise-generic (string-append " for-each expected a function, found:  "
                                     (%trim-quotes (%written func))))]
-    [(not (list? lst))
-     (%raise-generic (string-append " for-each expected a list, found:  "
-                                    (%trim-quotes (%written lst))))]
-    [else (%chez-for-each func lst)]))
+    [(find (lambda (lst) (not (list? lst))) (%chez-cons lst more-lists))
+     => (lambda (lst)
+          (%raise-generic (string-append " for-each expected a list, found:  "
+                                         (%trim-quotes (%written lst)))))]
+    [else
+     (%same-lengths "for-each" (%chez-cons lst more-lists))
+     (%chez-apply %chez-for-each func lst more-lists)]))
 
 (define (vector->list v . remaining)
   (cond
@@ -391,56 +405,17 @@
 (define cdddar (lambda (pair) (cdr (cdr (cdr (car pair))))))
 (define cddddr (lambda (pair) (cdr (cdr (cdr (cdr pair))))))
 
-;; `sort` (steel-core 0.8.3 src/scheme/modules/sort.scm): by a builtin comparator, Rust's
-;; stable sort of the list (`#%list-sort`); by any other procedure, the module's in-place
-;; quicksort, whose order for elements neither precedes is its own.
-(define (%builtin-procedure? value)
-  (and (procedure? value)
-       (let ([name (hashtable-ref %procedure-names value #f)])
-         (and name (>= (string-length name) 10) (string=? (substring name 0 10) "#<function")))))
+;; `sort` is Chez's: `(sort less? list)`, a stable merge sort. For one release `(sort list
+;; less?)` is taken too, with a notice: a list is never a procedure.
+(define %chez-sort sort)
 
-(define (sort l less?)
-  (if (%builtin-procedure? less?)
-      (begin
-        (%check-list "#%list-sort" l)
-        (list-sort (lambda (x y)
-                     (let ([result (less? x y)])
-                       (if (boolean? result)
-                           result
-                           (%raise-type
-                             (string-append "sort expects a function that returns a boolean, found: "
-                                            (%written result))))))
-                   l))
-      (let ([v (%chez-list->vector (let loop ([l l] [acc '()])
-                               (if (null? l)
-                                   (%chez-reverse acc)
-                                   (loop (cdr l) (%chez-cons (car l) acc)))))])
-        (%quick-1 v less?)
-        (%chez-vector->list v))))
-
-(define (%quick-1 v less?)
-  (define (helper left right)
-    (when (< left right)
-      (let ([median (%partition v left right less?)])
-        (if (< (- median left) (- right median))
-            (begin (helper left (- median 1)) (helper (+ median 1) right))
-            (begin (helper (+ median 1) right) (helper left (- median 1)))))))
-  (helper 0 (- (%chez-vector-length v) 1)))
-
-(define (%vector-swap! v i j)
-  (let ([tmp (%chez-vector-ref v i)]) (%chez-vector-set! v i (%chez-vector-ref v j)) (%chez-vector-set! v j tmp)))
-
-(define (%partition v left right less?)
-  (define (uploop mid i)
-    (let ([i (+ i 1)]) (if (and (< i right) (less? (%chez-vector-ref v i) mid)) (uploop mid i) i)))
-  (define (downloop mid j)
-    (let ([j (- j 1)]) (if (and (> j left) (less? mid (%chez-vector-ref v j))) (downloop mid j) j)))
-  (define (ploop mid i j)
-    (let* ([i (uploop mid i)] [j (downloop mid j)])
-      (let ([tmp (%chez-vector-ref v i)])
-        (%vector-swap! v i j)
-        (%chez-vector-set! v j tmp)
-        (if (< i j)
-            (ploop mid i j)
-            (begin (%vector-swap! v j i) (%vector-swap! v i right) (%chez-vector-set! v right tmp) i)))))
-  (ploop (%chez-vector-ref v right) (- left 1) right))
+(define (sort a b)
+  (cond
+    [(procedure? a) (%check-list "#%list-sort" b) (%chez-sort a b)]
+    [else
+     (%check-list "#%list-sort" a)
+     (unless (procedure? b)
+       (%raise-type (string-append "sort expects a procedure and a list, found: "
+                                   (%written a) " and " (%written b))))
+     (#{%semantics-notice pa-kernel-%semantics-notice} 'sort #f)
+     (%chez-sort b a)]))

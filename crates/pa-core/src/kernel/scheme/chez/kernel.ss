@@ -75,6 +75,7 @@
 
 (define %cell-output (%cell-port "out"))
 (define %cell-errors (%cell-port "err"))
+(set! %shared-ports (list %cell-output %cell-errors))
 
 ;; A cell of the kernel: the cell protocol in the cells' environment (core.ss `%cells-run`) on
 ;; the cell's ports.

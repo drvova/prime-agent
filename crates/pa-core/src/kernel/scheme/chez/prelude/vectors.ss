@@ -1,11 +1,12 @@
 ;; vectors.ss: Steel's vectors and bytevectors (steel-core 0.8.3 src/primitives/vectors.rs,
 ;; bytevectors.rs).
 ;;
-;; Steel has two vectors. An immutable vector (a literal `#(1 2)`, `list->vector`,
-;; `immutable-vector`) is a Chez vector here. A mutable vector (`vector`, `mutable-vector`,
-;; `make-vector`) grows and shrinks in place (`vector-push!`, `mutable-vector-pop!`), so it is
-;; the record `%mvec`: a Chez vector as its buffer and the count of elements in use. Both
-;; print as `#(...)`, and both are `vector?`.
+;; A vector is Chez's: a literal `#(1 2)`, `vector`, `make-vector`, `list->vector`, and
+;; every R6RS vector procedure takes one. Steel's growable vector (`mutable-vector`), which
+;; grows and shrinks in place (`vector-push!`, `mutable-vector-pop!`), is the record `%mvec`:
+;; a Chez vector as its buffer and the count of elements in use. Only Steel's own names make
+;; or grow one; the vector procedures read and write it too. Both print as `#(...)`, and both
+;; are `vector?`.
 ;;
 ;; Steel's bytevectors are Chez's bytevectors; `bytes-push!` and `bytes-clear!` change a
 ;; bytevector's length in place, which a Chez bytevector cannot, so they are not provided.
@@ -63,7 +64,7 @@
 ;; key it hashes apart from an immutable one (hash.ss).
 (%equal-extend! %mvec? (lambda (v) (%chez-list->vector (%mvec->list v))) 37)
 
-(define (vector . items) (%mvec-from-list items))
+(define (vector . items) (%chez-list->vector items))
 (define (mutable-vector . items) (%mvec-from-list items))
 (define (immutable-vector . items) (%chez-list->vector items))
 (define vector-immutable immutable-vector)
@@ -105,15 +106,23 @@
 
 (define (%mvec-index who v i)
   (%mutable-only who v)
+  (%vector-index who v i))
+
+;; An index into either vector, for a procedure that writes it.
+(define (%vector-index who v i)
+  (unless (%any-vector? v) (%not-a who v "mutable vector"))
   (unless (%usize? i) (%expected-number who i))
-  (when (>= i (%mvec-count v))
+  (when (>= i (%vector-count v))
     (%raise-generic (string-append "index out of bounds, index given: " (%count i)
-                                   ", length of vector: " (%count (%mvec-count v))))))
+                                   ", length of vector: " (%count (%vector-count v))))))
+
+;; The Chez vector that holds either vector's elements from index 0.
+(define (%vector-buffer v) (if (%mvec? v) (%mvec-buffer v) v))
 
 (define vector-set!
   (%builtin got "vector-set!" (v i value)
-    (%mvec-index "vector-set!" v i)
-    (%chez-vector-set! (%mvec-buffer v) i value)))
+    (%vector-index "vector-set!" v i)
+    (%chez-vector-set! (%vector-buffer v) i value)))
 
 (define mut-vector-ref
   (%builtin exactly "mut_vec_get" (v i)
@@ -201,8 +210,7 @@
     (%raise-arity "make_vector expects at least 1 arguments, found: 0"))
   (%guard-count (car arguments))
   (if (and (<= (length arguments) 2) (%usize? (car arguments)))
-      (%make-mvec (%chez-make-vector (car arguments) (if (pair? (cdr arguments)) (cadr arguments) 0))
-                  (car arguments))
+      (%chez-make-vector (car arguments) (if (pair? (cdr arguments)) (cadr arguments) 0))
       (%raise-type (string-append "make-vector expects a positive integer, and optionally a value "
                                   "to initialize the vector with, found: ["
                                   (%join (%chez-map %debug arguments) ", ") "]"))))
@@ -236,23 +244,24 @@
 
 (define vector-fill!
   (%builtin got "vector-fill!" (v value)
-    (%mutable-only "vector-fill!" v)
-    (let loop ([i 0])
-      (when (< i (%mvec-count v)) (%chez-vector-set! (%mvec-buffer v) i value) (loop (+ i 1))))))
+    (unless (%any-vector? v) (%not-a "vector-fill!" v "mutable vector"))
+    (let ([buffer (%vector-buffer v)])
+      (let loop ([i 0])
+        (when (< i (%vector-count v)) (%chez-vector-set! buffer i value) (loop (+ i 1)))))))
 
 (define vector-swap!
   (%builtin got "vector-swap!" (v i j)
-    (%mvec-index "vector-swap!" v i)
-    (%mvec-index "vector-swap!" v j)
-    (%vector-swap! (%mvec-buffer v) i j)))
+    (%vector-index "vector-swap!" v i)
+    (%vector-index "vector-swap!" v j)
+    (%vector-swap! (%vector-buffer v) i j)))
 
 (define vector-copy!
   (%builtin got "vector-copy!" (v at source)
-    (%mutable-only "vector-copy!" v)
+    (unless (%any-vector? v) (%not-a "vector-copy!" v "mutable vector"))
     (let loop ([items (%elements source)] [i at])
       (unless (null? items)
-        (%mvec-index "vector-copy!" v i)
-        (%chez-vector-set! (%mvec-buffer v) i (car items))
+        (%vector-index "vector-copy!" v i)
+        (%chez-vector-set! (%vector-buffer v) i (car items))
         (loop (cdr items) (+ i 1))))))
 
 (define immutable-vector-copy
@@ -343,10 +352,8 @@
     (unless (and (%isize? lower) (%isize? upper)) (%raise-type "range expected number"))
     (%chez-list->vector (range lower upper))))
 
-;; Steel's `null?` is also true of an empty vector.
-(define null?
-  (%builtin exactly "list_vec_null" (value)
-    (or (eq? value '()) (and (%any-vector? value) (zero? (%vector-count value))))))
+;; `null?` is true of the empty list only.
+(define null? (%builtin exactly "list_vec_null" (value) (%chez-eq? value '())))
 
 ;; Bytevectors.
 (define (%bytes-value who value)

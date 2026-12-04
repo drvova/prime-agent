@@ -24,6 +24,9 @@
 (define %bytevector-outputs (make-eq-hashtable))
 (define %bytevector-inputs (make-eq-hashtable))
 (define %string-outputs (make-eq-hashtable))
+(define %chez-close-port close-port)
+(define %chez-close-input-port close-input-port)
+(define %chez-close-output-port close-output-port)
 
 (%printer-extend! eof-object? (lambda (value mode recur) "(eof)"))
 
@@ -215,11 +218,20 @@
     (put-string port (%print value 'display))
     (put-char port #\newline)))
 
-(define close-port (%builtin got "close-port" (port) (%check-port "close-port" port) %void))
-(define close-input-port
-  (%builtin got "close-input-port" (port) (%check-port "close-input-port" port) %void))
-(define close-output-port
-  (%builtin got "close-output-port" (port) (%check-port "close-output-port" port) %void))
+;; Closing a port closes it, as Chez's does, except the session's own output ports, which
+;; every later cell writes to (kernel.ss sets them here): those stay open.
+(define %shared-ports '())
+
+(define (%closing who chez)
+  (%builtin got who (port)
+    (%check-port who port)
+    (when (memq port %shared-ports)
+      (%raise-generic (string-append who ": the cell's own output port stays open")))
+    (chez port)))
+
+(define close-port (%closing "close-port" %chez-close-port))
+(define close-input-port (%closing "close-input-port" %chez-close-input-port))
+(define close-output-port (%closing "close-output-port" %chez-close-output-port))
 (define flush-output-port
   (%builtin got "flush-output-port" (port) (%check-port "flush-output-port" port) %void))
 

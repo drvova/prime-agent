@@ -247,7 +247,7 @@
 (define %chez-box box)
 (define box (%builtin exactly "make_mutable_box" (value) (%chez-box value)))
 
-(define (char? . arguments) (and (= (length arguments) 1) (%chez-char? (car arguments))))
+(define char? (%builtin got "char?" (value) (%chez-char? value)))
 
 (define %chez-exact? exact?)
 (define %chez-inexact? inexact?)

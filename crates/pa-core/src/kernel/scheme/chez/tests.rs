@@ -368,7 +368,7 @@ fn errors_render_as_steel_renders_them() {
             cell(
                 None,
                 "",
-                Some("Error: Generic: index out of bounds, index given: 9, length of vector: 2")
+                Some("Error: Generic: Index out of bounds - attempted to access index: 9 with length: 2")
             ),
             cell(
                 None,

@@ -15,7 +15,7 @@ Cells and values
 Data
 
 - Strings: `string-append` takes strings only, so convert with `(to-string x)` or `number->string`. Also `string-join`, `split-many`, `split-whitespace`, `trim`, `substring`, `string-length`, `string-contains?`, `starts-with?`, `ends-with?`, `string-replace`, `string->number`, `string-upcase`. There is no `format`. Inside a string write `\"`, `\\`, `\n`; a literal may span lines.
-- Lists: `list`, `cons`, `car`, `cdr`, `first`, `rest`, `last`, `list-ref`, `length`, `append`, `reverse`, `take`, `range`, `map`, `filter`, `foldl`, `for-each`, `apply`, `member`, `assoc`, `(sort lst <)`.
+- Lists: `list`, `cons`, `car`, `cdr`, `first`, `rest`, `last`, `list-ref`, `length`, `append`, `reverse`, `take`, `range`, `map`, `filter`, `foldl`, `for-each`, `apply`, `member`, `assoc`, `(sort < lst)`.
 - Hashes are immutable maps, usually with symbol keys: `(hash 'a 1 'b 2)`, `(hash-ref h 'a)` (raises when the key is missing), `(hash-try-get h 'a)` (`#f` when missing), `(hash-contains? h 'a)`, `(hash-insert h 'c 3)` (a new hash), `hash-remove`, `hash-keys->list`, `hash-values->list`, `hash->list`, `hash-length`.
 - JSON: `(string->jsexpr text)` (objects become hashes with symbol keys, numbers floats) and `(value->jsexpr-string value)`.
 - Control: `define`, `lambda`, `let`, `let*`, named `let` for loops, `if`, `cond`, `case`, `when`, `unless`, `begin`, `set!`, `do`, `define-values`, `struct`.
