@@ -239,6 +239,33 @@ fn a_failed_cell_is_titled_by_its_message_and_keeps_its_duration() {
     );
 }
 
+/// A failed cell's title drops Chez's `Exception in`/`Exception:` frame as
+/// it drops the older `Error:` one, so the title starts with what failed.
+#[test]
+fn a_failed_cells_title_drops_the_exception_frame() {
+    let title = |message: &str| {
+        let card = cell(
+            "(car 5)",
+            json!({
+                "status": "error",
+                "durationMs": 2,
+                "error": { "ename": "SchemeError", "evalue": message, "traceback": [message] },
+            }),
+        );
+        rows(&card, Detail::Overview, 80)
+    };
+    assert_eq!(
+        (
+            title("Exception in car: 5 is not a pair"),
+            title("Exception: variable x is not bound"),
+        ),
+        (
+            vec![" \u{2717} scheme \u{b7} (car 5) \u{b7} \u{2191} 1 lines \u{b7} 2ms \u{b7} car: 5 is not a pair".to_string()],
+            vec![" \u{2717} scheme \u{b7} (car 5) \u{b7} \u{2191} 1 lines \u{b7} 2ms \u{b7} variable x is not bound".to_string()],
+        )
+    );
+}
+
 /// An edit's rows are labelled by what they are and show what changed: a
 /// carriage return where the edit changes line endings, the whitespace a
 /// changed row ends in, and no row at all for the diff text's own end. A

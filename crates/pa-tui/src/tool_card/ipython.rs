@@ -479,8 +479,14 @@ fn collapsed_line(
             .and_then(|e| {
                 let message = normalize_error_details(&e.evalue);
                 let first = message.lines().map(str::trim).find(|l| !l.is_empty())?;
+                // Chez's `Exception in who: ...` or `Exception: ...`, or
+                // `Error: <Kind>: ...` in transcripts from before it.
+                let shown = ["Exception in ", "Exception: ", "Error: "]
+                    .into_iter()
+                    .find_map(|frame| first.strip_prefix(frame))
+                    .unwrap_or(first);
                 Some(crate::width::truncate_to_width(
-                    first.strip_prefix("Error: ").unwrap_or(first),
+                    shown,
                     ERROR_SUMMARY_WIDTH.min(width * 2 / 5),
                     "\u{2026}",
                 ))

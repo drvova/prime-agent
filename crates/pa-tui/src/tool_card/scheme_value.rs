@@ -2,9 +2,11 @@
 //! value as data, and a kernel function's reply is a hash, so a cell that
 //! ends in `(bash …)`, `(fs-read …)` or `(edit …)` settles with
 //! `#<hashmap {` and one `'key: value,` row per field: strings quoted and
-//! escaped onto one line, nested values indented further. The card reads
-//! the fields it shows better than the dump does; anything that is not such
-//! a print is left as it came.
+//! escaped onto one line as Chez writes them, nested values indented
+//! further. The card reads the fields it shows better than the dump does;
+//! anything that is not such a print is left as it came. Transcripts from
+//! before the kernel wrote values as Chez does (`#true`, Rust's `\u{1b}`
+//! escapes) read the same, for one release.
 
 /// The top-level fields of one printed hash, values as printed.
 pub(crate) struct PrintedHash<'a> {
@@ -80,7 +82,17 @@ impl<'a> PrintedHash<'a> {
                 'n' => text.push('\n'),
                 'r' => text.push('\r'),
                 't' => text.push('\t'),
+                'a' => text.push('\u{7}'),
+                'b' => text.push('\u{8}'),
+                'v' => text.push('\u{b}'),
+                'f' => text.push('\u{c}'),
                 '0' => text.push('\0'),
+                // Chez's `\x1B;`.
+                'x' => {
+                    let digits: String = chars.by_ref().take_while(|digit| *digit != ';').collect();
+                    text.push(char::from_u32(u32::from_str_radix(&digits, 16).ok()?)?);
+                }
+                // Rust's `\u{1b}`, in older transcripts.
                 'u' => {
                     let digits: String = chars
                         .by_ref()
@@ -101,11 +113,16 @@ impl<'a> PrintedHash<'a> {
         self.raw("job")?;
         self.raw("pid")?;
         Some(BashOutcome {
-            running: self.raw("running")? == "#true",
+            running: is_true(self.raw("running")?),
             exit_code: self.raw("exit-code").and_then(|code| code.parse().ok()),
-            timed_out: self.raw("timed-out") == Some("#true"),
+            timed_out: self.raw("timed-out").is_some_and(is_true),
         })
     }
+}
+
+/// A printed true: `#t`, or `#true` in older transcripts.
+fn is_true(printed: &str) -> bool {
+    matches!(printed, "#t" | "#true")
 }
 
 #[cfg(test)]
@@ -143,6 +160,24 @@ mod tests {
             )
         );
     }
+    /// A reply as the kernel prints it now, Chez's `write`: `#t`/`#f`, and a
+    /// string's controls as `\xHEX;`.
+    #[test]
+    fn a_reply_written_as_chez_writes_it_reads_back() {
+        let bash = PrintedHash::parse("#<hashmap {\n    'running: #t,\n    'exit-code: 0,\n    'output: \"a\\tb \\x1B;[0m\\x7F;\\a\",\n    'timed-out: #f,\n    'job: \"j4\",\n    'pid: 7,\n}>").expect("a printed hash");
+        assert_eq!(
+            (bash.string("output"), bash.bash_outcome()),
+            (
+                Some("a\tb \u{1b}[0m\u{7f}\u{7}".to_string()),
+                Some(BashOutcome {
+                    exit_code: Some(0),
+                    running: true,
+                    timed_out: false,
+                }),
+            )
+        );
+    }
+
     /// Two replies as the kernel really prints them (captured from a cell's
     /// result): a failed command, and a file read whose `lines` field is a
     /// quoted list of nested hashes ahead of the `text` the card shows.
