@@ -6,7 +6,7 @@
 //!   `no_user` at once;
 //! - with a client attached that declared `user_questions` (pa-tui's attach,
 //!   through `wire2_compat` on the runtime daemon), a turn's `todo`,
-//!   `notify` and `ask` reach it as the old `todo_update`,
+//!   `agent-send to: 'user` and `ask` reach it as the old `todo_update`,
 //!   `kernel_notification`, `question_open` and `question_closed` session
 //!   events, the question waits, a client attaching meanwhile reads it as
 //!   `state.pendingQuestion`, and `answer_question` settles it with the old

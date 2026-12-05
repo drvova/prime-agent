@@ -656,7 +656,7 @@ mod tests {
     use super::*;
     use crate::kernel::scheme::{SchemeKernelOptions, SchemeKernelProvisioner};
     use crate::kernel::shared::HostRequestHandlers;
-    use crate::tools::kernel_cell::{KernelExecuteOptions, KernelExecutor, KernelProvisioner};
+    use crate::tools::kernel_cell::{KernelExecutor, KernelProvisioner};
 
     /// A kernel for the saved session `s1` under `root`.
     async fn kernel_under(root: &Path) -> Box<dyn KernelExecutor> {
@@ -942,29 +942,14 @@ mod tests {
         );
     }
 
-    /// `harness-put "refinement"` records the pass `refine-record` recorded,
-    /// and refuses an entry's options for it and its options for an entry.
+    /// `harness-put "refinement"` records a refinement pass, and refuses an
+    /// entry's options for it and its options for an entry.
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_refinement_put_records_what_refine_record_recorded() {
+    async fn a_refinement_put_records_a_pass() {
         let dir = tempfile::tempdir().unwrap();
         let kernel = kernel_under(dir.path()).await;
-        // The alias prints its notice, so its record is read back by name.
-        kernel
-            .execute(
-                r#"(define recorded (refine-record "the deploy failed twice" (list "create memory:a" "update skill:b") evidence: "two runs" outcome: "passed" id: "r1"))"#,
-                KernelExecuteOptions {
-                    signal: None,
-                    timeout_ms: None,
-                    on_stream: None,
-                    on_late_sent_agent_message: None,
-                    tool_call_id: None,
-                },
-            )
-            .await
-            .unwrap();
         let mut returned = Vec::new();
         for expression in [
-            "recorded",
             r#"(harness-put "refinement" "r2" "" trigger: "the deploy failed twice" changes: (list "create memory:a" "update skill:b") evidence: "two runs" outcome: "passed")"#,
             r#"(harness-put "refinement" #f "text" trigger: "t" changes: "c")"#,
             r#"(harness-put "refinement" #f "" trigger: "t" changes: "c" title: "x")"#,
@@ -990,7 +975,6 @@ mod tests {
         assert_eq!(
             returned,
             vec![
-                recorded("r1"),
                 recorded("r2"),
                 raised("harness-put: a refinement is its trigger: and changes:; its content is the empty string"),
                 raised("harness-put: a refinement takes trigger:, changes:, evidence:, outcome: and global: only"),

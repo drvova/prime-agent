@@ -2,7 +2,7 @@
 //! `worktree-merge`, and the list, diff and removal the job verbs send
 //! (`(job-list kind: "worktree")`, `(job-status worktree diff: #t)`,
 //! `(job-cancel worktree force:)`) as the `worktree-list`, `worktree-diff`
-//! and `worktree-remove` operations.
+//! and `worktree-remove` operations (the job verbs' names for them).
 //!
 //! A worktree is a private checkout of the session's repository under the
 //! agent dir (`worktrees/<hash of the repository path>/<session id>/<name>`),
@@ -1069,66 +1069,6 @@ pub(super) mod tests {
                 Ok(json!(true)),
                 Err("Exception in job-status: no worktree named 'lane-b' in this session".to_string()),
             )
-        );
-    }
-
-    /// `worktree-list`, `worktree-diff` and `worktree-remove` answer as
-    /// `(job-list kind: "worktree")`, `(job-status worktree diff: #t)` and
-    /// `(job-cancel worktree force:)` do, and each tells its notice once.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn the_worktree_aliases_answer_as_the_job_verbs_and_tell_their_notices_once() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = pa_types::platform::canonicalize(dir.path()).unwrap();
-        let repo = repository(&root);
-        let (kernel, _) = kernel_in(&root, &repo).await;
-        let mut printed = Vec::new();
-        for cell in [
-            r#"(begin (worktree-create "lane-c") #t)"#,
-            r#"(equal? (worktree-list) (job-list kind: "worktree"))"#,
-            r#"(equal? (worktree-list) (job-list kind: "worktree"))"#,
-            r#"(equal? (worktree-diff "lane-c") (job-status "lane-c" kind: "worktree" diff: #t))"#,
-            r#"(equal? (worktree-diff "lane-c") (job-status "lane-c" kind: "worktree" diff: #t))"#,
-            r#"(worktree-remove "lane-c" force: #t)"#,
-            r#"(job-list kind: "worktree")"#,
-        ] {
-            let result = kernel
-                .execute(
-                    cell,
-                    KernelExecuteOptions {
-                        signal: None,
-                        timeout_ms: None,
-                        on_stream: None,
-                        on_late_sent_agent_message: None,
-                        tool_call_id: None,
-                    },
-                )
-                .await
-                .unwrap();
-            printed.push((result.stdout, result.result));
-        }
-        let notice = |old: &str, new: &str| {
-            format!("{old} is deprecated and goes away in the next release: use {new}\n")
-        };
-        assert_eq!(
-            printed,
-            vec![
-                (String::new(), Some("#t".to_string())),
-                (
-                    notice("worktree-list", r#"(job-list kind: "worktree")"#),
-                    Some("#t".to_string())
-                ),
-                (String::new(), Some("#t".to_string())),
-                (
-                    notice("worktree-diff", "(job-status worktree diff: #t)"),
-                    Some("#t".to_string())
-                ),
-                (String::new(), Some("#t".to_string())),
-                (
-                    notice("worktree-remove", "(job-cancel worktree force:)"),
-                    Some("#t".to_string())
-                ),
-                (String::new(), Some("()".to_string())),
-            ]
         );
     }
 }

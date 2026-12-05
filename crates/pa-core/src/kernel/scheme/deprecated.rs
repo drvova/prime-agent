@@ -90,6 +90,3 @@ pub(super) fn register(
         .load(SCHEME)
         .map_err(|error| anyhow!("the deprecated-name notice failed to load: {error}"))
 }
-
-#[cfg(test)]
-mod tests;

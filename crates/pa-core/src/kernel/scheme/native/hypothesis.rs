@@ -892,43 +892,4 @@ mod tests {
             )
         );
     }
-
-    /// The deprecated `rlm-hypotheses` still runs the fan-out with its old
-    /// parameters, and tells its notice the first time only.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn the_rlm_hypotheses_alias_runs_the_fan_out_and_tells_its_notice_once() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = pa_types::platform::canonicalize(dir.path()).unwrap();
-        let (handlers, _received) = host(3, None);
-        let kernel = kernel_in(&root, handlers).await;
-        let cell = r#"(display (cdr (assq 'approach (cdr (assq 'winner (rlm-hypotheses "make the check pass" (list "change nothing" "marker") check: "test -f fixed.txt" timeout-ms: 5000))))))"#;
-        let mut printed = Vec::new();
-        for _ in 0..2 {
-            let result = kernel
-                .execute(
-                    cell,
-                    KernelExecuteOptions {
-                        signal: None,
-                        timeout_ms: None,
-                        on_stream: None,
-                        on_late_sent_agent_message: None,
-                        tool_call_id: None,
-                    },
-                )
-                .await
-                .unwrap();
-            printed.push(
-                result
-                    .error
-                    .map_or(Ok(result.stdout), |error| Err(error.evalue)),
-            );
-        }
-        assert_eq!(
-            printed,
-            vec![
-                Ok("rlm-hypotheses is deprecated and goes away in the next release: use (rlm-spawn task approaches: (list ...) check: timeout-ms: better:)\nmarker".to_string()),
-                Ok("marker".to_string()),
-            ]
-        );
-    }
 }

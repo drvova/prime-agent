@@ -35,8 +35,7 @@
 //!   after a snapshot of it, see `bash_git_guard.rs`).
 //!
 //! A job is read, waited for, killed and listed with the job verbs
-//! (`jobs.rs`), which send the operations below; the deprecated `bash-wait`,
-//! `bash-output`, `bash-kill` and `bash-jobs` send them too:
+//! (`jobs.rs`), which send the operations below:
 //!
 //! - `bash-wait` (`(job-wait job [seconds])`) waits for a job, for `seconds`
 //!   or the session's window, and returns its result or a snapshot.

@@ -114,12 +114,3 @@
       [else
        (error 'harness-query (string-append "unknown view: " (to-string view)
                              "; expected \"overview\", \"state\", \"reuse\", or a query"))])))
-
-;; The refinement record `harness-put "refinement"` absorbed, kept callable
-;; for one release as a deprecated alias (`deprecated/aliases.txt`); the next
-;; release deletes it.
-(define/kw (refine-record trigger changes
-                       evidence: [evidence ""] outcome: [outcome ""]
-                       id: [id #f] global: [global #f])
-  (%deprecated "refine-record")
-  (%harness-refinement "refine-record" id trigger changes evidence outcome global))
