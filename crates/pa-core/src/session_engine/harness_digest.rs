@@ -29,7 +29,6 @@ pub struct HarnessDigestContext {
     /// session persists artifacts.
     pub local_dir: Option<PathBuf>,
     pub include_kernel_tool: bool,
-    pub include_shell_examples: bool,
     pub include_refine: bool,
     /// Counts the global entries each render shows as offered to the
     /// session; `None` counts nothing.
@@ -93,12 +92,10 @@ fn render_digest_with_fingerprint(
     let merged = merge_harness_states(&global, local.as_ref());
     let render_flags = HarnessDigestRenderFlags {
         include_kernel_examples: context.include_kernel_tool,
-        include_shell_examples: context.include_shell_examples,
         include_refine_examples: context.include_kernel_tool && context.include_refine,
     };
     let options = HarnessStatePromptOptions {
         include_kernel_examples: Some(context.include_kernel_tool),
-        include_shell_examples: context.include_shell_examples,
         include_refine_examples: Some(render_flags.include_refine_examples),
         query_terms: Some(query_terms),
         ..Default::default()

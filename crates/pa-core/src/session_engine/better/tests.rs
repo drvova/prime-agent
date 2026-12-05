@@ -13,9 +13,9 @@ pub(super) fn test_model() -> pa_agent::types::Model {
     .unwrap()
 }
 
-/// A parent session with one finished exchange and the three model-facing tools.
+/// A parent session with one finished exchange and two model-facing tools.
 pub(super) fn parent_agent(provider: &Arc<ScriptedProvider>) -> Arc<Agent> {
-    let tools: Vec<Arc<dyn AgentTool>> = ["bash", "edit", pa_types::ai::KERNEL_TOOL_NAME]
+    let tools: Vec<Arc<dyn AgentTool>> = ["edit", pa_types::ai::KERNEL_TOOL_NAME]
         .into_iter()
         .map(read_only::tests::named_tool)
         .collect();
@@ -132,7 +132,7 @@ async fn the_helper_reads_then_rewrites_and_the_session_is_untouched() {
             .iter()
             .map(|tool| tool.name.as_str())
             .collect::<Vec<_>>(),
-        vec!["bash", "edit", "eval"]
+        vec!["edit", "eval"]
     );
     let sent = serde_json::to_string(&first.messages).unwrap();
     assert!(sent.contains("we talked about the parser"), "{sent}");
@@ -164,11 +164,6 @@ async fn a_helper_that_tries_to_edit_is_refused_and_the_file_is_unchanged() {
                 pa_types::ai::KERNEL_TOOL_NAME,
                 json!({ "code": "open('parser.rs', 'w').write('gone')" }),
             ),
-            (
-                "c3",
-                "bash",
-                json!({ "command": "sed -i s/fn/x/ parser.rs" }),
-            ),
         ],
     );
     provider.push_text_turn(REPLY);
@@ -187,7 +182,7 @@ async fn a_helper_that_tries_to_edit_is_refused_and_the_file_is_unchanged() {
             .iter()
             .map(|text| text.starts_with("Refused: "))
             .collect::<Vec<_>>(),
-        vec![true, true, true],
+        vec![true, true],
         "{results:#?}"
     );
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "fn parse() {}\n");

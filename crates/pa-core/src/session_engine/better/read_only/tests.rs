@@ -12,66 +12,6 @@ fn context(cwd: &Path, limit: u32) -> ReadContext {
     }
 }
 
-#[test]
-fn git_commands_parse_without_a_shell_and_carry_the_hardening() {
-    assert_eq!(
-        git_arguments("git log --oneline -n 5 -- 'src/a b.rs'"),
-        Ok([
-            "-c",
-            "core.fsmonitor=false",
-            "-c",
-            "diff.autoRefreshIndex=false",
-            "--no-optional-locks",
-            "--no-pager",
-            "-c",
-            "core.pager=cat",
-            "log",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--oneline",
-            "-n",
-            "5",
-            "--",
-            "src/a b.rs",
-        ]
-        .map(String::from)
-        .to_vec())
-    );
-    for (command, reason) in [
-        ("rm -rf src", "`rm` is not read-only git"),
-        (
-            "git checkout .",
-            "`git checkout` is not one of the read-only subcommands",
-        ),
-        (
-            "git -c core.pager=sh log",
-            "`git -c` is not one of the read-only subcommands",
-        ),
-        (
-            "git log > out.txt",
-            "`>` is a shell operator and is not accepted",
-        ),
-        (
-            "git log | sh",
-            "`|` is a shell operator and is not accepted",
-        ),
-        (
-            "git log $(touch x)",
-            "`$` is a shell operator and is not accepted",
-        ),
-        (
-            "git diff --output=x",
-            "`--output=x` can write a file or start a program",
-        ),
-        (
-            "git grep -Ovim foo",
-            "`-Ovim` can write a file or start a program",
-        ),
-    ] {
-        assert_eq!(git_arguments(command), Err(reason.to_string()), "{command}");
-    }
-}
-
 /// Every write path the helper's tools could reach is refused at the host, and the file on
 /// disk is untouched; a read through the same tools still works.
 #[tokio::test]
@@ -79,7 +19,7 @@ async fn every_write_the_helper_attempts_is_refused_and_nothing_changes() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("parser.rs");
     std::fs::write(&file, "fn parse() {}\n").unwrap();
-    let parent: Vec<Arc<dyn AgentTool>> = ["edit", "bash", pa_types::ai::KERNEL_TOOL_NAME]
+    let parent: Vec<Arc<dyn AgentTool>> = ["edit", pa_types::ai::KERNEL_TOOL_NAME]
         .into_iter()
         .map(|name| named_tool(name))
         .collect();
@@ -104,27 +44,25 @@ async fn every_write_the_helper_attempts_is_refused_and_nothing_changes() {
     };
     let refusals = [
         run(0, json!({ "path": "parser.rs", "edits": [] })).await,
-        run(1, json!({ "command": "echo hi > parser.rs" })).await,
-        run(1, json!({ "command": "rm parser.rs" })).await,
-        run(2, json!({ "code": "(fs-write \"parser.rs\" \"\")" })).await,
+        run(1, json!({ "code": "(fs-write \"parser.rs\" \"\")" })).await,
         run(
-            2,
+            1,
             json!({ "code": "(fs-edit \"parser.rs\" '((append . \"x\")))" }),
         )
         .await,
-        run(2, json!({ "code": "(bash \"rm parser.rs\")" })).await,
+        run(1, json!({ "code": "(bash \"rm parser.rs\")" })).await,
     ];
     assert_eq!(
         refusals
             .each_ref()
             .map(|text| text.starts_with("Refused: ")),
-        [true; 6],
+        [true; 4],
         "{refusals:#?}"
     );
     assert_eq!(refusals[0], EDIT_REFUSED);
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "fn parse() {}\n");
     let read = run(
-        2,
+        1,
         json!({ "code": "(displayln (cdr (assq 'text (fs-read \"parser.rs\"))))" }),
     )
     .await;
