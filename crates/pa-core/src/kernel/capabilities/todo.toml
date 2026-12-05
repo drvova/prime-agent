@@ -1,3 +1,9 @@
 [[telemetry]]
 event = "agent todos and questions"
-properties = ["todo_list_set_count", "todo_item_done_count"]
+properties = [
+  "todo_list_set_count",
+  "todo_item_done_count",
+  "todo_reminder_count",
+  "todo_set_after_reminder_count",
+  "multi_cell_turn_count",
+]

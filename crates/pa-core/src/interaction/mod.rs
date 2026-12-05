@@ -103,6 +103,12 @@ impl InteractionHub {
         lock(&self.todos).clone()
     }
 
+    /// Whether the hub's events reach a surface a user watches: `false` for a headless hub
+    /// (print, RPC, a turn driver's run), whose todo list no one sees.
+    pub(crate) fn has_surface(&self) -> bool {
+        self.surface.is_some()
+    }
+
     /// The open question, if any (the attach snapshot's `state.pendingQuestion`).
     #[must_use]
     pub fn open_question(&self) -> Option<Question> {

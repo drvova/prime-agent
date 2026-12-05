@@ -920,7 +920,7 @@ const EXPECTED: &[(&str, &str)] = &[
     ),
     (
         "agent todos and questions",
-        r#"{"todo_list_set_count":1,"todo_item_done_count":2,"question_asked_count":6,"question_answered_count":2,"question_declined_count":1,"question_timed_out_count":1,"question_no_user_count":1,"question_cancelled_count":1}"#,
+        r#"{"todo_list_set_count":1,"todo_item_done_count":2,"todo_reminder_count":0,"todo_set_after_reminder_count":0,"multi_cell_turn_count":0,"question_asked_count":6,"question_answered_count":2,"question_declined_count":1,"question_timed_out_count":1,"question_no_user_count":1,"question_cancelled_count":1}"#,
     ),
     (
         "agent usage reads",

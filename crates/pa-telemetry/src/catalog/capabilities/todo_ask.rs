@@ -5,7 +5,11 @@ use super::super::{count, required, uuid, EventRule};
 
 /// The kernel `todo.*` and `ask(...)` adoption counters for one session (v2), emitted at session
 /// close beside `agent session ended` (which sits at the 128-key cap) when the session used
-/// either. Counts only: never item text, a question, a choice, or an answer.
+/// either or ran a turn of 4 or more cells where the todo reminder watches (a root session a
+/// user can see): `multi_cell_turn_count` counts those turns, the adoption's denominator.
+/// `todo_reminder_count` counts the `[todo-reminder]` rows the model was sent, and
+/// `todo_set_after_reminder_count` the reminders the model answered with a list change. Counts
+/// only: never item text, a question, a choice, or an answer.
 pub(in crate::catalog) const AGENT_TODOS_AND_QUESTIONS: EventRule = EventRule {
     name: "agent todos and questions",
     since: 2,
@@ -13,6 +17,9 @@ pub(in crate::catalog) const AGENT_TODOS_AND_QUESTIONS: EventRule = EventRule {
         ("session_id", required(uuid())),
         ("todo_list_set_count", required(count())),
         ("todo_item_done_count", required(count())),
+        ("todo_reminder_count", required(count())),
+        ("todo_set_after_reminder_count", required(count())),
+        ("multi_cell_turn_count", required(count())),
         ("question_asked_count", required(count())),
         ("question_answered_count", required(count())),
         ("question_declined_count", required(count())),

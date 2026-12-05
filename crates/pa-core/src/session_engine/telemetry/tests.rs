@@ -714,6 +714,108 @@ async fn nested_context_files_fold_into_session_ended() {
     );
 }
 
+/// The todo adoption counts of a session whose one run's cells left `lists`, under a watched
+/// root session's todo reminder.
+async fn todo_adoption(lists: &[pa_types::todo::TodoList]) -> Vec<serde_json::Value> {
+    struct Watched;
+    impl crate::interaction::InteractionSurface for Watched {
+        fn user_available(&self) -> bool {
+            true
+        }
+        fn publish(&self, _event: crate::interaction::InteractionEvent) {}
+        fn persisted_todos(&self) -> Option<pa_types::todo::TodoList> {
+            None
+        }
+    }
+    let fixture = fixture();
+    let counters = Arc::new(SessionCounters::default());
+    let mut telemetry = SessionTelemetry::detached(
+        fixture.client.clone(),
+        fixture.state.clone(),
+        "interactive".to_string(),
+    );
+    telemetry.counters = Arc::clone(&counters);
+    let reminder = crate::session_engine::todo_reminder::TodoReminder::for_session(
+        0,
+        &crate::interaction::InteractionHub::with_surface(Arc::new(Watched)),
+        None,
+        counters,
+    )
+    .expect("a watched root session has a reminder");
+    for list in lists {
+        reminder.cell_finished(list);
+    }
+    telemetry.end().await.unwrap();
+    event_properties(&fixture.mock, "agent todos and questions")
+        .await
+        .into_iter()
+        .map(|properties| {
+            properties
+                .into_iter()
+                .filter(|(key, _)| key.starts_with("todo_") || key.starts_with("multi_"))
+                .collect()
+        })
+        .collect()
+}
+
+/// The reminder's counts ride `agent todos and questions`: a run told at its fourth cell that
+/// then sets a list counts one reminder, one list set after it, and one multi-cell turn.
+#[tokio::test]
+async fn the_todo_reminder_counts_ride_the_todo_adoption_event() {
+    let set = pa_types::todo::TodoList {
+        items: vec![pa_types::todo::TodoItem {
+            id: "1".to_string(),
+            text: "step".to_string(),
+            status: pa_types::todo::TodoStatus::Pending,
+            note: None,
+        }],
+    };
+    let mut lists = vec![pa_types::todo::TodoList::default(); 4];
+    lists.push(set);
+    assert_eq!(
+        todo_adoption(&lists).await,
+        vec![serde_json::json!({
+            "todo_list_set_count": 0,
+            "todo_item_done_count": 0,
+            "todo_reminder_count": 1,
+            "todo_set_after_reminder_count": 1,
+            "multi_cell_turn_count": 1,
+        })]
+    );
+}
+
+/// A session that ran a turn of 4 or more cells sends the todo adoption event though nothing
+/// else counted in it (no `todo` or `ask` call reached the hub, no reminder was told: the run
+/// finished its list in its first cell), so the adoption counts have a denominator; one whose
+/// turns stayed shorter sends none.
+#[tokio::test]
+async fn a_multi_cell_turn_alone_sends_the_todo_adoption_event() {
+    let finished = pa_types::todo::TodoList {
+        items: vec![pa_types::todo::TodoItem {
+            id: "1".to_string(),
+            text: "step".to_string(),
+            status: pa_types::todo::TodoStatus::Done,
+            note: None,
+        }],
+    };
+    assert_eq!(
+        (
+            todo_adoption(&vec![finished.clone(); 3]).await,
+            todo_adoption(&vec![finished; 4]).await,
+        ),
+        (
+            Vec::new(),
+            vec![serde_json::json!({
+                "todo_list_set_count": 0,
+                "todo_item_done_count": 0,
+                "todo_reminder_count": 0,
+                "todo_set_after_reminder_count": 0,
+                "multi_cell_turn_count": 1,
+            })]
+        )
+    );
+}
+
 /// Prompt-cache prefix breaks ride `agent run completed` (beside its cache
 /// read and write tokens) as a count and the bytes the breaking requests
 /// did not keep.
