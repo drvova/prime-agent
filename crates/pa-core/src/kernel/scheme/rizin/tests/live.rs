@@ -64,7 +64,7 @@ async fn the_installed_rizin_answers_over_its_pipe_and_its_death_is_reported() {
             Ok(json!(true)),
             Ok(json!([true, true, ["[out:", "[rizi"]])),
             Err(
-                "Error: Generic: rz-cmd: the session is dead: rizin ended (signal: 9 (SIGKILL))"
+                "Exception in rz-cmd: the session is dead: rizin ended (signal: 9 (SIGKILL))"
                     .to_string()
             ),
             Ok(json!(false)),
@@ -160,7 +160,7 @@ async fn a_running_command_and_a_debuggee_are_interrupted_and_die_with_the_kerne
     assert_eq!(
         (limited, in_command, in_debuggee, usable),
         (
-            vec![Err("Error: Generic: rz-cmd: no reply within 300 ms: the command was interrupted and the session is still usable".to_string())],
+            vec![Err("Exception in rz-cmd: no reply within 300 ms: the command was interrupted and the session is still usable".to_string())],
             ExecuteStatus::Aborted,
             ExecuteStatus::Aborted,
             vec![

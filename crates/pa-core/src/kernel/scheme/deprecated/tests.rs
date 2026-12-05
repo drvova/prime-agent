@@ -149,7 +149,7 @@ async fn an_option_the_format_or_reading_does_not_take_is_refused() {
                 "web-read: max-chars: does not apply with select:",
                 r#"web-capture: format: is "png" or "pdf""#,
             ]
-            .map(|reason| Err(format!("Error: Generic: {reason}")))
+            .map(|reason| Err(format!("Exception in {reason}")))
             .to_vec(),
             Vec::<Value>::new(),
         )
@@ -188,10 +188,10 @@ async fn the_notify_alias_sends_what_agent_send_to_the_user_sends() {
         (
             vec![
                 Ok(format!(
-                    "{}#true",
+                    "{}#t",
                     notice("notify", "(agent-send message to: 'user level:)")
                 )),
-                Ok("#true".to_string()),
+                Ok("#t".to_string()),
             ],
             vec![json!({"type": "notify.send", "message": "done", "level": "warning"}); 3],
         )
@@ -321,7 +321,7 @@ async fn a_folded_read_or_checkpoint_alias_sends_what_its_replacement_sends() {
     )
     .await;
     let received = received.lock().unwrap().clone();
-    let told = |old: &str, new: &str| Ok(format!("{}#true", notice(old, new)));
+    let told = |old: &str, new: &str| Ok(format!("{}#t", notice(old, new)));
     assert_eq!(
         (
             returned,
@@ -419,7 +419,7 @@ async fn a_goal_or_session_info_alias_sends_what_its_replacement_sends() {
                 )),
                 Ok("low".to_string()),
                 Ok(format!(
-                    "{}#true",
+                    "{}#t",
                     notice("cell-id", r#"(session-info "cell")"#)
                 )),
             ],
@@ -481,17 +481,17 @@ async fn a_restore_or_rename_alias_sends_what_its_replacement_sends() {
         (
             vec![
                 Ok(format!(
-                    "{}#true",
+                    "{}#t",
                     notice("checkpoint-restore", "(checkpoint restore: id)")
                 )),
                 Ok(format!(
-                    "{}#true",
+                    "{}#t",
                     notice(
                         "rlm-rename",
                         r#"(session-info "name" new-name session-id:)"#
                     )
                 )),
-                Ok("#true".to_string()),
+                Ok("#t".to_string()),
             ],
             [1, 3, 5]
                 .map(|replacement| received[replacement].clone())
@@ -532,7 +532,7 @@ async fn the_progress_note_alias_sends_what_agent_send_progress_sends() {
         (
             vec![
                 Ok(format!(
-                    "{}#true",
+                    "{}#t",
                     notice(
                         "rlm-progress-note",
                         r#"(agent-send message to: "parent" progress: #t)"#
@@ -582,7 +582,7 @@ async fn a_subscription_or_message_wait_alias_sends_what_its_replacement_sends()
     )
     .await;
     let received = received.lock().unwrap().clone();
-    let told = |old: &str, new: &str| Ok(format!("{}#true", notice(old, new)));
+    let told = |old: &str, new: &str| Ok(format!("{}#t", notice(old, new)));
     assert_eq!(
         (
             returned,
@@ -651,14 +651,14 @@ async fn a_login_or_removal_alias_sends_what_its_replacement_sends() {
     )
     .await;
     let received = received.lock().unwrap().clone();
-    let told = |old: &str, new: &str| Ok(format!("{}#true", notice(old, new)));
+    let told = |old: &str, new: &str| Ok(format!("{}#t", notice(old, new)));
     assert_eq!(
         (returned, received),
         (
             vec![
                 told("mcp-login", "(mcp-reload server login: #t)"),
                 told("event-remove", "(event-define name kind: remove: #t)"),
-                Ok("#true".to_string()),
+                Ok("#t".to_string()),
             ],
             [
                 json!({"type": "mcp.begin_login", "server": "files"}),
@@ -696,7 +696,7 @@ async fn a_condition_wait_or_reload_alias_does_what_its_replacement_does() {
         .await
         .unwrap();
     let waited =
-        "waiting up to 0.3 s for the flag\nthe flag: timed out after 0.3 s\n(timed_out #false)";
+        "waiting up to 0.3 s for the flag\nthe flag: timed out after 0.3 s\n(timed_out #f)";
     let returned = printed(
         kernel.as_ref(),
         &[
@@ -719,7 +719,7 @@ async fn a_condition_wait_or_reload_alias_does_what_its_replacement_does() {
                 )),
                 Ok(waited.to_string()),
                 Ok(format!(
-                    "{}#true",
+                    "{}#t",
                     notice("rlm-reload", r#"(session-info "reload")"#)
                 )),
             ],
@@ -767,12 +767,12 @@ async fn an_options_hash_tells_its_notice_once_per_function_and_cannot_join_keyw
             )),
             Ok(String::new()),
             Err(
-                "Error: Generic: fs-read: options are given both as a hash and as keywords: \
+                "Exception in fs-read: options are given both as a hash and as keywords: \
                  pass them all as keywords, (fs-read path end: value start: value)"
                     .to_string()
             ),
             Err(
-                "Error: Generic: fs-read: its options are keywords, not a positional \
+                "Exception in fs-read: its options are keywords, not a positional \
                  argument: (fs-read path option: value)"
                     .to_string()
             ),

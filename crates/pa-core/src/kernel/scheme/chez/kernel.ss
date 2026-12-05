@@ -11,13 +11,14 @@
 ;; built: its argument is the primitive's name, then each argument as JSON on a line of its
 ;; own (compact JSON has no line break); the session binds the name to its Rust body later
 ;; (`KernelEngine::define_primitive`). An argument JSON cannot carry crosses as
-;; `{"\u0000refused": <the gate's error>}`, which the primitive reads as that refusal. The reply's first character says what follows: `T` a
-;; string, `V` void, `E` an error raised as a Generic one, `D` a Chez datum whose vectors are
-;; hashes (alternating keys and values).
+;; `{"\u0000refused": <the gate's error>}`, which the primitive reads as that refusal. The
+;; reply's first character says what follows: `T` a string, `V` void, `E` an error (its text
+;; raised as `%raise-text` raises it), `D` a Chez datum whose vectors are hashes (alternating
+;; keys and values).
 
 (define (%primitive-argument value)
   (guard (c [#t (string-append "{\"\\u0000refused\":"
-                               (%json-written (%error->string (%as-steel-error c)))
+                               (%json-written (%condition-raise-text c))
                                "}")])
     (%json-gate value)
     (%json-written value)))
@@ -51,7 +52,7 @@
     (case (%chez-string-ref reply 0)
       [(#\T) body]
       [(#\V) %void]
-      [(#\E) (%steel-raise 'Generic body)]
+      [(#\E) (%raise-text body)]
       [else (%reply-value (%chez-read (%chez-open-input-string body)))])))
 
 ;; The procedure a primitive's name is bound to.
@@ -120,8 +121,8 @@
 ;; The dialect's closed builtins (`closed_globals.txt`: files, processes, the loader, the
 ;; environment): bound, as Steel's kernel bound them, to a procedure that refuses every call, so
 ;; a cell naming one finds it bound and calling it gets the refusal. The session binds each name
-;; to `%closed-builtin` (src/kernel/scheme/chez/kernel.rs) and records it here as a name the
-;; dialect binds.
+;; to a procedure of its own that raises `%closed-builtin`'s refusal
+;; (src/kernel/scheme/chez/kernel.rs) and records it here as a name the dialect binds.
 
 (define (%close-builtins! names)
   (%chez-for-each (lambda (name) (hashtable-set! %steel-names name #t)) names))
@@ -137,8 +138,8 @@
 
 (define (eval-string source)
   (let ([cell (%translate-source source)])
-    (if (hash-contains? cell 'kind)
-        (%steel-raise (string->symbol (hash-ref cell 'kind)) (hash-ref cell 'message))
+    (if (hash-contains? cell 'refused)
+        (%raise-text (hash-ref cell 'refused))
         (let* ([defines (%symbols (hash-ref cell 'defines))]
                [macros (%symbols (hash-ref cell 'macros))]
                [free (%first-free (%chez-map %symbols (hash-ref cell 'references)) defines macros)])

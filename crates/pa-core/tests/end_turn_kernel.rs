@@ -178,7 +178,7 @@ async fn an_end_turn_cell_ends_the_turn_without_another_assistant_response() {
         "the tool result must carry the end-turn confirmation: {serialized}"
     );
     assert!(
-        serialized.contains("(ended #true)"),
+        serialized.contains("(ended #t)"),
         "the cell must surface the host reply: {serialized}"
     );
 

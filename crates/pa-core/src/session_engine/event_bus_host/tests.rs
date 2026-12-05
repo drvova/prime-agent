@@ -78,7 +78,7 @@ async fn each_event_function_sends_its_typed_request() {
         ),
         (
             7,
-            Err("Error: Generic: event-define: remove: takes only the name and kind:; it is refused with a defining argument".to_string()),
+            Err("Exception in event-define: remove: takes only the name and kind:; it is refused with a defining argument".to_string()),
             vec![
                 EventBusRequest::DefineSource {
                     name: "deploy.finished".to_string(),

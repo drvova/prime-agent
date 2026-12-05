@@ -105,14 +105,14 @@
      (for-each
        (lambda (goal)
          (unless (procedure? goal)
-           (error (string-append who ": expected a goal or a list of goals, found "
+           (error who (string-append "expected a goal or a list of goals, found "
                                  (to-string goal)))))
        given)
      (lambda (state)
        (let loop ([goals given] [stream (list state)])
          (if (null? goals) stream (loop (cdr goals) (%mk-bind stream (car goals))))))]
     [else
-     (error (string-append who ": expected a goal or a list of goals, found "
+     (error who (string-append "expected a goal or a list of goals, found "
                            (to-string given)))]))
 
 ;; How many logic variables `function` takes: its fixed number of parameters.
@@ -120,7 +120,7 @@
   (let ([arity (and (procedure? function) (%procedure-fixed-arity function))])
     (if (and arity (>= arity at-least))
         arity
-        (error (string-append who ": expected a function of its logic variables, "
+        (error who (string-append "expected a function of its logic variables, "
                               "(lambda (x y) goal), with a fixed number of parameters"
                               (if (> at-least 0) ", at least one" ""))))))
 
@@ -248,7 +248,7 @@
 ;; a clause is a goal or a list of goals that must all hold.
 (define (mk-conde clauses)
   (unless (list? clauses)
-    (error (string-append "mk-conde: expected a list of clauses, found " (to-string clauses))))
+    (error 'mk-conde (string-append "expected a list of clauses, found " (to-string clauses))))
   (let ([goals (map (lambda (clause) (%mk-goal "mk-conde" clause)) clauses)])
     (lambda (state)
       (lambda ()
@@ -260,7 +260,7 @@
 ;; The answers to `(function q ...)`: at most `count`, or all of them.
 (define (mk-run count function)
   (unless (and (integer? count) (exact? count) (> count 0))
-    (error (string-append "mk-run: expected a positive whole count, found " (to-string count))))
+    (error 'mk-run (string-append "expected a positive whole count, found " (to-string count))))
   (%mk-search "mk-run" count function))
 
 (define (mk-run* function)

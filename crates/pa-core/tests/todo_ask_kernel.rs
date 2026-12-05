@@ -171,7 +171,7 @@ async fn todo_and_ask_round_trip_through_a_real_kernel_and_survive_a_reload() {
     .await;
     assert_eq!(
         output.trim(),
-        "(1 done read the schema 3 tables)\n(2 in_progress migrate #false)\n(answered postgres)"
+        "(1 done read the schema 3 tables)\n(2 in_progress migrate #f)\n(answered postgres)"
     );
     let asked = tokio::time::timeout(Duration::from_secs(5), answering)
         .await
@@ -217,7 +217,7 @@ async fn todo_and_ask_round_trip_through_a_real_kernel_and_survive_a_reload() {
     .await;
     assert_eq!(
         output.trim(),
-        "(1 done read the schema 3 tables)\n(2 in_progress migrate #false)\n(no_user yes #true)"
+        "(1 done read the schema 3 tables)\n(2 in_progress migrate #f)\n(no_user yes #t)"
     );
     engine.dispose_kernel().await;
 }

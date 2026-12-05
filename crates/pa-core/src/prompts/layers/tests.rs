@@ -66,7 +66,7 @@ async fn every_documented_function_is_defined_in_a_session_kernel() {
             .execute(&format!("(function? {name})"), NO_OPTIONS)
             .await
             .unwrap();
-        if result.result.as_deref() != Some("#true") {
+        if result.result.as_deref() != Some("#t") {
             undefined.push(name);
         }
     }

@@ -165,7 +165,7 @@ mod tests {
             json!({"rlm_child_id": "c1", "status": "done", "settled": true, "duration_ms": 1200});
         let aborted = json!({"subagent": row, "outcome": "idle"});
         let throttled = json!({"accepted": false, "retry_after_ms": 4000});
-        let progress_refused = r#"Error: Generic: agent-send: progress: reports to the parent; pass to: "parent" and no all:"#;
+        let progress_refused = r#"Exception in agent-send: progress: reports to the parent; pass to: "parent" and no all:"#;
         let reloaded = json!({
             "skillsAdded": ["lint"],
             "skills": 4,
@@ -465,10 +465,7 @@ mod tests {
                     Ok(json!(true)),
                     Ok(json!(true)),
                     Ok(receipt),
-                    Err(
-                        "Error: Generic: agent-send: level: applies with to: 'user only"
-                            .to_string()
-                    ),
+                    Err("Exception in agent-send: level: applies with to: 'user only".to_string()),
                 ],
                 vec![
                     json!({"type": "notify.send", "message": "tests pass", "level": "success"}),
@@ -792,7 +789,7 @@ mod tests {
                 &[r#"(checkpoint "x")"#, r#"(checkpoint restore: "cp-1")"#],
             )
             .await,
-            vec![Err(format!("Error: Generic:  {REFUSAL}")); 2]
+            vec![Err(format!("Exception: {REFUSAL}")); 2]
         );
     }
 
@@ -884,7 +881,7 @@ mod tests {
                 stored(json!({"start": 1, "end": 3, "text": "beta one\ngamma\n", "truncated": false})),
                 stored(json!({"start": 4, "end": 5, "text": "omega\n", "truncated": false})),
                 stored(json!({"pattern": "^beta", "matches": 2, "shown": 1, "text": "1:beta one\n", "truncated": true})),
-                Err("Error: Generic:  output-read: out:0000000000 is unknown; re-run the command to see its output".to_string()),
+                Err("Exception in output-read: out:0000000000 is unknown; re-run the command to see its output".to_string()),
             ]
         );
     }
@@ -923,19 +920,19 @@ mod tests {
             (returned, received.lock().unwrap().clone()),
             (
                 vec![
-                    Err("Error: Generic:  rlm-spawn: name: is required and must be a string".to_string()),
-                    Err("Error: Generic:  job-wait: seconds must be a non-negative number".to_string()),
-                    Err("Error: Generic:  ask: multi: needs choices".to_string()),
-                    Err("Error: Generic:  todo: a merge: item changes at least one of 'status, 'text, 'note".to_string()),
-                    Err("Error: Generic:  history-read: search: takes only limit:; drop start:, role:, agent:, session: and tool-call:".to_string()),
-                    Err("Error: Generic:  output-read: grep: takes no start:, lines:, tail: or info:".to_string()),
-                    Err("Error: Generic:  output-read: context: and max-matches: apply with grep: only".to_string()),
-                    Err("Error: Generic:  checkpoint: list: takes no label".to_string()),
-                    Err("Error: Generic:  checkpoint: restore: takes no label or list:".to_string()),
-                    Err("Error: Generic:  checkpoint: restore: takes no label or list:".to_string()),
-                    Err("Error: Generic:  session-info: the name section takes the new name".to_string()),
-                    Err("Error: Generic:  session-info: session-id: says whom the name section renames".to_string()),
-                    Err("Error: Generic:  job-status: diff: is for a worktree, not a cell job".to_string()),
+                    Err("Exception in rlm-spawn: name: is required and must be a string".to_string()),
+                    Err("Exception in job-wait: seconds must be a non-negative number".to_string()),
+                    Err("Exception in ask: multi: needs choices".to_string()),
+                    Err("Exception in todo: a merge: item changes at least one of 'status, 'text, 'note".to_string()),
+                    Err("Exception in history-read: search: takes only limit:; drop start:, role:, agent:, session: and tool-call:".to_string()),
+                    Err("Exception in output-read: grep: takes no start:, lines:, tail: or info:".to_string()),
+                    Err("Exception in output-read: context: and max-matches: apply with grep: only".to_string()),
+                    Err("Exception in checkpoint: list: takes no label".to_string()),
+                    Err("Exception in checkpoint: restore: takes no label or list:".to_string()),
+                    Err("Exception in checkpoint: restore: takes no label or list:".to_string()),
+                    Err("Exception in session-info: the name section takes the new name".to_string()),
+                    Err("Exception in session-info: session-id: says whom the name section renames".to_string()),
+                    Err("Exception in job-status: diff: is for a worktree, not a cell job".to_string()),
                 ],
                 Vec::new()
             )
@@ -1010,7 +1007,7 @@ mod tests {
             (
                 vec![
                     Ok(json!("output 30\nits last line")),
-                    Err("Error: Generic:  history-read: no tool result in this session has the id call_500".to_string()),
+                    Err("Exception in history-read: no tool result in this session has the id call_500".to_string()),
                 ],
                 vec![
                     json!([0, 0]),
@@ -1059,7 +1056,7 @@ mod tests {
                 vec![
                     Ok(json!({"id": "job-1"})),
                     Ok(json!({"id": "job-1"})),
-                    Err("Error: Generic:  event-define: a numeric 'at is a delay in seconds and must be positive".to_string()),
+                    Err("Exception in event-define: a numeric 'at is a delay in seconds and must be positive".to_string()),
                 ],
                 vec![
                     json!({"type": "schedule.list", "include_inactive": false}),
@@ -1112,7 +1109,7 @@ mod tests {
                     Ok(page.clone()),
                     Ok(page),
                     Err(
-                        "Error: Generic:  web-read: the source must be a URL or carry one under 'url"
+                        "Exception in web-read: the source must be a URL or carry one under 'url"
                             .to_string()
                     ),
                 ],

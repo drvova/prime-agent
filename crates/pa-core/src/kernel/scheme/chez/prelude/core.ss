@@ -5,9 +5,10 @@
 ;;
 ;; Reserved names. Every name the prelude defines for its own use starts with `%` (Steel's
 ;; kernel plumbing uses the same prefix, `%raise`, `%contract-check`). A name R6RS or Chez also
-;; defines answers what R6RS and Chez define, behind Steel's argument checks and error texts
-;; until those change; a Steel-only name behaves as Steel's does. The free-identifier check and
-;; the left-to-right evaluation order below are the kernel's own rules.
+;; defines answers what R6RS and Chez define and fails with Chez's error (errors.ss); a
+;; Steel-only name behaves as Steel's does and fails as Chez's builtins do. The
+;; free-identifier check and the left-to-right evaluation order below are the kernel's own
+;; rules.
 ;;
 ;; Two environments. Everything here, and the kernel after it, is evaluated in the sandbox's own
 ;; environment, the kernel's. A cell runs in another, the cells' environment (`%open-cells!`
@@ -226,12 +227,13 @@
 ;; (src/kernel/scheme/chez/scope.rs). The check runs first, so a cell with a free identifier
 ;; runs nothing, as on Steel. Then each form is evaluated at top level in order; the result is
 ;; the values of the last form that gave any besides one void (`%form-results`), each written
-;; on its own line. An error ends the cell and is rendered as Steel's (errors.ss); what the
-;; cell printed before it stays printed. The reply is a UTF-8 bytevector (Chez writes it as
-;; plain numbers, so the text crosses intact) whose first byte says what follows: `N` no
-;; result, `V` the rendered result, `E` the rendered error.
+;; on its own line. An error ends the cell and is rendered as Chez's REPL renders it
+;; (errors.ss `%condition-text`); what the cell printed before it stays printed. The reply is
+;; a UTF-8 bytevector (Chez writes it as plain numbers, so the text crosses intact) whose
+;; first byte says what follows: `N` no result, `V` the rendered result, `E` the rendered
+;; error.
 (define (%cell-run references defines macros forms)
-  (guard (c [#t (string->utf8 (string-append "E" (%error->string (%as-steel-error c))))])
+  (guard (c [#t (string->utf8 (string-append "E" (%condition-text c)))])
     (let ([free (%first-free references defines macros)])
       (when free (%raise-free-identifier free)))
     (for-each (lambda (name) (hashtable-set! %session-macros name #t)) macros)

@@ -828,7 +828,7 @@ mod tests {
         )
         .unwrap();
         refused.push(evaluate(kernel.as_ref(), "(harness-query)").await);
-        let raised = |reason: &str| Err(format!("Error: Generic:  {reason}"));
+        let raised = |reason: &str| Err(format!("Exception in {reason}"));
         assert_eq!(
             (refused, untouched),
             (
@@ -949,7 +949,7 @@ mod tests {
                 "outcome": "passed",
             }))
         };
-        let raised = |reason: &str| Err(format!("Error: Generic:  {reason}"));
+        let raised = |reason: &str| Err(format!("Exception in {reason}"));
         assert_eq!(
             returned,
             vec![
@@ -957,7 +957,7 @@ mod tests {
                 recorded("r2"),
                 raised("harness-put: a refinement is its trigger: and changes:; its content is the empty string"),
                 raised("harness-put: a refinement takes trigger:, changes:, evidence:, outcome: and global: only"),
-                Err(r#"Error: Generic: harness-put: trigger:, changes:, evidence: and outcome: record a refinement; pass the kind "refinement""#.to_string()),
+                Err(r#"Exception in harness-put: trigger:, changes:, evidence: and outcome: record a refinement; pass the kind "refinement""#.to_string()),
             ]
         );
     }

@@ -81,17 +81,17 @@
        (%mcp-raise (string-append "mcp-list: kind: \"" kind "\" needs a server"))]
       [(equal? kind "tools")
        (cond
-         [(and tool query) (error "mcp-list: pass tool: or search:, not both")]
-         [(and limit (not query)) (error "mcp-list: limit: bounds a search:")]
+         [(and tool query) (error 'mcp-list "pass tool: or search:, not both")]
+         [(and limit (not query)) (error 'mcp-list "limit: bounds a search:")]
          [query
           (%mcp "mcp-list" "search_tools" (hash 'query query 'connection_id server 'limit (or limit 20)))]
-         [(not server) (error "mcp-list: name a server, or pass search:")]
+         [(not server) (error 'mcp-list "name a server, or pass search:")]
          [tool (%mcp "mcp-list" "describe_tool" (hash 'server server 'tool tool))]
          [else (%mcp "mcp-list" "list_tools" (hash 'server server))])]
       [(equal? kind "resources")
        (cond
-         [(and remove (not subscribe)) (error "mcp-list: remove: ends a subscribe:")]
-         [(and subscribe (not uri)) (error "mcp-list: subscribe: names its resource by uri:")]
+         [(and remove (not subscribe)) (error 'mcp-list "remove: ends a subscribe:")]
+         [(and subscribe (not uri)) (error 'mcp-list "subscribe: names its resource by uri:")]
          [remove (%mcp "mcp-list" "unsubscribe_resource" (hash 'server server 'uri uri))]
          [subscribe (%mcp "mcp-list" "subscribe_resource" (hash 'server server 'uri uri))]
          [uri (%mcp "mcp-list" "read_resource" (hash 'server server 'uri uri))]
@@ -99,7 +99,7 @@
       [(equal? kind "templates") (%mcp "mcp-list" "list_resource_templates" (hash 'server server))]
       [(equal? kind "prompts")
        (cond
-         [(and arguments (not name)) (error "mcp-list: arguments: render the prompt name: names")]
+         [(and arguments (not name)) (error 'mcp-list "arguments: render the prompt name: names")]
          [name
           (%mcp "mcp-list" "get_prompt" (hash 'server server 'name name 'arguments (or arguments (hash))))]
          [else (%mcp "mcp-list" "list_prompts" (hash 'server server))])]
@@ -109,10 +109,10 @@
           (%mcp "mcp-list"
                 "status"
                 (hash 'servers (if (string? server) (list server) server) 'timeout_ms (or timeout-ms 10000)))]
-         [timeout-ms (error "mcp-list: timeout-ms: bounds opening the servers named")]
+         [timeout-ms (error 'mcp-list "timeout-ms: bounds opening the servers named")]
          [else (%mcp "mcp-list" "list_connections" (hash))])]
       [(and query (or connection-status cursor))
-       (error "mcp-list: search: takes no connection-status: or cursor:")]
+       (error 'mcp-list "search: takes no connection-status: or cursor:")]
       [query (%mcp "mcp-list" "search_plugins" (hash 'query query 'limit (or limit 10)))]
       [else
        (%mcp "mcp-list"
@@ -187,7 +187,7 @@
 (define/kw (mcp-resources server uri: [uri #f] templates: [templates #f])
   (%deprecated "mcp-resources")
   (cond
-    [(and uri templates) (error "mcp-resources: pass uri: or templates:, not both")]
+    [(and uri templates) (error 'mcp-resources "pass uri: or templates:, not both")]
     [templates (mcp-list server kind: "templates")]
     [else (mcp-list server kind: "resources" uri: uri)]))
 

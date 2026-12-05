@@ -27,7 +27,7 @@ async fn cell(provisioner: &SchemeKernelProvisioner, code: &str) -> Result<Strin
         None => Ok(result.result.unwrap_or_default()),
         Some(error) => Err(error
             .evalue
-            .trim_start_matches("Error: Generic: ")
+            .trim_start_matches("Exception: ")
             .chars()
             .take(40)
             .collect()),
@@ -96,13 +96,13 @@ async fn a_runaway_cell_fails_alone_and_another_session_keeps_working() {
         ),
         (
             "(%native \"fs-read\" deep)".to_string(),
-            Err("fs-read: the options are not plain data:".to_string()),
+            Err("Exception in fs-read: the options are no".to_string()),
         ),
         ("(%cell \"todo\" deep)".to_string(), too_deep_data.clone()),
         (
             "(string->jsexpr (string-append (make-string 100000 #\\[) (make-string 100000 #\\])))"
                 .to_string(),
-            Err("string->jsexpr failed: recursion limit e".to_string()),
+            Err("Exception in string->jsexpr: recursion l".to_string()),
         ),
         // Depth the kernel cannot see coming: the cell's stack holds it.
         (
@@ -115,7 +115,7 @@ async fn a_runaway_cell_fails_alone_and_another_session_keeps_working() {
         ),
         (
             "(equal? deep (nest 100000 1))".to_string(),
-            Ok("#true".to_string()),
+            Ok("#t".to_string()),
         ),
         (
             "(string-length (to-string deep))".to_string(),
@@ -215,7 +215,7 @@ async fn an_oversized_count_or_a_number_json_cannot_take_is_its_cells_error() {
             "(list (make-vector 2 -1) (make-vector 1 100000000) (expt 2 -1) (arithmetic-shift 8 -1)
                    (range-vec 1 4) (make-string 2 #\\a) (value->jsexpr-string 1.5)
                    (read-bytes 2 (open-input-bytevector (bytes 1 2 3))))",
-            Ok("(#(-1 -1) #(100000000) 1/2 4 #(1 2 3) \"aa\" \"1.5\" #u8(#x01 #x02))".to_string()),
+            Ok("(#(-1 -1) #(100000000) 1/2 4 #(1 2 3) \"aa\" \"1.5\" #vu8(1 2))".to_string()),
         ),
     ];
     let mut seen = Vec::new();

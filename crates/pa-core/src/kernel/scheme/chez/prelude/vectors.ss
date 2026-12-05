@@ -8,6 +8,9 @@
 ;; or grow one; the vector procedures read and write it too. Both print as `#(...)`, and both
 ;; are `vector?`.
 ;;
+;; R6RS's vector procedures take either vector and raise Chez's errors for anything else
+;; (`Exception in vector-ref: 5 is not a valid index for #(1 2)`).
+;;
 ;; Steel's bytevectors are Chez's bytevectors; `bytes-push!` and `bytes-clear!` change a
 ;; bytevector's length in place, which a Chez bytevector cannot, so they are not provided.
 
@@ -55,10 +58,9 @@
     (%chez-vector-set! (%mvec-buffer v) count value)
     (%mvec-count-set! v (+ count 1))))
 
-;; Steel's `Debug` quotes only the immutable vector, so a mutable one shows as written there.
+;; A growable vector prints as the vector of its elements.
 (%printer-extend! %mvec?
-  (lambda (v mode recur)
-    (recur (%chez-list->vector (%mvec->list v)) (if (eq? mode 'debug) 'write mode))))
+  (lambda (v mode recur) (recur (%chez-list->vector (%mvec->list v)) mode)))
 
 ;; Steel's `equal?` compares a mutable vector by its elements, with either vector; as a hash
 ;; key it hashes apart from an immutable one (hash.ss).
@@ -69,40 +71,21 @@
 (define (immutable-vector . items) (%chez-list->vector items))
 (define vector-immutable immutable-vector)
 
-(define vector? (%builtin got "vector?" (v) (%any-vector? v)))
+(define (vector? v) (%any-vector? v))
 (define (mutable-vector? . arguments) (and (pair? arguments) (%mvec? (car arguments))))
 (define (immutable-vector? . arguments) (and (pair? arguments) (%chez-vector? (car arguments))))
 
 (define (%mutable-only who v)
   (unless (%mvec? v) (%not-a who v "mutable vector")))
 
-(define (%vector-type-text who)
-  (string-append who ": Cannot convert steel value to the specified type: "
-                 "&steel::rvals::SteelVector or "
-                 "&steel::values::closed::HeapRef<alloc::vec::Vec<steel::rvals::SteelVal>>"))
+(define (vector-length v)
+  (if (%any-vector? v) (%vector-count v) (%not-a 'vector-length v "vector")))
 
-(define vector-length
-  (%builtin got "vector-length" (v)
-    (if (%any-vector? v) (%vector-count v) (%raise-type (%vector-type-text "vector-length")))))
-
-(define vector-ref
-  (%builtin got "vector-ref" (v i)
-    (cond
-      [(not (%any-vector? v))
-       (%raise-type (string-append "vector-ref expected a vector and a number, found: "
-                                   (%debug v) " and " (%debug i)))]
-      [(not (and (integer? i) (exact? i)))
-       (%raise-type (string-append "vector-ref expects an integer index, found: " (%debug i)))]
-      [(< i 0) (%raise-generic (string-append "vector-ref expects a positive integer, found: "
-                                              (%count i)))]
-      [(>= i (%vector-count v))
-       (%raise-generic
-         (if (%mvec? v)
-             (string-append "index out of bounds, index given: " (%count i)
-                            ", length of vector: " (%count (%vector-count v)))
-             (string-append "Index out of bounds - attempted to access index: " (%count i)
-                            " with length: " (%count (%vector-count v)))))]
-      [else (%vector-at v i)])))
+(define (vector-ref v i)
+  (unless (%any-vector? v) (%not-a 'vector-ref v "vector"))
+  (unless (and (%isize? i) (<= 0 i) (< i (%vector-count v)))
+    (%raise-type 'vector-ref "~s is not a valid index for ~s" i v))
+  (%vector-at v i))
 
 (define (%mvec-index who v i)
   (%mutable-only who v)
@@ -110,70 +93,51 @@
 
 ;; An index into either vector, for a procedure that writes it.
 (define (%vector-index who v i)
-  (unless (%any-vector? v) (%not-a who v "mutable vector"))
-  (unless (%usize? i) (%expected-number who i))
-  (when (>= i (%vector-count v))
-    (%raise-generic (string-append "index out of bounds, index given: " (%count i)
-                                   ", length of vector: " (%count (%vector-count v))))))
+  (unless (%any-vector? v) (%not-a who v "vector"))
+  (unless (and (%isize? i) (<= 0 i) (< i (%vector-count v)))
+    (%raise-type who "~s is not a valid index for ~s" i v)))
 
 ;; The Chez vector that holds either vector's elements from index 0.
 (define (%vector-buffer v) (if (%mvec? v) (%mvec-buffer v) v))
 
-(define vector-set!
-  (%builtin got "vector-set!" (v i value)
-    (%vector-index "vector-set!" v i)
-    (%chez-vector-set! (%vector-buffer v) i value)))
+(define (vector-set! v i value)
+  (%vector-index 'vector-set! v i)
+  (%chez-vector-set! (%vector-buffer v) i value))
 
-(define mut-vector-ref
-  (%builtin exactly "mut_vec_get" (v i)
-    (unless (%mvec? v)
-      (%raise-type (string-append "mut-vector-ref expects a vector, found: " (%debug v))))
-    (%mvec-index "mut-vector-ref" v i)
-    (%chez-vector-ref (%mvec-buffer v) i)))
+(define (mut-vector-ref v i)
+  (%mvec-index 'mut-vector-ref v i)
+  (%chez-vector-ref (%mvec-buffer v) i))
 
-(define mut-vec-len
-  (%builtin got "mut-vec-len" (v) (%mutable-only "mut-vec-len" v) (%mvec-count v)))
+(define (mut-vec-len v) (%mutable-only 'mut-vec-len v) (%mvec-count v))
 
-(define vector-push!
-  (%builtin exactly "mut_vec_push" (v value)
-    (unless (%mvec? v)
-      (%raise-type (string-append "vector-push! expects a vector, found: " (%debug v))))
-    (%mvec-push! v value)))
+(define (vector-push! v value)
+  (%mutable-only 'vector-push! v)
+  (%mvec-push! v value))
 
-(define vector-append!
-  (%builtin exactly "mut_vec_append" (v other)
-    (unless (%mvec? v)
-      (%raise-type (string-append "vector-append! expects a vector in the first position, found: "
-                                  (%debug v))))
-    (for-each (lambda (x) (%mvec-push! v x)) (%elements other))))
+(define (vector-append! v other)
+  (%mutable-only 'vector-append! v)
+  (for-each (lambda (x) (%mvec-push! v x)) (%elements other)))
 
-(define mutable-vector-pop!
-  (%builtin got "mutable-vector-pop!" (v)
-    (%mutable-only "mutable-vector-pop!" v)
-    (if (zero? (%mvec-count v))
-        #f
-        (let ([count (- (%mvec-count v) 1)])
-          (%mvec-count-set! v count)
-          (%chez-vector-ref (%mvec-buffer v) count)))))
+(define (mutable-vector-pop! v)
+  (%mutable-only 'mutable-vector-pop! v)
+  (if (zero? (%mvec-count v))
+      #f
+      (let ([count (- (%mvec-count v) 1)])
+        (%mvec-count-set! v count)
+        (%chez-vector-ref (%mvec-buffer v) count))))
 
-(define mutable-vector->clear
-  (%builtin got "mutable-vector->clear" (v)
-    (%mutable-only "mutable-vector->clear" v)
-    (%mvec-count-set! v 0)
-    (%mvec-buffer-set! v (%chez-make-vector 0))))
+(define (mutable-vector->clear v)
+  (%mutable-only 'mutable-vector->clear v)
+  (%mvec-count-set! v 0)
+  (%mvec-buffer-set! v (%chez-make-vector 0)))
 
-(define mutable-vector->list
-  (lambda arguments
-    (%required "mutable-vector->list" 1 arguments)
-    (%mutable-only "mutable-vector->list" (car arguments))
-    (%slice-list (%mvec->list (car arguments)) (cdr arguments))))
+(define (mutable-vector->list v . range)
+  (%mutable-only 'mutable-vector->list v)
+  (%slice-list (%mvec->list v) range))
 
-(define immutable-vector->list
-  (lambda arguments
-    (%required "immutable-vector->list" 1 arguments)
-    (unless (%chez-vector? (car arguments))
-      (%not-a "immutable-vector->list" (car arguments) "vector"))
-    (%slice-list (%chez-vector->list (car arguments)) (cdr arguments))))
+(define (immutable-vector->list v . range)
+  (unless (%chez-vector? v) (%not-a 'immutable-vector->list v "vector"))
+  (%slice-list (%chez-vector->list v) range))
 
 ;; The items from `start` to `end` of the optional range arguments.
 (define (%slice-list items range)
@@ -183,275 +147,197 @@
       (if (or (<= n 0) (null? items)) '() (%chez-cons (car items) (loop (cdr items) (- n 1)))))))
 
 (define (%chars->string who items)
-  (unless (for-all char? items) (%raise-type (string-append who " expected a vector of characters")))
+  (for-each (lambda (c) (unless (char? c) (%not-a who c "character"))) items)
   (list->string items))
 
-(define mutable-vector->string
-  (%builtin got "mutable-vector->string" (v)
-    (%mutable-only "mutable-vector->string" v)
-    (%chars->string "mutable-vector->string" (%mvec->list v))))
+(define (mutable-vector->string v)
+  (%mutable-only 'mutable-vector->string v)
+  (%chars->string 'mutable-vector->string (%mvec->list v)))
 
-(define immutable-vector->string
-  (%builtin got "immutable-vector->string" (v)
-    (unless (%chez-vector? v) (%not-a "immutable-vector->string" v "vector"))
-    (%chars->string "immutable-vector->string" (%chez-vector->list v))))
+(define (immutable-vector->string v)
+  (unless (%chez-vector? v) (%not-a 'immutable-vector->string v "vector"))
+  (%chars->string 'immutable-vector->string (%chez-vector->list v)))
 
-(define vector->string
-  (%builtin got "vector->string" (v)
-    (if (%any-vector? v)
-        (%chars->string "vector->string" (%elements v))
-        (%raise-type (%vector-type-text "vector->string")))))
+(define (vector->string v)
+  (unless (%any-vector? v) (%not-a 'vector->string v "vector"))
+  (%chars->string 'vector->string (%elements v)))
 
-(define list->vector
-  (%builtin got "list->vector" (lst) (%check-list "list->vector" lst) (%chez-list->vector lst)))
+;; `(make-vector n [fill])`: Chez's, behind the count guard, filled with 0 by default.
+(define make-vector
+  (case-lambda
+    [(n) (make-vector n 0)]
+    [(n fill) (%guard-count n) (%chez-make-vector n fill)]))
 
-(define (make-vector . arguments)
-  (when (null? arguments)
-    (%raise-arity "make_vector expects at least 1 arguments, found: 0"))
-  (%guard-count (car arguments))
-  (if (and (<= (length arguments) 2) (%usize? (car arguments)))
-      (%chez-make-vector (car arguments) (if (pair? (cdr arguments)) (cadr arguments) 0))
-      (%raise-type (string-append "make-vector expects a positive integer, and optionally a value "
-                                  "to initialize the vector with, found: ["
-                                  (%join (%chez-map %debug arguments) ", ") "]"))))
+(define make-immutable-vector
+  (case-lambda
+    [() (%chez-vector)]
+    [(n) (make-vector n 0)]
+    [(n fill) (make-vector n fill)]))
 
-(define (make-immutable-vector . arguments)
-  (when (> (length arguments) 2)
-    (%raise-arity "make-immutable-vector expects at most 2 arguments"))
-  (if (null? arguments)
-      (%chez-vector)
-      (begin
-        (%guard-count (car arguments))
-        (unless (%usize? (car arguments)) (%raise-contract "length should be an integer"))
-        (%chez-make-vector (car arguments) (if (pair? (cdr arguments)) (cadr arguments) 0)))))
-
-(define (vector-copy . arguments)
-  (when (null? arguments) (%raise-arity "vector_copy expects at least 1 arguments, found: 0"))
-  (let ([v (car arguments)])
-    (unless (%any-vector? v)
-      (%raise-type (string-append "vector-copy expected a vector, found: " (%written v))))
-    (let ([items (%slice-list (%elements v) (cdr arguments))])
-      (if (%mvec? v) (%mvec-from-list items) (%chez-list->vector items)))))
+(define (vector-copy v . range)
+  (unless (%any-vector? v) (%not-a 'vector-copy v "vector"))
+  (let ([items (%slice-list (%elements v) range)])
+    (if (%mvec? v) (%mvec-from-list items) (%chez-list->vector items))))
 
 (define (vector-append . vectors)
-  (for-each (lambda (v)
-              (unless (%any-vector? v)
-                (%raise-type (string-append "vector-append expects only vectors, found: "
-                                            (%written v)))))
-            vectors)
+  (for-each (lambda (v) (unless (%any-vector? v) (%not-a 'vector-append v "vector"))) vectors)
   (let ([items (apply %chez-append (%chez-map %elements vectors))])
     (if (and (pair? vectors) (%mvec? (car vectors))) (%mvec-from-list items) (%chez-list->vector items))))
 
-(define vector-fill!
-  (%builtin got "vector-fill!" (v value)
-    (unless (%any-vector? v) (%not-a "vector-fill!" v "mutable vector"))
-    (let ([buffer (%vector-buffer v)])
-      (let loop ([i 0])
-        (when (< i (%vector-count v)) (%chez-vector-set! buffer i value) (loop (+ i 1)))))))
+(define (vector-fill! v value)
+  (unless (%any-vector? v) (%not-a 'vector-fill! v "vector"))
+  (let ([buffer (%vector-buffer v)])
+    (let loop ([i 0])
+      (when (< i (%vector-count v)) (%chez-vector-set! buffer i value) (loop (+ i 1))))))
 
-(define vector-swap!
-  (%builtin got "vector-swap!" (v i j)
-    (%vector-index "vector-swap!" v i)
-    (%vector-index "vector-swap!" v j)
-    (%vector-swap! (%vector-buffer v) i j)))
+(define (vector-swap! v i j)
+  (%vector-index 'vector-swap! v i)
+  (%vector-index 'vector-swap! v j)
+  (%vector-swap! (%vector-buffer v) i j))
 
-(define vector-copy!
-  (%builtin got "vector-copy!" (v at source)
-    (unless (%any-vector? v) (%not-a "vector-copy!" v "mutable vector"))
-    (let loop ([items (%elements source)] [i at])
-      (unless (null? items)
-        (%vector-index "vector-copy!" v i)
-        (%chez-vector-set! (%vector-buffer v) i (car items))
-        (loop (cdr items) (+ i 1))))))
+(define (vector-copy! v at source)
+  (unless (%any-vector? v) (%not-a 'vector-copy! v "vector"))
+  (let loop ([items (%elements source)] [i at])
+    (unless (null? items)
+      (%vector-index 'vector-copy! v i)
+      (%chez-vector-set! (%vector-buffer v) i (car items))
+      (loop (cdr items) (+ i 1)))))
 
-(define immutable-vector-copy
-  (%builtin got "immutable-vector-copy" (v)
-    (unless (%chez-vector? v) (%not-a "immutable-vector-copy" v "vector"))
-    (%chez-list->vector (%chez-vector->list v))))
+(define (immutable-vector-copy v)
+  (%immutable-only 'immutable-vector-copy v)
+  (%chez-list->vector (%chez-vector->list v)))
 
 (define (immutable-vector-append . vectors)
-  (for-each (lambda (v)
-              (unless (%chez-vector? v)
-                (%raise-conversion (string-append "Cannot convert steel value: " (%written v)
-                                                  " to steel vector"))))
-            vectors)
+  (for-each (lambda (v) (%immutable-only 'immutable-vector-append v)) vectors)
   (%chez-list->vector (apply %chez-append (%chez-map %chez-vector->list vectors))))
 
 (define (%immutable-only who v)
-  (unless (%chez-vector? v)
-    (%raise-type (string-append who " expected an immutable vector, found: " (%debug v)))))
+  (unless (%chez-vector? v) (%not-a who v "vector")))
 
-(define immutable-vector-push
-  (%builtin got "immutable-vector-push" (v value)
-    (unless (%any-vector? v)
-      (%raise-type (string-append "immutable-vector-push expected either a mutable or immutable "
-                                  "vector, found: " (%debug v))))
-    (%chez-list->vector (%chez-append (%elements v) (list value)))))
+(define (immutable-vector-push v value)
+  (unless (%any-vector? v) (%not-a 'immutable-vector-push v "vector"))
+  (%chez-list->vector (%chez-append (%elements v) (list value))))
 
-(define vector-push-front
-  (%builtin got "vector-push-front" (v value)
-    (%immutable-only "vector-push-front" v)
-    (%chez-list->vector (%chez-cons value (%chez-vector->list v)))))
+(define (vector-push-front v value)
+  (%immutable-only 'vector-push-front v)
+  (%chez-list->vector (%chez-cons value (%chez-vector->list v))))
 
-(define immutable-vector-set
-  (%builtin got "immutable-vector-set" (v i value)
-    (unless (%usize? i) (%expected-number "immutable-vector-set" i))
-    (%immutable-only "immutable-vector-set" v)
-    (let ([copy (%chez-list->vector (%chez-vector->list v))])
-      (%chez-vector-set! copy i value)
-      copy)))
+(define (immutable-vector-set v i value)
+  (%immutable-only 'immutable-vector-set v)
+  (%vector-index 'immutable-vector-set v i)
+  (let ([copy (%chez-list->vector (%chez-vector->list v))])
+    (%chez-vector-set! copy i value)
+    copy))
 
-(define immutable-vector-take
-  (%builtin got "immutable-vector-take" (v n)
-    (%immutable-only "immutable-vector-take" v)
-    (%chez-list->vector (take (%chez-vector->list v) n))))
+(define (immutable-vector-take v n)
+  (%immutable-only 'immutable-vector-take v)
+  (%chez-list->vector (take (%chez-vector->list v) n)))
 
-(define immutable-vector-drop
-  (%builtin got "immutable-vector-drop" (v n)
-    (%immutable-only "immutable-vector-drop" v)
-    (%chez-list->vector (list-drop (%chez-vector->list v) n))))
+(define (immutable-vector-drop v n)
+  (%immutable-only 'immutable-vector-drop v)
+  (%chez-list->vector (list-drop (%chez-vector->list v) n)))
 
-(define immutable-vector-rest
-  (%builtin got "immutable-vector-rest" (v)
-    (unless (%chez-vector? v)
-      (%raise-type (string-append "immutable-vector-rest expected either an immutable vector, "
-                                  "found: " (%debug v))))
-    (if (zero? (%chez-vector-length v)) v (%chez-list->vector (cdr (%chez-vector->list v))))))
+(define (immutable-vector-rest v)
+  (%immutable-only 'immutable-vector-rest v)
+  (if (zero? (%chez-vector-length v)) v (%chez-list->vector (cdr (%chez-vector->list v)))))
 
 ;; The older vector functions (vectors.rs `vec_*`).
-(define push (%builtin exactly "vec_push" (v value) (%chez-vector value v)))
+(define (push v value) (%chez-vector value v))
 
-(define push-front
-  (%builtin exactly "vec_cons" (value v) (%chez-vector value v)))
+(define (push-front value v) (%chez-vector value v))
 
-(define pop-front
-  (%builtin exactly "vec_car" (v)
-    (if (%any-vector? v)
-        (if (zero? (%vector-count v))
-            (%raise-generic "pop-front expects a non-empty vector")
-            (%vector-at v 0))
-        (%raise-type (string-append "pop-front expects a vector, given: " (%written v))))))
+(define (pop-front v)
+  (unless (%any-vector? v) (%not-a 'pop-front v "vector"))
+  (if (zero? (%vector-count v))
+      (%raise-type 'pop-front "~s is empty" v)
+      (%vector-at v 0)))
 
-(define vec-rest
-  (%builtin exactly "vec_cdr" (v)
-    (if (%any-vector? v)
-        (%chez-list->vector (if (zero? (%vector-count v)) '() (cdr (%elements v))))
-        (%raise-type (string-append "vec-rest expects a vector, given: " (%written v))))))
+(define (vec-rest v)
+  (unless (%any-vector? v) (%not-a 'vec-rest v "vector"))
+  (%chez-list->vector (if (zero? (%vector-count v)) '() (cdr (%elements v)))))
 
 (define (vec-append . vectors)
-  (if (for-all %any-vector? vectors)
-      (%chez-list->vector (apply %chez-append (%chez-map %elements vectors)))
-      (%raise-type "expected a list")))
+  (for-each (lambda (v) (unless (%any-vector? v) (%not-a 'vec-append v "vector"))) vectors)
+  (%chez-list->vector (apply %chez-append (%chez-map %elements vectors))))
 
 (define (range-vec . arguments)
   (for-each %guard-count (if (> (length arguments) 2) (list (car arguments) (cadr arguments)) arguments))
   (apply %range-vec arguments))
 
-(define %range-vec
-  (%builtin exactly "vec_range" (lower upper)
-    (unless (and (%isize? lower) (%isize? upper)) (%raise-type "range expected number"))
-    (%chez-list->vector (range lower upper))))
-
-;; `null?` is true of the empty list only.
-(define null? (%builtin exactly "list_vec_null" (value) (%chez-eq? value '())))
+(define (%range-vec lower upper)
+  (for-each (lambda (x) (unless (%isize? x) (%not-an-int 'range-vec x))) (list lower upper))
+  (%chez-list->vector (range lower upper)))
 
 ;; Bytevectors.
 (define (%bytes-value who value)
-  (cond
-    [(and (%isize? value) (<= 0 value 255)) value]
-    [(%isize? value)
-     (%raise-conversion (string-append "Unable to convert isize to u8: " (%count value)))]
-    [else (%raise-conversion (string-append "Unable to convert steelval to u8: " (%written value)))]))
+  (if (and (%isize? value) (<= 0 value 255))
+      value
+      (%raise-type who "~s is not an octet" value)))
 
-(define (bytes . items) (u8-list->bytevector (%map-in-order (lambda (b) (%bytes-value "bytes" b)) items)))
+(define (bytes . items)
+  (u8-list->bytevector (%map-in-order (lambda (b) (%bytes-value 'bytes b)) items)))
 (define bytevector bytes)
 
 (define (%check-bytes who value)
-  (unless (%chez-bytevector? value)
-    (%raise-type (string-append who ": Cannot convert value to bytevector: " (%written value)))))
+  (unless (%chez-bytevector? value) (%not-a who value "bytevector")))
 
-(define (%check-bytes-mut who value)
-  (unless (%chez-bytevector? value)
-    (%raise-type (string-append who ": Cannot convert steel value: " (%written value)
-                                " to bytevector"))))
+(define (bytes? value) (%chez-bytevector? value))
+(define (byte? value) (and (%isize? value) (<= 0 value 255)))
 
-(define bytes? (%builtin got "bytes?" (value) (%chez-bytevector? value)))
-(define bytevector? bytes?)
-(define byte? (%builtin got "byte?" (value) (and (%isize? value) (<= 0 value 255))))
-
-(define bytes-length
-  (%builtin got "bytes-length" (b) (%check-bytes "bytes-length" b) (bytevector-length b)))
+(define (bytes-length b) (%check-bytes 'bytes-length b) (bytevector-length b))
 (define bytevector-length bytes-length)
 
-(define bytes-ref
-  (%builtin got "bytes-ref" (b i)
-    (%check-bytes "bytes-ref" b)
-    (unless (%usize? i) (%expected-number "bytes-ref" i))
-    (if (< i (bytevector-length b))
-        (bytevector-u8-ref b i)
-        (%raise-generic (string-append "index out of bounds: index: " (%count i)
-                                       " of byte vector ["
-                                       (%join (%chez-map %count (bytevector->u8-list b)) ", ")
-                                       "]")))))
+(define (bytes-ref b i)
+  (%check-bytes 'bytes-ref b)
+  (unless (and (%isize? i) (<= 0 i) (< i (bytevector-length b)))
+    (%raise-type 'bytes-ref "~s is not a valid index for ~s" i b))
+  (bytevector-u8-ref b i))
 (define bytevector-u8-ref bytes-ref)
 
-(define bytes-set!
-  (%builtin got "bytes-set!" (b i value)
-    (%check-bytes-mut "bytes-set!" b)
-    (unless (%usize? i) (%expected-number "bytes-set!" i))
-    (if (< i (bytevector-length b))
-        (bytevector-u8-set! b i (%bytes-value "bytes-set!" value))
-        (%raise-generic (string-append "index out of bounds: index: " (%count i)
-                                       " of byte vector ["
-                                       (%join (%chez-map %count (bytevector->u8-list b)) ", ")
-                                       "]")))))
+(define (bytes-set! b i value)
+  (%check-bytes 'bytes-set! b)
+  (unless (and (%isize? i) (<= 0 i) (< i (bytevector-length b)))
+    (%raise-type 'bytes-set! "~s is not a valid index for ~s" i b))
+  (bytevector-u8-set! b i (%bytes-value 'bytes-set! value)))
 (define bytevector-u8-set! bytes-set!)
 
 (define (%bytes-range who b range)
   (let* ([n (bytevector-length b)]
          [start (if (pair? range) (car range) 0)]
          [end (if (and (pair? range) (pair? (cdr range))) (cadr range) n)])
-    (for-each (lambda (i) (unless (%usize? i) (%expected-number who i))) (list start end))
+    (unless (and (%isize? start) (%isize? end) (<= 0 start end n))
+      (%raise-type who "~s and ~s are not valid start/end indices for ~s" start end b))
     (u8-list->bytevector (%slice-list (bytevector->u8-list b) (list start end)))))
 
-(define (bytes-copy . arguments)
-  (%required "bytes-copy" 1 arguments)
-  (%check-bytes "bytes-copy" (car arguments))
-  (%bytes-range "bytes-copy" (car arguments) (cdr arguments)))
+(define (bytes-copy b . range)
+  (%check-bytes 'bytes-copy b)
+  (%bytes-range 'bytes-copy b range))
 (define bytevector-copy bytes-copy)
 
 (define (bytes-append . items)
-  (for-each (lambda (b)
-              (unless (%chez-bytevector? b)
-                (%raise-conversion (string-append "Cannot convert value to bytevector: "
-                                                  (%written b)))))
-            items)
+  (for-each (lambda (b) (%check-bytes 'bytes-append b)) items)
   (u8-list->bytevector (apply %chez-append (%chez-map bytevector->u8-list items))))
 (define bytevector-append bytes-append)
 
-(define bytes->list
-  (%builtin got "bytes->list" (b) (%check-bytes "bytes->list" b) (bytevector->u8-list b)))
+(define (bytes->list b) (%check-bytes 'bytes->list b) (bytevector->u8-list b))
 
-(define list->bytes
-  (%builtin got "list->bytes" (lst)
-    (unless (list? lst)
-      (%raise-type "list->bytes: Could not convert SteelVal list to Vector of values"))
-    (u8-list->bytevector (%map-in-order (lambda (b) (%bytes-value "list->bytes" b)) lst))))
+(define (list->bytes lst)
+  (%check-list 'list->bytes lst)
+  (u8-list->bytevector (%map-in-order (lambda (b) (%bytes-value 'list->bytes b)) lst)))
 
-(define (make-bytes . arguments)
-  (%required "make-bytes" 1 arguments)
-  (%guard-count (car arguments))
-  (unless (%usize? (car arguments)) (%expected-number "make-bytes" (car arguments)))
-  (%chez-make-bytevector (car arguments)
-                         (if (pair? (cdr arguments)) (%bytes-value "make-bytes" (cadr arguments)) 0)))
+(define make-bytes
+  (case-lambda
+    [(n) (make-bytes n 0)]
+    [(n fill)
+     (%guard-count n)
+     (%chez-make-bytevector n (%bytes-value 'make-bytes fill))]))
 (define make-bytevector make-bytes)
 
 (define (%bytes->string who)
-  (lambda arguments
-    (%required who 1 arguments)
-    (%check-bytes who (car arguments))
-    (let ([b (%bytes-range who (car arguments) (cdr arguments))])
-      (guard (c [#t (%raise-conversion "bytevector contains malformed UTF-8")])
+  (lambda (b . range)
+    (%check-bytes who b)
+    (let ([b (%bytes-range who b range)])
+      (guard (c [#t (%raise-type who "~s is not valid UTF-8" b)])
         (%strict-utf8->string b)))))
 
 ;; UTF-8 decoding that refuses malformed input, as Rust's `String::from_utf8` does.
@@ -461,5 +347,5 @@
         text
         (raise 'malformed))))
 
-(define bytes->string/utf8 (%bytes->string "bytes->string/utf8"))
+(define bytes->string/utf8 (%bytes->string 'bytes->string/utf8))
 (define utf8->string bytes->string/utf8)

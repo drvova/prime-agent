@@ -28,8 +28,6 @@
 (define %chez-close-input-port close-input-port)
 (define %chez-close-output-port close-output-port)
 
-(%printer-extend! eof-object? (lambda (value mode recur) "(eof)"))
-
 (%printer-extend! %chez-port?
   (lambda (port mode recur)
     (cond
@@ -52,59 +50,58 @@
 (define %refused-ports (make-eq-hashtable))
 
 (define open-input-string
-  (%builtin got "open-input-string" (text)
+  (lambda (text)
     (%check-string "open-input-string" text)
     (let ([port (%chez-open-input-string text)])
-      (guard (refusal [(%steel-error? refusal) (hashtable-set! %refused-ports port refusal)])
+      (guard (refusal [(condition? refusal) (hashtable-set! %refused-ports port refusal)])
         (%guard-datum-text text 0))
       port)))
 
 (define open-output-string
-  (%builtin got "open-output-string" ()
+  (lambda ()
     (let ([port (%chez-open-output-string)])
       (hashtable-set! %string-outputs port #t)
       port)))
 
 (define get-output-string
-  (%builtin got "get-output-string" (port)
+  (lambda (port)
     (%check-port "get-output-string" port)
     (unless (hashtable-contains? %string-outputs port)
-      (%raise-type "get-output-string expects an output port created with open-output-string"))
+      (%raise-type 'get-output-string "~s is not a string output port" port))
     ;; Chez's extraction empties the port; Steel's leaves what it holds.
     (let ([text (%chez-get-output-string port)])
       (put-string port text)
       text)))
 
 (define open-input-bytevector
-  (%builtin got "open-input-bytevector" (b)
+  (lambda (b)
     (%check-bytes "open-input-bytevector" b)
     (let ([port (open-bytevector-input-port b)])
       (hashtable-set! %bytevector-inputs port #t)
       port)))
 
 (define open-output-bytevector
-  (%builtin got "open-output-bytevector" ()
+  (lambda ()
     (%chez-call-with-values open-bytevector-output-port
       (lambda (port extract)
         (hashtable-set! %bytevector-outputs port extract)
         port))))
 
 (define get-output-bytevector
-  (%builtin got "get-output-bytevector" (port)
+  (lambda (port)
     (%check-port "get-output-bytevector" port)
     (let ([extract (hashtable-ref %bytevector-outputs port #f)])
       (unless extract
-        (%raise-type
-          "get-output-bytevector expects an output port created with open-output-bytevector"))
+        (%raise-type 'get-output-bytevector "~s is not a bytevector output port" port))
       (let ([bytes (extract)])
         (put-bytevector port bytes)
         bytes))))
 
-(define input-port? (%builtin got "input-port?" (v) (and (%chez-port? v) (%chez-input-port? v))))
-(define output-port? (%builtin got "output-port?" (v) (and (%chez-port? v) (%chez-output-port? v))))
-(define port? (%builtin got "port?" (v) (%chez-port? v)))
+(define input-port? (lambda (v) (and (%chez-port? v) (%chez-input-port? v))))
+(define output-port? (lambda (v) (and (%chez-port? v) (%chez-output-port? v))))
+(define port? (lambda (v) (%chez-port? v)))
 
-(define eof-object (%builtin got "eof-object" () (%chez-eof-object)))
+(define eof-object (lambda () (%chez-eof-object)))
 
 ;; The input port of an optional port argument: the cell's (empty) input port when absent.
 (define (%input-of who rest)
@@ -117,8 +114,7 @@
   (cond
     [(null? rest) (current-output-port)]
     [(%chez-port? (car rest)) (car rest)]
-    [else (%raise-type (string-append who ": Cannot convert steel value: " (%written (car rest))
-                                      " to steel port"))]))
+    [else (%not-a who (car rest) "port")]))
 
 (define (%output-of who rest)
   (if (pair? rest)
@@ -133,7 +129,7 @@
 
 ;; ports.rs `read-line-from-port`: the line with its newline.
 (define read-line-from-port
-  (%builtin got "read-line-from-port" (port)
+  (lambda (port)
     (%check-port "read-line-from-port" port)
     (let ([line (get-line port)])
       (cond
@@ -191,29 +187,24 @@
 (define (write-char c . port) (put-char (%output-of "write-char" port) c))
 (define (write-string text . port) (put-string (%output-of "write-string" port) text))
 (define (newline . port)
-  (put-char (%raw-port "#%raw-write-char" port) #\newline))
+  (put-char (%raw-port 'newline port) #\newline))
 
 ;; `display` and `write`: a value, to the cell's port or the one given.
-(define (%case-lambda-arity count)
-  (%raise-generic (string-append " Arity mismatch in case lambda: attempted to call function "
-                                 "with arg length:  " (%count count) " expecting length:  2")))
 
 (define display
   (case-lambda
     [(value) (put-string (current-output-port) (%print value 'display))]
-    [(value port) (put-string (%raw-port "#%raw-display" (list port)) (%print value 'display))]
-    [arguments (%case-lambda-arity (length arguments))]))
+    [(value port) (put-string (%raw-port 'display (list port)) (%print value 'display))]))
 
 (define write
   (case-lambda
     [(value) (put-string (current-output-port) (%print value 'write))]
-    [(value port) (put-string (%raw-port "#%raw-write" (list port)) (%print value 'write))]
-    [arguments (%case-lambda-arity (length arguments))]))
+    [(value port) (put-string (%raw-port 'write (list port)) (%print value 'write))]))
 
 (define simple-display (lambda (value) (display value)))
 
 (define write-line!
-  (%builtin got "write-line!" (port value)
+  (lambda (port value)
     (%check-port "write-line!" port)
     (put-string port (%print value 'display))
     (put-char port #\newline)))
@@ -223,17 +214,17 @@
 (define %shared-ports '())
 
 (define (%closing who chez)
-  (%builtin got who (port)
+  (lambda (port)
     (%check-port who port)
     (when (memq port %shared-ports)
-      (%raise-generic (string-append who ": the cell's own output port stays open")))
+      (%raise-type who "~s is the cell's own output port, which stays open" port))
     (chez port)))
 
 (define close-port (%closing "close-port" %chez-close-port))
 (define close-input-port (%closing "close-input-port" %chez-close-input-port))
 (define close-output-port (%closing "close-output-port" %chez-close-output-port))
 (define flush-output-port
-  (%builtin got "flush-output-port" (port) (%check-port "flush-output-port" port) %void))
+  (lambda (port) (%check-port "flush-output-port" port) %void))
 
 (define (with-output-to-string thunk)
   (let ([port (%chez-open-output-string)])
@@ -257,12 +248,10 @@
 (define print
   (case-lambda
     [(value) (put-string (current-output-port) (%debug value))]
-    [(value port) (put-string (%raw-port "#%raw-write" (list port)) (%debug value))]
-    [arguments (%case-lambda-arity (length arguments))]))
+    [(value port) (put-string (%raw-port 'print (list port)) (%debug value))]))
 
 (define println
   (case-lambda
     [(value) (print value) (newline)]
-    [(value port) (print value port) (newline port)]
-    [arguments (%case-lambda-arity (length arguments))]))
+    [(value port) (print value port) (newline port)]))
 (define (simple-displayln value) (display value) (newline))

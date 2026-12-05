@@ -206,7 +206,7 @@ async fn a_cells_host_calls_show_on_its_result_and_end_turn_marks_it() {
         ),
         (
             None,
-            Some("#true".to_string()),
+            Some("#t".to_string()),
             Some(json!({"items": [{"id": "1", "text": "write the tests", "status": "pending"}]})),
             vec![json!({"text": "Which store?", "status": "no_user", "answer": ["sqlite"]})],
             vec![sent("am_1", Some(ReceiverRole::Child)), sent("am_2", None)],
@@ -252,6 +252,42 @@ async fn a_cell_has_one_id_and_the_next_cell_another() {
     assert_eq!(
         (once == again, once.len(), once == second.stdout),
         (true, 32, false)
+    );
+}
+
+/// A control form's answer, which a background cell's status is written
+/// from without the engine, is written as the kernel writes the same value.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_control_answer_is_written_as_the_kernel_writes_it() {
+    let kernel = SchemeKernelProvisioner::new(HostRequestHandlers::new(), "/")
+        .ensure(None, None)
+        .await
+        .unwrap();
+    let printed = run(
+        kernel.as_ref(),
+        r#"(list #t #f 7 1.5 1e21 1e-5 0.001 1e10 123456789.5 -0.0
+                 (string-append "q\"\\\n\t" (string (integer->char 1) (integer->char 127)
+                                                    (integer->char 233) (integer->char 133)))
+                 (list 1 "a"))"#,
+    )
+    .await;
+    let answer = json!([
+        true,
+        false,
+        7,
+        1.5,
+        1e21,
+        1e-5,
+        0.001,
+        1e10,
+        123_456_789.5,
+        -0.0,
+        "q\"\\\n\t\u{1}\u{7f}\u{e9}\u{85}",
+        [1, "a"]
+    ]);
+    assert_eq!(
+        printed.result,
+        Some(super::written(&answer, super::PrintMode::Write))
     );
 }
 
@@ -749,7 +785,7 @@ async fn a_stopped_cell_leaves_the_engine_whatever_it_was_waiting_in() {
         ),
         (
             ExecuteStatus::Aborted,
-            Some("(#true #<void> #true #true #true)".to_string()),
+            Some("(#t #<void> #t #t #t)".to_string()),
             None
         )
     );
@@ -860,7 +896,7 @@ fn a_thread_left_over_from_an_ended_lifetime_cannot_change_the_workspace() {
                 PATIENCE,
                 kernel.execute(
                     "(define (refusal thunk)
-               (with-handler (lambda (refused) (error-object-message refused)) (thunk)))
+               (with-handler (lambda (refused) (to-string refused)) (thunk)))
              (displayln \"ready\")
              ; The lifetime ends on another thread once this has printed: wait
              ; for it by reading, which the ended lifetime is refused too.
@@ -884,7 +920,10 @@ fn a_thread_left_over_from_an_ended_lifetime_cannot_change_the_workspace() {
         .expect("the cell returned")
         .unwrap();
     let refused = |function: &str| {
-        format!("{function}: session lifetime ending has ended: its remaining threads do not write")
+        format!(
+            "Exception in {function}: session lifetime ending has ended: its remaining threads \
+             do not write"
+        )
     };
     assert_eq!(
         (
@@ -1121,7 +1160,7 @@ async fn job_wait_until_times_out_with_a_result_that_says_so() {
         (result.status, result.result, result.stdout),
         (
             ExecuteStatus::Ok,
-            Some("(\"timed_out\" #false)".to_string()),
+            Some("(\"timed_out\" #f)".to_string()),
             "waiting up to 0.3 s for the flag file\nthe flag file: timed out after 0.3 s\n"
                 .to_string()
         )
@@ -1136,7 +1175,7 @@ async fn job_wait_until_refuses_a_handle_or_a_message_keyword() {
         .ensure(None, None)
         .await
         .unwrap();
-    let refusal = "Error: Generic: job-wait: until: waits on its own condition: it takes no handle, seconds, kind:, sender: or sender-role:; bound it with timeout-ms:";
+    let refusal = "Exception in job-wait: until: waits on its own condition: it takes no handle, seconds, kind:, sender: or sender-role:; bound it with timeout-ms:";
     let mut refused = Vec::new();
     for cell in [
         r#"(job-wait "cell-1" until: (lambda () #t))"#,

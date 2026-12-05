@@ -20,7 +20,7 @@
 (define (%kernel-reply reply-json)
   (let ([reply (string->jsexpr reply-json)])
     (if (hash-contains? reply 'error)
-        (%raise (string-append " " (hash-ref reply 'error)))
+        (%raise (hash-ref reply 'error))
         (%exact-integers (hash-ref reply 'value)))))
 
 ;; Send `payload` as the host request `type` and return its reply. The type
@@ -46,7 +46,7 @@
 (define (%integer who name value)
   (if (and (number? value) (integer? value))
       (exact value)
-      (error (string-append who ": " name " must be an integer"))))
+      (error who (string-append name " must be an integer"))))
 
 ;; The host selector of a family member: a name or id string, or a row that
 ;; carries one (a spawn handle, a subagent row, a collect result).
@@ -55,4 +55,4 @@
     [(string? target) (trim target)]
     [(and (hash? target) (hash-contains? target 'rlm_child_id)) (hash-ref target 'rlm_child_id)]
     [else
-     (error (string-append who ": the target must be a name, an id, a spawn handle, or a subagent row"))]))
+     (error who "the target must be a name, an id, a spawn handle, or a subagent row")]))

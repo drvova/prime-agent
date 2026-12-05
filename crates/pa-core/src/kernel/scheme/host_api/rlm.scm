@@ -8,9 +8,9 @@
 ;; `output-read`.
 (define/kw (better [task #f] cwd: [cwd #f] mode: [mode #f] status: [status #f])
   (cond
-    [(and status (or task cwd mode)) (error "better: status: takes no task, cwd: or mode:")]
+    [(and status (or task cwd mode)) (error 'better "status: takes no task, cwd: or mode:")]
     [status (%host-call "better.checks" (hash))]
-    [(not task) (error "better: pass the task to improve, or status: #t")]
+    [(not task) (error 'better "pass the task to improve, or status: #t")]
     [else
      (hash-ref (%host-call "better.run" (%options (hash 'task task 'mode (or mode "deepen")) 'cwd cwd))
                'rewrite)]))
@@ -39,15 +39,15 @@
                    timeout-ms: [timeout-ms #f])
   (cond
     [(and approaches (or name model thinking cwd root))
-     (error "rlm-spawn: approaches: names each child and gives it its own worktree, so it takes no name:, model:, thinking:, cwd: or root:")]
+     (error 'rlm-spawn "approaches: names each child and gives it its own worktree, so it takes no name:, model:, thinking:, cwd: or root:")]
     [approaches (%hypotheses-run prompt approaches check (or timeout-ms 1800000) check-brief)]
-    [(or check timeout-ms) (error "rlm-spawn: check: and timeout-ms: go with approaches:")]
+    [(or check timeout-ms) (error 'rlm-spawn "check: and timeout-ms: go with approaches:")]
     [else
      (let ([kwargs (%options (hash) 'name name 'model model 'thinking thinking 'cwd cwd)]
            [prompt (if check-brief (better prompt cwd: cwd mode: "brief") prompt)])
        (cond
          [root (%host-call "rlm.create_session" (hash 'prompt prompt 'kwargs kwargs))]
-         [(not (string? name)) (error "rlm-spawn: name: is required and must be a string")]
+         [(not (string? name)) (error 'rlm-spawn "name: is required and must be a string")]
          ;; The wire type stays "rlm.run": hosts of every version answer it.
          [else (%host-call "rlm.run" (hash 'prompt prompt 'kwargs kwargs))]))]))
 
@@ -81,7 +81,7 @@
                        'limit (%integer who "limit:" limit)
                        'roles (if (string? role) (list role) role))])
     (cond
-      [(and agent session) (error (string-append who ": pass agent: or session:, not both"))]
+      [(and agent session) (error who "pass agent: or session:, not both")]
       [session
        (%host-call "rlm.session.saved_messages"
                    (hash-insert request
@@ -111,7 +111,7 @@
         (hash-ref reply 'text)
         (let older ([end (hash-ref (%transcript "history-read" 0 0 "toolResult" #f #f) 'total)])
           (when (<= end 0)
-            (error (string-append "history-read: no tool result in this session has the id "
+            (error 'history-read (string-append "no tool result in this session has the id "
                                   tool-call-id)))
           (let* ([start (max 0 (- end 50))]
                  [found (filter (lambda (row)
@@ -139,14 +139,14 @@
                       search: [search #f])
   (cond
     [(and search (or start role agent session tool-call))
-     (error "history-read: search: takes only limit:; drop start:, role:, agent:, session: and tool-call:")]
+     (error 'history-read "search: takes only limit:; drop start:, role:, agent:, session: and tool-call:")]
     [search
      (hash-ref (%host-call "rlm.session.search"
                            (hash 'query search 'limit (%integer "history-read" "limit:" limit)))
                'hits)]
     [tool-call
      (if (or agent session)
-         (error "history-read: tool-call: reads this session's own transcript; drop agent: and session:")
+         (error 'history-read "tool-call: reads this session's own transcript; drop agent: and session:")
          (%history-tool-result tool-call))]
     [else
      (let* ([start (or start -10)]

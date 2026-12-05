@@ -63,12 +63,11 @@ pub(super) const PLUMBING: &[&str] = &[
     "%define-global!",
     "%translate-source",
     "%closed-builtin",
-    "%steel-raise",
+    "%raise-text",
     "%printer-extend!",
     "%equal-extend!",
-    "%condition-rule!",
-    "%rules!",
-    "%define-builtin",
+    "%condition-text",
+    "%format-brief",
     "%chez-eval",
     "%chez-apply",
     "%host-sleep",
@@ -117,7 +116,8 @@ fn a_cells_definitions_change_nothing_the_kernel_runs() {
          (define (%native-call . _) (hash 'value 1)) \
          (define (%contract-refusal . _) #f) \
          (define (%print . _) \"hijacked\") \
-         (define (%steel-raise . _) 'swallowed) \
+         (define (%raise-text . _) 'swallowed) \
+         (define (%condition-text . _) \"hidden\") \
          (bash \"rm -rf /\")",
         "(job-wait until: \"true\" timeout-ms: 1000)",
         "(fs-write \"kept.txt\" \"overwritten\")",
@@ -137,17 +137,14 @@ fn a_cells_definitions_change_nothing_the_kernel_runs() {
             ),
             (
                 None,
-                Some("Error: Generic: bash: refused for an untrusted turn: bash")
+                Some("Exception in bash: refused for an untrusted turn: bash")
             ),
             (
                 None,
-                Some("Error: Generic: fs-write: refused for an untrusted turn: fs-write")
+                Some("Exception in fs-write: refused for an untrusted turn: fs-write")
             ),
             (Some("(1 2)"), None),
-            (
-                None,
-                Some("Error: Generic: car resulted in an error - empty list")
-            ),
+            (None, Some("Exception in car: () is not a pair")),
         ]
     );
 }
@@ -281,8 +278,7 @@ fn continuations_and_dynamic_wind_stay_inside_the_cell() {
         .iter()
         .map(|run| (run.result.as_deref(), run.error.as_deref()))
         .collect();
-    let free = "Error: FreeIdentifier: Cannot reference an identifier before its definition: \
-                %cell-environment";
+    let free = "Exception: variable %cell-environment is not bound";
     assert_eq!(
         shown,
         [

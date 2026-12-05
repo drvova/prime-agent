@@ -399,7 +399,7 @@ async fn the_functions_drive_rizin_over_its_pipe() {
                 })),
                 Ok(json!("18446744073709551100")),
                 Ok(json!([{"a": 1}])),
-                Err("Error: Generic: rz-cmd: the reply is not JSON (does the command have a `j` form?): a\u{0}b".to_string()),
+                Err("Exception in rz-cmd: the reply is not JSON (does the command have a `j` form?): a\u{0}b".to_string()),
                 Ok(json!(false)),
                 Ok(json!([
                     opened(1, "/bin/app", false, true),
@@ -408,12 +408,12 @@ async fn the_functions_drive_rizin_over_its_pipe() {
                 Ok(opened(1, "/bin/app", false, true)),
                 Ok(json!(true)),
                 Ok(json!(false)),
-                Err("Error: Generic:  job-status: no rizin session 2 in this kernel".to_string()),
-                Err("Error: Generic: rz-cmd: no such session (closed, or from before a kernel restart): open one with rz-open".to_string()),
-                Err("Error: Generic: rz-cmd: a command is one line of at most 8192 bytes: join commands with `;`".to_string()),
-                Err("Error: Generic: rz-open: args needs debug: #t".to_string()),
-                Err("Error: Generic: rz-open: the target cannot be stdin: write the bytes to a file and open that".to_string()),
-                Err("Error: Generic: rz-cmd: timeout-ms must be a positive integer or #f".to_string()),
+                Err("Exception in job-status: no rizin session 2 in this kernel".to_string()),
+                Err("Exception in rz-cmd: no such session (closed, or from before a kernel restart): open one with rz-open".to_string()),
+                Err("Exception in rz-cmd: a command is one line of at most 8192 bytes: join commands with `;`".to_string()),
+                Err("Exception in rz-open: args needs debug: #t".to_string()),
+                Err("Exception in rz-open: the target cannot be stdin: write the bytes to a file and open that".to_string()),
+                Err("Exception in rz-cmd: timeout-ms must be a positive integer or #f".to_string()),
             ],
             [
                 "launch -q0 -e scr.color=0 -e scr.interactive=false -e scr.utf8=false -w -n -A -a arm -b 32 -B 4096 -e bin.cache=true /bin/app",
@@ -467,7 +467,7 @@ async fn the_rz_aliases_answer_as_their_replacements_and_tell_their_notices_once
             result.error.map(|error| error.evalue),
         ));
     }
-    let answered = |stdout: &str| (stdout.to_string(), Some("#true".to_string()), None);
+    let answered = |stdout: &str| (stdout.to_string(), Some("#t".to_string()), None);
     assert_eq!(
         printed,
         vec![
@@ -537,7 +537,7 @@ async fn a_long_reply_is_cut_around_a_spill_handle_and_never_held_whole() {
             Ok(json!([true, true, true, ["[out:"]])),
             Ok(json!([true, true, true, ["[out:", "[rizi"]])),
             Err(format!(
-                "Error: Generic: rz-cmd: the reply is over {HEAD_CAP} bytes: narrow the command"
+                "Exception in rz-cmd: the reply is over {HEAD_CAP} bytes: narrow the command"
             )),
         ]
     );
@@ -626,7 +626,7 @@ async fn a_command_ends_with_its_limit_or_its_cell_and_a_deaf_rizin_is_killed() 
         (
             vec![
                 Ok(json!(true)),
-                Err("Error: Generic: rz-cmd: no reply within 50 ms: the command was interrupted and the session is still usable. What it had written ends:\ninterrupted".to_string()),
+                Err("Exception in rz-cmd: no reply within 50 ms: the command was interrupted and the session is still usable. What it had written ends:\ninterrupted".to_string()),
             ],
             ExecuteStatus::Aborted,
             vec![
@@ -635,8 +635,8 @@ async fn a_command_ends_with_its_limit_or_its_cell_and_a_deaf_rizin_is_killed() 
             ],
             vec![
                 Ok(json!(true)),
-                Err(format!("Error: Generic: rz-cmd: the session is dead: {reason}")),
-                Err(format!("Error: Generic: rz-cmd: the session is dead: {reason}")),
+                Err(format!("Exception in rz-cmd: the session is dead: {reason}")),
+                Err(format!("Exception in rz-cmd: the session is dead: {reason}")),
                 Ok(second),
             ],
             ["hang", "interrupt", "hang", "interrupt"]
@@ -689,7 +689,7 @@ async fn a_command_whose_first_interrupt_is_lost_is_interrupted_again() {
         returned,
         vec![
             Ok(json!(true)),
-            Err("Error: Generic: rz-cmd: no reply within 50 ms: the command was interrupted and the session is still usable. What it had written ends:\ninterrupted".to_string()),
+            Err("Exception in rz-cmd: no reply within 50 ms: the command was interrupted and the session is still usable. What it had written ends:\ninterrupted".to_string()),
             Ok(json!("a\u{0}b\n")),
         ]
     );

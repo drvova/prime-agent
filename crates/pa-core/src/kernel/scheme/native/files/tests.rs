@@ -206,7 +206,7 @@ async fn a_symbol_is_found_in_the_session_index_and_the_query_is_counted() {
                          ref src/lib.rs:4 quux_marker();",
             })),
             Err(
-                "Error: Generic: fs-symbol: name must be one identifier, like \"SpillStore\" or \"load\""
+                "Exception in fs-symbol: name must be one identifier, like \"SpillStore\" or \"load\""
                     .to_string()
             ),
             vec![SymbolFact {
@@ -340,11 +340,11 @@ async fn a_unique_string_is_replaced_and_a_miss_says_where_it_diverges() {
                     shown.display()
                 ),
             })),
-            Err("Error: Generic: fs-edit: string not found in words.txt: old-str matches its first 3 of 4 characters \
+            Err("Exception in fs-edit: string not found in words.txt: old-str matches its first 3 of 4 characters \
                  and diverges at line 2, column 4:\n  file continues    \"A\\r\\ngamma\\r\\n\"\n  \
                  old-str continues \"x\""
                 .to_string()),
-            Err("Error: Generic: fs-edit: found 4 occurrences in words.txt (on lines 1, 3), need exactly 1 — widen \
+            Err("Exception in fs-edit: found 4 occurrences in words.txt (on lines 1, 3), need exactly 1 — widen \
                  the snippet to make it unique"
                 .to_string()),
             "alpha\r\nBETA\r\ngamma\r\n".to_string(),
@@ -507,13 +507,13 @@ async fn a_near_miss_edit_matches_by_the_first_normalization_that_finds_one_plac
                 "a = 2\nb = \"y\"\n".to_string(),
             ),
             (
-                Err("Error: Generic: fs-edit: found 2 occurrences in twice.txt (on lines 2, 4) ignoring \
+                Err("Exception in fs-edit: found 2 occurrences in twice.txt (on lines 2, 4) ignoring \
                      indentation (new-str re-indented to match), need exactly 1 — widen the snippet to make it unique"
                     .to_string()),
                 "if a:\n    go()\nif b:\n    go()\n".to_string(),
             ),
             (
-                Err("Error: Generic: fs-edit: old-str carries fs-read anchor prefixes (`LINE:abc|`), which are \
+                Err("Exception in fs-edit: old-str carries fs-read anchor prefixes (`LINE:abc|`), which are \
                      not in anchored.txt: drop them and pass the file's text alone, or edit those lines with \
                      fs-edit and their anchors"
                     .to_string()),
@@ -554,7 +554,7 @@ async fn a_miss_shows_the_closest_lines_or_that_the_edit_looks_applied() {
             std::fs::read_to_string(dir.path().join("f.rs")).unwrap(),
         ),
         (
-            Err("Error: Generic: fs-edit: string not found in total.rs: old-str matches its first 27 of 84 characters \
+            Err("Exception in fs-edit: string not found in total.rs: old-str matches its first 27 of 84 characters \
                  and diverges at line 4, column 28:\n  file continues    \"count;\\n    let tax = subtotal / 10;\\n    subtotal + tax\\n}\\n\"\n  \
                  old-str continues \"quantity;\\n    let tax = subtotal / 10;\\n    subtotal + tax\"\n\
                  closest lines in the file (lines 3-7; the numbers are not part of the file):\n  \
@@ -567,7 +567,7 @@ async fn a_miss_shows_the_closest_lines_or_that_the_edit_looks_applied() {
                  file    \"    let subtotal = price * count;\"\n  \
                  old-str \"    let subtotal = price * quantity;\""
                 .to_string()),
-            Err("Error: Generic: fs-edit: string not found in f.rs, but new-str is, once, at line 2: this edit looks \
+            Err("Exception in fs-edit: string not found in f.rs, but new-str is, once, at line 2: this edit looks \
                  already applied; read the file before editing it again"
                 .to_string()),
             total.to_string(),
@@ -798,11 +798,11 @@ async fn a_generated_file_is_refused_unless_forced() {
         ),
         (
             vec![
-                Err("Error: Generic: fs-edit: kinds.go is a generated file (its header says \"DO NOT EDIT\"), \
+                Err("Exception in fs-edit: kinds.go is a generated file (its header says \"DO NOT EDIT\"), \
                      so a hand edit is lost the next time it is generated: change what it is generated from \
                      and run its generator, or pass force: #t to fs-edit to change it anyway; nothing was written"
                     .to_string()),
-                Err("Error: Generic: fs-write: Cargo.lock is a lockfile (Cargo.lock), so a hand edit is lost the \
+                Err("Exception in fs-write: Cargo.lock is a lockfile (Cargo.lock), so a hand edit is lost the \
                      next time it is generated: change its manifest and let the package manager regenerate it, \
                      or pass force: #t to fs-write to change it anyway; nothing was written"
                     .to_string()),
@@ -1023,7 +1023,7 @@ async fn fs_write_creates_and_replaces_files_through_the_session_handler() {
             [
                 Ok(json!(["deep/er/new.txt", true, 2])),
                 Ok(json!("unchanged")),
-                Err("Error: Generic: fs-write: deep is a directory".to_string()),
+                Err("Exception in fs-write: deep is a directory".to_string()),
             ],
             "alpha\nbeta\n".to_string(),
             "three\n".to_string(),
@@ -1188,12 +1188,12 @@ async fn fs_write_and_fs_edit_show_their_change_on_the_card_as_edit_does() {
     assert_eq!(
         cards,
         vec![
-            (shown("#false"), false, vec![diff("", "a\nb\n", 1)]),
-            (shown("#false"), false, vec![diff("a\nb\n", "a\nc\n", 1)]),
-            (shown("#false"), false, vec![diff("a\nc\n", "a\nc\n", 1)]),
-            (shown("#false"), false, vec![diff("a\nc\n", "A\nc\nd\n", 1)]),
+            (shown("#f"), false, vec![diff("", "a\nb\n", 1)]),
+            (shown("#f"), false, vec![diff("a\nb\n", "a\nc\n", 1)]),
+            (shown("#f"), false, vec![diff("a\nc\n", "a\nc\n", 1)]),
+            (shown("#f"), false, vec![diff("a\nc\n", "A\nc\nd\n", 1)]),
             (None, true, vec![]),
-            (shown("#false"), false, vec![]),
+            (shown("#f"), false, vec![]),
             (None, true, vec![]),
             (shown("2"), false, vec![diff("c", "C", 2)]),
         ]

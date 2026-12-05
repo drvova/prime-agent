@@ -161,10 +161,7 @@ impl ChezSession {
         ] {
             // A Rust string literal of these ASCII constants reads as the
             // same Scheme string.
-            let _ = writeln!(
-                platform,
-                "(define {name} (%builtin got {name:?} () {value:?}))"
-            );
+            let _ = writeln!(platform, "(define ({name}) {value:?})");
         }
         let (builtins, names_file) = PRELUDE.split_at(PRELUDE.len() - 1);
         let files = builtins
@@ -252,7 +249,7 @@ impl ChezSession {
         let translated = match translate::translate(source, dialect) {
             Ok(translated) => translated,
             Err(Untranslatable::Read(error)) => {
-                return Ok(refused(format!("Error: Parse: {error}")))
+                return Ok(refused(translate::read_refusal(&error)))
             }
             Err(Untranslatable::Refused(error)) => return Ok(refused(error)),
             Err(Untranslatable::TooDeep) => return Err(Untranslatable::TooDeep),

@@ -1,9 +1,10 @@
 //! The in-process Scheme kernel: one embedded Chez Scheme engine per
 //! session (`pa-chez`, through the front end in [`chez`]), living in this
 //! process instead of a child interpreter. Cells speak Steel's dialect:
-//! Steel's reader, keywords, printer and error texts, which the front end
-//! and its compatibility prelude reproduce (the golden corpus in `golden/`
-//! records what the kernel answers).
+//! Steel's reader and keywords, which the front end and its compatibility
+//! prelude reproduce; values print as Chez's `write` writes them and errors
+//! are Chez's conditions (the golden corpus in `golden/` records what the
+//! kernel answers).
 //!
 //! Building an engine (a sandbox with the prelude and the kernel's own
 //! Scheme) takes about half a second, so the process keeps spare engines
@@ -79,14 +80,14 @@ pub(crate) use native::JobObject;
 
 /// The Scheme side of the host bridge, defined in every session engine after
 /// its `%host-request-json` primitive is registered.
-const HOST_BRIDGE: &str = r#"
+const HOST_BRIDGE: &str = r"
 (define (%host-request type payload)
   (let ([reply (string->jsexpr (%host-request-json type (value->jsexpr-string payload)))])
     (if (hash-contains? reply 'error)
-        ;; A refusal's text as it is, with the leading space `error` gave it.
-        (%raise (string-append " " (hash-ref reply 'error)))
+        ;; A refusal's text, raised with its leading word as the who.
+        (%raise (hash-ref reply 'error))
         (hash-ref reply 'value))))
-"#;
+";
 
 /// `(session-info [section] refresh:)`, defined once the host API and the
 /// skill loader are: what this session runs with, as one hash or one of its
@@ -160,19 +161,19 @@ const SESSION_INFO: &str = r#"
                         'name)]
              [(equal? name "reload") (%host-call "rlm.reload" (hash))]
              [else
-              (error (string-append "session-info: unknown section " (to-string name)
+              (error 'session-info (string-append "unknown section " (to-string name)
                                     "; expected one of id, cwd, artifact-dir, model, settings,"
                                     " usage, skills-unavailable, cell, models, effort, step-budget,"
                                     " name, reload"))]))])
     (cond
       [(and (equal? section "name") (not value))
-       (error "session-info: the name section takes the new name")]
+       (error 'session-info "the name section takes the new name")]
       [(and value (not (member section (list "effort" "step-budget" "name"))))
-       (error "session-info: only the effort, step-budget and name sections take a value")]
+       (error 'session-info "only the effort, step-budget and name sections take a value")]
       [(and session-id (not (equal? section "name")))
-       (error "session-info: session-id: says whom the name section renames")]
+       (error 'session-info "session-id: says whom the name section renames")]
       [(and (or query limit) (not (equal? section "models")))
-       (error "session-info: query: and limit: read the \"models\" section")]
+       (error 'session-info "query: and limit: read the \"models\" section")]
       [section (part section)]
       [else
        (foldl (lambda (name info) (hash-insert info (string->symbol name) (part name)))

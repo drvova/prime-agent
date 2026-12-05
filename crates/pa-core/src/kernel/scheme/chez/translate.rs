@@ -66,7 +66,7 @@ pub(crate) enum Untranslatable {
     /// Steel's reader refuses the source.
     Read(ReadError),
     /// Steel's compiler refuses the cell before running it: the error it
-    /// raises, as Steel renders it.
+    /// raises, as Chez's REPL renders an error (`Exception in who: ...`).
     Refused(String),
     /// The source nests deeper than the kernel compiles
     /// ([`SOURCE_DEPTH`]).
@@ -126,6 +126,11 @@ pub(crate) enum Dialect {
     Cell,
 }
 
+/// A source Steel's reader refuses, as its cell's error shows it.
+pub(super) fn read_refusal(error: &ReadError) -> String {
+    format!("Exception in read: {error}")
+}
+
 /// Reads `source` as Steel does and writes each top-level form as Chez text.
 ///
 /// # Errors
@@ -158,7 +163,7 @@ pub(crate) fn translate(source: &str, dialect: Dialect) -> Result<Translated, Un
             // Steel's compiler resolves a module before the cell runs; no
             // module of Steel's exists on Chez.
             return Err(Untranslatable::Refused(format!(
-                "Error: Generic: Unable to find builtin module: {module:?}"
+                "Exception: Unable to find builtin module: {module:?}"
             )));
         }
         writer.datum(form, Mode::Code, 0)?;
@@ -249,7 +254,7 @@ impl Writer {
                 if mode == Mode::Code && self.templates == 0 =>
             {
                 return Err(Untranslatable::Refused(
-                    "Error: UnexpectedToken: ...".to_string(),
+                    "Exception: misplaced aux keyword ...".to_string(),
                 ));
             }
             DatumKind::Syntax(word) => write_symbol(word.name(), &mut self.out),
@@ -460,7 +465,7 @@ impl Writer {
     fn define_kw(&mut self, items: &[Datum], depth: usize) -> Result<(), Untranslatable> {
         let bad = || {
             Untranslatable::Refused(
-                "Error: BadSyntax: define/kw: expected (define/kw (name parameter ...) body ...)"
+                "Exception in define/kw: expected (define/kw (name parameter ...) body ...)"
                     .to_string(),
             )
         };
@@ -592,7 +597,8 @@ fn parameter_list(parameters: &Datum) -> (Vec<&Datum>, Option<&Datum>) {
 /// default on, a keyword is followed by its name or `[name default]`, a
 /// default is `[name default]`, and no plain parameter follows a default.
 fn check_parameters(items: &[&Datum]) -> Result<(), Untranslatable> {
-    let bad = |message: &str| Untranslatable::Refused(format!("Error: BadSyntax: {message}"));
+    let bad =
+        |message: &str| Untranslatable::Refused(format!("Exception: invalid syntax: {message}"));
     let plain = items
         .iter()
         .take_while(|item| !matches!(item.kind, DatumKind::Keyword(_) | DatumKind::List { .. }))

@@ -38,7 +38,7 @@
 ;; the checks run leaves the worktrees in place.
 (define (%hypotheses-run task approaches check timeout-ms better)
   (unless (or (string? check) (function? check))
-    (error "rlm-spawn: approaches: needs check:, a shell command string or a procedure taking the checkout path"))
+    (error 'rlm-spawn "approaches: needs check:, a shell command string or a procedure taking the checkout path"))
   (let ([request (hash 'task task
                        'approaches approaches
                        'timeout_ms (%integer "rlm-spawn" "timeout-ms:" timeout-ms)

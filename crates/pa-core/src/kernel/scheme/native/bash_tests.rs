@@ -242,9 +242,9 @@ async fn a_background_job_is_tailed_polled_waited_and_listed(shell) {
     assert_eq!(
         (begun.as_str(), running.as_str(), ended.as_str()),
         (
-            "(#true #false #false)",
-            "(\"first\\n\" #false #true (\"running\"))",
-            "(0 \"first\\ngot go\\n\" #false 0 \"got go\" ((\"finished\" 0)))",
+            "(#t #f #f)",
+            "(\"first\\n\" #f #t (\"running\"))",
+            "(0 \"first\\ngot go\\n\" #f 0 \"got go\" ((\"finished\" 0)))",
         )
     );
 }
@@ -338,9 +338,9 @@ async fn a_background_job_started_by_keyword_is_tailed_polled_waited_and_listed(
     assert_eq!(
         (begun.as_str(), running.as_str(), ended.as_str()),
         (
-            "(#true #false #false)",
-            "(\"first\\n\" #false #true (\"running\"))",
-            "(0 \"first\\ngot go\\n\" #false 0 \"got go\" ((\"finished\" 0)))",
+            "(#t #f #f)",
+            "(\"first\\n\" #f #t (\"running\"))",
+            "(0 \"first\\ngot go\\n\" #f 0 \"got go\" ((\"finished\" 0)))",
         )
     );
 }
@@ -373,7 +373,7 @@ async fn killing_a_job_ends_every_process_of_its_group(shell) {
             exited(shell.parse().unwrap()).await,
             exited(child.trim().parse().unwrap()).await,
         ),
-        ("(#true 143 #false)", true, true)
+        ("(#t 143 #f)", true, true)
     );
 }
 }
@@ -420,7 +420,7 @@ async fn a_command_that_outlives_its_window_runs_on_and_is_announced_when_it_end
             received.try_recv().ok(),
         ),
         (
-            format!("(\"quick\\n\" #true #false #true {pid})"),
+            format!("(\"quick\\n\" #t #f #t {pid})"),
             (
                 "bash.completed".to_string(),
                 json!({
@@ -431,7 +431,7 @@ async fn a_command_that_outlives_its_window_runs_on_and_is_announced_when_it_end
                     "outputTruncated": false,
                 })
             ),
-            "(#false 4 \"begun\\ngot go\\n\")",
+            "(#f 4 \"begun\\ngot go\\n\")",
             (
                 "bash.consumed".to_string(),
                 json!({ "pid": pid, "command": command })
@@ -465,7 +465,7 @@ async fn a_command_returns_at_its_own_end_while_what_it_started_runs_on(shell) {
             killed.as_str(),
             exited(left.trim().parse().unwrap()).await,
         ),
-        ("(\"x\\n\" 0 #true)", true, "#true", true)
+        ("(\"x\\n\" 0 #t)", true, "#t", true)
     );
 }
 }
@@ -663,8 +663,8 @@ async fn an_unchanged_read_only_command_is_answered_from_the_cache(shell) {
             received.try_recv().ok()
         ),
         (
-            "((\"one\\n\" #false) (\"one\\n\" #true) (\"one\\n\" #false) (\"one\\n\" #false))",
-            "(\"three\\n\" #false)",
+            "((\"one\\n\" #f) (\"one\\n\" #t) (\"one\\n\" #f) (\"one\\n\" #f))",
+            "(\"three\\n\" #f)",
             vec![false, false, true],
             None,
         )
@@ -775,7 +775,7 @@ async fn a_waited_test_run_returns_and_prints_its_summary_with_handles(shell) {
             request["failures"].as_array().map(Vec::len),
         ),
         (
-            Some("(101 \"cargo\" 2 \"out:00000000ff\" (\"out:00000000a1\" \"out:00000000a2\") #false)"),
+            Some("(101 \"cargo\" 2 \"out:00000000ff\" (\"out:00000000a1\" \"out:00000000a2\") #f)"),
             "[tests: cargo · 1 passed · 2 failed · 1 skipped · output out:00000000ff]\n\
              FAILED tests::panics_with_message · src/lib.rs:26:26 · out:00000000a1\n    \
              index three is present\n\
@@ -822,7 +822,7 @@ async fn a_large_output_is_spilled_under_the_handle_its_result_names(shell) {
             tokio::time::timeout(STEP, store.lookup(id)).await.unwrap(),
         ),
         (
-            format!("(#false #false \"out:{id}\")").as_str(),
+            format!("(#f #f \"out:{id}\")").as_str(),
             SpillLookup::Stored(StoredSpill {
                 total_chars: whole.len(),
                 lines: 3000,
@@ -862,7 +862,7 @@ async fn a_command_over_the_job_limit_is_queued_until_a_slot_frees(shell) {
     assert_eq!(
         (queued.as_str(), freed.as_str()),
         (
-            "(#false #true #true \"third\\n\" \"queued\")",
+            "(#f #t #t \"third\\n\" \"queued\")",
             "\"second\\n\""
         )
     );
@@ -912,7 +912,7 @@ async fn a_cells_commands_waits_and_failures_show_on_its_result(shell) {
             ),
         ),
         (
-            Some("#true"),
+            Some("#t"),
             Some(KernelBashCommands {
                 first: "echo one\necho two".to_string(),
                 count: 3,
@@ -1007,13 +1007,13 @@ async fn a_persistent_shell_outlives_its_kernel_and_is_reattached_by_the_next() 
             std::fs::read_dir(&home).unwrap().count(),
         ),
         (
-            format!("(#true {pid})"),
+            format!("(#t {pid})"),
             (
                 &json!(pid),
                 &json!("session-a"),
                 &json!("echo lasting; read -r line < gate; echo \"got $line\"")
             ),
-            format!("(({pid} #true))"),
+            format!("(({pid} #t))"),
             "(0 \"lasting\\ngot go\\n\")",
             0,
         )
@@ -1089,7 +1089,7 @@ async fn cancelling_a_background_cell_kills_its_command_and_keeps_its_jobs(shell
     .await;
     assert_eq!(
         (gone, after.result.as_deref()),
-        (vec![true, true], Some("(\"interrupted\" #true #true)"))
+        (vec![true, true], Some("(\"interrupted\" #t #t)"))
     );
 }
 }
@@ -1468,7 +1468,7 @@ async fn a_background_command_that_goes_quiet_is_reported_on_a_backoff(shell) {
             ("bash.quiet".to_string(), json!({ "jobs": [loud], "step": 2 })),
             crate::tools::kernel_cell::ExecuteStatus::Aborted,
             true,
-            "#true",
+            "#t",
             (
                 "bash.completed".to_string(),
                 json!({

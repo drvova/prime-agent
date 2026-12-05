@@ -82,7 +82,7 @@ async fn classic_relations_answer_as_minikanren_does() {
         (
             vec![
                 Ok("((() (1 2 3)) ((1) (2 3)) ((1 2) (3)) ((1 2 3) ()))".to_string()),
-                Ok("((a . _.0) (_.0 . (a . _.1)) (_.0 . (_.1 . (a . _.2))))".to_string()),
+                Ok("((a . _.0) (_.0 a . _.1) (_.0 _.1 a . _.2))".to_string()),
                 Ok("((_.0 _.1 c))".to_string()),
                 Ok("(1 3)".to_string()),
                 Ok("((_.0 (=/= ((_.0 1)))))".to_string()),

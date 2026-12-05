@@ -1056,7 +1056,7 @@ pub(super) mod tests {
                     "ok": false,
                 }),
                 "one\nTWO-parent\nthree\n".to_string(),
-                Err("Error: Generic:  job-cancel: worktree 'lane-b' has changes that were not merged; merge it first or pass force: #t".to_string()),
+                Err("Exception in job-cancel: worktree 'lane-b' has changes that were not merged; merge it first or pass force: #t".to_string()),
                 json!({
                     "status": "branch",
                     "files": ["notes.txt"],
@@ -1067,7 +1067,7 @@ pub(super) mod tests {
                 "one\nTWO-child\nthree".to_string(),
                 "2".to_string(),
                 Ok(json!(true)),
-                Err("Error: Generic:  job-status: no worktree named 'lane-b' in this session".to_string()),
+                Err("Exception in job-status: no worktree named 'lane-b' in this session".to_string()),
             )
         );
     }
@@ -1112,20 +1112,20 @@ pub(super) mod tests {
         assert_eq!(
             printed,
             vec![
-                (String::new(), Some("#true".to_string())),
+                (String::new(), Some("#t".to_string())),
                 (
                     notice("worktree-list", r#"(job-list kind: "worktree")"#),
-                    Some("#true".to_string())
+                    Some("#t".to_string())
                 ),
-                (String::new(), Some("#true".to_string())),
+                (String::new(), Some("#t".to_string())),
                 (
                     notice("worktree-diff", "(job-status worktree diff: #t)"),
-                    Some("#true".to_string())
+                    Some("#t".to_string())
                 ),
-                (String::new(), Some("#true".to_string())),
+                (String::new(), Some("#t".to_string())),
                 (
                     notice("worktree-remove", "(job-cancel worktree force:)"),
-                    Some("#true".to_string())
+                    Some("#t".to_string())
                 ),
                 (String::new(), Some("()".to_string())),
             ]
