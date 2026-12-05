@@ -13,15 +13,15 @@ fn front_end(source: &str, dialect: Dialect) -> Result<Vec<String>, String> {
     let mut session = ChezSession::new(&activation).unwrap();
     let mut program = String::from(
         "(guard (c [#t (string->utf8 (string-append \"E\" (%condition-text c)))]) \
-           (let*-values ([(datums mark) (%read-source ",
+           (let*-values ([(datums) (%read-source ",
     );
     write_text(source, &mut program);
     program.push_str(match dialect {
         Dialect::Kernel => {
-            ")] [(forms references defines macros contracts) (%cell-front-end datums mark #t)])"
+            ")] [(forms references defines macros contracts) (%cell-front-end datums #t)])"
         }
         Dialect::Cell => {
-            ")] [(forms references defines macros contracts) (%cell-front-end datums mark #f)])"
+            ")] [(forms references defines macros contracts) (%cell-front-end datums #f)])"
         }
     });
     program.push_str(
@@ -58,14 +58,13 @@ fn front_end(source: &str, dialect: Dialect) -> Result<Vec<String>, String> {
 fn a_cell_is_read_as_chez_reads_it() {
     assert_eq!(
         front_end(
-            "(f 1 k: 3) '(a k: #:k \"q\\\"\\n\" #\\λ #\\space 1/2 -0.5 #t) \
+            "(f 1 k: 3) '(a k: \"q\\\"\\n\" #\\λ #\\space 1/2 -0.5 #t) \
              `(a ,b ,@c) #(1 x) #vu8(1 2) '|odd sym| (1+ 2) [list +1 -] '(x ...)",
             Dialect::Cell
         ),
         Ok(vec![
-            "(%semantics-notice (quote keyword) \"#:k\")".to_string(),
             "(f 1 (quote \\x23;:k) 3)".to_string(),
-            "(quote (a k: \\x23;:k \"q\\\"\\n\" #\\λ #\\space 1/2 -0.5 #t))".to_string(),
+            "(quote (a k: \"q\\\"\\n\" #\\λ #\\space 1/2 -0.5 #t))".to_string(),
             "(quasiquote (a (unquote b) (unquote-splicing c)))".to_string(),
             "(quote #(1 x))".to_string(),
             "(quote #vu8(1 2))".to_string(),
@@ -85,32 +84,30 @@ fn a_cell_is_read_as_chez_reads_it() {
     );
 }
 
-/// Keyword and optional parameters are handed to `%lambda/kw` (a keyword
-/// as its symbol, a default as code), which lowers them as Steel's expander
-/// did, with a notice ahead of a cell that declares such parameters; a
-/// kernel source's `define/kw` is the macro's own; `set!` is Chez's; a
-/// `...` outside a macro is refused before anything runs.
+/// In a kernel or skill source, keyword and optional parameters are handed
+/// to `%lambda/kw` (a keyword as its symbol, a default as code), which
+/// lowers them as Steel's expander did, and a `define/kw` is the macro's own;
+/// in a cell they stay in the parameter list, a keyword quoted, for Chez to
+/// refuse. `set!` is Chez's; a `...` outside a macro is refused before
+/// anything runs.
 #[test]
-fn keyword_parameters_are_lowered_as_steel_lowered_them() {
+fn keyword_parameters_are_lowered_in_kernel_sources_only() {
+    let source = "(define (f x k: [k (+ 1 1)] [y 1]) (list x k y)) (lambda (z: z) z) \
+                  (set! x 1) (define (g . rest) rest)";
     assert_eq!(
         (
+            front_end(source, Dialect::Kernel).map(|lines| lines[..4].to_vec()),
+            front_end(source, Dialect::Cell).map(|lines| lines[..2].to_vec()),
             front_end(
-                "(define (f x k: [k (+ 1 1)] [y 1]) (list x k y)) \
-                 (lambda (z: z) z) (set! x 1) (define (g . rest) rest)",
-                Dialect::Cell
-            )
-            .map(|lines| lines[..5].to_vec()),
-            front_end(
-                "(define/kw (fs-read path [legacy-options #f] start: [start void] . more) more)",
+                "(define/kw (fs-read path start: [start (void)] . more) more)",
                 Dialect::Kernel
             )
             .map(|lines| lines[..1].to_vec()),
             front_end("(list x ...)", Dialect::Cell),
-            front_end("(lambda (a k:) a)", Dialect::Cell),
+            front_end("(lambda (a k:) a)", Dialect::Kernel),
         ),
         (
             Ok(vec![
-                "(%semantics-notice (quote parameters) #f)".to_string(),
                 "(define f (%lambda/kw \"f\" (x \\x23;:k (k (+ 1 1)) (y 1)) (list x k y)))"
                     .to_string(),
                 "(%lambda/kw \"anonymous function\" (\\x23;:z z) z)".to_string(),
@@ -118,9 +115,12 @@ fn keyword_parameters_are_lowered_as_steel_lowered_them() {
                 "(define g (lambda rest rest))".to_string(),
             ]),
             Ok(vec![
-                "(define/kw (fs-read path (legacy-options #f) \\x23;:start (start void) . more) \
-                 more)"
-                    .to_string()
+                "(define f (lambda (x (quote \\x23;:k) (k (+ 1 1)) (y 1)) (list x k y)))"
+                    .to_string(),
+                "(lambda ((quote \\x23;:z) z) z)".to_string(),
+            ]),
+            Ok(vec![
+                "(define/kw (fs-read path \\x23;:start (start (void)) . more) more)".to_string()
             ]),
             Err("Exception: misplaced aux keyword ...".to_string()),
             Err("Exception: invalid syntax: keyword arg missing variable name: k:".to_string()),
@@ -135,7 +135,7 @@ fn keyword_parameters_are_lowered_as_steel_lowered_them() {
 fn a_cells_free_references_are_read_with_the_heads_around_them() {
     let lines = front_end(
         "(define (f a k: [k dflt]) (g a k b)) (let loop ([x 1]) (loop x)) '(q r) `(,u v) \
-         (struct pt (x)) (pt-x (my-macro z)) (define-syntax my-macro (syntax-rules () [(_ e) e]))",
+         (define-record-type pt (fields x)) (pt-x (my-macro z)) (define-syntax my-macro (syntax-rules () [(_ e) e]))",
         Dialect::Cell,
     )
     .unwrap();
@@ -147,7 +147,7 @@ fn a_cells_free_references_are_read_with_the_heads_around_them() {
             "(g)",
             "(u)",
             "(z pt-x my-macro)",
-            "(f pt pt? pt-x)",
+            "(f pt make-pt pt? pt-x)",
             "(my-macro)",
         ]
     );
@@ -290,7 +290,7 @@ fn values_print_as_chez_writes_them() {
 }
 
 /// Errors render as Chez's REPL renders them (`display-condition`):
-/// `error`'s who, message and irritants (its R7RS form with its notice), the
+/// `error`'s who, message and irritants (an R7RS-style call as Chez answers it), the
 /// condition `guard` hands over and its message, Chez's own
 /// conditions, a free identifier anywhere in the cell before anything runs,
 /// and the errors the front end raises. In the kernel's own
@@ -301,14 +301,13 @@ fn errors_render_as_chez_renders_them() {
         kernel_environment_runs(&[
             r#"(error "why" 42 "s" (list 1 "t"))"#,
             r#"(error 'who "msg" 1)"#,
-            r#"(guard (e [#t (list (%error-object-message e) (%to-string e) (condition? e))]) (error 'f "boom ~s" 1))"#,
+            r#"(guard (e [#t (list (%condition-message-text e) (%to-string e) (condition? e))]) (error 'f "boom ~s" 1))"#,
             "(guard (e [#t (%to-string e)]) (car 1 2))",
             r#"(%displayln "before") (+ 1 "x") (%displayln "after")"#,
             r#"(%displayln "never") (define (later) (also-undefined)) 1"#,
             "(raise 'oops)",
             "((lambda (a) a))",
             "(5)",
-            "(%error-object-message 5)",
             "(vector-ref (vector 1 2) 9)",
             r#"(substring "hello" 3 10)"#,
             "(/ 1 0)",
@@ -319,9 +318,10 @@ fn errors_render_as_chez_renders_them() {
         [
             cell(
                 None,
-                "(error message irritant ...) is deprecated and goes away in the next release: \
-                 use (error 'who \"message\" irritant ...)\n",
-                Some(r#"Exception: why with irritants (42 "s" (1 "t"))"#)
+                "",
+                Some(
+                    r#"Exception in error: invalid message argument 42 (who = "why", irritants = ("s" (1 "t")))"#
+                )
             ),
             cell(None, "", Some("Exception in who: msg with irritant 1")),
             cell(
@@ -362,11 +362,6 @@ fn errors_render_as_chez_renders_them() {
             cell(
                 None,
                 "",
-                Some("Exception in error-object-message: 5 is not a condition with a message")
-            ),
-            cell(
-                None,
-                "",
                 Some("Exception in vector-ref: 9 is not a valid index for #(1 2)")
             ),
             cell(
@@ -388,13 +383,41 @@ fn errors_render_as_chez_renders_them() {
     );
 }
 
-/// Definitions: a cell's keyword and optional parameters (with their
-/// notice), the deprecated `struct` (a record type), Chez's `define-values` over multiple values,
-/// `set!` returning no value, `(void)`, and no curried `define`.
+/// Definitions: a cell's own `define` and `lambda` take R6RS's parameters
+/// only, so Chez refuses a keyword or a default there; Chez's
+/// `define-values` over multiple values, `set!` returning no value, `(void)`
+/// and `void` the procedure, a quoted keyword being a symbol, and no curried
+/// `define`.
 #[test]
 fn definitions_and_values_follow_chez() {
     assert_eq!(
         session_runs(&[
+            r#"(define (greet name greeting: [greeting "hi"]) greeting)"#,
+            "((lambda (a [b 1]) b) 4)",
+            "(define-values (q r) (values 1 2)) (list q r (values 3) (call-with-values (lambda () (values 1 2)) +))",
+            "(define x 5) (set! x 6)",
+            "(list x (void) (eq? (void) (void)) (procedure? void))",
+            "(list 'start: (eq? 'start: start:))",
+            "(define ((curried a) b) (list a b))",
+        ]),
+        [
+            cell(None, "", Some("Exception: invalid parameter list in")),
+            cell(None, "", Some("Exception: invalid parameter list in")),
+            cell(Some("(1 2 3 3)"), "", None),
+            cell(None, "", None),
+            cell(Some("(6 #<void> #t #t)"), "", None),
+            cell(Some("(start: #f)"), "", None),
+            cell(None, "", Some("Exception: invalid syntax")),
+        ]
+    );
+}
+
+/// A kernel source's (or a skill's) `define` and `lambda` take keyword and
+/// optional parameters, bound as Steel bound them.
+#[test]
+fn a_kernel_sources_keyword_and_optional_parameters_bind_as_steel_bound_them() {
+    assert_eq!(
+        kernel_environment_runs(&[
             r#"(define (greet name greeting: [greeting "hi"] punct: punct) (string-append greeting " " name punct))"#,
             r#"(list (greet "bo" punct: "!") (greet "bo" punct: "." greeting: "yo" ))"#,
             r#"(greet "bo" nope: 1 greeting: "yo")"#,
@@ -402,21 +425,9 @@ fn definitions_and_values_follow_chez() {
             "(define (opt a [b 10] [c 20]) (list a b c)) (list (opt 1) (opt 1 2) (opt 1 'sym) (opt 1 2 3))",
             "((lambda (z: [z 1]) z) 4)",
             "(define (rest-kw a k: [k 1] . more) (list a k more)) (list (rest-kw 1) (rest-kw 1 k: 5 6 7))",
-            "(struct point (x y)) (define p (point 1 2)) (list p (point-x p) (point? p) (point? 3) point)",
-            "(point-y 5)",
-            "(struct cell (v) mutable: transparent:) (define c (cell 1)) (set-cell-v! c 2) (list c (cell-v c))",
-            "(define-values (q r) (values 1 2)) (list q r (values 3) (call-with-values (lambda () (values 1 2)) +))",
-            "(define x 5) (set! x 6)",
-            "(list x (void) (eq? (void) (void)))",
-            "(define ((curried a) b) (list a b))",
         ]),
         [
-            cell(
-                None,
-                "optional and keyword parameters in a cell's define are deprecated and go away \
-                 in the next release: use case-lambda\n",
-                None
-            ),
+            cell(None, "", None),
             cell(Some(r#"("hi bo!" "yo bo.")"#), "", None),
             cell(None, "", Some("Exception in greet: keyword punct: is required")),
             cell(
@@ -431,54 +442,13 @@ fn definitions_and_values_follow_chez() {
                 Some("Exception: incorrect number of arguments to anonymous function")
             ),
             cell(Some("((1 1 ()) (1 5 (6 7)))"), "", None),
-            cell(
-                Some("(#[point 1 2] 1 #t #f #<procedure point>)"),
-                "struct is deprecated and goes away in the next release: use \
-                 (define-record-type (name make-name name?) (fields field ...))\n",
-                None
-            ),
-            cell(
-                None,
-                "",
-                Some("Exception in point-y: 5 is not of type #<record type point>")
-            ),
-            cell(Some("(#[cell 2] 2)"), "", None),
-            cell(Some("(1 2 3 3)"), "", None),
-            cell(None, "", None),
-            cell(Some("(6 #<void> #t)"), "", None),
-            cell(None, "", Some("Exception: invalid syntax")),
-        ]
-    );
-}
-
-/// A keyword spelled the old way, `#:name`, is the same keyword for one
-/// release: in a call, a definition's parameters and quoted data. The first
-/// cell that spells one is told, once per kernel, how it is written now.
-#[test]
-fn a_hash_keyword_is_the_same_keyword_and_told_once() {
-    assert_eq!(
-        session_runs(&[
-            r#"(define (greet name #:punct [punct "!"]) (string-append name punct))"#,
-            r#"(list (greet "bo" #:punct ".") (greet "bo" punct: "?") (eq? '#:punct punct:))"#,
-            "(list 'start: (eq? 'start: start:))",
-        ]),
-        [
-            cell(
-                None,
-                "#:punct is deprecated and goes away in the next release: use punct:\n\
-                 optional and keyword parameters in a cell's define are deprecated and go away \
-                 in the next release: use case-lambda\n",
-                None
-            ),
-            cell(Some(r#"("bo." "bo?" #t)"#), "", None),
-            cell(Some("(start: #f)"), "", None),
         ]
     );
 }
 
 /// `define/kw` defines a function with keyword and optional parameters in
-/// a kernel source, as a cell's `define` with them does; a cell cannot name
-/// it.
+/// a kernel source, as the source's `define` with them does; a cell cannot
+/// name it.
 #[test]
 fn define_kw_is_the_kernels_own() {
     assert_eq!(

@@ -1257,7 +1257,7 @@ pub(super) async fn execute(
         // A job verb is a control form when its handle is a background cell:
         // one this session has, or one `kind: "cell"` says it is.
         let (words, said_cell) = match words.as_slice() {
-            [verb, rest @ .., "kind:" | "#:kind", "\"cell\""] if verb.starts_with("job-") => {
+            [verb, rest @ .., "kind:", "\"cell\""] if verb.starts_with("job-") => {
                 ([&[*verb], rest].concat(), true)
             }
             all => (all.to_vec(), false),

@@ -65,14 +65,13 @@ const SIGNATURE: &str = r#"
           (put-char port #\newline))
         (define (keyword datum)
           (cond
-            [(%keyword-mark? datum) (%keyword-mark-name datum)]
             [(symbol? datum)
              (let* ([name (symbol->string datum)] [n (string-length name)])
                (and (> n 1) (char=? (string-ref name (- n 1)) #\:) (substring name 0 (- n 1))))]
             [else #f]))
         (define (binding datum)
           (symbol->string (if (pair? datum) (car datum) datum)))
-        (let*-values ([(forms mark) (%read-source text)])
+        (let ([forms (%read-source text)])
           (let* ([form (car forms)] [signature (cadr form)])
             (line "N " (symbol->string (car signature)))
             (let loop ([parameters (cdr signature)])
@@ -268,16 +267,6 @@ async fn a_call_its_function_does_not_declare_is_refused_before_the_function_run
             CallRefusal::UnknownOption,
         ),
         (
-            r#"(bash "true" '((timout-ms . 5000)))"#,
-            "bash: unknown option 'timout-ms. Did you mean 'timeout-ms? bash accepts 'timeout-ms 'wait-ms 'background 'persistent 'elevated 'allow-destructive",
-            CallRefusal::UnknownOption,
-        ),
-        (
-            "(fs-find '((max-result . 1)))",
-            "fs-find: unknown option 'max-result. Did you mean 'max-results? fs-find accepts 'path 'glob 'name 'kind 'ignore-case 'max-depth 'hidden 'gitignore 'max-results",
-            CallRefusal::UnknownOption,
-        ),
-        (
             r#"(job-list "worker" kind: "agents" recent: #t limit: 1 limit: 2)"#,
             "job-list: option limit: is given twice: pass it once",
             CallRefusal::RepeatedOption,
@@ -304,7 +293,7 @@ async fn a_call_its_function_does_not_declare_is_refused_before_the_function_run
         ),
         (
             r#"(bash "true" '() 5000)"#,
-            "bash: expected 1 to 2 arguments before any options, got 3: (bash command timeout-ms: wait-ms: background: persistent: elevated: allow-destructive:)",
+            "bash: expected 1 argument before any options, got 3: (bash command timeout-ms: wait-ms: background: persistent: elevated: allow-destructive:)",
             CallRefusal::Arity,
         ),
     ];
@@ -340,9 +329,7 @@ async fn a_call_its_function_does_not_declare_is_refused_before_the_function_run
 }
 
 /// Every function the kernel's sources define refuses a keyword it does not
-/// declare, and each tool that takes an options hash refuses a key it does
-/// not read: a function added outside [`super::load`], or a hash tool that
-/// stops checking its keys, fails here. The exempt functions take a rest
+/// declare: a function added outside [`super::load`] fails here. The exempt functions take a rest
 /// list, which a contract cannot speak for.
 #[tokio::test(flavor = "multi_thread")]
 async fn every_kernel_function_refuses_an_option_it_does_not_declare() {
@@ -359,16 +346,6 @@ async fn every_kernel_function_refuses_an_option_it_does_not_declare() {
             format!("({name}{arguments} no-such-option: 1)"),
             format!("Exception in {name}: unknown option no-such-option:."),
         ));
-        if definition
-            .optional
-            .iter()
-            .any(|optional| optional == "options")
-        {
-            probes.push((
-                format!("({name}{arguments} '((no-such-option . 1)))"),
-                format!("Exception in {name}: unknown option 'no-such-option."),
-            ));
-        }
     }
     let kernel = SchemeKernelProvisioner::new(HostRequestHandlers::new(), "/")
         .ensure(None, None)
@@ -388,12 +365,8 @@ async fn every_kernel_function_refuses_an_option_it_does_not_declare() {
         .collect();
     assert_eq!(
         (not_refused, variadic),
-        // Any number of image paths, of values to print, and a deprecated
-        // alias's keys and values.
-        (
-            Vec::new(),
-            vec!["attach-image", "displayln", "hash", "to-string"]
-        )
+        // Any number of image paths and of values to print.
+        (Vec::new(), vec!["attach-image", "displayln", "to-string"])
     );
 }
 

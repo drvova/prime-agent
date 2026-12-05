@@ -353,8 +353,8 @@ for itself.
 
 Chez front end and golden corpus (`kernel::scheme::chez`, `kernel::scheme::golden`): the
 kernel runs on embedded Chez Scheme (`pa-chez`), its only engine. A name R6RS or Chez also
-defines means what they define; cells keep Steel's keywords and Steel-only builtins until the
-dialect's removal completes. Values print as Chez's `write` writes them, and an error is a Chez
+defines means what they define; a keyword is written `k:`, and the Steel dialect's names and
+spellings are gone. Values print as Chez's `write` writes them, and an error is a Chez
 condition, shown as Chez's REPL shows it (`Exception in car: 5 is not a pair`). A cell's text is
 passed to the sandbox as a string and read there by Chez's own reader, behind the kernel's
 refusals (`chez/prelude/read.ss`: the size and count guards, then a pass over Chez's tokens that

@@ -103,16 +103,16 @@ fn the_elevated_helper_runs_captures_reuses_and_cancels() {
     (if (or (text-contains? out "\n") (= tries 0))
         out
         (begin (job-wait job 1) (started (- tries 1))))))
-(define pid (trim (last (split-many (started 120) "pid="))))
+(define pid (text-trim (car (last-pair (text-split (started 120) "pid=")))))
 (define (alive? before)
-  (trim (cdr (assq 'output (bash (string-append "powershell -NoProfile -Command \"" before "[bool](Get-Process -Id " pid " -ErrorAction SilentlyContinue)\"") wait-ms: 300000)))))
+  (text-trim (cdr (assq 'output (bash (string-append "powershell -NoProfile -Command \"" before "[bool](Get-Process -Id " pid " -ErrorAction SilentlyContinue)\"") wait-ms: 300000)))))
 (define alive-before (alive? ""))
 (define killed (job-cancel job))
 (define ended (job-wait job 60))
 (define alive-after (alive? (string-append "Wait-Process -Id " pid " -Timeout 30 -ErrorAction SilentlyContinue; ")))
-(fs-write {receipt:?} (value->jsexpr-string (hash
-  'first-exit (cdr (assq 'exit-code probe-1)) 'first (cdr (assq 'output probe-1)) 'second (cdr (assq 'output probe-2))
-  'alive-before alive-before 'killed killed 'ended-running (cdr (assq 'running ended)) 'alive-after alive-after)))"#,
+(fs-write {receipt:?} (value->jsexpr-string (list
+  (cons 'first-exit (cdr (assq 'exit-code probe-1))) (cons 'first (cdr (assq 'output probe-1))) (cons 'second (cdr (assq 'output probe-2)))
+  (cons 'alive-before alive-before) (cons 'killed killed) (cons 'ended-running (cdr (assq 'running ended))) (cons 'alive-after alive-after))))"#,
         receipt = home.path().join("receipt.json").display().to_string(),
     );
     let receipt = elevated_turn(home.path(), &[&cell], &[]);
@@ -149,12 +149,12 @@ fn an_idle_elevated_helper_ends_and_the_next_command_starts_another() {
     let home = tempfile::tempdir().expect("home");
     let cell = format!(
         r#"(define probe-1 {RUN_PROBE})
-(define helper-pid (let ([field (list-ref (split-whitespace (cdr (assq 'output probe-1))) 2)])
+(define helper-pid (let ([field (list-ref (text-split (cdr (assq 'output probe-1))) 2)])
   (substring field 7 (string-length field))))
 (define exited (bash (string-append "powershell -NoProfile -Command \"Wait-Process -Id " helper-pid " -Timeout 120 -ErrorAction SilentlyContinue; -not [bool](Get-Process -Id " helper-pid " -ErrorAction SilentlyContinue)\"") wait-ms: 300000))
 (define probe-2 {RUN_PROBE})
-(fs-write {receipt:?} (value->jsexpr-string (hash
-  'first (cdr (assq 'output probe-1)) 'exited (trim (cdr (assq 'output exited))) 'second (cdr (assq 'output probe-2)))))"#,
+(fs-write {receipt:?} (value->jsexpr-string (list
+  (cons 'first (cdr (assq 'output probe-1))) (cons 'exited (text-trim (cdr (assq 'output exited)))) (cons 'second (cdr (assq 'output probe-2))))))"#,
         receipt = home.path().join("receipt.json").display().to_string(),
     );
     let receipt = elevated_turn(

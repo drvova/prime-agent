@@ -41,15 +41,8 @@ async fn value(kernel: &dyn KernelExecutor, expression: &str) -> Result<Value, S
         )
         .await
         .unwrap();
-    // A call passing the deprecated options hash prints its notice first; the
-    // notice itself is pinned in `deprecated/tests.rs`.
-    let shown: String = result
-        .stdout
-        .lines()
-        .filter(|line| !line.contains("'s options hash is deprecated"))
-        .collect();
     match result.error {
-        None => Ok(serde_json::from_str(&shown).unwrap()),
+        None => Ok(serde_json::from_str(&result.stdout).unwrap()),
         Some(error) => Err(error.evalue),
     }
 }
@@ -122,7 +115,7 @@ async fn calls_reach_the_session_handlers_which_shape_rereads_and_count_each_cal
     .await;
     let applied = value(
         kernel.as_ref(),
-        "(cdr (assq 'applied (fs-edit \"notes.txt\" '((replace . 2) (text . \"line 2\")) (list (cons 'view (fs-read \"notes.txt\" '((end . 2))))))))",
+        "(cdr (assq 'applied (fs-edit \"notes.txt\" '((replace . 2) (text . \"line 2\")) view: (fs-read \"notes.txt\" end: 2))))",
     )
     .await;
     let after_own_edit = value(kernel.as_ref(), read).await;
@@ -182,7 +175,7 @@ async fn a_symbol_is_found_in_the_session_index_and_the_query_is_counted() {
     let kernel = kernel_over(handlers, dir.path()).await;
     let found = value(
         kernel.as_ref(),
-        "(fs-symbol \"quux_marker\" '((max-references . 5)))",
+        "(fs-symbol \"quux_marker\" max-references: 5)",
     )
     .await;
     let refused = value(kernel.as_ref(), "(fs-symbol \"two words\")").await;
@@ -247,7 +240,7 @@ async fn a_call_ends_with_its_cell_and_the_kernel_stays_usable() {
     let stopped_within = started.elapsed();
     let after = value(
         kernel.as_ref(),
-        "(map (lambda (entry) (cdr (assq 'path entry))) (cdr (assq 'entries (fs-find '((glob . \"*\"))))))",
+        "(map (lambda (entry) (cdr (assq 'path entry))) (cdr (assq 'entries (fs-find glob: \"*\"))))",
     )
     .await;
     assert_eq!(
@@ -278,8 +271,8 @@ async fn an_edit_takes_rows_and_view_lines_as_anchors_and_can_return_a_stale_pat
         "(let* ([view (fs-read \"list.txt\")]
                 [done (fs-edit \"list.txt\"
                                (list (cons 'replace (list (car (cdr (assq 'lines view))) 2)) (cons 'text \"uno\"))
-                               (list (cons 'view view)))]
-                [stale (fs-edit \"list.txt\" '((delete . 3)) (list (cons 'on-stale 'return) (cons 'view view)))])
+                               view: view)]
+                [stale (fs-edit \"list.txt\" '((delete . 3)) on-stale: 'return view: view)])
            (list (cdr (assq 'applied done)) (cdr (assq 'check done))
                  (cdr (assq 'applied stale))
                  (map (lambda (entry) (cdr (assq 'edit entry))) (cdr (assq 'stale stale)))))",
@@ -287,7 +280,7 @@ async fn an_edit_takes_rows_and_view_lines_as_anchors_and_can_return_a_stale_pat
     .await;
     let no_such_line = value(
         kernel.as_ref(),
-        "(fs-edit \"list.txt\" '((delete . 9)) (list (cons 'view (fs-read \"list.txt\"))))",
+        "(fs-edit \"list.txt\" '((delete . 9)) view: (fs-read \"list.txt\"))",
     )
     .await;
     assert_eq!(
@@ -1161,10 +1154,10 @@ async fn fs_write_and_fs_edit_show_their_change_on_the_card_as_edit_does() {
         r#"(let ([view (fs-read "new.txt")])
              (and (assq 'rewrite
                         (fs-edit "new.txt" (list '((replace . 1) (text . "A")) '((append . "d")))
-                                 (list (cons 'view view))))
+                                 view: view))
                   #t))"#,
         r#"(fs-edit "new.txt" '((replace . "1:aaa") (text . "x")))"#,
-        r#"(cdr (assq 'applied (fs-edit "new.txt" '((replace . "1:aaa") (text . "x")) (list (cons 'on-stale 'return)))))"#,
+        r#"(cdr (assq 'applied (fs-edit "new.txt" '((replace . "1:aaa") (text . "x")) on-stale: 'return)))"#,
         r#"(fs-write "." "x")"#,
         r#"(cdr (assq 'start-line (fs-edit "new.txt" '((old . "c") (new . "C")))))"#,
     ] {
@@ -1196,78 +1189,5 @@ async fn fs_write_and_fs_edit_show_their_change_on_the_card_as_edit_does() {
             (None, true, vec![]),
             (shown("2"), false, vec![diff("c", "C", 2)]),
         ]
-    );
-}
-
-/// Each file tool sends its handler the same payload from its keywords as
-/// from the options hash they replace.
-#[tokio::test(flavor = "multi_thread")]
-async fn keywords_send_the_payload_their_options_hash_sent() {
-    let dir = tempfile::tempdir().unwrap();
-    let received = Arc::new(Mutex::new(Vec::new()));
-    let mut handlers = HostRequestHandlers::new();
-    for request_type in [
-        "fs.read",
-        "fs.grep",
-        "fs.glob",
-        "fs.find",
-        "fs.symbol",
-        "fs.edit",
-    ] {
-        let received = Arc::clone(&received);
-        handlers.register(
-            request_type,
-            host_handler(move |payload: HostRequestPayload| {
-                received
-                    .lock()
-                    .unwrap()
-                    .push((request_type.to_string(), payload.data));
-                async { Ok(json!({ "applied": false, "text": "" })) }
-            }),
-        );
-    }
-    let kernel = kernel_over(handlers, dir.path()).await;
-    let calls = [
-        (
-            r#"(fs-read "a.rs" start: 2 end: 3)"#,
-            r#"(fs-read "a.rs" '((start . 2) (end . 3)))"#,
-        ),
-        (
-            r#"(fs-grep "x" path: "src" glob: (list "*.rs") case: "smart" context: 2 max-results: 5)"#,
-            r#"(fs-grep "x" (list (cons 'path "src") (cons 'glob (list "*.rs")) (cons 'case "smart") (cons 'context 2) (cons 'max-results 5)))"#,
-        ),
-        (
-            r#"(fs-find glob: "**/*.rs" hidden: #t gitignore: #f)"#,
-            r#"(fs-find '((glob . "**/*.rs") (hidden . #t) (gitignore . #f)))"#,
-        ),
-        (
-            r#"(fs-find name: "*.md" kind: "file" max-depth: 2)"#,
-            r#"(fs-find '((name . "*.md") (kind . "file") (max-depth . 2)))"#,
-        ),
-        (
-            r#"(fs-symbol "parse" max-references: 5)"#,
-            r#"(fs-symbol "parse" '((max-references . 5)))"#,
-        ),
-        (
-            r#"(fs-edit "a.rs" '((delete . "1:abc")) on-stale: 'return view: (list (cons 'lines (list "1:abc"))))"#,
-            r#"(fs-edit "a.rs" '((delete . "1:abc")) (list (cons 'on-stale 'return) (cons 'view (list (cons 'lines (list "1:abc"))))))"#,
-        ),
-    ];
-    let mut failed = Vec::new();
-    for (keywords, hash) in calls {
-        for call in [keywords, hash] {
-            if let Err(error) = value(kernel.as_ref(), &format!("(begin {call} #t)")).await {
-                failed.push(format!("{call}: {error}"));
-            }
-        }
-    }
-    let received = received.lock().unwrap().clone();
-    let (from_keywords, from_hashes): (Vec<_>, Vec<_>) = received
-        .chunks(2)
-        .map(|pair| (pair[0].clone(), pair[1].clone()))
-        .unzip();
-    assert_eq!(
-        (failed, received.len(), from_keywords),
-        (Vec::<String>::new(), 12, from_hashes)
     );
 }

@@ -15,7 +15,7 @@
             "type": "toolCall",
             "name": "eval",
             "arguments": {
-              "code": "(define marker \"{marker}\")\n(if (not (= 0 (cdr (assq 'exit-code (bash (string-append \"test -e '\" marker \"'\"))))))\n    (begin\n      (fs-write marker \"\")\n      (job-wait (list (rlm-spawn \"say hello\" #:name \"alpha\")) 30))\n    \"child\")\n"
+              "code": "(define marker \"{marker}\")\n(if (not (= 0 (cdr (assq 'exit-code (bash (string-append \"test -e '\" marker \"'\"))))))\n    (begin\n      (fs-write marker \"\")\n      (job-wait (list (rlm-spawn \"say hello\" name: \"alpha\")) 30))\n    \"child\")\n"
             }
           }
         ]
@@ -38,7 +38,7 @@
                 "type": "toolCall",
                 "name": "eval",
                 "arguments": {
-                  "code": "(define marker \"{marker}\")\n(if (not (= 0 (cdr (assq 'exit-code (bash (string-append \"test -e '\" marker \"'\"))))))\n    (begin\n      (fs-write marker \"\")\n      (job-wait (list (rlm-spawn \"say hello\" #:name \"alpha\")) 30))\n    \"child\")\n"
+                  "code": "(define marker \"{marker}\")\n(if (not (= 0 (cdr (assq 'exit-code (bash (string-append \"test -e '\" marker \"'\"))))))\n    (begin\n      (fs-write marker \"\")\n      (job-wait (list (rlm-spawn \"say hello\" name: \"alpha\")) 30))\n    \"child\")\n"
                 }
               }
             ]

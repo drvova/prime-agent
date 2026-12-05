@@ -102,13 +102,13 @@ pub(super) fn scripts(socket: &Path, scenario: Scenario, run: usize) -> anyhow::
             }
             let child = script(&[
                 cell(&format!(
-                    "(fs-write {receipt:?} (number->string (current-milliseconds)))",
+                    "(fs-write {receipt:?} (number->string (clock)))",
                     receipt = receipt.display().to_string(),
                 )),
                 json!({ "text": "child done" }),
             ]);
             let parent_cell = format!(
-                "(define started (current-milliseconds))\n\
+                "(define started (clock))\n\
                  (rlm-spawn \"run the perf cell\" name: {CHILD_NAME:?})\n\
                  (fs-write {spawned:?} (number->string started))",
                 spawned = spawned.display().to_string(),

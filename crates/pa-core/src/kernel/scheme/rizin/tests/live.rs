@@ -44,11 +44,11 @@ async fn the_installed_rizin_answers_over_its_pipe_and_its_death_is_reported() {
                       (list (cdr (assq 'alive s)) (cdr (assq 'debug s)) (string? (cdr (assq 'version s)))))"#,
             r#"(rz-cmd s "pr 8 @ 0")"#,
             r#"(cdr (assq 'file (cdr (assq 'core (rz-cmd s "ij" json: #t)))))"#,
-            r#"(starts-with? (rz-cmd s "aoi 1 @ entry0") "0x")"#,
+            r#"(text-contains? (rz-cmd s "aoi 1 @ entry0") "0x" at: "start")"#,
             r#"(let* ([text (rz-cmd s "px 4000000 @ 0")]
-                      [marks (filter (lambda (line) (starts-with? line "[")) (split-many text "\n"))])
+                      [marks (filter (lambda (line) (text-contains? line "[" at: "start")) (text-split text "\n"))])
                  (list (< (string-length text) 800000)
-                       (starts-with? text "- offset -")
+                       (text-contains? text "- offset -" at: "start")
                        (map (lambda (mark) (substring mark 0 5)) marks)))"#,
             r#"(rz-cmd s (string-append "!kill -KILL " (number->string (cdr (assq 'pid s)))))"#,
             r#"(cdr (assq 'alive (car (job-list kind: "rz"))))"#,

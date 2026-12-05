@@ -10,9 +10,9 @@
 //! - `(fs-read "path" key: value ...)`, `(fs-grep "pattern" key: value ...)`,
 //!   `(fs-find key: value ...)`, `(fs-symbol "name" key: value ...)`, where each value is a
 //!   string, an integer, `#t`/`#f`, or a `(list ...)` of those; a keyword may also be spelled
-//!   `#:key`, as sessions saved before keywords were written `key:` spell it; for one release, as
-//!   the kernel's functions do, the options may instead be one `(hash 'key value ...)` of the
-//!   same names, but not both;
+//!   `#:key`, and the options may instead be one `(hash 'key value ...)` of the same names (but
+//!   not both), as sessions saved before the kernel read only `key:` wrote them: the kernel
+//!   refuses both now, but a saved session's cell is still read here;
 //! - one of those inside `(displayln ...)`, `(display ...)`, `(cdr (assq 'text ...))`, or
 //!   `(hash-ref ... 'text)` (as sessions saved before the API's maps were alists read a field),
 //!   the ways a session prints a reader's result.

@@ -1,1 +1,1 @@
-- Each MCP server is now also a set of eval functions, `(server/tool #:argument value ...)`, built from the tools its connection lists and kept across sessions, so the agent can call a tool by name instead of through `mcp-call`.
+- Each MCP server is now also a set of eval functions, `(server/tool argument: value ...)`, built from the tools its connection lists and kept across sessions, so the agent can call a tool by name instead of through `mcp-call`.

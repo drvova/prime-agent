@@ -10,10 +10,9 @@
 //! over [`crate::fs_search`], [`crate::fs_edit`], and
 //! [`crate::symbol_index`], which shape and count nothing.
 //!
-//! Each call's options (its keywords, or the options hash a call may pass
-//! instead for one release) become the payload those handlers parse: option
-//! names map to payload keys, an unknown option is refused instead of
-//! ignored, and `path` resolves against the session's working directory. A
+//! Each call's options (its keywords) become the payload those handlers
+//! parse: option names map to payload keys, an unknown option is refused
+//! instead of ignored, and `path` resolves against the session's working directory. A
 //! call ends with its cell: a stopped cell does not wait for a long search.
 //!
 //! Beyond what `native.rs` lists:
@@ -71,22 +70,19 @@ use seen_lines::{Change, SeenLines, Stamp};
 /// The Scheme side of the file tools, defined in every session engine after
 /// the native tools' `%native`.
 pub(super) const TOOLS: &str = r#"
-(define/kw (fs-symbol name [legacy-options #f] max-references: [max-references (void)])
+(define/kw (fs-symbol name max-references: [max-references (void)])
   (%native "fs-symbol"
-           (%hash-insert (%tool-options "fs-symbol" "name" legacy-options
-                                  'max-references max-references)
-                        'name name)))
+           (%hash-insert (%tool-options 'max-references max-references) 'name name)))
 ;; `edits` is the patch, data rather than options: it stays a hash or a list.
-(define/kw (fs-edit path edits [legacy-options #f]
+(define/kw (fs-edit path edits
                  view: [view (void)] on-stale: [on-stale (void)] force: [force (void)])
   (%native "fs-edit"
-           (%hash-insert (%hash-insert (%tool-options "fs-edit" "path edits" legacy-options
-                                               'view view 'on-stale on-stale 'force force)
+           (%hash-insert (%hash-insert (%tool-options 'view view 'on-stale on-stale 'force force)
                                      'path path)
                         'edits edits)))
 (define/kw (fs-write path text force: [force (void)])
   (%native "fs-write"
-           (%hash-insert (%hash-insert (%tool-options "fs-write" "path text" #f 'force force)
+           (%hash-insert (%hash-insert (%tool-options 'force force)
                                      'path path)
                         'text text)))
 "#;
@@ -180,7 +176,7 @@ fn payload(
             let names: Vec<&str> = std::iter::once("path")
                 .chain(accepted.iter().map(|(option, _)| *option))
                 .collect();
-            return Err(contracts::undeclared(tool, Spelling::HashKey, name, &names).into());
+            return Err(contracts::undeclared(tool, Spelling::Option, name, &names).into());
         }
     }
     payload.insert(path_key.to_string(), json!(resolve_to_cwd(path, &cwd)));
@@ -564,7 +560,7 @@ impl Files {
         {
             return Err(contracts::undeclared(
                 "fs-symbol",
-                Spelling::HashKey,
+                Spelling::Option,
                 unknown,
                 &["max-references"],
             )

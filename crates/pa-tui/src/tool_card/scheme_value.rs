@@ -8,7 +8,7 @@
 //! from before the kernel's replies were alists print a hash, `#<hashmap {`
 //! and one `'key: value,` row per field, nested values indented further, and
 //! from before it wrote values as Chez does, `#true` and Rust's `\u{1b}`
-//! escapes: those read the same, for one release.
+//! escapes: those read the same, so saved sessions keep rendering.
 
 /// The top-level fields of one printed reply, values as printed (a field
 /// whose value is a list, its items as printed).

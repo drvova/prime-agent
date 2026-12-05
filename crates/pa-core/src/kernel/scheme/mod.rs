@@ -361,10 +361,8 @@ pub type KernelStartObserver = Arc<dyn Fn(KernelStart) + Send + Sync>;
 
 /// Hears each deprecated name a session's kernel tells its one-time notice
 /// for, once per kernel and name (`deprecated`): an alias's own name
-/// (`cell-status`, `first`), `options:<function>` for a function's options
-/// hash, `semantics:<path>` for a compatibility path of the prelude's
-/// (`semantics:keyword`, `semantics:struct`, ...). Always a name from the
-/// kernel's own fixed list, never a cell's text.
+/// (`cell-status`). Always a name from the kernel's own fixed list, never a
+/// cell's text.
 pub type DeprecatedNameObserver = Arc<dyn Fn(&str) + Send + Sync>;
 
 /// A session's settings as its cells and host functions read them.
@@ -852,9 +850,6 @@ fn build(engine: &mut dyn engine::KernelEngine, inputs: BuildInputs) -> anyhow::
     engine
         .load(logic::KANREN)
         .map_err(|error| anyhow!("miniKanren failed to load: {error}"))?;
-    engine
-        .load(deprecated::DIALECT)
-        .map_err(|error| anyhow!("the dialect's deprecated names failed to load: {error}"))?;
     skills.start(engine);
     engine
         .load(SESSION_INFO)

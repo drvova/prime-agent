@@ -123,7 +123,7 @@ fn start(dir: &Path) -> Pane {
            (agent-send "contract ready for review"
                                to: (cdr (assq 'sessionName (car siblings))))]
           [(> tries 0) (bash "sleep 0.05") (loop (- tries 1))]
-          [else (error "no sibling appeared")]))))
+          [else (error #f "no sibling appeared")]))))
 "#,
         marker = marker.display().to_string(),
     );

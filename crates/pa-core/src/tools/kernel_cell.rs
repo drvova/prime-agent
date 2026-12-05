@@ -701,7 +701,7 @@ result; files and commands are unchanged]"
             r#"(define big
                  (apply string-append
                    (map (lambda (i) (string-append "line " (number->string i) "\n"))
-                        (range 0 20000))))
+                        (iota 20000))))
                (fs-write "a.txt" big)
                (fs-write "b.txt" big)
                (fs-write "c.txt" "one\n")"#,

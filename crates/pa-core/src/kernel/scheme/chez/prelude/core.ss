@@ -23,11 +23,10 @@
 ;;
 ;; Rule for every prelude file: it is evaluated in the sandbox, so it reaches only whitelisted
 ;; names (whitelist.txt) and what earlier files defined. Later files rebind some of Chez's names
-;; (`void`, `display`, `write`, `error`, `map`, ...): prelude code calls Chez's versions through
+;; (`display`, `write`, `map`, ...): prelude code calls Chez's versions through
 ;; the `%chez-` names below, never the rebound ones, because a top-level reference reads the
 ;; binding current when it runs.
 
-(define %chez-void void)
 (define %chez-values values)
 (define %chez-call-with-values call-with-values)
 (define %chez-display display)
@@ -62,8 +61,7 @@
 (define %visible-cache (make-eq-hashtable))
 
 ;; What the sandbox binds `name` to: 'value, 'syntax (a keyword: reading its value is an
-;; error), or 'unbound. The value is read, never evaluated: an identifier macro (`void`) would
-;; run.
+;; error), or 'unbound. The value is read, never evaluated: an identifier macro would run.
 (define (%binding-kind name)
   (guard (c [(and (condition? c) (message-condition? c)
                   (equal? (condition-message c) "variable ~:s is not bound"))
@@ -243,9 +241,8 @@
   (set! %last-defines '())
   (set! %last-contracts '())
   (guard (c [#t (string->utf8 (string-append "E" (%condition-text c)))])
-    (let*-values ([(datums mark) (%read-source source)]
-                  [(forms references defines macros contracts)
-                   (%cell-front-end datums mark kernel?)])
+    (let*-values ([(forms references defines macros contracts)
+                   (%cell-front-end (%read-source source) kernel?)])
       (set! %last-defines defines)
       (set! %last-contracts contracts)
       (let ([free (%first-free references defines macros)])

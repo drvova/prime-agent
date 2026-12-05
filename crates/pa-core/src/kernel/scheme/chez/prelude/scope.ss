@@ -6,21 +6,19 @@
 ;; keyword `start:` wherever it is code; quoted, it is the symbol it spells. The kernel holds a
 ;; keyword as the symbol whose name is `#:start` (the value Steel passed for one at run time,
 ;; which the call contracts and the `%plist-*` procedures read, and the printer writes
-;; `start:`): in code it is written quoted, since it evaluates to itself. The old spelling
-;; `#:start` (read.ss `%keyword-mark`) is the same keyword anywhere, quoted or not, for one
-;; release: a cell that spells one starts with a call of `%semantics-notice` (subject
-;; `keyword`), which tells the kernel's first such cell how it is written now. A keyword is
-;; never a variable: `(define x: 1)` is refused as any other non-identifier is.
+;; `start:`): in code it is written quoted, since it evaluates to itself. The reader refuses the
+;; old spelling `#:start` (read.ss). A keyword is never a variable: `(define x: 1)` is refused
+;; as any other non-identifier is.
 ;;
 ;; Forms lowered before they run (`%lower`), each to a helper bound under a gensym no cell
 ;; spells (define.ss; read.ss refuses the `#{...}` that would):
 ;;
-;; - a `define` or `lambda` with keyword or optional parameters becomes
-;;   `(%lambda/kw "name" (parameter ...) body ...)`, which define.ss lowers as Steel's expander
-;;   did, named after the `define` current once its body is lowered (`anonymous function`
-;;   otherwise). Its parameter list's shape is checked first (`%check-parameters`), with
-;;   Steel's refusals. In a cell such parameters are deprecated: the cell starts with a
-;;   `parameters` notice, which tells the kernel's first such cell to use `case-lambda`;
+;; - in a kernel source or a skill's, a `define` or `lambda` with keyword or optional parameters
+;;   becomes `(%lambda/kw "name" (parameter ...) body ...)`, which define.ss lowers as Steel's
+;;   expander did, named after the `define` current once its body is lowered (`anonymous
+;;   function` otherwise). Its parameter list's shape is checked first (`%check-parameters`),
+;;   with Steel's refusals. A cell's own `define` and `lambda` take R6RS's parameters only: a
+;;   keyword or a default there is left in the parameter list, which Chez refuses;
 ;; - in a kernel source or a skill's, `(define/kw (name parameter ...) body ...)` is define.ss's
 ;;   `define/kw` macro; in a cell it is no name of the cell's.
 ;;
@@ -32,7 +30,7 @@
 ;; name in code position that no form around it binds, with the heads of the lists around it,
 ;; the names the source defines at top level and the macros it defines (`%cell-names`). The
 ;; binding forms read are `define` (and `define/kw` in a kernel or skill source),
-;; `define-values`, `struct`, `lambda`, `case-lambda`, the `let`s, `do`, and bodies' internal
+;; `define-values`, `define-record-type`, `lambda`, `case-lambda`, the `let`s, `do`, and bodies' internal
 ;; definitions. A form a macro heads binds what the macro says, which is not read here: the
 ;; check passes over a reference inside a form a cell's macro heads.
 ;;
@@ -43,10 +41,9 @@
 ;; with its keywords, its required and optional counts, whether it takes a rest list, and the
 ;; call form its refusals show.
 
-;; (%cell-front-end datums mark kernel?): the forms to run (with the notices a cell's
-;; deprecated spellings take first), the references, the names defined and the macros defined
-;; at top level, and (for a kernel or skill source, `kernel?`) the contracts, as five values.
-;; `mark` is the first `#:name` spelling read (read.ss), or #f.
+;; (%cell-front-end datums kernel?): the forms to run, the references, the names defined and
+;; the macros defined at top level, and (for a kernel or skill source, `kernel?`) the
+;; contracts, as five values.
 (define %cell-front-end #f)
 
 (let ([car car] [cdr cdr] [cadr cadr] [cddr cddr] [cons cons] [list list] [pair? pair?]
@@ -64,24 +61,20 @@
 
   (define lambda/kw '#{%lambda/kw pa-kernel-%lambda/kw})
   (define define/kw* '#{define/kw pa-kernel-define/kw})
-  (define notice '#{%semantics-notice pa-kernel-%semantics-notice})
 
   ;; The heads whose forms hold macro templates: nothing in them is lowered, and `...` is theirs.
   (define template-heads
     '(define-syntax let-syntax letrec-syntax syntax-rules syntax-case define-macro))
 
-  ;; The keyword `datum` spells where it is code, as its name without the colon: `name:`, or a
-  ;; `#:name` mark. Or #f.
+  ;; The keyword `datum` spells where it is code, as its name without the colon (`name:`), or
+  ;; #f.
   (define (code-keyword datum)
-    (cond
-      [(%keyword-mark? datum) (%keyword-mark-name datum)]
-      [(symbol? datum)
-       (let* ([name (symbol->string datum)] [n (string-length name)])
-         (and (fx> n 1)
-              (char=? (string-ref name (fx- n 1)) #\:)
-              (not (char=? (string-ref name (fx- n 2)) #\:))
-              (substring name 0 (fx- n 1))))]
-      [else #f]))
+    (and (symbol? datum)
+         (let* ([name (symbol->string datum)] [n (string-length name)])
+           (and (fx> n 1)
+                (char=? (string-ref name (fx- n 1)) #\:)
+                (not (char=? (string-ref name (fx- n 2)) #\:))
+                (substring name 0 (fx- n 1))))))
 
   ;; The symbol the kernel holds keyword `name` as.
   (define (keyword-symbol name) (string->symbol (string-append "#:" name)))
@@ -231,10 +224,8 @@
                   ;; `[name default]`.
                   (let ([binding (and (pair? (car parameters)) (car (car parameters)))])
                     (loop (cdr parameters) keywords required (fx+ optional 1) variadic
-                          (if (eq? binding 'legacy-options)
-                              usage
-                              (cons (string-append " [" (if binding (written binding) "") "]")
-                                    usage))))]
+                          (cons (string-append " [" (if binding (written binding) "") "]")
+                                usage)))]
                  [else
                   (loop (cdr parameters) keywords (fx+ required 1) optional variadic
                         (cons (string-append " " (written (car parameters))) usage))]))))))
@@ -305,7 +296,6 @@
             [(eq? head 'define-values)
              (when (and (pair? (cdr items)) (pair? (cadr items)))
                (for-each (lambda (item) (defined! (name-of item))) (items-of (cadr items))))]
-            [(eq? head 'struct) (for-each defined! (struct-names items))]
             [(eq? head 'define-record-type) (for-each defined! (record-names items))]
             [(memq head '(define-syntax define-macro))
              (let ([name (and (pair? (cdr items)) (name-of (cadr items)))])
@@ -314,33 +304,6 @@
                  (bind! name)))]
             [(eq? head 'begin) (for-each (lambda (item) (define-names item top?)) (cdr items))]
             [else #f]))))
-
-    ;; The names `(struct name (field ...) option ...)` defines.
-    (define (struct-names items)
-      (let ([name (and (pair? (cdr items)) (name-of (cadr items)))])
-        (if (not name)
-            '()
-            (let* ([fields (if (and (pair? (cddr items)) (list-datum? (car (cddr items))))
-                               (let loop ([fields (items-of (car (cddr items)))])
-                                 (cond
-                                   [(null? fields) '()]
-                                   [(name-of (car fields)) (cons (car fields) (loop (cdr fields)))]
-                                   [else (loop (cdr fields))]))
-                               '())]
-                   [mutable? (and (pair? (cddr items))
-                                  (exists (lambda (option)
-                                            (equal? (code-keyword option) "mutable"))
-                                          (cdr (cddr items))))]
-                   [label (symbol->string name)]
-                   [named (lambda parts (string->symbol (apply string-append parts)))])
-              (append (list name (named label "?"))
-                      (map-in-order (lambda (field) (named label "-" (symbol->string field)))
-                                    fields)
-                      (if mutable?
-                          (map-in-order
-                            (lambda (field) (named "set-" label "-" (symbol->string field) "!"))
-                            fields)
-                          '()))))))
 
     ;; The names `(define-record-type name-spec clause ...)` defines (R6RS): the record name,
     ;; its constructor and predicate (`make-name` and `name?` unless the name spec gives them),
@@ -456,8 +419,7 @@
             (cond
               ;; Data, macro templates and forms whose parts are not code.
               [(memq head '(quote syntax define-syntax define-macro let-syntax letrec-syntax
-                            syntax-rules syntax-case require provide struct
-                            define-record-type))
+                            syntax-rules syntax-case require provide define-record-type))
                #f]
               [(memq head '(quasiquote quasisyntax)) (when (pair? rest) (quasi (car rest) 1))]
               ;; An unquote outside any quasiquote: its operand is code.
@@ -496,7 +458,7 @@
                              (when (pair? clause) (codes (cdr (items-of clause)))))
                            (cdr rest)))]
               ;; Forms whose parts are compiled in order, not as a call.
-              [(memq head '(if when unless begin and or with-handler)) (in-order rest head)]
+              [(memq head '(if when unless begin and or)) (in-order rest head)]
               [(eq? head 'cond)
                (for-each (lambda (clause)
                            (if (pair? clause) (in-order (items-of clause) head) (code clause)))
@@ -658,20 +620,18 @@
         (reverse macros))))
 
   (set! %cell-front-end
-    (lambda (datums mark kernel?)
-      ;; The lowering's state: how many macro templates the datum being lowered is inside, the
-      ;; `define` being lowered (set by each `define`, cleared when it ends, not restored, as
-      ;; Steel's expander tracked it), and whether a parameter list was lowered.
+    (lambda (datums kernel?)
+      ;; The lowering's state: how many macro templates the datum being lowered is inside, and
+      ;; the `define` being lowered (set by each `define`, cleared when it ends, not restored,
+      ;; as Steel's expander tracked it).
       (define templates 0)
       (define define-name #f)
-      (define lowered #f)
 
       (define (keyword-in name mode)
         (if (eq? mode 'code) (list 'quote (keyword-symbol name)) (keyword-symbol name)))
 
       (define (lower datum mode)
         (cond
-          [(%keyword-mark? datum) (keyword-in (%keyword-mark-name datum) mode)]
           [(symbol? datum)
            (cond
              [(and (eq? mode 'code) (code-keyword datum)) => (lambda (name) (keyword-in name mode))]
@@ -718,19 +678,33 @@
                  (when template (set! templates (fx- templates 1)))
                  out))])))
 
-      ;; `(lambda parameters body ...)`, handed to `%lambda/kw` when a parameter is a keyword
-      ;; or has a default. The name is the `define` current once the body is lowered.
+      ;; `(lambda parameters body ...)`. In a kernel or skill source it is handed to `%lambda/kw`
+      ;; when a parameter is a keyword or has a default, named after the `define` current once
+      ;; the body is lowered. In a cell such a parameter list stays as written, a keyword as
+      ;; the quoted keyword it is in code, and Chez refuses it.
       (define (lower-lambda parameters body)
         (let-values ([(items tail) (parameter-list parameters)])
-          (if (not (exists (lambda (item) (or (code-keyword item) (list-datum? item))) items))
-              (cons 'lambda (cons (lower parameters 'data) (map-in-order lower-code body)))
-              (begin
-                (check-parameters items)
-                (set! lowered #t)
-                (let* ([body (map-in-order lower-code body)]
-                       [function (or define-name "anonymous function")])
-                  (cons lambda/kw
-                        (cons function (cons (lower-parameters items tail) body))))))))
+          (cond
+            [(not (exists (lambda (item) (or (code-keyword item) (list-datum? item))) items))
+             (cons 'lambda (cons (lower parameters 'data) (map-in-order lower-code body)))]
+            [(not kernel?)
+             (cons 'lambda
+                   (cons (let loop ([items items])
+                           (cond
+                             [(pair? items)
+                              (cons (if (code-keyword (car items))
+                                        (lower-code (car items))
+                                        (lower (car items) 'data))
+                                    (loop (cdr items)))]
+                             [tail (lower tail 'data)]
+                             [else '()]))
+                         (map-in-order lower-code body)))]
+            [else
+             (check-parameters items)
+             (let* ([body (map-in-order lower-code body)]
+                    [function (or define-name "anonymous function")])
+               (cons lambda/kw
+                     (cons function (cons (lower-parameters items tail) body))))])))
 
       ;; `(define (name . parameters) body ...)` is `(define name (lambda parameters body ...))`.
       (define (lower-define datum)
@@ -794,13 +768,7 @@
                             ;; Steel's modules exists on Chez.
                             (%chez-error #f (format "Unable to find builtin module: ~s" module))))
                         (lower form 'code))
-                      datums)]
-             [forms (if (and lowered (not kernel?))
-                        (cons (list notice ''parameters #f) forms)
-                        forms)]
-             [forms (if (and mark (not kernel?))
-                        (cons (list notice ''keyword mark) forms)
-                        forms)])
+                      datums)])
         (let-values ([(references defines macros) (cell-names datums kernel?)])
           (values forms references defines macros
                   (if kernel? (source-contracts datums) '())))))))

@@ -71,19 +71,6 @@ impl Arguments {
             .ok_or_else(|| format!("argument {at} is not a number"))
     }
 
-    /// The list of strings at `at`.
-    pub(super) fn texts(&self, at: usize) -> Result<Vec<String>, String> {
-        self.data(at)?
-            .as_array()
-            .and_then(|items| {
-                items
-                    .iter()
-                    .map(|item| item.as_str().map(str::to_string))
-                    .collect()
-            })
-            .ok_or_else(|| format!("argument {at} is not a list of strings"))
-    }
-
     /// Every argument, or the first refusal.
     pub(super) fn values(&self) -> Result<Vec<Value>, String> {
         self.0.iter().cloned().collect()

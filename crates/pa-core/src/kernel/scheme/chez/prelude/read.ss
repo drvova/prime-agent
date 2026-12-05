@@ -23,10 +23,9 @@
 ;;    tokens, never the raw text, so no spelling of a form reaches the reader unrefused.
 ;; 3. Chez's reader (`read`) reads the datums, and the kernel walks them (`%cell-datum`): each
 ;;    is a pair, the empty list, a symbol, a string, a character, a boolean, a number, a vector
-;;    or a bytevector, or the read is refused; a `#:name` (Chez reads it as a generated symbol)
-;;    is the deprecated spelling of the keyword `name:` (`%keyword-mark`, which the front end,
-;;    scope.ss, writes as the keyword), and no other generated or uninterned symbol from the
-;;    reader reaches the code.
+;;    or a bytevector, or the read is refused: no generated or uninterned symbol from the reader
+;;    reaches the code. A keyword is written `name:` (scope.ss); `#:name`, which Chez reads as a
+;;    generated symbol, is refused by the second pass as every generated symbol's spelling is.
 ;;
 ;; The read runs inside the cell that reads, so the cell's step budget and its stop apply.
 ;; Chez's reader parameters (`case-sensitive`, `print-gensym`) are the kernel's: no cell
@@ -35,18 +34,12 @@
 ;; Chez reads otherwise (a `\u{41}` escape, a `#u8(...)` bytevector, `#\null`) say how R6RS
 ;; writes them.
 
-;; What a `#:name` in the text reads as, for the front end (scope.ss): the keyword `name:`,
-;; spelled the old way.
-(define-record-type (%keyword-mark %make-keyword-mark %keyword-mark?)
-  (fields name))
-
-;; (%read-source text) reads every datum of `text`: the list of them, and the first `#:name`
-;; spelling (a string, `#:name`) or #f.
+;; (%read-source text) reads every datum of `text`: the list of them.
 (define %read-source #f)
 
 ;; (%read-port-datum port text) reads the next datum of the string input port `port`, whose
 ;; text is `text`, as Chez's `read` does, after the refusal pass over the text that datum is
-;; read from; a `#:name` in it is the keyword `name:`.
+;; read from.
 (define %read-port-datum #f)
 
 (let ([read-token read-token] [read read] [open-string-input-port open-string-input-port]
@@ -152,7 +145,7 @@
        (cond
          [(pair? value) "names a system primitive, which a cell cannot reach"]
          [(and (symbol? value) (gensym? value))
-          (and (not (starts? text start "#:")) "spells a generated symbol, which a cell does not spell")]
+          "spells a generated symbol, which a cell does not spell"]
          [(starts? text start "#!") "is one of Chez's own objects, which a cell does not read"]
          [(and (symbol? value) (memq value '({ })) (memv (string-ref text start) '(#\{ #\})))
           "is not a list delimiter: write a list in ( ) or [ ]"]
@@ -257,27 +250,26 @@
           (loop (fx+ i 1))
           i)))
 
-  ;; A datum as the code may hold it: R6RS's types only, a `#:name` as `(keyword "name")`.
-  (define (cell-datum datum keyword)
+  ;; A datum as the code may hold it: R6RS's types only.
+  (define (cell-datum datum)
     (cond
       [(pair? datum)
        ;; The spine by a loop: a long list is not a deep one.
        (let spine ([items datum] [acc '()])
          (if (pair? items)
-             (spine (cdr items) (cons (cell-datum (car items) keyword) acc))
-             (let ([tail (if (null? items) '() (cell-datum items keyword))])
+             (spine (cdr items) (cons (cell-datum (car items)) acc))
+             (let ([tail (if (null? items) '() (cell-datum items))])
                (let build ([acc acc] [out tail])
                  (if (null? acc) out (build (cdr acc) (cons (car acc) out)))))))]
       [(symbol? datum)
-       (cond
-         [(gensym? datum) (keyword (symbol->string datum))]
-         [(eq? datum (string->symbol (symbol->string datum))) datum]
-         [else (errorf 'read "~s is an uninterned symbol, which a cell does not read" datum)])]
+       (if (eq? datum (string->symbol (symbol->string datum)))
+           datum
+           (errorf 'read "~s is an uninterned symbol, which a cell does not read" datum))]
       [(vector? datum)
        (let* ([n (vector-length datum)] [out (make-vector n)])
          (let fill ([i 0])
            (when (fx< i n)
-             (vector-set! out i (cell-datum (vector-ref datum i) keyword))
+             (vector-set! out i (cell-datum (vector-ref datum i)))
              (fill (fx+ i 1))))
          out)]
       [(or (null? datum) (string? datum) (char? datum) (boolean? datum) (number? datum)
@@ -285,37 +277,17 @@
        datum]
       [else (errorf 'read "~s is not a datum a cell reads" datum)]))
 
-  ;; The first `#:name` mark in `datum`, as `#:name`, or #f.
-  (define (first-mark datum)
-    (cond
-      [(%keyword-mark? datum) (string-append "#:" (%keyword-mark-name datum))]
-      [(pair? datum)
-       (let spine ([items datum])
-         (cond
-           [(pair? items) (or (first-mark (car items)) (spine (cdr items)))]
-           [(null? items) #f]
-           [else (first-mark items)]))]
-      [(vector? datum)
-       (let loop ([i 0])
-         (and (fx< i (vector-length datum))
-              (or (first-mark (vector-ref datum i)) (loop (fx+ i 1)))))]
-      [else #f]))
-
-  ;; Read as data, a `#:name` is the keyword `name:` too.
-  (define (keyword-data name) (string->symbol (string-append "#:" name)))
-
   (set! %read-source
     (lambda (text)
       (%guard-datum-text text 0)
       (guard (c [(and (condition? c) (lexical-violation? c)) (reraise c text)])
         (scan (open-string-input-port text) text #f)
         (let ([port (open-string-input-port text)])
-          (let loop ([datums '()] [mark #f])
+          (let loop ([datums '()])
             (let ([datum (read port)])
               (if (eof-object? datum)
-                  (values (reverse datums) mark)
-                  (let ([datum (cell-datum datum %make-keyword-mark)])
-                    (loop (cons datum datums) (or mark (first-mark datum)))))))))))
+                  (reverse datums)
+                  (loop (cons (cell-datum datum) datums)))))))))
 
   (set! %read-port-datum
     (lambda (port text)
@@ -326,4 +298,4 @@
           (set-port-position! scanned (port-position port))
           (scan scanned text #t))
         (let ([datum (read port)])
-          (if (eof-object? datum) datum (cell-datum datum keyword-data)))))))
+          (if (eof-object? datum) datum (cell-datum datum)))))))

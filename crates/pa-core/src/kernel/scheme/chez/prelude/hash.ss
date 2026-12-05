@@ -338,9 +338,8 @@
 
 ;; ---------------------------------------------------------------------------------------------
 ;; The kernel's own maps. The kernel's sources build a host request's object with `%hash` (a
-;; hash's empty object is written `{}`, an alist's `[]`). A cell builds an alist: `hash` is a
-;; deprecated alias of that (src/kernel/scheme/deprecated/dialect.scm), and so are Steel's
-;; readers below, which read either an alist or a hash.
+;; hash's empty object is written `{}`, an alist's `[]`) and add to it with `%hash-insert`. A
+;; cell builds an alist.
 
 (define (%hash . arguments)
   (let loop ([arguments arguments] [table %empty-hash])
@@ -350,45 +349,13 @@
        (%raise-type 'hash "~s has no value after it" (car arguments))]
       [else (loop (cddr arguments) (%hash-set table (car arguments) (cadr arguments)))])))
 
-(define (%not-a-map who value)
-  (%raise-type who "~s is not a hash map or an alist" value))
-
-;; Whether `table` is read as an alist: '() or a non-empty list of pairs.
-(define (%alist? table)
-  (or (null? table) (and (list? table) (for-all pair? table))))
-
-(define (%alist-entry table key)
-  (find (lambda (entry) (%steel-equal? (car entry) key)) table))
-
-;; `(who table key)`'s entry as `(key . value)`, or #f.
-(define (%map-entry who table key)
-  (cond
-    [(%hash? table)
-     (let ([entry (%hash-lookup table key)])
-       (and entry (cons (%hentry-key entry) (%hentry-value entry))))]
-    [(%alist? table) (%alist-entry table key)]
-    [else (%not-a-map who table)]))
-
 ;; A map's entries as an alist, in order.
 (define (%map-entries who table)
   (cond
     [(%hash? table)
      (map (lambda (entry) (cons (%hentry-key entry) (%hentry-value entry))) (%hash-entries table))]
-    [(%alist? table) table]
-    [else (%not-a-map who table)]))
-
-(define (%hash-ref table key)
-  (let ([entry (%map-entry 'hash-ref table key)])
-    (cond
-      [entry (cdr entry)]
-      [(%hash? table)
-       (%raise-generic 'hash-ref "key ~s not found in ~a" key (%hash-inline table))]
-      [else (%raise-generic 'hash-ref "key ~s not found in ~s" key table)])))
-
-(define (%hash-try-get table key)
-  (let ([entry (%map-entry 'hash-try-get table key)]) (and entry (cdr entry))))
-
-(define (%hash-contains? table key) (and (%map-entry 'hash-contains? table key) #t))
+    [(or (null? table) (and (list? table) (for-all pair? table))) table]
+    [else (%raise-type who "~s is not a hash map or an alist" table)]))
 
 (define (%hash-length table) (length (%map-entries 'hash-length table)))
 
@@ -400,13 +367,3 @@
       (cons (cons key value)
             (remp (lambda (entry) (%steel-equal? (car entry) key))
                   (%map-entries 'hash-insert table)))))
-
-(define (%hash-remove table key)
-  (if (%hash? table)
-      (%hash-delete table key)
-      (remp (lambda (entry) (%steel-equal? (car entry) key))
-            (%map-entries 'hash-remove table))))
-
-(define (%hash->list table) (list-copy (%map-entries 'hash->list table)))
-(define (%hash-keys->list table) (map car (%map-entries 'hash-keys->list table)))
-(define (%hash-values->list table) (map cdr (%map-entries 'hash-values->list table)))

@@ -216,7 +216,7 @@ async fn a_background_job_is_tailed_polled_waited_and_listed(shell) {
     let begun = value(
         kernel.as_ref(),
         "(define job (bash \"echo first; echo up > started; read -r line < gate; echo \\\"got $line\\\"\"
-                           '((background . #t))))
+                           background: #t))
          (list (cdr (assq 'running job)) (cdr (assq 'queued job)) (cdr (assq 'persistent job)))",
     )
     .await;
@@ -364,7 +364,7 @@ async fn killing_a_job_ends_every_process_of_its_group(shell) {
     let shell = value(
         kernel.as_ref(),
         "(define job (bash \"sh -c 'sleep 300' & echo $! > child.pid; echo up > started; wait\"
-                           '((background . #t))))
+                           background: #t))
          (cdr (assq 'pid job))",
     )
     .await;
@@ -402,9 +402,9 @@ async fn a_command_that_outlives_its_window_runs_on_and_is_announced_when_it_end
     let yielded = value(
         kernel.as_ref(),
         &format!(
-            "(define quick (bash \"echo quick\" '((background . #t))))
+            "(define quick (bash \"echo quick\" background: #t))
              (define waited (job-wait quick))
-             (define slow (bash \"{command}\" '((wait-ms . 100))))
+             (define slow (bash \"{command}\" wait-ms: 100))
              (list (cdr (assq 'output waited)) (cdr (assq 'running slow)) (cdr (assq 'exit-code slow))
                    (string? (cdr (assq 'job slow))) (cdr (assq 'pid slow)))"
         ),
@@ -518,8 +518,8 @@ on_each_shell! {
 async fn a_killed_or_dropped_kernel_leaves_no_job_running(shell) {
     let cell =
         "(define held (bash \"sh -c 'sleep 300' & echo $! > child.pid; echo up > held.started; wait\"
-                             '((background . #t))))
-                (define yielded (bash \"echo up > yielded.started; sleep 300\" '((wait-ms . 0))))
+                             background: #t))
+                (define yielded (bash \"echo up > yielded.started; sleep 300\" wait-ms: 0))
                 (list (cdr (assq 'pid held)) (cdr (assq 'pid yielded)))";
     let mut gone = Vec::new();
     for kill in [true, false] {
@@ -619,7 +619,7 @@ fn a_program_of_the_built_in_shell_is_journaled_while_it_runs() {
         value(
             kernel.as_ref(),
             "(define job (bash \"/bin/sleep 300 & echo $! > child.pid; echo up > started; wait\"
-                               '((background . #t))))",
+                               background: #t))",
         )
         .await;
         read(&started).await;
@@ -858,9 +858,9 @@ async fn a_command_over_the_job_limit_is_queued_until_a_slot_frees(shell) {
     .await;
     let queued = value(
         kernel.as_ref(),
-        "(define first (bash \"echo up > started; read -r line < gate\" '((background . #t))))
-         (define second (bash \"echo second\" '((background . #t))))
-         (define third (bash \"echo third\" '((background . #t))))
+        "(define first (bash \"echo up > started; read -r line < gate\" background: #t))
+         (define second (bash \"echo second\" background: #t))
+         (define third (bash \"echo third\" background: #t))
          (list (cdr (assq 'queued first)) (cdr (assq 'queued second)) (cdr (assq 'queued third))
                (cdr (assq 'output (job-wait third)))
                (cdr (assq 'status (cadr (job-list kind: \"bash\")))))",
@@ -905,7 +905,7 @@ async fn a_cells_commands_waits_and_failures_show_on_its_result(shell) {
         kernel.as_ref(),
         "(bash \"echo one\\necho two\")
          (bash \"cat build.log; exit 101\")
-         (cdr (assq 'running (bash \"sleep 300\" '((wait-ms . 0)))))",
+         (cdr (assq 'running (bash \"sleep 300\" wait-ms: 0)))",
     )
     .await;
     let next_cell = run(kernel.as_ref(), "(+ 1 2)").await;
@@ -975,7 +975,7 @@ async fn a_persistent_shell_outlives_its_kernel_and_is_reattached_by_the_next() 
             value(
                 kernel.as_ref(),
                 "(define shell (bash \"echo lasting; read -r line < gate; echo \\\"got $line\\\"\"
-                                     '((persistent . #t) (background . #t))))
+                                     persistent: #t background: #t))
                  (list (cdr (assq 'persistent shell)) (cdr (assq 'pid shell)))",
             )
             .await
@@ -1073,7 +1073,7 @@ async fn cancelling_a_background_cell_kills_its_command_and_keeps_its_jobs(shell
     let (_provisioner, kernel) = windowed_kernel_in(shell, dir.path()).await;
     let moved = run_within(
         kernel.as_ref(),
-        "(define kept (bash \"sleep 300\" '((background . #t))))
+        "(define kept (bash \"sleep 300\" background: #t))
          (bash \"sh -c 'sleep 300' & echo $$ $! > waited.pids; echo up > started; wait\")",
         None,
     )
@@ -1122,7 +1122,7 @@ fn no_bash_name_replaces_a_builtin() {
 /// child of its own, with the shell's pid as the cell's value.
 const HELD_JOB: &str =
     "(define held (bash \"sh -c 'sleep 300' & echo $! > child.pid; echo up > started; wait\"
-                        '((background . #t))))
+                        background: #t))
      (cdr (assq 'pid held))";
 
 on_each_shell! {
@@ -1233,8 +1233,8 @@ async fn a_command_killed_with_its_kernel_is_announced_as_lost_by_the_next_kerne
     let (provisioner, kernel) = kernel_with(saved(handlers)).await;
     let pid = value(
         kernel.as_ref(),
-        "(define lasting (bash \"echo up > started; sleep 300\" '((background . #t))))
-         (define brief (bash \"true\" '((background . #t))))
+        "(define lasting (bash \"echo up > started; sleep 300\" background: #t))
+         (define brief (bash \"true\" background: #t))
          (define (ended) (if (cdr (assq 'running (job-status brief))) (ended) #t))
          (ended)
          (cdr (assq 'pid lasting))",
@@ -1283,7 +1283,7 @@ async fn a_waited_command_is_listed_as_its_calls_before_it_starts(shell) {
     let (handlers, _received) = recording(&[("bash.completed", json!({}))]);
     let (provisioner, kernel) = kernel_with(saved(handlers)).await;
     let cell = kernel.execute(
-        "(bash \"echo up > started; sleep 300\" '((wait-ms . #f)))",
+        "(bash \"echo up > started; sleep 300\" wait-ms: #f)",
         KernelExecuteOptions {
             signal: None,
             timeout_ms: None,
@@ -1395,7 +1395,7 @@ async fn a_background_command_that_goes_quiet_is_reported_on_a_backoff(shell) {
     let started = value(
         kernel.as_ref(),
         &format!(
-            "(define loud (bash \"{command}\" '((background . #t))))
+            "(define loud (bash \"{command}\" background: #t))
              (list (cdr (assq 'job loud)) (cdr (assq 'pid loud)))"
         ),
     )
@@ -1442,7 +1442,7 @@ async fn a_background_command_that_goes_quiet_is_reported_on_a_backoff(shell) {
     let done = next(&mut received).await;
     let still = value(
         kernel.as_ref(),
-        "(define still (bash \"read -r line < gate\" '((background . #t))))
+        "(define still (bash \"read -r line < gate\" background: #t))
          (list (cdr (assq 'job still)) (cdr (assq 'pid still)))",
     )
     .await;
@@ -1546,8 +1546,8 @@ async fn each_quiet_notice_is_counted_with_its_jobs_step_and_admission() {
     .await;
     value(
         kernel.as_ref(),
-        "(define one (bash \"/bin/sleep 600\" '((background . #t))))
-         (define two (bash \"/bin/sleep 600\" '((background . #t))))",
+        "(define one (bash \"/bin/sleep 600\" background: #t))
+         (define two (bash \"/bin/sleep 600\" background: #t))",
     )
     .await;
     let mut heard = Vec::new();

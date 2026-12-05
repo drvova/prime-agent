@@ -32,12 +32,10 @@
 //! Names starting with `%` are the kernel's own plumbing and are not wrapped,
 //! and a function a cell defines for itself keeps the dialect's own binding.
 //!
-//! `bash` and the `fs-*` tools take keywords like every other function, and
-//! for one release still take the options hash they took before in place of
-//! them: an optional parameter bound as `legacy-options`, which counts as
-//! an argument and is left out of the call form. The hash's keys are checked
-//! in Rust against the table the tool reads them from, and an MCP tool's
-//! arguments are checked against its schema; both word their refusal through
+//! `bash` and the `fs-*` tools take keywords like every other function. The
+//! options their Scheme side hands the host are checked again in Rust against
+//! the table the tool reads them from, and an MCP tool's arguments are
+//! checked against its schema; both word their refusal through
 //! [`undeclared`], and all three are counted through [`Refusals`].
 
 use std::fmt::Write;
@@ -56,8 +54,9 @@ pub(super) enum Spelling {
     /// A keyword argument, written `name:` (the name, as the kernel holds
     /// it, carries a `#:`).
     Keyword,
-    /// A key of an options hash, `'name`.
-    HashKey,
+    /// An option a native tool's payload carries, by its bare name, written
+    /// `name:` as the call spells it.
+    Option,
     /// An argument of an MCP tool, `"name"`.
     ToolArgument,
 }
@@ -94,7 +93,7 @@ pub(super) fn undeclared(
 ) -> Undeclared {
     let (noun, written): (&str, fn(&str) -> String) = match spelling {
         Spelling::Keyword => ("option", spelled),
-        Spelling::HashKey => ("option", |name| format!("'{name}")),
+        Spelling::Option => ("option", |name| format!("{name}:")),
         Spelling::ToolArgument => ("argument", |name| format!("{name:?}")),
     };
     // Edit distance to each accepted name; the nearest is offered when it is

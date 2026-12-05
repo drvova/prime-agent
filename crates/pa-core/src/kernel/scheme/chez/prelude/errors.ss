@@ -135,22 +135,6 @@
 (define (%raise-free-identifier name)
   (%chez-error #f (string-append "variable " (symbol->string name) " is not bound")))
 
-;; `error` is Chez's: `(error who message irritant ...)`. For one release the R7RS form
-;; `(error message irritant ...)` (a string first and no string after it) raises the same
-;; error without a who, with a notice.
-(define (error . arguments)
-  (if (and (pair? arguments) (string? (car arguments))
-           (or (null? (cdr arguments)) (not (string? (cadr arguments)))))
-      (begin
-        (#{%semantics-notice pa-kernel-%semantics-notice} 'error #f)
-        (apply %chez-error #f arguments))
-      (apply %chez-error arguments)))
-
-(define (%error-object-message value)
-  (if (and (condition? value) (message-condition? value))
-      (%condition-message-text value)
-      (%raise-type 'error-object-message "~s is not a condition with a message" value)))
-
 ;; The kernel's own raises (src/kernel/scheme/host_api.rs, native.rs, mcp.rs), which a session
 ;; binds to its primitives: one string, raised as `%raise-text` raises it.
 (define (%kernel-raise who)

@@ -1,1 +1,1 @@
-- `job-wait #:until` now ends with `met at check N` or `timed out after <timeout> s` instead of a rounded elapsed time, so its message no longer changes with machine load; the elapsed time stays in the result's `waited-ms`.
+- `job-wait until:` now ends with `met at check N` or `timed out after <timeout> s` instead of a rounded elapsed time, so its message no longer changes with machine load; the elapsed time stays in the result's `waited-ms`.

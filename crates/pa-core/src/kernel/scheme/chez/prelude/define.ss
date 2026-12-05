@@ -1,57 +1,10 @@
-;; define.ss: the kernel's definitions beyond Chez's, and the compatibility paths' notices.
+;; define.ss: the kernel's definitions beyond Chez's.
 ;;
-;; Keyword and optional parameters are lowered here, by the macros `%lambda/kw` and
-;; `define/kw` below, into a rest list read by the `%plist-*` procedures, exactly as Steel's
-;; expander does (steel-core 0.8.3 src/parser/expand_visitor.rs). The front end
-;; (src/kernel/scheme/chez/prelude/scope.ss) only checks the parameter list's shape and hands it
-;; over. The rest are the deprecated `struct` and `with-handler`, and `void`'s compatibility
-;; path.
-
-;; The notices of the kernel's compatibility paths, each printed once per kernel the first time
-;; its path is taken: `subject` names the path (`keyword` with the old spelling as `detail`, a
-;; string; `void`, `sort`, `parameters`, `error`, `struct`, `with-handler`). The front end writes a call into a cell's code under
-;; this gensym, which the reader refuses to spell (read.ss); the paths the prelude takes call it by the same name.
-;; Each notice told is reported, by its subject alone, to `%semantics-used`: the session's kernel
-;; binds it to its primitive (src/kernel/scheme/deprecated.rs), which its telemetry hears; a
-;; sandbox without the kernel keeps this one, which does nothing.
-(define %noticed (make-eq-hashtable))
-
-(define (%semantics-used subject) %void)
-
-(define (#{%semantics-notice pa-kernel-%semantics-notice} subject detail)
-  (unless (hashtable-contains? %noticed subject)
-    (hashtable-set! %noticed subject #t)
-    (%semantics-used (symbol->string subject))
-    (put-string
-      (current-output-port)
-      (string-append
-        (case subject
-          [(keyword) (string-append detail " is deprecated and goes away in the next release: use "
-                                    (%symbol-text (string->symbol detail) 'write))]
-          [(void) "void is a procedure now and the value goes away in the next release: use (void)"]
-          [(sort) (string-append "(sort list less?) is deprecated and goes away in the next "
-                                 "release: use (sort less? list)")]
-          [(parameters) (string-append "optional and keyword parameters in a cell's define are "
-                                       "deprecated and go away in the next release: use "
-                                       "case-lambda")]
-          [(error) (string-append "(error message irritant ...) is deprecated and goes away in "
-                                  "the next release: use (error 'who \"message\" irritant ...)")]
-          [(struct) (string-append "struct is deprecated and goes away in the next release: use "
-                                   "(define-record-type (name make-name name?) (fields field ...))")]
-          [(with-handler) (string-append "with-handler is deprecated and goes away in the next "
-                                         "release: use (guard (e [#t (handler e)]) body ...)")])
-        "\n"))))
-
-;; `void` is Chez's procedure: `(void)` is the void object. For one release a bare `void` is
-;; that object too (the dialect's value), with a notice: `void` is an identifier macro until
-;; then, so `(procedure? void)` is #f.
-(define-syntax void
-  (lambda (form)
-    (syntax-case form ()
-      [(_ argument ...) #'(%chez-void argument ...)]
-      [_ (identifier? form)
-       #'(begin (#{%semantics-notice pa-kernel-%semantics-notice} 'void #f) %void)])))
-
+;; Keyword and optional parameters of the kernel's own functions (and a skill's) are lowered
+;; here, by the macros `%lambda/kw` and `define/kw` below, into a rest list read by the
+;; `%plist-*` procedures, exactly as Steel's expander does (steel-core 0.8.3
+;; src/parser/expand_visitor.rs). The front end (src/kernel/scheme/chez/prelude/scope.ss) only
+;; checks the parameter list's shape and hands it over.
 
 ;; The lowered keyword and optional arguments (steel-core 0.8.3 src/primitives/lists.rs). A
 ;; function's rest list holds its arguments after its plain ones; a keyword (a symbol whose
@@ -123,46 +76,6 @@
 (define (%optional-arity-error function)
   (%chez-error #f (string-append "incorrect number of arguments to " function)))
 
-;; `struct` is deprecated for one release: `(struct name (field ...) option ...)` is
-;; `(define-record-type (name name name?) (fields (immutable field name-field) ...))`, with a
-;; notice, so `name` is the constructor, `name?` the predicate and `name-field` each accessor;
-;; with the `mutable:` option each field is mutable, set with `set-name-field!`. An instance is
-;; a record, which prints as Chez writes one (`#[name 1 2]`). Other options are ignored.
-(define-syntax struct
-  (lambda (form)
-    (define (option? datum name)
-      (and (pair? datum) (eq? (car datum) 'quote) (pair? (cdr datum))
-           (eq? (cadr datum) name)))
-    (syntax-case form ()
-      [(_ name (field ...) option ...)
-       (and (identifier? #'name) (for-all identifier? #'(field ...)))
-       (let* ([label (symbol->string (syntax->datum #'name))]
-              [mutable? (exists (lambda (o) (option? o '|#:mutable|))
-                                (syntax->datum #'(option ...)))]
-              [named (lambda parts (datum->syntax #'name (string->symbol (apply string-append parts))))])
-         (with-syntax ([predicate (named label "?")]
-                       [(spec ...)
-                        (map (lambda (field)
-                               (let ([text (symbol->string (syntax->datum field))])
-                                 (if mutable?
-                                     (list #'mutable field (named label "-" text)
-                                           (named "set-" label "-" text "!"))
-                                     (list #'immutable field (named label "-" text)))))
-                             #'(field ...))])
-           #'(begin
-               (#{%semantics-notice pa-kernel-%semantics-notice} 'struct #f)
-               (define-record-type (name name predicate) (fields spec ...)))))])))
-
-;; `with-handler` is deprecated for one release: `(with-handler handler expr ...)` is the value
-;; of the exprs, or, when they raise, the handler's value for what they raised, with a notice.
-(define-syntax with-handler
-  (syntax-rules ()
-    [(_ handler expr ...)
-     (begin
-       (#{%semantics-notice pa-kernel-%semantics-notice} 'with-handler #f)
-       (guard (condition [#t (handler condition)])
-         expr ...))]))
-
 ;; ---------------------------------------------------------------------------------------------
 ;; Keyword and optional parameters.
 ;;
@@ -178,9 +91,9 @@
 ;; application, keywords first, each read from the rest list. A required keyword missing
 ;; names `function`. The rest list is the macro's own identifier, so no body can capture it.
 ;;
-;; The front end writes a cell's (and a skill's) `define` or `lambda` with keyword or
-;; optional parameters as this, under its gensym, which the reader refuses to spell. In a cell they are
-;; deprecated (the front end writes a `parameters` notice ahead of such a cell).
+;; The front end writes a kernel source's or a skill's `define` or `lambda` with keyword or
+;; optional parameters as this, under its gensym, which the reader refuses to spell. A cell's
+;; own `define` and `lambda` take R6RS's parameters only.
 (define-syntax #{%lambda/kw pa-kernel-%lambda/kw}
   (lambda (form)
     (define (keyword? parameter)
@@ -273,7 +186,7 @@
 ;; `(define/kw (name parameter ...) body ...)`: how the kernel's own sources (and a skill's)
 ;; define a function with keyword or optional parameters, `name:` in code for each keyword:
 ;;
-;;   (define/kw (fs-read path [legacy-options #f] start: [start void] end: [end void]) ...)
+;;   (define/kw (fs-read path start: [start (void)] end: [end (void)]) ...)
 ;;
 ;; It is `name` bound to the `%lambda/kw` of its parameters, named after it. The call
 ;; contracts read the same form (src/kernel/scheme/contracts.rs). The front end writes it under

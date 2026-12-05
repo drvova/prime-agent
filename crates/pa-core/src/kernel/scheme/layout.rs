@@ -36,9 +36,6 @@ pub(super) fn steps() -> Vec<Step> {
         Step::Source(super::LANGUAGE),
         Step::Source(super::HOST_BRIDGE),
         Step::Primitive("%deprecation-notice"),
-        Step::Primitive("%options-notice"),
-        Step::Primitive("%semantics-used"),
-        Step::Primitive("%keyword-form"),
         Step::Source(deprecated::SCHEME),
         Step::Own("%cell-write"),
         Step::Primitive("%cell"),
@@ -68,7 +65,6 @@ pub(super) fn steps() -> Vec<Step> {
         Step::Source(jobs::API),
         Step::Source(jobs::DEPRECATED),
         Step::Source(logic::KANREN),
-        Step::Source(deprecated::DIALECT),
         Step::Primitive("%skills-unavailable-json"),
         Step::Source(super::SESSION_INFO),
     ]);

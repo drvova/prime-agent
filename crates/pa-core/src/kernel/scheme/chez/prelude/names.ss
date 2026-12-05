@@ -33,16 +33,15 @@
 
 (%cell-open!
   '(
-    ;; Syntax: R6RS's and Chez's `fluid-let` and `record-case` (`void` is the kernel's, define.ss).
+    ;; Syntax: R6RS's and Chez's `fluid-let` and `record-case`.
     ... => _ and assert begin case case-lambda cond define define-record-type define-syntax
     define-values delay do else fields fluid-let guard immutable lambda let let* let*-values
     let-syntax let-values letrec letrec* letrec-syntax mutable nongenerative opaque or
     parameterize parent protocol quasiquote quasisyntax quote record-case
     record-constructor-descriptor record-type-descriptor sealed set! syntax syntax-case
-    syntax-rules unless unquote unquote-splicing unsyntax unsyntax-splicing void when
+    syntax-rules unless unquote unquote-splicing unsyntax unsyntax-splicing when
     with-syntax
-    ;; R6RS procedures (some are the prelude's, guarded or with a deprecated form kept for one
-    ;; release: `error`, `sort`, `read`, `expt`, `make-vector`, ...).
+    ;; R6RS procedures (some are the prelude's, guarded: `read`, `expt`, `make-vector`, ...).
     * + - / < <= = > >= abs acos angle append apply asin assertion-violation
     assertion-violation? assoc assp assq assv atan bitwise-and bitwise-arithmetic-shift
     bitwise-arithmetic-shift-left bitwise-arithmetic-shift-right bitwise-bit-count bitwise-ior
@@ -89,10 +88,7 @@
     1+ 1- add1 box box? eval exact->inexact exact-integer? force get-output-string
     hashtable-values inexact->exact iota last-pair list-copy list-head make-list make-parameter
     modulo open-input-string open-output-string quotient remainder set-box! sort square
-    string->uninterned-symbol sub1 unbox vector-copy with-output-to-string
-    ;; Deprecated for one release, each with a notice (define.ss): `struct`, which defines a
-    ;; record type, and `with-handler`, which is a `guard`.
-    struct with-handler
+    string->uninterned-symbol sub1 unbox vector-copy void with-output-to-string
     ;; The kernel's: `eval-string` runs text as a cell (kernel.ss), and `time/sleep-ms` waits in
     ;; the host until the cell is stopped (builtins.ss).
     eval-string time/sleep-ms))

@@ -25,8 +25,7 @@ pub(super) fn record(call: &str, name: &str, dir: &Path) -> String {
     let path = dir.join(format!("{name}.json")).display().to_string();
     let error = dir.join(format!("{name}.error")).display().to_string();
     format!(
-        r"(with-handler
-  (lambda (e) (fs-write {error:?} (if (error-object? e) (error-object-message e) (to-string e))))
+        r"(guard (e [#t (fs-write {error:?} (if (message-condition? e) (condition-message e) (to-string e)))])
   (fs-write {path:?} (value->jsexpr-string {call})))
 "
     )
