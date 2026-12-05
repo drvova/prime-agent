@@ -67,3 +67,31 @@ fn an_untrusted_gate_admits_only_an_untrusted_tasks_reads() {
         [[true, false], [true, true]]
     );
 }
+
+/// A host request the trust table does not list (none a cell can send, one
+/// a native sends itself) is refused to an untrusted task and admitted to
+/// an owner's.
+#[test]
+fn an_unlisted_host_request_is_refused_to_an_untrusted_task() {
+    use pa_core::kernel::{CallKind, CallPolicy as _};
+
+    let dir = tempfile::tempdir().expect("temp dir");
+    let payload = serde_json::json!({});
+    let admits = |gate: &super::TrustGate| {
+        gate.admit(CallKind::HostRequest {
+            kind: "bed.unlisted",
+            payload: &payload,
+        })
+        .is_ok()
+    };
+    assert_eq!(
+        [
+            admits(&super::TrustGate::untrusted(dir.path())),
+            admits(&super::TrustGate::new(
+                super::TaskTrust::default(),
+                dir.path()
+            )),
+        ],
+        [false, true]
+    );
+}

@@ -346,6 +346,11 @@ pub struct SchemeKernelOptions {
     /// of every side-effecting native (`crate::kernel::call_policy`); `None`
     /// admits every call.
     pub call_policy: Option<Arc<dyn crate::kernel::call_policy::CallPolicy>>,
+    /// Tests only: cells get `(test-host-request type payload)`, the host
+    /// bridge's own request (`HOST_BRIDGE`), which no cell reaches
+    /// otherwise, for the tests of the bridge and of what answers it.
+    #[cfg(test)]
+    pub(crate) host_request_seam: bool,
 }
 
 /// How one start of a session's kernel went.
@@ -394,6 +399,9 @@ pub(crate) struct SessionEnvironment {
     pub(crate) reuse: Option<crate::reuse::Recorder>,
     /// What the session's calls are asked about before they run.
     pub(crate) admission: crate::kernel::call_policy::Admission,
+    /// [`SchemeKernelOptions::host_request_seam`].
+    #[cfg(test)]
+    pub(crate) host_request_seam: bool,
 }
 
 /// One session's engine and the cells it runs.
@@ -507,6 +515,21 @@ impl SchemeKernelProvisioner {
         })
     }
 
+    /// [`Self::new`] with `(test-host-request type payload)` for its cells
+    /// ([`SchemeKernelOptions::host_request_seam`]).
+    #[cfg(test)]
+    pub(crate) fn with_host_request_seam(
+        handlers: HostRequestHandlers,
+        cwd: impl Into<PathBuf>,
+    ) -> Self {
+        Self::with_options(SchemeKernelOptions {
+            host_handlers: handlers,
+            cwd: cwd.into(),
+            host_request_seam: true,
+            ..SchemeKernelOptions::default()
+        })
+    }
+
     /// A provisioner for a session's kernel, wired as `options` say.
     #[must_use]
     pub fn with_options(options: SchemeKernelOptions) -> Self {
@@ -582,6 +605,8 @@ impl SchemeKernelProvisioner {
             visible_skills: options.visible_skills,
             reuse,
             admission,
+            #[cfg(test)]
+            host_request_seam: options.host_request_seam,
         });
         SchemeKernelProvisioner {
             state: Arc::new(ProvisionerState {
@@ -787,7 +812,7 @@ fn build(engine: &mut dyn engine::KernelEngine, inputs: BuildInputs) -> anyhow::
     #[cfg(debug_assertions)]
     if blocking_seam {
         engine.define_primitive(
-            "%test-block",
+            "test-block",
             engine::Arity::Exactly(1),
             Arc::new(|arguments| {
                 let marker = std::path::PathBuf::from(arguments.text(0)?);
@@ -827,6 +852,12 @@ fn build(engine: &mut dyn engine::KernelEngine, inputs: BuildInputs) -> anyhow::
     engine
         .load(HOST_BRIDGE)
         .map_err(|error| anyhow!("the Scheme host bridge failed to load: {error}"))?;
+    #[cfg(test)]
+    if environment.host_request_seam {
+        engine
+            .load("(define (test-host-request type payload) (%host-request type payload))")
+            .map_err(|error| anyhow!("the host request seam failed to load: {error}"))?;
+    }
     deprecated::register(engine, environment.on_deprecated_name.clone())?;
     cell::register(engine, &cells)?;
     native::register_session_tools(engine, &native_handlers, &environment);
@@ -1064,19 +1095,22 @@ mod tests {
                 |_payload: HostRequestPayload| async move { Err(anyhow!("the host refused")) },
             ),
         );
-        let kernel = SchemeKernelProvisioner::new(handlers, "/")
+        let kernel = SchemeKernelProvisioner::with_host_request_seam(handlers, "/")
             .ensure(None, None)
             .await
             .unwrap();
         let echoed = kernel
             .execute(
-                "(cdr (assq 'text (%host-request \"echo-upper\" '((text . \"quiet\")))))",
+                "(cdr (assq 'text (test-host-request \"echo-upper\" '((text . \"quiet\")))))",
                 options(None, None),
             )
             .await
             .unwrap();
         let refused = kernel
-            .execute("(%host-request \"always-fails\" '())", options(None, None))
+            .execute(
+                "(test-host-request \"always-fails\" '())",
+                options(None, None),
+            )
             .await
             .unwrap();
         assert_eq!(
@@ -1112,7 +1146,7 @@ mod tests {
                 }))
             }),
         );
-        let kernel = SchemeKernelProvisioner::new(handlers, "/")
+        let kernel = SchemeKernelProvisioner::with_host_request_seam(handlers, "/")
             .ensure(None, None)
             .await
             .unwrap();
@@ -1121,7 +1155,7 @@ mod tests {
         // array, a vector of rows too.
         let echoed = kernel
             .execute(
-                "(%host-request \"echo\" '((text . \"q\") (dup . \"first\") (\"dup\" . \"second\") \
+                "(test-host-request \"echo\" '((text . \"q\") (dup . \"first\") (\"dup\" . \"second\") \
                  (none . null) (items) (rows . #((\"a\" \"b\")))))",
                 options(None, None),
             )

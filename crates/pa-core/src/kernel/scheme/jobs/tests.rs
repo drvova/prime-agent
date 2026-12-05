@@ -171,6 +171,7 @@ async fn a_deprecated_alias_says_so_once_per_session() {
             project_dir: dir.path(),
             on_armed: None,
         }),
+        host_request_seam: true,
         ..SchemeKernelOptions::default()
     })
     .ensure(None, None)
@@ -188,7 +189,12 @@ async fn a_deprecated_alias_says_so_once_per_session() {
         let result = run(kernel.as_ref(), cell, patience).await;
         printed.push((result.stdout, result.result));
     }
-    let long = run(kernel.as_ref(), r#"(%host-request "gate.wait" '())"#, None).await;
+    let long = run(
+        kernel.as_ref(),
+        r#"(test-host-request "gate.wait" '())"#,
+        None,
+    )
+    .await;
     let id = long.backgrounded_cell.unwrap();
     for cell in ["(cell-status)", "(job-list kind: \"cell\")"] {
         let result = run(kernel.as_ref(), cell, None).await;

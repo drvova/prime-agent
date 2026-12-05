@@ -52,6 +52,7 @@ async fn a_refused_call_is_the_cells_error_and_never_runs() {
         host_handlers: handlers,
         cwd: dir.path().to_path_buf(),
         call_policy: Some(Arc::clone(&policy) as Arc<dyn CallPolicy>),
+        host_request_seam: true,
         ..SchemeKernelOptions::default()
     })
     .ensure(None, None)
@@ -60,7 +61,7 @@ async fn a_refused_call_is_the_cells_error_and_never_runs() {
     let mut errors = Vec::new();
     for code in [
         "(bash \"touch made\")".to_string(),
-        "(%host-request \"echo\" '())".to_string(),
+        "(test-host-request \"echo\" '())".to_string(),
         "(defmacro (escape stx) (bash \"touch made\") ''1) (escape 1)".to_string(),
     ] {
         let result = kernel

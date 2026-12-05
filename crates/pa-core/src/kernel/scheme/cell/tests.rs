@@ -116,6 +116,7 @@ async fn windowed_kernel(
                 BackgroundCellFact::Interrupted => "interrupted",
             });
         })),
+        host_request_seam: true,
         ..SchemeKernelOptions::default()
     })
     .ensure(None, None)
@@ -299,7 +300,7 @@ async fn output_reaches_the_stream_while_the_cell_runs() {
     let streamed = Arc::new(tokio::sync::Notify::new());
     let mut handlers = HostRequestHandlers::new();
     handlers.register("stream.seen", held(&streamed));
-    let kernel = SchemeKernelProvisioner::new(handlers, "/")
+    let kernel = SchemeKernelProvisioner::with_host_request_seam(handlers, "/")
         .ensure(None, None)
         .await
         .unwrap();
@@ -311,7 +312,7 @@ async fn output_reaches_the_stream_while_the_cell_runs() {
     let result = tokio::time::timeout(
         PATIENCE,
         kernel.execute(
-            r#"(display "héllo") (%host-request "stream.seen" '())
+            r#"(display "héllo") (test-host-request "stream.seen" '())
                (display "oops" (current-error-port)) (display "done")"#,
             KernelExecuteOptions {
                 signal: None,
@@ -410,7 +411,7 @@ async fn a_cell_that_outlives_its_window_goes_on_in_the_background_and_holds_the
     let (kernel, facts) = windowed_kernel(handlers, dir.path(), 100).await;
     let long = run(
         kernel.as_ref(),
-        r#"(displayln "before") (%host-request "gate.wait" '()) (displayln "after") (* 6 7)"#,
+        r#"(displayln "before") (test-host-request "gate.wait" '()) (displayln "after") (* 6 7)"#,
     )
     .await;
     let id = long.backgrounded_cell.clone().unwrap();
@@ -478,7 +479,11 @@ async fn cancelling_a_background_cell_stops_it_and_frees_the_engine() {
         host_handler(|_payload: HostRequestPayload| std::future::pending()),
     );
     let (kernel, facts) = windowed_kernel(handlers, dir.path(), 100).await;
-    let long = run(kernel.as_ref(), r#"(%host-request "never.answers" '())"#).await;
+    let long = run(
+        kernel.as_ref(),
+        r#"(test-host-request "never.answers" '())"#,
+    )
+    .await;
     let id = long.backgrounded_cell.unwrap();
     let cancelled = run_to_its_end(kernel.as_ref(), &format!("(job-cancel \"{id}\")")).await;
     let after = run_to_its_end(kernel.as_ref(), "(+ 1 2)").await;
@@ -521,7 +526,7 @@ async fn a_background_cells_agent_message_reaches_the_late_handler() {
     let (late, mut arrived) = tokio::sync::mpsc::unbounded_channel();
     let result = kernel
         .execute(
-            r#"(%host-request "gate.wait" '()) (agent-send "done" to: "parent")"#,
+            r#"(test-host-request "gate.wait" '()) (agent-send "done" to: "parent")"#,
             KernelExecuteOptions {
                 signal: None,
                 timeout_ms: None,
@@ -627,7 +632,7 @@ async fn a_background_cells_later_edits_are_named_by_its_completion_notice() {
     let (kernel, _facts) = windowed_kernel(handlers, dir.path(), 100).await;
     let long = run(
         kernel.as_ref(),
-        r#"(%host-request "gate.wait" '()) (fs-edit "words.txt" '((old . "beta") (new . "BETA"))) (displayln "edited")"#,
+        r#"(test-host-request "gate.wait" '()) (fs-edit "words.txt" '((old . "beta") (new . "BETA"))) (displayln "edited")"#,
     )
     .await;
     release.notify_one();
@@ -699,7 +704,7 @@ async fn a_cell_that_outlives_its_interrupt_is_reported_to_the_sessions_host() {
     let dir = tempfile::tempdir().unwrap();
     let marker = dir.path().join("blocked");
     let execute = kernel.execute(
-        &format!("(%test-block {:?})", marker.display().to_string()),
+        &format!("(test-block {:?})", marker.display().to_string()),
         KernelExecuteOptions {
             signal: Some(signal.clone()),
             timeout_ms: None,

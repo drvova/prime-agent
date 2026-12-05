@@ -150,7 +150,7 @@ pub(super) fn source_refusal(source: &str) -> Option<String> {
 }
 
 /// Set to `1` in a session's environment, a debug build's kernel gets
-/// `(%test-block marker)`: one native call that nothing interrupts. It
+/// `(test-block marker)`: one native call that nothing interrupts. It
 /// writes the file `marker` once it is inside the call and returns when the
 /// file is gone, so a test that has seen the marker knows the cell is past
 /// every interrupt, and the call lasts until the test lets it go (or its

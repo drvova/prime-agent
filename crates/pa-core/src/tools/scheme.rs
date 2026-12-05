@@ -148,7 +148,9 @@ mod tests {
             }),
         );
         let tool = create_scheme_tool_definition(KernelToolOptions {
-            provisioner: Arc::new(SchemeKernelProvisioner::new(handlers, "/")),
+            provisioner: Arc::new(SchemeKernelProvisioner::with_host_request_seam(
+                handlers, "/",
+            )),
             on_late_sent_agent_message: None,
             secret_masking: None,
         });
@@ -162,7 +164,7 @@ mod tests {
         });
         (tool.execute)(
             "call-1",
-            json!({"code": "(display \"one \") (%host-request \"update-shown\" '()) (display \"two\")"}),
+            json!({"code": "(display \"one \") (test-host-request \"update-shown\" '()) (display \"two\")"}),
             None,
             Some(on_update),
         )
@@ -203,6 +205,7 @@ mod tests {
                     project_dir: dir.path(),
                     on_armed: None,
                 }),
+                host_request_seam: true,
                 ..SchemeKernelOptions::default()
             })),
             on_late_sent_agent_message: None,
@@ -210,7 +213,7 @@ mod tests {
         });
         let result = (tool.execute)(
             "call-1",
-            json!({"code": "(display \"started\") (%host-request \"gate-wait\" '())"}),
+            json!({"code": "(display \"started\") (test-host-request \"gate-wait\" '())"}),
             None,
             None,
         )

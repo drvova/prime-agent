@@ -617,8 +617,8 @@ level and records the session row. Adoption counts ride `agent repl notify`.
 In-process Scheme kernel (`kernel::scheme`): one embedded Chez engine per session inside
 this process, taken from a spare built ahead of time (never a copy of another engine: copies
 share interpreter state across sessions). Cells run on the session's own thread with their
-output captured, an abort or the per-call timeout interrupts them, and `(%host-request type payload)`
-reaches the same `HostRequestHandlers` the Python kernel's host requests do. It implements the
+output captured, an abort or the per-call timeout interrupts them, and the kernel's functions'
+`(%host-request type payload)` (a reserved name no cell reaches) reaches the same `HostRequestHandlers` the Python kernel's host requests do. It implements the
 tool seam's executor and provisioner traits, and every session exposes it as the `eval` tool
 (`tools::scheme`) beside `python_repl`.
 

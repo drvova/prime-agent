@@ -3,7 +3,13 @@
 //! each probe reaches for the kernel's own plumbing, another environment,
 //! the machine or native code, and is refused.
 
+use std::sync::Arc;
+
 use super::super::golden::{kernel, CellRun};
+use super::super::skills::SkillSource;
+use super::super::{build, SchemeKernelOptions, SchemeKernelProvisioner};
+use super::kernel::ChezEngine;
+use super::spares::Spares;
 
 /// The cells, in order, in one new Chez session kernel under a policy that
 /// refuses every call (`golden::kernel`).
@@ -51,12 +57,67 @@ fn a_cell_can_reach_only_the_names_on_the_open_list() {
     );
 }
 
+/// A session's kernel, built on its own engine or on a spare, binds none
+/// of its reserved `%` names in the cells' environment: not its
+/// primitives, its session values, nor the helpers its own sources define.
+/// Its functions and a skill's are there, and the two builds bind the same
+/// names.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_reserved_name_of_a_sessions_kernel_reaches_its_cells() {
+    /// Never filled: the session builds its own engine.
+    static OWN: Spares<ChezEngine> = Spares::new();
+    /// Holds one spare.
+    static SPARE: Spares<ChezEngine> = Spares::new();
+    let skill = tempfile::tempdir().unwrap();
+    std::fs::write(
+        skill.path().join("skill.scm"),
+        "(define (greet-word) \"hello\")",
+    )
+    .unwrap();
+    let dir = skill.path().to_path_buf();
+    let provisioner = SchemeKernelProvisioner::with_options(SchemeKernelOptions {
+        cwd: skill.path().to_path_buf(),
+        skill_sources: Some(Arc::new(move || {
+            vec![SkillSource {
+                name: "greet".to_string(),
+                dir: dir.clone(),
+            }]
+        })),
+        ..SchemeKernelOptions::default()
+    });
+    SPARE.give_back(super::kernel::build_spare().unwrap());
+    let mut built = Vec::new();
+    for pool in [&OWN, &SPARE] {
+        let inputs = provisioner.state.build_inputs();
+        let (_built, kernel) = super::kernel::start(pool, move |engine| build(engine, inputs))
+            .await
+            .unwrap();
+        built.push(kernel.cell_environment_names().unwrap());
+    }
+    let reserved = |names: &std::collections::BTreeSet<String>| -> Vec<String> {
+        names
+            .iter()
+            .filter(|name| name.starts_with('%'))
+            .cloned()
+            .collect()
+    };
+    assert_eq!(
+        (
+            reserved(&built[0]),
+            reserved(&built[1]),
+            built[0].contains("greet-word") && built[0].contains("fs-read"),
+            built[0] == built[1],
+        ),
+        (Vec::new(), Vec::new(), true, true)
+    );
+}
+
 /// The Chez kernel's plumbing: the prelude's reserved helpers, `kernel.ss`,
-/// the host functions, the front end's helpers and the contract checks. A
-/// cell can neither name one, nor reach it through `eval`, nor rebind it.
-/// (The session's own primitives and the kernel's `%` functions are bound
-/// for a cell: a cell's rebinding of one is its own copy,
-/// `a_cells_definitions_change_nothing_the_kernel_runs`.)
+/// the host functions, the front end's helpers, the contract checks, and
+/// the session's primitives, values and the helpers the kernel's own
+/// sources define. A cell can neither name one, nor reach it through
+/// `eval`, nor rebind it. (A cell may define a `%` name of its own: that is
+/// its own binding, `a_cells_definitions_change_nothing_the_kernel_runs`.)
 pub(super) const PLUMBING: &[&str] = &[
     "%primitive-call",
     "%primitive",
@@ -89,6 +150,13 @@ pub(super) const PLUMBING: &[&str] = &[
     "%plist-get-kwarg",
     "%set!",
     "%global-define",
+    "%host-request-json",
+    "%host-request",
+    "%host-call",
+    "%native-call",
+    "%harness",
+    "%job-bash",
+    "%session-cwd",
 ];
 
 #[test]
