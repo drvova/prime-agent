@@ -165,6 +165,7 @@ const KERNEL_CALLS: &[&str] = &[
     "(mcp-reload login: #t)",
     r#"(web-read "http://127.0.0.1:1/")"#,
     r#"(web-search "x")"#,
+    r#"(par-map web-read '("http://127.0.0.1:1/" "http://127.0.0.1:2/") settle: #t)"#,
     r#"(worktree-create "w")"#,
     "(checkpoint list: #t)",
     r#"(rz-open "/bin/sh")"#,
@@ -805,7 +806,7 @@ impl Grammar<'_> {
                     self.expr(inner).replace('\\', "\\\\").replace('"', "\\\"")
                 ),
             },
-            Form::Control => match self.rng.below(6) {
+            Form::Control => match self.rng.below(8) {
                 0 => format!(
                     "(call/cc (lambda (k) {} (k {}) {}))",
                     self.expr(inner),
@@ -824,6 +825,23 @@ impl Grammar<'_> {
                 ),
                 3 => format!("(guard (e [#t {}]) {})", self.expr(inner), self.expr(inner)),
                 4 => format!("(error {} {})", self.expr(inner), self.expr(inner)),
+                // A fan-out: its tasks park at their host requests and
+                // interleave with the escapes, winds and raises above.
+                5 => format!(
+                    "(par (lambda () {}) (lambda () {}))",
+                    self.expr(inner),
+                    self.expr(inner)
+                ),
+                6 => format!(
+                    "(par-map (lambda (x) {}) (list {}){})",
+                    self.expr(inner),
+                    self.exprs(inner, 3),
+                    if self.rng.one_in(2) {
+                        " settle: #t"
+                    } else {
+                        ""
+                    }
+                ),
                 _ => format!("(raise {})", self.expr(inner)),
             },
             // Named in the cell, an escape's free identifiers end it before

@@ -1409,3 +1409,12 @@
 {"sequence":"names/removed/1","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable Engine::new is not bound"}}
 {"sequence":"names/removed/1","index":10,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable thread-join! is not bound"}}
 {"sequence":"names/removed/1","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable env-var is not bound"}}
+{"sequence":"kernel/scheduler/1","index":0,"expected":{"result":"(1 4 9)","output":"","error_output":"","error":null}}
+{"sequence":"kernel/scheduler/1","index":1,"expected":{"result":"(1 2)","output":"ab","error_output":"","error":null}}
+{"sequence":"kernel/scheduler/1","index":2,"expected":{"result":null,"output":"12","error_output":"","error":"Exception in car: 2 is not a pair"}}
+{"sequence":"kernel/scheduler/1","index":3,"expected":{"result":"(((ok . #t) (value . 1)) ((ok . #f) (error . \"Exception in /: undefined for 0\")))","output":"","error_output":"","error":null}}
+{"sequence":"kernel/scheduler/1","index":4,"expected":{"result":"(((ok . #f) (error . \"Exception: unknown host request: web.read\")) ((ok . #f) (error . \"Exception: unknown host request: web.read\")))","output":"","error_output":"","error":null}}
+{"sequence":"kernel/scheduler/1","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Exception: unknown host request: web.read"}}
+{"sequence":"kernel/scheduler/1","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Exception in par-map: unknown option bogus:. par-map accepts settle:"}}
+{"sequence":"kernel/scheduler/1","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception in par: each task must be a procedure of no arguments with irritant 1"}}
+{"sequence":"kernel/scheduler/1","index":8,"expected":{"result":"()","output":"","error_output":"","error":null}}

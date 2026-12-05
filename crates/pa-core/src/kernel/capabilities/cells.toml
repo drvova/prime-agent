@@ -40,6 +40,15 @@ event = "agent kernel step budget"
 properties = ["cell_step_budget_exhausted_count", "cell_step_budget_changed_count"]
 
 [[telemetry]]
+event = "agent kernel concurrency"
+properties = [
+  "fan_out_count",
+  "fan_out_task_count",
+  "fan_out_overlapped_count",
+  "fan_out_failed_count",
+]
+
+[[telemetry]]
 event = "agent secret masking"
 properties = [
   "secret_masked_result_count",

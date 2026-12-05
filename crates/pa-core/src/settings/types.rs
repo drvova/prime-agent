@@ -540,6 +540,10 @@ pub struct Settings {
     /// iteration; time a cell waits in a kernel function takes none. The
     /// model can change it for its session with `session-info "step-budget"`.
     pub kernel_cell_step_budget: Option<u64>,
+    /// The most host requests (web reads and searches, MCP calls, model
+    /// calls) one kernel fan-out (`par-map`, `par`) has in flight at once.
+    /// Unset, 8; `1` sends them one after another, as a plain loop does.
+    pub kernel_host_concurrency: Option<u32>,
     pub autonomous: Option<AutonomousSettings>,
     /// Custom shell that runs every kernel `bash()` and user-bash command as
     /// `<shell> -c <command>`: an absolute path to an existing executable,

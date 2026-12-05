@@ -77,4 +77,5 @@ pub const CAPABILITY_EVENTS_AFTER_SESSION_END: &[&EventRule] = &[
     &images::AGENT_ATTACHED_IMAGES,
     &cells::AGENT_SECRET_MASKING,
     &cells::AGENT_KERNEL_STEP_BUDGET,
+    &cells::AGENT_KERNEL_CONCURRENCY,
 ];

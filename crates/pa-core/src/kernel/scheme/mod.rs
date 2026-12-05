@@ -58,8 +58,8 @@ use serde_json::Value;
 
 use crate::kernel::cell_window::CellWindow;
 use crate::kernel::shared::{
-    BackgroundCellObserver, CellWaitObserver, HostRequestHandlers, ReferenceLookupObserver,
-    StepBudgetObserver,
+    BackgroundCellObserver, CellWaitObserver, ConcurrencyObserver, HostRequestHandlers,
+    ReferenceLookupObserver, StepBudgetObserver,
 };
 use crate::tools::kernel_cell::{
     BootstrapProgressHandler, ExecuteResult, KernelExecuteOptions, KernelExecutor,
@@ -71,6 +71,7 @@ mod mcp;
 pub(crate) use mcp::prompt_docs as mcp_prompt_docs;
 mod native;
 mod rizin;
+mod scheduler;
 mod session;
 pub mod skills;
 
@@ -83,19 +84,6 @@ pub(crate) use native::JobObject;
 /// The kernel's functions for printing, text, JSON and the clock
 /// (`language.scm`), loaded before every other source of the kernel.
 const LANGUAGE: &str = include_str!("language.scm");
-
-/// The Scheme side of the host bridge, defined in every session engine after
-/// its `%host-submit` and `%host-await-any` primitives are registered
-/// ([`host_requests`]): a request is its ticket's submit and its await.
-const HOST_BRIDGE: &str = r"
-(define (%host-request type payload)
-  (let ([reply (%json-decode
-                 (%host-await-any (list (%host-submit type (value->jsexpr-string payload)))))])
-    (cond
-      ;; A refusal's text, raised with its leading word as the who.
-      [(assq 'error reply) => (lambda (refusal) (%raise (cdr refusal)))]
-      [else (cdr (assq 'value reply))])))
-";
 
 /// `(session-info [section] refresh:)`, defined once the host API and the
 /// skill loader are: what this session runs with, as one alist or one of its
@@ -294,6 +282,12 @@ pub struct SchemeKernelOptions {
     pub cell_step_budget: Option<u64>,
     /// Hears each cell its step budget stops, and each change of the budget.
     pub on_step_budget: Option<StepBudgetObserver>,
+    /// The most host requests one fan-out (`par-map`, `par`) has in flight
+    /// at once (the `kernelHostConcurrency` setting): `None` for the default
+    /// of 8; 1 sends them one after another.
+    pub host_concurrency: Option<u32>,
+    /// Hears each fan-out a cell runs.
+    pub on_concurrency: Option<ConcurrencyObserver>,
     /// The source lines a failed command a cell waited for gets on the
     /// cell's result. The default attaches none.
     pub error_context: crate::kernel::error_context::ErrorContext,
@@ -325,7 +319,7 @@ pub struct SchemeKernelOptions {
     /// admits every call.
     pub call_policy: Option<Arc<dyn crate::kernel::call_policy::CallPolicy>>,
     /// Tests only: cells get `(test-host-request type payload)`, the host
-    /// bridge's own request (`HOST_BRIDGE`), which no cell reaches
+    /// bridge's own request (`scheduler::SCHEME`), which no cell reaches
     /// otherwise, for the tests of the bridge and of what answers it. A
     /// debug build's session also gets it when its launch environment sets
     /// `PRIME_AGENT_TEST_HOST_REQUEST_SEAM=1` (the lifecycle checks).
@@ -369,6 +363,9 @@ pub(crate) struct SessionEnvironment {
     /// (`u64::MAX`: none).
     pub(crate) cell_step_limit: u64,
     pub(crate) on_step_budget: Option<StepBudgetObserver>,
+    /// [`SchemeKernelOptions::host_concurrency`], at least 1.
+    pub(crate) host_concurrency: u32,
+    pub(crate) on_concurrency: Option<ConcurrencyObserver>,
     pub(crate) agent_dir: Option<PathBuf>,
     pub(crate) error_context: crate::kernel::error_context::ErrorContext,
     pub(crate) background: session::BackgroundWork,
@@ -582,6 +579,11 @@ impl SchemeKernelProvisioner {
                     .unwrap_or(limits::DEFAULT_CELL_STEP_BUDGET),
             ),
             on_step_budget: options.on_step_budget,
+            host_concurrency: options
+                .host_concurrency
+                .unwrap_or(scheduler::DEFAULT_HOST_CONCURRENCY)
+                .max(1),
+            on_concurrency: options.on_concurrency,
             agent_dir: options.agent_dir,
             error_context: options.error_context,
             background: session::BackgroundWork::new(options.on_background_work_settled),
@@ -816,6 +818,7 @@ fn build(engine: &mut dyn engine::KernelEngine, inputs: BuildInputs) -> anyhow::
             }),
         );
     }
+    scheduler::define(engine, &environment);
     engine.define_text("%session-cwd", Some(&environment.cwd.to_string_lossy()));
     engine.define_text("%session-id", environment.session_id.as_deref());
     engine.define_text(
@@ -839,7 +842,7 @@ fn build(engine: &mut dyn engine::KernelEngine, inputs: BuildInputs) -> anyhow::
         .load(LANGUAGE)
         .map_err(|error| anyhow!("the kernel's language functions failed to load: {error}"))?;
     engine
-        .load(HOST_BRIDGE)
+        .load(scheduler::SCHEME)
         .map_err(|error| anyhow!("the Scheme host bridge failed to load: {error}"))?;
     #[cfg(debug_assertions)]
     if host_request_seam {

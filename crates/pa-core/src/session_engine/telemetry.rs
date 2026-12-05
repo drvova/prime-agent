@@ -934,6 +934,26 @@ impl SessionCounters {
         }
     }
 
+    /// One fact about the kernel's concurrent work (counts only: never code, a value, or a
+    /// duration).
+    pub(crate) fn note_concurrency(&self, fact: crate::kernel::shared::ConcurrencyFact) {
+        use crate::kernel::shared::ConcurrencyFact;
+        match fact {
+            ConcurrencyFact::FanOut {
+                tasks,
+                overlapped,
+                failed,
+            } => {
+                self.note_capability("fan_out_count", 1);
+                self.note_capability("fan_out_task_count", tasks);
+                self.note_capability("fan_out_overlapped_count", overlapped);
+                if failed {
+                    self.note_capability("fan_out_failed_count", 1);
+                }
+            }
+        }
+    }
+
     /// One read of the kernel API reference (counts only: never a topic or a query).
     pub(crate) fn note_reference_lookup(&self, fact: crate::kernel::shared::ReferenceLookupFact) {
         use crate::kernel::shared::ReferenceLookupFact;

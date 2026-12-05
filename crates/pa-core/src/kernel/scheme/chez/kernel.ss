@@ -64,9 +64,13 @@
 (define %cell-errors (%cell-port "err"))
 (set! %shared-ports (list %cell-output %cell-errors))
 
+;; The running fan-out's scheduler (src/kernel/scheme/scheduler/fan_out.scm), #f outside one.
+(define %current-fan #f)
+
 ;; A cell of the kernel: the cell protocol in the cells' environment (core.ss `%cells-run`) on
-;; the cell's ports.
+;; the cell's ports, outside any fan-out: a cell stopped inside one leaves without unwinding.
 (define (%kernel-cell-run source kernel?)
+  (set! %current-fan #f)
   (parameterize ([current-output-port %cell-output] [current-error-port %cell-errors])
     (%cells-run source kernel?)))
 
