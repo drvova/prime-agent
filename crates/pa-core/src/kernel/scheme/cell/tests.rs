@@ -255,6 +255,42 @@ async fn a_cell_has_one_id_and_the_next_cell_another() {
     );
 }
 
+/// A control form's answer, which a background cell's status is written
+/// from without the engine, is written as the kernel writes the same value.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_control_answer_is_written_as_the_kernel_writes_it() {
+    let kernel = SchemeKernelProvisioner::new(HostRequestHandlers::new(), "/")
+        .ensure(None, None)
+        .await
+        .unwrap();
+    let printed = run(
+        kernel.as_ref(),
+        r#"(list #t #f 7 1.5 1e21 1e-5 0.001 1e10 123456789.5 -0.0
+                 (string-append "q\"\\\n\t" (string (integer->char 1) (integer->char 127)
+                                                    (integer->char 233) (integer->char 133)))
+                 (list 1 "a"))"#,
+    )
+    .await;
+    let answer = json!([
+        true,
+        false,
+        7,
+        1.5,
+        1e21,
+        1e-5,
+        0.001,
+        1e10,
+        123_456_789.5,
+        -0.0,
+        "q\"\\\n\t\u{1}\u{7f}\u{e9}\u{85}",
+        [1, "a"]
+    ]);
+    assert_eq!(
+        printed.result,
+        Some(super::written(&answer, super::PrintMode::Write))
+    );
+}
+
 /// The cell prints, then waits in the host until the stream has delivered
 /// what it printed: output that only arrived with the result would leave
 /// the cell waiting.

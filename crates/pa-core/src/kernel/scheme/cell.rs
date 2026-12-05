@@ -634,21 +634,19 @@ enum PrintMode {
 
 /// A control form's answer as the cell's result shows it, without the
 /// engine (which a background cell holds): the value [`Shape::Tool`] makes
-/// of it, written as the dialect's printer writes it (`chez/prelude/print.ss`
-/// and `hash.ss`): `#true`, a list as `(a b)`, a hash as `#<hashmap {...}>`
-/// with an entry per line and each key a kebab-case symbol.
+/// of it, written as the kernel's printer writes it (`chez/prelude/print.ss`
+/// and `hash.ss`, Chez's `write`): `#t`, a list as `(a b)`, a hash as
+/// `#<hashmap {...}>` with an entry per line and each key a kebab-case
+/// symbol.
 fn written(value: &Value, printed: PrintMode) -> String {
     match value {
-        Value::Null | Value::Bool(false) => "#false".to_string(),
-        Value::Bool(true) => "#true".to_string(),
-        // Rust's `{:?}` of a float is the dialect's: the shortest digits,
-        // `.0` on a whole number, an exponent outside 1e-4..1e16.
+        Value::Null | Value::Bool(false) => "#f".to_string(),
+        Value::Bool(true) => "#t".to_string(),
         Value::Number(number) => number.as_i64().map_or_else(
-            || format!("{:?}", number.as_f64().unwrap_or(0.0)),
+            || chez_flonum(number.as_f64().unwrap_or(0.0)),
             |whole| whole.to_string(),
         ),
-        // The dialect writes a string with Rust's escapes.
-        Value::String(text) => format!("{text:?}"),
+        Value::String(text) => chez_string(text),
         Value::Array(items) => {
             let items: Vec<String> = items
                 .iter()
@@ -679,6 +677,76 @@ fn written(value: &Value, printed: PrintMode) -> String {
             text
         }
     }
+}
+
+/// A string as Chez's `write` writes it: `"` and `\` escaped, a printable
+/// character as it is (Unicode too, but for U+0085 and U+2028), the named
+/// escapes `\a \b \t \n \v \f \r`, and any other character as `\xHEX;`.
+fn chez_string(text: &str) -> String {
+    let mut written = String::with_capacity(text.len() + 2);
+    written.push('"');
+    for letter in text.chars() {
+        match letter {
+            '"' | '\\' => {
+                written.push('\\');
+                written.push(letter);
+            }
+            '\u{7}' => written.push_str("\\a"),
+            '\u{8}' => written.push_str("\\b"),
+            '\t' => written.push_str("\\t"),
+            '\n' => written.push_str("\\n"),
+            '\u{b}' => written.push_str("\\v"),
+            '\u{c}' => written.push_str("\\f"),
+            '\r' => written.push_str("\\r"),
+            ' '..='~' => written.push(letter),
+            '\u{85}' | '\u{2028}' => {
+                let _ = write!(written, "\\x{:X};", u32::from(letter));
+            }
+            _ if u32::from(letter) >= 0x80 => written.push(letter),
+            _ => {
+                let _ = write!(written, "\\x{:X};", u32::from(letter));
+            }
+        }
+    }
+    written.push('"');
+    written
+}
+
+/// A float as Chez's `write` writes it: the shortest digits that read back
+/// as it, positional when its leading digit's exponent is from -3 to 9 (with
+/// at least one digit after the point), else `d.ddde<exponent>`.
+fn chez_flonum(value: f64) -> String {
+    if value.is_nan() {
+        return "+nan.0".to_string();
+    }
+    if value.is_infinite() {
+        return if value > 0.0 { "+inf.0" } else { "-inf.0" }.to_string();
+    }
+    let sign = if value.is_sign_negative() { "-" } else { "" };
+    if value == 0.0 {
+        return format!("{sign}0.0");
+    }
+    // Rust's `{:e}` is the shortest round-trip digits: `d.ddde<exponent>`.
+    let scientific = format!("{:e}", value.abs());
+    let (mantissa, exponent) = scientific
+        .split_once('e')
+        .unwrap_or((scientific.as_str(), "0"));
+    let exponent: i32 = exponent.parse().unwrap_or(0);
+    let digits: String = mantissa.chars().filter(char::is_ascii_digit).collect();
+    if !(-4 < exponent && exponent < 10) {
+        let (first, rest) = digits.split_at(1);
+        let point = if rest.is_empty() { "" } else { "." };
+        return format!("{sign}{first}{point}{rest}e{exponent}");
+    }
+    if exponent < 0 {
+        let zeros = "0".repeat(usize::try_from(-exponent - 1).unwrap_or(0));
+        return format!("{sign}0.{zeros}{digits}");
+    }
+    let whole = usize::try_from(exponent + 1).unwrap_or(0);
+    let digits = format!("{digits:0<whole$}");
+    let (integral, fraction) = digits.split_at(whole);
+    let fraction = if fraction.is_empty() { "0" } else { fraction };
+    format!("{sign}{integral}.{fraction}")
 }
 
 /// Interrupt the engine if `cell` is the one on it; whether it was. Under the
