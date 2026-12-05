@@ -101,9 +101,6 @@ receive
 ; Control.
 apply
 procedure?
-; How many arguments a procedure takes: the kernel's arity errors and miniKanren read it
-; (prelude/errors.ss, builtins.ss).
-procedure-arity-mask
 call/cc
 call-with-current-continuation
 dynamic-wind

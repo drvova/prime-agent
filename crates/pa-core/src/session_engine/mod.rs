@@ -47,7 +47,6 @@ pub mod kernel_activity;
 pub mod kernel_dialect_notice;
 pub mod kernel_state_notice;
 pub mod late_sent_messages;
-mod logic_usage;
 pub mod messages;
 pub mod model_usage;
 pub mod provider_adapter;

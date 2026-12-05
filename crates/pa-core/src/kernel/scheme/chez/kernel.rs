@@ -1065,8 +1065,8 @@ mod tests {
                     "(fs-read \"a.txt\" nope: 1)",
                     // A primitive's body, behind the call policy.
                     "(fs-read \"a.txt\")",
-                    // A kernel source of pure Scheme (miniKanren).
-                    "(mk-run* (lambda (q) (mk-membero q '(1 2))))",
+                    // A kernel source of pure Scheme (the job verbs).
+                    "(job-list kind: \"cell\")",
                 ]
                 .map(|cell| engine.run_cell(cell))
                 .to_vec()

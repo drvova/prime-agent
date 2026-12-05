@@ -562,15 +562,6 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
                 as super::image_usage::ImageObserver
         }),
     );
-    // `logic.used`: each kernel miniKanren run and its answers (never a goal or a term).
-    super::logic_usage::register_logic_usage(
-        &mut handlers,
-        config.telemetry.is_some().then(|| {
-            let counters = std::sync::Arc::clone(&session_counters);
-            std::sync::Arc::new(move |property, count| counters.note_capability(property, count))
-                as super::logic_usage::LogicObserver
-        }),
-    );
     // `rizin.used`: one count per kernel `rz-*` call (never a target or a command).
     super::rizin_usage::register_rizin_usage(
         &mut handlers,

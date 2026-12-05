@@ -494,9 +494,6 @@ fn drive(counters: &SessionCounters) {
     counters.note_capability("image_attached_png_count", 2);
     counters.note_capability("image_resized_count", 1);
     counters.note_capability("image_pdf_page_count", 2);
-    // Two miniKanren runs that returned five answers.
-    counters.note_capability("logic_run_count", 2);
-    counters.note_capability("logic_answer_count", 5);
     // A cell stopped by its step budget, and two changes of the budget.
     counters.note_capability("cell_step_budget_exhausted_count", 1);
     counters.note_capability("cell_step_budget_changed_count", 2);
@@ -821,10 +818,6 @@ const EXPECTED: &[(&str, &str)] = &[
     (
         "agent kernel reference lookups",
         r#"{"api_help_count":2,"api_search_count":2,"api_search_miss_count":1}"#,
-    ),
-    (
-        "agent kernel logic",
-        r#"{"logic_run_count":2,"logic_answer_count":5}"#,
     ),
     (
         "agent kernel step budget",

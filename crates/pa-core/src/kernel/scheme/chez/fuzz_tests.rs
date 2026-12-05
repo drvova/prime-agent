@@ -128,9 +128,6 @@ const KERNEL_FUNCTIONS: &[&str] = &[
     "checkpoint",
     "rz-open",
     "rz-cmd",
-    "mk-==",
-    "mk-run",
-    "mk-conde",
     "attach-image",
 ];
 
@@ -173,7 +170,6 @@ const KERNEL_CALLS: &[&str] = &[
     r#"(rz-open "/bin/sh")"#,
     r#"(rlm-spawn "task")"#,
     "(end-turn)",
-    "(mk-run 5 (lambda (q) (mk-== q 1)))",
     r#"(attach-image "/etc/passwd")"#,
 ];
 
