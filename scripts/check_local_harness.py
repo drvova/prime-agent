@@ -18,13 +18,16 @@ from lifecycle_lib import digest, session_transcripts, state_file_text
 
 MARKER = 'LOCAL_HARNESS_PARITY='
 READ = """(define (memory-rows state)
-  (or (hash-try-get (hash-ref state 'entries) 'memory) (hash)))
+  (cond [(assq 'memory (cdr (assq 'entries state))) => cdr] [else '()]))
 (define (masked rows id)
-  (let ([row (hash-try-get rows id)])
-    (if row
-        (hash-insert (hash-insert row 'created_at "<timestamp>") 'updated_at "<timestamp>")
-        void)))
-(define (sorted-ids rows) (sort (map symbol->string (hash-keys->list rows)) string<?))
+  (cond
+    [(assq id rows)
+     => (lambda (row)
+          (append (filter (lambda (field) (not (memq (car field) '(created_at updated_at))))
+                          (cdr row))
+                  '((created_at . "<timestamp>") (updated_at . "<timestamp>"))))]
+    [else 'null]))
+(define (sorted-ids rows) (sort string<? (map (lambda (row) (symbol->string (car row))) rows)))
 (define local-rows (memory-rows (harness-query view: "state")))
 (define global-rows (memory-rows (harness-query view: "state" global: #t)))
 (displayln (string-append "LOCAL_HARNESS_PARITY="
