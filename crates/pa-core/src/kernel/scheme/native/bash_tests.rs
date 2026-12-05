@@ -293,12 +293,22 @@ async fn a_waited_commands_output_streams_while_it_runs(shell) {
     while let Some(piece) = pieces.recv().await {
         seen.push(piece);
     }
+    // What the cell prints after the wait may reach the stream in more than
+    // one piece (a report window can end between a write and the next), so
+    // its pieces are compared joined.
+    let ended = seen
+        .iter()
+        .rposition(|piece| piece == &(String::new(), "command-ended"))
+        .unwrap_or(seen.len());
+    let after: Vec<&'static str> = seen[ended..].iter().map(|(_, stream)| *stream).collect();
+    let printed: String = seen[ended..]
+        .iter()
+        .filter(|(_, stream)| *stream == "stdout")
+        .map(|(text, _)| text.as_str())
+        .collect();
     assert_eq!(
-        seen[seen.len() - 2..],
-        [
-            (String::new(), "command-ended"),
-            ("first\nsecond\n\n".to_string(), "stdout"),
-        ]
+        (after.first().copied(), after.iter().skip(1).all(|stream| *stream == "stdout"), printed.as_str()),
+        (Some("command-ended"), true, "first\nsecond\n\n")
     );
 }
 }
