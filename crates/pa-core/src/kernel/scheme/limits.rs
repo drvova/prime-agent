@@ -160,5 +160,10 @@ pub(super) fn source_refusal(source: &str) -> Option<String> {
 #[cfg(debug_assertions)]
 pub(super) const BLOCKING_SEAM_ENV: &str = "PRIME_AGENT_TEST_BLOCKING_CELL_SEAM";
 
+/// Debug builds only: a session whose launch environment sets this to `1`
+/// gives its cells `(test-host-request type payload)`.
+#[cfg(debug_assertions)]
+pub(super) const HOST_REQUEST_SEAM_ENV: &str = "PRIME_AGENT_TEST_HOST_REQUEST_SEAM";
+
 #[cfg(test)]
 mod tests;

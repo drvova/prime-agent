@@ -1192,7 +1192,7 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
                 );
             }) as crate::kernel::scheme::KernelStartObserver
         }),
-        #[cfg(test)]
+        #[cfg(debug_assertions)]
         host_request_seam: false,
     };
     // The session's one kernel: the in-process Scheme engine. Its spare is

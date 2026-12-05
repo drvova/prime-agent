@@ -639,7 +639,7 @@ below. A change that weakens one of them needs the same scrutiny as a change to 
   path. A store reads its file until the database holds it; its first write, or the daemon's
   background import, brings it in whole, and the file is never written again. With the file
   transcript store they stay files.
-- Fault-injection seams for tests (`panicOn`, `(test-block marker)`, the export hold) exist
+- Fault-injection seams for tests (`panicOn`, `(test-block marker)`, `(test-host-request type payload)`, the export hold) exist
   in debug builds only.
 - No stubs, no `todo!()`, no swallowed errors (`anyhow` bubbling to UI is fine).
 

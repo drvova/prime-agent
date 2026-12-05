@@ -348,8 +348,10 @@ pub struct SchemeKernelOptions {
     pub call_policy: Option<Arc<dyn crate::kernel::call_policy::CallPolicy>>,
     /// Tests only: cells get `(test-host-request type payload)`, the host
     /// bridge's own request (`HOST_BRIDGE`), which no cell reaches
-    /// otherwise, for the tests of the bridge and of what answers it.
-    #[cfg(test)]
+    /// otherwise, for the tests of the bridge and of what answers it. A
+    /// debug build's session also gets it when its launch environment sets
+    /// `PRIME_AGENT_TEST_HOST_REQUEST_SEAM=1` (the lifecycle checks).
+    #[cfg(debug_assertions)]
     pub(crate) host_request_seam: bool,
 }
 
@@ -400,7 +402,7 @@ pub(crate) struct SessionEnvironment {
     /// What the session's calls are asked about before they run.
     pub(crate) admission: crate::kernel::call_policy::Admission,
     /// [`SchemeKernelOptions::host_request_seam`].
-    #[cfg(test)]
+    #[cfg(debug_assertions)]
     pub(crate) host_request_seam: bool,
 }
 
@@ -492,6 +494,10 @@ impl ProvisionerState {
             #[cfg(debug_assertions)]
             blocking_seam: pa_types::session_scope::var(limits::BLOCKING_SEAM_ENV)
                 .is_ok_and(|set| set == "1"),
+            #[cfg(debug_assertions)]
+            host_request_seam: self.environment.host_request_seam
+                || pa_types::session_scope::var(limits::HOST_REQUEST_SEAM_ENV)
+                    .is_ok_and(|set| set == "1"),
         }
     }
 }
@@ -605,7 +611,7 @@ impl SchemeKernelProvisioner {
             visible_skills: options.visible_skills,
             reuse,
             admission,
-            #[cfg(test)]
+            #[cfg(debug_assertions)]
             host_request_seam: options.host_request_seam,
         });
         SchemeKernelProvisioner {
@@ -760,6 +766,9 @@ struct BuildInputs {
     runtime: tokio::runtime::Handle,
     #[cfg(debug_assertions)]
     blocking_seam: bool,
+    /// [`SchemeKernelOptions::host_request_seam`], or its launch variable.
+    #[cfg(debug_assertions)]
+    host_request_seam: bool,
 }
 
 /// A session's kernel as [`build`] leaves it, before it is a session.
@@ -801,6 +810,8 @@ fn build(engine: &mut dyn engine::KernelEngine, inputs: BuildInputs) -> anyhow::
         runtime,
         #[cfg(debug_assertions)]
         blocking_seam,
+        #[cfg(debug_assertions)]
+        host_request_seam,
     } = inputs;
     let cells = cell::Cells::new(
         Arc::clone(&environment),
@@ -852,8 +863,8 @@ fn build(engine: &mut dyn engine::KernelEngine, inputs: BuildInputs) -> anyhow::
     engine
         .load(HOST_BRIDGE)
         .map_err(|error| anyhow!("the Scheme host bridge failed to load: {error}"))?;
-    #[cfg(test)]
-    if environment.host_request_seam {
+    #[cfg(debug_assertions)]
+    if host_request_seam {
         engine
             .load("(define (test-host-request type payload) (%host-request type payload))")
             .map_err(|error| anyhow!("the host request seam failed to load: {error}"))?;

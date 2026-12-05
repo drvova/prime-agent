@@ -11,14 +11,15 @@ import check_live_mcp as check
 
 class VerifierTests(unittest.TestCase):
     def observation(self):
-        return {'before': {'probe': 1, 'configs': {'fixture-before': check.BEFORE, 'fixture-after': {}}},
-                'after': {'probe': 2, 'configs': {'fixture-before': {}, 'fixture-after': check.AFTER}}}
+        refused = "mcp-list: MCP server 'x' " + check.NOT_DECLARED
+        return {'before': {'probe': 1, 'tools': {'fixture-before': ['before_tool'], 'fixture-after': refused}},
+                'after': {'probe': 2, 'tools': {'fixture-before': refused, 'fixture-after': ['after_tool']}}}
 
     def test_rejects_stale_and_rebuilt_handler(self):
         good = self.observation()
         check.validate_observation(good)
         stale = self.observation()
-        stale['after']['configs'] = copy.deepcopy(stale['before']['configs'])
+        stale['after']['tools'] = copy.deepcopy(stale['before']['tools'])
         with self.assertRaises(AssertionError):
             check.validate_observation(stale)
         rebuilt = self.observation()
