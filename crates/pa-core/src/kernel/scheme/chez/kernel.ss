@@ -18,7 +18,7 @@
 
 (define (%primitive-argument value)
   (guard (c [#t (string-append "{\"\\u0000refused\":"
-                               (%json-written (%condition-text c))
+                               (%json-written (%condition-raise-text c))
                                "}")])
     (%json-gate value)
     (%json-written value)))

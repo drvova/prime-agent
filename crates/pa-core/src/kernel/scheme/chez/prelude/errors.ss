@@ -84,6 +84,16 @@
 
 (%printer-extend! condition? (lambda (c mode recur) (%condition-text c)))
 
+;; The text a raised value's condition text is raised again from, where it crosses to the host
+;; and back (`%raise-text` reads its who back): the text after `Exception in ` or
+;; `Exception: `.
+(define (%condition-raise-text c)
+  (let ([text (%condition-text c)])
+    (cond
+      [(%starts-with? text "Exception in ") (substring text 13 (string-length text))]
+      [(%starts-with? text "Exception: ") (substring text 11 (string-length text))]
+      [else text])))
+
 ;; The kernel's raises: an `&assertion` (a bad argument) or an `&error`, from `who` (a symbol
 ;; or string), with a format template and its irritants. Given one string alone, they raise it
 ;; as `%raise-text` does.

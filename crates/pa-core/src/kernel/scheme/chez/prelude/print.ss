@@ -38,20 +38,20 @@
 (define %print-depth-limit 128)
 
 (define (%print value mode)
-  (%print-at value mode 1 %print-depth-limit #f))
+  (%print-at value mode 1 #f #f))
 
 ;; `value` in `mode` with Chez's print-level 3 and print-length 6.
 (define (%print-brief value mode)
   (%print-at value mode 1 3 6))
 
-;; `value` at `depth` (1 at the top), with at most `levels` levels and, when `items` is a
-;; number, that many items of a list or vector.
+;; `value` at `depth` (1 at the top), with, when `levels` and `items` are numbers, at most
+;; that many levels of lists and vectors and that many items of each.
 (define (%print-at value mode depth levels items)
   (let ([recur (lambda (inner inner-mode)
                  (%print-at inner inner-mode (+ depth 1) levels items))])
     (cond
-      [(and (> depth levels) (pair? value)) "(...)"]
-      [(and (> depth levels) (vector? value)) "#(...)"]
+      [(and levels (> depth levels) (pair? value)) "(...)"]
+      [(and levels (> depth levels) (vector? value)) "#(...)"]
       [(> depth %print-depth-limit) "..."]
       [else
        (let ([extension (find (lambda (entry) ((car entry) value)) %printer-extensions)])
