@@ -68,21 +68,3 @@
      (%todo-changed
       (%host-call "todo.set"
                   (%hash 'items (map (lambda (item) (if (string? item) (%hash 'text item) item)) items))))]))
-
-;; The user ping `agent-send to: 'user` absorbed, kept callable for one
-;; release as a deprecated alias (`deprecated/aliases.txt`); the next release
-;; deletes it.
-(define/kw (notify message level: [level "info"])
-  (%deprecated "notify")
-  (agent-send message to: 'user level: level))
-
-;; The todo functions `todo` replaced, kept callable for one release as
-;; deprecated aliases (`deprecated/aliases.txt`); the next release deletes
-;; them.
-(define/kw (todo-set items merge: [merge #f])
-  (%deprecated "todo-set")
-  (todo items merge: merge))
-
-(define (todo-get)
-  (%deprecated "todo-get")
-  (todo))

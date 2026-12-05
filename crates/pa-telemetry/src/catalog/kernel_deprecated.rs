@@ -2,8 +2,8 @@
 
 use super::{free_string, required, EventRule};
 
-/// A kernel told its one-time notice for a deprecated name (v2): a renamed function's alias
-/// (`cell-status`). Once per kernel and name. The name is drawn from the kernel's own fixed
+/// A kernel told its one-time notice for a deprecated name (v2): a renamed function's alias, as
+/// the kernel's `deprecated/aliases.txt` lists it. Once per kernel and name. The name is drawn from the kernel's own fixed
 /// list, never from a cell's text.
 pub(super) const KERNEL_DEPRECATED_ALIAS_USED: EventRule = EventRule {
     name: "kernel deprecated alias used",

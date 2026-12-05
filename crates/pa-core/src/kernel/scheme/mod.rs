@@ -188,28 +188,6 @@ const SESSION_INFO: &str = r#"
        (map (lambda (name) (cons (string->symbol name) (part name)))
             (list "id" "cwd" "artifact-dir" "model" "settings" "usage" "skills-unavailable"))])))
 
-;; The functions `session-info` replaced, kept callable for one release as
-;; deprecated aliases (`deprecated/aliases.txt`); the next release deletes
-;; them.
-(define (cell-id)
-  (%deprecated "cell-id")
-  (session-info "cell"))
-
-(define/kw (rlm-find-models [query ""] limit: [limit 8])
-  (%deprecated "rlm-find-models")
-  (session-info "models" query: query limit: limit))
-
-(define (model-set-effort level)
-  (%deprecated "model-set-effort")
-  (session-info "effort" level))
-
-(define/kw (rlm-rename new-name session-id: [session-id #f])
-  (%deprecated "rlm-rename")
-  (session-info "name" new-name session-id: session-id))
-
-(define (rlm-reload)
-  (%deprecated "rlm-reload")
-  (session-info "reload"))
 "#;
 
 /// How long the end of a session's lifetime waits for the cell on the engine
@@ -368,9 +346,9 @@ pub struct KernelStart {
 pub type KernelStartObserver = Arc<dyn Fn(KernelStart) + Send + Sync>;
 
 /// Hears each deprecated name a session's kernel tells its one-time notice
-/// for, once per kernel and name (`deprecated`): an alias's own name
-/// (`cell-status`). Always a name from the kernel's own fixed list, never a
-/// cell's text.
+/// for, once per kernel and name (`deprecated`): an alias's own name, as
+/// `deprecated/aliases.txt` lists it. Always a name from the kernel's own
+/// fixed list, never a cell's text.
 pub type DeprecatedNameObserver = Arc<dyn Fn(&str) + Send + Sync>;
 
 /// A session's settings as its cells and host functions read them.

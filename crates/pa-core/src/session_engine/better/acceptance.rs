@@ -28,8 +28,8 @@ use crate::session_engine::telemetry::BetterTelemetryFact;
 /// second try, few enough that a check the model cannot satisfy does not loop the session.
 pub(crate) const MAX_ROUNDS: u32 = 3;
 
-/// Evidence records the host keeps for `better.evidence(handle)` (the spill store keeps every
-/// report's text past that).
+/// Evidence records the host keeps per check round (the spill store keeps every report's text
+/// past that).
 const EVIDENCE_KEPT: usize = 16;
 
 /// Where the armed checks stand.
@@ -261,7 +261,7 @@ impl BetterHost {
         status_of(&self.acceptance())
     }
 
-    /// One evidence record by its handle: the REPL's `better.evidence(handle)`.
+    /// One evidence record by its handle.
     #[must_use]
     pub fn evidence(&self, handle: &str) -> Option<Evidence> {
         self.acceptance()

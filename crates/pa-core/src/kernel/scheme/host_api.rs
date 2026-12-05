@@ -649,8 +649,6 @@ mod tests {
         let heartbeats =
             json!({"heartbeats": [{"id": "hb-1", "label": "queue", "status": "active"}]});
         let checks = json!({"status": "pending", "checks": 2, "rounds": 1, "max_rounds": 3, "running": false, "last": null});
-        let evidence =
-            json!({"handle": "out:0123456789", "round": 1, "passed": 1, "failed": 1, "checks": []});
         let (handlers, received) = answering(&[
             ("settings.session", json!({"rlmDepth": 0})),
             (
@@ -677,7 +675,6 @@ mod tests {
                 json!({"rewrite": "the deeper prompt", "unchanged": false}),
             ),
             ("better.checks", checks.clone()),
-            ("better.evidence", evidence.clone()),
         ]);
         let kernel = kernel_over(handlers).await;
         let mut returned = values(

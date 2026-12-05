@@ -69,13 +69,3 @@
                        'max_chars (%integer who "max-chars:" (or max-chars 800))))]
     [target (%field (%host-call "agent_observe.get" (%hash 'target target)) 'agent)]
     [else (%host-call "agent_observe.list" (%hash))]))
-
-;; Deprecated alias (`deprecated/aliases.txt`): prints its notice once and
-;; reads the roster as `(job-list kind: "agents" ...)` does.
-(define/kw (agent-roster [target #f]
-                      children: [children #f]
-                      recent: [recent #f]
-                      limit: [limit #f]
-                      max-chars: [max-chars #f])
-  (%deprecated "agent-roster")
-  (%agent-roster "agent-roster" target children recent limit max-chars))

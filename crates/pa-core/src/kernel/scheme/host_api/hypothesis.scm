@@ -52,13 +52,3 @@
                                             row
                                             (%hypothesis-checked row check)))
                                       (%field (%hypotheses "run" request) 'rows)))))))
-
-;; The fan-out `rlm-spawn approaches:` absorbed, kept callable for one
-;; release as a deprecated alias (`deprecated/aliases.txt`); the next release
-;; deletes it.
-(define/kw (rlm-hypotheses task approaches
-                        check: [check #f]
-                        timeout-ms: [timeout-ms 1800000]
-                        better: [better #f])
-  (%deprecated "rlm-hypotheses")
-  (%hypotheses-run task approaches check timeout-ms better))

@@ -1,1 +1,1 @@
-- `rlm-spawn` takes `approaches:` (with `check:`, `timeout-ms:` and `better:`) to try several approaches at once, each child in its own worktree, and returns the ranked table; `rlm-hypotheses` still works for one release as a deprecated alias.
+- `rlm-spawn` takes `approaches:` (with `check:`, `timeout-ms:` and `better:`) to try several approaches at once, each child in its own worktree, and returns the ranked table, replacing `rlm-hypotheses`.

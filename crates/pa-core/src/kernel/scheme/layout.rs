@@ -64,7 +64,6 @@ pub(super) fn steps() -> Vec<Step> {
         Step::Primitive("%rz-call"),
         Step::Source(rizin::API),
         Step::Source(jobs::API),
-        Step::Source(jobs::DEPRECATED),
         Step::Source(logic::KANREN),
         Step::Primitive("%skills-unavailable-json"),
         Step::Source(super::SESSION_INFO),

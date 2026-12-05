@@ -423,54 +423,6 @@ async fn the_functions_drive_rizin_over_its_pipe() {
     );
 }
 
-/// `rz-cmdj` runs `rz-cmd json: #t`, `rz-sessions` lists what
-/// `(job-list kind: "rz")` lists and `rz-close` closes as `job-cancel`
-/// does, and each tells its notice once.
-#[tokio::test(flavor = "multi_thread")]
-async fn the_rz_aliases_answer_as_their_replacements_and_tell_their_notices_once() {
-    let fake = Arc::new(Fake::default());
-    let kernel = provisioner(SchemeKernelOptions::default(), &fake)
-        .ensure(None, None)
-        .await
-        .unwrap();
-    let mut printed = Vec::new();
-    for cell in [
-        r#"(begin (define s (rz-open "/bin/app")) #t)"#,
-        r#"(equal? (rz-cmdj s "ij") (rz-cmd s "ij" json: #t))"#,
-        r#"(equal? (rz-cmdj s "warnj") (rz-cmd s "warnj" json: #t))"#,
-        r#"(equal? (rz-sessions) (job-list kind: "rz"))"#,
-        r#"(equal? (rz-sessions) (job-list kind: "rz"))"#,
-        "(equal? (rz-close s) #t)",
-        "(equal? (list (rz-close s) (job-cancel s)) (list #f #f))",
-    ] {
-        let result = kernel.execute(cell, NO_OPTIONS).await.unwrap();
-        printed.push((
-            result.stdout,
-            result.result,
-            result.error.map(|error| error.evalue),
-        ));
-    }
-    let answered = |stdout: &str| (stdout.to_string(), Some("#t".to_string()), None);
-    assert_eq!(
-        printed,
-        vec![
-            answered(""),
-            answered(
-                "rz-cmdj is deprecated and goes away in the next release: use (rz-cmd session command json: #t)\n"
-            ),
-            answered(""),
-            answered(
-                "rz-sessions is deprecated and goes away in the next release: use (job-list kind: \"rz\")\n"
-            ),
-            answered(""),
-            answered(
-                "rz-close is deprecated and goes away in the next release: use (job-cancel session)\n"
-            ),
-            answered(""),
-        ]
-    );
-}
-
 /// A reply longer than a cell should hold is cut around a handle of the
 /// session's spill store, and one longer than the reader keeps is counted,
 /// not held: the cell gets the reply's start and its end whatever rizin
