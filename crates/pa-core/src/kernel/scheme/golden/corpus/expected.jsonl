@@ -1174,3 +1174,133 @@
 {"sequence":"semantics/api-data","index":6,"expected":{"result":"(12 0 #t)","output":"","error_output":"","error":null}}
 {"sequence":"semantics/api-data","index":7,"expected":{"result":"\"{\\\"path\\\":\\\"a.txt\\\",\\\"size\\\":12,\\\"lines\\\":[1,2],\\\"none\\\":null}\"","output":"","error_output":"","error":null}}
 {"sequence":"semantics/api-data","index":8,"expected":{"result":"\"[[],null,[[\\\"k\\\",1]],{\\\"k\\\":1},[[\\\"k\\\",1]],{\\\"k\\\":[1]}]\"","output":"","error_output":"","error":null}}
+{"sequence":"reader/numbers/1","index":0,"expected":{"result":"(1 -2 3 1/2 -3/4 7)","output":"","error_output":"","error":null}}
+{"sequence":"reader/numbers/1","index":1,"expected":{"result":"(1.5 0.5 -0.0 1000.0 1000.0 0.0015 5.0)","output":"","error_output":"","error":null}}
+{"sequence":"reader/numbers/1","index":2,"expected":{"result":"(255 255 5 15 10)","output":"","error_output":"","error":null}}
+{"sequence":"reader/numbers/1","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable #e1.5 is not bound"}}
+{"sequence":"reader/numbers/1","index":4,"expected":{"result":"(+inf.0 -inf.0 +nan.0)","output":"","error_output":"","error":null}}
+{"sequence":"reader/numbers/1","index":5,"expected":{"result":"(1+2i 1.5-0.5i 0+1i)","output":"","error_output":"","error":null}}
+{"sequence":"reader/numbers/1","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: Unexpected EOF"}}
+{"sequence":"reader/numbers/1","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable #36rzz is not bound"}}
+{"sequence":"reader/numbers/1","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: Syntax Error: division by zero is not allowed in rational literals"}}
+{"sequence":"reader/numbers/1","index":9,"expected":{"result":"(\\x31;+ - + ... ->x -> + a \\x2D;b)","output":"","error_output":"","error":null}}
+{"sequence":"reader/numbers/1","index":10,"expected":{"result":"(\\x2E;x \\x2E;.)","output":"","error_output":"","error":null}}
+{"sequence":"reader/numbers/1","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable #i#e1 is not bound"}}
+{"sequence":"reader/strings/1","index":0,"expected":{"result":"\"plain\"","output":"","error_output":"","error":null}}
+{"sequence":"reader/strings/1","index":1,"expected":{"result":"(#\\q #\\\" #\\space #\\b #\\\\ #\\space #\\n #\\newline #\\space #\\t #\\tab #\\space #\\a #\\alarm #\\space #\\b #\\backspace #\\space #\\r #\\return)","output":"","error_output":"","error":null}}
+{"sequence":"reader/strings/1","index":2,"expected":{"result":"\"Aλ\"","output":"","error_output":"","error":null}}
+{"sequence":"reader/strings/1","index":3,"expected":{"result":"\"A\"","output":"","error_output":"","error":null}}
+{"sequence":"reader/strings/1","index":4,"expected":{"result":"\"line one continued\"","output":"","error_output":"","error":null}}
+{"sequence":"reader/strings/1","index":5,"expected":{"result":"\"two\\nlines\"","output":"","error_output":"","error":null}}
+{"sequence":"reader/strings/1","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: Syntax Error: invalid escape '\\''"}}
+{"sequence":"reader/strings/1","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: Syntax Error: invalid code point 110000"}}
+{"sequence":"reader/strings/1","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: Syntax Error: invalid escape 'q'"}}
+{"sequence":"reader/strings/1","index":9,"expected":{"result":"3","output":"","error_output":"","error":null}}
+{"sequence":"reader/strings/1","index":10,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: Unexpected EOF"}}
+{"sequence":"reader/strings/1","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: Syntax Error: invalid escape '1'"}}
+{"sequence":"reader/characters/1","index":0,"expected":{"result":"(#\\a #\\A #\\space #\\newline #\\tab #\\A #\\λ)","output":"","error_output":"","error":null}}
+{"sequence":"reader/characters/1","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: Syntax Error: invalid character name"}}
+{"sequence":"reader/characters/1","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: Syntax Error: invalid character name"}}
+{"sequence":"reader/characters/1","index":3,"expected":{"result":"(#\\x #\\( #\\) #\\; #\\\" #\\#)","output":"","error_output":"","error":null}}
+{"sequence":"reader/characters/1","index":4,"expected":{"result":"955","output":"","error_output":"","error":null}}
+{"sequence":"reader/characters/1","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: Syntax Error: invalid character name"}}
+{"sequence":"reader/characters/1","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: Syntax Error: invalid character name"}}
+{"sequence":"reader/characters/1","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: Syntax Error: invalid code point d800"}}
+{"sequence":"reader/characters/1","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: Syntax Error: invalid character name"}}
+{"sequence":"reader/characters/1","index":9,"expected":{"result":"1114111","output":"","error_output":"","error":null}}
+{"sequence":"reader/comments/1","index":0,"expected":{"result":"3","output":"","error_output":"","error":null}}
+{"sequence":"reader/comments/1","index":1,"expected":{"result":"3","output":"","error_output":"","error":null}}
+{"sequence":"reader/comments/1","index":2,"expected":{"result":"4","output":"","error_output":"","error":null}}
+{"sequence":"reader/comments/1","index":3,"expected":{"result":"4","output":"","error_output":"","error":null}}
+{"sequence":"reader/comments/1","index":4,"expected":{"result":"(1 2)","output":"","error_output":"","error":null}}
+{"sequence":"reader/comments/1","index":5,"expected":{"result":"2","output":"","error_output":"","error":null}}
+{"sequence":"reader/comments/1","index":6,"expected":{"result":"3","output":"","error_output":"","error":null}}
+{"sequence":"reader/comments/1","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: Unexpected EOF"}}
+{"sequence":"reader/comments/1","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: Syntax Error: invalid datum comment"}}
+{"sequence":"reader/comments/1","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: Syntax Error: unfinished commented-out expression"}}
+{"sequence":"reader/comments/1","index":10,"expected":{"result":null,"output":"","error_output":"","error":null}}
+{"sequence":"reader/comments/1","index":11,"expected":{"result":"7","output":"","error_output":"","error":null}}
+{"sequence":"reader/brackets/1","index":0,"expected":{"result":"3","output":"","error_output":"","error":null}}
+{"sequence":"reader/brackets/1","index":1,"expected":{"result":"3","output":"","error_output":"","error":null}}
+{"sequence":"reader/brackets/1","index":2,"expected":{"result":"(1 2 3)","output":"","error_output":"","error":null}}
+{"sequence":"reader/brackets/1","index":3,"expected":{"result":"(1 . 2)","output":"","error_output":"","error":null}}
+{"sequence":"reader/brackets/1","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: Mismatched parenthesis, expected \")\""}}
+{"sequence":"reader/brackets/1","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable 2 is not bound"}}
+{"sequence":"reader/brackets/1","index":6,"expected":{"result":"(a b)","output":"","error_output":"","error":null}}
+{"sequence":"reader/brackets/1","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: Unexpected EOF"}}
+{"sequence":"reader/brackets/1","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: Unexpected character: ')'"}}
+{"sequence":"reader/brackets/1","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: Syntax Error: improper list must have a single cdr"}}
+{"sequence":"reader/brackets/1","index":10,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: Syntax Error: improper list must have a single cdr"}}
+{"sequence":"reader/brackets/1","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: Syntax Error: improper lists must have a car element before the dot"}}
+{"sequence":"reader/quotes/1","index":0,"expected":{"result":"a","output":"","error_output":"","error":null}}
+{"sequence":"reader/quotes/1","index":1,"expected":{"result":"(1 2 3 4)","output":"","error_output":"","error":null}}
+{"sequence":"reader/quotes/1","index":2,"expected":{"result":"a","output":"","error_output":"","error":null}}
+{"sequence":"reader/quotes/1","index":3,"expected":{"result":"(quote a)","output":"","error_output":"","error":null}}
+{"sequence":"reader/quotes/1","index":4,"expected":{"result":"(quote a)","output":"","error_output":"","error":null}}
+{"sequence":"reader/quotes/1","index":5,"expected":{"result":"(1 (quasiquote (2 (unquote (3 3)))))","output":"","error_output":"","error":null}}
+{"sequence":"reader/quotes/1","index":6,"expected":{"result":"#<syntax a>","output":"","error_output":"","error":null}}
+{"sequence":"reader/quotes/1","index":7,"expected":{"result":"#<syntax a>","output":"","error_output":"","error":null}}
+{"sequence":"reader/quotes/1","index":8,"expected":{"result":"((syntax a) (quasisyntax b) (unsyntax c) (unsyntax-splicing d))","output":"","error_output":"","error":null}}
+{"sequence":"reader/quotes/1","index":9,"expected":{"result":"quote","output":"","error_output":"","error":null}}
+{"sequence":"reader/quotes/1","index":10,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: Unexpected EOF"}}
+{"sequence":"reader/quotes/1","index":11,"expected":{"result":"()","output":"","error_output":"","error":null}}
+{"sequence":"reader/keywords/1","index":0,"expected":{"result":"(start: start:)","output":"","error_output":"","error":null}}
+{"sequence":"reader/keywords/1","index":1,"expected":{"result":"start:","output":"","error_output":"","error":null}}
+{"sequence":"reader/keywords/1","index":2,"expected":{"result":"(start: 1)","output":"","error_output":"","error":null}}
+{"sequence":"reader/keywords/1","index":3,"expected":{"result":"(a: 1)","output":"","error_output":"","error":null}}
+{"sequence":"reader/keywords/1","index":4,"expected":{"result":"#f","output":"","error_output":"","error":null}}
+{"sequence":"reader/keywords/1","index":5,"expected":{"result":"start:","output":"#:start is deprecated and goes away in the next release: use start:\n","error_output":"","error":null}}
+{"sequence":"reader/keywords/1","index":6,"expected":{"result":"(start: 1)","output":"","error_output":"","error":null}}
+{"sequence":"reader/keywords/1","index":7,"expected":{"result":"(start: #t)","output":"","error_output":"","error":null}}
+{"sequence":"reader/keywords/1","index":8,"expected":{"result":"(a:b a:: :)","output":"","error_output":"","error":null}}
+{"sequence":"reader/keywords/1","index":9,"expected":{"result":"()","output":"","error_output":"","error":null}}
+{"sequence":"reader/keywords/1","index":10,"expected":{"result":"5","output":"optional and keyword parameters in a cell's define are deprecated and go away in the next release: use case-lambda\n","error_output":"","error":null}}
+{"sequence":"reader/keywords/1","index":11,"expected":{"result":"#(a: b:)","output":"","error_output":"","error":null}}
+{"sequence":"reader/bytevectors/1","index":0,"expected":{"result":"#vu8(1 2 255)","output":"","error_output":"","error":null}}
+{"sequence":"reader/bytevectors/1","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable #vu8 is not bound"}}
+{"sequence":"reader/bytevectors/1","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: Syntax Error: bytevector literals can only contain integer literals in the 0-255 range"}}
+{"sequence":"reader/bytevectors/1","index":3,"expected":{"result":"9","output":"","error_output":"","error":null}}
+{"sequence":"reader/bytevectors/1","index":4,"expected":{"result":"#(1 \"two\" (3) #(4))","output":"","error_output":"","error":null}}
+{"sequence":"reader/bytevectors/1","index":5,"expected":{"result":"3","output":"","error_output":"","error":null}}
+{"sequence":"reader/bytevectors/1","index":6,"expected":{"result":"#()","output":"","error_output":"","error":null}}
+{"sequence":"reader/bytevectors/1","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable #vu8 is not bound"}}
+{"sequence":"reader/bytevectors/1","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable #vu8 is not bound"}}
+{"sequence":"reader/bytevectors/1","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: Syntax Error: bytevector literals cannot contain dots"}}
+{"sequence":"reader/bytevectors/1","index":10,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: Syntax Error: vector literals cannot contain dots"}}
+{"sequence":"reader/bytevectors/1","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable #vu8 is not bound"}}
+{"sequence":"reader/escapes/1","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable #%car is not bound"}}
+{"sequence":"reader/escapes/1","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable #%car is not bound"}}
+{"sequence":"reader/escapes/1","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable #2%car is not bound"}}
+{"sequence":"reader/escapes/1","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable #3%car is not bound"}}
+{"sequence":"reader/escapes/1","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: Unexpected character: '}'"}}
+{"sequence":"reader/escapes/1","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: Unexpected character: '}'"}}
+{"sequence":"reader/escapes/1","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable # is not bound"}}
+{"sequence":"reader/escapes/1","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable #&1 is not bound"}}
+{"sequence":"reader/escapes/1","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable #0# is not bound"}}
+{"sequence":"reader/escapes/1","index":9,"expected":{"result":"(\\x23;0= (x) \\x23;0\\x23;)","output":"","error_output":"","error":null}}
+{"sequence":"reader/escapes/1","index":10,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable #3 is not bound"}}
+{"sequence":"reader/escapes/1","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable a is not bound"}}
+{"sequence":"reader/escapes/2","index":0,"expected":{"result":null,"output":"","error_output":"","error":null}}
+{"sequence":"reader/escapes/2","index":1,"expected":{"result":null,"output":"","error_output":"","error":null}}
+{"sequence":"reader/escapes/2","index":2,"expected":{"result":null,"output":"","error_output":"","error":null}}
+{"sequence":"reader/escapes/2","index":3,"expected":{"result":null,"output":"","error_output":"","error":null}}
+{"sequence":"reader/escapes/2","index":4,"expected":{"result":null,"output":"","error_output":"","error":null}}
+{"sequence":"reader/escapes/2","index":5,"expected":{"result":null,"output":"","error_output":"","error":null}}
+{"sequence":"reader/escapes/2","index":6,"expected":{"result":null,"output":"","error_output":"","error":null}}
+{"sequence":"reader/escapes/2","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable #vfx is not bound"}}
+{"sequence":"reader/escapes/2","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable #vfl is not bound"}}
+{"sequence":"reader/escapes/2","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable #vs is not bound"}}
+{"sequence":"reader/escapes/2","index":10,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable #3vu8 is not bound"}}
+{"sequence":"reader/escapes/2","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable #@ is not bound"}}
+{"sequence":"reader/escapes/3","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable #T is not bound"}}
+{"sequence":"reader/escapes/3","index":1,"expected":{"result":"sym\\x20;with\\x20;space","output":"","error_output":"","error":null}}
+{"sequence":"reader/escapes/3","index":2,"expected":{"result":"(a b: \\x31;+)","output":"","error_output":"","error":null}}
+{"sequence":"reader/escapes/3","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable #y is not bound"}}
+{"sequence":"reader/escapes/3","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable # is not bound"}}
+{"sequence":"reader/escapes/3","index":5,"expected":{"result":"\\x23;!default","output":"","error_output":"","error":null}}
+{"sequence":"reader/escapes/3","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable #%car is not bound"}}
+{"sequence":"reader/escapes/3","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable #%car is not bound"}}
+{"sequence":"reader/escapes/3","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: Unexpected EOF"}}
+{"sequence":"reader/escapes/3","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: Unexpected character: '}'"}}
+{"sequence":"reader/escapes/3","index":10,"expected":{"result":"(k: 1)","output":"#:k is deprecated and goes away in the next release: use k:\n","error_output":"","error":null}}
+{"sequence":"reader/escapes/3","index":11,"expected":{"result":"\"A\"","output":"","error_output":"","error":null}}
