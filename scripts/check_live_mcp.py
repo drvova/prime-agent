@@ -20,16 +20,16 @@ from lifecycle_lib import Wire2Client, digest
 from check_restore_notice import texts
 
 MARKER = 'LIVE_MCP_PARITY_RESULT='
-CELL = """(define probes-so-far (with-handler (lambda (e) 0) (eval 'kept-probe-count)))
+CELL = """(define probes-so-far (guard (e [#t 0]) (eval 'kept-probe-count)))
 (eval (list 'define 'kept-probe-count (+ 1 probes-so-far)))
 (define (live-mcp-config name)
-  (let ([config (%host-request "mcp.config" (hash 'server name))])
-    (if (null? config) (hash) config)))
+  (%host-request "mcp.config" (list (cons 'server name))))
 (displayln (string-append "LIVE_MCP_PARITY_RESULT="
                           (value->jsexpr-string
-                            (hash 'probe (+ 1 probes-so-far)
-                                  'configs (hash 'fixture-before (live-mcp-config "fixture-before")
-                                                 'fixture-after (live-mcp-config "fixture-after"))))))"""
+                            (list (cons 'probe (+ 1 probes-so-far))
+                                  (cons 'configs
+                                        (list (cons 'fixture-before (live-mcp-config "fixture-before"))
+                                              (cons 'fixture-after (live-mcp-config "fixture-after"))))))))"""
 BEFORE = {'type': 'stdio', 'command': 'python3', 'args': ['-c', 'print("before")']}
 AFTER = {'type': 'stdio', 'command': 'python3', 'args': ['-c', 'print("after")']}
 
@@ -114,9 +114,14 @@ def stop(process):
         process.wait(timeout=5)
 
 
+def configs(probe):
+    # A server with no config is the empty alist, which JSON writes as [].
+    return {name: config or {} for name, config in probe['configs'].items()}
+
+
 def validate_observation(observation):
-    assert observation['before']['configs'] == {'fixture-before': BEFORE, 'fixture-after': {}}, observation['before']
-    assert observation['after']['configs'] == {'fixture-before': {}, 'fixture-after': AFTER}, observation['after']
+    assert configs(observation['before']) == {'fixture-before': BEFORE, 'fixture-after': {}}, observation['before']
+    assert configs(observation['after']) == {'fixture-before': {}, 'fixture-after': AFTER}, observation['after']
     # A definition made by the first cell is still there for the second.
     observation['kernel_kept'] = (observation['before']['probe'], observation['after']['probe']) == (1, 2)
     assert observation['kernel_kept'], 'reload replaced the kernel; stale-handler regression was not exercised'

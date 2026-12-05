@@ -51,7 +51,7 @@ connects mid-task, the connection works on the next call without a reload.
 (define tool (mcp-list "notion" tool: "notion-search"))   ; {name, description, inputSchema}
 (define tools (mcp-list "notion"))                     ; full tool list with schemas (kind: "tools")
 
-(define result (mcp-call "notion" "notion-search" (hash 'query "roadmap")))
+(define result (mcp-call "notion" "notion-search" '((query . "roadmap"))))
 ```
 
 - Discover before calling: don't assume tool names or arguments; read the
@@ -81,7 +81,7 @@ exact (financial figures, generated rows), keep the payload in code:
 (define args (string->jsexpr (cdr (assq 'output (bash "cat /tmp/updates.json")))))
 (define result (mcp-call "sheets" "update_spreadsheet" args))
 (fs-write "/tmp/updates.result.json" (value->jsexpr-string result))
-(displayln (length (hash-ref args 'requests)))
+(displayln (length (cdr (assq 'requests args))))
 ```
 
 - Build or load arguments with code (a file a script wrote, a loop). Never
@@ -94,7 +94,7 @@ exact (financial figures, generated rows), keep the payload in code:
 ## Errors and permissions
 
 Every failure raises an error that starts with the function's name; catch one
-with `(with-handler (lambda (e) (to-string e)) ...)` to read it.
+with `(guard (e [#t (to-string e)]) ...)` to read it.
 
 - The tool is excluded by the user's `enabledTools` / `disabledTools` policy:
   don't retry; tell the user.

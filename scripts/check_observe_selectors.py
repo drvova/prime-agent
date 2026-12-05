@@ -34,7 +34,7 @@ class ObserveClient(Wire2Client):
 
 
 PRINT = '(displayln (string-append "OBSERVE_SELECTORS_PARITY=" (value->jsexpr-string %s)))\n'
-CHILDREN = "(hash 'children (job-list kind: \"agents\" children: #t))"
+CHILDREN = "(list (cons 'children (job-list kind: \"agents\" children: #t)))"
 
 
 def cell(selectors):
@@ -42,15 +42,14 @@ def cell(selectors):
     pairs = ' '.join("(list %s %s)" % (json.dumps(label), json.dumps(target))
                      for label, target in selectors.items())
     return """(define (observed read)
-  (with-handler (lambda (e) (hash 'error (to-string e))) (hash 'value (read))))
+  (guard (e [#t (list (cons 'error (to-string e)))]) (list (cons 'value (read)))))
 (define (selector-row target)
-  (hash 'get (observed (lambda () (hash 'agent (job-list target kind: "agents"))))
-        'recent (observed (lambda () (job-list target kind: "agents" recent: #t limit: 8 max-chars: 800)))))
+  (list (cons 'get (observed (lambda () (list (cons 'agent (job-list target kind: "agents"))))))
+        (cons 'recent (observed (lambda () (job-list target kind: "agents" recent: #t limit: 8 max-chars: 800))))))
 (define selector-rows
-  (foldl (lambda (pair rows) (hash-insert rows (string->symbol (car pair)) (selector-row (cadr pair))))
-         (hash)
-         (list """ + pairs + """)))
-""" + PRINT % "(hash 'roster (job-list kind: \"agents\") 'selectors selector-rows)"
+  (map (lambda (pair) (cons (string->symbol (car pair)) (selector-row (cadr pair))))
+       (list """ + pairs + """)))
+""" + PRINT % "(list (cons 'roster (job-list kind: \"agents\")) (cons 'selectors selector-rows))"
 
 
 class Provider(http.server.ThreadingHTTPServer):
@@ -320,7 +319,7 @@ def run_case(binary, root, observation):
         foreign = {'active': foreign_row['active_session_id'], 'durable': foreign_row['session_id'], 'raw': foreign_row}
         created['observe-foreign-child'] = foreign
         provider.phase = 'foreign_topology'
-        provider.code = PRINT % "(hash 'agent (job-list \"observe-foreign-child\" kind: \"agents\"))"
+        provider.code = PRINT % "(list (cons 'agent (job-list \"observe-foreign-child\" kind: \"agents\")))"
         client.call('prompt_and_wait', timeout_seconds=90, activeSessionId=other_parent['active'],
                     message='Observe the actual foreign child parent edges.')
         foreign_agent = current_probe(provider.requests['foreign_topology'], 'foreign_topology')['agent']

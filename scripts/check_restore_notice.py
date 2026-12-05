@@ -26,11 +26,11 @@ PROBE = "RESTORE_PARITY_RESULT="
 SKILLS = ('agent-message', 'agent-observe', 'rlm-heartbeat')
 SETUP = """(define restore-parity-marker "defined-before-resume")
 (displayln (string-append "RESTORE_PARITY_SETUP="
-                          (value->jsexpr-string (hash 'marker restore-parity-marker))))"""
+                          (value->jsexpr-string (list (cons 'marker restore-parity-marker)))))"""
 READ = """(displayln (string-append "RESTORE_PARITY_RESULT="
                           (value->jsexpr-string
-                            (hash 'marker (with-handler (lambda (e) "gone") (eval 'restore-parity-marker))
-                                  'cwd (session-info "cwd")))))"""
+                            (list (cons 'marker (guard (e [#t "gone"]) (eval 'restore-parity-marker)))
+                                  (cons 'cwd (session-info "cwd"))))))"""
 
 
 def texts(value):
