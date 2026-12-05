@@ -2,9 +2,9 @@
 //!
 //! Steel compiles a whole cell before it runs any of it, and refuses one
 //! that references a name nothing binds, wherever the reference is (in a
-//! function body never called too): `Cannot reference an identifier before
-//! its definition`. Chez finds an unbound name only when the reference
-//! runs. So the front end reads, from the cell as Steel's reader read it,
+//! function body never called too). Chez finds an unbound name only when
+//! the reference runs; the kernel keeps Steel's check, worded as Chez words
+//! an unbound variable (`Exception: variable x is not bound`). So the front end reads, from the cell as Steel's reader read it,
 //! every name in code position that no form around it binds
 //! ([`Reference`]), with the names the cell defines at top level and the
 //! macros it defines; the prelude's `%cell-run` checks the references

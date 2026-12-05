@@ -174,8 +174,8 @@ pub(super) enum Step {
 /// An implementation binds what the kernel defines in it: a source loaded
 /// through [`Self::load`] has each public function behind its call contract,
 /// a primitive's arguments and reply cross as [`Arguments`] and [`Reply`]
-/// say, and a cell's value and error are rendered as the dialect renders
-/// them (Steel's printer and error texts). Every method runs on the thread
+/// say, and a cell's value and error are rendered as Chez renders them (its
+/// `write`, and its REPL's error text). Every method runs on the thread
 /// that runs the engine's cells.
 pub(super) trait KernelEngine {
     /// Bind `name` to `call`, taking `arity` arguments.
