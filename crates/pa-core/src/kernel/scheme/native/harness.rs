@@ -75,7 +75,11 @@ fn required_text<'a>(
         })
 }
 
-/// The hash in `field` of a write when one was given, or the rejection.
+/// The record in `field` of a write when one was given, or the rejection.
+///
+/// An empty list is the empty record: a reply's empty object reads as `'()`,
+/// which the kernel writes as `[]`, so a row read back and put again keeps
+/// working.
 fn optional_record(
     kind: &str,
     entry: &str,
@@ -85,8 +89,9 @@ fn optional_record(
     match value {
         Value::Null => Ok(None),
         Value::Object(fields) => Ok(Some(fields.clone())),
+        Value::Array(items) if items.is_empty() => Ok(Some(Map::new())),
         Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Array(_) => Err(anyhow!(
-            "{kind} entry '{entry}' rejected: {field} must be a hash when provided, got {}",
+            "{kind} entry '{entry}' rejected: {field} must be an alist or a hash when provided, got {}",
             type_name(value)
         )),
     }
@@ -794,6 +799,38 @@ mod tests {
                 },
                 vec!["tone"],
             )
+        );
+    }
+
+    /// A row read back keeps its empty records as `'()`, and putting them
+    /// again stores empty records, not a refusal.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_row_read_back_is_put_again_with_its_empty_records() {
+        let dir = tempfile::tempdir().unwrap();
+        let kernel = kernel_under(dir.path()).await;
+        let put_again = evaluate(
+            kernel.as_ref(),
+            r#"(let ([row (harness-put "memory" "plain" "first body" title: "Plain" global: #t)])
+                 (cdr (assq 'version
+                            (harness-put "memory" "plain" "second body" global: #t
+                                         reference: (cdr (assq 'reference row))
+                                         arguments: (cdr (assq 'arguments row))
+                                         metadata: (cdr (assq 'metadata row))))))"#,
+        )
+        .await;
+        let stored = load_harness_state(
+            &dir.path().join("agent").join("harness"),
+            HarnessScope::Global,
+        );
+        let entry = &stored.entries[&RefinementKind::Memory]["plain"];
+        assert_eq!(
+            (
+                put_again,
+                entry.reference.clone(),
+                entry.arguments.clone(),
+                entry.metadata.clone()
+            ),
+            (Ok(json!(2)), Map::new(), Map::new(), Map::new())
         );
     }
 

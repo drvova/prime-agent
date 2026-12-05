@@ -107,6 +107,10 @@ def stored(agent, path):
     for row in rows.values():
         for key in ('created_at', 'updated_at'):
             row[key] = '<timestamp>'
+        # The kernel reads an empty object as '(), which it writes as [].
+        for key in ('reference', 'arguments', 'metadata'):
+            if row[key] == {}:
+                row[key] = []
     return rows
 
 
