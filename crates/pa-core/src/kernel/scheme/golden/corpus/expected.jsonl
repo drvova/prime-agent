@@ -1047,7 +1047,7 @@
 {"sequence":"kernel/number-bounds/1","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Exception: the number is over 16777216 bits, the most the kernel builds in one call: use an inexact number or a smaller exponent"}}
 {"sequence":"kernel/number-bounds/1","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Exception: the count is over 16777216, the most elements the kernel builds in one call: build it in pieces, or keep the data in a file"}}
 {"sequence":"kernel/number-bounds/1","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Exception: the number is over 16777216 bits, the most the kernel builds in one call: use an inexact number or a smaller exponent"}}
-{"sequence":"kernel/number-bounds/1","index":7,"expected":{"result":"(10000000000000000 1e20 200000000 1500 #(1 1 1))","output":"","error_output":"","error":null}}
+{"sequence":"kernel/number-bounds/1","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: #3( gives a length before the items, which R6RS does not read: write every item at line 1, char 1"}}
 {"sequence":"semantics/void","index":0,"expected":{"result":null,"output":"","error_output":"","error":null}}
 {"sequence":"semantics/void","index":1,"expected":{"result":"(#<void>)","output":"void is a procedure now and the value goes away in the next release: use (void)\n","error_output":"","error":null}}
 {"sequence":"semantics/void","index":2,"expected":{"result":"(#t #t #t)","output":"","error_output":"","error":null}}
@@ -1304,3 +1304,15 @@
 {"sequence":"reader/escapes/3","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: Unexpected character: '}'"}}
 {"sequence":"reader/escapes/3","index":10,"expected":{"result":"(k: 1)","output":"#:k is deprecated and goes away in the next release: use k:\n","error_output":"","error":null}}
 {"sequence":"reader/escapes/3","index":11,"expected":{"result":"\"A\"","output":"","error_output":"","error":null}}
+{"sequence":"reader/bounds/1","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable #e1e99999999 is not bound"}}
+{"sequence":"reader/bounds/1","index":1,"expected":{"result":"(\\x23;99999999999 (0))","output":"","error_output":"","error":null}}
+{"sequence":"reader/bounds/1","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable #1000000000000vu8 is not bound"}}
+{"sequence":"reader/bounds/1","index":3,"expected":{"result":"12","output":"","error_output":"","error":null}}
+{"sequence":"reader/bounds/1","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Exception: argument 0 is not a string"}}
+{"sequence":"reader/bounds/1","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable #e1e99999999 is not bound"}}
+{"sequence":"reader/bounds/1","index":6,"expected":{"result":"(a)","output":"","error_output":"","error":null}}
+{"sequence":"reader/bounds/1","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: #[ builds a record, which a cell does not read: use the record's constructor at line 1, char 5"}}
+{"sequence":"reader/bounds/1","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: #[ builds a record, which a cell does not read: use the record's constructor at line 1, char 2"}}
+{"sequence":"reader/bounds/1","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: #!fold-case changes how the text after it reads, which a cell does not at line 1, char 1"}}
+{"sequence":"reader/bounds/1","index":10,"expected":{"result":"k:","output":"","error_output":"","error":null}}
+{"sequence":"reader/bounds/1","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: unexpected end-of-file reading list at line 1, char 1"}}

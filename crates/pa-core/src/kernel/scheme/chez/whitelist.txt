@@ -516,6 +516,13 @@ environment-symbols
 top-level-value
 define-top-level-value
 set-top-level-value!
+; Reading text as Scheme (prelude/read.ss): Chez's lexer for the refusal pass, a second string
+; port at the position a read starts from, and the texts of the string ports a cell reads from,
+; held no longer than their ports.
+read-token
+port-position
+set-port-position!
+make-weak-eq-hashtable
 ; Expanding a form to Chez's core forms, which name primitives with `$primitive`, so that each
 ; call's arguments are evaluated in order (prelude/core.ss `%ordered-eval`).
 expand

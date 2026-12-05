@@ -296,7 +296,7 @@ fn an_exact_number_or_a_read_vector_past_the_bounds_is_its_cells_error() {
         (
             "(list (expt 100000000 2) (expt 1e10 2) (arithmetic-shift 100000000 1)
                    (string->number \"#e1.5e3\") (string->number \"1e10000000000\")
-                   (read (open-input-string \"#3(1)\")))",
+                   (read (open-input-string \"#(1 1 1)\")))",
             Ok("(10000000000000000 1e20 200000000 1500 +inf.0 #(1 1 1))".to_string()),
         ),
     ];
