@@ -627,7 +627,7 @@ fn the_api_codec_reads_objects_as_alists_and_writes_them_back() {
             r#"(%json-decode "{\"a\":\"x\",\"b\":null,\"a\":\"y\",\"c\":{},\"d\":[{\"e\":true},[]]}")"#,
             r#"(value->jsexpr-string '((a . 1) ("a" . 2) (b . null) (c) (d . #(("x" 1))) (e (f . #t))))"#,
             r#"(value->jsexpr-string '(("x" 1) ("y" 2)))"#,
-            r#"(value->jsexpr-string '((a 1) 2))"#,
+            "(value->jsexpr-string '((a 1) 2))",
             r#"(list (hash? (string->jsexpr "{}")) (void? (string->jsexpr "null")))"#,
         ]),
         [

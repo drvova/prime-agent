@@ -702,19 +702,27 @@ fn masked_text(text: &str) -> String {
         .then(|| (template.len(), "ISO".to_string()))
     });
     let text = replace_matches(&text, |rest| {
-        ["'duration_ms: ", "'queued_ms: "]
-            .iter()
-            .find_map(|prefix| {
-                let count = digits(rest.strip_prefix(prefix)?);
-                (count > 0).then(|| (prefix.len() + count, format!("{prefix}N")))
-            })
+        [
+            "'duration_ms: ",
+            "'queued_ms: ",
+            "(duration_ms . ",
+            "(queued_ms . ",
+        ]
+        .iter()
+        .find_map(|prefix| {
+            let count = digits(rest.strip_prefix(prefix)?);
+            (count > 0).then(|| (prefix.len() + count, format!("{prefix}N")))
+        })
     });
     let text = replace_matches(&text, |rest| {
         (digits(rest) >= 13).then(|| (13, "T".to_string()))
     });
     // A printed collect's `queued_ms` entry, when it holds a count: present
-    // only when the child's start waited (see the module docs).
-    let text = text.replace("\n    'queued_ms: N,", "");
+    // only when the child's start waited (see the module docs). A recording
+    // prints a hash, a replay the alist the kernel's replies are now.
+    let text = text
+        .replace("\n    'queued_ms: N,", "")
+        .replace(" (queued_ms . N)", "");
     entries_sorted(&text)
 }
 
