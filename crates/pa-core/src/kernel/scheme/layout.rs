@@ -22,12 +22,13 @@
 //! `a_session_on_a_spare_compiles_no_kernel_source` fails for it.
 
 use super::engine::Step;
-use super::{api_help, cell, deprecated, host_api, jobs, logic, mcp, native, rizin};
+use super::{api_help, cell, deprecated, host_api, host_requests, jobs, logic, mcp, native, rizin};
 
 /// The kernel's layout, in the order of the session's build.
 pub(super) fn steps() -> Vec<Step> {
     let mut steps = vec![
-        Step::Primitive("%host-request-json"),
+        Step::Primitive(host_requests::SUBMIT),
+        Step::Primitive(host_requests::AWAIT_ANY),
         Step::Text("%session-cwd"),
         Step::Text("%session-id"),
         Step::Text("%session-artifact-dir"),

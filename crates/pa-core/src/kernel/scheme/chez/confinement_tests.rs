@@ -135,6 +135,8 @@ pub(super) const PLUMBING: &[&str] = &[
     "%chez-eval",
     "%chez-apply",
     "%host-sleep",
+    "%host-submit",
+    "%host-await-any",
     "%contract",
     "%contract-refusal",
     "%contract-in-cells!",

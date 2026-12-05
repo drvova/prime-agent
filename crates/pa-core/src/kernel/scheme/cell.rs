@@ -492,7 +492,7 @@ struct BackgroundCell {
 }
 /// How long an interrupted cell's thread may take to return before the cell
 /// is reported as stuck.
-const STUCK_CELL_GRACE: Duration = Duration::from_secs(20);
+pub(super) const STUCK_CELL_GRACE: Duration = Duration::from_secs(20);
 
 /// Overrides [`STUCK_CELL_GRACE`] in milliseconds.
 const STUCK_CELL_GRACE_ENV: &str = "PRIME_AGENT_STUCK_CELL_GRACE_MS";

@@ -1,0 +1,392 @@
+//! The host requests a session's kernel has in flight, each under a ticket.
+//!
+//! Every host request a cell sends goes through two of the kernel's
+//! primitives, reserved `%` names no cell reaches (`%publish!` in
+//! `chez/prelude/core.ss` never copies one into the cells' environment):
+//!
+//! - `(%host-submit type payload-json)` starts the request and returns its
+//!   ticket, an exact integer. On the cell's thread it asks the session's
+//!   handler for the request's future, which is where the call policy is
+//!   asked (`HostRequestHandlers::gated`), exactly once, with the cell
+//!   waiting, and then hands the future to the session's runtime as a task of
+//!   its own, in the session's scope.
+//! - `(%host-await-any tickets)` waits until one of the given tickets has its
+//!   reply and returns it as JSON: `{"ticket": n, "value": ...}` or
+//!   `{"ticket": n, "error": "..."}`. The other tickets stay in flight.
+//!
+//! `%host-request` (`super::HOST_BRIDGE`) is a submit and an await of that
+//! one ticket, so a cell sees what it saw when the request ran on its own
+//! thread.
+//!
+//! A cell stopped while its tickets are in flight: each ticket's task watches
+//! the signal of the cell that submitted it and drops the handler's future
+//! when it is cancelled (an open question is then withdrawn from the user,
+//! within [`WITHDRAW_WAIT`]), so the task ends and the await returns. A cell
+//! awaits only its own tickets, so every wait ends with the cell that waits.
+//! A ticket dropped from the table (its kernel's end) aborts its task.
+
+use std::collections::HashMap;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::task::{Context, Poll};
+
+use anyhow::anyhow;
+use pa_types::session_scope::{self, SessionScope};
+use serde_json::{json, Value};
+
+use super::cell::{self, CellHandle};
+use super::engine::{self, Arity, Reply};
+use crate::kernel::call_policy::{Admission, CallKind};
+use crate::kernel::shared::{HostRequestHandlers, HostRequestPayload, END_TURN_REQUEST_TYPE};
+use crate::tools::tool_definition::AbortSignal;
+
+/// The primitive that starts a host request.
+pub(super) const SUBMIT: &str = "%host-submit";
+
+/// The primitive that waits for one of a cell's host requests.
+pub(super) const AWAIT_ANY: &str = "%host-await-any";
+
+/// How long a stopped cell waits for the host to take back the question it
+/// had open.
+const WITHDRAW_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Define [`SUBMIT`] and [`AWAIT_ANY`] in `engine`: requests answered by the
+/// session's `handlers` (`rlm.end_turn` by the kernel itself, asking
+/// `admission`), run on `runtime`.
+pub(super) fn define(
+    engine: &mut dyn engine::KernelEngine,
+    handlers: HostRequestHandlers,
+    admission: Admission,
+    runtime: tokio::runtime::Handle,
+) {
+    let requests = Arc::new(HostRequests {
+        handlers,
+        admission,
+        runtime,
+        next: AtomicU64::new(1),
+        in_flight: Mutex::new(HashMap::new()),
+    });
+    let submitting = Arc::clone(&requests);
+    engine.define_primitive(
+        SUBMIT,
+        Arity::Exactly(2),
+        Arc::new(move |arguments| {
+            let ticket = submitting.submit(arguments.text(0)?, arguments.text(1)?);
+            Ok(Reply::Data(json!(ticket), engine::Shape::Tool))
+        }),
+    );
+    engine.define_primitive(
+        AWAIT_ANY,
+        Arity::Exactly(1),
+        Arc::new(move |arguments| {
+            let tickets = arguments
+                .data(0)?
+                .as_array()
+                .and_then(|tickets| {
+                    tickets
+                        .iter()
+                        .map(Value::as_u64)
+                        .collect::<Option<Vec<_>>>()
+                })
+                .ok_or_else(|| format!("{AWAIT_ANY}: the tickets must be a list of tickets"))?;
+            requests.await_any(&tickets).map(Reply::Text)
+        }),
+    );
+}
+
+/// One session kernel's host requests, by ticket.
+struct HostRequests {
+    handlers: HostRequestHandlers,
+    admission: Admission,
+    runtime: tokio::runtime::Handle,
+    /// The next ticket: tickets are never reused in a kernel.
+    next: AtomicU64,
+    /// Every ticket submitted and not yet answered by an await.
+    in_flight: Mutex<HashMap<u64, Ticket>>,
+}
+
+/// One host request in flight.
+struct Ticket {
+    /// The request's type, for the reply of a task that ended without one.
+    request_type: String,
+    /// The cell that submitted it, `None` outside a cell (a source's load).
+    cell: Option<String>,
+    reply: Pending,
+}
+
+/// A ticket's reply: known when it was submitted, or its task's.
+enum Pending {
+    /// `{"value": ...}` or `{"error": "..."}`.
+    Answered(Value),
+    Running(Task),
+}
+
+/// A request's task on the session's runtime, aborted when dropped.
+struct Task(tokio::task::JoinHandle<Value>);
+
+impl Drop for Task {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+impl HostRequests {
+    /// Start the request `request_type` with `payload` (JSON text) for the
+    /// running cell, and return its ticket.
+    fn submit(&self, request_type: &str, payload: &str) -> u64 {
+        let running = cell::current();
+        let reply = match (
+            request_type == END_TURN_REQUEST_TYPE,
+            self.handlers.get(request_type),
+            serde_json::from_str::<Value>(payload),
+        ) {
+            // The kernel's own answer, as the Python kernel's manager gave
+            // it: the running cell is marked, and its result ends the turn.
+            // The one request answered here rather than by a handler asks
+            // the policy here.
+            (true, _, payload) => Pending::Answered(
+                match self
+                    .admission
+                    .admit(CallKind::HostRequest {
+                        kind: END_TURN_REQUEST_TYPE,
+                        payload: payload.as_ref().unwrap_or(&Value::Null),
+                    })
+                    .and_then(|()| {
+                        running.as_ref().ok_or_else(|| {
+                            anyhow!("rlm.end_turn has no running cell to end the turn for")
+                        })
+                    })
+                    .and_then(CellHandle::end_turn)
+                {
+                    Ok(value) => json!({ "value": value }),
+                    Err(error) => json!({ "error": format!("{error:#}") }),
+                },
+            ),
+            (false, None, _) => Pending::Answered(
+                json!({ "error": format!("unknown host request: {request_type}") }),
+            ),
+            (false, Some(_), Err(error)) => Pending::Answered(
+                json!({ "error": format!("{request_type}: payload is not JSON: {error}") }),
+            ),
+            (false, Some(handler), Ok(data)) => {
+                let question = (request_type == "question.ask")
+                    .then(|| data.get("id").cloned())
+                    .flatten();
+                // A question waits for the user inside the turn: the cell's
+                // yield window stops until it is answered or withdrawn.
+                let held = match (&question, &running) {
+                    (Some(_), Some(cell)) => {
+                        cell.hold(None);
+                        Some(cell.clone())
+                    }
+                    (None, _) | (_, None) => None,
+                };
+                // Here, on the cell's thread with the cell waiting: the call
+                // policy is asked as the handler is called.
+                let request = handler(HostRequestPayload { data });
+                let answer = answer(
+                    request,
+                    Withdrawal {
+                        question,
+                        held,
+                        cancel: self.handlers.get("question.cancel").cloned(),
+                    },
+                    running.as_ref().map(CellHandle::signal),
+                    request_type.to_string(),
+                );
+                Pending::Running(Task(self.runtime.spawn(InScope {
+                    scope: session_scope::current(),
+                    future: Some(Box::pin(answer)),
+                })))
+            }
+        };
+        let ticket = self.next.fetch_add(1, Ordering::Relaxed);
+        self.in_flight
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(
+                ticket,
+                Ticket {
+                    request_type: request_type.to_string(),
+                    cell: running.as_ref().map(|cell| cell.id().to_string()),
+                    reply,
+                },
+            );
+        ticket
+    }
+
+    /// Wait until one of `tickets` has its reply, and return it with its
+    /// ticket. The others stay in flight.
+    fn await_any(&self, tickets: &[u64]) -> Result<String, String> {
+        if tickets.is_empty() {
+            return Err(format!("{AWAIT_ANY}: no ticket to wait for"));
+        }
+        let cell = cell::current().map(|cell| cell.id().to_string());
+        let mut taken: Vec<(u64, Ticket)> = {
+            let mut in_flight = self
+                .in_flight
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            for ticket in tickets {
+                match in_flight.get(ticket) {
+                    None => return Err(format!("{AWAIT_ANY}: no request has ticket {ticket}")),
+                    // Its task watches another cell's signal, which would not
+                    // end this cell's wait.
+                    Some(other) if other.cell != cell => {
+                        return Err(format!(
+                            "{AWAIT_ANY}: ticket {ticket} belongs to another cell"
+                        ));
+                    }
+                    Some(_) => {}
+                }
+            }
+            tickets
+                .iter()
+                .filter_map(|ticket| in_flight.remove_entry(ticket))
+                .collect()
+        };
+        let ready = taken
+            .iter_mut()
+            .find_map(|(ticket, entry)| match &mut entry.reply {
+                Pending::Answered(reply) => Some((*ticket, std::mem::take(reply))),
+                Pending::Running(_) => None,
+            });
+        if let Some((ticket, reply)) = ready {
+            taken.retain(|(other, _)| *other != ticket);
+            self.put_back(taken);
+            return Ok(with_ticket(ticket, reply));
+        }
+        let running = taken
+            .iter_mut()
+            .filter_map(|(_, entry)| match &mut entry.reply {
+                Pending::Running(task) => Some(&mut task.0),
+                Pending::Answered(_) => None,
+            });
+        // Every task ends with its cell's signal: see the module docs.
+        let (reply, at, _) = self.runtime.block_on(futures::future::select_all(running));
+        let (ticket, finished) = taken.swap_remove(at);
+        self.put_back(taken);
+        let reply = match reply {
+            Ok(reply) => reply,
+            // The handler panicked on the runtime: the panic was reported
+            // there, and is raised again here, where the cell called, as
+            // when the handler ran on the cell's thread.
+            Err(error) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),
+            Err(_) => json!({
+                "error": format!(
+                    "{}: the session's runtime ended before the host answered",
+                    finished.request_type
+                )
+            }),
+        };
+        Ok(with_ticket(ticket, reply))
+    }
+
+    /// Return `tickets` to the table, still in flight.
+    fn put_back(&self, tickets: Vec<(u64, Ticket)>) {
+        if !tickets.is_empty() {
+            self.in_flight
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .extend(tickets);
+        }
+    }
+}
+
+/// `reply` (`{"value"}` or `{"error"}`) with its ticket.
+fn with_ticket(ticket: u64, mut reply: Value) -> String {
+    if let Value::Object(fields) = &mut reply {
+        fields.insert("ticket".to_string(), json!(ticket));
+    }
+    reply.to_string()
+}
+
+/// What a stopped request takes back from the host.
+struct Withdrawal {
+    /// The id of the question the request asks the user, if it asks one.
+    question: Option<Value>,
+    /// The cell whose yield window the question holds.
+    held: Option<CellHandle>,
+    /// The session's `question.cancel` handler.
+    cancel: Option<crate::kernel::shared::HostHandlerFn>,
+}
+
+/// A request's task: the handler's answer as `{"value"}` or `{"error"}`, or,
+/// once the submitting cell is `stopped`, the handler's future dropped (which
+/// withdraws the request) and an error saying so.
+async fn answer(
+    request: crate::kernel::shared::HostHandlerFuture,
+    withdrawal: Withdrawal,
+    stopped: Option<AbortSignal>,
+    request_type: String,
+) -> Value {
+    let answered = match &stopped {
+        Some(stopped) => tokio::select! {
+            answer = request => Some(answer),
+            () = stopped.cancelled() => None,
+        },
+        None => Some(request.await),
+    };
+    if let Some(cell) = &withdrawal.held {
+        cell.release();
+    }
+    match answered {
+        Some(Ok(value)) => json!({ "value": value }),
+        Some(Err(error)) => json!({ "error": format!("{error:#}") }),
+        None => {
+            // An open question must leave the user's terminal with its cell.
+            if let (Some(id), Some(cancel)) = (withdrawal.question, withdrawal.cancel) {
+                // Bounded: the cell is being stopped and must leave the
+                // engine whatever the host does.
+                let withdrawn = tokio::time::timeout(
+                    WITHDRAW_WAIT,
+                    cancel(HostRequestPayload {
+                        data: json!({ "type": "question.cancel", "id": id }),
+                    }),
+                )
+                .await;
+                match withdrawn {
+                    Ok(Ok(_)) => {}
+                    Ok(Err(error)) => {
+                        tracing::warn!("the host refused question.cancel: {error:#}");
+                    }
+                    Err(_) => {
+                        tracing::warn!("the host did not answer question.cancel in time");
+                    }
+                }
+            }
+            json!({ "error": format!("{request_type}: the cell was stopped while it waited") })
+        }
+    }
+}
+
+/// A future polled, and dropped, in a session's scope: the scope follows
+/// threads, and a runtime's worker may run another session's tasks or none.
+struct InScope<F> {
+    scope: Option<Arc<SessionScope>>,
+    future: Option<Pin<Box<F>>>,
+}
+
+impl<F: Future> Future for InScope<F> {
+    type Output = F::Output;
+
+    fn poll(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<F::Output> {
+        let _scope = session_scope::enter(self.scope.clone());
+        match self.future.as_mut() {
+            Some(future) => future.as_mut().poll(context),
+            None => Poll::Pending,
+        }
+    }
+}
+
+impl<F> Drop for InScope<F> {
+    fn drop(&mut self) {
+        let _scope = session_scope::enter(self.scope.take());
+        drop(self.future.take());
+    }
+}
+
+#[cfg(test)]
+mod tests;
