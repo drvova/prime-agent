@@ -1,8 +1,8 @@
 //! The in-process Scheme kernel: one embedded Chez Scheme engine per
 //! session (`pa-chez`, through the front end in [`chez`]), living in this
-//! process instead of a child interpreter. Cells speak Steel's dialect:
-//! Steel's reader and keywords, which the front end and its compatibility
-//! prelude reproduce; values print as Chez's `write` writes them and errors
+//! process instead of a child interpreter. Cells speak Steel's dialect,
+//! its keywords reproduced by the front end and its compatibility prelude,
+//! read by Chez's own reader behind the kernel's refusals; values print as Chez's `write` writes them and errors
 //! are Chez's conditions, and the API's maps are alists with symbol keys, JSON
 //! null the symbol `null` (the golden corpus in `golden/` records what the
 //! kernel answers).
