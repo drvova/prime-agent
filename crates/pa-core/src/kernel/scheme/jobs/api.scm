@@ -27,7 +27,7 @@
     [kind
      (if (member kind %job-kinds)
          kind
-         (error (string-append who ": kind: is one of cell, bash, child, rz, worktree,"
+         (error who (string-append "kind: is one of cell, bash, child, rz, worktree,"
                                " agents, not "
                                (to-string kind))))]
     [(hash? handle)
@@ -37,7 +37,7 @@
        [(hash-contains? handle 'rlm_child_id) "child"]
        [(integer? (hash-try-get handle 'session)) "rz"]
        [(and (hash-contains? handle 'repo) (hash-contains? handle 'path)) "worktree"]
-       [else (error (string-append who ": the hash is no job's: it has none of 'cell, 'job,"
+       [else (error who (string-append "the hash is no job's: it has none of 'cell, 'job,"
                                    " 'rlm_child_id, 'session, 'repo"))])]
     [(list? handle) "child"]
     [(integer? handle) "rz"]
@@ -48,7 +48,7 @@
          [(member id (map (lambda (row) (hash-ref row 'job)) (%native "bash-jobs" (hash)))) "bash"]
          [else "child"]))]
     [else
-     (error (string-append who ": a job is a cell id, a bash job, a child (its name, id, handle"
+     (error who (string-append "a job is a cell id, a bash job, a child (its name, id, handle"
                            " or row), a rizin session id, or a worktree's"
                            " name, or a hash one of them returned"))]))
 
@@ -57,12 +57,12 @@
   (cond
     [(string? handle) (trim handle)]
     [(and (hash? handle) (string? (hash-try-get handle key))) (hash-ref handle key)]
-    [else (error (string-append who ": expected an id or a hash with a '" (symbol->string key)))]))
+    [else (error who (string-append "expected an id or a hash with a '" (symbol->string key)))]))
 
 ;; Refuse an option that only one kind of job reads.
 (define (%job-only who kind option value reader)
   (when (and value (not (equal? kind reader)))
-    (error (string-append who ": " option " is for " (%job-noun reader) ", not " (%job-noun kind)))))
+    (error who (string-append option " is for " (%job-noun reader) ", not " (%job-noun kind)))))
 
 ;; Refuse a verb a kind does not answer.
 (define (%job-none who kind)
@@ -88,17 +88,16 @@
   (let ([reply (string->jsexpr (%worktree-call operation (value->jsexpr-string payload)))]
         [prefix (string-append operation ": ")])
     (if (hash-contains? reply 'error)
-        (error (let ([reason (hash-ref reply 'error)])
-                 (if (starts-with? reason prefix)
-                     (string-append who ": " (substring reason (string-length prefix)
-                                                        (string-length reason)))
-                     reason)))
+        (let ([reason (hash-ref reply 'error)])
+          (if (starts-with? reason prefix)
+              (error who (substring reason (string-length prefix) (string-length reason)))
+              (%raise-text reason)))
         (%exact-integers (hash-ref reply 'value)))))
 
 ;; The one row of `rows` whose `key` is `id`, or the error `missing`.
 (define (%job-row who rows key id missing)
   (let ([found (filter (lambda (row) (equal? (hash-ref row key) id)) rows)])
-    (if (pair? found) (car found) (error (string-append who ": " missing)))))
+    (if (pair? found) (car found) (error who (string-append missing)))))
 
 ;; Collected rows of children: a list of rows for a list of handles, the row
 ;; for one handle. `timeout-ms` 0 does not wait.
@@ -111,7 +110,7 @@
     (cond
       [(list? handle) rows]
       [(pair? rows) (car rows)]
-      [else (error (string-append who ": no direct child is " (%child-selector who handle)))])))
+      [else (error who (string-append "no direct child is " (%child-selector who handle)))])))
 
 ;; Where a job stands, without waiting: a cell's state, a bash job's
 ;; standing and output (tail: lines), a child's collected row, a rizin
@@ -235,7 +234,7 @@
     [(not handle) (%raise "job-wait: pass the job's handle, or kind: \"message\"")]
     [else
      (unless (or (not seconds) (and (number? seconds) (>= seconds 0)))
-       (error "job-wait: seconds must be a non-negative number"))
+       (error 'job-wait "seconds must be a non-negative number"))
      (let ([kind (%job-kind "job-wait" handle kind)]
            [bounded (or seconds 10)])
        (cond

@@ -19,7 +19,7 @@
   (let ([keys (filter (lambda (key) (hash-contains? timer key)) (list 'at 'every 'cron))])
     (if (and (= (length keys) 1) (= (hash-length timer) 1))
         (car keys)
-        (error (string-append who ": timer: is a hash of exactly one of 'at, 'every, 'cron")))))
+        (error who "timer: is a hash of exactly one of 'at, 'every, 'cron"))))
 
 ;; Remove what `name` names (`event-define`'s remove: #t).
 (define (%remove-event name kind)
@@ -31,12 +31,12 @@
     [(member kind (list "schedule" "heartbeat"))
      (let ([named (%named-recurring kind name #f)])
        (when (null? named)
-         (error (string-append "event-define: no " kind " of this session is named " name)))
+         (error 'event-define (string-append "no " kind " of this session is named " name)))
        (if (equal? kind "schedule")
            (hash-ref (%host-call "schedule.cancel" (hash 'id (hash-ref (car named) 'id))) 'job)
            (%host-call "rlm_heartbeat.delete" (hash 'id (hash-ref (car named) 'id)))))]
     [else
-     (error (string-append "event-define: unknown kind: " (to-string kind)
+     (error 'event-define (string-append "unknown kind: " (to-string kind)
                            "; expected \"source\", \"schedule\", \"heartbeat\", or \"subscription\""))]))
 
 ;; Define or redefine something that fires in this session, by `name`.
@@ -83,14 +83,14 @@
     [remove (%remove-event name kind)]
     [(equal? kind "source")
      (when (or prompt delivery-mode status)
-       (error "event-define: prompt:, delivery-mode: and status: are for a \"schedule\", \"heartbeat\" or \"subscription\""))
+       (error 'event-define "prompt:, delivery-mode: and status: are for a \"schedule\", \"heartbeat\" or \"subscription\""))
      (%host-call "event.define_source"
                  (%options (hash 'name name 'schema schema 'description (or description ""))
                            'timer timer
                            'watch watch
                            'webhook webhook))]
     [(not (member kind (list "schedule" "heartbeat" "subscription")))
-     (error (string-append "event-define: unknown kind: " (to-string kind)
+     (error 'event-define (string-append "unknown kind: " (to-string kind)
                            "; expected \"source\", \"schedule\", \"heartbeat\", or \"subscription\""))]
     [(and (equal? kind "subscription") (or schema description timer watch webhook status))
      (%raise "event-define: a subscription takes no schema, description:, timer:, watch:, webhook: or status:")]
@@ -103,15 +103,15 @@
                            'deliveryMode delivery-mode
                            'label label))]
     [(or schema description watch webhook)
-     (error (string-append "event-define: a " kind
+     (error 'event-define (string-append "a " kind
                            " takes no schema, description:, watch: or webhook:"))]
     [(not (string? prompt))
-     (error (string-append "event-define: a " kind " needs its prompt:"))]
+     (error 'event-define (string-append "a " kind " needs its prompt:"))]
     [(equal? kind "schedule")
      (when (or delivery-mode status)
-       (error "event-define: delivery-mode: and status: are for a \"heartbeat\""))
+       (error 'event-define "delivery-mode: and status: are for a \"heartbeat\""))
      (unless (hash? timer)
-       (error "event-define: a schedule needs its timer:"))
+       (error 'event-define "a schedule needs its timer:"))
      (let* ([key (%timer-key "event-define" timer)]
             [fires (hash-ref timer key)])
        (for-each (lambda (job) (%host-call "schedule.cancel" (hash 'id (hash-ref job 'id))))
@@ -125,13 +125,13 @@
                                          [(equal? key 'every)
                                           (string-append (number->string (exact (round fires))) "s")]
                                          [(> fires 0) (%utc-after (exact->inexact fires))]
-                                         [else (error "event-define: a numeric 'at is a delay in seconds and must be positive")])))
+                                         [else (error 'event-define "a numeric 'at is a delay in seconds and must be positive")])))
                  'job))]
     [else
      (let ([interval (and timer
                           (if (equal? (%timer-key "event-define" timer) 'every)
                               (hash-ref timer 'every)
-                              (error "event-define: a heartbeat's timer: is (hash 'every interval)")))]
+                              (error 'event-define "a heartbeat's timer: is (hash 'every interval)")))]
            [named (%named-recurring "heartbeat" name #f)])
        (if (null? named)
            (let ([created (%host-call "rlm_heartbeat.create"
@@ -181,12 +181,12 @@
   (cond
     [(equal? kind "source")
      (when include-inactive
-       (error "event-list: include-inactive: is for a \"schedule\" or \"heartbeat\" listing"))
+       (error 'event-list "include-inactive: is for a \"schedule\" or \"heartbeat\" listing"))
      (%host-call "event.list" (hash))]
     [(equal? kind "schedule")
      (hash-ref (%host-call "schedule.list" (hash 'include_inactive include-inactive)) 'jobs)]
     [(equal? kind "heartbeat")
      (%host-call "rlm_heartbeat.list" (hash 'include_inactive include-inactive))]
     [else
-     (error (string-append "event-list: unknown kind: " (to-string kind)
+     (error 'event-list (string-append "unknown kind: " (to-string kind)
                            "; expected \"source\", \"schedule\", or \"heartbeat\""))]))

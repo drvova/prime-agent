@@ -896,7 +896,7 @@ fn a_thread_left_over_from_an_ended_lifetime_cannot_change_the_workspace() {
                 PATIENCE,
                 kernel.execute(
                     "(define (refusal thunk)
-               (with-handler (lambda (refused) (error-object-message refused)) (thunk)))
+               (with-handler (lambda (refused) (to-string refused)) (thunk)))
              (displayln \"ready\")
              ; The lifetime ends on another thread once this has printed: wait
              ; for it by reading, which the ended lifetime is refused too.
@@ -920,7 +920,10 @@ fn a_thread_left_over_from_an_ended_lifetime_cannot_change_the_workspace() {
         .expect("the cell returned")
         .unwrap();
     let refused = |function: &str| {
-        format!("{function}: session lifetime ending has ended: its remaining threads do not write")
+        format!(
+            "Exception in {function}: session lifetime ending has ended: its remaining threads \
+             do not write"
+        )
     };
     assert_eq!(
         (
@@ -1172,7 +1175,7 @@ async fn job_wait_until_refuses_a_handle_or_a_message_keyword() {
         .ensure(None, None)
         .await
         .unwrap();
-    let refusal = "Error: Generic: job-wait: until: waits on its own condition: it takes no handle, seconds, kind:, sender: or sender-role:; bound it with timeout-ms:";
+    let refusal = "Exception in job-wait: until: waits on its own condition: it takes no handle, seconds, kind:, sender: or sender-role:; bound it with timeout-ms:";
     let mut refused = Vec::new();
     for cell in [
         r#"(job-wait "cell-1" until: (lambda () #t))"#,

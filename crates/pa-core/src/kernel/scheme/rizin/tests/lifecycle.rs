@@ -100,11 +100,11 @@ async fn a_rizin_that_dies_or_is_too_old_is_reported_and_not_kept() {
         (died, old),
         (
             vec![
-                Err(format!("Error: Generic: rz-cmd: the session is dead: {dead}")),
-                Err(format!("Error: Generic: rz-cmd: the session is dead: {dead}")),
+                Err(format!("Exception in rz-cmd: the session is dead: {dead}")),
+                Err(format!("Exception in rz-cmd: the session is dead: {dead}")),
             ],
             vec![
-                Err("Error: Generic: rz-open: the installed rizin is older than 0.7.4, the oldest this can drive (`rizin -v` shows its version): upgrade it".to_string()),
+                Err("Exception in rz-open: the installed rizin is older than 0.7.4, the oldest this can drive (`rizin -v` shows its version): upgrade it".to_string()),
                 Ok(json!([first])),
             ],
         )
@@ -160,7 +160,7 @@ fn without_rizin_on_the_sessions_path_an_open_says_how_to_install_it() {
         (
             vec![
                 Err(format!(
-                    "Error: Generic: rz-open: {}",
+                    "Exception in rz-open: {}",
                     crate::kernel::scheme::rizin::NOT_INSTALLED
                 )),
                 Ok(json!([])),

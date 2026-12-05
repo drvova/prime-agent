@@ -1056,7 +1056,7 @@ pub(super) mod tests {
                     "ok": false,
                 }),
                 "one\nTWO-parent\nthree\n".to_string(),
-                Err("Error: Generic:  job-cancel: worktree 'lane-b' has changes that were not merged; merge it first or pass force: #t".to_string()),
+                Err("Exception in job-cancel: worktree 'lane-b' has changes that were not merged; merge it first or pass force: #t".to_string()),
                 json!({
                     "status": "branch",
                     "files": ["notes.txt"],
@@ -1067,7 +1067,7 @@ pub(super) mod tests {
                 "one\nTWO-child\nthree".to_string(),
                 "2".to_string(),
                 Ok(json!(true)),
-                Err("Error: Generic:  job-status: no worktree named 'lane-b' in this session".to_string()),
+                Err("Exception in job-status: no worktree named 'lane-b' in this session".to_string()),
             )
         );
     }

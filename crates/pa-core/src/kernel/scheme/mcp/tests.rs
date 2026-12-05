@@ -260,7 +260,7 @@ async fn the_old_names_answer_as_mcp_list_and_a_kind_refuses_an_option_it_does_n
             Some("#t".to_string()),
         ))
     };
-    let refused = |reason: &str| Err(format!("Error: Generic: mcp-list: {reason}"));
+    let refused = |reason: &str| Err(format!("Exception in mcp-list: {reason}"));
     assert_eq!(
         returned,
         vec![
@@ -328,7 +328,7 @@ async fn a_tool_error_a_server_error_and_a_refused_call_raise() {
             "mcp-list: MCP server 'ghost' is not declared in the user's settings",
             "mcp-list: MCP server 'off' is disabled",
         ]
-        .map(|reason| Err(format!("Error: Generic: {reason}")))
+        .map(|reason| Err(format!("Exception in {reason}")))
         .to_vec()
     );
 }
@@ -363,7 +363,7 @@ async fn an_argument_a_tools_schema_does_not_declare_is_refused_before_the_call_
         (
             vec![
                 Err(
-                    "Error: Generic: mcp-call: unknown argument \"mesage\". Did you mean \"message\"? echo accepts \"message\""
+                    "Exception in mcp-call: unknown argument \"mesage\". Did you mean \"message\"? echo accepts \"message\""
                         .to_string()
                 ),
                 Ok(json!(true)),
@@ -443,7 +443,7 @@ async fn a_servers_tools_are_functions_kept_across_kernels_and_retired_when_it_g
                 Ok(json!(true)),
                 Ok(json!("from the hash")),
                 Err(
-                    "Error: Generic: files/echo: unknown option mesage:. Did you mean message:? files/echo accepts message:"
+                    "Exception in files/echo: unknown option mesage:. Did you mean message:? files/echo accepts message:"
                         .to_string()
                 ),
             ],
@@ -455,7 +455,7 @@ async fn a_servers_tools_are_functions_kept_across_kernels_and_retired_when_it_g
                 Ok(json!(true)),
                 Ok(Value::Null),
                 Err(
-                    "Error: Generic: files/echo: MCP server 'files' is no longer configured; see (mcp-list kind: \"connections\")"
+                    "Exception in files/echo: MCP server 'files' is no longer configured; see (mcp-list kind: \"connections\")"
                         .to_string()
                 ),
             ],
@@ -686,7 +686,7 @@ async fn a_servers_result_transforms_apply_unless_the_call_asks_for_the_raw_resu
         [
             Ok(json!(2)),
             Ok(json!("[1,2]")),
-            Err(r#"Error: Generic: mcp-call: MCP server 'files' tool 'shape': result transform {"pick": "/1"} found no value at "/1""#.to_string()),
+            Err(r#"Exception in mcp-call: MCP server 'files' tool 'shape': result transform {"pick": "/1"} found no value at "/1""#.to_string()),
         ]
     );
 }
@@ -741,7 +741,7 @@ async fn a_call_the_server_never_answers_times_out_and_the_server_stays_usable()
         (
             vec![
                 Err(
-                    "Error: Generic: mcp-call: MCP server 'slow' did not answer tools/call \
+                    "Exception in mcp-call: MCP server 'slow' did not answer tools/call \
                      within 1500 ms"
                         .to_string()
                 ),
@@ -815,7 +815,7 @@ async fn a_server_that_dies_while_starting_reports_its_redacted_stderr() {
     assert_eq!(
         values(kernel.as_ref(), &[r#"(mcp-list "broken")"#]).await,
         vec![Err(
-            "Error: Generic: mcp-list: MCP stdio server 'broken' failed during startup \
+            "Exception in mcp-list: MCP stdio server 'broken' failed during startup \
              (MCP server 'broken' closed its connection). Stderr tail:\n\
              warming up\n\
              fixture: cannot open [REDACTED]"
@@ -842,7 +842,7 @@ async fn a_server_that_never_finishes_starting_is_killed_at_its_startup_timeout(
         (returned, killed),
         (
             vec![Err(
-                "Error: Generic: mcp-list: MCP stdio server 'quiet' failed during startup \
+                "Exception in mcp-list: MCP stdio server 'quiet' failed during startup \
                  (MCP server 'quiet' did not finish starting within 3000 ms)."
                     .to_string()
             )],
@@ -905,7 +905,7 @@ async fn a_login_reports_the_hosts_outcome_and_a_reload_reopens_the_server() {
                     "status": "failed",
                     "message": "the login did not complete; ask the user to run /mcp login denied in Prime Agent",
                 })),
-                Err("Error: Generic: mcp-reload: login: needs the server to log in to".to_string()),
+                Err("Exception in mcp-reload: login: needs the server to log in to".to_string()),
             ],
             (true, true),
             true
@@ -998,8 +998,7 @@ async fn the_inventory_is_the_hosts_without_secrets_and_a_search_reports_its_sco
                     "unavailable": [],
                 })),
                 Err(
-                    "Error: Generic: mcp-list: limit must be an integer between 1 and 200"
-                        .to_string()
+                    "Exception in mcp-list: limit must be an integer between 1 and 200".to_string()
                 ),
             ],
             vec![
@@ -1370,7 +1369,7 @@ async fn an_http_server_is_sent_the_refreshed_bearer_its_session_and_a_cancellat
                 Ok(json!([bare("echo"), bare("hang")])),
                 Ok(json!("over http")),
                 Err(
-                    "Error: Generic: mcp-call: MCP server 'web' did not answer tools/call \
+                    "Exception in mcp-call: MCP server 'web' did not answer tools/call \
                      within 10000 ms"
                         .to_string()
                 ),
@@ -1421,7 +1420,7 @@ async fn a_server_without_a_credential_bound_to_its_endpoint_is_not_contacted() 
     .await;
     let unavailable = |server: &str| {
         Err(format!(
-            "Error: Generic: mcp-list: MCP credentials for '{server}' are not available. \
+            "Exception in mcp-list: MCP credentials for '{server}' are not available. \
              Ask the user to connect it (/plugins or /mcp login {server}); do not ask them to \
              set environment variables."
         ))

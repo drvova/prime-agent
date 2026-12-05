@@ -735,7 +735,7 @@ mod tests {
         let mut tables = Vec::new();
         for check in [
             r#"(lambda (path) (pair? (hash-ref (fs-find glob: "fixed.txt" path: path) 'entries)))"#,
-            r#"(lambda (path) (if (pair? (hash-ref (fs-find glob: "fixed.txt" path: path) 'entries)) 3 (error "no marker")))"#,
+            r#"(lambda (path) (if (pair? (hash-ref (fs-find glob: "fixed.txt" path: path) 'entries)) 3 (error 'check "no marker")))"#,
         ] {
             let run = format!(
                 r#"(rlm-spawn "make the check pass" approaches: (list "change nothing" "marker") check: {check})"#
@@ -876,7 +876,7 @@ mod tests {
             refused.push(evaluate(kernel.as_ref(), run).await);
         }
         refused.push(evaluate(kernel.as_ref(), r#"(job-list kind: "worktree")"#).await);
-        let raised = |reason: &str| Err(format!("Error: Generic:  rlm-spawn: {reason}"));
+        let raised = |reason: &str| Err(format!("Exception in rlm-spawn: {reason}"));
         assert_eq!(
             (refused, received.lock().unwrap().clone()),
             (

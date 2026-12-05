@@ -161,7 +161,7 @@ async fn a_declined_or_unavailable_elevation_returns_its_error_result() {
                 false,
             ),
             (
-                "Error: Generic: bash: a persistent shell cannot be elevated: run each elevated command on its own"
+                "Exception in bash: a persistent shell cannot be elevated: run each elevated command on its own"
                     .to_string(),
                 Value::Null,
                 false,

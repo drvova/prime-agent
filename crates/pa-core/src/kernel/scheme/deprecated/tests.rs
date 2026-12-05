@@ -149,7 +149,7 @@ async fn an_option_the_format_or_reading_does_not_take_is_refused() {
                 "web-read: max-chars: does not apply with select:",
                 r#"web-capture: format: is "png" or "pdf""#,
             ]
-            .map(|reason| Err(format!("Error: Generic: {reason}")))
+            .map(|reason| Err(format!("Exception in {reason}")))
             .to_vec(),
             Vec::<Value>::new(),
         )
@@ -767,12 +767,12 @@ async fn an_options_hash_tells_its_notice_once_per_function_and_cannot_join_keyw
             )),
             Ok(String::new()),
             Err(
-                "Error: Generic: fs-read: options are given both as a hash and as keywords: \
+                "Exception in fs-read: options are given both as a hash and as keywords: \
                  pass them all as keywords, (fs-read path end: value start: value)"
                     .to_string()
             ),
             Err(
-                "Error: Generic: fs-read: its options are keywords, not a positional \
+                "Exception in fs-read: its options are keywords, not a positional \
                  argument: (fs-read path option: value)"
                     .to_string()
             ),

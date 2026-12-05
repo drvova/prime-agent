@@ -10,7 +10,7 @@
 ;; a string, a list for multi:, or #f when there is none.
 (define/kw (ask question [choices #f] multi: [multi #f] default: [default #f] timeout: [timeout #f])
   (when (and multi (not choices))
-    (error "ask: multi: needs choices"))
+    (error 'ask "multi: needs choices"))
   (let* ([reply (%host-call "question.ask"
                             (%options (hash 'id (%fresh-id)
                                             'text question
@@ -42,21 +42,21 @@
 ;; 'text, or 'note ("" clears the note).
 (define/kw (todo [items #f] merge: [merge #f])
   (cond
-    [(and merge (not items)) (error "todo: merge: needs at least one item to change")]
+    [(and merge (not items)) (error 'todo "merge: needs at least one item to change")]
     [(not items) (%host-call "todo.get" (hash))]
     [merge
      (let ([changes (if (hash? items) (list items) items)])
        (when (null? changes)
-         (error "todo: merge: needs at least one item to change"))
+         (error 'todo "merge: needs at least one item to change"))
        (foldl (lambda (change latest)
                 (unless (and (hash? change) (hash-contains? change 'id))
-                  (error "todo: with merge: each item is a hash with the 'id it changes"))
+                  (error 'todo "with merge: each item is a hash with the 'id it changes"))
                 (let ([fields (hash-remove change 'id)])
                   (when (= (hash-length fields) 0)
-                    (error "todo: a merge: item changes at least one of 'status, 'text, 'note"))
+                    (error 'todo "a merge: item changes at least one of 'status, 'text, 'note"))
                   (for-each (lambda (key)
                               (unless (member key (list 'status 'text 'note))
-                                (error (string-append "todo: a merge: item takes 'id, 'status, 'text and 'note, not '"
+                                (error 'todo (string-append "a merge: item takes 'id, 'status, 'text and 'note, not '"
                                                       (symbol->string key)))))
                             (hash-keys->list fields))
                   (%todo-changed (%host-call "todo.update" (hash-insert fields 'id (hash-ref change 'id))))))

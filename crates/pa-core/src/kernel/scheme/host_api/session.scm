@@ -7,7 +7,7 @@
 ;; {tokens, context_window, percent, scheduled}.
 (define/kw (compact [instructions #f] status: [status #f])
   (cond
-    [(and status instructions) (error "compact: status: takes no instructions")]
+    [(and status instructions) (error 'compact "status: takes no instructions")]
     [status (%host-call "compact.status" (hash))]
     [else (%host-call "compact.run" (%options (hash) 'instructions instructions))]))
 
@@ -19,9 +19,9 @@
 ;; with status: #t it edits nothing and returns the same.
 (define/kw (context-edit drop: [drop #f] restore: [restore #f] note: [note #f] at: [at #f] status: [status #f])
   (cond
-    [(and status (or drop restore note at)) (error "context-edit: status: takes no other option")]
+    [(and status (or drop restore note at)) (error 'context-edit "status: takes no other option")]
     [status (%host-call "context_edit.status" (hash))]
-    [(and at (not note)) (error "context-edit: at: names where a note: goes")]
+    [(and at (not note)) (error 'context-edit "at: names where a note: goes")]
     [else
      (%host-call "context_edit.apply"
                  (%options (hash)
@@ -39,12 +39,12 @@
 (define/kw (refine [instructions #f] status: [status #f] global: [global #f] plan-only: [plan-only #f])
   (cond
     [(and status (or instructions global plan-only))
-     (error "refine: status: takes no instructions, global: or plan-only:")]
+     (error 'refine "status: takes no instructions, global: or plan-only:")]
     [status (%host-call "refine.status" (hash))]
-    [(and plan-only global) (error "refine: plan-only: stores nothing, so it takes no global:")]
+    [(and plan-only global) (error 'refine "plan-only: stores nothing, so it takes no global:")]
     [plan-only
      (unless (string? instructions)
-       (error "refine: plan-only: needs the observation as its instructions"))
+       (error 'refine "plan-only: needs the observation as its instructions"))
      (list (string-append "Diagnose the repeated failure or opportunity: " instructions)
            "Update the smallest useful prompt note, memory item, skill, or subagent spec."
            "Run the next action with the changed harness state, then record the outcome.")]
@@ -65,7 +65,7 @@
               complete: [complete #f])
   (cond
     [(and complete (or objective token-budget check verify max-cost-usd))
-     (error "goal: complete: takes no objective, token-budget:, check:, verify: or max-cost-usd:")]
+     (error 'goal "complete: takes no objective, token-budget:, check:, verify: or max-cost-usd:")]
     [complete (%host-call "goal.complete" (hash))]
     [objective
      (%host-call "goal.create"
@@ -75,7 +75,7 @@
                            'verify verify
                            'max_cost_usd max-cost-usd))]
     [(or token-budget check verify max-cost-usd)
-     (error "goal: token-budget:, check:, verify: and max-cost-usd: start a goal, so they need its objective")]
+     (error 'goal "token-budget:, check:, verify: and max-cost-usd: start a goal, so they need its objective")]
     [else (%host-call "goal.get" (hash))]))
 
 ;; One paged-out output read, or an error saying why the handle has no
@@ -84,7 +84,7 @@
   (let ([reply (%host-call type payload)])
     (if (equal? (hash-ref reply 'state) "stored")
         reply
-        (error (string-append who ": " (hash-ref reply 'handle) " is " (hash-ref reply 'state)
+        (error who (string-append (hash-ref reply 'handle) " is " (hash-ref reply 'state)
                               (if (string? (hash-try-get reply 'reason))
                                   (string-append " (" (hash-ref reply 'reason) ")")
                                   "")
@@ -106,13 +106,13 @@
                      max-matches: [max-matches #f])
   (cond
     [(and (or context max-matches) (not grep))
-     (error "output-read: context: and max-matches: apply with grep: only")]
+     (error 'output-read "context: and max-matches: apply with grep: only")]
     [(and grep (or start lines tail info))
-     (error "output-read: grep: takes no start:, lines:, tail: or info:")]
+     (error 'output-read "grep: takes no start:, lines:, tail: or info:")]
     [(and info (or start lines tail))
-     (error "output-read: info: takes no start:, lines: or tail:")]
+     (error 'output-read "info: takes no start:, lines: or tail:")]
     [(and tail (or start lines))
-     (error "output-read: tail: takes no start: or lines:")]
+     (error 'output-read "tail: takes no start: or lines:")]
     [grep
      (%ctx-read "output-read"
                 "ctx.grep"
@@ -138,12 +138,12 @@
 ;; restoring turned off.
 (define/kw (checkpoint [label #f] list: [listing #f] restore: [restore #f])
   (cond
-    [(and restore (or listing label)) (error "checkpoint: restore: takes no label or list:")]
-    [(and listing label) (error "checkpoint: list: takes no label")]
+    [(and restore (or listing label)) (error 'checkpoint "restore: takes no label or list:")]
+    [(and listing label) (error 'checkpoint "list: takes no label")]
     [restore
      (let ([reply (%host-call "checkpoint.restore" (hash 'id restore 'question_id (%fresh-id)))])
        (if (equal? (hash-ref reply 'status) "disabled")
-           (%raise (string-append " " (hash-ref reply 'message)))
+           (%raise (hash-ref reply 'message))
            reply))]
     [listing (hash-ref (%host-call "checkpoint.list" (hash)) 'checkpoints)]
     [else (hash-ref (%host-call "checkpoint.create" (hash 'label (or label ""))) 'checkpoint)]))

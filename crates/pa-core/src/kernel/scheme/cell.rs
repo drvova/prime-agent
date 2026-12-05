@@ -118,12 +118,12 @@ pub(super) const CELL_API: &str = r##"
       [(%attach-option? (car rest))
        (let* ([option (car rest)] [name (%print option 'write)])
          (unless (memq option (list crop: pages: ask:))
-           (error (string-append "attach-image: unknown option " name
+           (error 'attach-image (string-append "unknown option " name
                                  "; its options are crop: (list x y w h), pages: (a page number, a list of them, or a string such as \"2-5\") and ask: question")))
          (when (memq option given)
-           (error (string-append "attach-image: option " name " is given twice: pass it once")))
+           (error 'attach-image (string-append "option " name " is given twice: pass it once")))
          (when (null? (cdr rest))
-           (error (string-append "attach-image: option " name " has no value: write " name
+           (error 'attach-image (string-append "option " name " has no value: write " name
                                  (cond
                                    [(eq? option crop:) " followed by (list x y w h)"]
                                    [(eq? option pages:) " followed by a page number, a list of them, or a string such as \"2-5\""]
@@ -132,7 +132,7 @@ pub(super) const CELL_API: &str = r##"
       [else (loop (cdr rest) (cons (car rest) paths) given)])))
 (define (%attach-images paths crop pages ask)
   (when (null? paths)
-    (error "attach-image: pass at least one image path"))
+    (error 'attach-image "pass at least one image path"))
   (let* ([model (%host-request "model.info" (hash 'type "model.info"))]
          [input (hash-try-get model 'input)])
     (%cell "attach-images" paths crop pages ask (and (list? input) (member "image" input) #t))))

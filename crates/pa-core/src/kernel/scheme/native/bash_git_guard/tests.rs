@@ -104,7 +104,7 @@ async fn a_hard_reset_over_uncommitted_changes_is_refused_and_runs_on_a_clean_tr
             ),
             (
                 format!(
-                    "Error: Generic: bash: refused `git reset --hard`: it would discard 1 file \
+                    "Exception in bash: refused `git reset --hard`: it would discard 1 file \
                      with uncommitted changes in {}. Commit or stash them first (git stash push), or pass \
                      allow-destructive: #t to bash to run it anyway (a snapshot of what it \
                      destroys is saved first)",
@@ -228,7 +228,7 @@ async fn a_forced_push_to_main_is_refused() {
             (refused, own),
             (
                 format!(
-                    "Error: Generic: bash: refused `git push --force origin main`: it would \
+                    "Exception in bash: refused `git push --force origin main`: it would \
                      rewrite the shared branch main on origin in {}. Push to a branch of your \
                      own instead, or ask the user first, or pass allow-destructive: #t to bash \
                      to run it anyway (a snapshot of what it destroys is saved first)",

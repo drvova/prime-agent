@@ -153,7 +153,7 @@ async fn one_cell_loop_pays_a_model_call_only_per_decision_up_to_the_bound() {
     }
     writeln!(
         expected,
-        " rlm.decide: this cell used its 8 decisions; decide the rest in code or end the cell and decide in the next turn"
+        "this cell used its 8 decisions; decide the rest in code or end the cell and decide in the next turn"
     )
     .unwrap();
     let (status, text) = tool_result(&entries, "call-1");

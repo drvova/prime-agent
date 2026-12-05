@@ -6,7 +6,7 @@
 (define (%seconds who value)
   (if (and (real? value) (> value 0))
       value
-      (error (string-append who ": timeout: must be a positive number of seconds"))))
+      (error who "timeout: must be a positive number of seconds")))
 
 ;; Search the web: {provider, label, answer, sources, citations,
 ;; relatedQuestions, failures, notes, text}. `text` is the readable numbered
@@ -85,8 +85,8 @@
   (let* ([text (cond
                  [(string? source) (trim source)]
                  [(and (hash? source) (string? (hash-try-get source 'url))) (trim (hash-ref source 'url))]
-                 [select (error "web-read: the source must be a URL, carry one under 'url, or be HTML")]
-                 [else (error "web-read: the source must be a URL or carry one under 'url")])]
+                 [select (error 'web-read "the source must be a URL, carry one under 'url, or be HTML")]
+                 [else (error 'web-read "the source must be a URL or carry one under 'url")])]
          [kind (%capture-kind format)]
          [capture-format (member kind (list "png" "pdf"))]
          [capture-option (cond
@@ -144,7 +144,7 @@
                                      [(not mode) #f]
                                      [(symbol? mode) (symbol->string mode)]
                                      [(string? mode) mode]
-                                     [else (error "web-read: mode: is 'http, 'render or 'smart")])
+                                     [else (error 'web-read "mode: is 'http, 'render or 'smart")])
                              'timeoutSeconds (and timeout (%seconds "web-read" timeout))
                              'cookies (%cookies "web-read" (if (eq? cookies 'default) 'session cookies))))]
       [else
@@ -161,20 +161,20 @@
   (cond
     [(symbol? value) (symbol->string value)]
     [(string? value) value]
-    [else (error (string-append who ": format: is 'markdown, 'commonmark, 'text, 'html2text, 'html or 'xml"))]))
+    [else (error who "format: is 'markdown, 'commonmark, 'text, 'html2text, 'html or 'xml")]))
 
 ;; transform: as a hash of options.
 (define (%transform who value)
   (if (hash? value)
       value
-      (error (string-append who ": transform: is a hash such as (hash 'main-content #t 'root \"article\")"))))
+      (error who "transform: is a hash such as (hash 'main-content #t 'root \"article\")")))
 
 ;; `value` as a list of regex strings: one string, or a list of them.
 (define (%patterns who name value)
   (cond
     [(string? value) (list value)]
     [(and (list? value) (equal? (filter string? value) value)) value]
-    [else (error (string-append who ": " name " must be a regex string or a list of them"))]))
+    [else (error who (string-append name " must be a regex string or a list of them"))]))
 
 ;; Crawl a site from `source` (a URL or anything carrying one under 'url):
 ;; {url, render, pages, failed, truncated, notes, text}. Each page has
@@ -244,7 +244,7 @@
                                 [(string? source) (trim source)]
                                 [(and (hash? source) (string? (hash-try-get source 'url)))
                                  (trim (hash-ref source 'url))]
-                                [else (error "web-crawl: the source must be a URL or carry one under 'url")]))
+                                [else (error 'web-crawl "the source must be a URL or carry one under 'url")]))
                         'maxPages (and max-pages (%integer "web-crawl" "max-pages:" max-pages))
                         'maxDepth (and max-depth (%integer "web-crawl" "max-depth:" max-depth))
                         'include (and include (%patterns "web-crawl" "include:" include))
@@ -257,7 +257,7 @@
                                 [(not mode) #f]
                                 [(symbol? mode) (symbol->string mode)]
                                 [(string? mode) mode]
-                                [else (error "web-crawl: mode: is 'http, 'render or 'smart")])
+                                [else (error 'web-crawl "mode: is 'http, 'render or 'smart")])
                         'timeoutSeconds (and timeout (%seconds "web-crawl" timeout))
                         'budget budget
                         'externalDomains (and external-domains
@@ -271,7 +271,7 @@
                                     [(not throttle) #f]
                                     [(symbol? throttle) (symbol->string throttle)]
                                     [(string? throttle) throttle]
-                                    [else (error "web-crawl: throttle: is 'fixed or 'auto")])
+                                    [else (error 'web-crawl "throttle: is 'fixed or 'auto")])
                         'warc warc
                         'waitIdleSeconds wait-idle
                         'waitDelaySeconds wait-delay
@@ -292,13 +292,13 @@
                         'automate (cond
                                     [(not automate) #f]
                                     [(string? automate) automate]
-                                    [else (error "web-crawl: automate: is the goal, a string")]))))
+                                    [else (error 'web-crawl "automate: is the goal, a string")]))))
 
 ;; A selectors map: names to a CSS selector or XPath expression, or a list of them.
 (define (%selectors who name value)
   (if (hash? value)
       value
-      (error (string-append who ": " name " is a hash of names to CSS selectors or XPath expressions"))))
+      (error who (string-append name " is a hash of names to CSS selectors or XPath expressions"))))
 
 ;; cookies: as the host's `cookies`: 'session (the session's jar) or
 ;; #f / 'none (an empty jar, kept by nothing).
@@ -306,7 +306,7 @@
   (cond
     [(not value) "none"]
     [(memq value '(session none)) (symbol->string value)]
-    [else (error (string-append who ": cookies: is 'session or #f"))]))
+    [else (error who "cookies: is 'session or #f")]))
 
 ;; block: as a list of strings: a kind symbol or a URL pattern, or a list
 ;; of them.
@@ -315,7 +315,7 @@
                  (cond
                    [(symbol? one) (symbol->string one)]
                    [(string? one) one]
-                   [else (error (string-append who ": block: takes kind symbols and URL pattern strings"))]))])
+                   [else (error who "block: takes kind symbols and URL pattern strings")]))])
     (if (list? value) (map entry value) (list (entry value)))))
 
 ;; `source` as a trimmed URL: a string, or anything carrying one under 'url.
@@ -323,7 +323,7 @@
   (cond
     [(string? source) (trim source)]
     [(and (hash? source) (string? (hash-try-get source 'url))) (trim (hash-ref source 'url))]
-    [else (error (string-append who ": the source must be a URL or carry one under 'url"))]))
+    [else (error who "the source must be a URL or carry one under 'url")]))
 
 ;; format: as a capture's format name: a string, a symbol's name, or #f.
 (define (%capture-kind format)
@@ -378,7 +378,7 @@
               (%options (hash 'url (%capture-url "web-automate" source)
                               'goal (if (string? goal)
                                         goal
-                                        (error "web-automate: the goal is a string")))
+                                        (error 'web-automate "the goal is a string")))
                         'maxSteps (and max-steps (%integer "web-automate" "max-steps:" max-steps))
                         'extract extract
                         'maxChars (and max-chars (%integer "web-automate" "max-chars:" max-chars))

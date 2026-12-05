@@ -157,7 +157,7 @@ async fn a_skills_function_refuses_an_option_it_does_not_declare() {
         (
             Ok(json!(["a.rs", true])),
             Err(
-                "Error: Generic: lint-run: unknown option fxi:. Did you mean fix:? lint-run accepts fix:"
+                "Exception in lint-run: unknown option fxi:. Did you mean fix:? lint-run accepts fix:"
                     .to_string()
             ),
             Ok(json!(["a.rs", "fxi:"])),
@@ -204,7 +204,9 @@ async fn a_skill_whose_source_fails_is_reported_by_name_and_the_other_skills_sti
         (
             reports.len(),
             named,
-            unavailable[0].1.contains("car expected a list or pair"),
+            unavailable[0]
+                .1
+                .contains("Exception in car: 5 is not a pair"),
             listed,
             value(kernel, "(last-ready)").await,
             value(kernel, "(torn-never-loaded)").await.is_err(),
@@ -343,11 +345,11 @@ fn the_notice_names_each_unavailable_skill_with_its_error_and_the_way_to_load_it
     let errors = vec![
         (
             "websearch".to_string(),
-            "skill.scm: FreeIdentifier: web-get".to_string(),
+            "skill.scm: Exception: variable web-get is not bound".to_string(),
         ),
         (
             "lint".to_string(),
-            "scheme/10-rules.scm: Parse: unexpected EOF".to_string(),
+            "scheme/10-rules.scm: Exception in read: unexpected EOF".to_string(),
         ),
     ];
     let message = notice_message(&errors);
@@ -359,7 +361,7 @@ fn the_notice_names_each_unavailable_skill_with_its_error_and_the_way_to_load_it
             message.details,
         ),
         (
-            "[scheme-skills-unavailable]\n\nThese skills' Scheme source failed to load into the Scheme kernel, so the functions they define are missing or incomplete:\n- websearch: skill.scm: FreeIdentifier: web-get\n- lint: scheme/10-rules.scm: Parse: unexpected EOF\n\nFix the source and call `(session-info \"reload\")` to load it again, or use another approach. `(session-info \"skills-unavailable\")` lists what is still failing; each skill's SKILL.md stays readable.".to_string(),
+            "[scheme-skills-unavailable]\n\nThese skills' Scheme source failed to load into the Scheme kernel, so the functions they define are missing or incomplete:\n- websearch: skill.scm: Exception: variable web-get is not bound\n- lint: scheme/10-rules.scm: Exception in read: unexpected EOF\n\nFix the source and call `(session-info \"reload\")` to load it again, or use another approach. `(session-info \"skills-unavailable\")` lists what is still failing; each skill's SKILL.md stays readable.".to_string(),
             "scheme_skills_unavailable".to_string(),
             true,
             Some(json!({"skills": ["websearch", "lint"]})),

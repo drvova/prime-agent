@@ -49,10 +49,10 @@
     [(equal? kind "refinement")
      (cond
        [(not (equal? content ""))
-        (error "harness-put: a refinement is its trigger: and changes:; its content is the empty string")]
+        (error 'harness-put "a refinement is its trigger: and changes:; its content is the empty string")]
        [(pair? (filter (lambda (given) given)
                        (list title path reference arguments metadata)))
-        (error "harness-put: a refinement takes trigger:, changes:, evidence:, outcome: and global: only")]
+        (error 'harness-put "a refinement takes trigger:, changes:, evidence:, outcome: and global: only")]
        [else (%harness-refinement "harness-put" name trigger changes evidence outcome global)])]
     [(or trigger changes evidence outcome)
      (%raise "harness-put: trigger:, changes:, evidence: and outcome: record a refinement; pass the kind \"refinement\"")]
@@ -88,15 +88,15 @@
   (let ([view (or view (if query "search" "overview"))]
         [global (if global #t #f)])
     (when (and query (not (equal? view "search")))
-      (error "harness-query: a query searches; it takes no view:"))
+      (error 'harness-query "a query searches; it takes no view:"))
     (when (and kind (not (equal? view "search")))
-      (error "harness-query: kind: narrows a search; pass a query"))
+      (error 'harness-query "kind: narrows a search; pass a query"))
     (when (and state-dir (not (equal? view "state")))
-      (error "harness-query: state-dir: reads another store in full; pass view: \"state\""))
+      (error 'harness-query "state-dir: reads another store in full; pass view: \"state\""))
     (cond
       [(equal? view "search")
        (unless (string? query)
-         (error "harness-query: view: \"search\" needs a query"))
+         (error 'harness-query "view: \"search\" needs a query"))
        (%harness "harness-query"
                  "search"
                  (%options (hash 'query query
@@ -112,7 +112,7 @@
        (%harness "harness-query" "state" (%options (hash 'global global) 'state_dir state-dir))]
       [(equal? view "reuse") (%reuse-report)]
       [else
-       (error (string-append "harness-query: unknown view: " (to-string view)
+       (error 'harness-query (string-append "unknown view: " (to-string view)
                              "; expected \"overview\", \"state\", \"reuse\", or a query"))])))
 
 ;; The refinement record `harness-put "refinement"` absorbed, kept callable

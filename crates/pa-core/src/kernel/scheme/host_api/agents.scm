@@ -17,7 +17,7 @@
     [(and progress (or all (not (equal? to "parent"))))
      (%raise "agent-send: progress: reports to the parent; pass to: \"parent\" and no all:")]
     [progress (%host-call "rlm.progress.note" (hash 'message message))]
-    [(and to all) (error "agent-send: pass to: or all:, not both")]
+    [(and to all) (error 'agent-send "pass to: or all:, not both")]
     [(and level (not (eq? to 'user)))
      (%raise "agent-send: level: applies with to: 'user only")]
     [(eq? to 'user)
@@ -27,7 +27,7 @@
        (when (list? (hash-try-get reply 'receipts))
          (for-each (lambda (receipt) (%cell "agent-message" receipt)) (hash-ref reply 'receipts)))
        reply)]
-    [(not to) (error "agent-send: pass to: a family member, or all: #t")]
+    [(not to) (error 'agent-send "pass to: a family member, or all: #t")]
     [else
      (let* ([role (cond
                     [(equal? to "parent") "parent"]
@@ -57,10 +57,10 @@
 (define (%agent-roster who target children recent limit max-chars)
   (cond
     [(and (or limit max-chars) (not recent))
-     (error (string-append who ": limit: and max-chars: bound recent: previews"))]
+     (error who "limit: and max-chars: bound recent: previews")]
     [(and children (or target recent))
-     (error (string-append who ": children: lists every child; it takes no target"))]
-    [(and recent (not target)) (error (string-append who ": recent: needs a target"))]
+     (error who "children: lists every child; it takes no target")]
+    [(and recent (not target)) (error who "recent: needs a target")]
     [children (hash-ref (%host-call "rlm.list_subagents" (hash)) 'subagents)]
     [recent
      (%host-call "agent_observe.recent"

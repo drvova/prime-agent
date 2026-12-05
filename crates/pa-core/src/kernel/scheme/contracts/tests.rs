@@ -292,7 +292,7 @@ async fn a_call_its_function_does_not_declare_is_refused_before_the_function_run
         (
             refused
                 .iter()
-                .map(|(_, reason, _)| Some(format!("Error: Generic: {reason}")))
+                .map(|(_, reason, _)| Some(format!("Exception in {reason}")))
                 .collect(),
             expected,
             Vec::<Value>::new(),
@@ -319,12 +319,12 @@ async fn every_kernel_function_refuses_an_option_it_does_not_declare() {
         let arguments = " \"x\"".repeat(required);
         probes.push((
             format!("({name}{arguments} no-such-option: 1)"),
-            format!("Error: Generic: {name}: unknown option no-such-option:."),
+            format!("Exception in {name}: unknown option no-such-option:."),
         ));
         if optional.iter().any(|optional| optional == "options") {
             probes.push((
                 format!("({name}{arguments} (hash 'no-such-option 1))"),
-                format!("Error: Generic: {name}: unknown option 'no-such-option."),
+                format!("Exception in {name}: unknown option 'no-such-option."),
             ));
         }
     }
