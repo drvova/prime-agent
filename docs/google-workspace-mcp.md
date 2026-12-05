@@ -105,10 +105,10 @@ unformatted typed values, read the effective values through `get_spreadsheet`:
 ```scheme
 (define grid
   (mcp-call "google-sheets" "get_spreadsheet"
-                 (hash 'spreadsheetId spreadsheet-id
-                       'ranges (list "Ledger!A1:F2000")
-                       'includeGridData #t
-                       'fields (list "sheets.data.rowData.values.effectiveValue"))))
+                 (list (cons 'spreadsheetId spreadsheet-id)
+                       (cons 'ranges (list "Ledger!A1:F2000"))
+                       (cons 'includeGridData #t)
+                       (cons 'fields (list "sheets.data.rowData.values.effectiveValue")))))
 ```
 
 Each cell's `effectiveValue` carries `numberValue`, `stringValue`, or

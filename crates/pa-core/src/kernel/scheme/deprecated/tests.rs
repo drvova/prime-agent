@@ -728,62 +728,8 @@ async fn a_condition_wait_or_reload_alias_does_what_its_replacement_does() {
     );
 }
 
-/// `bash` and the `fs-*` tools still take their options as one hash: the
-/// first such call of each function in a kernel prints the deprecation
-/// notice naming its keyword form, later calls and keyword calls print
-/// nothing, and a call that passes both a hash and keywords is refused.
-#[tokio::test(flavor = "multi_thread")]
-async fn an_options_hash_tells_its_notice_once_per_function_and_cannot_join_keywords() {
-    let dir = tempfile::tempdir().unwrap();
-    let kernel = SchemeKernelProvisioner::new(HostRequestHandlers::new(), dir.path())
-        .ensure(None, None)
-        .await
-        .unwrap();
-    let returned = printed(
-        kernel.as_ref(),
-        &[
-            r#"(begin (fs-find '((glob . "*.none") (hidden . #t))) (display ""))"#,
-            r#"(begin (fs-find '((glob . "*.none"))) (display ""))"#,
-            r#"(begin (fs-find glob: "*.none") (display ""))"#,
-            r#"(begin (bash "true" '((timeout-ms . 5000))) (display ""))"#,
-            r#"(begin (bash "true" timeout-ms: 5000) (display ""))"#,
-            r#"(fs-read "a.txt" '((start . 1)) end: 2)"#,
-            r#"(fs-read "a.txt" "1")"#,
-        ],
-    )
-    .await;
-    assert_eq!(
-        returned,
-        vec![
-            Ok(notice(
-                "fs-find's options hash",
-                "(fs-find glob: value hidden: value)"
-            )),
-            Ok(String::new()),
-            Ok(String::new()),
-            Ok(notice(
-                "bash's options hash",
-                "(bash command timeout-ms: value)"
-            )),
-            Ok(String::new()),
-            Err(
-                "Exception in fs-read: options are given both as a hash and as keywords: \
-                 pass them all as keywords, (fs-read path end: value start: value)"
-                    .to_string()
-            ),
-            Err(
-                "Exception in fs-read: its options are keywords, not a positional \
-                 argument: (fs-read path option: value)"
-                    .to_string()
-            ),
-        ]
-    );
-}
-
-/// Each notice a kernel tells is heard once, by its name alone (the session's
-/// telemetry): an alias by its own name, an options hash as
-/// `options:<function>`, and a prelude path as `semantics:<path>`, never the
-/// `#:name` a cell spelled.
+/// Each notice a kernel tells is heard once, by the alias's name alone (the
+/// session's telemetry).
 #[tokio::test(flavor = "multi_thread")]
 async fn each_notice_told_is_heard_once_by_its_name() {
     let heard = Arc::new(Mutex::new(Vec::new()));
@@ -799,27 +745,6 @@ async fn each_notice_told_is_heard_once_by_its_name() {
         .ensure(None, None)
         .await
         .unwrap();
-    printed(
-        kernel.as_ref(),
-        &[
-            "(first (list 1 2))",
-            "(first (list 1 2))",
-            "void",
-            "void",
-            r#"(text-contains? "ab" "a" #:at "start")"#,
-            r#"(fs-read "/nonexistent-p7a" (hash 'start 1))"#,
-            r#"(fs-read "/nonexistent-p7a" (hash 'start 1))"#,
-        ],
-    )
-    .await;
-    assert_eq!(
-        heard.lock().unwrap().clone(),
-        [
-            "first",
-            "semantics:void",
-            "semantics:keyword",
-            "hash",
-            "options:fs-read"
-        ]
-    );
+    printed(kernel.as_ref(), &["(cell-id)", "(cell-id)", "(todo-get)"]).await;
+    assert_eq!(heard.lock().unwrap().clone(), ["cell-id", "todo-get"]);
 }

@@ -22,7 +22,7 @@
 //!   `'command`, `'note`. Its result arrives with the `[bash-done]` notice or
 //!   through `job-wait`. Without notices the wait has no window.
 //!
-//!   Options, as keywords (or, for one release, one hash of the same names):
+//!   Options, as keywords:
 //!   `wait-ms:` (this call's window, in any session; `#f` for
 //!   none), `timeout-ms:` (kill the command after this long, and wait for it
 //!   until then without a window; default none),
@@ -141,18 +141,17 @@ pub(super) const SCHEME: &str = r#"
       (begin (displayln (%field result 'announce)) (%field-remove result 'announce))
       result))
 
-(define/kw (bash command [legacy-options #f]
+(define/kw (bash command
               timeout-ms: [timeout-ms (void)] wait-ms: [wait-ms (void)]
               background: [background (void)] persistent: [persistent (void)]
               elevated: [elevated (void)]
               allow-destructive: [allow-destructive (void)])
   (%bash-settled
    (%native "bash"
-            (%hash-insert (%tool-options "bash" "command" legacy-options
-                                   'timeout-ms timeout-ms 'wait-ms wait-ms
-                                   'background background 'persistent persistent
-                                   'elevated elevated
-                                   'allow-destructive allow-destructive)
+            (%hash-insert (%tool-options 'timeout-ms timeout-ms 'wait-ms wait-ms
+                                         'background background 'persistent persistent
+                                         'elevated elevated
+                                         'allow-destructive allow-destructive)
                          'command command))))
 "#;
 
@@ -992,7 +991,7 @@ pub(super) fn call(
     {
         return Err(crate::kernel::scheme::contracts::undeclared(
             operation,
-            crate::kernel::scheme::contracts::Spelling::HashKey,
+            crate::kernel::scheme::contracts::Spelling::Option,
             unknown,
             accepted,
         )

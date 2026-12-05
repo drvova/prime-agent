@@ -109,9 +109,8 @@
 
 (define (eval-string source)
   (%check-string 'eval-string source)
-  (let*-values ([(datums mark) (%read-source source)]
-                [(forms references defines macros contracts)
-                 (%cell-front-end datums mark #f)])
+  (let-values ([(forms references defines macros contracts)
+                (%cell-front-end (%read-source source) #f)])
     (let ([free (%first-free references defines macros)])
       (when free (%raise-free-identifier free)))
     (%chez-for-each (lambda (name) (hashtable-set! %session-macros name #t)) macros)

@@ -17,7 +17,7 @@
 (define (%usage text)
   (string->utf8
     (guard (c [#t ""])
-      (let-values ([(forms mark) (%read-source text)])
+      (let ([forms (%read-source text)])
         (call-with-string-output-port
           (lambda (port)
             (define (line kind name)

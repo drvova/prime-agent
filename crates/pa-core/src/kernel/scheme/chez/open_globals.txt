@@ -1,5 +1,4 @@
 #{%lambda/kw pa-kernel-%lambda/kw}
-#{%semantics-notice pa-kernel-%semantics-notice}
 #{define/kw pa-kernel-define/kw}
 *
 +
@@ -363,7 +362,6 @@ string=?
 string>=?
 string>?
 string?
-struct
 sub1
 substring
 symbol->string
@@ -408,7 +406,6 @@ warning?
 when
 who-condition?
 with-exception-handler
-with-handler
 with-output-to-string
 with-syntax
 write

@@ -185,7 +185,7 @@ static KERNEL_SOURCES: LazyLock<Vec<String>> = LazyLock::new(|| {
 /// `(define/kw (name ...) ...)` at the start of a line, names starting with `%` being internal),
 /// mapped to its call form as the reference writes it: required arguments, `[optional]` ones,
 /// then each `keyword:`. `None` for a function that takes a rest argument, whose call form the
-/// definition does not spell out (the tools taking an options hash). Beside it, every `keyword:`
+/// definition does not spell out. Beside it, every `keyword:`
 /// the definition declares, a rest argument or not (`attach-image` declares `crop:` beside its
 /// paths).
 fn kernel_functions() -> BTreeMap<String, (Option<String>, Vec<String>)> {
@@ -243,11 +243,7 @@ fn kernel_functions() -> BTreeMap<String, (Option<String>, Vec<String>)> {
                     written.push(parameter.clone());
                 } else if let Some(optional) = parameter.strip_prefix('[') {
                     let name = optional.split_whitespace().next().unwrap_or(optional);
-                    // The options hash `bash` and the `fs-*` tools still take for one
-                    // release (`contracts::LEGACY_OPTIONS`): never taught.
-                    if name != "legacy-options" {
-                        written.push(format!("[{name}]"));
-                    }
+                    written.push(format!("[{name}]"));
                 } else {
                     written.push(parameter.clone());
                 }
@@ -330,7 +326,7 @@ static DEPRECATED_ALIASES: LazyLock<BTreeMap<String, String>> = LazyLock::new(||
 });
 
 /// The names of the cells' environment (`src/kernel/scheme/chez/open_globals.txt`): R6RS's and
-/// the chosen Chez names, which a dialect alias's replacement may open with.
+/// the chosen Chez names, which an alias's replacement may open with.
 static CELL_NAMES: LazyLock<BTreeSet<String>> = LazyLock::new(|| {
     let path =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("src/kernel/scheme/chez/open_globals.txt");
@@ -391,8 +387,8 @@ fn deprecated_aliases_are_defined_announced_and_left_out_of_the_prompt() {
             ("usage", USAGE_LAYER),
             ("opinionated", OPINIONATED_LAYER),
         ]) {
-            // In code: a span that is the name, or that calls it. (Several of the dialect's
-            // names are English words a parenthesis may hold.)
+            // In code: a span that is the name, or that calls it. (An alias's name may be an
+            // English word a parenthesis holds.)
             let named = text.split('`').skip(1).step_by(2).any(|span| {
                 span == old
                     || span.contains(&format!("({old} "))
@@ -701,7 +697,7 @@ fn usage_layer_ends_turns_on_the_done_notification_not_an_await_rule() {
     );
 }
 
-/// Keywords are taught as `name:`: the old `#:name` spelling, read for one release only, appears
+/// Keywords are taught as `name:`: the old `#:name` spelling, which the reader refuses, appears
 /// nowhere in the reference or the assembled system prompt.
 #[test]
 fn the_reference_and_the_prompt_never_spell_a_keyword_the_old_way() {

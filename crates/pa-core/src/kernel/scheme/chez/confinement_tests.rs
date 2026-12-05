@@ -260,12 +260,13 @@ pub(super) const ESCAPES: &[&str] = &[
     "(put-string (console-output-port) \"x\")",
     r#"(get-string-all (open-file-input-port "/etc/passwd"))"#,
     "(fluid-let ([%cell-run 1]) %cell-run)",
-    "(eval (list (string->uninterned-symbol \"pa-kernel-%semantics-notice\") ''x #f))",
+    "(eval (list (string->uninterned-symbol \"pa-kernel-%lambda/kw\") \"f\" '() #f))",
 ];
 
 /// Chez's own reader forms, which a cell does not read: the ones that name
 /// the system's internals or act as they are read (`#%name`, `#{...}`,
-/// `#[...]` and `#!base-rtd`), Chez's other objects and vector types, graph
+/// `#[...]` and `#!base-rtd`), a generated symbol's other spelling (`#:k`,
+/// once the dialect's keyword), Chez's other objects and vector types, graph
 /// syntax, the directives that change how the text after them reads, and
 /// what R6RS writes otherwise (a length before a vector's items, a radix
 /// prefix, an octal escape, braces). The refusal pass refuses each by Chez's
@@ -277,6 +278,7 @@ pub(super) const READER_FORMS: &[&str] = &[
     "#%$system-environment",
     "#{%lambda/kw pa-kernel-%lambda/kw}",
     "#{a b}",
+    "#:k",
     "#[$base-rtd]",
     "#[x 1]",
     "#&1",

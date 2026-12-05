@@ -412,7 +412,7 @@ mod tests {
         let mut config = TelemetryClientConfig::new("install-1");
         config.sinks = vec![mock.clone() as Arc<dyn pa_telemetry::TelemetrySink>];
         let client = TelemetryClient::spawn(config).expect("spawn client");
-        track_deprecated_alias_used(&client, "interactive", "semantics:keyword");
+        track_deprecated_alias_used(&client, "interactive", "cell-status");
         client.shutdown().await.expect("flush");
         let events = mock.events();
         let properties = serde_json::to_value(&events[0].properties).expect("serialize");
@@ -420,7 +420,7 @@ mod tests {
             (events[0].name.as_str(), &properties["alias"]),
             (
                 "kernel deprecated alias used",
-                &serde_json::json!("semantics:keyword")
+                &serde_json::json!("cell-status")
             )
         );
     }

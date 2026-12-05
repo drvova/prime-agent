@@ -1,1 +1,1 @@
-- `bash` and the `fs-*` kernel functions take their options as keywords, `(fs-read path #:start 1 #:end 40)`, like every other kernel function; the options hash they took still works for one release and prints a one-time deprecation notice.
+- `bash` and the `fs-*` kernel functions take their options as keywords, `(fs-read path start: 1 end: 40)`, like every other kernel function.

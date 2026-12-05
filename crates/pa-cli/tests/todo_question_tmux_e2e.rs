@@ -131,7 +131,7 @@ fn start(dir: &Path) -> Pane {
                 r#"(todo (map (lambda (item) (list (cons 'text (cdr (assq 'text item))) (cons 'status "done")))
                (cdr (assq 'items (todo)))))
 (define checks (ask "Which checks?" (list "fmt" "clippy") multi: #t))
-(fs-write (string-append (session-info "cwd") "/checks.txt") (string-append (cdr (assq 'status checks)) ":" (string-join (cdr (assq 'answer checks)) ",")))"#,
+(fs-write (string-append (session-info "cwd") "/checks.txt") (string-append (cdr (assq 'status checks)) ":" (text-join (cdr (assq 'answer checks)) ",")))"#,
             ),
             { "text": "finished" },
             { "text": "you are welcome" },

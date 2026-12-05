@@ -287,8 +287,7 @@ fn print_inline_subagents_wait_for_replies_and_combine_them() {
 fn print_inline_subagents_enforce_the_depth_limit() {
     let lane = lane();
     let spawn_attempt = r#"(displayln
-  (with-handler
-    (lambda (e) (string-append "SPAWN_FAILED: " (to-string e)))
+  (guard (e [#t (string-append "SPAWN_FAILED: " (to-string e))])
     (string-append "SPAWN_OK "
                    (cdr (assq 'rlm_child_id (rlm-spawn "run the grandkid task" name: "grandkid"))))))"#
         .to_string();
@@ -879,7 +878,7 @@ fn print_inline_budget_steer_from_a_drained_reply_runs_after_it() {
 fn print_inline_rename_rejects_sibling_collisions_and_preserves_routing() {
     let lane = lane();
     let parent_cell = r#"
-(define (check ok why) (unless ok (error why)))
+(define (check ok why) (unless ok (error #f why)))
 (define alpha (rlm-spawn "answer alpha" name: "alpha"))
 (define beta (rlm-spawn "check self rename" name: "beta"))
 (define settled (car (job-wait (list beta) 60)))
@@ -908,7 +907,7 @@ fn print_inline_rename_rejects_sibling_collisions_and_preserves_routing() {
     let child_cell = r#"
 (define refusal
   (guard (e [#t (to-string e)]) (begin (session-info "name" "alpha") "accepted a duplicate sibling name")))
-(unless (text-contains? refusal "unavailable") (error refusal))
+(unless (text-contains? refusal "unavailable") (error #f refusal))
 (displayln "SELF RENAME REJECTED")
 "#;
     let script = serde_json::json!({
@@ -955,15 +954,15 @@ fn print_inline_delete_cancels_an_executing_child_and_removes_it() {
 (define child (rlm-spawn "wait until cancelled" name: "waiting"))
 (let loop ([tries 600])
   (cond
-    [(= 0 (cdr (assq 'exit-code (bash "test -e cancel-child-ready")))) void]
+    [(= 0 (cdr (assq 'exit-code (bash "test -e cancel-child-ready")))) (void)]
     [(> tries 0) (bash "sleep 0.05") (loop (- tries 1))]
-    [else (error "the child never started its command")]))
+    [else (error #f "the child never started its command")]))
 (define deleted (job-cancel child delete: #t))
-(unless (equal? (cdr (assq 'status deleted)) "cancelled") (error (to-string deleted)))
-(unless (null? (job-list kind: "agents" children: #t)) (error "the deleted child is still listed"))
+(unless (equal? (cdr (assq 'status deleted)) "cancelled") (error #f (to-string deleted)))
+(unless (null? (job-list kind: "agents" children: #t)) (error #f "the deleted child is still listed"))
 (define refusal
   (guard (e [#t (to-string e)]) (begin (job-status (list child)) "the deleted child remained collectable")))
-(unless (text-contains? refusal "No direct RLM child matches") (error refusal))
+(unless (text-contains? refusal "No direct RLM child matches") (error #f refusal))
 (bash "touch cancel-verified")
 "#;
     // A program started by its path, so `$!` is its pid (a bare `sleep` is the shell's own).

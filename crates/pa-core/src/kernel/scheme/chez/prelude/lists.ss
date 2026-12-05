@@ -1,7 +1,6 @@
 ;; lists.ss: the list procedures the prelude defines: `map` in list order (a kernel rule),
 ;; `member`, `assoc` and `filter` with the kernel's `equal?`, `add1` and `sub1`, the `c[ad]+r`
-;; compositions, and `sort` with its deprecated argument order. The rest are Chez's own, with
-;; Chez's errors.
+;; compositions. The rest are Chez's own (`sort` among them), with Chez's errors.
 
 ;; Chez's list procedures this file rebinds, for prelude code.
 (define %chez-for-each for-each)
@@ -102,14 +101,3 @@
 (define cddadr (lambda (pair) (cdr (cdr (car (cdr pair))))))
 (define cdddar (lambda (pair) (cdr (cdr (cdr (car pair))))))
 (define cddddr (lambda (pair) (cdr (cdr (cdr (cdr pair))))))
-
-;; `sort` is Chez's: `(sort less? list)`, a stable merge sort. For one release `(sort list
-;; less?)` is taken too, with a notice: a list is never a procedure.
-(define %chez-sort sort)
-
-(define (sort a b)
-  (cond
-    [(and (list? a) (procedure? b))
-     (#{%semantics-notice pa-kernel-%semantics-notice} 'sort #f)
-     (%chez-sort b a)]
-    [else (%chez-sort a b)]))

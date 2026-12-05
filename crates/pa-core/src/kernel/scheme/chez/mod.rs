@@ -20,7 +20,7 @@
 //! through one host function, its Scheme sources loaded through the cell
 //! protocol, and one long-lived thread per session. The prelude holds the
 //! cell protocol, the printer, the guards on what a call may allocate, the
-//! kernel's own maps and the deprecated dialect paths; the golden corpus
+//! kernel's own maps; the golden corpus
 //! (`super::golden`) records what it answers.
 
 #[cfg(test)]
@@ -110,8 +110,8 @@ pub(crate) enum Dialect {
     /// function with keyword and optional parameters, and the call
     /// contracts of what it defines are read.
     Kernel,
-    /// A cell: `define/kw` is not one of its names, and a deprecated
-    /// spelling is told once per kernel.
+    /// A cell: `define/kw` is not one of its names, and its own `define`
+    /// and `lambda` take R6RS's parameters only.
     Cell,
 }
 

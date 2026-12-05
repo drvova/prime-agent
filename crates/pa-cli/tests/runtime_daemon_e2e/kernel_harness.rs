@@ -15,8 +15,7 @@ use super::Bed;
 fn harness_cell(receipt: &Path) -> String {
     format!(
         r#"(define receipt
-  (with-handler
-    (lambda (e) (list (cons 'ok #f) (cons 'error (to-string e))))
+  (guard (e [#t (list (cons 'ok #f) (cons 'error (to-string e)))])
     (begin
       (harness-put "memory" "kernel-local-memory" "persisted from the session kernel" title: "kernel session-local memory")
       (cdr (assq 'kernel-local-memory (cdr (assq 'memory (cdr (assq 'entries (harness-query view: "state")))))))

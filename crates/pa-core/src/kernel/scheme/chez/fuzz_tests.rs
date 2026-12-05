@@ -441,6 +441,12 @@ const UNREACHABLE: &[&str] = &[
     "transduce",
     "Engine::new",
     "thread-join!",
+    "first",
+    "hash-ref",
+    "string-join",
+    "current-milliseconds",
+    "struct",
+    "with-handler",
 ];
 
 /// The names the grammar draws from, read once.
@@ -650,15 +656,9 @@ impl Grammar<'_> {
         }
     }
 
-    /// A keyword, `name:`; one in eight spelled `#:name`, as it is still
-    /// read for one release.
+    /// A keyword, `name:`.
     fn keyword(&mut self) -> String {
-        let keyword = *self.rng.pick(KEYWORDS);
-        if self.rng.one_in(8) {
-            format!("#:{}", keyword.trim_end_matches(':'))
-        } else {
-            keyword.to_string()
-        }
+        (*self.rng.pick(KEYWORDS)).to_string()
     }
 
     fn keyword_arguments(&mut self, depth: usize) -> String {

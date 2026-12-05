@@ -49,14 +49,12 @@ pub(super) fn record(call: &str, name: &str, dir: &Path) -> String {
     let path = dir.join(format!("{name}.json")).display().to_string();
     let error = dir.join(format!("{name}.error")).display().to_string();
     format!(
-        r"(with-handler
-  (lambda (e)
-    (fs-write {error:?} (to-string e))
-    (error (to-string e)))
-  (let* ([started (current-milliseconds)]
+        r"(guard (e [#t (fs-write {error:?} (to-string e))
+              (error #f (to-string e))])
+  (let* ([started (clock)]
          [result {call}]
          [result (if (and (pair? result) (pair? (car result)) (symbol? (caar result)))
-                     (append result (list (cons 'elapsedMs (- (current-milliseconds) started))))
+                     (append result (list (cons 'elapsedMs (- (clock) started))))
                      result)])
     (fs-write {path:?} (value->jsexpr-string result))))
 "
