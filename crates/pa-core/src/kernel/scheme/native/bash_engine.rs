@@ -388,6 +388,12 @@ async fn supervise(
         (None, None, true) => pa_shell::STOPPED_EXIT_CODE,
         (None, None, false) => 126,
     };
+    // A stopped job's programs were signalled: they leave the journal before
+    // the job reads as settled, so no reader of a settled job finds its killed
+    // program still listed.
+    if programs.stopped_with.get().is_some() {
+        programs.end();
+    }
     job::settle(&session, &job, exit_code, fenced_output);
     if let (Some(ended), Some(handler)) = (&ended, session.host.handlers.get("shell.fact")) {
         let counted = handler(HostRequestPayload {
