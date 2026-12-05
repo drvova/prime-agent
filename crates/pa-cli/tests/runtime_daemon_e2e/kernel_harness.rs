@@ -16,12 +16,12 @@ fn harness_cell(receipt: &Path) -> String {
     format!(
         r#"(define receipt
   (with-handler
-    (lambda (e) (hash 'ok #f 'error (to-string e)))
+    (lambda (e) (list (cons 'ok #f) (cons 'error (to-string e))))
     (begin
       (harness-put "memory" "kernel-local-memory" "persisted from the session kernel" title: "kernel session-local memory")
       (cdr (assq 'kernel-local-memory (cdr (assq 'memory (cdr (assq 'entries (harness-query view: "state")))))))
       (harness-put "memory" "kernel-global-memory" "persisted from the session kernel" title: "kernel global memory" global: #t)
-      (hash 'ok #t 'error ""))))
+      '((ok . #t) (error . "")))))
 (fs-write {receipt:?} (value->jsexpr-string receipt))
 "#,
         receipt = receipt.display().to_string(),

@@ -109,7 +109,7 @@ async fn every_write_the_helper_attempts_is_refused_and_nothing_changes() {
         run(2, json!({ "code": "(fs-write \"parser.rs\" \"\")" })).await,
         run(
             2,
-            json!({ "code": "(fs-edit \"parser.rs\" (hash 'append \"x\"))" }),
+            json!({ "code": "(fs-edit \"parser.rs\" '((append . \"x\")))" }),
         )
         .await,
         run(2, json!({ "code": "(bash \"rm parser.rs\")" })).await,
@@ -125,7 +125,7 @@ async fn every_write_the_helper_attempts_is_refused_and_nothing_changes() {
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "fn parse() {}\n");
     let read = run(
         2,
-        json!({ "code": "(displayln (hash-ref (fs-read \"parser.rs\") 'text))" }),
+        json!({ "code": "(displayln (cdr (assq 'text (fs-read \"parser.rs\"))))" }),
     )
     .await;
     assert!(read.contains("|fn parse() {}"), "{read}");

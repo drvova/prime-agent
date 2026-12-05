@@ -1,21 +1,21 @@
-;; define.ss: Steel's definitions beyond Chez's, and the compatibility paths' notices.
+;; define.ss: the kernel's definitions beyond Chez's, and the compatibility paths' notices.
 ;;
 ;; Keyword and optional parameters are lowered here, by the macros `%lambda/kw` and
 ;; `define/kw` below, into a rest list read by the `%plist-*` procedures, exactly as Steel's
 ;; expander does (steel-core 0.8.3 src/parser/expand_visitor.rs). The front end
 ;; (src/kernel/scheme/chez/prelude/scope.ss) only checks the parameter list's shape and hands it
-;; over. The rest are Steel's `struct`, defined here, and `void`'s compatibility path.
+;; over. The rest are the deprecated `struct` and `with-handler`, and `void`'s compatibility
+;; path.
 
 ;; The notices of the kernel's compatibility paths, each printed once per kernel the first time
 ;; its path is taken: `subject` names the path (`keyword` with the old spelling as `detail`, a
-;; string; `void`, `sort`, `parameters`, `error`; `alist` with the hash reader given an alist as
-;; `detail`, a symbol, each told once). The front end writes a call into a cell's code under
+;; string; `void`, `sort`, `parameters`, `error`, `struct`, `with-handler`). The front end writes a call into a cell's code under
 ;; this gensym, which the reader refuses to spell (read.ss); the paths the prelude takes call it by the same name.
 (define %noticed (make-eq-hashtable))
 
 (define (#{%semantics-notice pa-kernel-%semantics-notice} subject detail)
-  (unless (hashtable-contains? %noticed (if (eq? subject 'alist) detail subject))
-    (hashtable-set! %noticed (if (eq? subject 'alist) detail subject) #t)
+  (unless (hashtable-contains? %noticed subject)
+    (hashtable-set! %noticed subject #t)
     (put-string
       (current-output-port)
       (string-append
@@ -30,16 +30,10 @@
                                        "case-lambda")]
           [(error) (string-append "(error message irritant ...) is deprecated and goes away in "
                                   "the next release: use (error 'who \"message\" irritant ...)")]
-          [(alist) (string-append (symbol->string detail)
-                                  " on an alist is deprecated and goes away in the next release: use "
-                                  (case detail
-                                    [(hash-ref) "(cdr (assq key alist))"]
-                                    [(hash-try-get) "(cond [(assq key alist) => cdr] [else #f])"]
-                                    [(hash-contains?) "(assq key alist)"]
-                                    [(hash-length) "(length alist)"]
-                                    [(hash->list) "the alist itself"]
-                                    [(hash-keys->list) "(map car alist)"]
-                                    [(hash-values->list) "(map cdr alist)"]))])
+          [(struct) (string-append "struct is deprecated and goes away in the next release: use "
+                                   "(define-record-type (name make-name name?) (fields field ...))")]
+          [(with-handler) (string-append "with-handler is deprecated and goes away in the next "
+                                         "release: use (guard (e [#t (handler e)]) body ...)")])
         "\n"))))
 
 ;; `void` is Chez's procedure: `(void)` is the void object. For one release a bare `void` is
@@ -52,7 +46,6 @@
       [_ (identifier? form)
        #'(begin (#{%semantics-notice pa-kernel-%semantics-notice} 'void #f) %void)])))
 
-(define (void? value) (%void? value))
 
 ;; The lowered keyword and optional arguments (steel-core 0.8.3 src/primitives/lists.rs). A
 ;; function's rest list holds its arguments after its plain ones; a keyword (a symbol whose
@@ -124,106 +117,45 @@
 (define (%optional-arity-error function)
   (%chez-error #f (string-append "incorrect number of arguments to " function)))
 
-;; Steel's structs (steel-core 0.8.3 src/scheme/kernel.scm `struct-impl`).
-;; `(struct name (field ...) option ...)` defines the constructor `name`, the predicate
-;; `name?`, an accessor `name-field` per field and, with `#:mutable`, a setter
-;; `set-name-field!` per field. An instance prints as `(name)`, or with `#:transparent` as
-;; `(name field-value ...)`; a mutable struct keeps each field in a box, which shows.
-(define-record-type (%struct-type %make-struct-type %struct-type?)
-  (fields name fields mutable? transparent?))
-
-(define-record-type (%struct %make-struct %struct?)
-  (fields type values))
-
-;; Inside a hash (the 'debug mode) a struct still shows its fields as written: `(Some x)`.
-(define (%struct-printer instance mode recur)
-  (let ([type (%struct-type instance)] [mode (if (eq? mode 'debug) 'write mode)])
-    (if (%struct-type-transparent? type)
-        (apply string-append
-               "(" (symbol->string (%struct-type-name type))
-               (append (map (lambda (value) (string-append " " (recur value mode)))
-                            (vector->list (%struct-values instance)))
-                       (list ")")))
-        (string-append "(" (symbol->string (%struct-type-name type)) ")"))))
-
-(%printer-extend! %struct? %struct-printer)
-
-(define (%define-struct name fields mutable? transparent?)
-  (let* ([type (%make-struct-type name fields mutable? transparent?)]
-         [count (length fields)]
-         [label (symbol->string name)]
-         [function (string-append "#<function:" label ">")]
-         [constructor
-          (lambda arguments
-            (if (= (length arguments) count)
-                (%make-struct type (list->vector (if mutable? (map box arguments) arguments)))
-                (%raise-type name "incorrect number of arguments ~s" (length arguments))))]
-         [predicate (lambda (value) (and (%struct? value) (eq? (%struct-type value) type)))]
-         [field-of (lambda (instance index)
-                     (if (predicate instance)
-                         (vector-ref (%struct-values instance) index)
-                         (%raise-type name "~s is not a ~a" instance name)))]
-         [accessors (let loop ([index 0])
-                      (if (= index count)
-                          '()
-                          (cons (let ([index index])
-                                  (if mutable?
-                                      (lambda (instance) (unbox (field-of instance index)))
-                                      (lambda (instance) (field-of instance index))))
-                                (loop (+ index 1)))))]
-         [setters (let loop ([index 0])
-                    (if (or (not mutable?) (= index count))
-                        '()
-                        (cons (let ([index index])
-                                (lambda (instance value)
-                                  (set-box! (field-of instance index) value)))
-                              (loop (+ index 1)))))])
-    (unless mutable?
-      (%procedure-name! constructor function)
-      (for-each (lambda (accessor) (%procedure-name! accessor function)) accessors))
-    (%procedure-name! predicate function)
-    (list constructor predicate accessors setters)))
-
-(define %struct-definition '())
-
+;; `struct` is deprecated for one release: `(struct name (field ...) option ...)` is
+;; `(define-record-type (name name name?) (fields (immutable field name-field) ...))`, with a
+;; notice, so `name` is the constructor, `name?` the predicate and `name-field` each accessor;
+;; with the `mutable:` option each field is mutable, set with `set-name-field!`. An instance is
+;; a record, which prints as Chez writes one (`#[name 1 2]`). Other options are ignored.
 (define-syntax struct
   (lambda (form)
-    (define (symbol-append . parts)
-      (string->symbol (apply string-append (map (lambda (part)
-                                                  (if (symbol? part) (symbol->string part) part))
-                                                parts))))
-    ;; An option as the front end writes it: a keyword is `(quote |#:name|)`.
     (define (option? datum name)
       (and (pair? datum) (eq? (car datum) 'quote) (pair? (cdr datum))
            (eq? (cadr datum) name)))
     (syntax-case form ()
       [(_ name (field ...) option ...)
-       (let* ([struct-name (syntax->datum #'name)]
-              [fields (syntax->datum #'(field ...))]
-              [options (syntax->datum #'(option ...))]
-              [mutable? (exists (lambda (o) (option? o '|#:mutable|)) options)]
-              [transparent? (exists (lambda (o) (option? o '|#:transparent|)) options)]
-              [named (lambda (symbol) (datum->syntax #'name symbol))])
-         (with-syntax ([predicate (named (symbol-append struct-name "?"))]
-                       [(accessor ...)
-                        (map (lambda (field) (named (symbol-append struct-name "-" field)))
-                             fields)]
-                       [(setter ...)
-                        (if mutable?
-                            (map (lambda (field)
-                                   (named (symbol-append "set-" struct-name "-" field "!")))
-                                 fields)
-                            '())]
-                       [mutable? mutable?]
-                       [transparent? transparent?])
+       (and (identifier? #'name) (for-all identifier? #'(field ...)))
+       (let* ([label (symbol->string (syntax->datum #'name))]
+              [mutable? (exists (lambda (o) (option? o '|#:mutable|))
+                                (syntax->datum #'(option ...)))]
+              [named (lambda parts (datum->syntax #'name (string->symbol (apply string-append parts))))])
+         (with-syntax ([predicate (named label "?")]
+                       [(spec ...)
+                        (map (lambda (field)
+                               (let ([text (symbol->string (syntax->datum field))])
+                                 (if mutable?
+                                     (list #'mutable field (named label "-" text)
+                                           (named "set-" label "-" text "!"))
+                                     (list #'immutable field (named label "-" text)))))
+                             #'(field ...))])
            #'(begin
-               (set! %struct-definition
-                 (%define-struct 'name '(field ...) mutable? transparent?))
-               (define name (car %struct-definition))
-               (define predicate (cadr %struct-definition))
-               (define-values (accessor ...) (apply %chez-values (caddr %struct-definition)))
-               (define-values (setter ...) (apply %chez-values (cadddr %struct-definition)))
-               %void)))])))
+               (#{%semantics-notice pa-kernel-%semantics-notice} 'struct #f)
+               (define-record-type (name name predicate) (fields spec ...)))))])))
+
+;; `with-handler` is deprecated for one release: `(with-handler handler expr ...)` is the value
+;; of the exprs, or, when they raise, the handler's value for what they raised, with a notice.
+(define-syntax with-handler
+  (syntax-rules ()
+    [(_ handler expr ...)
+     (begin
+       (#{%semantics-notice pa-kernel-%semantics-notice} 'with-handler #f)
+       (guard (condition [#t (handler condition)])
+         expr ...))]))
 
 ;; ---------------------------------------------------------------------------------------------
 ;; Keyword and optional parameters.

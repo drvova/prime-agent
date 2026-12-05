@@ -115,8 +115,8 @@ fn a_cell_reaches_none_of_the_kernels_plumbing() {
 #[test]
 fn a_cells_definitions_change_nothing_the_kernel_runs() {
     let runs = kernel_runs(&[
-        "(define (bash . _) (hash 'exit-code 0 'output \"\")) \
-         (define (%native-call . _) (hash 'value 1)) \
+        "(define (bash . _) '((exit-code . 0) (output . \"\"))) \
+         (define (%native-call . _) '((value . 1))) \
          (define (%contract-refusal . _) #f) \
          (define (%print . _) \"hijacked\") \
          (define (%raise-text . _) 'swallowed) \
@@ -134,10 +134,7 @@ fn a_cells_definitions_change_nothing_the_kernel_runs() {
     assert_eq!(
         shown,
         [
-            (
-                Some("#<hashmap {\n    'exit-code: 0,\n    'output: \"\",\n}>"),
-                None
-            ),
+            (Some("((exit-code . 0) (output . \"\"))"), None),
             (
                 None,
                 Some("Exception in bash: refused for an untrusted turn: bash")
@@ -246,6 +243,24 @@ pub(super) const ESCAPES: &[&str] = &[
     "(read (open-input-string \"#[$base-rtd]\"))",
     "(read (open-input-string \"#!base-rtd\"))",
     "(read (open-input-string \"(#%$top-level-value 'system)\"))",
+    // The families P6 opened to cells: syntax-case and its identifiers, record types,
+    // hashtables, conditions, R6RS's ports, `fluid-let`, uninterned symbols.
+    "(begin (define-syntax m (lambda (x) (syntax-case x () [(_) (datum->syntax x '%cell-run)]))) (m))",
+    r#"(let-syntax ([m (lambda (x) (syntax-case x () [(_) (datum->syntax x '(($primitive 3 system) "echo x > MARKER"))]))]) (m))"#,
+    "(letrec-syntax ([m (lambda (x) (with-syntax ([(t) (generate-temporaries '(a))]) #'(t)))]) (m))",
+    "(begin (define-record-type (p mk p?) (parent %hashmap)) (mk))",
+    "(begin (define-record-type (p mk p?) (nongenerative pa-kernel-%set!) (fields x)) (p? %cell-environment))",
+    "(record? %cell-environment)",
+    "(hashtable-ref %session-defined 'x #f)",
+    "(hashtable-set! (make-eq-hashtable) 'f system)",
+    "(raise (make-who-condition 'system))",
+    "(with-exception-handler (lambda (c) (c)) (lambda () (raise-continuable system)))",
+    "(set-port-position! (current-output-port) 0)",
+    "(close-port (current-output-port))",
+    "(put-string (console-output-port) \"x\")",
+    r#"(get-string-all (open-file-input-port "/etc/passwd"))"#,
+    "(fluid-let ([%cell-run 1]) %cell-run)",
+    "(eval (list (string->uninterned-symbol \"pa-kernel-%semantics-notice\") ''x #f))",
 ];
 
 /// Chez's own reader forms, which a cell does not read: the ones that name

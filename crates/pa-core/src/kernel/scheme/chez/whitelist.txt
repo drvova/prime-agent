@@ -1,16 +1,16 @@
 ; The names of Chez's `scheme-environment` a kernel sandbox exposes, one per line (`;` starts a
 ; comment). The language: R6RS's base, lists, control, sorting, characters, strings, Unicode,
 ; bytevectors, arithmetic, hashtables, records, conditions and exceptions, syntax-case, string
-; ports, plus Chez's own pure extensions a Steel program's builtins are written in.
+; ports, plus Chez's own pure extensions the prelude and the cells' chosen names are written in.
 ;
 ; These are the names of the kernel's own environment, where the prelude, `kernel.ss`, the
 ; primitives and the kernel's Scheme sources are evaluated. A cell never runs there: cells and
-; skills run in the cells' environment, a copy of the names Steel binds for a cell (prelude/core.ss
-; `%open-cells!`), pinned in `open_globals.txt`. The last section lists what only the kernel's own
+; skills run in the cells' environment, a copy of the names `prelude/names.ss` opens to cells
+; (prelude/core.ss `%open-cells!`), pinned in `open_globals.txt`. The last section lists what only the kernel's own
 ; environment needs, to build and use that copy.
 ;
 ; Left out, because confinement closes them (the escape probes in crates/pa-chez/tests/escape.rs,
-; the kernel's in `confinement_tests.rs`, and the dialect's closed builtins, `closed_globals.txt`):
+; the kernel's in `confinement_tests.rs`):
 ; - files and the file system: `open-*-file`, `call-with-*-file`, `with-*-file`, `file-*`,
 ;   `delete-file`, `rename-file`, `directory-list`, `load`, `include`, `compile-file`,
 ;   `current-directory`, fasl files, `port-file-descriptor`, `open-fd-*`;
@@ -23,7 +23,7 @@
 ; - the collector and system parameters: `collect`, `collect-*`, heap and debug parameters,
 ;   `inspect`, `debug`, `trace`, `break`, `new-cafe`, `waiter-*`.
 ; `eval` is in: a cell runs with the cells' environment as the interaction environment, and
-; Steel's `eval` works in a cell too.
+; the one-argument `eval` works in a cell too.
 
 ; Syntax and binding forms, with their auxiliary keywords.
 define
@@ -80,6 +80,7 @@ force
 parameterize
 make-parameter
 define-record-type
+record-case
 fields
 mutable
 immutable
@@ -100,7 +101,8 @@ receive
 ; Control.
 apply
 procedure?
-; How many arguments a procedure takes: Steel's arity errors name it (prelude/errors.ss).
+; How many arguments a procedure takes: the kernel's arity errors and miniKanren read it
+; (prelude/errors.ss, builtins.ss).
 procedure-arity-mask
 call/cc
 call-with-current-continuation
@@ -483,25 +485,20 @@ flush-output-port
 ; The kernel's cell ports (kernel.ss): a port whose text goes to a procedure, unbuffered.
 make-custom-textual-output-port
 set-textual-port-output-size!
-; The binary side of the in-memory ports above (Steel's bytevector ports). Only a string or
+; The binary side of the in-memory ports above (bytevector ports). Only a string or
 ; bytevector port, or the cell's own ports, can reach them: nothing here opens one.
 get-u8
 lookahead-u8
 put-u8
 put-bytevector
 
-; Reading the clocks, for Steel's time builtins: the current time and the local date. They
-; read and change nothing else.
+; Reading the clock, for the kernel's `clock` (src/kernel/scheme/language.scm). It reads and
+; changes nothing else; no cell reaches it.
 current-time
 time-second
 time-nanosecond
-current-date
-date-year
-date-month
-date-day
 
-; Whether a string is immutable (a literal): Steel's `eq?` treats equal string constants as
-; one value.
+; Whether a string is immutable (a literal).
 immutable-string?
 
 ; Evaluation in the sandbox itself.
@@ -523,6 +520,8 @@ read-token
 port-position
 set-port-position!
 make-weak-eq-hashtable
+; Writing a record as `#[name field ...]`, without its type's unique name (prelude/print.ss).
+print-gensym
 ; Expanding a form to Chez's core forms, which name primitives with `$primitive`, so that each
 ; call's arguments are evaluated in order (prelude/core.ss `%ordered-eval`).
 expand

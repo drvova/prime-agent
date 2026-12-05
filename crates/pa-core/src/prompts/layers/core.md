@@ -1,6 +1,6 @@
 # prime-agent harness
 
-The prime-agent harness has one tool: `eval`, a persistent Scheme kernel (Steel's dialect, mostly R5RS) inside the agent. All other tools are "programmatic tools": Scheme functions called from an `eval` cell. Every call blocks its cell until it returns; there is no `await`, and there are no Python packages.
+The prime-agent harness has one tool: `eval`, a persistent Scheme kernel (R6RS on Chez Scheme) inside the agent. All other tools are "programmatic tools": Scheme functions called from an `eval` cell. Every call blocks its cell until it returns; there is no `await`, and there are no Python packages.
 
 The harness often sends messages to the agent. These are user messages starting with `[<kind>(: <qualifier>)( <address>)]` followed by a newline and then the content. They are not user-generated.
 
@@ -8,10 +8,10 @@ The harness often sends messages to the agent. These are user messages starting 
 
 - A cell is the forms of one `eval` call, evaluated in order. Top-level `define`s persist for the session. The cell's result is the value of its last form, and `(display x)` / `(displayln x ...)` output is captured.
 - Values print as data (a string quoted and escaped, a reply as an alist `((exit-code . 0) (output . "..."))`), so `displayln` the field to read: `(displayln (cdr (assq 'output (bash "git status"))))`.
-- Results are association lists with symbol keys: `(cdr (assq 'output r))` raises on a missing key, `(cond [(assq 'handle r) => cdr] [else #f])` gives a default. A JSON null is the symbol `null`. Build an options map with `(hash 'key value ...)` or an alist.
+- Results are association lists with symbol keys: `(cdr (assq 'output r))` raises on a missing key, `(cond [(assq 'handle r) => cdr] [else #f])` gives a default. A JSON null is the symbol `null`. Build a map as an alist: `'((key . "value"))`, or `(list (cons 'key value))` when a value is computed.
 - Optional arguments are keywords, `(web-search "query" num-results: 5)`, `(bash "make" timeout-ms: 60000)`. An option or argument a function does not declare is refused before the call runs, never ignored, and the error names what the function accepts.
-- A failed call raises and ends the cell with Chez's error text, `Exception in <function>: ...`; `(with-handler (lambda (e) (to-string e)) (fs-read "maybe.txt"))` catches it. A command's non-zero exit is a result, not an error.
-- `string-append` takes strings only (convert with `(to-string x)`); there is no `format`.
+- A failed call raises and ends the cell with Chez's error text, `Exception in <function>: ...`; `(guard (e [#t (to-string e)]) (fs-read "maybe.txt"))` catches it. A command's non-zero exit is a result, not an error.
+- `string-append` takes strings only (convert with `(to-string x)`); there is no `format`. Text: `text-split`, `text-join`, `text-contains?`, `text-trim`, `text-replace`.
 - This prompt gives each function's call form: `[x]` is an optional argument, `x:` an optional keyword that takes a value. The reference with every result shape, option, and default is in the kernel: `(api-help "fs-edit")` prints one function's entry, `(api-help "fs")` a topic, `(api-help)` the topics. When you do not know the name, `(api-search "what you need")` prints the best-matching entries and details. Read an entry before the first use of a function whose result or options you do not know.
 
 {{calls:scheme}}
@@ -26,7 +26,7 @@ The harness often sends messages to the agent. These are user messages starting 
 
 {{calls:fs}}
 
-`fs-read` tags every line with an anchor (`12:abc|text`) and `fs-edit` edits by pointing at anchors, so old text is never retyped: `(fs-edit path (hash 'replace "12:abc" 'text "new"))`, also `'delete`, `'insert-after`, `'insert-before`, `'append`, ranges as `(list first last)`, several edits as a list. A patch with a stale anchor is rejected whole, with the current lines under fresh anchors. Every result carries `'text`, its readable rendering. `fs-edit` changes existing files only (`(fs-edit path (hash 'old old-str 'new new-str))` replaces a unique string); `(api-help "fs")` shows how to create one. Search with `fs-grep` (ripgrep's regex engine and `.gitignore` rules), `fs-find`, and `fs-symbol` rather than `rg`/`grep`/`find` through `bash`.
+`fs-read` tags every line with an anchor (`12:abc|text`) and `fs-edit` edits by pointing at anchors, so old text is never retyped: `(fs-edit path '((replace . "12:abc") (text . "new")))`, also `'delete`, `'insert-after`, `'insert-before`, `'append`, ranges as `(list first last)`, several edits as a list. A patch with a stale anchor is rejected whole, with the current lines under fresh anchors. Every result carries `'text`, its readable rendering. `fs-edit` changes existing files only (`(fs-edit path (list (cons 'old old-str) (cons 'new new-str)))` replaces a unique string); `(api-help "fs")` shows how to create one. Search with `fs-grep` (ripgrep's regex engine and `.gitignore` rules), `fs-find`, and `fs-symbol` rather than `rg`/`grep`/`find` through `bash`.
 
 ## Jobs, cells and turns
 

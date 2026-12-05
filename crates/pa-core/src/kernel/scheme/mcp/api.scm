@@ -75,7 +75,7 @@
        (%mcp-raise (string-append "mcp-list: " (car (car stray)) " does not apply to kind: \"" kind "\""
                              (if (null? takes)
                                  ", which takes no options"
-                                 (string-append ", which takes " (string-join takes " ")))))]
+                                 (string-append ", which takes " (text-join takes " ")))))]
       [(and server (equal? kind "catalog")) (%mcp-raise "mcp-list: kind: \"catalog\" takes no server")]
       [(and (not server) (member kind (list "resources" "templates" "prompts")))
        (%mcp-raise (string-append "mcp-list: kind: \"" kind "\" needs a server"))]
@@ -84,48 +84,48 @@
          [(and tool query) (error 'mcp-list "pass tool: or search:, not both")]
          [(and limit (not query)) (error 'mcp-list "limit: bounds a search:")]
          [query
-          (%mcp "mcp-list" "search_tools" (hash 'query query 'connection_id server 'limit (or limit 20)))]
+          (%mcp "mcp-list" "search_tools" (%hash 'query query 'connection_id server 'limit (or limit 20)))]
          [(not server) (error 'mcp-list "name a server, or pass search:")]
-         [tool (%mcp "mcp-list" "describe_tool" (hash 'server server 'tool tool))]
-         [else (%mcp "mcp-list" "list_tools" (hash 'server server))])]
+         [tool (%mcp "mcp-list" "describe_tool" (%hash 'server server 'tool tool))]
+         [else (%mcp "mcp-list" "list_tools" (%hash 'server server))])]
       [(equal? kind "resources")
        (cond
          [(and remove (not subscribe)) (error 'mcp-list "remove: ends a subscribe:")]
          [(and subscribe (not uri)) (error 'mcp-list "subscribe: names its resource by uri:")]
-         [remove (%mcp "mcp-list" "unsubscribe_resource" (hash 'server server 'uri uri))]
-         [subscribe (%mcp "mcp-list" "subscribe_resource" (hash 'server server 'uri uri))]
-         [uri (%mcp "mcp-list" "read_resource" (hash 'server server 'uri uri))]
-         [else (%mcp "mcp-list" "list_resources" (hash 'server server))])]
-      [(equal? kind "templates") (%mcp "mcp-list" "list_resource_templates" (hash 'server server))]
+         [remove (%mcp "mcp-list" "unsubscribe_resource" (%hash 'server server 'uri uri))]
+         [subscribe (%mcp "mcp-list" "subscribe_resource" (%hash 'server server 'uri uri))]
+         [uri (%mcp "mcp-list" "read_resource" (%hash 'server server 'uri uri))]
+         [else (%mcp "mcp-list" "list_resources" (%hash 'server server))])]
+      [(equal? kind "templates") (%mcp "mcp-list" "list_resource_templates" (%hash 'server server))]
       [(equal? kind "prompts")
        (cond
          [(and arguments (not name)) (error 'mcp-list "arguments: render the prompt name: names")]
          [name
-          (%mcp "mcp-list" "get_prompt" (hash 'server server 'name name 'arguments (or arguments (hash))))]
-         [else (%mcp "mcp-list" "list_prompts" (hash 'server server))])]
+          (%mcp "mcp-list" "get_prompt" (%hash 'server server 'name name 'arguments (or arguments (%hash))))]
+         [else (%mcp "mcp-list" "list_prompts" (%hash 'server server))])]
       [(equal? kind "connections")
        (cond
          [server
           (%mcp "mcp-list"
                 "status"
-                (hash 'servers (if (string? server) (list server) server) 'timeout_ms (or timeout-ms 10000)))]
+                (%hash 'servers (if (string? server) (list server) server) 'timeout_ms (or timeout-ms 10000)))]
          [timeout-ms (error 'mcp-list "timeout-ms: bounds opening the servers named")]
-         [else (%mcp "mcp-list" "list_connections" (hash))])]
+         [else (%mcp "mcp-list" "list_connections" (%hash))])]
       [(and query (or connection-status cursor))
        (error 'mcp-list "search: takes no connection-status: or cursor:")]
-      [query (%mcp "mcp-list" "search_plugins" (hash 'query query 'limit (or limit 10)))]
+      [query (%mcp "mcp-list" "search_plugins" (%hash 'query query 'limit (or limit 10)))]
       [else
        (%mcp "mcp-list"
              "list_plugins"
-             (hash 'connection_status connection-status 'limit (or limit 50) 'cursor cursor))])))
+             (%hash 'connection_status connection-status 'limit (or limit 50) 'cursor cursor))])))
 
 ;; Call `tool` with `arguments` (a hash or an alist; none by default) and return its
 ;; structured content when it has any, else its text, else its content
 ;; blocks, reshaped by the server's `resultTransforms` unless raw: #t asks
 ;; for it as returned. A result the server flags as an error raises, and so
 ;; does a transform that fails.
-(define/kw (mcp-call server tool [arguments (hash)] raw: [raw #f])
-  (%mcp "mcp-call" "call_tool" (hash 'server server 'tool tool 'arguments arguments 'raw raw)))
+(define/kw (mcp-call server tool [arguments (%hash)] raw: [raw #f])
+  (%mcp "mcp-call" "call_tool" (%hash 'server server 'tool tool 'arguments arguments 'raw raw)))
 
 ;; A server's namespace (`server/tool`, defined from its tools): the value
 ;; of an option the call did not pass, and the call the generated functions
@@ -135,13 +135,13 @@
 
 (define (%mcp-namespace who server tool given pairs)
   (let loop ([arguments (cond
-                          [(or (not given) (null? given)) (hash)]
+                          [(or (not given) (null? given)) (%hash)]
                           [(%object? given) given]
                           [else (%mcp-raise (string-append who ": the optional argument is a hash or alist of the tool's arguments"))])]
              [pairs pairs])
     (cond
       [(null? pairs)
-       (%mcp who "call_tool" (hash 'server server 'tool tool 'arguments arguments 'via "namespace"))]
+       (%mcp who "call_tool" (%hash 'server server 'tool tool 'arguments arguments 'via "namespace"))]
       [(equal? (cdr (car pairs)) %mcp-absent) (loop arguments (cdr pairs))]
       [else (loop (%field-set arguments (car (car pairs)) (cdr (car pairs))) (cdr pairs))])))
 
@@ -155,8 +155,8 @@
 (define/kw (mcp-reload [server #f] login: [login #f])
   (cond
     [(and login (not server)) (%mcp-raise "mcp-reload: login: needs the server to log in to")]
-    [login (%mcp "mcp-reload" "login" (hash 'server server))]
-    [else (%mcp "mcp-reload" "reload" (hash 'server server))]))
+    [login (%mcp "mcp-reload" "login" (%hash 'server server))]
+    [else (%mcp "mcp-reload" "reload" (%hash 'server server))]))
 
 ;; Deprecated aliases (`deprecated/aliases.txt`): each takes its old
 ;; parameters, prints its notice once, and calls `mcp-list` or `mcp-reload`.

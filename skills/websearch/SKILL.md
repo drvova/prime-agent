@@ -34,5 +34,5 @@ two steps; don't ask them to set environment variables.
 ```
 
 `text` is the readable numbered list; `sources` holds `{title, url, snippet,
-publishedDate, author}` hashes; `answer` is set by answer-synthesizing providers.
+publishedDate, author}` alists; `answer` is set by answer-synthesizing providers.
 `(api-help "web")` prints the full reference of `web-search` and `web-read`.

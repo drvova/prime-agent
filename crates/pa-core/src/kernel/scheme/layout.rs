@@ -33,6 +33,7 @@ pub(super) fn steps() -> Vec<Step> {
         Step::Text("%session-artifact-dir"),
         Step::Own("%contract-refusal"),
         Step::Primitive("%raise"),
+        Step::Source(super::LANGUAGE),
         Step::Source(super::HOST_BRIDGE),
         Step::Primitive("%deprecation-notice"),
         Step::Primitive("%options-notice"),
@@ -66,6 +67,7 @@ pub(super) fn steps() -> Vec<Step> {
         Step::Source(jobs::API),
         Step::Source(jobs::DEPRECATED),
         Step::Source(logic::KANREN),
+        Step::Source(deprecated::DIALECT),
         Step::Primitive("%skills-unavailable-json"),
         Step::Source(super::SESSION_INFO),
     ]);

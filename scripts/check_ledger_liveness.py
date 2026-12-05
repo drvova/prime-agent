@@ -29,7 +29,7 @@ BILLING = 'LEDGER_CACHE_BILLING_TURN'
 MARKER = 'LEDGER_LIVENESS_ADMITTED='
 CODE = """(define ledger-handle (rlm-spawn "LEDGER_LIVENESS_CHILD_HOLD" name: "ledger-fixture-child"))
 (displayln (string-append "LEDGER_LIVENESS_ADMITTED="
-                          (value->jsexpr-string (hash 'child_id (hash-ref ledger-handle 'rlm_child_id)))))"""
+                          (value->jsexpr-string (list (cons 'child_id (cdr (assq 'rlm_child_id ledger-handle)))))))"""
 
 
 def admitted_probe(body):

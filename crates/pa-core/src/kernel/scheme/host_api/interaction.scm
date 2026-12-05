@@ -12,7 +12,7 @@
   (when (and multi (not choices))
     (error 'ask "multi: needs choices"))
   (let* ([reply (%host-call "question.ask"
-                            (%options (hash 'id (%fresh-id)
+                            (%options (%hash 'id (%fresh-id)
                                             'text question
                                             'kind (cond [(not choices) "text"] [multi "multi"] [else "single"]))
                                       'choices choices
@@ -21,7 +21,7 @@
          [status (%field reply 'status)]
          [answer (%field reply 'answer)])
     ;; The settled question shows on the cell's card.
-    (%cell "question" (hash 'text question 'status status 'answer answer))
+    (%cell "question" (%hash 'text question 'status status 'answer answer))
     (%object 'status status
              'answer (cond
                        [(or (null? answer) (eq? answer 'null))
@@ -44,12 +44,12 @@
 (define/kw (todo [items #f] merge: [merge #f])
   (cond
     [(and merge (not items)) (error 'todo "merge: needs at least one item to change")]
-    [(not items) (%host-call "todo.get" (hash))]
+    [(not items) (%host-call "todo.get" (%hash))]
     [merge
      (let ([changes (if (%object? items) (list items) items)])
        (when (null? changes)
          (error 'todo "merge: needs at least one item to change"))
-       (foldl (lambda (change latest)
+       (fold-left (lambda (latest change)
                 (unless (and (%object? change) (%field-entry change 'id))
                   (error 'todo "with merge: each item is a hash or alist with the 'id it changes"))
                 (let ([fields (%field-remove change 'id)])
@@ -67,7 +67,7 @@
     [else
      (%todo-changed
       (%host-call "todo.set"
-                  (hash 'items (map (lambda (item) (if (string? item) (hash 'text item) item)) items))))]))
+                  (%hash 'items (map (lambda (item) (if (string? item) (%hash 'text item) item)) items))))]))
 
 ;; The user ping `agent-send to: 'user` absorbed, kept callable for one
 ;; release as a deprecated alias (`deprecated/aliases.txt`); the next release

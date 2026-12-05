@@ -77,8 +77,8 @@ async fn an_alias_sends_what_its_replacement_sends_and_tells_its_notice_once() {
             r#"(web-capture "https://example.org/" "a.png" viewport: (list 800 600) cookies: #f)"#,
             r#"(web-capture "https://example.org/" "a.png" viewport: (list 800 600) cookies: #f)"#,
             r#"(web-read "https://example.org/" save: "a.png" format: 'png viewport: (list 800 600) cookies: #f)"#,
-            r#"(web-extract "<h1>x</h1>" (hash 'heading "h1") cookies: #f)"#,
-            r#"(web-read "<h1>x</h1>" select: (hash 'heading "h1") cookies: #f)"#,
+            r#"(web-extract "<h1>x</h1>" '((heading . "h1")) cookies: #f)"#,
+            r#"(web-read "<h1>x</h1>" select: '((heading . "h1")) cookies: #f)"#,
         ],
     )
     .await;
@@ -123,12 +123,12 @@ async fn an_option_the_format_or_reading_does_not_take_is_refused() {
             r#"(web-read "https://example.org/" save: "a.pdf" format: 'pdf full-page: #t)"#,
             r#"(web-read "https://example.org/" save: "a.png" format: 'text)"#,
             r#"(web-read "https://example.org/" save: "a.png" section: "intro")"#,
-            r#"(web-read "https://example.org/" save: "a.png" select: (hash 'h "h1"))"#,
+            r#"(web-read "https://example.org/" save: "a.png" select: '((h . "h1")))"#,
             r#"(web-read "https://example.org/" format: "pdf")"#,
             r#"(web-read "https://example.org/" full-page: #t)"#,
             r#"(web-read "https://example.org/" cookies: #f)"#,
             r#"(web-read "https://example.org/" render: #t)"#,
-            r#"(web-read "https://example.org/" select: (hash 'h "h1") max-chars: 10)"#,
+            r#"(web-read "https://example.org/" select: '((h . "h1")) max-chars: 10)"#,
             r#"(web-capture "https://example.org/" "a.gif" format: "gif")"#,
         ],
     )
@@ -575,8 +575,8 @@ async fn a_subscription_or_message_wait_alias_sends_what_its_replacement_sends()
     let returned = printed(
         kernel.as_ref(),
         &[
-            r#"(display (equal? (event-subscribe "tick" "Check." filter: (hash 'env "prod") delivery-mode: "steer" label: "ci") (event-define "tick" kind: "subscription" prompt: "Check." filter: (hash 'env "prod") delivery-mode: "steer" label: "ci")))"#,
-            r#"(display (equal? (event-unsubscribe (hash 'id "sub-1")) (event-define (hash 'id "sub-1") kind: "subscription" remove: #t)))"#,
+            r#"(display (equal? (event-subscribe "tick" "Check." filter: '((env . "prod")) delivery-mode: "steer" label: "ci") (event-define "tick" kind: "subscription" prompt: "Check." filter: '((env . "prod")) delivery-mode: "steer" label: "ci")))"#,
+            r#"(display (equal? (event-unsubscribe '((id . "sub-1"))) (event-define '((id . "sub-1")) kind: "subscription" remove: #t)))"#,
             r#"(display (equal? (event-wait timeout-ms: 500 sender: "beta" sender-role: "sibling") (job-wait kind: "message" timeout-ms: 500 sender: "beta" sender-role: "sibling")))"#,
         ],
     )
@@ -742,12 +742,12 @@ async fn an_options_hash_tells_its_notice_once_per_function_and_cannot_join_keyw
     let returned = printed(
         kernel.as_ref(),
         &[
-            r#"(begin (fs-find (hash 'glob "*.none" 'hidden #t)) (display ""))"#,
-            r#"(begin (fs-find (hash 'glob "*.none")) (display ""))"#,
+            r#"(begin (fs-find '((glob . "*.none") (hidden . #t))) (display ""))"#,
+            r#"(begin (fs-find '((glob . "*.none"))) (display ""))"#,
             r#"(begin (fs-find glob: "*.none") (display ""))"#,
-            r#"(begin (bash "true" (hash 'timeout-ms 5000)) (display ""))"#,
+            r#"(begin (bash "true" '((timeout-ms . 5000))) (display ""))"#,
             r#"(begin (bash "true" timeout-ms: 5000) (display ""))"#,
-            r#"(fs-read "a.txt" (hash 'start 1) end: 2)"#,
+            r#"(fs-read "a.txt" '((start . 1)) end: 2)"#,
             r#"(fs-read "a.txt" "1")"#,
         ],
     )

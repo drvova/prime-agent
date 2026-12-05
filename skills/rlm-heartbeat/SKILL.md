@@ -12,7 +12,7 @@ read, replace, pause, resume, or clear that user-level heartbeat.
 Call them from the kernel:
 
 ```scheme
-(event-define "tests" #f kind: "heartbeat" prompt: "check test progress" timer: (hash 'every "5m"))
+(event-define "tests" #f kind: "heartbeat" prompt: "check test progress" timer: '((every . "5m")))
 (event-define "build" #f kind: "heartbeat" prompt: "watch build" delivery-mode: "follow_up")
 (event-list kind: "heartbeat")
 (event-define "tests" #f kind: "heartbeat" prompt: "check test progress" status: "pause")
@@ -26,7 +26,7 @@ Call them from the kernel:
 - `(event-define name #f kind: "heartbeat" prompt: instruction timer:
   delivery-mode: status:)` — create the recurring heartbeat `name` for this
   session, or update the one of that name (by label or id). The default
-  interval is every 5 minutes; `timer: (hash 'every "10m")` sets another.
+  interval is every 5 minutes; `timer: '((every . "10m"))` sets another.
   Multiple RLM heartbeats may run at once; their names distinguish them.
   `delivery-mode:` is `"steer"` (default) or `"follow_up"`; `status:` may be
   `"pause"` or `"resume"`.

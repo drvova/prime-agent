@@ -16,9 +16,7 @@
 ;; a value inside it (keeping the depth bound). Extensions are asked in the order they were
 ;; registered, before the built-in cases.
 ;;
-;; `(%procedure-name! procedure text)` records a name for a procedure, which `function-name`
-;; reads; names.ss records Steel's builtins once every file has loaded. A procedure is
-;; written as Chez writes it.
+;; A procedure is written as Chez writes it.
 ;;
 ;; Shared and cyclic structure is not numbered (`#0=`): the printer stops at a depth bound
 ;; instead, printing `...` past 128 levels. `%print-brief` writes as Chez's condition text
@@ -29,11 +27,6 @@
 
 (define (%printer-extend! predicate writer)
   (set! %printer-extensions (append %printer-extensions (list (cons predicate writer)))))
-
-(define %procedure-names (make-eq-hashtable))
-
-(define (%procedure-name! procedure text)
-  (hashtable-set! %procedure-names procedure text))
 
 (define %print-depth-limit 128)
 
@@ -95,7 +88,9 @@
     [(pair? value) (string-append "(" (sequence value #f mode) ")")]
     [(vector? value) (string-append "#(" (sequence (vector->list value) #f mode) ")")]
     [(box? value) (string-append "#&" (recur (unbox value) mode))]
-    [else (%written-by (if (eq? mode 'display) %chez-display %chez-write) value)]))
+    ;; A record as Chez writes it, `#[point 1 2]`, without its type's unique name.
+    [else (parameterize ([print-gensym #f])
+            (%written-by (if (eq? mode 'display) %chez-display %chez-write) value))]))
 
 ;; Whether a symbol's name is a keyword's: `#:` and a name after it.
 (define (%keyword-name? name)
@@ -136,18 +131,18 @@
     [(value) (put-string (current-output-port) (%print value 'write))]
     [(value port) (put-string port (%print value 'write))]))
 
-;; Steel's `displayln`: one value and a newline, or each of several followed by a space.
-(define (displayln . values)
+;; The kernel's `displayln` (src/kernel/scheme/language.scm): one value and a newline, or each
+;; of several followed by a space.
+(define (%displayln . values)
   (if (and (pair? values) (null? (cdr values)))
       (%display (car values))
       (for-each (lambda (value) (%display value) (%display " ")) values))
   (newline))
 
-(define simple-display %display)
 
-;; `to-string`: each value written, without the quotes around it (Rust's `trim_matches('"')`
+;; The kernel's `to-string`: each value written, without the quotes around it (Rust's `trim_matches('"')`
 ;; strips every leading and trailing quote), joined by spaces.
-(define (to-string . values)
+(define (%to-string . values)
   (let loop ([values values] [acc '()])
     (if (null? values)
         (apply string-append (reverse acc))

@@ -27,6 +27,10 @@ use super::engine::{Arity, KernelEngine, Reply};
 /// per line; `#` starts a comment line.
 const ALIASES: &str = include_str!("deprecated/aliases.txt");
 
+/// The Steel dialect's names kept for one release (`deprecated/dialect.scm`),
+/// loaded after the kernel's own sources so none of them calls one.
+pub(super) const DIALECT: &str = include_str!("deprecated/dialect.scm");
+
 /// `(%deprecated name)`: print the notice for `name` the first time.
 /// `(%deprecated-options name form)`: print the notice for `name`'s options
 /// hash, naming `form`, the call's keyword form, the first time.

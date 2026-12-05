@@ -158,7 +158,7 @@ impl Sandbox {
 /// One cell that proves the kernel runs, then the closing text turn.
 fn kernel_boot_script(receipt: &Path) -> serde_json::Value {
     let cell = format!(
-        r#"(fs-write {receipt:?} (value->jsexpr-string (hash 'kernel_boot #t 'spawn (procedure? rlm-spawn))))
+        r#"(fs-write {receipt:?} (value->jsexpr-string (list (cons 'kernel_boot #t) (cons 'spawn (procedure? rlm-spawn)))))
 (displayln "KERNEL_BOOT_OK")"#,
         receipt = receipt.display().to_string(),
     );

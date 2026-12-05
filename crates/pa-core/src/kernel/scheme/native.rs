@@ -27,10 +27,10 @@
 //!   `glob:` (a path glob) or `name:`, `kind:`, `ignore-case:`,
 //!   `max-depth:`.
 //! - `(fs-edit path edits)` applies one atomic patch of anchored edits (one
-//!   hash, or a list of them): `(hash 'replace anchor 'text new)`, with
-//!   `(list first last)` for a range, `(hash 'delete anchor)`,
-//!   `(hash 'insert-after anchor 'text new)`, `(hash 'insert-before ...)`,
-//!   `(hash 'append text)`. Returns `'applied`, `'path`, `'edits`, `'removed`,
+//!   alist, or a list of them): `(list (cons 'replace anchor) (cons 'text new))`, with
+//!   `(list first last)` for a range, `(list (cons 'delete anchor))`,
+//!   `(list (cons 'insert-after anchor) (cons 'text new))`, `(list (cons 'insert-before anchor) ...)`,
+//!   `(list (cons 'append text))`. Returns `'applied`, `'path`, `'edits`, `'removed`,
 //!   `'added`, `'total-lines`, `'hunks`, `'text`.
 //! - `fs-symbol` and the rest of `fs-edit` are listed
 //!   in `native/files.rs`.
@@ -107,9 +107,9 @@ const TOOLS: &str = r#"
       [(assq 'error reply) => (lambda (refusal) (%native-raise (cdr refusal)))]
       [else (cdr (assq 'value reply))])))
 
-;; The names of an options hash's keys.
+;; The names of an options map's keys.
 (define (%option-names options)
-  (map symbol->string (filter symbol? (hash-keys->list options))))
+  (map symbol->string (filter symbol? (map car (%object-fields options)))))
 
 ;; The options of a call to `name`, whose positional `arguments` are written
 ;; as its keyword form writes them: the keywords `pairs` gives (each name,
@@ -118,17 +118,17 @@ const TOOLS: &str = r#"
 ;; hash is the options, and the first such call of each function in a kernel
 ;; prints its deprecation notice. A call that passes both is refused.
 (define (%tool-options name arguments legacy . pairs)
-  (let loop ([rest pairs] [given (hash)])
+  (let loop ([rest pairs] [given (%hash)])
     (cond
       [(not (null? rest))
        (loop (cddr rest)
-             (if (void? (cadr rest)) given (hash-insert given (car rest) (cadr rest))))]
+             (if (%void? (cadr rest)) given (%hash-insert given (car rest) (cadr rest))))]
       [(not legacy) given]
-      [(not (hash? legacy))
+      [(not (%object? legacy))
        (%native-raise
         (string-append name ": its options are keywords, not a positional argument: "
                        (%keyword-form name arguments (list "option"))))]
-      [(> (hash-length given) 0)
+      [(> (%hash-length given) 0)
        (%native-raise
         (string-append name ": options are given both as a hash and as keywords: "
                        "pass them all as keywords, "
@@ -140,7 +140,7 @@ const TOOLS: &str = r#"
 
 (define/kw (fs-read path [legacy-options #f] start: [start (void)] end: [end (void)])
   (%native "fs-read"
-           (hash-insert (%tool-options "fs-read" "path" legacy-options 'start start 'end end)
+           (%hash-insert (%tool-options "fs-read" "path" legacy-options 'start start 'end end)
                         'path path)))
 
 (define/kw (fs-grep pattern [legacy-options #f]
@@ -151,7 +151,7 @@ const TOOLS: &str = r#"
                  gitignore: [gitignore (void)] max-results: [max-results (void)]
                  max-per-file: [max-per-file (void)] max-columns: [max-columns (void)])
   (%native "fs-grep"
-           (hash-insert (%tool-options "fs-grep" "pattern" legacy-options
+           (%hash-insert (%tool-options "fs-grep" "pattern" legacy-options
                                   'path path 'glob glob 'type file-type 'case case-mode
                                   'literal literal 'word word 'multiline multiline
                                   'context context 'before before 'after after

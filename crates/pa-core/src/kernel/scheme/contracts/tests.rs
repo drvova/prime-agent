@@ -268,12 +268,12 @@ async fn a_call_its_function_does_not_declare_is_refused_before_the_function_run
             CallRefusal::UnknownOption,
         ),
         (
-            r#"(bash "true" (hash 'timout-ms 5000))"#,
+            r#"(bash "true" '((timout-ms . 5000)))"#,
             "bash: unknown option 'timout-ms. Did you mean 'timeout-ms? bash accepts 'timeout-ms 'wait-ms 'background 'persistent 'elevated 'allow-destructive",
             CallRefusal::UnknownOption,
         ),
         (
-            "(fs-find (hash 'max-result 1))",
+            "(fs-find '((max-result . 1)))",
             "fs-find: unknown option 'max-result. Did you mean 'max-results? fs-find accepts 'path 'glob 'name 'kind 'ignore-case 'max-depth 'hidden 'gitignore 'max-results",
             CallRefusal::UnknownOption,
         ),
@@ -303,7 +303,7 @@ async fn a_call_its_function_does_not_declare_is_refused_before_the_function_run
             CallRefusal::Arity,
         ),
         (
-            r#"(bash "true" (hash) 5000)"#,
+            r#"(bash "true" '() 5000)"#,
             "bash: expected 1 to 2 arguments before any options, got 3: (bash command timeout-ms: wait-ms: background: persistent: elevated: allow-destructive:)",
             CallRefusal::Arity,
         ),
@@ -365,7 +365,7 @@ async fn every_kernel_function_refuses_an_option_it_does_not_declare() {
             .any(|optional| optional == "options")
         {
             probes.push((
-                format!("({name}{arguments} (hash 'no-such-option 1))"),
+                format!("({name}{arguments} '((no-such-option . 1)))"),
                 format!("Exception in {name}: unknown option 'no-such-option."),
             ));
         }
@@ -388,8 +388,12 @@ async fn every_kernel_function_refuses_an_option_it_does_not_declare() {
         .collect();
     assert_eq!(
         (not_refused, variadic),
-        // Any number of image paths.
-        (Vec::new(), vec!["attach-image"])
+        // Any number of image paths, of values to print, and a deprecated
+        // alias's keys and values.
+        (
+            Vec::new(),
+            vec!["attach-image", "displayln", "hash", "to-string"]
+        )
     );
 }
 

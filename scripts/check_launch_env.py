@@ -39,14 +39,16 @@ LIMIT = 35
 CODE = """(define (reversed value)
   (if (string? value) (list->string (reverse (string->list value))) value))
 (define (command-env name)
-  (let ([seen (hash-ref (bash (string-append "printf '%s' \\"${" name "-__UNSET__}\\"")) 'output)])
-    (if (equal? seen "__UNSET__") void seen)))
+  (let ([seen (cdr (assq 'output (bash (string-append "printf '%s' \\"${" name "-__UNSET__}\\""))))])
+    (if (equal? seen "__UNSET__") (void) seen)))
 (define result
-  (hash 'env (hash 'PA_ENV_MARKER (reversed (command-env "PA_ENV_MARKER"))
-                   'PA_ENV_BASE (command-env "PA_ENV_BASE")
-                   'PA_ENV_PRECEDENCE (command-env "PA_ENV_PRECEDENCE")
-                   'PRIME_AGENT_INTERNAL_PARITY_CANARY (command-env "PRIME_AGENT_INTERNAL_PARITY_CANARY"))
-        'child_marker (reversed (hash-ref (bash "sh -c 'printf %s \\"${PA_ENV_MARKER:-ABSENT}\\"'") 'output))))
+  (list (cons 'env (list (cons 'PA_ENV_MARKER (reversed (command-env "PA_ENV_MARKER")))
+                         (cons 'PA_ENV_BASE (command-env "PA_ENV_BASE"))
+                         (cons 'PA_ENV_PRECEDENCE (command-env "PA_ENV_PRECEDENCE"))
+                         (cons 'PRIME_AGENT_INTERNAL_PARITY_CANARY
+                               (command-env "PRIME_AGENT_INTERNAL_PARITY_CANARY"))))
+        (cons 'child_marker
+              (reversed (cdr (assq 'output (bash "sh -c 'printf %s \\"${PA_ENV_MARKER:-ABSENT}\\"'")))))))
 (displayln (string-append "LAUNCH_ENV_PARITY=" (value->jsexpr-string result)))"""
 
 

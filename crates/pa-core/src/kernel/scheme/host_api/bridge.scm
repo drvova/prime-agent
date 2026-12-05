@@ -33,7 +33,7 @@
     (if (null? entries)
         payload
         (loop (let ([value (cadr entries)])
-                (if (or (void? value) (not value) (eq? value 'null))
+                (if (or (%void? value) (not value) (eq? value 'null))
                     payload
                     (%field-set payload (car entries) value)))
               (cddr entries)))))
@@ -49,7 +49,7 @@
 ;; carries one (a spawn handle, a subagent row, a collect result).
 (define (%child-selector who target)
   (cond
-    [(string? target) (trim target)]
+    [(string? target) (text-trim target)]
     [(and (%object? target) (%field-entry target 'rlm_child_id)) (%field target 'rlm_child_id)]
     [else
      (error who "the target must be a name, an id, a spawn handle, or a subagent row")]))

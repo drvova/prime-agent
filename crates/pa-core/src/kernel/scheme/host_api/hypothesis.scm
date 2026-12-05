@@ -8,8 +8,8 @@
 ;; is an exit code (0 passes), anything else passes unless it is #f, and a
 ;; check that raises fails its approach with the error as its tail.
 (define (%hypothesis-checked row check)
-  (let ([outcome (with-handler (lambda (raised) (list 'raised (to-string raised)))
-                               (check (%field (%field row 'worktree) 'path)))])
+  (let ([outcome (guard (raised [#t (list 'raised (to-string raised))])
+                   (check (%field (%field row 'worktree) 'path)))])
     (cond
       [(and (list? outcome) (= (length outcome) 2) (eq? (car outcome) 'raised))
        (%field-set (%field-set row 'passed #f) 'check_tail (cadr outcome))]
@@ -37,16 +37,16 @@
 ;; removes the worktrees; with a procedure check, stopping the cell while
 ;; the checks run leaves the worktrees in place.
 (define (%hypotheses-run task approaches check timeout-ms better)
-  (unless (or (string? check) (function? check))
+  (unless (or (string? check) (procedure? check))
     (error 'rlm-spawn "approaches: needs check:, a shell command string or a procedure taking the checkout path"))
-  (let ([request (hash 'task task
+  (let ([request (%hash 'task task
                        'approaches approaches
                        'timeout_ms (%integer "rlm-spawn" "timeout-ms:" timeout-ms)
                        'better (if better #t #f))])
     (if (string? check)
-        (%hypotheses "run" (hash-insert request 'check check))
+        (%hypotheses "run" (%hash-insert request 'check check))
         (%hypotheses "rank"
-                     (hash 'task task
+                     (%hash 'task task
                            'rows (map (lambda (row)
                                         (if (equal? (%field row 'child_status) "timeout")
                                             row

@@ -24,12 +24,12 @@ from lifecycle_lib import Wire2Client, digest, env_for, stop, transcripts_under
 from check_restore_notice import texts
 
 MARKER = 'MODEL_FACTS_PARITY='
-CELL = """(define probes-so-far (with-handler (lambda (e) 0) (eval 'kept-probe-count)))
+CELL = """(define probes-so-far (guard (e [#t 0]) (eval 'kept-probe-count)))
 (eval (list 'define 'kept-probe-count (+ 1 probes-so-far)))
 (displayln (string-append "MODEL_FACTS_PARITY="
-                          (value->jsexpr-string (hash 'kernel_probe_count (+ 1 probes-so-far)
-                                                      'model_info (session-info "model")
-                                                      'compact_status (compact status: #t)))))"""
+                          (value->jsexpr-string (list (cons 'kernel_probe_count (+ 1 probes-so-far))
+                                                      (cons 'model_info (session-info "model"))
+                                                      (cons 'compact_status (compact status: #t))))))"""
 MODELS = [
     {'id': 'facts-text', 'name': 'Facts text', 'reasoning': False,
      'input': ['text'], 'contextWindow': 128000, 'maxTokens': 4096},

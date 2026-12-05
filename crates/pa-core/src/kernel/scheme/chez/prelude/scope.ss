@@ -306,6 +306,7 @@
              (when (and (pair? (cdr items)) (pair? (cadr items)))
                (for-each (lambda (item) (defined! (name-of item))) (items-of (cadr items))))]
             [(eq? head 'struct) (for-each defined! (struct-names items))]
+            [(eq? head 'define-record-type) (for-each defined! (record-names items))]
             [(memq head '(define-syntax define-macro))
              (let ([name (and (pair? (cdr items)) (name-of (cadr items)))])
                (when name
@@ -340,6 +341,76 @@
                             (lambda (field) (named "set-" label "-" (symbol->string field) "!"))
                             fields)
                           '()))))))
+
+    ;; The names `(define-record-type name-spec clause ...)` defines (R6RS): the record name,
+    ;; its constructor and predicate (`make-name` and `name?` unless the name spec gives them),
+    ;; and each field's accessor (`name-field`) and, for a mutable field, mutator
+    ;; (`name-field-set!`) unless its spec gives them.
+    (define (record-names items)
+      (let* ([spec (and (pair? (cdr items)) (cadr items))]
+             [parts (cond [(name-of spec) (list spec)]
+                          [(list-datum? spec) (items-of spec)]
+                          [else '()])]
+             [name (and (pair? parts) (name-of (car parts)))])
+        (if (not name)
+            '()
+            (let* ([label (symbol->string name)]
+                   [named (lambda parts (string->symbol (apply string-append parts)))]
+                   [given (lambda (at fallback)
+                            (if (fx> (length parts) at) (name-of (list-ref parts at)) fallback))]
+                   [fields
+                    (fold-left
+                      (lambda (acc clause)
+                        (if (and (list-datum? clause) (pair? (items-of clause))
+                                 (eq? (name-of (car (items-of clause))) 'fields))
+                            (append acc (cdr (items-of clause)))
+                            acc))
+                      '() (cddr items))]
+                   [field-names
+                    (lambda (field)
+                      (let* ([spec (if (list-datum? field) (items-of field) (list 'immutable field))]
+                             [kind (and (pair? spec) (name-of (car spec)))]
+                             [field (and (pair? spec) (pair? (cdr spec)) (name-of (cadr spec)))]
+                             [part (lambda (at) (and (fx> (length spec) at) (name-of (list-ref spec at))))])
+                        (if (not field)
+                            '()
+                            (let ([accessor (or (part 2)
+                                                (named label "-" (symbol->string field)))])
+                              (if (eq? kind 'mutable)
+                                  (list accessor
+                                        (or (part 3)
+                                            (named label "-" (symbol->string field) "-set!")))
+                                  (list accessor))))))])
+              (append (list name
+                            (given 1 (named "make-" label))
+                            (given 2 (named label "?")))
+                      (apply append (map-in-order field-names fields)))))))
+
+    ;; `(guard (variable clause ...) body ...)`: the body, then the clauses, as `cond`'s, with
+    ;; the variable bound in them.
+    (define (guard-form rest)
+      (when (and (pair? rest) (list-datum? (car rest)) (pair? (items-of (car rest))))
+        (body (cdr rest))
+        (scoped
+          (lambda ()
+            (bind! (name-of (car (items-of (car rest)))))
+            (for-each (lambda (clause)
+                        (if (pair? clause) (in-order (items-of clause) 'guard) (code clause)))
+                      (cdr (items-of (car rest))))))))
+
+    ;; `(record-case expression [key formals body ...] ... [else body ...])`: each clause's
+    ;; formals are bound in its body.
+    (define (record-case-form rest)
+      (when (pair? rest)
+        (code (car rest))
+        (for-each
+          (lambda (clause)
+            (when (and (list-datum? clause) (pair? (items-of clause)))
+              (let ([parts (items-of clause)])
+                (if (eq? (name-of (car parts)) 'else)
+                    (body (cdr parts))
+                    (when (pair? (cdr parts)) (lambda-form (cadr parts) (cddr parts)))))))
+          (cdr rest))))
 
     (define (code datum)
       (cond
@@ -385,7 +456,8 @@
             (cond
               ;; Data, macro templates and forms whose parts are not code.
               [(memq head '(quote syntax define-syntax define-macro let-syntax letrec-syntax
-                            syntax-rules syntax-case require provide struct))
+                            syntax-rules syntax-case require provide struct
+                            define-record-type))
                #f]
               [(memq head '(quasiquote quasisyntax)) (when (pair? rest) (quasi (car rest) 1))]
               ;; An unquote outside any quasiquote: its operand is code.
@@ -415,6 +487,8 @@
               [(memq head '(letrec letrec*)) (let-form rest 'recursive)]
               [(memq head '(let-values let*-values)) (let-values-form rest)]
               [(eq? head 'do) (do-form rest)]
+              [(eq? head 'guard) (guard-form rest)]
+              [(eq? head 'record-case) (record-case-form rest)]
               [(eq? head 'case)
                (when (pair? rest)
                  (code (car rest))

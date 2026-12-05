@@ -1,22 +1,19 @@
-;; core.ss: the first file of the Steel compatibility prelude (the load order is `PRELUDE` in
+;; core.ss: the first file of the prelude (the load order is `PRELUDE` in
 ;; src/kernel/scheme/chez/mod.rs). It holds what every later file builds on: Chez's own
-;; procedures the prelude rebinds under Steel's names, kept under reserved names first; the
-;; void value; and the cell protocol with its free-identifier check.
+;; procedures the prelude rebinds, kept under reserved names first; the void value; and the cell
+;; protocol with its free-identifier check.
 ;;
-;; Reserved names. Every name the prelude defines for its own use starts with `%` (Steel's
-;; kernel plumbing uses the same prefix, `%raise`, `%contract-check`). A name R6RS or Chez also
-;; defines answers what R6RS and Chez define and fails with Chez's error (errors.ss); a
-;; Steel-only name behaves as Steel's does and fails as Chez's builtins do. The
-;; free-identifier check and the left-to-right evaluation order below are the kernel's own
-;; rules.
+;; Reserved names. Every name the prelude defines for its own use starts with `%`. A name R6RS
+;; or Chez also defines answers what R6RS and Chez define and fails with Chez's error
+;; (errors.ss). The free-identifier check and the left-to-right evaluation order below are the
+;; kernel's own rules.
 ;;
 ;; Two environments. Everything here, and the kernel after it, is evaluated in the sandbox's own
 ;; environment, the kernel's. A cell runs in another, the cells' environment (`%open-cells!`
-;; below): a copy of the names Steel binds for a cell, made once the prelude and the kernel's
+;; below): a copy of the names `names.ss` opens to cells, made once the prelude and the kernel's
 ;; plumbing (kernel.ss) have loaded; the session's primitives and the kernel's functions are
-;; copied in as they are defined (kernel.rs), as Steel's engine binds them for a cell. The
-;; prelude's and kernel.ss's reserved names are not copied, so a cell can neither name nor
-;; rebind one. A binding the cell
+;; copied in as they are defined (kernel.rs). The prelude's and kernel.ss's reserved names are
+;; not copied, so a cell can neither name nor rebind one. A binding the cell
 ;; changes there (`define`, `set!`) is the copy's: the procedures and macros defined here were
 ;; compiled against the kernel's environment and keep reading its bindings, so nothing a cell
 ;; defines changes how the prelude, the kernel's functions or their call checks behave. (Chez
@@ -25,10 +22,10 @@
 ;; (scope.ss) are bound under gensyms instead, which the reader refuses to spell (read.ss).
 ;;
 ;; Rule for every prelude file: it is evaluated in the sandbox, so it reaches only whitelisted
-;; names (whitelist.txt) and what earlier files defined. Later files rebind Steel names that
-;; Chez also has (`void`, `values`, `display`, `write`, `error`, ...): prelude code calls
-;; Chez's versions through the `%chez-` names below, never the rebound ones, because a
-;; top-level reference reads the binding current when it runs.
+;; names (whitelist.txt) and what earlier files defined. Later files rebind some of Chez's names
+;; (`void`, `display`, `write`, `error`, `map`, ...): prelude code calls Chez's versions through
+;; the `%chez-` names below, never the rebound ones, because a top-level reference reads the
+;; binding current when it runs.
 
 (define %chez-void void)
 (define %chez-values values)
@@ -36,7 +33,7 @@
 (define %chez-display display)
 (define %chez-write write)
 (define %chez-error error)
-;; Chez's `eval`: Steel's (checks.ss) refuses code nested past the kernel's depth first.
+;; Chez's `eval`: the kernel's (checks.ss) refuses code nested past the kernel's depth first.
 (define %chez-eval eval)
 
 ;; The void object, `(void)`.
@@ -49,17 +46,12 @@
 (define %session-defined (make-eq-hashtable))
 (define %session-macros (make-eq-hashtable))
 
-;; The names Chez's whitelist exposes (set once by `%sandbox-names!` after the prelude
-;; loads), and the names Steel's engine binds for a cell (names.ss). A whitelisted Chez name
-;; Steel does not bind is free in a cell, as on Steel (`raise`, `assert`, `hashtable-ref`).
-(define %chez-names (make-eq-hashtable))
-(define %steel-names (make-eq-hashtable))
+;; The names a cell may reach (names.ss `%cell-open!`): R6RS, the Chez names chosen for cells, and
+;; the few the kernel keeps for them. The cells' environment is made of these (`%cell-name?`).
+(define %cell-open (make-eq-hashtable))
 
-;; Chez's keywords Steel does not have (names.ss): free in a cell too.
-(define %chez-only-syntax (make-eq-hashtable))
-
-(define (%sandbox-names! names)
-  (for-each (lambda (name) (hashtable-set! %chez-names name #t)) names))
+(define (%cell-open! names)
+  (for-each (lambda (name) (hashtable-set! %cell-open name #t)) names))
 
 ;; The cells' environment, once `%open-cells!` made it; until then (and while the kernel loads
 ;; its own sources) code runs in the kernel's.
@@ -80,21 +72,18 @@
     (top-level-value name)
     'value))
 
-;; Whether a cell may reference `name`: bound, and not one of Chez's own names that Steel
-;; does not have (unless a cell defined it).
+;; Whether a cell may reference `name`: bound where it runs. The cells' environment holds only
+;; the names a cell may reach (`%open-cells!`), the kernel's functions and what the session's cells
+;; defined; the kernel's own sources run in the kernel's environment and reach its names.
 (define (%visible? name)
   (or (hashtable-contains? %visible-cache name)
       (hashtable-contains? %session-defined name)
-      (let ([visible (case (%binding-kind name)
-                       [(unbound) #f]
-                       [(syntax) (not (hashtable-contains? %chez-only-syntax name))]
-                       [else (or (not (hashtable-contains? %chez-names name))
-                                 (hashtable-contains? %steel-names name))])])
+      (let ([visible (not (eq? (%binding-kind name) 'unbound))])
         (when (and visible (eq? (interaction-environment) %cell-environment))
           (hashtable-set! %visible-cache name #t))
         visible)))
 
-;; The free-identifier check Steel's compiler makes before a cell runs: the first reference
+;; The free-identifier check the kernel makes before a cell runs: the first reference
 ;; that is not visible, or #f. Each reference is `(name head ...)`, the heads of the lists
 ;; around it; a reference inside a form a session macro heads is the macro's to bind.
 (define (%first-free references defines macros)
@@ -135,7 +124,7 @@
 ;; (`%expansion-environment`) and in the environment it runs in: every variable of that one is
 ;; then written as a reference to its binding (`($top-level-value 'label)`), and a bare
 ;; `$primitive` head is only ever Chez's own. A macro body that runs while the form expands
-;; and calls `eval` finds nothing there (Steel's `eval` in a macro body is a run-time error).
+;; and calls `eval` finds nothing there.
 (define %expansion-environment (copy-environment (interaction-environment) #f '()))
 
 (define %primitive-form (string->uninterned-symbol "primitive"))
@@ -143,7 +132,7 @@
                   '(syntax-rules () [(_ form ...) ($primitive form ...)])))
 
 ;; It runs once every file has loaded, so it holds Chez's procedures as this file sees them (a
-;; later file binds Steel's under some of their names) and dispatches with `cond` and `eq?`
+;; later file rebinds some of them) and dispatches with `cond` and `eq?`
 ;; (Chez's `case` expands to a call of `member`, which a later file rebinds behind Steel's checks).
 (define %in-order
   (let ([pair? pair?] [symbol? symbol?] [null? null?] [not not] [eq? eq?] [car car] [cdr cdr]
@@ -188,6 +177,16 @@
                       body))
           (list 'let (list (list (caar bindings) (in-order (cadar bindings))))
                 (nested (cdr bindings) body))))
+    ;; The name a call's bound argument takes: a top-level definition's value is named after
+    ;; the variable it defines, so a procedure Chez makes there is named as the variable is
+    ;; (a record type's constructor, predicate and accessors), not after the binding.
+    (define (argument-name function arguments)
+      (if (and (pair? function) (eq? (car function) %primitive-form)
+               (memq '$set-top-level-value! function)
+               (pair? arguments) (pair? (car arguments)) (eq? (caar arguments) 'quote)
+               (pair? (cdar arguments)) (symbol? (cadar arguments)))
+          (symbol->string (cadar arguments))
+          "argument"))
     ;; A call: each argument up to the last that does work, unless it is a constant, bound in
     ;; order by `let`, then the call on the bound names, where the function is evaluated last.
     (define (call function arguments)
@@ -196,14 +195,15 @@
                         last
                         (loop (cdr arguments) (fx+ at 1)
                               (if (works? (car arguments)) at last))))]
-            [arguments* (map in-order arguments)])
+            [arguments* (map in-order arguments)]
+            [label (argument-name function arguments)])
         (if (fx<= last 0)
             (cons function arguments*)
             (let loop ([raw arguments] [arguments arguments*] [at 0] [names '()])
               (cond
                 [(null? arguments) (cons function (reverse names))]
                 [(and (fx<= at last) (not (constant? (car raw))))
-                 (let ([name (gensym "argument")])
+                 (let ([name (gensym label)])
                    (list 'let (list (list name (car arguments)))
                          (loop (cdr raw) (cdr arguments) (fx+ at 1) (cons name names))))]
                 [else
@@ -306,19 +306,14 @@
 ;; The cells' environment. Its procedures run once every file has loaded, so they call Chez's own
 ;; procedures by the `%chez-` names, never the Steel ones a later file binds.
 
-;; Whether a cell gets `name` of the kernel's environment: a keyword Steel has (not one of
-;; Chez's own, not a reserved `%` one, not one of Chez's system `$` ones), a value Steel binds
-;; for a cell, or one of the symbols no source can spell that the code the kernel writes for a
-;; cell names (the front end's gensyms, `%primitive-form`).
+;; Whether a cell gets `name` of the kernel's environment: one of the names a cell may reach
+;; (`%cell-open`) that the kernel's environment binds, or one of the symbols no source can spell
+;; that the code the kernel writes for a cell names (the front end's gensyms, `%primitive-form`).
 (define (%cell-name? name)
   (or (gensym? name)
       (not (eq? name (%chez-string->symbol (%chez-symbol->string name))))
-      (case (%binding-kind name)
-        [(syntax)
-         (not (or (hashtable-contains? %chez-only-syntax name)
-                  (%chez-memv (%chez-string-ref (%chez-symbol->string name) 0) '(#\% #\$))))]
-        [(value) (hashtable-contains? %steel-names name)]
-        [else #f])))
+      (and (hashtable-contains? %cell-open name)
+           (not (eq? (%binding-kind name) 'unbound)))))
 
 ;; Makes the cells' environment: a copy of the kernel's names a cell gets. Run once, in the
 ;; kernel's environment, after the prelude and the kernel's plumbing have loaded.
@@ -333,11 +328,13 @@
          (copy-environment (interaction-environment) #t (cons %primitive-form kept)))])))
 
 ;; Copies the kernel's own definitions `names` (its functions, loaded after the cells'
-;; environment was made) into the cells' environment. The kernel's sources define no syntax.
+;; environment was made) into the cells' environment: its values (a record type's name, syntax, stays
+;; the kernel's).
 (define (%publish! names)
   (%chez-for-each
     (lambda (name)
-      (define-top-level-value name (top-level-value name) %cell-environment))
+      (when (eq? (%binding-kind name) 'value)
+        (define-top-level-value name (top-level-value name) %cell-environment)))
     names))
 
 ;; The cell protocol in the cells' environment: what a cell and a skill run under.

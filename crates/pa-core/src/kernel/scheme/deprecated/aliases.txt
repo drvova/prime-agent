@@ -1,4 +1,6 @@
-# Deprecated kernel names, one per line: the old name, a space, and the call that replaces it.
+# Deprecated kernel names, one per line: the old name, a space, and the call that replaces it
+# (a kernel function the reference documents, or a name of the cells' environment,
+# `chez/open_globals.txt`). The Steel dialect's names are defined in `dialect.scm`.
 # Each is still defined (as an alias loaded through `KernelEngine::load`) for one release, prints
 # a one-line notice the first time a kernel calls it, and is left out of the reference, the
 # system prompt and `api-help`. The release after the one that adds a line deletes the alias
@@ -58,3 +60,36 @@ rlm-reload (session-info "reload")
 notify (agent-send message to: 'user level:)
 web-capture (web-read source save: path format:)
 rlm-hypotheses (rlm-spawn task approaches: (list ...) check: timeout-ms: better:)
+first (car list)
+rest (cdr list)
+last (car (last-pair list))
+take (list-head list n)
+drop (list-tail list n)
+range (iota count), or (map (lambda (i) (+ start i)) (iota count)) to start elsewhere
+foldl (fold-left (lambda (acc item) ...) init list)
+empty? (null? list)
+void? (eq? value (void))
+int? (integer? value)
+float? (flonum? value)
+bool? (boolean? value)
+string-join (text-join parts separator)
+split-many (text-split text separator)
+split-whitespace (text-split text)
+trim (text-trim text)
+string-contains? (text-contains? text part)
+starts-with? (text-contains? text part at: "start")
+ends-with? (text-contains? text part at: "end")
+string-replace (text-replace text old new)
+hash (list (cons key value) ...), an alist
+hash-ref (cdr (assq key alist))
+hash-try-get (cond [(assq key alist) => cdr] [else #f])
+hash-contains? (assq key alist)
+hash-insert (cons (cons key value) alist)
+hash-remove (remp (lambda (entry) (eq? (car entry) key)) alist)
+hash-keys->list (map car alist)
+hash-values->list (map cdr alist)
+hash->list (list-copy alist)
+hash-length (length alist)
+error-object? (condition? value)
+error-object-message (condition-message value), or (to-string value) for the whole error text
+current-milliseconds (clock)

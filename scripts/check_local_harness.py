@@ -31,11 +31,11 @@ READ = """(define (memory-rows state)
 (define local-rows (memory-rows (harness-query view: "state")))
 (define global-rows (memory-rows (harness-query view: "state" global: #t)))
 (displayln (string-append "LOCAL_HARNESS_PARITY="
-                          (value->jsexpr-string (hash 'local (masked local-rows 'parity-local)
-                                                      'global (masked global-rows 'parity-global)
-                                                      'deleted (masked local-rows 'parity-delete)
-                                                      'local_ids (sorted-ids local-rows)
-                                                      'global_ids (sorted-ids global-rows)))))"""
+                          (value->jsexpr-string (list (cons 'local (masked local-rows 'parity-local))
+                                                      (cons 'global (masked global-rows 'parity-global))
+                                                      (cons 'deleted (masked local-rows 'parity-delete))
+                                                      (cons 'local_ids (sorted-ids local-rows))
+                                                      (cons 'global_ids (sorted-ids global-rows))))))"""
 SETUP = """(harness-put "memory" "parity-local" "local initial body" title: "local initial")
 (harness-put "memory" "parity-local" "local updated body" title: "local updated")
 (harness-put "memory" "parity-global" "global initial body" title: "global initial" global: #t)

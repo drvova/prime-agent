@@ -16,14 +16,14 @@
   (cond
     [(and progress (or all (not (equal? to "parent"))))
      (%raise "agent-send: progress: reports to the parent; pass to: \"parent\" and no all:")]
-    [progress (%host-call "rlm.progress.note" (hash 'message message))]
+    [progress (%host-call "rlm.progress.note" (%hash 'message message))]
     [(and to all) (error 'agent-send "pass to: or all:, not both")]
     [(and level (not (eq? to 'user)))
      (%raise "agent-send: level: applies with to: 'user only")]
     [(eq? to 'user)
-     (%field (%host-call "notify.send" (hash 'message message 'level (or level "info"))) 'delivered)]
+     (%field (%host-call "notify.send" (%hash 'message message 'level (or level "info"))) 'delivered)]
     [all
-     (let ([reply (%host-call "agent_message.send" (hash 'target "all" 'message message))])
+     (let ([reply (%host-call "agent_message.send" (%hash 'target "all" 'message message))])
        (when (list? (%field reply 'receipts #f))
          (for-each (lambda (receipt) (%cell "agent-message" receipt)) (%field reply 'receipts)))
        reply)]
@@ -39,7 +39,7 @@
                     [(and (%object? to) (string? (%field to 'sessionName #f))) (%field to 'sessionName)]
                     [else (%child-selector "agent-send" to)])]
             [receipt (%host-call "agent_message.send"
-                                 (%options (hash 'message message)
+                                 (%options (%hash 'message message)
                                            'receiver_role role
                                            'receiver_name name))])
        ;; The receipt shows on the cell's card, under the role it was sent to.
@@ -61,14 +61,14 @@
     [(and children (or target recent))
      (error who "children: lists every child; it takes no target")]
     [(and recent (not target)) (error who "recent: needs a target")]
-    [children (%field (%host-call "rlm.list_subagents" (hash)) 'subagents)]
+    [children (%field (%host-call "rlm.list_subagents" (%hash)) 'subagents)]
     [recent
      (%host-call "agent_observe.recent"
-                 (hash 'target target
+                 (%hash 'target target
                        'limit (%integer who "limit:" (or limit 8))
                        'max_chars (%integer who "max-chars:" (or max-chars 800))))]
-    [target (%field (%host-call "agent_observe.get" (hash 'target target)) 'agent)]
-    [else (%host-call "agent_observe.list" (hash))]))
+    [target (%field (%host-call "agent_observe.get" (%hash 'target target)) 'agent)]
+    [else (%host-call "agent_observe.list" (%hash))]))
 
 ;; Deprecated alias (`deprecated/aliases.txt`): prints its notice once and
 ;; reads the roster as `(job-list kind: "agents" ...)` does.

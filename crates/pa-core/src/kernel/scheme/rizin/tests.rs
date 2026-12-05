@@ -493,11 +493,11 @@ async fn a_long_reply_is_cut_around_a_spill_handle_and_never_held_whole() {
     let shape = |command: &str| {
         format!(
             r#"(let* ([text (rz-cmd s "{command}")]
-                      [lines (split-many text "\n")]
-                      [marks (filter (lambda (line) (starts-with? line "[")) lines)])
+                      [lines (text-split text "\n")]
+                      [marks (filter (lambda (line) (text-contains? line "[" at: "start")) lines)])
                  (list (< (string-length text) 800000)
-                       (starts-with? text "start\n....")
-                       (ends-with? text "....\nend\n")
+                       (text-contains? text "start\n...." at: "start")
+                       (text-contains? text "....\nend\n" at: "end")
                        (map (lambda (mark) (substring mark 0 5)) marks)))"#
         )
     };

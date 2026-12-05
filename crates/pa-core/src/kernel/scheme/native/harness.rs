@@ -721,10 +721,10 @@ mod tests {
         let mut returned = Vec::new();
         for expression in [
             seen(r#"(harness-put "memory" "global:deploy_steps" "run make release" title: "Deploy steps")"#),
-            seen(r#"(harness-put "memory" "build_notes" "use make check" title: "Build notes!" metadata: (hash 'tag "ci"))"#),
+            seen(r#"(harness-put "memory" "build_notes" "use make check" title: "Build notes!" metadata: '((tag . "ci")))"#),
             seen(r#"(harness-put "prompt" "tone" "be brief" title: "Tone" global: #t)"#),
             seen(
-                r#"(harness-put "skill" "lint" "runs the linter" title: "Lint" reference: (hash 'type "scheme" 'skill "lint" 'callable "lint-run") arguments: (hash 'path "str"))"#,
+                r#"(harness-put "skill" "lint" "runs the linter" title: "Lint" reference: '((type . "scheme") (skill . "lint") (callable . "lint-run")) arguments: '((path . "str")))"#,
             ),
             r#"(harness-delete "memory" "build_notes")"#.to_string(),
             r#"(harness-delete "memory" "build_notes")"#.to_string(),
@@ -851,7 +851,7 @@ mod tests {
         for expression in [
             r#"(harness-put "memory" "title" (list "not" "text") global: #t)"#,
             r#"(harness-put "skill" "lint" "runs the linter" global: #t)"#,
-            r#"(harness-put "skill" "lint" "runs the linter" reference: (hash 'type "shell") global: #t)"#,
+            r#"(harness-put "skill" "lint" "runs the linter" reference: '((type . "shell")) global: #t)"#,
             r#"(harness-put "refinement" #f "" trigger: "" changes: "a change" global: #t)"#,
             r#"(harness-delete "memory" "missing" global: #t)"#,
         ] {

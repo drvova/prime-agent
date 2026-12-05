@@ -56,23 +56,17 @@ fn whole_numbers(value: Value) -> Value {
 /// carries the same proof into the session transcript).
 fn harness_cell(receipt_path: &Path) -> String {
     format!(
-        "(define model-info (%host-request \"model.info\" (hash)))
-         (define compact-status (%host-request \"compact.status\" (hash)))
-         (define refine-before (%host-request \"refine.status\" (hash)))
+        "(define model-info (%host-request \"model.info\" '()))
+         (define compact-status (%host-request \"compact.status\" '()))
+         (define refine-before (%host-request \"refine.status\" '()))
          (define refine-run (%host-request \"refine.run\"
-                                          (hash 'instructions \"persist the kernel round-trip contract observation\"
-                                                'global #t)))
-         (define refine-after (%host-request \"refine.status\" (hash)))
-         (define compact-run (%host-request \"compact.run\" (hash 'instructions \"keep the observation\")))
+                                          '((instructions . \"persist the kernel round-trip contract observation\") (global . #t))))
+         (define refine-after (%host-request \"refine.status\" '()))
+         (define compact-run (%host-request \"compact.run\" '((instructions . \"keep the observation\"))))
          (define written
            (fs-write {receipt_path:?}
                      (value->jsexpr-string
-                       (hash 'model_info model-info
-                             'compact_status compact-status
-                             'refine_status_before refine-before
-                             'refine_run refine-run
-                             'refine_status_after refine-after
-                             'compact_run compact-run))))
+                       (list (cons 'model_info model-info) (cons 'compact_status compact-status) (cons 'refine_status_before refine-before) (cons 'refine_run refine-run) (cons 'refine_status_after refine-after) (cons 'compact_run compact-run)))))
          (displayln \"HARNESS_CELL_OK\")",
         receipt_path = receipt_path.display().to_string(),
     )

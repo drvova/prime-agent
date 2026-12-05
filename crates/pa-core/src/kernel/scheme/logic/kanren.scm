@@ -13,7 +13,7 @@
 ;; step not taken yet), which keeps recursive relations from running ahead
 ;; and interleaves the branches of `mk-conde` fairly.
 
-(struct %mk-var (id))
+(define-record-type (%mk-var-type %mk-var %mk-var?) (fields (immutable id %mk-var-id)))
 
 (define (%mk-assq variable substitution)
   (cond
@@ -192,8 +192,8 @@
 ;; Adoption telemetry: one count per run and its answers, never a term. A
 ;; count the host refuses (a session without telemetry) changes nothing.
 (define (%mk-count fact count)
-  (with-handler (lambda (refused) #f)
-                (%host-request "logic.used" (hash 'fact fact 'count count))))
+  (guard (refused [#t #f])
+    (%host-request "logic.used" (%hash 'fact fact 'count count))))
 
 (define (%mk-search who limit function)
   (let* ([arity (%mk-arity who function 1)]

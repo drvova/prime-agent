@@ -24,7 +24,7 @@
                     recency: [recency #f]
                     timeout: [timeout #f])
   (%host-call "web.search"
-              (%options (hash 'query query)
+              (%options (%hash 'query query)
                         'provider provider
                         'numResults (and num-results (%integer "web-search" "num-results:" num-results))
                         'recency recency
@@ -83,8 +83,8 @@
                   wait: [wait #f]
                   init-script: [init-script #f])
   (let* ([text (cond
-                 [(string? source) (trim source)]
-                 [(and (%object? source) (string? (%field source 'url #f))) (trim (%field source 'url))]
+                 [(string? source) (text-trim source)]
+                 [(and (%object? source) (string? (%field source 'url #f))) (text-trim (%field source 'url))]
                  [select (error 'web-read "the source must be a URL, carry one under 'url, or be HTML")]
                  [else (error 'web-read "the source must be a URL or carry one under 'url")])]
          [kind (%capture-kind format)]
@@ -136,8 +136,8 @@
       [select
        (%host-call "web.extract"
                    (%options (if (and (> (string-length text) 0) (equal? (string-ref text 0) #\<))
-                                 (hash 'html text)
-                                 (hash 'url text))
+                                 (%hash 'html text)
+                                 (%hash 'url text))
                              'selectors (%selectors "web-read" "select:" select)
                              'render render
                              'mode (cond
@@ -149,7 +149,7 @@
                              'cookies (%cookies "web-read" (if (eq? cookies 'default) 'session cookies))))]
       [else
        (%host-call "web.read"
-                   (%options (hash 'url text)
+                   (%options (%hash 'url text)
                              'maxChars (and max-chars (%integer "web-read" "max-chars:" max-chars))
                              'section section
                              'timeoutSeconds (and timeout (%seconds "web-read" timeout))
@@ -167,7 +167,7 @@
 (define (%transform who value)
   (if (%object? value)
       value
-      (error who "transform: is a hash such as (hash 'main-content #t 'root \"article\")")))
+      (error who "transform: is a hash such as (%hash 'main-content #t 'root \"article\")")))
 
 ;; `value` as a list of regex strings: one string, or a list of them.
 (define (%patterns who name value)
@@ -239,11 +239,11 @@
                    cookies: [cookies 'session]
                    automate: [automate #f])
   (%host-call "web.crawl"
-              (%options (hash 'url
+              (%options (%hash 'url
                               (cond
-                                [(string? source) (trim source)]
+                                [(string? source) (text-trim source)]
                                 [(and (%object? source) (string? (%field source 'url #f)))
-                                 (trim (%field source 'url))]
+                                 (text-trim (%field source 'url))]
                                 [else (error 'web-crawl "the source must be a URL or carry one under 'url")]))
                         'maxPages (and max-pages (%integer "web-crawl" "max-pages:" max-pages))
                         'maxDepth (and max-depth (%integer "web-crawl" "max-depth:" max-depth))
@@ -321,8 +321,8 @@
 ;; `source` as a trimmed URL: a string, or anything carrying one under 'url.
 (define (%capture-url who source)
   (cond
-    [(string? source) (trim source)]
-    [(and (%object? source) (string? (%field source 'url #f))) (trim (%field source 'url))]
+    [(string? source) (text-trim source)]
+    [(and (%object? source) (string? (%field source 'url #f))) (text-trim (%field source 'url))]
     [else (error who "the source must be a URL or carry one under 'url")]))
 
 ;; format: as a capture's format name: a string, a symbol's name, or #f.
@@ -349,7 +349,7 @@
        (%raise (string-append who ": " misplaced " does not apply to format: \"" kind "\""))]
       [else
        (%host-call "web.capture"
-                   (%options (hash 'url (%capture-url who source) 'path path 'kind kind)
+                   (%options (%hash 'url (%capture-url who source) 'path path 'kind kind)
                              'fullPage full-page
                              'marks marks
                              'landscape landscape
@@ -375,7 +375,7 @@
                       timeout: [timeout #f]
                       cookies: [cookies 'session])
   (%host-call "web.automate"
-              (%options (hash 'url (%capture-url "web-automate" source)
+              (%options (%hash 'url (%capture-url "web-automate" source)
                               'goal (if (string? goal)
                                         goal
                                         (error 'web-automate "the goal is a string")))

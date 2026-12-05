@@ -82,14 +82,14 @@ async fn a_handle_names_its_kind_and_another_kinds_option_is_refused() {
         r#"(define job (bash "echo hi" background: #t)) (cdr (assq 'exit-code (job-wait (cdr (assq 'job job)))))"#,
         r"(cdr (assq 'output (job-status job tail: 1)))",
         r#"(cdr (assq 'status (job-status "worker")))"#,
-        r#"(cdr (assq 'outcome (job-cancel (hash 'rlm_child_id "sub-1"))))"#,
+        r#"(cdr (assq 'outcome (job-cancel '((rlm_child_id . "sub-1")))))"#,
         r"(let ([all (job-list)]) (map (lambda (kind) (length (cdr (assq kind all)))) (list 'cell 'bash 'child)))",
         r#"(job-status "worker" tail: 3)"#,
         "(job-cancel job delete: #t)",
         r#"(job-wait "worker" 1 kind: "run")"#,
-        r#"(job-status (hash 'name "worker"))"#,
+        r#"(job-status '((name . "worker")))"#,
         "(job-wait 3)",
-        r#"(job-status (hash 'session 7 'target "/bin/app"))"#,
+        r#"(job-status '((session . 7) (target . "/bin/app")))"#,
         r#"(job-cancel "lane-a" force: #t)"#,
         r#"(job-list "worker")"#,
         r#"(job-status "worker" kind: "agents")"#,
@@ -188,12 +188,7 @@ async fn a_deprecated_alias_says_so_once_per_session() {
         let result = run(kernel.as_ref(), cell, patience).await;
         printed.push((result.stdout, result.result));
     }
-    let long = run(
-        kernel.as_ref(),
-        r#"(%host-request "gate.wait" (hash))"#,
-        None,
-    )
-    .await;
+    let long = run(kernel.as_ref(), r#"(%host-request "gate.wait" '())"#, None).await;
     let id = long.backgrounded_cell.unwrap();
     for cell in ["(cell-status)", "(job-list kind: \"cell\")"] {
         let result = run(kernel.as_ref(), cell, None).await;

@@ -134,7 +134,7 @@ async fn a_stdio_server_is_opened_once_and_its_tools_resources_and_prompts_answe
         &[
             r#"(mcp-list "files")"#,
             r#"(mcp-list "files" tool: "pid")"#,
-            r#"(mcp-call "files" "echo" (hash 'message "hello"))"#,
+            r#"(mcp-call "files" "echo" '((message . "hello")))"#,
             r#"(mcp-call "files" "shape")"#,
             r#"(mcp-call "files" "ask")"#,
             r#"(equal? (mcp-call "files" "pid") (mcp-call "files" "pid"))"#,
@@ -142,7 +142,7 @@ async fn a_stdio_server_is_opened_once_and_its_tools_resources_and_prompts_answe
             r#"(mcp-list "files" kind: "templates")"#,
             r#"(mcp-list "files" kind: "resources" uri: "memo://one")"#,
             r#"(mcp-list "files" kind: "prompts")"#,
-            r#"(mcp-list "files" kind: "prompts" name: "greet" arguments: (hash 'who "Ada"))"#,
+            r#"(mcp-list "files" kind: "prompts" name: "greet" arguments: '((who . "Ada")))"#,
         ],
     )
     .await;
@@ -349,8 +349,8 @@ async fn an_argument_a_tools_schema_does_not_declare_is_refused_before_the_call_
     let returned = values(
         kernel.as_ref(),
         &[
-            r#"(mcp-call "files" "echo" (hash 'mesage "hi"))"#,
-            r#"(string? (mcp-call "files" "pid" (hash 'verbose #t)))"#,
+            r#"(mcp-call "files" "echo" '((mesage . "hi")))"#,
+            r#"(string? (mcp-call "files" "pid" '((verbose . #t))))"#,
         ],
     )
     .await;
@@ -395,8 +395,8 @@ async fn a_servers_tools_are_functions_kept_across_kernels_and_retired_when_it_g
         &[
             r#"(length (mcp-list "files"))"#,
             r#"(files/echo message: "hi")"#,
-            r#"(equal? (files/echo message: "x") (mcp-call "files" "echo" (hash 'message "x")))"#,
-            r#"(files/echo (hash 'message "from the hash"))"#,
+            r#"(equal? (files/echo message: "x") (mcp-call "files" "echo" '((message . "x"))))"#,
+            r#"(files/echo '((message . "from the hash")))"#,
             r#"(files/echo mesage: "x")"#,
         ],
     )
@@ -484,7 +484,7 @@ async fn the_cell_that_mounts_a_server_names_its_functions_once() {
             .await
             .unwrap();
         for cell in [
-            r#"(mcp-call "files" "echo" (hash 'message "a"))"#,
+            r#"(mcp-call "files" "echo" '((message . "a")))"#,
             r#"(files/echo message: "b")"#,
         ] {
             printed.push(kernel.execute(cell, NO_OPTIONS).await.unwrap().stdout);
@@ -522,10 +522,10 @@ async fn a_plain_text_answer_rides_the_cells_card_and_json_does_not() {
         .unwrap();
     let result = kernel
         .execute(
-            r##"(mcp-call "files" "echo" (hash 'message "# Notes"))
-               (mcp-call "files" "echo" (hash 'message "[1,2]"))
+            r##"(mcp-call "files" "echo" '((message . "# Notes")))
+               (mcp-call "files" "echo" '((message . "[1,2]")))
                (mcp-call "files" "shape")
-               (mcp-call "files" "echo" (hash 'message "- done"))"##,
+               (mcp-call "files" "echo" '((message . "- done")))"##,
             NO_OPTIONS,
         )
         .await
@@ -676,8 +676,8 @@ async fn a_servers_result_transforms_apply_unless_the_call_asks_for_the_raw_resu
     let returned = values(
         kernel.as_ref(),
         &[
-            r#"(mcp-call "files" "echo" (hash 'message "[1,2]"))"#,
-            r#"(mcp-call "files" "echo" (hash 'message "[1,2]") raw: #t)"#,
+            r#"(mcp-call "files" "echo" '((message . "[1,2]")))"#,
+            r#"(mcp-call "files" "echo" '((message . "[1,2]")) raw: #t)"#,
             r#"(mcp-call "files" "shape")"#,
         ],
     )
@@ -731,7 +731,7 @@ async fn a_call_the_server_never_answers_times_out_and_the_server_stays_usable()
         kernel.as_ref(),
         &[
             r#"(mcp-call "slow" "hang")"#,
-            r#"(mcp-call "slow" "echo" (hash 'message "still here"))"#,
+            r#"(mcp-call "slow" "echo" '((message . "still here")))"#,
         ],
     )
     .await;
@@ -1353,7 +1353,7 @@ async fn an_http_server_is_sent_the_refreshed_bearer_its_session_and_a_cancellat
         kernel.as_ref(),
         &[
             r#"(mcp-list "web")"#,
-            r#"(mcp-call "web" "echo" (hash 'message "over http"))"#,
+            r#"(mcp-call "web" "echo" '((message . "over http")))"#,
             r#"(mcp-call "web" "hang")"#,
         ],
     )

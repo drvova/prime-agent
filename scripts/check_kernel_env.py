@@ -26,8 +26,8 @@ MARKER = 'KERNEL_ENV_PARITY='
 LIMIT = 35
 CODE = '''(define shell (bash "printf '%s|%s' \\"${PA_PREFIX_SENTINEL:-ABSENT}\\" \\"${SERPER_API_KEY-UNSET}\\""))
 (displayln (string-append "KERNEL_ENV_PARITY="
-                          (value->jsexpr-string (hash 'bash_output (hash-ref shell 'output)
-                                                      'bash_exit (hash-ref shell 'exit-code)))))'''
+                          (value->jsexpr-string (list (cons 'bash_output (cdr (assq 'output shell)))
+                                                      (cons 'bash_exit (cdr (assq 'exit-code shell)))))))'''
 CASES = {
     'command_key_and_prefix': {'skill': True, 'ambient': None, 'prefix': 'export PA_PREFIX_SENTINEL=prefix-ran'},
     'ambient_key_wins': {'skill': True, 'ambient': ' ambient-fixture ', 'prefix': ''},

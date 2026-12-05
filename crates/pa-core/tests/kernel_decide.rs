@@ -67,8 +67,7 @@ async fn one_cell_loop_pays_a_model_call_only_per_decision_up_to_the_bound() {
     let code = "(define (attempts step picked)
                   (if (= step 10)
                       picked
-                      (let ([choice (with-handler
-                                      (lambda (raised) (list (error-object-message raised)))
+                      (let ([choice (guard (raised [#t (list (condition-message raised))])
                                       (rlm-decide (string-append \"attempt \" (number->string step) \" failed; next?\")
                                                   (list \"stop\" \"retry\")
                                                   context: \"1 failed\"))])

@@ -846,7 +846,7 @@ async fn waits_end_on_a_message_answer_a_cycle_at_once_and_time_out() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_kernel_timer_keeps_firing_for_its_subscription_after_a_restart() {
     let bed = Bed::new();
-    let arm = r#"(event-define "tick" #f timer: (hash 'every "2s"))
+    let arm = r#"(event-define "tick" #f timer: '((every . "2s")))
 (event-define "tick" kind: "subscription" prompt: "Check the build.")"#;
     let daemon = bed.runtime_daemon(&json!({
         "responses": [cell("arming", arm), "armed", "ticked"],

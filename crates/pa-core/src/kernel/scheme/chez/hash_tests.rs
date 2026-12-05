@@ -1,4 +1,4 @@
-//! The persistent trie behind Steel's hashes on Chez (`prelude/hash.ss`).
+//! The persistent trie behind the kernel's own hashes on Chez (`prelude/hash.ss`).
 
 use pa_chez::{Activation, CancelToken, StepBudget};
 

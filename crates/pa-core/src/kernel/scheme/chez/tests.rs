@@ -222,14 +222,14 @@ fn cells_run_in_a_session_under_the_cell_protocol() {
     assert_eq!(
         session_runs(&[
             "(define (twice x) (* 2 x))",
-            "(displayln \"hi\" 1) (twice 21) (void)",
+            "(display \"hi\") (newline) (twice 21) (void)",
             "(begin (define kept 1) kept)",
-            "(displayln \"before\") (car '()) (displayln \"after\")",
+            "(display \"before\") (newline) (car '()) (display \"after\")",
             "(1 2",
         ]),
         [
             cell(None, "", None),
-            cell(Some("42"), "hi 1 \n", None),
+            cell(Some("42"), "hi\n", None),
             cell(Some("1"), "", None),
             cell(None, "before\n", Some("Exception in car: () is not a pair")),
             cell(
@@ -237,32 +237,6 @@ fn cells_run_in_a_session_under_the_cell_protocol() {
                 "",
                 Some("Exception in read: unexpected end-of-file reading list at line 1, char 1")
             ),
-        ]
-    );
-}
-
-/// The platform builtins answer the platform the kernel was built for, as
-/// Steel's do (Rust's constants), and print as Chez writes procedures.
-#[test]
-fn the_platform_builtins_name_the_platform_the_kernel_runs_on() {
-    let platform = [
-        std::env::consts::OS,
-        std::path::MAIN_SEPARATOR_STR,
-        std::env::consts::ARCH,
-        std::env::consts::DLL_PREFIX,
-        std::env::consts::DLL_EXTENSION,
-    ]
-    .map(|value| format!("{value:?}"))
-    .join(" ");
-    assert_eq!(
-        session_runs(&[
-            "(list (current-os!) (path-separator) (target-arch!) (platform-dll-prefix!) \
-             (platform-dll-extension!))",
-            "current-os!",
-        ]),
-        [
-            cell(Some(&format!("({platform})")), "", None),
-            cell(Some("#<procedure current-os!>"), "", None),
         ]
     );
 }
@@ -281,8 +255,8 @@ fn values_print_as_chez_writes_them() {
             r#"(list (cons 1 2) (cons 1 (cons 2 3)) (vector 1 "a") #vu8(1 255) (box "s") (void) '())"#,
             "(list car (lambda (x) x) values error)",
             r#"(display (list "a" #\b 'c 1.5 (cons 1 (cons 2 3)) (box "s") #t))"#,
-            r#"(displayln "a" 1) (displayln) (write "w") (newline) (display (with-handler (lambda (e) e) (error 'f "x")))"#,
-            r#"(to-string "a\nb" 'x (list "q") 4.0)"#,
+            r#"(display "a") (newline) (write "w") (newline) (display (guard (e [#t e]) (error 'f "x")))"#,
+            r#"(define-record-type pt (fields x (mutable y))) (list (make-pt 1 "a") (make-pt 'b '(2)))"#,
         ]),
         [
             cell(
@@ -309,15 +283,15 @@ fn values_print_as_chez_writes_them() {
                 None
             ),
             cell(None, "(a b c 1.5 (1 2 . 3) #&s #t)", None),
-            cell(None, "a 1 \n\n\"w\"\nException in f: x", None),
-            cell(Some(r#""a\\nb x (\"q\") 4.0""#), "", None),
+            cell(None, "a\n\"w\"\nException in f: x", None),
+            cell(Some(r#"(#[pt 1 "a"] #[pt b (2)])"#), "", None),
         ]
     );
 }
 
 /// Errors render as Chez's REPL renders them (`display-condition`):
 /// `error`'s who, message and irritants (its R7RS form with its notice), the
-/// condition `with-handler` hands over and its message, Chez's own
+/// condition `guard` hands over and its message, Chez's own
 /// conditions, a free identifier anywhere in the cell before anything runs,
 /// and the errors the front end raises. In the kernel's own
 /// environment, whose sources raise a native's error with `%native-raise`.
@@ -327,19 +301,19 @@ fn errors_render_as_chez_renders_them() {
         kernel_environment_runs(&[
             r#"(error "why" 42 "s" (list 1 "t"))"#,
             r#"(error 'who "msg" 1)"#,
-            r#"(with-handler (lambda (e) (list (error-object-message e) (to-string e) (error-object? e))) (error 'f "boom ~s" 1))"#,
-            "(with-handler (lambda (e) (to-string e)) (car 1 2))",
-            r#"(displayln "before") (+ 1 "x") (displayln "after")"#,
-            r#"(displayln "never") (define (later) (also-undefined)) 1"#,
+            r#"(guard (e [#t (list (%error-object-message e) (%to-string e) (condition? e))]) (error 'f "boom ~s" 1))"#,
+            "(guard (e [#t (%to-string e)]) (car 1 2))",
+            r#"(%displayln "before") (+ 1 "x") (%displayln "after")"#,
+            r#"(%displayln "never") (define (later) (also-undefined)) 1"#,
             "(raise 'oops)",
             "((lambda (a) a))",
             "(5)",
-            "(error-object-message 5)",
+            "(%error-object-message 5)",
             "(vector-ref (vector 1 2) 9)",
             r#"(substring "hello" 3 10)"#,
             "(/ 1 0)",
             r#"(%native-raise "fs-read: no such file")"#,
-            "(hash 'a 1 ...)",
+            "(%hash 'a 1 ...)",
             "(error 'deep \"at\" (list 1 2 3 4 5 6 7 8) '(1 (2 (3 (4)))))",
         ]),
         [
@@ -370,7 +344,11 @@ fn errors_render_as_chez_renders_them() {
                 "",
                 Some("Exception: variable also-undefined is not bound")
             ),
-            cell(None, "", Some("Exception: variable raise is not bound")),
+            cell(
+                None,
+                "",
+                Some("Exception occurred with non-condition value oops")
+            ),
             cell(
                 None,
                 "",
@@ -411,7 +389,7 @@ fn errors_render_as_chez_renders_them() {
 }
 
 /// Definitions: a cell's keyword and optional parameters (with their
-/// notice), Steel's structs, Chez's `define-values` over multiple values,
+/// notice), the deprecated `struct` (a record type), Chez's `define-values` over multiple values,
 /// `set!` returning no value, `(void)`, and no curried `define`.
 #[test]
 fn definitions_and_values_follow_chez() {
@@ -429,7 +407,7 @@ fn definitions_and_values_follow_chez() {
             "(struct cell (v) mutable: transparent:) (define c (cell 1)) (set-cell-v! c 2) (list c (cell-v c))",
             "(define-values (q r) (values 1 2)) (list q r (values 3) (call-with-values (lambda () (values 1 2)) +))",
             "(define x 5) (set! x 6)",
-            "(list x (void) (void? (void)))",
+            "(list x (void) (eq? (void) (void)))",
             "(define ((curried a) b) (list a b))",
         ]),
         [
@@ -454,16 +432,17 @@ fn definitions_and_values_follow_chez() {
             ),
             cell(Some("((1 1 ()) (1 5 (6 7)))"), "", None),
             cell(
-                Some("((point) 1 #t #f #<procedure constructor>)"),
-                "",
+                Some("(#[point 1 2] 1 #t #f #<procedure point>)"),
+                "struct is deprecated and goes away in the next release: use \
+                 (define-record-type (name make-name name?) (fields field ...))\n",
                 None
             ),
             cell(
                 None,
                 "",
-                Some("Exception in point: 5 is not a point")
+                Some("Exception in point-y: 5 is not of type #<record type point>")
             ),
-            cell(Some("((cell #&2) 2)"), "", None),
+            cell(Some("(#[cell 2] 2)"), "", None),
             cell(Some("(1 2 3 3)"), "", None),
             cell(None, "", None),
             cell(Some("(6 #<void> #t)"), "", None),
@@ -563,29 +542,6 @@ fn the_whitelist_closes_files_processes_and_other_environments() {
     );
 }
 
-/// Every builtin `unimplemented.txt` lists is free in a Chez cell, as Steel's
-/// compiler reported a name it does not bind: nothing in Chez answers to it.
-/// Each is spelled as Chez reads it back as that symbol (`|reader.#%intern|`).
-#[test]
-fn unimplemented_builtins_are_free_identifiers() {
-    let activation = Activation::enter().unwrap();
-    let mut session = ChezSession::new(&activation).unwrap();
-    let bound: Vec<(&str, ChezCell)> = include_str!("unimplemented.txt")
-        .lines()
-        .filter(|line| !line.starts_with(';'))
-        .filter_map(|line| line.split_whitespace().next())
-        .map(|name| {
-            let mut spelled = String::new();
-            super::write_symbol(name, &mut spelled);
-            (name, run(&mut session, &activation, &spelled))
-        })
-        .filter(|(name, cell)| {
-            cell.error != Some(format!("Exception: variable {name} is not bound"))
-        })
-        .collect();
-    assert_eq!(bound, vec![]);
-}
-
 /// `time/sleep-ms` waits in the host and ends with its cell: a stopped cell
 /// does not sleep out its count.
 #[test]
@@ -620,7 +576,7 @@ fn a_calls_arguments_are_evaluated_left_to_right() {
     let printed: Vec<String> = session_runs(&[
         "(list (display 1) (display 2) (display 3))",
         "(define (f . xs) xs) (f (display 1) 'q (display 2) (begin (display 3) 3))",
-        "(hash 'a (display 1) 'b (display 2))",
+        "(list 'a (display 1) 'b (display 2))",
         "(define (g) (list (display 1) (list (display 2) (display 3)) (display 4))) (g)",
         "(let ([x (list (display 1) (display 2))]) (cond [#t (list (display 3) (display 4))]))",
         "(let loop ([i 0]) (when (< i 2) (list (display i) (display (+ i 5))) (loop (+ i 1))))",
@@ -649,16 +605,14 @@ fn a_calls_arguments_are_evaluated_left_to_right() {
 /// keyed by symbols (or strings, with a value that is not a list) is an
 /// object (a key's first value kept), rows that start with a string, '() and
 /// a vector arrays.
-/// `string->jsexpr` still reads Steel's hashes and void.
 #[test]
 fn the_api_codec_reads_objects_as_alists_and_writes_them_back() {
     assert_eq!(
         kernel_environment_runs(&[
             r#"(%json-decode "{\"a\":\"x\",\"b\":null,\"a\":\"y\",\"c\":{},\"d\":[{\"e\":true},[]]}")"#,
-            r#"(value->jsexpr-string '((a . 1) ("a" . 2) (b . null) (c) (d . #(("x" 1))) (e (f . #t))))"#,
-            r#"(value->jsexpr-string '(("x" 1) ("y" 2)))"#,
-            "(value->jsexpr-string '((a 1) 2))",
-            r#"(list (hash? (string->jsexpr "{}")) (void? (string->jsexpr "null")))"#,
+            r#"(%json-encode '((a . 1) ("a" . 2) (b . null) (c) (d . #(("x" 1))) (e (f . #t))))"#,
+            r#"(%json-encode '(("x" 1) ("y" 2)))"#,
+            "(%json-encode '((a 1) 2))",
         ]),
         [
             cell(
@@ -673,7 +627,6 @@ fn the_api_codec_reads_objects_as_alists_and_writes_them_back() {
             ),
             cell(Some(r#""[[\"x\",1],[\"y\",2]]""#), "", None),
             cell(Some(r#""[[\"a\",1],2]""#), "", None),
-            cell(Some("(#t #t)"), "", None),
         ]
     );
 }
@@ -681,11 +634,10 @@ fn the_api_codec_reads_objects_as_alists_and_writes_them_back() {
 /// Every whitelisted procedure that allocates by a count, a size hint, an
 /// exponent, a shift, or a length or exponent in text it reads refuses a
 /// request just past its bound (and a negative count) before Chez
-/// allocates: the ones a cell reaches as cells, the ones only the kernel's
-/// environment reaches there (`prelude/checks.ss`), so opening one to cells
-/// opens a guarded procedure. Each request is just past the bound, so a
-/// guard that went missing shows as a value here, not as the end of the
-/// process. What the same procedures are for still works.
+/// allocates, as a cell reaches it (`prelude/checks.ss`). Each request is
+/// just past the bound, so a guard that went missing shows as a value here,
+/// not as the end of the process. What the same procedures are for still
+/// works.
 #[test]
 fn every_amplifier_refuses_an_oversized_request() {
     const TOO_MANY: &str = "Exception: the count is over 16777216";
@@ -702,62 +654,40 @@ fn every_amplifier_refuses_an_oversized_request() {
             None => format!("value {:?}", cell.result),
         }
     };
-    let open = [
+    let requests = [
         ("(make-vector 16777217 0)", TOO_MANY),
         ("(make-vector -1 0)", NEGATIVE),
         ("(make-string 16777217 #\\a)", TOO_MANY),
         ("(make-bytevector 16777217 0)", TOO_MANY),
         ("(expt 2 16777217)", TOO_BIG),
         ("(expt 2 -16777217)", TOO_BIG),
-        ("(arithmetic-shift 1 16777216)", TOO_BIG),
         ("(string->number \"#e1e5100000\")", TOO_BIG),
         ("(read (open-input-string \"#16777217(0)\"))", TOO_MANY),
+        ("(make-list 16777217 0)", TOO_MANY),
+        ("(make-list -1 0)", NEGATIVE),
+        ("(iota 16777217)", TOO_MANY),
+        ("(make-eq-hashtable 16777217)", TOO_MANY),
+        ("(make-eqv-hashtable -1)", NEGATIVE),
+        ("(make-hashtable equal-hash equal? 16777217)", TOO_MANY),
+        ("(bitwise-arithmetic-shift 1 16777216)", TOO_BIG),
+        ("(bitwise-arithmetic-shift-left 1 16777216)", TOO_BIG),
+        ("(bitwise-arithmetic-shift-right 1 -16777216)", TOO_BIG),
     ];
-    // Through `eval`: the free-identifier check refuses a name Steel's
-    // cells did not have, in the kernel's environment too.
-    let kernel_only = [
-        ("(eval '(make-list 16777217 0))", TOO_MANY),
-        ("(eval '(make-list -1 0))", NEGATIVE),
-        ("(eval '(iota 16777217))", TOO_MANY),
-        ("(eval '(make-eq-hashtable 16777217))", TOO_MANY),
-        ("(eval '(make-eqv-hashtable -1))", NEGATIVE),
-        (
-            "(eval '(make-hashtable equal-hash equal? 16777217))",
-            TOO_MANY,
-        ),
-        ("(eval '(bitwise-arithmetic-shift 1 16777216))", TOO_BIG),
-        (
-            "(eval '(bitwise-arithmetic-shift-left 1 16777216))",
-            TOO_BIG,
-        ),
-        (
-            "(eval '(bitwise-arithmetic-shift-right 1 -16777216))",
-            TOO_BIG,
-        ),
-    ];
-    let open_cells: Vec<&str> = open.iter().map(|(code, _)| *code).collect();
-    let kernel_cells: Vec<&str> = kernel_only.iter().map(|(code, _)| *code).collect();
-    let seen: Vec<(&str, String)> = open_cells
+    let cells: Vec<&str> = requests.iter().map(|(code, _)| *code).collect();
+    let seen: Vec<(&str, String)> = cells
         .iter()
         .copied()
-        .zip(session_runs(&open_cells).iter().map(refusal))
-        .chain(
-            kernel_cells
-                .iter()
-                .copied()
-                .zip(kernel_environment_runs(&kernel_cells).iter().map(refusal)),
-        )
+        .zip(session_runs(&cells).iter().map(refusal))
         .collect();
-    let expected: Vec<(&str, String)> = open
+    let expected: Vec<(&str, String)> = requests
         .iter()
-        .chain(kernel_only.iter())
         .map(|(code, error)| (*code, (*error).to_string()))
         .collect();
     assert_eq!(seen, expected);
     assert_eq!(
-        kernel_environment_runs(&[
-            "(eval '(list (make-list 2 0) (iota 3) (hashtable-size (make-eq-hashtable 10)) \
-             (bitwise-arithmetic-shift 1 3) (bitwise-arithmetic-shift-right 8 1)))"
+        session_runs(&[
+            "(list (make-list 2 0) (iota 3) (hashtable-size (make-eq-hashtable 10)) \
+             (bitwise-arithmetic-shift 1 3) (bitwise-arithmetic-shift-right 8 1))"
         ]),
         [cell(Some("((0 0) (0 1 2) 0 8 4)"), "", None)]
     );

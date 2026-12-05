@@ -9,10 +9,10 @@
 (define/kw (better [task #f] cwd: [cwd #f] mode: [mode #f] status: [status #f])
   (cond
     [(and status (or task cwd mode)) (error 'better "status: takes no task, cwd: or mode:")]
-    [status (%host-call "better.checks" (hash))]
+    [status (%host-call "better.checks" (%hash))]
     [(not task) (error 'better "pass the task to improve, or status: #t")]
     [else
-     (%field (%host-call "better.run" (%options (hash 'task task 'mode (or mode "deepen")) 'cwd cwd))
+     (%field (%host-call "better.run" (%options (%hash 'task task 'mode (or mode "deepen")) 'cwd cwd))
              'rewrite)]))
 
 ;; Spawn a child on `prompt` and return its handle once the task is admitted:
@@ -43,24 +43,24 @@
     [approaches (%hypotheses-run prompt approaches check (or timeout-ms 1800000) check-brief)]
     [(or check timeout-ms) (error 'rlm-spawn "check: and timeout-ms: go with approaches:")]
     [else
-     (let ([kwargs (%options (hash) 'name name 'model model 'thinking thinking 'cwd cwd)]
+     (let ([kwargs (%options (%hash) 'name name 'model model 'thinking thinking 'cwd cwd)]
            [prompt (if check-brief (better prompt cwd: cwd mode: "brief") prompt)])
        (cond
-         [root (%host-call "rlm.create_session" (hash 'prompt prompt 'kwargs kwargs))]
+         [root (%host-call "rlm.create_session" (%hash 'prompt prompt 'kwargs kwargs))]
          [(not (string? name)) (error 'rlm-spawn "name: is required and must be a string")]
          ;; The wire type stays "rlm.run": hosts of every version answer it.
-         [else (%host-call "rlm.run" (hash 'prompt prompt 'kwargs kwargs))]))]))
+         [else (%host-call "rlm.run" (%hash 'prompt prompt 'kwargs kwargs))]))]))
 
 ;; The progress note `agent-send progress:` absorbed, kept callable for one
 ;; release as a deprecated alias (`deprecated/aliases.txt`); the next release
 ;; deletes it.
 (define (rlm-progress-note message)
   (%deprecated "rlm-progress-note")
-  (%host-call "rlm.progress.note" (hash 'message message)))
+  (%host-call "rlm.progress.note" (%hash 'message message)))
 
 ;; End the turn once this cell's batch settles. Raises where the host cannot.
 (define (end-turn)
-  (%host-call "rlm.end_turn" (hash)))
+  (%host-call "rlm.end_turn" (%hash)))
 
 ;; One bounded judgment call by the session's model: it sees `question`,
 ;; `options` (2 to 16 distinct strings) and context:, and the chosen option
@@ -68,7 +68,7 @@
 ;; counts a cell's decisions under its id.
 (define/kw (rlm-decide question options context: [context #f])
   (let ([reply (%host-call "rlm.decide"
-                           (%options (hash 'question question 'options options 'cell (%cell "id"))
+                           (%options (%hash 'question question 'options options 'cell (%cell "id"))
                                      'context context))])
     (when (string? (%field reply 'row #f))
       (displayln (%field reply 'row)))
@@ -77,7 +77,7 @@
 ;; One transcript read: this session's, a family member's (`agent`), or a
 ;; past session's of this project (`session`: a search hit or its id).
 (define (%transcript who start limit role agent session)
-  (let ([request (hash 'start (%integer who "start:" start)
+  (let ([request (%hash 'start (%integer who "start:" start)
                        'limit (%integer who "limit:" limit)
                        'roles (if (string? role) (list role) role))])
     (cond
@@ -97,7 +97,7 @@
   (let ([content (%field message 'content)])
     (if (string? content)
         content
-        (string-join (map (lambda (block) (%field block 'text))
+        (text-join (map (lambda (block) (%field block 'text))
                           (filter (lambda (block) (equal? (%field block 'type #f) "text"))
                                   content))
                      "\n"))))
@@ -106,7 +106,7 @@
 ;; loaded (compacted away in a windowed session) is found by paging the
 ;; transcript's tool results, newest first, 50 at a time.
 (define (%history-tool-result tool-call-id)
-  (let ([reply (%host-call "rlm.session.tool_result" (hash 'toolCallId tool-call-id))])
+  (let ([reply (%host-call "rlm.session.tool_result" (%hash 'toolCallId tool-call-id))])
     (if (%field reply 'found)
         (%field reply 'text)
         (let older ([end (%field (%transcript "history-read" 0 0 "toolResult" #f #f) 'total)])
@@ -142,7 +142,7 @@
      (error 'history-read "search: takes only limit:; drop start:, role:, agent:, session: and tool-call:")]
     [search
      (%field (%host-call "rlm.session.search"
-                         (hash 'query search 'limit (%integer "history-read" "limit:" limit)))
+                         (%hash 'query search 'limit (%integer "history-read" "limit:" limit)))
              'hits)]
     [tool-call
      (if (or agent session)
@@ -157,7 +157,7 @@
        ;; many. A count (limit: 0) shows nothing.
        (unless (equal? limit 0)
          (%cell "transcript-read"
-                (%options (hash 'returned (length messages)
+                (%options (%hash 'returned (length messages)
                                 'first (if (null? messages) (void) (%field (car messages) 'index))
                                 'total (%field reply 'total)
                                 'roles (if (string? role) (list role) role))
@@ -180,4 +180,4 @@
 
 (define (better-evidence handle)
   (%deprecated "better-evidence")
-  (%host-call "better.evidence" (hash 'handle handle)))
+  (%host-call "better.evidence" (%hash 'handle handle)))

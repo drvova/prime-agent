@@ -65,14 +65,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
             command = f'curl -s --max-time 90 http://127.0.0.1:{self.server.server_port}/background'
             code = ('(define job (bash ' + json.dumps(command) + ' background: #t))\n'
                     '(displayln (string-append "PRINT_BASH_STARTED=" '
-                    "(value->jsexpr-string (hash 'pid (hash-ref job 'pid)))))")
+                    "(value->jsexpr-string (list (cons 'pid (cdr (assq 'pid job)))))))")
         elif count == 3:
             notice = [t for m in body.get('messages', []) if m.get('role') == 'user'
                       for t in texts(m.get('content')) if '[bash-done pid:' in t]
             if not notice:
                 self.server.errors.append('wake request lacks actual bash completion notice')
             code = ('(displayln (string-append "PRINT_BASH_FINISHED=" (value->jsexpr-string '
-                    "(hash 'completed (string-contains? (hash-ref (job-status job) 'output) \"BG_DONE\")))))")
+                    "(list (cons 'completed (text-contains? (cdr (assq 'output (job-status job))) \"BG_DONE\"))))))")
         else:
             code = None
         if count not in (1, 2, 3, 4) or (code and name is None):

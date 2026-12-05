@@ -11,7 +11,7 @@ occurrence of a string. `old-str` must appear exactly once in the file.
 Call it from the kernel:
 
 ```scheme
-(fs-edit "pkg/file.py" (hash 'old old 'new new))
+(fs-edit "pkg/file.py" (list (cons 'old old) (cons 'new new)))
 ```
 
 Use exact old and new strings. Inside a Scheme string write `\"` for a double
@@ -27,7 +27,7 @@ retyped and a stale file is rejected instead of corrupted:
 ```scheme
 (define view (fs-read "pkg/file.py"))
 (displayln (cdr (assq 'text view)))
-(fs-edit "pkg/file.py" (hash 'replace 12 'text "new line") view: view)
+(fs-edit "pkg/file.py" '((replace . 12) (text . "new line")) view: view)
 ```
 
 `(api-help "fs-edit")` prints the reference of both.

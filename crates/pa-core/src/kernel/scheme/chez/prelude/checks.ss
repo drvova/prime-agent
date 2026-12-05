@@ -63,7 +63,7 @@
                         "or keep the data in a file"))])))
 
 ;; The kernel's size guard for one exact number: a builtin that can build an exact number far
-;; larger than its arguments (`expt`, `arithmetic-shift`, and `string->number` and `read` on an
+;; larger than its arguments (`expt`, `bitwise-arithmetic-shift`, and `string->number` and `read` on an
 ;; exact exponent) refuses one over 2^24 bits (2 MiB) before Chez builds it. Chez cannot refuse
 ;; an allocation: running out of memory ends the process and every session in it. The bound is
 ;; also one of time: Chez builds such a number in steps a cell cannot be stopped in, about
@@ -244,10 +244,9 @@
 ;; ---------------------------------------------------------------------------------------------
 ;; Every whitelisted procedure that allocates by a count, a size hint, an exponent, a shift, or
 ;; a length or exponent in text it reads is guarded, in the kernel's environment, which the
-;; cells' environment is copied from: one a cell reaches today is guarded where the prelude
-;; defines it (`make-vector`, `make-string`, `make-bytes`, `expt`, `arithmetic-shift`,
-;; `string->number`, `read`), and the rest are bound here under their own names to their
-;; guarded versions, so opening one to cells needs no new guard:
+;; cells' environment is copied from: the prelude defines `make-vector`, `make-string`,
+;; `make-bytevector`, `expt`, `string->number` and `read` behind their guards, and the rest are
+;; bound here under their own names to their guarded versions:
 ;;
 ;;   make-list, iota                               the count (`%guard-count`)
 ;;   make-eq-hashtable, make-eqv-hashtable,        the size hint (`%guard-count`)

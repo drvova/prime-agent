@@ -16,7 +16,7 @@
 ;; uncommitted changes (staged, unstaged, untracked) are copied into it.
 (define/kw (worktree-create name base: [base "HEAD"] carry-changes: [carry-changes #t])
   (%worktree "worktree-create"
-             (hash 'name name 'base base 'carry_changes (if carry-changes #t #f))))
+             (%hash 'name name 'base base 'carry_changes (if carry-changes #t #f))))
 
 ;; Bring the worktree's changes home: {status, files, conflicts, branch, ok}
 ;; (branch is #f unless the changes went to one).
@@ -29,7 +29,7 @@
 ;; "conflicts", "empty" (nothing changed), or "branch".
 (define/kw (worktree-merge target strategy: [strategy "patch"] dry-run: [dry-run #f])
   (%worktree "worktree-merge"
-             (hash 'target target 'strategy strategy 'dry_run (if dry-run #t #f))))
+             (%hash 'target target 'strategy strategy 'dry_run (if dry-run #t #f))))
 
 ;; Deprecated aliases (`deprecated/aliases.txt`): each prints its notice once
 ;; and sends what it always sent. `(job-list kind: "worktree")` lists this
@@ -37,12 +37,12 @@
 ;; and `(job-cancel worktree force:)` deletes one.
 (define (worktree-list)
   (%deprecated "worktree-list")
-  (%worktree "worktree-list" (hash)))
+  (%worktree "worktree-list" (%hash)))
 
 (define/kw (worktree-remove target force: [force #f])
   (%deprecated "worktree-remove")
-  (%worktree "worktree-remove" (hash 'target target 'force (if force #t #f))))
+  (%worktree "worktree-remove" (%hash 'target target 'force (if force #t #f))))
 
 (define (worktree-diff target)
   (%deprecated "worktree-diff")
-  (%worktree "worktree-diff" (hash 'target target)))
+  (%worktree "worktree-diff" (%hash 'target target)))

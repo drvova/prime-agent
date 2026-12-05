@@ -121,14 +121,14 @@ fn start(dir: &Path) -> Pane {
         json!({ "engine": "faux", "responses": [
             cell(&format!(
                 r#"(todo (list {plan}))
-(todo (list (hash 'id "1" 'status "done") (hash 'id "2" 'status "in_progress")) merge: #t)
+(todo (list '((id . "1") (status . "done")) '((id . "2") (status . "in_progress"))) merge: #t)
 (define r (ask "Which database should the cache use?" (list "sqlite" "postgres")))
 (fs-write (string-append (session-info "cwd") "/answer.txt") (string-append (cdr (assq 'status r)) ":" (cdr (assq 'answer r))))"#,
                 plan = plan.map(|item| format!("{item:?}")).join(" "),
             )),
             { "text": "asked" },
             cell(
-                r#"(todo (map (lambda (item) (hash 'text (cdr (assq 'text item)) 'status "done"))
+                r#"(todo (map (lambda (item) (list (cons 'text (cdr (assq 'text item))) (cons 'status "done")))
                (cdr (assq 'items (todo)))))
 (define checks (ask "Which checks?" (list "fmt" "clippy") multi: #t))
 (fs-write (string-append (session-info "cwd") "/checks.txt") (string-append (cdr (assq 'status checks)) ":" (string-join (cdr (assq 'answer checks)) ",")))"#,

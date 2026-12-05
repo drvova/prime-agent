@@ -100,7 +100,7 @@ fn the_elevated_helper_runs_captures_reuses_and_cancels() {
 (define job (bash "ping -n 600 127.0.0.1 > /dev/null & echo pid=$!; wait" elevated: #t background: #t))
 (define (started tries)
   (let ([out (cdr (assq 'output (job-status job)))])
-    (if (or (string-contains? out "\n") (= tries 0))
+    (if (or (text-contains? out "\n") (= tries 0))
         out
         (begin (job-wait job 1) (started (- tries 1))))))
 (define pid (trim (last (split-many (started 120) "pid="))))

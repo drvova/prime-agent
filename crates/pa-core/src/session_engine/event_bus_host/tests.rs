@@ -59,11 +59,11 @@ async fn each_event_function_sends_its_typed_request() {
     let printed = run(
         handlers,
         &[
-            r#"(event-define "deploy.finished" (hash 'type "object") description: "a deploy ended")"#,
-            r#"(event-publish "deploy.finished" (hash 'env "prod"))"#,
-            r#"(event-define "deploy.finished" kind: "subscription" prompt: "check it" filter: (hash 'env "prod") delivery-mode: "steer" label: "prod")"#,
+            r#"(event-define "deploy.finished" '((type . "object")) description: "a deploy ended")"#,
+            r#"(event-publish "deploy.finished" '((env . "prod")))"#,
+            r#"(event-define "deploy.finished" kind: "subscription" prompt: "check it" filter: '((env . "prod")) delivery-mode: "steer" label: "prod")"#,
             r#"(event-define "deploy.finished" kind: "subscription" prompt: "any")"#,
-            r#"(event-define (hash 'id "sub-1") kind: "subscription" remove: #t)"#,
+            r#"(event-define '((id . "sub-1")) kind: "subscription" remove: #t)"#,
             r#"(event-define "deploy.finished" remove: #t)"#,
             r"(event-list)",
             r#"(event-define "deploy.finished" prompt: "again" remove: #t)"#,
