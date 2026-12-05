@@ -886,9 +886,8 @@ fn print_inline_rename_rejects_sibling_collisions_and_preserves_routing() {
 (check (and (cdr (assq 'settled settled)) (equal? (cdr (assq 'answer_text settled)) "beta checked"))
        "beta did not settle with its answer")
 (define refusal
-  (with-handler (lambda (e) (to-string e))
-                (begin (session-info "name" "alpha" session-id: beta) "accepted a duplicate sibling name")))
-(check (string-contains? refusal "unavailable") refusal)
+  (guard (e [#t (to-string e)]) (begin (session-info "name" "alpha" session-id: beta) "accepted a duplicate sibling name")))
+(check (text-contains? refusal "unavailable") refusal)
 (define (named row) (string-append (cdr (assq 'rlm_child_id row)) "=" (cdr (assq 'session_name row))))
 (check (equal? (sort string<? (map named (job-list kind: "agents" children: #t)))
                (sort string<?
@@ -908,9 +907,8 @@ fn print_inline_rename_rejects_sibling_collisions_and_preserves_routing() {
 "#;
     let child_cell = r#"
 (define refusal
-  (with-handler (lambda (e) (to-string e))
-                (begin (session-info "name" "alpha") "accepted a duplicate sibling name")))
-(unless (string-contains? refusal "unavailable") (error refusal))
+  (guard (e [#t (to-string e)]) (begin (session-info "name" "alpha") "accepted a duplicate sibling name")))
+(unless (text-contains? refusal "unavailable") (error refusal))
 (displayln "SELF RENAME REJECTED")
 "#;
     let script = serde_json::json!({
@@ -964,9 +962,8 @@ fn print_inline_delete_cancels_an_executing_child_and_removes_it() {
 (unless (equal? (cdr (assq 'status deleted)) "cancelled") (error (to-string deleted)))
 (unless (null? (job-list kind: "agents" children: #t)) (error "the deleted child is still listed"))
 (define refusal
-  (with-handler (lambda (e) (to-string e))
-                (begin (job-status (list child)) "the deleted child remained collectable")))
-(unless (string-contains? refusal "No direct RLM child matches") (error refusal))
+  (guard (e [#t (to-string e)]) (begin (job-status (list child)) "the deleted child remained collectable")))
+(unless (text-contains? refusal "No direct RLM child matches") (error refusal))
 (bash "touch cancel-verified")
 "#;
     // A program started by its path, so `$!` is its pid (a bare `sleep` is the shell's own).

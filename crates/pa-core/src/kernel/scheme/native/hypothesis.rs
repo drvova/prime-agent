@@ -657,7 +657,7 @@ mod tests {
                           (cdr (assq 'rows table)))
                      (if (cdr (assq 'winner table)) (cdr (assq 'approach (cdr (assq 'winner table)))) #f)
                      (length (job-list kind: \"worktree\"))
-                     (length (split-many (cdr (assq 'text table)) \"\\n\"))))"
+                     (length (text-split (cdr (assq 'text table)) \"\\n\"))))"
         )
     }
 

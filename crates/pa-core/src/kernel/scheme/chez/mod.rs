@@ -13,14 +13,14 @@
 //! environment holds the names `whitelist.txt` lists and nothing else; the
 //! prelude (and the kernel's plumbing) is evaluated there, and a cell runs
 //! in a second environment made from it, the cells' environment: the
-//! dialect's builtins, pinned in `open_globals.txt`, and none of the
-//! prelude's reserved `%` names (`prelude/core.ss`).
+//! names `prelude/names.ss` opens to cells, pinned in `open_globals.txt`,
+//! and none of the prelude's reserved `%` names (`prelude/core.ss`).
 //!
 //! [`kernel`] builds a session's kernel on it: the kernel's primitives bound
 //! through one host function, its Scheme sources loaded through the cell
-//! protocol, and one long-lived thread per session. The compatibility
-//! runtime (the dialect's structs, hashes and Steel-only builtins, and the
-//! guards on what a call may allocate) is the prelude; the golden corpus
+//! protocol, and one long-lived thread per session. The prelude holds the
+//! cell protocol, the printer, the guards on what a call may allocate, the
+//! kernel's own maps and the deprecated dialect paths; the golden corpus
 //! (`super::golden`) records what it answers.
 
 #[cfg(test)]
@@ -42,10 +42,9 @@ use pa_chez::{
     Activation, CancelToken, CellOutcome, HostFunction, HostResult, Sandbox, StepBudget,
 };
 
-/// The compatibility prelude: Scheme files evaluated in each sandbox before
-/// its first cell, in this order. Each file says what it defines and what a
-/// later file may extend; `names.ss` reads what the files before it defined,
-/// so it stays last.
+/// The prelude: Scheme files evaluated in each sandbox before its first
+/// cell, in this order. Each file says what it defines and what a later file
+/// may extend; `names.ss`, last, names what a cell may reach.
 const PRELUDE: &[(&str, &str)] = &[
     ("core.ss", include_str!("prelude/core.ss")),
     ("print.ss", include_str!("prelude/print.ss")),
@@ -61,7 +60,6 @@ const PRELUDE: &[(&str, &str)] = &[
     ("strings.ss", include_str!("prelude/strings.ss")),
     ("vectors.ss", include_str!("prelude/vectors.ss")),
     ("ports.ss", include_str!("prelude/ports.ss")),
-    ("iterators.ss", include_str!("prelude/iterators.ss")),
     ("builtins.ss", include_str!("prelude/builtins.ss")),
     ("names.ss", include_str!("prelude/names.ss")),
 ];
@@ -160,34 +158,9 @@ impl ChezSession {
         };
         hosts.push(sleep);
         let mut sandbox = Sandbox::new(activation, &names, &hosts)?;
-        let mut declared = String::from("(%sandbox-names! '(");
-        for name in &names {
-            write_symbol(name, &mut declared);
-            declared.push(' ');
-        }
-        declared.push_str("))");
-        // Steel's platform builtins answer the constants of the platform the
-        // kernel was built for; these are the same constants. Defined before
-        // `names.ss`, which names the procedures defined before it.
-        let mut platform = String::new();
-        for (name, value) in [
-            ("current-os!", std::env::consts::OS),
-            ("path-separator", std::path::MAIN_SEPARATOR_STR),
-            ("target-arch!", std::env::consts::ARCH),
-            ("platform-dll-prefix!", std::env::consts::DLL_PREFIX),
-            ("platform-dll-extension!", std::env::consts::DLL_EXTENSION),
-        ] {
-            // A Rust string literal of these ASCII constants reads as the
-            // same Scheme string.
-            let _ = writeln!(platform, "(define ({name}) {value:?})");
-        }
-        let (builtins, names_file) = PRELUDE.split_at(PRELUDE.len() - 1);
-        let files = builtins
+        let files = PRELUDE
             .iter()
             .copied()
-            .chain([("the platform", platform.as_str())])
-            .chain(names_file.iter().copied())
-            .chain([("the sandbox's names", declared.as_str())])
             .chain(programs.iter().copied())
             .chain([("the cells' environment", "(%open-cells!)")]);
         for (file, source) in files {

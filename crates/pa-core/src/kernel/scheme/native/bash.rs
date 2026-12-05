@@ -148,7 +148,7 @@ pub(super) const SCHEME: &str = r#"
               allow-destructive: [allow-destructive (void)])
   (%bash-settled
    (%native "bash"
-            (hash-insert (%tool-options "bash" "command" legacy-options
+            (%hash-insert (%tool-options "bash" "command" legacy-options
                                    'timeout-ms timeout-ms 'wait-ms wait-ms
                                    'background background 'persistent persistent
                                    'elevated elevated

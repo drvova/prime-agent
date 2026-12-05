@@ -1,8 +1,8 @@
 //! The in-process Scheme kernel: one embedded Chez Scheme engine per
 //! session (`pa-chez`, through the front end in [`chez`]), living in this
-//! process instead of a child interpreter. Cells speak Steel's dialect,
-//! its keywords reproduced by the front end and its compatibility prelude,
-//! read by Chez's own reader behind the kernel's refusals; values print as Chez's `write` writes them and errors
+//! process instead of a child interpreter. Cells speak R6RS with a chosen
+//! set of Chez's own names (`chez/prelude/names.ss`), keywords lowered by the
+//! front end, read by Chez's own reader behind the kernel's refusals; values print as Chez's `write` writes them and errors
 //! are Chez's conditions, and the API's maps are alists with symbol keys, JSON
 //! null the symbol `null` (the golden corpus in `golden/` records what the
 //! kernel answers).
@@ -78,6 +78,10 @@ pub(crate) use native::FileReads;
 #[cfg(windows)]
 pub(crate) use native::JobObject;
 
+/// The kernel's functions for printing, text, JSON and the clock
+/// (`language.scm`), loaded before every other source of the kernel.
+const LANGUAGE: &str = include_str!("language.scm");
+
 /// The Scheme side of the host bridge, defined in every session engine after
 /// its `%host-request-json` primitive is registered.
 const HOST_BRIDGE: &str = r"
@@ -128,38 +132,38 @@ const SESSION_INFO: &str = r#"
              [(equal? name "id") %session-id]
              [(equal? name "cwd") %session-cwd]
              [(equal? name "artifact-dir") %session-artifact-dir]
-             [(equal? name "model") (%host-call "model.info" (hash))]
+             [(equal? name "model") (%host-call "model.info" (%hash))]
              ;; `let*`: the requests go in this order on every engine
              ;; (a call's arguments are evaluated in no set order on Chez).
              [(equal? name "settings")
-              (let* ([session (%host-call "settings.session" (hash))]
-                     [host (%host-call "settings.host" (hash))])
+              (let* ([session (%host-call "settings.session" (%hash))]
+                     [host (%host-call "settings.host" (%hash))])
                 (%object 'session session 'host host))]
              [(equal? name "usage")
-              (let* ([session (%host-call "usage.session" (hash))]
-                     [quotas (%host-call "usage.quotas" (hash 'refresh refresh))])
+              (let* ([session (%host-call "usage.session" (%hash))]
+                     [quotas (%host-call "usage.quotas" (%hash 'refresh refresh))])
                 (%object 'session session 'quotas quotas))]
              [(equal? name "skills-unavailable") (%json-decode (%skills-unavailable-json))]
              [(equal? name "cell") (%cell "id")]
              [(equal? name "models")
               (%field (%host-call "rlm.find_models"
-                                  (hash 'query (or query "")
+                                  (%hash 'query (or query "")
                                         'limit (%integer "session-info" "limit:" (or limit 8))))
                       'models)]
              [(and (equal? name "effort") value)
-              (%field (%host-call "model.set_effort" (hash 'level value)) 'thinkingLevel)]
-             [(equal? name "effort") (%field (%host-call "model.info" (hash)) 'thinkingLevel)]
+              (%field (%host-call "model.set_effort" (%hash 'level value)) 'thinkingLevel)]
+             [(equal? name "effort") (%field (%host-call "model.info" (%hash)) 'thinkingLevel)]
              [(and (equal? name "step-budget") value)
               (%cell "step-budget" (%integer "session-info" "the step budget" value))]
              [(equal? name "step-budget") (%cell "step-budget")]
              [(equal? name "name")
               (%field (%host-call "rlm.rename"
-                                  (%options (hash 'name value)
+                                  (%options (%hash 'name value)
                                             'session_id
                                             (and session-id
                                                  (%child-selector "session-info" session-id))))
                       'name)]
-             [(equal? name "reload") (%host-call "rlm.reload" (hash))]
+             [(equal? name "reload") (%host-call "rlm.reload" (%hash))]
              [else
               (error 'session-info (string-append "unknown section " (to-string name)
                                     "; expected one of id, cwd, artifact-dir, model, settings,"
@@ -808,6 +812,9 @@ fn build(engine: &mut dyn engine::KernelEngine, inputs: BuildInputs) -> anyhow::
     // raises with it.
     native::define_raise(engine, "%raise");
     engine
+        .load(LANGUAGE)
+        .map_err(|error| anyhow!("the kernel's language functions failed to load: {error}"))?;
+    engine
         .load(HOST_BRIDGE)
         .map_err(|error| anyhow!("the Scheme host bridge failed to load: {error}"))?;
     deprecated::register(engine)?;
@@ -833,6 +840,9 @@ fn build(engine: &mut dyn engine::KernelEngine, inputs: BuildInputs) -> anyhow::
     engine
         .load(logic::KANREN)
         .map_err(|error| anyhow!("miniKanren failed to load: {error}"))?;
+    engine
+        .load(deprecated::DIALECT)
+        .map_err(|error| anyhow!("the dialect's deprecated names failed to load: {error}"))?;
     skills.start(engine);
     engine
         .load(SESSION_INFO)
@@ -1053,16 +1063,13 @@ mod tests {
             .unwrap();
         let echoed = kernel
             .execute(
-                "(cdr (assq 'text (%host-request \"echo-upper\" (hash 'text \"quiet\"))))",
+                "(cdr (assq 'text (%host-request \"echo-upper\" '((text . \"quiet\")))))",
                 options(None, None),
             )
             .await
             .unwrap();
         let refused = kernel
-            .execute(
-                "(%host-request \"always-fails\" (hash))",
-                options(None, None),
-            )
+            .execute("(%host-request \"always-fails\" '())", options(None, None))
             .await
             .unwrap();
         assert_eq!(

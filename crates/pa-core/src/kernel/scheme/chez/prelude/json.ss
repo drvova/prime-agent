@@ -55,7 +55,6 @@
     [(%hash? value)
      (fold-right (lambda (entry acc) (cons (%hentry-key entry) (cons (%hentry-value entry) acc)))
                  '() (%hash-entries value))]
-    [(%hashset? value) (map %hentry-key (%hash-entries (%hashset-map value)))]
     [else #f]))
 
 (define (%json-nests-deeper? value levels)
@@ -68,7 +67,7 @@
 (define (%json-holds-non-finite? value)
   (cond
     [(flonum? value) (or (nan? value) (infinite? value))]
-    [(or (list? value) (vector? value) (%hash? value) (%hashset? value))
+    [(or (list? value) (vector? value) (%hash? value))
      (exists %json-holds-non-finite? (%json-container-items value))]
     [else #f]))
 
@@ -210,7 +209,7 @@
     [(symbol? value) (%json-write-string (symbol->string value) port)]
     [(%void? value) (put-string port "null")]
     [(%json-object? value) (%json-write-object value 'first port)]
-    [(or (list? value) (vector? value) (%hashset? value))
+    [(or (list? value) (vector? value))
      (put-char port #\[)
      (let loop ([items (%json-container-items value)] [first #t])
        (unless (null? items)
@@ -222,19 +221,12 @@
      (%json-write-object
        (map (lambda (entry) (cons (%hentry-key entry) (%hentry-value entry))) (%hash-entries value))
        'last port)]
-    [(and (procedure? value)
-          (let ([name (hashtable-ref %procedure-names value #f)])
-            (and name
-                 (or (string=? name "#<function>")
-                     (and (> (string-length name) 11)
-                          (string=? (substring name 0 11) "#<function:"))))))
-     (%json-not-serializable value)]
     [else (%json-not-serializable value)]))
 
 (define (%json-written value)
   (call-with-string-output-port (lambda (port) (%json-write value port))))
 
-(define (value->jsexpr-string value)
+(define (%json-encode value)
   (%json-gate value)
   (%json-written value))
 
@@ -328,11 +320,6 @@
 (define (%json-utf8-length c)
   (let ([n (char->integer c)])
     (cond [(< n #x80) 1] [(< n #x800) 2] [(< n #x10000) 3] [else 4])))
-
-(define (string->jsexpr text)
-  (unless (string? text)
-    (%raise-type 'string->jsexpr "~s is not a string" text))
-  (%json-read text 'hash))
 
 ;; `text` as the kernel API's data: objects as alists, null as the symbol `null`.
 (define (%json-decode text) (%json-read text 'alist))

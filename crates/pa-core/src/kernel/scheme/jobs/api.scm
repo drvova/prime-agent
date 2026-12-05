@@ -42,10 +42,10 @@
     [(list? handle) "child"]
     [(integer? handle) "rz"]
     [(string? handle)
-     (let ([id (trim handle)])
+     (let ([id (text-trim handle)])
        (cond
          [(member id (map (lambda (row) (%field row 'cell)) (%cell "list"))) "cell"]
-         [(member id (map (lambda (row) (%field row 'job)) (%native "bash-jobs" (hash)))) "bash"]
+         [(member id (map (lambda (row) (%field row 'job)) (%native "bash-jobs" (%hash)))) "bash"]
          [else "child"]))]
     [else
      (error who (string-append "a job is a cell id, a bash job, a child (its name, id, handle"
@@ -55,7 +55,7 @@
 ;; The id a cell or worktree handle names.
 (define (%job-id who handle key)
   (cond
-    [(string? handle) (trim handle)]
+    [(string? handle) (text-trim handle)]
     [(and (%object? handle) (string? (%field handle key #f))) (%field handle key)]
     [else (error who (string-append "expected an id or a row with a '" (symbol->string key)))]))
 
@@ -80,7 +80,7 @@
             (%native-raise
              (let ([reason (cdr refusal)]
                    [prefix (string-append operation ": ")])
-               (if (starts-with? reason prefix)
+               (if (%starts-with? reason prefix)
                    (string-append who ": " (substring reason (string-length prefix) (string-length reason)))
                    reason))))]
       [else (%bash-settled (cdr (assq 'value reply)))])))
@@ -93,7 +93,7 @@
       [(assq 'error reply)
        => (lambda (refusal)
             (let ([reason (cdr refusal)])
-              (if (starts-with? reason prefix)
+              (if (%starts-with? reason prefix)
                   (error who (substring reason (string-length prefix) (string-length reason)))
                   (%raise-text reason))))]
       [else (%exact-integers (cdr (assq 'value reply)))])))
@@ -108,7 +108,7 @@
 (define (%job-children who handle timeout-ms)
   (let* ([many (and (list? handle) (not (%object? handle)))]
          [rows (%field (%host-call "rlm.collect"
-                                   (hash 'targets (map (lambda (target) (%child-selector who target))
+                                   (%hash 'targets (map (lambda (target) (%child-selector who target))
                                                        (if many handle (list handle)))
                                          'timeout_ms timeout-ms))
                        'results)])
@@ -129,18 +129,18 @@
       [(equal? kind "cell") (%cell "status" (%job-id "job-status" handle 'cell))]
       [(equal? kind "bash")
        (%job-bash "job-status" "bash-output"
-                  (%options (hash 'job (%bash-job "job-status" handle)) 'lines tail))]
+                  (%options (%hash 'job (%bash-job "job-status" handle)) 'lines tail))]
       [(equal? kind "child") (%job-children "job-status" handle 0)]
       [(equal? kind "rz")
        (let ([id (%rz-id handle)])
-         (%job-row "job-status" (%rz "job-status" "sessions" (hash)) 'session id
+         (%job-row "job-status" (%rz "job-status" "sessions" (%hash)) 'session id
                    (string-append "no rizin session " (to-string id) " in this kernel")))]
       [(and (equal? kind "worktree") diff)
        (%job-worktree "job-status" "worktree-diff"
-                      (hash 'target (if (string? handle) (trim handle) handle)))]
+                      (%hash 'target (if (string? handle) (text-trim handle) handle)))]
       [(equal? kind "worktree")
        (let ([name (%job-id "job-status" handle 'name)])
-         (%job-row "job-status" (%job-worktree "job-status" "worktree-list" (hash)) 'name name
+         (%job-row "job-status" (%job-worktree "job-status" "worktree-list" (%hash)) 'name name
                    (string-append "no worktree named '" name "' in this session")))]
       [else (%job-none "job-status" kind)])))
 
@@ -192,18 +192,18 @@
               [what (cond [(string? label) label] [(string? check) check] [else "the condition"])]
               [timeout (let ([seconds (/ timeout-ms 1000)])
                          (if (integer? seconds) (exact seconds) (exact->inexact seconds)))]
-              [start (current-inexact-milliseconds)]
+              [start (clock)]
               [end (+ start timeout-ms)]
               [seconds (lambda ()
                          (number->string
-                          (exact (round (/ (- (current-inexact-milliseconds) start) 1000)))))])
+                          (exact (round (/ (- (clock) start) 1000)))))])
          (displayln (string-append "waiting up to " (number->string timeout) " s for " what))
          ;; The last check may start at the timeout: a command's own wait is 10 s.
          (%cell "hold" (+ timeout 15))
          (let loop ([checks 1] [said start])
            (let* ([checked (test)]
                   [met (car checked)]
-                  [now (current-inexact-milliseconds)])
+                  [now (clock)])
              (cond
                [(or met (>= now end))
                 (let ([status (if met "met" "timed_out")])
@@ -231,7 +231,7 @@
      (when (or handle seconds)
        (%raise "job-wait: kind: \"message\" takes no handle or seconds; bound it with timeout-ms:"))
      (%host-call "agent_message.wait"
-                 (%options (hash 'timeout_ms (%integer "job-wait" "timeout-ms:" timeout-ms))
+                 (%options (%hash 'timeout_ms (%integer "job-wait" "timeout-ms:" timeout-ms))
                            'sender sender
                            'sender_role sender-role))]
     [(or timeout-ms sender sender-role)
@@ -245,7 +245,7 @@
        (cond
          [(equal? kind "cell") (%cell "wait" (%job-id "job-wait" handle 'cell) bounded)]
          [(equal? kind "bash")
-          (%job-bash "job-wait" "bash-wait" (hash 'job (%bash-job "job-wait" handle) 'seconds seconds))]
+          (%job-bash "job-wait" "bash-wait" (%hash 'job (%bash-job "job-wait" handle) 'seconds seconds))]
          [(equal? kind "child")
           (%job-children "job-wait" handle (exact (round (* bounded 1000))))]
          [else (%job-none "job-wait" kind)]))]))
@@ -270,17 +270,17 @@
       [(equal? kind "cell") (%cell "cancel" (%job-id "job-cancel" handle 'cell))]
       [(equal? kind "bash")
        (%job-bash "job-cancel" "bash-kill"
-                  (%options (hash 'job (%bash-job "job-cancel" handle))
+                  (%options (%hash 'job (%bash-job "job-cancel" handle))
                             'signal signal 'grace-ms grace-ms))]
       [(equal? kind "child")
        (let ([target (%child-selector "job-cancel" handle)])
          (if delete-child
-             (%field (%host-call "rlm.delete_subagent" (hash 'target target)) 'subagent)
-             (%host-call "rlm.abort" (hash 'target target))))]
-      [(equal? kind "rz") (%rz "job-cancel" "close" (hash 'session (%rz-id handle)))]
+             (%field (%host-call "rlm.delete_subagent" (%hash 'target target)) 'subagent)
+             (%host-call "rlm.abort" (%hash 'target target))))]
+      [(equal? kind "rz") (%rz "job-cancel" "close" (%hash 'session (%rz-id handle)))]
       [(equal? kind "worktree")
        (%job-worktree "job-cancel" "worktree-remove"
-                      (hash 'target (if (string? handle) (trim handle) handle)
+                      (%hash 'target (if (string? handle) (text-trim handle) handle)
                             'force (if force #t #f)))]
       [else (%job-none "job-cancel" kind)])))
 
@@ -316,9 +316,9 @@
          (%object 'cell cell 'bash bash 'child child))]
       [(equal? kind "cell") (%cell "list")]
       [(equal? kind "bash")
-       (%job-bash "job-list" (if persistent "bash-persistent-shells" "bash-jobs") (hash))]
+       (%job-bash "job-list" (if persistent "bash-persistent-shells" "bash-jobs") (%hash))]
       [(equal? kind "child")
-       (%field (%host-call "rlm.collect" (hash 'targets '() 'timeout_ms 0)) 'results)]
-      [(equal? kind "rz") (%rz "job-list" "sessions" (hash))]
-      [(equal? kind "worktree") (%job-worktree "job-list" "worktree-list" (hash))]
+       (%field (%host-call "rlm.collect" (%hash 'targets '() 'timeout_ms 0)) 'results)]
+      [(equal? kind "rz") (%rz "job-list" "sessions" (%hash))]
+      [(equal? kind "worktree") (%job-worktree "job-list" "worktree-list" (%hash))]
       [else (%agent-roster "job-list" target children recent limit max-chars)])))

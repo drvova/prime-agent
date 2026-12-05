@@ -162,8 +162,8 @@ async fn todo_and_ask_round_trip_through_a_real_kernel_and_survive_a_reload() {
                        (displayln (list (cdr (assq 'id item)) (cdr (assq 'status item))
                                         (cdr (assq 'text item)) (cond [(assq 'note item) => cdr] [else #f]))))
                      (cdr (assq 'items todos))))
-         (define created (todo (list \"read the schema\" (hash 'text \"migrate\" 'status \"in_progress\"))))
-         (define todos (todo (hash 'id \"1\" 'status \"done\" 'note \"3 tables\") merge: #t))
+         (define created (todo (list \"read the schema\" '((text . \"migrate\") (status . \"in_progress\")))))
+         (define todos (todo '((id . \"1\") (status . \"done\") (note . \"3 tables\")) merge: #t))
          (define answer (ask \"Which database?\" (list \"sqlite\" \"postgres\") default: \"sqlite\"))
          (show todos)
          (displayln (list (cdr (assq 'status answer)) (cdr (assq 'answer answer))))",
@@ -209,10 +209,10 @@ async fn todo_and_ask_round_trip_through_a_real_kernel_and_survive_a_reload() {
                                         (cdr (assq 'text item)) (cond [(assq 'note item) => cdr] [else #f]))))
                      (cdr (assq 'items todos))))
          (show (todo))
-         (define started (current-milliseconds))
+         (define started (clock))
          (define answer (ask \"Still there?\" (list \"yes\" \"no\") default: \"yes\" timeout: 600))
          (displayln (list (cdr (assq 'status answer)) (cdr (assq 'answer answer))
-                          (< (- (current-milliseconds) started) 5000)))",
+                          (< (- (clock) started) 5000)))",
     )
     .await;
     assert_eq!(

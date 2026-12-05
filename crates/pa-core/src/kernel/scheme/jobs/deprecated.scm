@@ -20,27 +20,27 @@
 
 (define/kw (bash-wait job [seconds #f])
   (%deprecated "bash-wait")
-  (%bash-settled (%native "bash-wait" (hash 'job (%bash-job "bash-wait" job) 'seconds seconds))))
+  (%bash-settled (%native "bash-wait" (%hash 'job (%bash-job "bash-wait" job) 'seconds seconds))))
 
 (define/kw (bash-output job tail: [lines #f])
   (%deprecated "bash-output")
   (%bash-settled
    (%native "bash-output"
-            (let ([named (hash 'job (%bash-job "bash-output" job))])
-              (if lines (hash-insert named 'lines lines) named)))))
+            (let ([named (%hash 'job (%bash-job "bash-output" job))])
+              (if lines (%hash-insert named 'lines lines) named)))))
 
-(define/kw (bash-kill job [options (hash)])
+(define/kw (bash-kill job [options (%hash)])
   (%deprecated "bash-kill")
   (%native "bash-kill" (%field-set options 'job (%bash-job "bash-kill" job))))
 
 (define/kw (bash-jobs persistent: [persistent #f])
   (%deprecated "bash-jobs")
-  (%native (if persistent "bash-persistent-shells" "bash-jobs") (hash)))
+  (%native (if persistent "bash-persistent-shells" "bash-jobs") (%hash)))
 
 (define/kw (rlm-collect [targets '()] timeout-ms: [timeout-ms 0])
   (%deprecated "rlm-collect")
   (%field (%host-call "rlm.collect"
-                      (hash 'targets (map (lambda (target) (%child-selector "rlm-collect" target))
+                      (%hash 'targets (map (lambda (target) (%child-selector "rlm-collect" target))
                                           (if (and (list? targets) (not (%object? targets)))
                                               targets
                                               (list targets)))
@@ -49,12 +49,12 @@
 
 (define (rlm-delete target)
   (%deprecated "rlm-delete")
-  (%field (%host-call "rlm.delete_subagent" (hash 'target (%child-selector "rlm-delete" target)))
+  (%field (%host-call "rlm.delete_subagent" (%hash 'target (%child-selector "rlm-delete" target)))
           'subagent))
 
 (define (rlm-abort target)
   (%deprecated "rlm-abort")
-  (%host-call "rlm.abort" (hash 'target (%child-selector "rlm-abort" target))))
+  (%host-call "rlm.abort" (%hash 'target (%child-selector "rlm-abort" target))))
 
 (define/kw (event-wait timeout-ms: [timeout-ms #f] sender: [sender #f] sender-role: [sender-role #f])
   (%deprecated "event-wait")

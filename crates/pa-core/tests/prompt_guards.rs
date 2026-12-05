@@ -329,9 +329,22 @@ static DEPRECATED_ALIASES: LazyLock<BTreeMap<String, String>> = LazyLock::new(||
         .collect()
 });
 
+/// The names of the cells' environment (`src/kernel/scheme/chez/open_globals.txt`): R6RS's and
+/// the chosen Chez names, which a dialect alias's replacement may open with.
+static CELL_NAMES: LazyLock<BTreeSet<String>> = LazyLock::new(|| {
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("src/kernel/scheme/chez/open_globals.txt");
+    std::fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("read {}: {error}", path.display()))
+        .lines()
+        .map(str::to_string)
+        .collect()
+});
+
 /// Every deprecated alias is a kernel function whose body announces itself by its own name, its
-/// replacement opens with a function the reference documents, and neither the reference nor a
-/// static prompt layer names it; every announcement in the sources names a listed alias.
+/// replacement opens with a function the reference documents or a name of the cells'
+/// environment, and neither the reference nor a static prompt layer names it; every
+/// announcement in the sources names a listed alias.
 #[test]
 fn deprecated_aliases_are_defined_announced_and_left_out_of_the_prompt() {
     let functions = kernel_functions();
@@ -339,6 +352,7 @@ fn deprecated_aliases_are_defined_announced_and_left_out_of_the_prompt() {
         .iter()
         .flat_map(|(_, doc)| documented_calls(doc))
         .map(|call| call.split(' ').next().unwrap_or(call))
+        .chain(CELL_NAMES.iter().map(String::as_str))
         .collect();
     let announced: BTreeSet<String> = KERNEL_SOURCES
         .iter()
@@ -369,7 +383,7 @@ fn deprecated_aliases_are_defined_announced_and_left_out_of_the_prompt() {
         }
         if !documented.contains(replacement) {
             faults.push(format!(
-                "{old}: its replacement {replacement} is not documented"
+                "{old}: its replacement {replacement} is neither documented nor a cell's name"
             ));
         }
         for (name, text) in API_DOCS.iter().copied().chain([
@@ -377,10 +391,14 @@ fn deprecated_aliases_are_defined_announced_and_left_out_of_the_prompt() {
             ("usage", USAGE_LAYER),
             ("opinionated", OPINIONATED_LAYER),
         ]) {
-            if text.contains(&format!("`{old}"))
-                || text.contains(&format!("({old} "))
-                || text.contains(&format!("({old})"))
-            {
+            // In code: a span that is the name, or that calls it. (Several of the dialect's
+            // names are English words a parenthesis may hold.)
+            let named = text.split('`').skip(1).step_by(2).any(|span| {
+                span == old
+                    || span.contains(&format!("({old} "))
+                    || span.contains(&format!("({old})"))
+            });
+            if named {
                 faults.push(format!("{old}: named by {name}"));
             }
         }

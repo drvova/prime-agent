@@ -8,8 +8,8 @@
 (define/kw (compact [instructions #f] status: [status #f])
   (cond
     [(and status instructions) (error 'compact "status: takes no instructions")]
-    [status (%host-call "compact.status" (hash))]
-    [else (%host-call "compact.run" (%options (hash) 'instructions instructions))]))
+    [status (%host-call "compact.status" (%hash))]
+    [else (%host-call "compact.run" (%options (%hash) 'instructions instructions))]))
 
 ;; Edit what the model re-reads: drop: the `eval` results it names (a
 ;; handle, from a result's `[result <handle>]` line, or a list of them)
@@ -20,11 +20,11 @@
 (define/kw (context-edit drop: [drop #f] restore: [restore #f] note: [note #f] at: [at #f] status: [status #f])
   (cond
     [(and status (or drop restore note at)) (error 'context-edit "status: takes no other option")]
-    [status (%host-call "context_edit.status" (hash))]
+    [status (%host-call "context_edit.status" (%hash))]
     [(and at (not note)) (error 'context-edit "at: names where a note: goes")]
     [else
      (%host-call "context_edit.apply"
-                 (%options (hash)
+                 (%options (%hash)
                            'drop (if (string? drop) (list drop) drop)
                            'restore (if (string? restore) (list restore) restore)
                            'note note
@@ -40,7 +40,7 @@
   (cond
     [(and status (or instructions global plan-only))
      (error 'refine "status: takes no instructions, global: or plan-only:")]
-    [status (%host-call "refine.status" (hash))]
+    [status (%host-call "refine.status" (%hash))]
     [(and plan-only global) (error 'refine "plan-only: stores nothing, so it takes no global:")]
     [plan-only
      (unless (string? instructions)
@@ -48,7 +48,7 @@
      (list (string-append "Diagnose the repeated failure or opportunity: " instructions)
            "Update the smallest useful prompt note, memory item, skill, or subagent spec."
            "Run the next action with the changed harness state, then record the outcome.")]
-    [else (%host-call "refine.run" (%options (hash) 'instructions instructions 'global global))]))
+    [else (%host-call "refine.run" (%options (%hash) 'instructions instructions 'global global))]))
 
 ;; The thread goal. Without arguments: {goal, remaining_tokens,
 ;; completion_budget_report}. With `objective`: start a new active goal and
@@ -66,17 +66,17 @@
   (cond
     [(and complete (or objective token-budget check verify max-cost-usd))
      (error 'goal "complete: takes no objective, token-budget:, check:, verify: or max-cost-usd:")]
-    [complete (%host-call "goal.complete" (hash))]
+    [complete (%host-call "goal.complete" (%hash))]
     [objective
      (%host-call "goal.create"
-                 (%options (hash 'objective objective)
+                 (%options (%hash 'objective objective)
                            'token_budget (and token-budget (%integer "goal" "token-budget:" token-budget))
                            'check check
                            'verify verify
                            'max_cost_usd max-cost-usd))]
     [(or token-budget check verify max-cost-usd)
      (error 'goal "token-budget:, check:, verify: and max-cost-usd: start a goal, so they need its objective")]
-    [else (%host-call "goal.get" (hash))]))
+    [else (%host-call "goal.get" (%hash))]))
 
 ;; One paged-out output read, or an error saying why the handle has no
 ;; stored text.
@@ -116,17 +116,17 @@
     [grep
      (%ctx-read "output-read"
                 "ctx.grep"
-                (hash 'handle handle
+                (%hash 'handle handle
                       'pattern grep
                       'context (%integer "output-read" "context:" (or context 2))
                       'max_matches (%integer "output-read" "max-matches:" (or max-matches 50))))]
-    [info (%host-call "ctx.info" (hash 'handle handle))]
+    [info (%host-call "ctx.info" (%hash 'handle handle))]
     [tail
-     (%ctx-read "output-read" "ctx.tail" (hash 'handle handle 'n (%integer "output-read" "tail:" tail)))]
+     (%ctx-read "output-read" "ctx.tail" (%hash 'handle handle 'n (%integer "output-read" "tail:" tail)))]
     [else
      (%ctx-read "output-read"
                 "ctx.page"
-                (hash 'handle handle
+                (%hash 'handle handle
                       'start (%integer "output-read" "start:" (or start 0))
                       'lines (%integer "output-read" "lines:" (or lines 200))))]))
 
@@ -141,12 +141,12 @@
     [(and restore (or listing label)) (error 'checkpoint "restore: takes no label or list:")]
     [(and listing label) (error 'checkpoint "list: takes no label")]
     [restore
-     (let ([reply (%host-call "checkpoint.restore" (hash 'id restore 'question_id (%fresh-id)))])
+     (let ([reply (%host-call "checkpoint.restore" (%hash 'id restore 'question_id (%fresh-id)))])
        (if (equal? (%field reply 'status) "disabled")
            (%raise (%field reply 'message))
            reply))]
-    [listing (%field (%host-call "checkpoint.list" (hash)) 'checkpoints)]
-    [else (%field (%host-call "checkpoint.create" (hash 'label (or label ""))) 'checkpoint)]))
+    [listing (%field (%host-call "checkpoint.list" (%hash)) 'checkpoints)]
+    [else (%field (%host-call "checkpoint.create" (%hash 'label (or label ""))) 'checkpoint)]))
 
 ;; The functions `output-read grep:` and `checkpoint` absorbed, kept
 ;; callable for one release as deprecated aliases (`deprecated/aliases.txt`);

@@ -63,7 +63,7 @@ async fn every_documented_function_is_defined_in_a_session_kernel() {
     for call in API_DOCS.iter().flat_map(|(_, doc)| documented_calls(doc)) {
         let name = call.split(' ').next().unwrap_or(call);
         let result = kernel
-            .execute(&format!("(function? {name})"), NO_OPTIONS)
+            .execute(&format!("(procedure? {name})"), NO_OPTIONS)
             .await
             .unwrap();
         if result.result.as_deref() != Some("#t") {

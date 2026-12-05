@@ -16,7 +16,7 @@
 (define (%harness-refinement who id trigger changes evidence outcome global)
   (%harness who
             "record-refinement"
-            (%options (hash 'trigger trigger
+            (%options (%hash 'trigger trigger
                             'changes changes
                             'evidence (or evidence "")
                             'outcome (or outcome "")
@@ -59,7 +59,7 @@
     [else
      (%harness "harness-put"
                "write"
-               (%options (hash 'kind kind 'id name 'content content 'global (if global #t #f))
+               (%options (%hash 'kind kind 'id name 'content content 'global (if global #t #f))
                          'title title
                          'path path
                          'reference reference
@@ -68,7 +68,7 @@
 
 ;; Delete the entry `name` of `kind`; whether it existed.
 (define/kw (harness-delete kind name global: [global #f])
-  (%harness "harness-delete" "delete" (hash 'kind kind 'id name 'global (if global #t #f))))
+  (%harness "harness-delete" "delete" (%hash 'kind kind 'id name 'global (if global #t #f))))
 
 ;; Read one store. With `query`, entries ranked by how well they match its
 ;; words (title, content, path, and id; rare words count more), best first,
@@ -99,17 +99,17 @@
          (error 'harness-query "view: \"search\" needs a query"))
        (%harness "harness-query"
                  "search"
-                 (%options (hash 'query query
+                 (%options (%hash 'query query
                                  'limit (%integer "harness-query" "limit:" (or limit 10))
                                  'global global)
                            'kind kind))]
       [(equal? view "overview")
        (%harness "harness-query"
                  "overview"
-                 (hash 'max_entries_per_kind (%integer "harness-query" "limit:" (or limit 20))
+                 (%hash 'max_entries_per_kind (%integer "harness-query" "limit:" (or limit 20))
                        'global global))]
       [(equal? view "state")
-       (%harness "harness-query" "state" (%options (hash 'global global) 'state_dir state-dir))]
+       (%harness "harness-query" "state" (%options (%hash 'global global) 'state_dir state-dir))]
       [(equal? view "reuse") (%reuse-report)]
       [else
        (error 'harness-query (string-append "unknown view: " (to-string view)

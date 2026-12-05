@@ -40,7 +40,7 @@
 //!   `'total-lines`, `'bytes`, `'check`, `'text`.
 //! - An `fs-edit` or `fs-write` that changed a text file shows the change
 //!   on the cell's card.
-//! - `(fs-edit path (hash 'old old-str 'new new-str))` replaces one unique
+//! - `(fs-edit path (list (cons 'old old-str) (cons 'new new-str)))` replaces one unique
 //!   occurrence of a string instead, found exactly or, failing that, by the
 //!   first normalization that finds it (`edit_replace`): `'path`,
 //!   `'start-line`, `'matched-by`, `'check`, `'text`.
@@ -73,20 +73,20 @@ use seen_lines::{Change, SeenLines, Stamp};
 pub(super) const TOOLS: &str = r#"
 (define/kw (fs-symbol name [legacy-options #f] max-references: [max-references (void)])
   (%native "fs-symbol"
-           (hash-insert (%tool-options "fs-symbol" "name" legacy-options
+           (%hash-insert (%tool-options "fs-symbol" "name" legacy-options
                                   'max-references max-references)
                         'name name)))
 ;; `edits` is the patch, data rather than options: it stays a hash or a list.
 (define/kw (fs-edit path edits [legacy-options #f]
                  view: [view (void)] on-stale: [on-stale (void)] force: [force (void)])
   (%native "fs-edit"
-           (hash-insert (hash-insert (%tool-options "fs-edit" "path edits" legacy-options
+           (%hash-insert (%hash-insert (%tool-options "fs-edit" "path edits" legacy-options
                                                'view view 'on-stale on-stale 'force force)
                                      'path path)
                         'edits edits)))
 (define/kw (fs-write path text force: [force (void)])
   (%native "fs-write"
-           (hash-insert (hash-insert (%tool-options "fs-write" "path text" #f 'force force)
+           (%hash-insert (%hash-insert (%tool-options "fs-write" "path text" #f 'force force)
                                      'path path)
                         'text text)))
 "#;
@@ -446,7 +446,7 @@ impl Files {
         }
     }
 
-    /// `(fs-edit path (hash 'old old-str 'new new-str))`: replace one unique
+    /// `(fs-edit path (list (cons 'old old-str) (cons 'new new-str)))`: replace one unique
     /// occurrence of `old-str`, found exactly or by the first normalization
     /// that finds it.
     fn replace(&self, cell: &AbortSignal, options: &Value) -> anyhow::Result<Value> {
@@ -658,7 +658,7 @@ impl Files {
             let number = index + 1;
             let fields = edit.as_object().ok_or_else(|| {
                 anyhow!(
-                    "edit {number} must be a hash like (hash 'replace \"12:abc\" 'text \"...\")"
+                    "edit {number} must be an alist like '((replace . \"12:abc\") (text . \"...\"))"
                 )
             })?;
             let named: Vec<&str> = EDIT_OPERATIONS

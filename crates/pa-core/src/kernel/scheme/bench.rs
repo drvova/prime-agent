@@ -114,9 +114,9 @@ pub const TABLE_HEADER: &str = "| scenario | measure | n | p50 ms | p99 ms | max
 /// A cell that sums the squares of the first million integers.
 const NUMERIC_LOOP: &str = "(define (sum-squares i acc) (if (= i 0) acc (sum-squares (- i 1) (+ acc (* i i)))))\n(sum-squares 1000000 0)";
 
-/// A cell that fills a hash with 20,000 keys, then maps over a list of them
-/// and reads each back.
-const LIST_AND_HASH: &str = "(define (fill table i n) (if (= i n) table (fill (hash-insert table i (* i 2)) (+ i 1) n)))\n(define table (fill (hash) 0 20000))\n(apply + (map (lambda (key) (hash-ref table key)) (range 0 20000)))";
+/// A cell that fills a hashtable with 20,000 keys, then maps over a list of
+/// them and reads each back.
+const LIST_AND_HASH: &str = "(define table (make-eqv-hashtable))\n(define (fill i n) (unless (= i n) (hashtable-set! table i (* i 2)) (fill (+ i 1) n)))\n(fill 0 20000)\n(apply + (map (lambda (key) (hashtable-ref table key #f)) (iota 20000)))";
 
 /// The quiet sessions' cell: a little arithmetic.
 const QUIET: &str = "(define (count-up i n acc) (if (= i n) acc (count-up (+ i 1) n (+ acc i))))\n(count-up 0 2000 0)";

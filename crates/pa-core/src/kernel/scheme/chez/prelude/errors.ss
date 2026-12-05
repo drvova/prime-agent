@@ -146,17 +146,10 @@
         (apply %chez-error #f arguments))
       (apply %chez-error arguments)))
 
-(define (error-object? value) (condition? value))
-
-(define (error-object-message value)
+(define (%error-object-message value)
   (if (and (condition? value) (message-condition? value))
       (%condition-message-text value)
       (%raise-type 'error-object-message "~s is not a condition with a message" value)))
-
-(define (raise-error value)
-  (if (condition? value)
-      (raise value)
-      (%raise-type 'raise-error "~s is not a condition" value)))
 
 ;; The kernel's own raises (src/kernel/scheme/host_api.rs, native.rs, mcp.rs), which a session
 ;; binds to its primitives: one string, raised as `%raise-text` raises it.
@@ -169,21 +162,5 @@
 (define %raise (%kernel-raise '%raise))
 (define %native-raise (%kernel-raise '%native-raise))
 (define %mcp-raise (%kernel-raise '%mcp-raise))
-
-;; `(with-handler handler expr ...)`: the value of the exprs, or, when they raise, the
-;; handler's value for what they raised (evaluated then, as Steel's macro does).
-(define-syntax with-handler
-  (syntax-rules ()
-    [(_ handler expr ...)
-     (guard (condition [#t (handler condition)])
-       expr ...)]))
-
-(define (%string-contains? text part)
-  (let ([n (string-length text)] [m (string-length part)])
-    (let loop ([i 0])
-      (cond
-        [(> (+ i m) n) #f]
-        [(string=? (substring text i (+ i m)) part) #t]
-        [else (loop (+ i 1))]))))
 
 (define (%written value) (%print value 'write))

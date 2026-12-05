@@ -1,8 +1,7 @@
-;; ports.ss: Steel's ports over strings and bytevectors (steel-core 0.8.3 src/primitives/
-;; ports.rs, steel-core 0.8.3 src/scheme/modules/ports.scm), on Chez's in-memory ports. File
-;; ports stay closed: no builtin here opens anything but a string or a bytevector.
+;; ports.ss: ports over strings and bytevectors, on Chez's in-memory ports. File ports stay
+;; closed: nothing a cell reaches opens anything but a string or a bytevector.
 ;;
-;; A port prints as Steel names it: `#<input-port:string>`, `#<output-port:string>`, a
+;; A port prints as the kernel names it: `#<input-port:string>`, `#<output-port:string>`, a
 ;; bytevector port as `...:bytevector>`, and the cell's own output port as
 ;; `#<output-port:opaque>`. The end of file prints as `(eof)`.
 
@@ -20,9 +19,6 @@
 (define %chez-eof-object eof-object)
 (define %chez-with-output-to-string with-output-to-string)
 
-;; The bytevector output ports, each with the procedure that returns what it holds.
-(define %bytevector-outputs (make-eq-hashtable))
-(define %bytevector-inputs (make-eq-hashtable))
 (define %string-outputs (make-eq-hashtable))
 (define %chez-close-port close-port)
 (define %chez-close-input-port close-input-port)
@@ -34,8 +30,8 @@
       [(and (%chez-output-port? port)
             (or (eq? port (current-output-port)) (eq? port (current-error-port))))
        "#<output-port:opaque>"]
-      [(hashtable-contains? %bytevector-outputs port) "#<output-port:bytevector>"]
-      [(hashtable-contains? %bytevector-inputs port) "#<input-port:bytevector>"]
+      [(and (not (textual-port? port)) (%chez-output-port? port)) "#<output-port:bytevector>"]
+      [(not (textual-port? port)) "#<input-port:bytevector>"]
       [(%chez-output-port? port) "#<output-port:string>"]
       [(eq? port (current-input-port)) "#<input-port:opaque>"]
       [else "#<input-port:string>"])))
@@ -78,30 +74,6 @@
       (put-string port text)
       text)))
 
-(define open-input-bytevector
-  (lambda (b)
-    (%check-bytes "open-input-bytevector" b)
-    (let ([port (open-bytevector-input-port b)])
-      (hashtable-set! %bytevector-inputs port #t)
-      port)))
-
-(define open-output-bytevector
-  (lambda ()
-    (%chez-call-with-values open-bytevector-output-port
-      (lambda (port extract)
-        (hashtable-set! %bytevector-outputs port extract)
-        port))))
-
-(define get-output-bytevector
-  (lambda (port)
-    (%check-port "get-output-bytevector" port)
-    (let ([extract (hashtable-ref %bytevector-outputs port #f)])
-      (unless extract
-        (%raise-type 'get-output-bytevector "~s is not a bytevector output port" port))
-      (let ([bytes (extract)])
-        (put-bytevector port bytes)
-        bytes))))
-
 (define input-port? (lambda (v) (and (%chez-port? v) (%chez-input-port? v))))
 (define output-port? (lambda (v) (and (%chez-port? v) (%chez-output-port? v))))
 (define port? (lambda (v) (%chez-port? v)))
@@ -129,30 +101,6 @@
 (define (read-char . port) (%chez-read-char (%input-of "read-char" port)))
 (define (peek-char . port) (%chez-peek-char (%input-of "peek-char" port)))
 
-(define (read-line . port)
-  (get-line (%input-of "read-line" port)))
-
-;; ports.rs `read-line-from-port`: the line with its newline.
-(define read-line-from-port
-  (lambda (port)
-    (%check-port "read-line-from-port" port)
-    (let ([line (get-line port)])
-      (cond
-        [(eof-object? line) line]
-        [(eof-object? (%chez-peek-char port))
-         ;; The last line: whether it ended with a newline is not kept by get-line.
-         (string-append line "\n")]
-        [else (string-append line "\n")]))))
-
-(define (read-port-to-string . port)
-  (let ([text (get-string-all (%input-of "read-port-to-string" port))])
-    (if (eof-object? text) "" text)))
-
-(define port->string read-port-to-string)
-
-(define (write-bytevector bytes . port) (put-bytevector (%output-of "write-bytevector" port) bytes))
-(define write-bytes write-bytevector)
-
 ;; Chez's reader, behind the reader's refusals (read.ss): a port whose text holds what Chez's
 ;; reader would build past the count or size guard is refused before Chez reads from it
 ;; (`%refused-ports`), and the text the next datum is read from passes the refusal pass, which
@@ -170,30 +118,7 @@
          (%raise-type 'read "~s is not a port the kernel reads from" in)]
         [else (%chez-read in)]))))
 
-;; ports.scm `read-bytes` (`#%read-bytes`): up to `amount` bytes of the port, or the eof
-;; object when it has none; the count is guarded as Steel's (limits.rs `Check::Size`).
-(define (read-bytes amount . port)
-  (%guard-count amount)
-  (%check-int "read-bytes" amount)
-  (let ([in (%input-of "read-bytes" port)])
-    (let loop ([left amount] [bytes '()])
-      (let ([byte (if (= left 0) (eof-object) (get-u8 in))])
-        (if (eof-object? byte)
-            (if (null? bytes) byte (u8-list->bytevector (%chez-reverse bytes)))
-            (loop (- left 1) (%chez-cons byte bytes)))))))
-
-(define read-bytevector read-bytes)
-
-(define (read-u8 . port) (get-u8 (%input-of "read-u8" port)))
-(define (peek-u8 . port) (lookahead-u8 (%input-of "peek-u8" port)))
-(define read-byte read-u8)
-(define peek-byte peek-u8)
-
-(define (write-u8 byte . port) (put-u8 (%output-of "write-u8" port) byte))
-(define write-byte write-u8)
-
 (define (write-char c . port) (put-char (%output-of "write-char" port) c))
-(define (write-string text . port) (put-string (%output-of "write-string" port) text))
 (define (newline . port)
   (put-char (%raw-port 'newline port) #\newline))
 
@@ -208,14 +133,6 @@
   (case-lambda
     [(value) (put-string (current-output-port) (%print value 'write))]
     [(value port) (put-string (%raw-port 'write (list port)) (%print value 'write))]))
-
-(define simple-display (lambda (value) (display value)))
-
-(define write-line!
-  (lambda (port value)
-    (%check-port "write-line!" port)
-    (put-string port (%print value 'display))
-    (put-char port #\newline)))
 
 ;; Closing a port closes it, as Chez's does, except the session's own output ports, which
 ;; every later cell writes to (kernel.ss sets them here): those stay open.
@@ -239,27 +156,4 @@
     (parameterize ([current-output-port port]) (thunk))
     (%chez-get-output-string port)))
 
-(define (call-with-output-string proc)
-  (let ([port (open-output-string)])
-    (proc port)
-    (%chez-get-output-string port)))
-
-(define (with-input-from-string text thunk)
-  (parameterize ([current-input-port (open-input-string text)]) (thunk)))
-
-(define (call-with-input-string text proc) (proc (open-input-string text)))
-
 (define (call-with-port port proc) (proc port))
-
-;; Steel's `print` and `println` write a value as `{:?}` shows it, to the port given or the
-;; cell's.
-(define print
-  (case-lambda
-    [(value) (put-string (current-output-port) (%debug value))]
-    [(value port) (put-string (%raw-port 'print (list port)) (%debug value))]))
-
-(define println
-  (case-lambda
-    [(value) (print value) (newline)]
-    [(value port) (print value port) (newline port)]))
-(define (simple-displayln value) (display value) (newline))

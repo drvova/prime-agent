@@ -6,7 +6,7 @@ The following are mandatory rules, only to be overridden by clear user intent.
 - Agents run shell commands with `(bash ...)`: the language's own process functions (`command`, `spawn-process`) are closed in this kernel.
 - Scheme has one string syntax, so inside a command `"` is written `\"` and `\` is written `\\`. Agents prefer the shell's single quotes, and for a long or quote-heavy script they write it to a file and run the file.
 - Shell state does not persist between calls and the working directory is fixed: agents use `cd dir && ...` inside one command, or absolute paths, and set variables inline (`VAR=x cmd`).
-- Edits of existing files must be performed with `fs-edit` on anchors from an `fs-read` view, or with `(fs-edit path (hash 'old old-str 'new new-str))` and exact strings, never by rewriting the file through `bash`. A new file is written with `fs-write`, since `fs-edit` does not create files.
+- Edits of existing files must be performed with `fs-edit` on anchors from an `fs-read` view, or with `(fs-edit path (list (cons 'old old-str) (cons 'new new-str)))` and exact strings, never by rewriting the file through `bash`. A new file is written with `fs-write`, since `fs-edit` does not create files.
 - Agents read and search files with `fs-read`, `fs-grep`, `fs-find`, and `fs-symbol`: the results are data they can filter and act on without re-reading.
 - Agents `define` read and search results under names so they can revisit them later.
 - Agents must report assumptions they made and constants they changed to the user.

@@ -106,7 +106,7 @@ pub(super) const CELL_API: &str = r##"
 ;; the PDF's last, or the region is not inside its image.
 ;; A keyword: the symbol `name:` the front end reads `name:` as.
 (define (%attach-option? value)
-  (and (symbol? value) (starts-with? (symbol->string value) "#:")))
+  (and (symbol? value) (%starts-with? (symbol->string value) "#:")))
 ;; crop:, pages: and ask: are bound and also left in the rest list,
 ;; where this loop drops them from the paths and refuses any other option, or
 ;; one given twice (a contract does not check a function with a rest
@@ -133,7 +133,7 @@ pub(super) const CELL_API: &str = r##"
 (define (%attach-images paths crop pages ask)
   (when (null? paths)
     (error 'attach-image "pass at least one image path"))
-  (let* ([model (%host-request "model.info" (hash 'type "model.info"))]
+  (let* ([model (%host-request "model.info" (%hash 'type "model.info"))]
          [input (%field model 'input #f)])
     (%cell "attach-images" paths crop pages ask (and (list? input) (member "image" input) #t))))
 "##;

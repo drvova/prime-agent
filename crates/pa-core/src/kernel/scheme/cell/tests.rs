@@ -172,10 +172,10 @@ async fn a_cells_host_calls_show_on_its_result_and_end_turn_marks_it() {
         kernel.as_ref(),
         r#"(todo (list "write the tests"))
            (ask "Which store?" (list "sqlite" "postgres") default: "sqlite")
-           (agent-send "status?" to: (hash 'relationship "child" 'sessionName "worker"))
+           (agent-send "status?" to: '((relationship . "child") (sessionName . "worker")))
            (agent-send "status?" all: #t)
            (history-read limit: 1 role: "user")
-           (fs-edit "notes.txt" (hash 'old "two" 'new "three"))
+           (fs-edit "notes.txt" '((old . "two") (new . "three")))
            (bash "true")
            (cdr (assq 'endedTurn (end-turn)))"#,
     )
@@ -311,7 +311,7 @@ async fn output_reaches_the_stream_while_the_cell_runs() {
     let result = tokio::time::timeout(
         PATIENCE,
         kernel.execute(
-            r#"(display "héllo") (%host-request "stream.seen" (hash))
+            r#"(display "héllo") (%host-request "stream.seen" '())
                (display "oops" (current-error-port)) (display "done")"#,
             KernelExecuteOptions {
                 signal: None,
@@ -410,7 +410,7 @@ async fn a_cell_that_outlives_its_window_goes_on_in_the_background_and_holds_the
     let (kernel, facts) = windowed_kernel(handlers, dir.path(), 100).await;
     let long = run(
         kernel.as_ref(),
-        r#"(displayln "before") (%host-request "gate.wait" (hash)) (displayln "after") (* 6 7)"#,
+        r#"(displayln "before") (%host-request "gate.wait" '()) (displayln "after") (* 6 7)"#,
     )
     .await;
     let id = long.backgrounded_cell.clone().unwrap();
@@ -478,7 +478,7 @@ async fn cancelling_a_background_cell_stops_it_and_frees_the_engine() {
         host_handler(|_payload: HostRequestPayload| std::future::pending()),
     );
     let (kernel, facts) = windowed_kernel(handlers, dir.path(), 100).await;
-    let long = run(kernel.as_ref(), r#"(%host-request "never.answers" (hash))"#).await;
+    let long = run(kernel.as_ref(), r#"(%host-request "never.answers" '())"#).await;
     let id = long.backgrounded_cell.unwrap();
     let cancelled = run_to_its_end(kernel.as_ref(), &format!("(job-cancel \"{id}\")")).await;
     let after = run_to_its_end(kernel.as_ref(), "(+ 1 2)").await;
@@ -521,7 +521,7 @@ async fn a_background_cells_agent_message_reaches_the_late_handler() {
     let (late, mut arrived) = tokio::sync::mpsc::unbounded_channel();
     let result = kernel
         .execute(
-            r#"(%host-request "gate.wait" (hash)) (agent-send "done" to: "parent")"#,
+            r#"(%host-request "gate.wait" '()) (agent-send "done" to: "parent")"#,
             KernelExecuteOptions {
                 signal: None,
                 timeout_ms: None,
@@ -627,7 +627,7 @@ async fn a_background_cells_later_edits_are_named_by_its_completion_notice() {
     let (kernel, _facts) = windowed_kernel(handlers, dir.path(), 100).await;
     let long = run(
         kernel.as_ref(),
-        r#"(%host-request "gate.wait" (hash)) (fs-edit "words.txt" (hash 'old "beta" 'new "BETA")) (displayln "edited")"#,
+        r#"(%host-request "gate.wait" '()) (fs-edit "words.txt" '((old . "beta") (new . "BETA"))) (displayln "edited")"#,
     )
     .await;
     release.notify_one();
@@ -769,12 +769,7 @@ async fn a_stopped_cell_leaves_the_engine_whatever_it_was_waiting_in() {
     .unwrap();
     let after = run(
         kernel.as_ref(),
-        "(define (refused? thunk) (with-handler (lambda (raised) #t) (begin (thunk) #f)))
-         (list (eof-object? (read-line))
-               (time/sleep-ms 1)
-               (refused? (lambda () (channel/recv #f)))
-               (refused? (lambda () (lock-acquire! #f)))
-               (refused? (lambda () (block-on 1))))",
+        "(list (eof-object? (get-line (current-input-port))) (time/sleep-ms 1))",
     )
     .await;
     assert_eq!(
@@ -785,7 +780,7 @@ async fn a_stopped_cell_leaves_the_engine_whatever_it_was_waiting_in() {
         ),
         (
             ExecuteStatus::Aborted,
-            Some("(#t #<void> #t #t #t)".to_string()),
+            Some("(#t #<void>)".to_string()),
             None
         )
     );
@@ -826,8 +821,7 @@ async fn a_lifetime_that_ends_under_a_running_cell_stops_it_and_its_writes() {
         PATIENCE,
         kernel.execute(
             "(displayln \"spinning\")
-             (with-handler (lambda (stopped) (harness-put \"memory\" \"left\" \"behind\"))
-               (let spin () (spin)))",
+             (guard (stopped [#t (harness-put \"memory\" \"left\" \"behind\")]) (let spin () (spin)))",
             KernelExecuteOptions {
                 signal: None,
                 timeout_ms: None,
@@ -896,15 +890,15 @@ fn a_thread_left_over_from_an_ended_lifetime_cannot_change_the_workspace() {
                 PATIENCE,
                 kernel.execute(
                     "(define (refusal thunk)
-               (with-handler (lambda (refused) (to-string refused)) (thunk)))
+               (guard (refused [#t (to-string refused)]) (thunk)))
              (displayln \"ready\")
              ; The lifetime ends on another thread once this has printed: wait
              ; for it by reading, which the ended lifetime is refused too.
              (let wait ()
-               (when (with-handler (lambda (refused) #f) (fs-read \"kept.txt\") #t)
+               (when (guard (refused [#t #f]) (fs-read \"kept.txt\") #t)
                  (wait)))
              (list (refusal (lambda () (fs-write \"kept.txt\" \"overwritten\")))
-                   (refusal (lambda () (fs-edit \"kept.txt\" (hash 'old \"original\" 'new \"edited\"))))
+                   (refusal (lambda () (fs-edit \"kept.txt\" '((old . \"original\") (new . \"edited\")))))
                    (refusal (lambda () (bash \"echo ran > ran.txt\"))))",
                     KernelExecuteOptions {
                         signal: None,

@@ -212,7 +212,7 @@ pub(super) fn refusal(call: &Call<'_>) -> Option<(CallRefusal, String)> {
                 if usage.contains("[options]") {
                     let _ = write!(
                         sentence,
-                        " as keywords: its options are one hash, (hash '{} value), \
+                        " as keywords: its options are one alist, '(({} . value)), \
                          passed as [options] in {usage}",
                         option.trim_start_matches("#:")
                     );

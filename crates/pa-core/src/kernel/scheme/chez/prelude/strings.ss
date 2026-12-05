@@ -1,10 +1,11 @@
-;; strings.ss: the string, character and symbol builtins Chez does not have as Steel has them
-;; (steel-core 0.8.3 src/primitives/strings.rs, symbols.rs).
+;; strings.ss: the string procedures the prelude defines, and the text helpers the kernel's
+;; text functions (src/kernel/scheme/language.scm) are written with.
 ;;
-;; R6RS's and Chez's names are Chez's own procedures, with Chez's errors, except where Steel
-;; takes more arguments (`substring` without its end, `string->list` with bounds). A search or
-;; a split works on the text as Rust's `str` methods do (an empty pattern matches between
-;; every two characters). The Steel-only names raise as Chez's builtins do.
+;; R6RS's and Chez's names are Chez's own procedures, with Chez's errors, except where R7RS
+;; takes more arguments (`substring` without its end, `string->list` with bounds), and
+;; `make-string` and `string->number` are behind the kernel's guards. A search or a split works
+;; on the text as Rust's `str` methods do (an empty pattern matches between every two
+;; characters).
 
 (define %chez-string-ref string-ref)
 (define %chez-substring substring)
@@ -92,35 +93,8 @@
   (let ([n (string-length text)] [m (string-length suffix)])
     (and (<= m n) (string=? (%chez-substring text (- n m) n) suffix))))
 
-(define-syntax %string-function
-  (syntax-rules ()
-    [(_ name label (param ...) body ...)
-     (define name
-       (lambda (param ...)
-         (%check-string label param) ...
-         body ...))]))
-
-(%string-function trim "trim" (text) (%trim-end (%trim-start text)))
-(%string-function trim-start "trim-start" (text) (%trim-start text))
-(%string-function trim-end "trim-end" (text) (%trim-end text))
-
-(%string-function trim-start-matches "trim-start-matches" (text pattern)
-  (if (string=? pattern "")
-      text
-      (let loop ([text text])
-        (if (%starts-with? text pattern)
-            (loop (%chez-substring text (string-length pattern) (string-length text)))
-            text))))
-
-(%string-function trim-end-matches "trim-end-matches" (text pattern)
-  (if (string=? pattern "")
-      text
-      (let loop ([text text])
-        (if (%ends-with? text pattern)
-            (loop (%chez-substring text 0 (- (string-length text) (string-length pattern))))
-            text))))
-
-(%string-function split-whitespace "split-whitespace" (text)
+;; Rust's `str::split_whitespace`: the runs of characters between whitespace.
+(define (%split-whitespace text)
   (let ([n (string-length text)])
     (let loop ([i 0] [start #f] [acc '()])
       (cond
@@ -129,43 +103,6 @@
         [(%rust-whitespace? (string-ref text i))
          (loop (+ i 1) #f (if start (%chez-cons (%chez-substring text start i) acc) acc))]
         [else (loop (+ i 1) (or start i) acc)]))))
-
-(%string-function split-many "split-many" (text pattern) (%string-split text pattern))
-
-(%string-function split-once "split-once" (text pattern)
-  ;; Steel turns the `None` of no match into #t.
-  (let ([at (%string-find text pattern 0)])
-    (if (not at)
-        #t
-         (list (%chez-substring text 0 at)
-               (%chez-substring text (+ at (string-length pattern)) (string-length text))))))
-
-(%string-function starts-with? "starts-with?" (text prefix) (%starts-with? text prefix))
-(%string-function ends-with? "ends-with?" (text suffix) (%ends-with? text suffix))
-(%string-function string-contains? "string-contains?" (text part)
-  (and (%string-find text part 0) #t))
-
-(%string-function string-replace "string-replace" (text from to)
-  (%join (%string-split text from) to))
-
-(%string-function utf8-length "utf8-length" (text) (bytevector-length (%chez-string->utf8 text)))
-(define string->upper %chez-string-upcase)
-(define string->lower %chez-string-downcase)
-
-(%string-function string->int "string->int" (text)
-  (let* ([n (string-length text)]
-         [start (if (and (> n 0) (memv (string-ref text 0) '(#\+ #\-))) 1 0)]
-         [value (and (> n start)
-                     (let loop ([i start])
-                       (or (= i n) (and (char<=? #\0 (string-ref text i) #\9) (loop (+ i 1)))))
-                     (%chez-string->number (if (char=? (string-ref text 0) #\+)
-                                               (%chez-substring text 1 n)
-                                               text)))])
-    (if (%isize? value) value (%raise-type 'string->int "~s is not an integer's text" text))))
-
-(define (int->string value)
-  (%check-int 'int->string value)
-  (%chez-number->string value))
 
 ;; `(substring text start [end])`: Chez's, the end optional.
 (define substring
@@ -183,49 +120,13 @@
     [(text start end) (%check-string name text) (convert (%string-bounds name text start end))]))
 
 (define string->list (%ranged 'string->list (lambda (text) (%chez-string->list text))))
-(define string->vector
-  (%ranged 'string->vector (lambda (text) (list->vector (%chez-string->list text)))))
-(define string->bytes (%ranged 'string->bytes %chez-string->utf8))
-(define string->utf8 string->bytes)
+(define string->utf8 (%ranged 'string->utf8 %chez-string->utf8))
 
 ;; `(make-string n [fill])`: Chez's, behind the count guard, filled with `#\nul` by default.
 (define make-string
   (case-lambda
     [(n) (make-string n #\nul)]
     [(n fill) (%guard-count n) (%chez-make-string n fill)]))
-
-(define (string-push text addition)
-  (%check-string 'string-push text)
-  (cond
-    [(char? addition) (string-append text (string addition))]
-    [(string? addition) (string-append text addition)]
-    [else (%raise-type 'string-push "~s is not a string or a character" addition)]))
-
-(define string-join
-  (case-lambda
-    [(strings) (string-join strings "")]
-    [(strings separator)
-     (%check-list 'string-join strings)
-     (for-each (lambda (text) (%check-string 'string-join text)) (cons separator strings))
-     (%join strings separator)]))
-
-
-;; Characters.
-(define-syntax %char-function
-  (syntax-rules ()
-    [(_ name label (param) body ...)
-     (define name (lambda (param) (%check-char label param) body ...))]))
-
-(%char-function char-digit? "char-digit?" (c) (char<=? #\0 c #\9))
-(%char-function char->number "char->number" (c)
-  (and (char<=? #\0 c #\9) (- (char->integer c) (char->integer #\0))))
-
-(define (concat-symbols . symbols)
-  (for-each (lambda (symbol) (%not-a-symbol 'concat-symbols symbol)) symbols)
-  (%chez-string->symbol (apply string-append (%chez-map %chez-symbol->string symbols))))
-
-(define (%not-a-symbol who value)
-  (unless (symbol? value) (%not-a who value "symbol")))
 
 ;; `string->number`: Chez's, behind the size guard (checks.ss `%guard-number-text`).
 (define string->number

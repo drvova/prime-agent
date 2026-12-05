@@ -110,7 +110,7 @@ async fn a_runaway_cell_fails_alone_and_another_session_keeps_working() {
             Ok("1000000".to_string()),
         ),
         (
-            "(hash-ref (hash deep 1) deep)".to_string(),
+            "(cdr (assq deep (list (cons deep 1))))".to_string(),
             Ok("1".to_string()),
         ),
         (
@@ -133,8 +133,11 @@ async fn a_runaway_cell_fails_alone_and_another_session_keeps_working() {
             too_many.clone(),
         ),
         ("(make-vector 100000000000 0)".to_string(), too_many.clone()),
-        ("(make-bytes 100000000000 0)".to_string(), too_many.clone()),
-        ("(range 0 100000000000)".to_string(), too_many.clone()),
+        (
+            "(make-bytevector 100000000000 0)".to_string(),
+            too_many.clone(),
+        ),
+        ("(iota 100000000000)".to_string(), too_many.clone()),
         ("(expt 7 100000000000)".to_string(), too_big.clone()),
         (
             format!(
@@ -174,48 +177,32 @@ async fn an_oversized_count_or_a_number_json_cannot_take_is_its_cells_error() {
     let not_finite = Err("the value holds a number that is not fin".to_string());
     let shapes = [
         ("(make-string -1 #\\a)", negative.clone()),
-        ("(make-bytes -1 0)", negative.clone()),
         ("(make-bytevector -1 0)", negative.clone()),
-        ("(make-immutable-vector -1 0)", negative.clone()),
-        ("(range-vec -3 0)", negative.clone()),
+        ("(make-list -1 0)", negative.clone()),
+        ("(iota -3)", negative.clone()),
         ("(make-string (- (expt 2 80)) #\\a)", negative.clone()),
         ("(make-string (expt 2 80) #\\a)", too_many.clone()),
-        (
-            "(read-bytes -1 (open-input-bytevector (bytes 1 2 3)))",
-            negative.clone(),
-        ),
-        ("(vector-length (range-vec 0 20000000))", too_many.clone()),
-        (
-            "(vector-length (make-immutable-vector 20000000 0))",
-            too_many.clone(),
-        ),
-        (
-            "(bytes-length (read-bytes 20000000 (open-input-bytevector (bytes 1 2 3))))",
-            too_many.clone(),
-        ),
-        (
-            "(bytes-length (read-bytevector 20000000 (open-input-bytevector (bytes 1 2 3))))",
-            too_many.clone(),
-        ),
+        ("(length (iota 20000000))", too_many.clone()),
+        ("(vector-length (make-vector 20000000 0))", too_many.clone()),
         ("(value->jsexpr-string (/ 0. 0.))", not_finite.clone()),
         (
-            "(%host-request \"echo\" (hash 'a (list 1 (/ 1. 0.))))",
+            "(%host-request \"echo\" (list (cons 'a (list 1 (/ 1. 0.)))))",
             not_finite.clone(),
         ),
         ("(%cell \"todo\" (- (/ 1. 0.)))", not_finite.clone()),
         // A call spread over the most elements a builtin builds in one
         // call fits the cell's stack.
         (
-            "(apply + (range 16777216))",
+            "(apply + (iota 16777216))",
             Ok("140737479966720".to_string()),
         ),
         // What the same builtins are for still works: a fill value, an
         // exponent and a shift are not counts.
         (
-            "(list (make-vector 2 -1) (make-vector 1 100000000) (expt 2 -1) (arithmetic-shift 8 -1)
-                   (range-vec 1 4) (make-string 2 #\\a) (value->jsexpr-string 1.5)
-                   (read-bytes 2 (open-input-bytevector (bytes 1 2 3))))",
-            Ok("(#(-1 -1) #(100000000) 1/2 4 #(1 2 3) \"aa\" \"1.5\" #vu8(1 2))".to_string()),
+            "(list (make-vector 2 -1) (make-vector 1 100000000) (expt 2 -1)
+                   (bitwise-arithmetic-shift 8 -1) (iota 3) (make-string 2 #\\a)
+                   (value->jsexpr-string 1.5))",
+            Ok("(#(-1 -1) #(100000000) 1/2 4 (0 1 2) \"aa\" \"1.5\")".to_string()),
         ),
     ];
     let mut seen = Vec::new();
@@ -270,7 +257,7 @@ fn an_exact_number_or_a_read_vector_past_the_bounds_is_its_cells_error() {
         ("(expt 2 (- (expt 2 40)))", too_big.clone()),
         ("(expt 1/3 (- (expt 2 40)))", too_big.clone()),
         ("(expt 16777216 16777216)", too_big.clone()),
-        ("(arithmetic-shift 1 (expt 2 40))", too_big.clone()),
+        ("(bitwise-arithmetic-shift 1 (expt 2 40))", too_big.clone()),
         ("(string->number \"#e1e10000000000\")", too_big.clone()),
         ("(string->number \"#e1.1|99999999999\")", too_big.clone()),
         ("(string->number \"#e1s1000000000\" 16)", too_big.clone()),
@@ -294,7 +281,7 @@ fn an_exact_number_or_a_read_vector_past_the_bounds_is_its_cells_error() {
             too_many,
         ),
         (
-            "(list (expt 100000000 2) (expt 1e10 2) (arithmetic-shift 100000000 1)
+            "(list (expt 100000000 2) (expt 1e10 2) (bitwise-arithmetic-shift 100000000 1)
                    (string->number \"#e1.5e3\") (string->number \"1e10000000000\")
                    (read (open-input-string \"#(1 1 1)\")))",
             Ok("(10000000000000000 1e20 200000000 1500 +inf.0 #(1 1 1))".to_string()),

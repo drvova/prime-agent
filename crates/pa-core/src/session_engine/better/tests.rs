@@ -98,7 +98,7 @@ async fn the_helper_reads_then_rewrites_and_the_session_is_untouched() {
         vec![(
             "c1",
             pa_types::ai::KERNEL_TOOL_NAME,
-            json!({ "code": "(displayln (hash-ref (fs-read \"parser.rs\") 'text))" }),
+            json!({ "code": "(displayln (cdr (assq 'text (fs-read \"parser.rs\"))))" }),
         )],
     );
     provider.push_text_turn(REPLY);
@@ -366,7 +366,7 @@ async fn unresolved_references_earn_a_grounding_pass_and_resolved_ones_end_the_r
         vec![(
             "c1",
             pa_types::ai::KERNEL_TOOL_NAME,
-            json!({ "code": "(displayln (hash-ref (fs-read \"lexer.rs\") 'text))" }),
+            json!({ "code": "(displayln (cdr (assq 'text (fs-read \"lexer.rs\"))))" }),
         )],
     );
     provider.push_text_turn(&reply_citing(

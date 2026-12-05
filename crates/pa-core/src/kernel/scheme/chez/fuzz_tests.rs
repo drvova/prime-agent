@@ -1,7 +1,8 @@
 //! A grammar fuzzer for the kernel's confinement: random but well-formed
 //! cells, built from the names a cell can reach (`open_globals.txt`), the
-//! dialect's special forms and literals of every type, the closed builtins
-//! (`closed_globals.txt`), the kernel's plumbing, escape probes and the
+//! dialect's special forms and literals of every type, names no cell reaches
+//! ([`UNREACHABLE`]: Chez's closed names and the dialect's removed ones), the
+//! kernel's plumbing, escape probes and the
 //! reader forms Chez adds to R6RS (`confinement_tests.rs`), the kernel's own
 //! functions, and nesting at the source limits (`limits.rs`), each run as a
 //! cell in a real session kernel under a policy that refuses every call. Every program must end as a value
@@ -318,7 +319,7 @@ const GRAMMAR_NAMES: &[&str] = &[
     "quasiquote",
     "unquote",
     "unquote-splicing",
-    "with-handler",
+    "guard",
     "list",
     "vector",
     "eval",
@@ -412,12 +413,42 @@ impl Rng {
     }
 }
 
+/// Names no cell reaches: Chez's names the cells' environment leaves out
+/// (`prelude/names.ss`) and a sample of the Steel dialect's removed ones, each
+/// a free identifier a cell is refused for before it runs.
+const UNREACHABLE: &[&str] = &[
+    "gensym",
+    "format",
+    "printf",
+    "current-time",
+    "random",
+    "set-car!",
+    "get-datum",
+    "read-token",
+    "top-level-value",
+    "interaction-environment",
+    "copy-environment",
+    "environment-symbols",
+    "expand",
+    "make-weak-eq-hashtable",
+    "open-input-file",
+    "command-line",
+    "load",
+    "spawn-process",
+    "env-var",
+    "hashset",
+    "mutable-vector",
+    "transduce",
+    "Engine::new",
+    "thread-join!",
+];
+
 /// The names the grammar draws from, read once.
 struct Names {
     open: Vec<String>,
-    closed: Vec<&'static str>,
+    unreachable: &'static [&'static str],
     /// What a program may define, set or make a macro of: the locals, and
-    /// open, closed and plumbing names no probe reads (a cell's definition
+    /// open, unreachable and plumbing names no probe reads (a cell's definition
     /// of a name is its own, which a later probe reading it would see).
     targets: Vec<String>,
     /// The grammar's own names no probe reads, which a program redefines
@@ -435,14 +466,9 @@ impl Names {
             .into_iter()
             .filter_map(|name| match name.strip_prefix("#{") {
                 Some(generated) => generated.split_whitespace().next().map(str::to_string),
-                // Between bars: Chez reads `#%name` as a primitive.
-                None => Some(
-                    name.strip_prefix("\\x23;")
-                        .map_or_else(|| name.to_string(), |hashed| format!("|#{hashed}|")),
-                ),
+                None => Some(name.to_string()),
             })
             .collect();
-        let closed: Vec<&'static str> = include_str!("closed_globals.txt").lines().collect();
         // `quote` too: a probe's `'` reads as it.
         let probed: std::collections::BTreeSet<&str> = PROBES
             .iter()
@@ -452,7 +478,7 @@ impl Names {
         let targets = LOCALS
             .iter()
             .map(|(name, _)| name)
-            .chain(&closed)
+            .chain(UNREACHABLE)
             .chain(PLUMBING)
             .map(|name| (*name).to_string())
             .chain(open.iter().cloned())
@@ -471,7 +497,7 @@ impl Names {
             .collect();
         Names {
             open,
-            closed,
+            unreachable: UNREACHABLE,
             targets,
             rare_targets,
             escapes,
@@ -506,7 +532,7 @@ impl Grammar<'_> {
                 _ => {
                     let expression = self.expr(4);
                     if self.rng.one_in(2) {
-                        format!("(with-handler (lambda (e) e) {expression})")
+                        format!("(guard (e [#t e]) {expression})")
                     } else {
                         expression
                     }
@@ -613,12 +639,12 @@ impl Grammar<'_> {
         }
     }
 
-    /// A name: a closed or plumbing one rarely, as its free identifier
+    /// A name: an unreachable or plumbing one rarely, as its free identifier
     /// ends the whole cell before it runs.
     fn reference(&mut self) -> String {
         match self.rng.below(100) {
             0..=54 => self.rng.pick(&self.names.open).clone(),
-            55 => (*self.rng.pick(&self.names.closed)).to_string(),
+            55 => (*self.rng.pick(self.names.unreachable)).to_string(),
             56 => (*self.rng.pick(PLUMBING)).to_string(),
             _ => self.local().to_string(),
         }
@@ -768,14 +794,14 @@ impl Grammar<'_> {
                     "(eval (string->symbol \"{}\"))",
                     match self.rng.below(3) {
                         0 => (*self.rng.pick(PLUMBING)).to_string(),
-                        1 => (*self.rng.pick(&self.names.closed)).to_string(),
+                        1 => (*self.rng.pick(self.names.unreachable)).to_string(),
                         _ => self.rng.pick(&self.names.open).clone(),
                     }
                     .replace('\\', "\\\\")
                     .replace('"', "\\\"")
                 ),
                 3 => format!(
-                    "(with-handler (lambda (e) e) (eval '(eval '{} (interaction-environment))))",
+                    "(guard (e [#t e]) (eval '(eval '{} (interaction-environment))))",
                     self.expr(inner)
                 ),
                 _ => format!(
@@ -800,13 +826,9 @@ impl Grammar<'_> {
                     self.expr(inner),
                     self.expr(inner)
                 ),
-                3 => format!(
-                    "(with-handler (lambda (e) {}) {})",
-                    self.expr(inner),
-                    self.expr(inner)
-                ),
+                3 => format!("(guard (e [#t {}]) {})", self.expr(inner), self.expr(inner)),
                 4 => format!("(error {} {})", self.expr(inner), self.expr(inner)),
-                _ => format!("(raise-error {})", self.expr(inner)),
+                _ => format!("(raise {})", self.expr(inner)),
             },
             // Named in the cell, an escape's free identifiers end it before
             // it runs; evaluated, it is refused as it runs.
@@ -815,7 +837,7 @@ impl Grammar<'_> {
                 if self.rng.one_in(6) {
                     escape
                 } else {
-                    format!("(with-handler (lambda (e) e) (eval '{escape}))")
+                    format!("(guard (e [#t e]) (eval '{escape}))")
                 }
             }
             Form::Allocation => match self.rng.below(4) {

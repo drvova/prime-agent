@@ -4,6 +4,6 @@
 
 The session todo list is shown to the user live and persists across kernel restarts. A list is `{items}`, each item `{id, text, status, note}` with `status` `"pending"`, `"in_progress"`, or `"done"`.
 
-- `(todo [items] merge:)`: the session todo list. Without `items`, the current list (empty when none was set). With them, the list is created or replaced and the whole list returned; an empty list clears it. Each item is its text, or a hash or alist with `'text` and optional `'id`, `'status`, `'note`. With `merge: #t` the list is kept and each item (one hash or a list of them) changes the item its `'id` names: its `'status`, `'text`, or `'note` (`""` clears the note)
+- `(todo [items] merge:)`: the session todo list. Without `items`, the current list (empty when none was set). With them, the list is created or replaced and the whole list returned; an empty list clears it. Each item is its text, or an alist with `'text` and optional `'id`, `'status`, `'note`. With `merge: #t` the list is kept and each item (one alist or a list of them) changes the item its `'id` names: its `'status`, `'text`, or `'note` (`""` clears the note)
 
 To ping the user without waiting (a notice row and a terminal attention request, for work that finished or needs a look), send them a message: `(agent-send message to: 'user level:)` (`(api-help "messaging")`).

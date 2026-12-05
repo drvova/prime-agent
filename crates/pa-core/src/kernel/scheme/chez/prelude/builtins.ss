@@ -1,182 +1,15 @@
-;; builtins.ss: the rest of Steel's cell-callable builtins outside its collections: identity
-;; and equality, options and results, streams, time, the platform constants, and the
-;; introspection a cell can do on a function (steel-core 0.8.3 src/primitives/{time,meta_ops,
-;; streams}.rs, steel-core 0.8.3 src/scheme/modules/{option,result}.scm).
+;; builtins.ss: the rest of what the prelude defines for cells and the kernel: the clock the
+;; kernel's `(clock)` reads, `time/sleep-ms`, a procedure's fixed arity for miniKanren, and
+;; `force` and `call/cc` as Chez has them.
 ;;
 ;; `time/sleep-ms` waits in the host (`%host-sleep`, src/kernel/scheme/chez/mod.rs), which
 ;; returns early when the cell is stopped.
 
-(define %chez-eq? eq?)
-(define %chez-eqv? eqv?)
-(define %chez-char? char?)
-
-;; Identity.
-(define bool? (lambda (v) (boolean? v)))
-(define function? (lambda (v) (procedure? v)))
-(define (atom? . arguments)
-  (and (pair? arguments) (not (pair? (car arguments)))
-       (not (null? (car arguments)))))
-(define struct? (lambda (v) (%struct? v)))
-(define continuation? (lambda (v) #f))
-(define (future? . arguments) #f)
-(define TypeId? (lambda (v) #f))
-(define would-block-object? (lambda (v) #f))
-
-;; Options and results: Steel's transparent structs `Some`, `None`, `Ok` and `Err`.
-(define (%steel-struct name fields)
-  (let* ([made (%define-struct name fields #f #t)]
-         [constructor (car made)]
-         [predicate (cadr made)])
-    (list (lambda arguments
-            (if (= (length arguments) (length fields))
-                (apply constructor arguments)
-                (%raise-type name "incorrect number of arguments ~s" (length arguments))))
-          (lambda (value) (predicate value))
-          (%chez-map (lambda (accessor) (lambda (instance) (accessor instance)))
-                     (caddr made)))))
-
-(define %option-some (%steel-struct 'Some '(value)))
-(define Some (car %option-some))
-(define Some? (cadr %option-some))
-(define Some->value (car (caddr %option-some)))
-(define %option-none (%steel-struct 'None '()))
-(define None (car %option-none))
-(define None? (cadr %option-none))
-(define %result-ok (%steel-struct 'Ok '(value)))
-(define Ok (car %result-ok))
-(define Ok? (cadr %result-ok))
-(define Ok->value (car (caddr %result-ok)))
-(define %result-err (%steel-struct 'Err '(value)))
-(define Err (car %result-err))
-(define Err? (cadr %result-err))
-(define Err->value (car (caddr %result-err)))
-
-;; Streams (streams.rs): a value and the thunk of the rest, or the empty stream.
-(define-record-type (%stream %make-stream %stream?)
-  (fields first thunk))
-
-(define empty-stream (%make-stream #f #f))
-
-(define (stream-cons first rest)
-  (unless (procedure? rest) (%not-a 'stream-cons rest "procedure"))
-  (%make-stream first rest))
-
-(define (stream-empty? s)
-  (unless (%stream? s) (%not-a 'stream-empty? s "stream"))
-  (eq? s empty-stream))
-
-(define (stream-car s)
-  (unless (%stream? s) (%not-a 'stream-car s "stream"))
-  (%stream-first s))
-
-(%printer-extend! %stream? (lambda (s mode recur) "#<stream>"))
-
-;; Time (time.rs). The clock is read through Chez's `current-time`.
+;; The time since the epoch in nanoseconds, read through Chez's `current-time` (which no cell
+;; reaches: the kernel's `clock` reads it, src/kernel/scheme/language.scm).
 (define (%now-nanoseconds)
   (let ([t (current-time)])
     (+ (* (time-second t) 1000000000) (time-nanosecond t))))
-
-(define current-inexact-milliseconds
-  (lambda () (inexact (/ (%now-nanoseconds) 1000000))))
-(define current-milliseconds
-  (lambda () (quotient (%now-nanoseconds) 1000000)))
-(define current-second
-  (lambda () (quotient (%now-nanoseconds) 1000000000)))
-
-;; `Instant`, `SystemTime` and `Duration`, by the nanoseconds they hold.
-(define-record-type (%instant %make-instant %instant?) (fields nanos))
-(define-record-type (%system-time %make-system-time %system-time?) (fields nanos))
-(define-record-type (%duration %make-duration %duration?) (fields nanos))
-
-(%printer-extend! %instant? (lambda (v mode recur) "#<std::time::Instant>"))
-(%printer-extend! %system-time? (lambda (v mode recur) "#<std::time::SystemTime>"))
-(%printer-extend! %duration? (lambda (v mode recur) "#<std::time::Duration>"))
-
-(define instant/now (lambda () (%make-instant (%now-nanoseconds))))
-(define system-time/now (lambda () (%make-system-time (%now-nanoseconds))))
-
-(define (%check-record who ok? value type)
-  (unless (ok? value) (%not-a who value type)))
-
-(define instant/elapsed
-  (lambda (i)
-    (%check-record "instant/elapsed" %instant? i "std::time::Instant")
-    (%make-duration (- (%now-nanoseconds) (%instant-nanos i)))))
-
-(define duration-since
-  (lambda (later earlier)
-    (%check-record "duration-since" %instant? later "std::time::Instant")
-    (%check-record "duration-since" %instant? earlier "std::time::Instant")
-    (%make-duration (max 0 (- (%instant-nanos later) (%instant-nanos earlier))))))
-
-(define system-time-duration-since
-  (lambda (later earlier)
-    (%check-record "system-time-duration-since" %system-time? later "std::time::SystemTime")
-    (%check-record "system-time-duration-since" %system-time? earlier "std::time::SystemTime")
-    (%make-duration (max 0 (- (%system-time-nanos later) (%system-time-nanos earlier))))))
-
-(define (%system-time-compare label compare)
-  (lambda (a b)
-    (%check-record label %system-time? a "std::time::SystemTime")
-    (%check-record label %system-time? b "std::time::SystemTime")
-    (compare (%system-time-nanos a) (%system-time-nanos b))))
-
-(define system-time<? (%system-time-compare "system-time<?" %chez-<))
-(define system-time<= (%system-time-compare "system-time<=" %chez-<=))
-(define system-time>? (%system-time-compare "system-time>?" %chez->))
-(define system-time>= (%system-time-compare "system-time>=" %chez->=))
-
-(define (%duration-in label divisor)
-  (lambda (d)
-    (%check-record label %duration? d "core::time::Duration")
-    (quotient (%duration-nanos d) divisor)))
-
-(define duration->nanos (%duration-in "duration->nanos" 1))
-(define duration->micros (%duration-in "duration->micros" 1000))
-(define duration->millis (%duration-in "duration->millis" 1000000))
-(define duration->seconds (%duration-in "duration->seconds" 1000000000))
-
-;; Rust's `{:?}` of a `Duration`: the largest unit that keeps a whole part, with the fraction
-;; that is not zero (`1.5s`, `250ms`, `12.003µs`, `7ns`).
-(define duration->string
-  (lambda (d)
-    (%check-record "duration->string" %duration? d "core::time::Duration")
-    (let* ([nanos (%duration-nanos d)]
-           [unit (cond [(>= nanos 1000000000) '(1000000000 . "s")]
-                       [(>= nanos 1000000) '(1000000 . "ms")]
-                       [(>= nanos 1000) '(1000 . "µs")]
-                       [else '(1 . "ns")])]
-           [whole (quotient nanos (car unit))]
-           [fraction (remainder nanos (car unit))]
-           [digits (let ([text (%chez-number->string (+ (car unit) fraction))])
-                     (%trim-end-zeros (substring text 1 (string-length text))))])
-      (string-append (%chez-number->string whole)
-                     (if (string=? digits "") "" (string-append "." digits))
-                     (cdr unit)))))
-
-(define (%trim-end-zeros text)
-  (let loop ([end (string-length text)])
-    (if (and (> end 0) (char=? (string-ref text (- end 1)) #\0))
-        (loop (- end 1))
-        (substring text 0 end))))
-
-;; The local date (chrono's `NaiveDate`).
-(define-record-type (%naive-date %make-naive-date %naive-date?) (fields year month day))
-(%printer-extend! %naive-date? (lambda (v mode recur) "#<chrono::naive::date::NaiveDate>"))
-
-(define naive-current-date-local
-  (lambda ()
-    (let ([date (current-date)])
-      (%make-naive-date (date-year date) (date-month date) (date-day date)))))
-
-(define (%date-field label accessor)
-  (lambda (d)
-    (%check-record label %naive-date? d "chrono::naive::date::NaiveDate")
-    (accessor d)))
-
-(define naive-date-year (%date-field "naive-date-year" %naive-date-year))
-(define naive-date-month (%date-field "naive-date-month" %naive-date-month))
-(define naive-date-day (%date-field "naive-date-day" %naive-date-day))
 
 ;; `time/sleep-ms` (src/kernel/scheme/limits.rs `sleep`): a count of milliseconds, waited out
 ;; in the host until the cell is stopped.
@@ -191,37 +24,16 @@
     (let spin () (spin)))
   %void)
 
-;; The platform the kernel runs on is defined after this file, from Rust's constants (mod.rs
-;; `with_hosts`): `current-os!`, `path-separator`, `target-arch!`, `platform-dll-prefix!` and
-;; `platform-dll-extension!`.
-(define feature-dylib-build? (lambda () #f))
-
-;; A function's name: a builtin's, as its printed form names it.
-(define function-name
-  (lambda (f)
-    (let ([name (and (procedure? f) (hashtable-ref %procedure-names f #f))])
-      (if (and name (> (string-length name) 12) (string=? (substring name 0 11) "#<function:"))
-          (substring name 11 (- (string-length name) 1))
-          #f))))
-
 ;; How many arguments procedure `f` takes when that number is fixed, else #f: the kernel's
 ;; miniKanren (logic/kanren.scm) makes one logic variable per parameter of the lambda it is
-;; given. Steel's own `function-arity` is not provided (unimplemented.txt), so no cell reaches it.
+;; given.
 (define (%procedure-fixed-arity f)
   (let ([mask (procedure-arity-mask f)])
     (and (> mask 0)
          (= (bitwise-and mask (- mask 1)) 0)
          (- (bitwise-length mask) 1))))
 
-;; `value->string`: the value as `{:?}` shows it.
-(define value->string (lambda (v) (%debug v)))
-
-(define %chez-box box)
-
-(define %chez-exact? exact?)
-(define %chez-inexact? inexact?)
-
-;; A promise of Chez's `delay` is a procedure, as Steel's is a thunk.
+;; A promise of Chez's `delay` is a procedure.
 (define (force promise)
   (if (procedure? promise) (promise) (%not-a 'force promise "promise")))
 
@@ -229,78 +41,4 @@
 (define call/cc %chez-call/cc)
 (define call-with-current-continuation call/cc)
 
-(define error! error)
-
 (define exact-integer? (lambda (x) (and (integer? x) (exact? x))))
-
-(define (struct->list s)
-  (unless (%struct? s) (%not-a 'struct->list s "struct"))
-  (%chez-map (lambda (v) (if (box? v) (unbox v) v)) (%chez-vector->list (%struct-values s))))
-
-;; Steel's own lowering of keyword arguments, callable (lists.rs `plist-*`): the procedures
-;; define.ss's lowered functions use, under Steel's names and argument checks.
-(define (plist-get lst key)
-  (%check-list 'plist-get lst)
-  (let ([found (memq key lst)])
-    (cond
-      [(not found) (%raise-generic 'plist-get "key ~s not found" key)]
-      [(null? (cdr found)) (%raise-generic 'plist-get "key ~s has no value" key)]
-      [else (cadr found)])))
-
-(define plist-try-get
-  (lambda (lst key default)
-    (%check-list "plist-try-get" lst)
-    (%plist-try-get lst key default)))
-
-(define plist-get-kwarg
-  (lambda (lst key function)
-    (%check-list "plist-get-kwarg" lst)
-    (%plist-get-kwarg lst key function)))
-
-(define plist-get-positional-arg
-  (lambda (lst index)
-    (%check-list "plist-get-positional-arg" lst)
-    (%plist-get-positional-arg lst (%usize-wrap "plist-get-positional-arg" index))))
-
-(define plist-get-positional-arg-list
-  (lambda (lst index)
-    (%check-list "plist-get-positional-arg-list" lst)
-    (%plist-get-positional-arg-list lst (%usize-wrap "plist-get-positional-arg-list" index))))
-
-(define plist-try-get-positional-arg
-  (lambda (lst index default)
-    (%check-list "plist-try-get-positional-arg" lst)
-    (%plist-try-get-positional-arg lst (%usize-wrap "plist-try-get-positional-arg" index)
-                                   default)))
-
-(define plist-validate-args
-  (lambda (lst required-keywords required-positional
-                                       optional-keywords optional-positional rest?)
-    (%check-list "plist-validate-args" lst)
-    (%plist-validate-args lst required-keywords required-positional optional-keywords
-                          optional-positional rest?)))
-
-;; Boxes: a strong box is a box; a weak box holds its value as long as anything else does,
-;; which in a cell is as long as the box is reachable, so it is a box too.
-(define box-strong (lambda (value) (%chez-box value)))
-(define unbox-strong (lambda (b) (unbox b)))
-(define set-strong-box! (lambda (b value) (set-box! b value)))
-(define make-weak-box (lambda (value) (%chez-box value)))
-(define weak-box-value (lambda (b) (unbox b)))
-
-;; `assert!`: void for a true value. (Steel's panics its engine on a false one; here the cell
-;; ends with an error.)
-(define (assert! value)
-  (if value %void (%raise-generic 'assert! "the value is #f")))
-
-;; `(call-with-exception-handler handler thunk)`: the thunk's value, or the handler's for what
-;; it raised.
-(define (call-with-exception-handler handler thunk)
-  (guard (condition [#t (handler condition)])
-    (thunk)))
-
-;; The span arguments of Steel's span-carrying raises are where the error came from; a cell
-;; has no spans, so they are ignored.
-(define (error-with-span span . arguments) (apply error arguments))
-
-(define (raise-error-with-span error span) (raise-error error))

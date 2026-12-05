@@ -1,5 +1,5 @@
-;; hash.ss: Steel's immutable hash maps and hash sets (steel-core 0.8.3 src/primitives/hashmaps.rs,
-;; hashsets.rs), Steel's `equal?`, and how both print.
+;; hash.ss: the kernel's immutable hash maps (Steel's, steel-core 0.8.3 src/primitives/hashmaps.rs),
+;; Steel's `equal?`, and how a hash prints.
 ;;
 ;; A hash is a persistent hash array mapped trie: a lookup, an insert and a removal each touch
 ;; one path of at most seven nodes (thirty bits of the key's hash, five a level, then a
@@ -15,17 +15,12 @@
 ;; with `%hentry-key` and `%hentry-value`), `(%hash-lookup map key)` (the entry or #f),
 ;; `(%hash-set map key value)` and `%empty-hash`.
 ;;
-;; `equal?` becomes Steel's here, so every later file that calls `equal?` (lists.ss's `member`,
-;; `assoc`, `list-contains`) compares as Steel does; Chez's own builtins that compare with
-;; equality keep Chez's, which compares a hash by identity.
-;;
-;; Steel compares a struct, a vector, a hash, a set and a box by content. A struct (define.ss)
-;; is known here. A value type a later file defines registers how it compares with
-;; `(%equal-extend! predicate view tag)`, as types register with the printer: a value
-;; `predicate` accepts is `equal?` to whatever `(view value)` is equal to, and hashes as its
-;; view mixed with `tag` (vectors.ss's mutable vector: its elements as a Chez vector, so it is
-;; equal to the immutable vector of the same elements, while the two hash apart as Steel's
-;; value kinds do, and neither finds the other as a key).
+;; `equal?` becomes the kernel's here (`%steel-equal?`): Chez's, extended to the kernel's own
+;; records, which compare by content. Every later file that calls `equal?` (lists.ss's `member`,
+;; `assoc`) compares so; Chez's own builtins that compare with equality keep Chez's. A record
+;; type a later file defines registers how it compares with `(%equal-extend! predicate view
+;; tag)`, as types register with the printer: a value `predicate` accepts is `equal?` to
+;; whatever `(view value)` is equal to, and hashes as its view mixed with `tag`.
 
 (define %chez-equal? equal?)
 
@@ -45,9 +40,6 @@
 (define-record-type (%hashmap %make-hashmap %hash?)
   (fields root count))
 
-;; A Steel hash set: a hash map whose values are #t.
-(define-record-type (%hashset %make-hashset %hashset?)
-  (fields map))
 
 (define %empty-node (%make-hnode 0 (vector)))
 (define %empty-hash (%make-hashmap %empty-node 0))
@@ -93,12 +85,8 @@
                      (let ([other (%hash-lookup b (%hentry-key entry))])
                        (and other (%steel-equal? (%hentry-value entry) (%hentry-value other)))))
                    (%hash-entries a)))]
-    [(and (%hashset? a) (%hashset? b)) (%steel-equal? (%hashset-map a) (%hashset-map b))]
     [(and (box? a) (box? b)) (%steel-equal? (unbox a) (unbox b))]
     ;; Two structs of one type, field by field (a mutable struct's boxes by their contents).
-    [(and (%struct? a) (%struct? b))
-     (and (eq? (%struct-type a) (%struct-type b))
-          (%steel-equal? (%struct-values a) (%struct-values b)))]
     [(%equal-extension a)
      => (lambda (extension)
           (let ([other (%equal-extension b)])
@@ -135,11 +123,7 @@
                   (bitwise-and (+ h (%hash-mix (%hentry-hash entry) (%key-hash (%hentry-value entry))))
                                %hash-mask))
                 23 (%hash-entries value))]
-    [(%hashset? value) (%hash-mix 29 (%key-hash (%hashset-map value)))]
     [(box? value) (%hash-mix 31 (%key-hash (unbox value)))]
-    [(%struct? value)
-     (%hash-mix (symbol-hash (%struct-type-name (%struct-type value)))
-                (%key-hash (%struct-values value)))]
     [(%equal-extension value)
      => (lambda (extension) (%hash-mix (caddr extension) (%key-hash ((cadr extension) value))))]
     [else (bitwise-and (equal-hash value) %hash-mask)]))
@@ -352,34 +336,13 @@
 
 (%printer-extend! %hash? %hash-printer)
 
-(define (%hashset-printer set mode recur)
-  (let ([keys (map %hentry-key (%hash-entries (%hashset-map set)))])
-    (if (eq? mode 'display)
-        (if (null? keys)
-            "(set)"
-            (string-append "(set " (%join (map (lambda (key) (recur key 'display)) keys) " ") ")"))
-        ;; Rust's `{:?}` of the set's `Gc`.
-        (string-append "#<hashset Gc({"
-                       (%join (map (lambda (key) (%hash-debug key recur)) keys) ", ")
-                       "})>"))))
-
-(%printer-extend! %hashset? %hashset-printer)
-
 ;; ---------------------------------------------------------------------------------------------
-;; Steel's hash builtins.
+;; The kernel's own maps. The kernel's sources build a host request's object with `%hash` (a
+;; hash's empty object is written `{}`, an alist's `[]`). A cell builds an alist: `hash` is a
+;; deprecated alias of that (src/kernel/scheme/deprecated/dialect.scm), and so are Steel's
+;; readers below, which read either an alist or a hash.
 
-(define (%not-a-hash who value)
-  (%raise-type who "~s is not a hash map" value))
-
-(define (%expects-a-hash who value)
-  (%not-a-hash who value))
-
-(define-syntax %with-hash
-  (syntax-rules ()
-    [(_ who table body ...)
-     (if (%hash? table) (begin body ...) (%not-a-hash who table))]))
-
-(define (hash . arguments)
+(define (%hash . arguments)
   (let loop ([arguments arguments] [table %empty-hash])
     (cond
       [(null? arguments) table]
@@ -387,175 +350,63 @@
        (%raise-type 'hash "~s has no value after it" (car arguments))]
       [else (loop (cddr arguments) (%hash-set table (car arguments) (cadr arguments)))])))
 
-(define (hash? value) (%hash? value))
+(define (%not-a-map who value)
+  (%raise-type who "~s is not a hash map or an alist" value))
 
-;; For one release the readers below also read an alist, the kernel API's maps (json.ss: a
-;; non-empty list of pairs keyed by symbols or strings, or '()), as `assoc` reads it, with a
-;; notice naming what to write instead the first time each is taken (define.ss
-;; `%semantics-notice`). A hash a cell builds reads as before.
-(define (%alist-read? who table)
-  (and (not (%hash? table))
-       (or (null? table) (%json-object? table))
-       (begin (#{%semantics-notice pa-kernel-%semantics-notice} 'alist who) #t)))
+;; Whether `table` is read as an alist: '() or a non-empty list of pairs.
+(define (%alist? table)
+  (or (null? table) (and (list? table) (for-all pair? table))))
 
 (define (%alist-entry table key)
   (find (lambda (entry) (%steel-equal? (car entry) key)) table))
 
-(define (hash-ref table key)
-  (if (%alist-read? 'hash-ref table)
-      (let ([entry (%alist-entry table key)])
-        (if entry
-            (cdr entry)
-            (%raise-generic 'hash-ref "key ~s not found in ~s" key table)))
-      (%with-hash 'hash-ref table
-        (let ([entry (%hash-lookup table key)])
-          (if entry
-              (%hentry-value entry)
-              (%raise-generic 'hash-ref "key ~s not found in ~a" key (%hash-inline table)))))))
+;; `(who table key)`'s entry as `(key . value)`, or #f.
+(define (%map-entry who table key)
+  (cond
+    [(%hash? table)
+     (let ([entry (%hash-lookup table key)])
+       (and entry (cons (%hentry-key entry) (%hentry-value entry))))]
+    [(%alist? table) (%alist-entry table key)]
+    [else (%not-a-map who table)]))
 
-(define hash-get hash-ref)
+;; A map's entries as an alist, in order.
+(define (%map-entries who table)
+  (cond
+    [(%hash? table)
+     (map (lambda (entry) (cons (%hentry-key entry) (%hentry-value entry))) (%hash-entries table))]
+    [(%alist? table) table]
+    [else (%not-a-map who table)]))
 
-(define (hash-try-get table key)
-  (if (%alist-read? 'hash-try-get table)
-      (let ([entry (%alist-entry table key)]) (if entry (cdr entry) #f))
-      (%with-hash 'hash-try-get table
-        (let ([entry (%hash-lookup table key)])
-          (if entry (%hentry-value entry) #f)))))
+(define (%hash-ref table key)
+  (let ([entry (%map-entry 'hash-ref table key)])
+    (cond
+      [entry (cdr entry)]
+      [(%hash? table)
+       (%raise-generic 'hash-ref "key ~s not found in ~a" key (%hash-inline table))]
+      [else (%raise-generic 'hash-ref "key ~s not found in ~s" key table)])))
 
-(define (hash-contains? table key)
-  (if (%alist-read? 'hash-contains? table)
-      (and (%alist-entry table key) #t)
-      (%with-hash 'hash-contains? table (and (%hash-lookup table key) #t))))
+(define (%hash-try-get table key)
+  (let ([entry (%map-entry 'hash-try-get table key)]) (and entry (cdr entry))))
 
-(define (hash-length table)
-  (if (%alist-read? 'hash-length table)
-      (length table)
-      (%with-hash 'hash-length table (%hashmap-count table))))
+(define (%hash-contains? table key) (and (%map-entry 'hash-contains? table key) #t))
 
-(define (hash-empty? table)
-  (%with-hash 'hash-empty? table (zero? (%hashmap-count table))))
+(define (%hash-length table) (length (%map-entries 'hash-length table)))
 
-(define (hash-insert table key value)
-  (if (%hash? table) (%hash-set table key value) (%expects-a-hash 'hash-insert table)))
-
-(define (hash-remove table key)
-  (if (%hash? table) (%hash-delete table key) (%expects-a-hash 'hash-remove table)))
-
-(define (hash-clear table)
+;; `table` with `key` set to `value`: a hash's insert, or an alist with the entry first and any
+;; other entry for `key` left out.
+(define (%hash-insert table key value)
   (if (%hash? table)
-      %empty-hash
-      (%not-a-hash 'hash-clear table)))
+      (%hash-set table key value)
+      (cons (cons key value)
+            (remp (lambda (entry) (%steel-equal? (car entry) key))
+                  (%map-entries 'hash-insert table)))))
 
-;; The union keeps the left map's value for a key both hold.
-(define (hash-union left right)
-  (if (and (%hash? left) (%hash? right))
-      (fold-left (lambda (table entry)
-                   (if (%hash-lookup table (%hentry-key entry))
-                       table
-                       (%hash-set table (%hentry-key entry) (%hentry-value entry))))
-                 left (%hash-entries right))
-      (%not-a-hash 'hash-union (if (%hash? left) right left))))
+(define (%hash-remove table key)
+  (if (%hash? table)
+      (%hash-delete table key)
+      (remp (lambda (entry) (%steel-equal? (car entry) key))
+            (%map-entries 'hash-remove table))))
 
-(define (hash->list table)
-  (if (%alist-read? 'hash->list table)
-      (map (lambda (entry) (cons (car entry) (cdr entry))) table)
-      (%with-hash 'hash->list table
-        (map (lambda (entry) (cons (%hentry-key entry) (%hentry-value entry))) (%hash-entries table)))))
-
-(define (hash->vector table)
-  (%with-hash 'hash->vector table (list->vector (hash->list table))))
-
-(define (hash-keys->list table)
-  (if (%alist-read? 'hash-keys->list table)
-      (map car table)
-      (%with-hash 'hash-keys->list table (map %hentry-key (%hash-entries table)))))
-
-(define (hash-keys->vector table)
-  (%with-hash 'hash-keys->vector table (list->vector (map %hentry-key (%hash-entries table)))))
-
-(define (hash-values->list table)
-  (if (%alist-read? 'hash-values->list table)
-      (map cdr table)
-      (%with-hash 'hash-values->list table (map %hentry-value (%hash-entries table)))))
-
-(define (hash-values->vector table)
-  (%with-hash 'hash-values->vector table (list->vector (map %hentry-value (%hash-entries table)))))
-
-;; Not Steel's number (its SipHash of its own value layout): one that equal values share.
-(define (hash-code value) (%key-hash value))
-
-;; ---------------------------------------------------------------------------------------------
-;; Sets.
-
-(define (%not-a-set who value)
-  (%raise-type who "~s is not a hash set" value))
-
-(define-syntax %with-set
-  (syntax-rules ()
-    [(_ who set body ...)
-     (if (%hashset? set) (begin body ...) (%not-a-set who set))]))
-
-(define (%set-keys set) (map %hentry-key (%hash-entries (%hashset-map set))))
-
-(define (%set-of keys)
-  (%make-hashset (fold-left (lambda (table key) (%hash-set table key #t)) %empty-hash keys)))
-
-(define (hashset . keys) (%set-of keys))
-
-(define (set? value) (%hashset? value))
-
-(define (hashset-length set)
-  (%with-set 'hashset-length set (%hashmap-count (%hashset-map set))))
-
-(define (hashset-contains? set key)
-  (%with-set 'hashset-contains? set (and (%hash-lookup (%hashset-map set) key) #t)))
-
-(define (hashset-insert set key)
-  (if (%hashset? set)
-      (%make-hashset (%hash-set (%hashset-map set) key #t))
-      (%not-a-set 'hashset-insert set)))
-
-(define (hashset->list set)
-  (%with-set 'hashset->list set (%set-keys set)))
-
-(define (hashset->immutable-vector set)
-  (%with-set 'hashset->immutable-vector set (list->vector (%set-keys set))))
-
-(define (hashset->vector set)
-  (if (%hashset? set)
-      (list->vector (%set-keys set))
-      (%not-a-set 'hashset->vector set)))
-
-(define (hashset-clear set)
-  (if (%hashset? set)
-      (%make-hashset %empty-hash)
-      (%not-a-set 'hashset-clear set)))
-
-(define (%set-has? set key) (and (%hash-lookup (%hashset-map set) key) #t))
-
-(define (hashset-subset? left right)
-  (%with-set 'hashset-subset? left
-    (%with-set 'hashset-subset? right
-      (for-all (lambda (key) (%set-has? right key)) (%set-keys left)))))
-
-(define (hashset-union left right)
-  (%with-set 'hashset-union left
-    (%with-set 'hashset-union right
-      (%set-of (append (%set-keys left) (%set-keys right))))))
-
-(define (hashset-intersection left right)
-  (%with-set 'hashset-intersection left
-    (%with-set 'hashset-intersection right
-      (%set-of (filter (lambda (key) (%set-has? right key)) (%set-keys left))))))
-
-;; Steel's `difference` is im's, which is the symmetric difference.
-(define (hashset-difference left right)
-  (%with-set 'hashset-difference left
-    (%with-set 'hashset-difference right
-      (%set-of (append (filter (lambda (key) (not (%set-has? right key))) (%set-keys left))
-                       (filter (lambda (key) (not (%set-has? left key))) (%set-keys right)))))))
-
-(define (list->hashset keys)
-  (if (list? keys)
-      (%set-of keys)
-      (%raise-type 'list->hashset "~s is not a proper list" keys)))
+(define (%hash->list table) (list-copy (%map-entries 'hash->list table)))
+(define (%hash-keys->list table) (map car (%map-entries 'hash-keys->list table)))
+(define (%hash-values->list table) (map cdr (%map-entries 'hash-values->list table)))

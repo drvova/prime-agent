@@ -122,7 +122,7 @@ async fn calls_reach_the_session_handlers_which_shape_rereads_and_count_each_cal
     .await;
     let applied = value(
         kernel.as_ref(),
-        "(cdr (assq 'applied (fs-edit \"notes.txt\" (hash 'replace 2 'text \"line 2\") (hash 'view (fs-read \"notes.txt\" (hash 'end 2))))))",
+        "(cdr (assq 'applied (fs-edit \"notes.txt\" '((replace . 2) (text . \"line 2\")) (list (cons 'view (fs-read \"notes.txt\" '((end . 2))))))))",
     )
     .await;
     let after_own_edit = value(kernel.as_ref(), read).await;
@@ -182,7 +182,7 @@ async fn a_symbol_is_found_in_the_session_index_and_the_query_is_counted() {
     let kernel = kernel_over(handlers, dir.path()).await;
     let found = value(
         kernel.as_ref(),
-        "(fs-symbol \"quux_marker\" (hash 'max-references 5))",
+        "(fs-symbol \"quux_marker\" '((max-references . 5)))",
     )
     .await;
     let refused = value(kernel.as_ref(), "(fs-symbol \"two words\")").await;
@@ -247,7 +247,7 @@ async fn a_call_ends_with_its_cell_and_the_kernel_stays_usable() {
     let stopped_within = started.elapsed();
     let after = value(
         kernel.as_ref(),
-        "(map (lambda (entry) (cdr (assq 'path entry))) (cdr (assq 'entries (fs-find (hash 'glob \"*\")))))",
+        "(map (lambda (entry) (cdr (assq 'path entry))) (cdr (assq 'entries (fs-find '((glob . \"*\"))))))",
     )
     .await;
     assert_eq!(
@@ -277,9 +277,9 @@ async fn an_edit_takes_rows_and_view_lines_as_anchors_and_can_return_a_stale_pat
         kernel.as_ref(),
         "(let* ([view (fs-read \"list.txt\")]
                 [done (fs-edit \"list.txt\"
-                               (hash 'replace (list (car (cdr (assq 'lines view))) 2) 'text \"uno\")
-                               (hash 'view view))]
-                [stale (fs-edit \"list.txt\" (hash 'delete 3) (hash 'on-stale 'return 'view view))])
+                               (list (cons 'replace (list (car (cdr (assq 'lines view))) 2)) (cons 'text \"uno\"))
+                               (list (cons 'view view)))]
+                [stale (fs-edit \"list.txt\" '((delete . 3)) (list (cons 'on-stale 'return) (cons 'view view)))])
            (list (cdr (assq 'applied done)) (cdr (assq 'check done))
                  (cdr (assq 'applied stale))
                  (map (lambda (entry) (cdr (assq 'edit entry))) (cdr (assq 'stale stale)))))",
@@ -287,7 +287,7 @@ async fn an_edit_takes_rows_and_view_lines_as_anchors_and_can_return_a_stale_pat
     .await;
     let no_such_line = value(
         kernel.as_ref(),
-        "(fs-edit \"list.txt\" (hash 'delete 9) (hash 'view (fs-read \"list.txt\")))",
+        "(fs-edit \"list.txt\" '((delete . 9)) (list (cons 'view (fs-read \"list.txt\"))))",
     )
     .await;
     assert_eq!(
@@ -312,17 +312,17 @@ async fn a_unique_string_is_replaced_and_a_miss_says_where_it_diverges() {
     let kernel = kernel_over(HostRequestHandlers::new(), dir.path()).await;
     let replaced = value(
         kernel.as_ref(),
-        "(fs-edit \"words.txt\" (hash 'old \"beta\" 'new \"BETA\"))",
+        "(fs-edit \"words.txt\" '((old . \"beta\") (new . \"BETA\")))",
     )
     .await;
     let missed = value(
         kernel.as_ref(),
-        "(fs-edit \"words.txt\" (hash 'old \"BETx\" 'new \"q\"))",
+        "(fs-edit \"words.txt\" '((old . \"BETx\") (new . \"q\")))",
     )
     .await;
     let repeated = value(
         kernel.as_ref(),
-        "(fs-edit \"words.txt\" (hash 'old \"a\" 'new \"b\"))",
+        "(fs-edit \"words.txt\" '((old . \"a\") (new . \"b\")))",
     )
     .await;
     let shown = pa_types::platform::canonicalize(&file).unwrap();
@@ -365,7 +365,7 @@ async fn an_edit_replaces_its_file_whole_and_never_rewrites_it_in_place() {
     let kernel = kernel_over(HostRequestHandlers::new(), dir.path()).await;
     let edited = value(
         kernel.as_ref(),
-        r#"(cdr (assq 'start-line (fs-edit "notes.txt" (hash 'old "two" 'new "TWO"))))"#,
+        r#"(cdr (assq 'start-line (fs-edit "notes.txt" '((old . "two") (new . "TWO")))))"#,
     )
     .await;
     let mut names: Vec<String> = std::fs::read_dir(dir.path())
@@ -402,37 +402,37 @@ async fn a_near_miss_edit_matches_by_the_first_normalization_that_finds_one_plac
         (
             "trailing.txt",
             "def f():\n    return 1\n",
-            r#"(fs-edit "trailing.txt" (hash 'old "def f():  \n    return 1  " 'new "def f():\n    return 2"))"#,
+            r#"(fs-edit "trailing.txt" '((old . "def f():  \n    return 1  ") (new . "def f():\n    return 2")))"#,
         ),
         (
             "crlf.txt",
             "alpha\r\nbeta\r\ngamma\r\n",
-            r#"(fs-edit "crlf.txt" (hash 'old "alpha\nbeta" 'new "ALPHA\nBETA"))"#,
+            r#"(fs-edit "crlf.txt" '((old . "alpha\nbeta") (new . "ALPHA\nBETA")))"#,
         ),
         (
             "indented.txt",
             "class A:\n    def f(self):\n        return 1\n\nx = 1\n",
-            r#"(fs-edit "indented.txt" (hash 'old "def f(self):\n    return 1" 'new "def f(self):\n    return 2"))"#,
+            r#"(fs-edit "indented.txt" '((old . "def f(self):\n    return 1") (new . "def f(self):\n    return 2")))"#,
         ),
         (
             "quotes.txt",
             "msg = \u{201C}it\u{2019}s done\u{201D} \u{2014} ok\n",
-            r#"(fs-edit "quotes.txt" (hash 'old "msg = \"it's done\" - ok" 'new "msg = \"it is done\""))"#,
+            r#"(fs-edit "quotes.txt" '((old . "msg = \"it's done\" - ok") (new . "msg = \"it is done\"")))"#,
         ),
         (
             "escaped.txt",
             "a = 1\nb = \"x\"\n",
-            r#"(fs-edit "escaped.txt" (hash 'old "a = 1\\nb = \\\"x\\\"" 'new "a = 2\\nb = \\\"y\\\""))"#,
+            r#"(fs-edit "escaped.txt" '((old . "a = 1\\nb = \\\"x\\\"") (new . "a = 2\\nb = \\\"y\\\"")))"#,
         ),
         (
             "twice.txt",
             "if a:\n    go()\nif b:\n    go()\n",
-            r#"(fs-edit "twice.txt" (hash 'old "go()  " 'new "stop()"))"#,
+            r#"(fs-edit "twice.txt" '((old . "go()  ") (new . "stop()")))"#,
         ),
         (
             "anchored.txt",
             "one\ntwo\n",
-            r#"(fs-edit "anchored.txt" (hash 'old "1:abc|one\n2:xyz|two" 'new "uno\ndos"))"#,
+            r#"(fs-edit "anchored.txt" '((old . "1:abc|one\n2:xyz|two") (new . "uno\ndos")))"#,
         ),
     ];
     let mut outcomes = Vec::new();
@@ -538,12 +538,12 @@ async fn a_miss_shows_the_closest_lines_or_that_the_edit_looks_applied() {
     std::fs::write(dir.path().join("f.rs"), applied).unwrap();
     let near = value(
         kernel.as_ref(),
-        r#"(fs-edit "total.rs" (hash 'old "    let subtotal = price * quantity;\n    let tax = subtotal / 10;\n    subtotal + tax" 'new "    price * quantity"))"#,
+        r#"(fs-edit "total.rs" '((old . "    let subtotal = price * quantity;\n    let tax = subtotal / 10;\n    subtotal + tax") (new . "    price * quantity")))"#,
     )
     .await;
     let again = value(
         kernel.as_ref(),
-        r#"(fs-edit "f.rs" (hash 'old "    let answer = compute(41);" 'new "    let answer = compute(41) + 1;"))"#,
+        r#"(fs-edit "f.rs" '((old . "    let answer = compute(41);") (new . "    let answer = compute(41) + 1;")))"#,
     )
     .await;
     assert_eq!(
@@ -598,7 +598,7 @@ async fn the_closest_lines_of_a_100k_line_file_come_back_in_bounded_time() {
     let started = Instant::now();
     let missed = value(
         kernel.as_ref(),
-        &format!(r#"(fs-edit "big.rs" (hash 'old "{old}" 'new "gone"))"#),
+        &format!(r#"(fs-edit "big.rs" '((old . "{old}") (new . "gone")))"#),
     )
     .await;
     let elapsed = started.elapsed();
@@ -656,18 +656,18 @@ async fn each_edit_is_counted_by_how_it_matched() {
     }
     let mut outcomes = Vec::new();
     for cell in [
-        r#"(fs-edit "a.txt" (hash 'old "alpha" 'new "ALPHA"))"#,
-        r#"(fs-edit "a.txt" (hash 'old "beta   " 'new "BETA"))"#,
-        r#"(fs-edit "b.py" (hash 'old "\treturn 1" 'new "\treturn 2"))"#,
-        "(fs-edit \"c.txt\" (hash 'old \"say \u{201C}hi\u{201D}\" 'new \"say bye\"))",
-        r#"(fs-edit "d.txt" (hash 'old "one\\ntwo" 'new "1\\n2"))"#,
-        r#"(fs-edit "d.txt" (hash 'old "1:abc|1" 'new "x"))"#,
-        r#"(fs-edit "e.txt" (hash 'old "same" 'new "other"))"#,
-        r#"(fs-edit "e.txt" (hash 'old "absent" 'new "other"))"#,
-        r#"(fs-edit "f.txt" (hash 'old "the slow brown fox" 'new "the quick brown fox jumps"))"#,
+        r#"(fs-edit "a.txt" '((old . "alpha") (new . "ALPHA")))"#,
+        r#"(fs-edit "a.txt" '((old . "beta   ") (new . "BETA")))"#,
+        r#"(fs-edit "b.py" '((old . "\treturn 1") (new . "\treturn 2")))"#,
+        "(fs-edit \"c.txt\" '((old . \"say \u{201C}hi\u{201D}\") (new . \"say bye\")))",
+        r#"(fs-edit "d.txt" '((old . "one\\ntwo") (new . "1\\n2")))"#,
+        r#"(fs-edit "d.txt" '((old . "1:abc|1") (new . "x")))"#,
+        r#"(fs-edit "e.txt" '((old . "same") (new . "other")))"#,
+        r#"(fs-edit "e.txt" '((old . "absent") (new . "other")))"#,
+        r#"(fs-edit "f.txt" '((old . "the slow brown fox") (new . "the quick brown fox jumps")))"#,
         // Not counted: the next outcome heard is the exact match after it.
-        r#"(fs-edit "missing.txt" (hash 'old "x" 'new "y"))"#,
-        r#"(fs-edit "a.txt" (hash 'old "ALPHA" 'new "alpha"))"#,
+        r#"(fs-edit "missing.txt" '((old . "x") (new . "y")))"#,
+        r#"(fs-edit "a.txt" '((old . "ALPHA") (new . "alpha")))"#,
     ] {
         let missing = cell.contains("missing.txt");
         // Whether the edit applied or failed is the ladder's tests' concern.
@@ -710,7 +710,7 @@ async fn an_edit_of_unread_lines_is_applied_with_a_note() {
     std::fs::write(&file, lines.concat()).unwrap();
     let kernel = kernel_over(HostRequestHandlers::new(), dir.path()).await;
     let text = |old: &str, new: &str| {
-        format!(r#"(cdr (assq 'text (fs-edit "long.txt" (hash 'old "{old}" 'new "{new}"))))"#)
+        format!(r#"(cdr (assq 'text (fs-edit "long.txt" '((old . "{old}") (new . "{new}")))))"#)
     };
     let mut texts = vec![
         value(
@@ -771,9 +771,9 @@ async fn a_generated_file_is_refused_unless_forced() {
     std::fs::write(dir.path().join("Cargo.lock"), "version = 4\n").unwrap();
     let mut outcomes = Vec::new();
     for cell in [
-        r#"(fs-edit "kinds.go" (hash 'old "A = 1" 'new "A = 2"))"#,
+        r#"(fs-edit "kinds.go" '((old . "A = 1") (new . "A = 2")))"#,
         r#"(fs-write "Cargo.lock" "version = 3\n")"#,
-        r#"(cdr (assq 'matched-by (fs-edit "kinds.go" (hash 'old "A = 1" 'new "A = 2") force: #t)))"#,
+        r#"(cdr (assq 'matched-by (fs-edit "kinds.go" '((old . "A = 1") (new . "A = 2")) force: #t)))"#,
         r#"(cdr (assq 'created (fs-write "Cargo.lock" "version = 3\n" force: #t)))"#,
     ] {
         outcomes.push(value(kernel.as_ref(), cell).await);
@@ -876,8 +876,8 @@ async fn sent_next(received: &mut tokio::sync::mpsc::UnboundedReceiver<Value>) -
 }
 
 #[cfg(unix)]
-const EDIT_APP: &str = "(let ([done (fs-edit \"app.ts\" (hash 'append \"total += 1\"))])
-                          (list (cdr (assq 'check done)) (ends-with? (cdr (assq 'text done)) (cdr (assq 'check done)))))";
+const EDIT_APP: &str = "(let ([done (fs-edit \"app.ts\" '((append . \"total += 1\")))])
+                          (list (cdr (assq 'check done)) (text-contains? (cdr (assq 'text done)) (cdr (assq 'check done)) at: \"end\")))";
 
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
@@ -1160,13 +1160,13 @@ async fn fs_write_and_fs_edit_show_their_change_on_the_card_as_edit_does() {
         r#"(cdr (assq 'created (fs-write "new.txt" "a\nc\n")))"#,
         r#"(let ([view (fs-read "new.txt")])
              (and (assq 'rewrite
-                        (fs-edit "new.txt" (list (hash 'replace 1 'text "A") (hash 'append "d"))
-                                 (hash 'view view)))
+                        (fs-edit "new.txt" (list '((replace . 1) (text . "A")) '((append . "d")))
+                                 (list (cons 'view view))))
                   #t))"#,
-        r#"(fs-edit "new.txt" (hash 'replace "1:aaa" 'text "x"))"#,
-        r#"(cdr (assq 'applied (fs-edit "new.txt" (hash 'replace "1:aaa" 'text "x") (hash 'on-stale 'return))))"#,
+        r#"(fs-edit "new.txt" '((replace . "1:aaa") (text . "x")))"#,
+        r#"(cdr (assq 'applied (fs-edit "new.txt" '((replace . "1:aaa") (text . "x")) (list (cons 'on-stale 'return)))))"#,
         r#"(fs-write "." "x")"#,
-        r#"(cdr (assq 'start-line (fs-edit "new.txt" (hash 'old "c" 'new "C"))))"#,
+        r#"(cdr (assq 'start-line (fs-edit "new.txt" '((old . "c") (new . "C")))))"#,
     ] {
         let result = kernel
             .execute(
@@ -1230,27 +1230,27 @@ async fn keywords_send_the_payload_their_options_hash_sent() {
     let calls = [
         (
             r#"(fs-read "a.rs" start: 2 end: 3)"#,
-            r#"(fs-read "a.rs" (hash 'start 2 'end 3))"#,
+            r#"(fs-read "a.rs" '((start . 2) (end . 3)))"#,
         ),
         (
             r#"(fs-grep "x" path: "src" glob: (list "*.rs") case: "smart" context: 2 max-results: 5)"#,
-            r#"(fs-grep "x" (hash 'path "src" 'glob (list "*.rs") 'case "smart" 'context 2 'max-results 5))"#,
+            r#"(fs-grep "x" (list (cons 'path "src") (cons 'glob (list "*.rs")) (cons 'case "smart") (cons 'context 2) (cons 'max-results 5)))"#,
         ),
         (
             r#"(fs-find glob: "**/*.rs" hidden: #t gitignore: #f)"#,
-            r#"(fs-find (hash 'glob "**/*.rs" 'hidden #t 'gitignore #f))"#,
+            r#"(fs-find '((glob . "**/*.rs") (hidden . #t) (gitignore . #f)))"#,
         ),
         (
             r#"(fs-find name: "*.md" kind: "file" max-depth: 2)"#,
-            r#"(fs-find (hash 'name "*.md" 'kind "file" 'max-depth 2))"#,
+            r#"(fs-find '((name . "*.md") (kind . "file") (max-depth . 2)))"#,
         ),
         (
             r#"(fs-symbol "parse" max-references: 5)"#,
-            r#"(fs-symbol "parse" (hash 'max-references 5))"#,
+            r#"(fs-symbol "parse" '((max-references . 5)))"#,
         ),
         (
-            r#"(fs-edit "a.rs" (hash 'delete "1:abc") on-stale: 'return view: (hash 'lines (list "1:abc")))"#,
-            r#"(fs-edit "a.rs" (hash 'delete "1:abc") (hash 'on-stale 'return 'view (hash 'lines (list "1:abc"))))"#,
+            r#"(fs-edit "a.rs" '((delete . "1:abc")) on-stale: 'return view: (list (cons 'lines (list "1:abc"))))"#,
+            r#"(fs-edit "a.rs" '((delete . "1:abc")) (list (cons 'on-stale 'return) (cons 'view (list (cons 'lines (list "1:abc"))))))"#,
         ),
     ];
     let mut failed = Vec::new();

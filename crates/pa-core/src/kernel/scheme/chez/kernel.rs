@@ -132,12 +132,7 @@ impl ChezEngine {
         let call = HostFunction::new("%primitive-call", move |request| {
             Ok(dispatch(&table, request))
         });
-        let closed = closed_builtins();
-        let session = ChezSession::with_hosts(
-            activation,
-            vec![call],
-            &[("kernel.ss", KERNEL), ("the closed builtins", &closed)],
-        )?;
+        let session = ChezSession::with_hosts(activation, vec![call], &[("kernel.ss", KERNEL)])?;
         Ok(Self {
             session,
             primitives,
@@ -572,36 +567,6 @@ pub(super) fn cell_environment_names() -> anyhow::Result<std::collections::BTree
         CellOutcome::Raised(text) | CellOutcome::HeapCapExceeded(text) => Err(anyhow!(text)),
         CellOutcome::Cancelled | CellOutcome::StepBudgetExhausted(_) => Err(anyhow!("stopped")),
     }
-}
-
-/// The dialect's builtins a session's kernel closes (files, processes, the
-/// loader, the environment, threads, blocking calls and the interpreter's own
-/// state), by the names a cell writes: each bound to a procedure raising
-/// [`CLOSED_REFUSAL`].
-const CLOSED_GLOBALS: &str = include_str!("closed_globals.txt");
-
-/// The error a closed builtin raises.
-const CLOSED_REFUSAL: &str =
-    "this Steel builtin is closed in a session's kernel: read and write files with \
-     fs-read, fs-write and fs-edit, find them with fs-find and fs-grep, and run \
-     commands with bash";
-
-/// The program that binds [`CLOSED_GLOBALS`] (`kernel.ss`).
-fn closed_builtins() -> String {
-    let mut program = String::from("(define (%closed-builtin) (%raise-text ");
-    write_string(CLOSED_REFUSAL, &mut program);
-    program.push_str("))\n");
-    let mut names = String::new();
-    for name in CLOSED_GLOBALS.lines() {
-        // Each its own procedure, so it prints under its own name.
-        program.push_str("(define ");
-        write_symbol(name, &mut program);
-        program.push_str(" (lambda arguments (%closed-builtin)))\n");
-        write_symbol(name, &mut names);
-        names.push(' ');
-    }
-    let _ = write!(program, "(%close-builtins! '({names}))");
-    program
 }
 
 /// Answer one `%primitive-call`: the primitive's name, then each argument's
