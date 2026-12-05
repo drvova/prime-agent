@@ -35,6 +35,6 @@ Worked example: three people own a cat, a dog and a fish, one each; Alice does n
 ;; => ((fish dog cat))
 ```
 
-Run backwards: `(mk-run* (lambda (front back) (mk-appendo front back '(1 2 3))))` gives `((() (1 2 3)) ((1) (2 3)) ((1 2) (3)) ((1 2 3) ()))`, and `(mk-run 2 (lambda (q) (mk-membero 'a q)))` gives the first two lists that contain `a`, `((a . _.0) (_.0 . (a . _.1)))` (Steel writes a pair whose tail is not a list as `(head . tail)`, nested).
+Run backwards: `(mk-run* (lambda (front back) (mk-appendo front back '(1 2 3))))` gives `((() (1 2 3)) ((1) (2 3)) ((1 2) (3)) ((1 2 3) ()))`, and `(mk-run 2 (lambda (q) (mk-membero 'a q)))` gives the first two lists that contain `a`, `((a . _.0) (_.0 a . _.1))` (an improper list prints as Chez writes it, `(1 2 . 3)`).
 
 A search is ordinary Scheme in its cell: one that does not end is stopped with the cell (its time limit, or an interrupt), and its answers count toward the kernel's memory like any value. There is no arithmetic on logic variables: enumerate a finite domain with `mk-membero` and constrain it, or bind a variable first and test the value in Scheme outside the run.
