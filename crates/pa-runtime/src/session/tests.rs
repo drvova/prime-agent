@@ -1023,7 +1023,7 @@ async fn an_untrusted_tasks_reads_stay_under_the_sessions_directory() {
     let outside = dir.path().join("outside.txt");
     std::fs::write(&outside, "the outside secret\n").unwrap();
     let mut bed = bed(json!([
-        eval_cell("(hash-ref (fs-read \"inside.txt\") 'text)"),
+        eval_cell("(cdr (assq 'text (fs-read \"inside.txt\")))"),
         eval_cell(&format!("(fs-read {:?})", outside.to_string_lossy())),
         { "text": "read" },
     ]))

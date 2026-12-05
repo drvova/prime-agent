@@ -330,8 +330,8 @@ mod tests {
             kernel.as_ref(),
             &[
                 r#"(history-read start: -2 limit: 1 role: "user")"#,
-                r#"(hash-ref (history-read limit: 0 role: (list "user" "assistant") agent: (hash 'rlm_child_id "c1")) 'total)"#,
-                r#"(hash-ref (history-read session: (hash 'session_id "s9")) 'rows)"#,
+                r#"(cdr (assq 'total (history-read limit: 0 role: (list "user" "assistant") agent: (hash 'rlm_child_id "c1"))))"#,
+                r#"(cdr (assq 'rows (history-read session: (hash 'session_id "s9"))))"#,
                 r#"(history-read search: "parser bug" limit: 3)"#,
                 r#"(history-read tool-call: "call_1")"#,
             ],
@@ -592,6 +592,8 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn context_edits_are_sent_from_a_cell() {
         let status = json!({"enabled": true, "dropped": ["a1b2c3d4"], "notes": {}});
+        // The empty `notes` object reads as '(), which JSON writes back as [].
+        let seen = json!({"enabled": true, "dropped": ["a1b2c3d4"], "notes": []});
         let (handlers, received) = answering(&[
             ("context_edit.apply", status.clone()),
             ("context_edit.status", status.clone()),
@@ -618,9 +620,9 @@ mod tests {
             ),
             (
                 vec![
-                    Ok(status.clone()),
-                    Ok(status.clone()),
-                    Ok(status),
+                    Ok(seen.clone()),
+                    Ok(seen.clone()),
+                    Ok(seen),
                     Err(true),
                     Err(true),
                 ],
@@ -1095,7 +1097,7 @@ mod tests {
             kernel.as_ref(),
             &[
                 r#"(web-search "steel scheme site:example.org" provider: "duckduckgo" num-results: 5.0 recency: "month" timeout: 12.5)"#,
-                r#"(web-read (car (hash-ref (web-search "steel") 'sources)) max-chars: 4000 section: "steel")"#,
+                r#"(web-read (car (cdr (assq 'sources (web-search "steel")))) max-chars: 4000 section: "steel")"#,
                 r#"(web-read " https://example.org/steel ")"#,
                 "(web-read 42)",
             ],

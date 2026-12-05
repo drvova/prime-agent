@@ -131,14 +131,14 @@ pub use self::elevated::run_elevation_helper;
 pub(super) const SCHEME: &str = r#"
 (define (%bash-job who job)
   (cond [(string? job) job]
-        [(and (hash? job) (hash-contains? job 'job) (string? (hash-ref job 'job))) (hash-ref job 'job)]
-        [else (%native-raise (string-append who ": expected a job id or a hash with a 'job"))]))
+        [(and (%object? job) (string? (%field job 'job #f))) (%field job 'job)]
+        [else (%native-raise (string-append who ": expected a job id or a row with a 'job"))]))
 
 ;; A newly parsed test summary, and the git guard's recovery note, print
 ;; with the cell's output.
 (define (%bash-settled result)
-  (if (and (hash? result) (hash-contains? result 'announce))
-      (begin (displayln (hash-ref result 'announce)) (hash-remove result 'announce))
+  (if (and (%object? result) (%field-entry result 'announce))
+      (begin (displayln (%field result 'announce)) (%field-remove result 'announce))
       result))
 
 (define/kw (bash command [legacy-options #f]

@@ -46,7 +46,7 @@ pub(super) struct Summary {
 }
 
 impl Summary {
-    /// The summary as the model reads it: a hash of its fields, each failure
+    /// The summary as the model reads it: an alist of its fields, each failure
     /// with its handle from `failure_handles`, and `text`, the rendered form.
     pub(super) fn value(
         &self,

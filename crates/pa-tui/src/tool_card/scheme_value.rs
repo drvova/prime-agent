@@ -1,14 +1,17 @@
 //! Reading a Scheme cell's printed value. The kernel prints a cell's last
-//! value as data, and a kernel function's reply is a hash, so a cell that
-//! ends in `(bash …)`, `(fs-read …)` or `(edit …)` settles with
-//! `#<hashmap {` and one `'key: value,` row per field: strings quoted and
-//! escaped onto one line as Chez writes them, nested values indented
-//! further. The card reads the fields it shows better than the dump does;
-//! anything that is not such a print is left as it came. Transcripts from
-//! before the kernel wrote values as Chez does (`#true`, Rust's `\u{1b}`
-//! escapes) read the same, for one release.
+//! value as data, and a kernel function's reply is an alist, so a cell that
+//! ends in `(bash …)`, `(fs-read …)` or `(edit …)` settles with one
+//! `(key . value)` pair per field on one line, as Chez's `write` writes it:
+//! strings quoted and escaped, a field whose value is a list written as
+//! `(key item …)`. The card reads the fields it shows better than the dump
+//! does; anything that is not such a print is left as it came. Transcripts
+//! from before the kernel's replies were alists print a hash, `#<hashmap {`
+//! and one `'key: value,` row per field, nested values indented further, and
+//! from before it wrote values as Chez does, `#true` and Rust's `\u{1b}`
+//! escapes: those read the same, for one release.
 
-/// The top-level fields of one printed hash, values as printed.
+/// The top-level fields of one printed reply, values as printed (a field
+/// whose value is a list, its items as printed).
 pub(crate) struct PrintedHash<'a> {
     fields: Vec<(&'a str, &'a str)>,
 }
@@ -24,12 +27,49 @@ pub(crate) struct BashOutcome {
 }
 
 impl<'a> PrintedHash<'a> {
-    /// The fields of `text` when all of it is one printed hash.
+    /// The fields of `text` when all of it is one printed reply: an alist,
+    /// or a hash as older transcripts print one.
     pub(crate) fn parse(text: &'a str) -> Option<PrintedHash<'a>> {
-        let body = text
-            .trim()
-            .strip_prefix("#<hashmap {")?
-            .strip_suffix("}>")?;
+        let text = text.trim();
+        match text.strip_prefix("#<hashmap {") {
+            Some(body) => Self::parse_hash(body.strip_suffix("}>")?),
+            None => Self::parse_alist(text),
+        }
+    }
+
+    /// The fields of a printed alist: `((key . value) (key item …) (key))`,
+    /// each key a symbol.
+    fn parse_alist(text: &'a str) -> Option<PrintedHash<'a>> {
+        let body = text.strip_prefix('(')?.strip_suffix(')')?;
+        let mut fields: Vec<(&str, &str)> = Vec::new();
+        let mut at = skip_space(body, 0);
+        while at < body.len() {
+            let entry_end = datum_end(body, at)?;
+            let entry = body[at..entry_end].strip_prefix('(')?.strip_suffix(')')?;
+            let key_end = datum_end(entry, 0)?;
+            let key = &entry[..key_end];
+            if key.is_empty()
+                || key.starts_with(['(', '"', '#', '|'])
+                || key.starts_with(|c: char| c.is_ascii_digit())
+            {
+                return None;
+            }
+            let rest = entry[key_end..].trim_start();
+            let value = match rest.strip_prefix(". ") {
+                Some(value) => {
+                    let value = value.trim_start();
+                    (datum_end(value, 0)? == value.len()).then_some(value)?
+                }
+                None => rest,
+            };
+            fields.push((key, value));
+            at = skip_space(body, entry_end);
+        }
+        (!fields.is_empty()).then_some(PrintedHash { fields })
+    }
+
+    /// The fields of a printed hash's body, between `#<hashmap {` and `}>`.
+    fn parse_hash(body: &'a str) -> Option<PrintedHash<'a>> {
         let mut fields: Vec<(&str, &str)> = Vec::new();
         let mut offset = 0usize;
         for line in body.split_inclusive('\n') {
@@ -120,6 +160,71 @@ impl<'a> PrintedHash<'a> {
     }
 }
 
+/// The index of the first character at or after `at` that is not white
+/// space.
+fn skip_space(text: &str, at: usize) -> usize {
+    text[at..]
+        .find(|c: char| !c.is_whitespace())
+        .map_or(text.len(), |offset| at + offset)
+}
+
+/// The index just past the one datum Chez's `write` wrote at `at`: a list
+/// or vector (`#(`, `#vu8(`) to its closing paren, a string to its closing
+/// quote, a `|symbol|` to its closing bar, a character (`#\(` is no paren),
+/// or an atom up to white space or a paren. `None` when it does not end
+/// there.
+fn datum_end(text: &str, at: usize) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let atom_end = |mut index: usize| {
+        while bytes
+            .get(index)
+            .is_some_and(|byte| !byte.is_ascii_whitespace() && !matches!(byte, b'(' | b')'))
+        {
+            index += 1;
+        }
+        index
+    };
+    let mut depth = 0usize;
+    let mut index = at;
+    loop {
+        index = match *bytes.get(index)? {
+            b'(' => {
+                depth += 1;
+                index + 1
+            }
+            b')' => {
+                depth = depth.checked_sub(1)?;
+                index + 1
+            }
+            close @ (b'"' | b'|') => {
+                let mut inner = index + 1;
+                loop {
+                    match *bytes.get(inner)? {
+                        b'\\' => inner += 2,
+                        byte if byte == close => break inner + 1,
+                        _ => inner += 1,
+                    }
+                }
+            }
+            b'#' if bytes.get(index + 1) == Some(&b'\\') => atom_end(index + 3),
+            b'#' => {
+                let end = atom_end(index);
+                if bytes.get(end) == Some(&b'(') {
+                    depth += 1;
+                    end + 1
+                } else {
+                    end
+                }
+            }
+            byte if byte.is_ascii_whitespace() && depth > 0 => index + 1,
+            _ => atom_end(index),
+        };
+        if depth == 0 {
+            return (index > at).then_some(index);
+        }
+    }
+}
+
 /// A printed true: `#t`, or `#true` in older transcripts.
 fn is_true(printed: &str) -> bool {
     matches!(printed, "#t" | "#true")
@@ -160,6 +265,46 @@ mod tests {
             )
         );
     }
+    /// A reply as the kernel prints it now, an alist on one line: a field
+    /// reads back by its key, a string's escapes undone, a list-valued
+    /// field as its items (a paren inside a string or a character is no
+    /// paren), an empty one as nothing; a list that is not keyed pairs is
+    /// not read at all.
+    #[test]
+    fn a_printed_alist_reads_back_by_field() {
+        let reply = PrintedHash::parse(
+            r#"((job . "j3") (pid . 4242) (running . #f) (exit-code . 101) (output . "a \"b)\"\n\tc \x1B;[0m") (tests (failed . 2) (output . "inner")) (timed-out . #f) (lines ((text . "x)") (char . #\)))) (empty) (rows . #(1 2)))"#,
+        )
+        .expect("a printed alist");
+        assert_eq!(
+            (
+                reply.string("output"),
+                reply.raw("exit-code"),
+                reply.raw("tests"),
+                reply.raw("lines"),
+                reply.raw("empty"),
+                reply.raw("rows"),
+                reply.bash_outcome(),
+                ["(1 2 3)", "()", r#"(("a" . 1))"#, "((a . 1) 2)", "((a . 1)"]
+                    .map(|text| PrintedHash::parse(text).is_some()),
+            ),
+            (
+                Some("a \"b)\"\n\tc \u{1b}[0m".to_string()),
+                Some("101"),
+                Some(r#"(failed . 2) (output . "inner")"#),
+                Some(r#"((text . "x)") (char . #\)))"#),
+                Some(""),
+                Some("#(1 2)"),
+                Some(BashOutcome {
+                    exit_code: Some(101),
+                    running: false,
+                    timed_out: false,
+                }),
+                [false; 5],
+            )
+        );
+    }
+
     /// A reply as the kernel prints it now, Chez's `write`: `#t`/`#f`, and a
     /// string's controls as `\xHEX;`.
     #[test]

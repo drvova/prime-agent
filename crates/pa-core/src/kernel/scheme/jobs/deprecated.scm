@@ -31,7 +31,7 @@
 
 (define/kw (bash-kill job [options (hash)])
   (%deprecated "bash-kill")
-  (%native "bash-kill" (hash-insert options 'job (%bash-job "bash-kill" job))))
+  (%native "bash-kill" (%field-set options 'job (%bash-job "bash-kill" job))))
 
 (define/kw (bash-jobs persistent: [persistent #f])
   (%deprecated "bash-jobs")
@@ -39,16 +39,18 @@
 
 (define/kw (rlm-collect [targets '()] timeout-ms: [timeout-ms 0])
   (%deprecated "rlm-collect")
-  (hash-ref (%host-call "rlm.collect"
-                        (hash 'targets (map (lambda (target) (%child-selector "rlm-collect" target))
-                                            (if (list? targets) targets (list targets)))
-                              'timeout_ms (%integer "rlm-collect" "timeout-ms:" timeout-ms)))
-            'results))
+  (%field (%host-call "rlm.collect"
+                      (hash 'targets (map (lambda (target) (%child-selector "rlm-collect" target))
+                                          (if (and (list? targets) (not (%object? targets)))
+                                              targets
+                                              (list targets)))
+                            'timeout_ms (%integer "rlm-collect" "timeout-ms:" timeout-ms)))
+          'results))
 
 (define (rlm-delete target)
   (%deprecated "rlm-delete")
-  (hash-ref (%host-call "rlm.delete_subagent" (hash 'target (%child-selector "rlm-delete" target)))
-            'subagent))
+  (%field (%host-call "rlm.delete_subagent" (hash 'target (%child-selector "rlm-delete" target)))
+          'subagent))
 
 (define (rlm-abort target)
   (%deprecated "rlm-abort")

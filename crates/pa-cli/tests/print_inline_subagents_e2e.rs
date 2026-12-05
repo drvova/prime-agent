@@ -115,7 +115,7 @@ impl PrintLane {
 fn spawn_cell() -> String {
     r#"(define a (rlm-spawn "run the alpha task" name: "alpha"))
 (define b (rlm-spawn "run the beta task" name: "beta"))
-(displayln "SPAWNED" (hash-ref a 'rlm_child_id) (hash-ref b 'rlm_child_id))"#
+(displayln "SPAWNED" (cdr (assq 'rlm_child_id a)) (cdr (assq 'rlm_child_id b)))"#
         .to_string()
 }
 
@@ -290,13 +290,13 @@ fn print_inline_subagents_enforce_the_depth_limit() {
   (with-handler
     (lambda (e) (string-append "SPAWN_FAILED: " (to-string e)))
     (string-append "SPAWN_OK "
-                   (hash-ref (rlm-spawn "run the grandkid task" name: "grandkid") 'rlm_child_id))))"#
+                   (cdr (assq 'rlm_child_id (rlm-spawn "run the grandkid task" name: "grandkid"))))))"#
         .to_string();
     let script = serde_json::json!({
         "responses": [
             { "content": [
                 { "type": "toolCall", "name": "eval",
-                  "arguments": { "code": "(define kid (rlm-spawn \"run the kid task\" name: \"kid\"))\n(displayln \"KID\" (hash-ref kid 'rlm_child_id))" } },
+                  "arguments": { "code": "(define kid (rlm-spawn \"run the kid task\" name: \"kid\"))\n(displayln \"KID\" (cdr (assq 'rlm_child_id kid)))" } },
             ] },
             "PARENT DONE",
         ],
@@ -364,7 +364,7 @@ fn print_inline_subagents_enforce_the_depth_limit() {
 fn print_inline_subagents_wait_for_a_retasked_child() {
     let lane = lane();
     let follow_up_cell = r#"(define (report label row)
-  (displayln label (hash-ref row 'status) (hash-ref row 'settled) (hash-ref row 'answer_text)))
+  (displayln label (cdr (assq 'status row)) (cdr (assq 'settled row)) (cdr (assq 'answer_text row))))
 (report "FIRST-TASK" (car (job-wait (list "kid") 60)))
 (agent-send "SECOND-RESULT" to: "kid")
 (report "SECOND-TASK" (car (job-wait (list "kid") 60)))"#
@@ -373,7 +373,7 @@ fn print_inline_subagents_wait_for_a_retasked_child() {
         "responses": [
             { "content": [
                 { "type": "toolCall", "name": "eval",
-                  "arguments": { "code": "(define kid (rlm-spawn \"run the kid task\" name: \"kid\"))\n(displayln \"KID\" (hash-ref kid 'rlm_child_id))" } },
+                  "arguments": { "code": "(define kid (rlm-spawn \"run the kid task\" name: \"kid\"))\n(displayln \"KID\" (cdr (assq 'rlm_child_id kid)))" } },
             ] },
             { "content": [
                 { "type": "toolCall", "name": "eval",
@@ -449,7 +449,7 @@ fn print_inline_subagents_report_a_failed_child_then_a_clean_retry() {
     // The turn over the failure row: read the failed verdict, then
     // re-task the child from the parent.
     let retask_cell = r#"(define (report label row)
-  (displayln label (hash-ref row 'status) (or (hash-try-get row 'error) "no-error")))
+  (displayln label (cdr (assq 'status row)) (or (cond [(assq 'error row) => cdr] [else #f]) "no-error")))
 (report "FIRST-COLLECT" (car (job-wait (list "flaky") 60)))
 (agent-send "retry the task" to: "flaky")"#
         .to_string();
@@ -463,7 +463,7 @@ fn print_inline_subagents_report_a_failed_child_then_a_clean_retry() {
         "responses": [
             { "content": [
                 { "type": "toolCall", "name": "eval",
-                  "arguments": { "code": "(define kid (rlm-spawn \"run the kid task\" name: \"flaky\"))\n(displayln \"KID\" (hash-ref kid 'rlm_child_id))" } },
+                  "arguments": { "code": "(define kid (rlm-spawn \"run the kid task\" name: \"flaky\"))\n(displayln \"KID\" (cdr (assq 'rlm_child_id kid)))" } },
             ] },
             "WAITING",
             { "content": [
@@ -605,7 +605,7 @@ fn print_inline_goal_continuation_waits_for_the_child_reply() {
         "responses": [
             { "content": [
                 { "type": "toolCall", "name": "eval",
-                  "arguments": { "code": "(define kid (rlm-spawn \"run the kid task\" name: \"kid\"))\n(displayln \"KID\" (hash-ref kid 'rlm_child_id))" } },
+                  "arguments": { "code": "(define kid (rlm-spawn \"run the kid task\" name: \"kid\"))\n(displayln \"KID\" (cdr (assq 'rlm_child_id kid)))" } },
             ] },
             "WAITING",
             "READ THE REPLY",
@@ -682,7 +682,7 @@ fn print_inline_autonomous_continuation_waits_for_the_child_reply() {
         "responses": [
             { "content": [
                 { "type": "toolCall", "name": "eval",
-                  "arguments": { "code": "(define kid (rlm-spawn \"run the kid task\" name: \"kid\"))\n(displayln \"KID\" (hash-ref kid 'rlm_child_id))" } },
+                  "arguments": { "code": "(define kid (rlm-spawn \"run the kid task\" name: \"kid\"))\n(displayln \"KID\" (cdr (assq 'rlm_child_id kid)))" } },
             ] },
             "WAITING",
             "READ THE REPLY",
@@ -755,7 +755,7 @@ fn print_inline_budget_steer_from_a_drained_reply_runs_after_it() {
         "responses": [
             { "content": [
                 { "type": "toolCall", "name": "eval",
-                  "arguments": { "code": "(define kid (rlm-spawn \"run the kid task\" name: \"kid\"))\n(displayln \"KID\" (hash-ref kid 'rlm_child_id))" } },
+                  "arguments": { "code": "(define kid (rlm-spawn \"run the kid task\" name: \"kid\"))\n(displayln \"KID\" (cdr (assq 'rlm_child_id kid)))" } },
             ] },
             "WAITING",
             "READ THE REPLY",
@@ -883,26 +883,26 @@ fn print_inline_rename_rejects_sibling_collisions_and_preserves_routing() {
 (define alpha (rlm-spawn "answer alpha" name: "alpha"))
 (define beta (rlm-spawn "check self rename" name: "beta"))
 (define settled (car (job-wait (list beta) 60)))
-(check (and (hash-ref settled 'settled) (equal? (hash-ref settled 'answer_text) "beta checked"))
+(check (and (cdr (assq 'settled settled)) (equal? (cdr (assq 'answer_text settled)) "beta checked"))
        "beta did not settle with its answer")
 (define refusal
   (with-handler (lambda (e) (to-string e))
                 (begin (session-info "name" "alpha" session-id: beta) "accepted a duplicate sibling name")))
 (check (string-contains? refusal "unavailable") refusal)
-(define (named row) (string-append (hash-ref row 'rlm_child_id) "=" (hash-ref row 'session_name)))
+(define (named row) (string-append (cdr (assq 'rlm_child_id row)) "=" (cdr (assq 'session_name row))))
 (check (equal? (sort string<? (map named (job-list kind: "agents" children: #t)))
                (sort string<?
-                     (list (string-append (hash-ref alpha 'rlm_child_id) "=alpha")
-                           (string-append (hash-ref beta 'rlm_child_id) "=beta"))))
+                     (list (string-append (cdr (assq 'rlm_child_id alpha)) "=alpha")
+                           (string-append (cdr (assq 'rlm_child_id beta)) "=beta"))))
        "the refused rename changed the roster")
-(check (equal? (map (lambda (row) (list (hash-ref row 'session_name) (hash-ref row 'answer_text)))
+(check (equal? (map (lambda (row) (list (cdr (assq 'session_name row)) (cdr (assq 'answer_text row))))
                     (job-wait (list "alpha" "beta") 60))
                (list (list "alpha" "alpha answered") (list "beta" "beta checked")))
        "collecting by name lost an answer")
 (check (equal? (session-info "name" "beta" session-id: beta) "beta") "renaming to the same name")
 (check (equal? (session-info "name" "gamma" session-id: beta) "gamma") "renaming to a free name")
-(check (equal? (hash-ref (car (job-wait (list "gamma") 60)) 'rlm_child_id)
-               (hash-ref beta 'rlm_child_id))
+(check (equal? (cdr (assq 'rlm_child_id (car (job-wait (list "gamma") 60))))
+               (cdr (assq 'rlm_child_id beta)))
        "the new name routes to another child")
 (displayln "RENAME ROUTING VERIFIED")
 "#;
@@ -957,11 +957,11 @@ fn print_inline_delete_cancels_an_executing_child_and_removes_it() {
 (define child (rlm-spawn "wait until cancelled" name: "waiting"))
 (let loop ([tries 600])
   (cond
-    [(= 0 (hash-ref (bash "test -e cancel-child-ready") 'exit-code)) void]
+    [(= 0 (cdr (assq 'exit-code (bash "test -e cancel-child-ready")))) void]
     [(> tries 0) (bash "sleep 0.05") (loop (- tries 1))]
     [else (error "the child never started its command")]))
 (define deleted (job-cancel child delete: #t))
-(unless (equal? (hash-ref deleted 'status) "cancelled") (error (to-string deleted)))
+(unless (equal? (cdr (assq 'status deleted)) "cancelled") (error (to-string deleted)))
 (unless (null? (job-list kind: "agents" children: #t)) (error "the deleted child is still listed"))
 (define refusal
   (with-handler (lambda (e) (to-string e))
@@ -1037,7 +1037,7 @@ fn print_root_wakes_on_a_background_bash_completion() {
         "responses": [
             { "content": [
                 { "type": "toolCall", "name": "eval",
-                  "arguments": { "code": "(define job (bash \"sleep 3; echo BG_DONE\" background: #t))\n(displayln \"STARTED\" (hash-ref job 'pid))" } },
+                  "arguments": { "code": "(define job (bash \"sleep 3; echo BG_DONE\" background: #t))\n(displayln \"STARTED\" (cdr (assq 'pid job)))" } },
             ] },
             "WAITING",
             { "content": [
@@ -1082,7 +1082,7 @@ fn print_inline_child_wakes_on_a_background_bash_completion() {
         "responses": [
             { "content": [
                 { "type": "toolCall", "name": "eval",
-                  "arguments": { "code": "(define kid (rlm-spawn \"run the background task\" name: \"bgkid\"))\n(displayln \"KID\" (hash-ref kid 'rlm_child_id))" } },
+                  "arguments": { "code": "(define kid (rlm-spawn \"run the background task\" name: \"bgkid\"))\n(displayln \"KID\" (cdr (assq 'rlm_child_id kid)))" } },
             ] },
             "WAITING",
             "COMBINED KID-BG-RESULT",
@@ -1162,7 +1162,7 @@ fn print_three_second_command_completes_in_one_cell_under_the_default_wait() {
         "responses": [
             { "content": [
                 { "type": "toolCall", "name": "eval",
-                  "arguments": { "code": "(define r (bash \"sleep 3; echo BUILT\"))\n(displayln (if (hash-ref r 'running) \"SNAPSHOT\" (hash-ref r 'output)))" } },
+                  "arguments": { "code": "(define r (bash \"sleep 3; echo BUILT\"))\n(displayln (if (cdr (assq 'running r)) \"SNAPSHOT\" (cdr (assq 'output r))))" } },
             ] },
             "ANSWERED",
             "ANSWERED AFTER WAKE",

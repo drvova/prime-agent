@@ -70,7 +70,7 @@ async fn a_reread_of_an_unchanged_file_is_one_line_in_the_transcript() {
             vec![(
                 call_id,
                 pa_types::ai::KERNEL_TOOL_NAME,
-                json!({ "code": "(displayln (hash-ref (fs-read \"a.txt\") 'text))" }),
+                json!({ "code": "(displayln (cdr (assq 'text (fs-read \"a.txt\"))))" }),
             )],
         )));
     }

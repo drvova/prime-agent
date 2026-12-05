@@ -109,20 +109,20 @@ async fn calls_reach_the_session_handlers_which_shape_rereads_and_count_each_cal
     let kernel = kernel_over(handlers, dir.path()).await;
     // What a read shows of a file seen before, and the lines it still holds.
     let read = "(let ([view (fs-read \"notes.txt\")])
-                  (list (if (hash-contains? view 'seen) (hash-ref (hash-ref view 'seen) 'state) #f)
-                        (length (hash-ref view 'lines))))";
+                  (list (if (and (assq 'seen view) #t) (cdr (assq 'state (cdr (assq 'seen view)))) #f)
+                        (length (cdr (assq 'lines view)))))";
     let first = value(kernel.as_ref(), read).await;
     let again = value(kernel.as_ref(), read).await;
     std::fs::write(&file, lines("line two")).unwrap();
     let changed = value(kernel.as_ref(), read).await;
     let found = value(
         kernel.as_ref(),
-        "(length (hash-ref (fs-grep \"line two\") 'matches))",
+        "(length (cdr (assq 'matches (fs-grep \"line two\"))))",
     )
     .await;
     let applied = value(
         kernel.as_ref(),
-        "(hash-ref (fs-edit \"notes.txt\" (hash 'replace 2 'text \"line 2\") (hash 'view (fs-read \"notes.txt\" (hash 'end 2)))) 'applied)",
+        "(cdr (assq 'applied (fs-edit \"notes.txt\" (hash 'replace 2 'text \"line 2\") (hash 'view (fs-read \"notes.txt\" (hash 'end 2))))))",
     )
     .await;
     let after_own_edit = value(kernel.as_ref(), read).await;
@@ -196,7 +196,7 @@ async fn a_symbol_is_found_in_the_session_index_and_the_query_is_counted() {
                     "line": 1,
                     "text": "pub fn quux_marker() {}",
                     "kind": "fn",
-                    "handle": false,
+                    "handle": null,
                 }],
                 "references": [{"path": "src/lib.rs", "line": 4, "text": "quux_marker();"}],
                 "truncated": false,
@@ -247,7 +247,7 @@ async fn a_call_ends_with_its_cell_and_the_kernel_stays_usable() {
     let stopped_within = started.elapsed();
     let after = value(
         kernel.as_ref(),
-        "(map (lambda (entry) (hash-ref entry 'path)) (hash-ref (fs-find (hash 'glob \"*\")) 'entries))",
+        "(map (lambda (entry) (cdr (assq 'path entry))) (cdr (assq 'entries (fs-find (hash 'glob \"*\")))))",
     )
     .await;
     assert_eq!(
@@ -277,12 +277,12 @@ async fn an_edit_takes_rows_and_view_lines_as_anchors_and_can_return_a_stale_pat
         kernel.as_ref(),
         "(let* ([view (fs-read \"list.txt\")]
                 [done (fs-edit \"list.txt\"
-                               (hash 'replace (list (car (hash-ref view 'lines)) 2) 'text \"uno\")
+                               (hash 'replace (list (car (cdr (assq 'lines view))) 2) 'text \"uno\")
                                (hash 'view view))]
                 [stale (fs-edit \"list.txt\" (hash 'delete 3) (hash 'on-stale 'return 'view view))])
-           (list (hash-ref done 'applied) (hash-ref done 'check)
-                 (hash-ref stale 'applied)
-                 (map (lambda (entry) (hash-ref entry 'edit)) (hash-ref stale 'stale))))",
+           (list (cdr (assq 'applied done)) (cdr (assq 'check done))
+                 (cdr (assq 'applied stale))
+                 (map (lambda (entry) (cdr (assq 'edit entry))) (cdr (assq 'stale stale)))))",
     )
     .await;
     let no_such_line = value(
@@ -297,7 +297,7 @@ async fn an_edit_takes_rows_and_view_lines_as_anchors_and_can_return_a_stale_pat
             std::fs::read_to_string(&file).unwrap()
         ),
         (
-            Ok(json!([true, false, false, [1]])),
+            Ok(json!([true, null, false, [1]])),
             true,
             "uno\nthree\n".to_string(),
         )
@@ -333,7 +333,7 @@ async fn a_unique_string_is_replaced_and_a_miss_says_where_it_diverges() {
                 "path": shown.to_string_lossy(),
                 "start-line": 2,
                 "matched-by": "exact",
-                "check": false,
+                "check": null,
                 "text": format!(
                     "Edited {}\nnote: edited line 2 of words.txt, which this session has not read in its \
                      current state: read it to check the edit",
@@ -365,7 +365,7 @@ async fn an_edit_replaces_its_file_whole_and_never_rewrites_it_in_place() {
     let kernel = kernel_over(HostRequestHandlers::new(), dir.path()).await;
     let edited = value(
         kernel.as_ref(),
-        r#"(hash-ref (fs-edit "notes.txt" (hash 'old "two" 'new "TWO")) 'start-line)"#,
+        r#"(cdr (assq 'start-line (fs-edit "notes.txt" (hash 'old "two" 'new "TWO"))))"#,
     )
     .await;
     let mut names: Vec<String> = std::fs::read_dir(dir.path())
@@ -455,7 +455,7 @@ async fn a_near_miss_edit_matches_by_the_first_normalization_that_finds_one_plac
             "path": shown.to_string_lossy(),
             "start-line": line,
             "matched-by": by,
-            "check": false,
+            "check": null,
             "text": format!(
                 "Edited {} (old-str matched {how} at line {line}; check the result)\nnote: edited {note} to check the edit",
                 shown.display()
@@ -710,12 +710,12 @@ async fn an_edit_of_unread_lines_is_applied_with_a_note() {
     std::fs::write(&file, lines.concat()).unwrap();
     let kernel = kernel_over(HostRequestHandlers::new(), dir.path()).await;
     let text = |old: &str, new: &str| {
-        format!(r#"(hash-ref (fs-edit "long.txt" (hash 'old "{old}" 'new "{new}")) 'text)"#)
+        format!(r#"(cdr (assq 'text (fs-edit "long.txt" (hash 'old "{old}" 'new "{new}"))))"#)
     };
     let mut texts = vec![
         value(
             kernel.as_ref(),
-            r#"(hash-ref (fs-read "long.txt" start: 1 end: 10) 'end)"#,
+            r#"(cdr (assq 'end (fs-read "long.txt" start: 1 end: 10)))"#,
         )
         .await,
         // Unread: noted.
@@ -773,8 +773,8 @@ async fn a_generated_file_is_refused_unless_forced() {
     for cell in [
         r#"(fs-edit "kinds.go" (hash 'old "A = 1" 'new "A = 2"))"#,
         r#"(fs-write "Cargo.lock" "version = 3\n")"#,
-        r#"(hash-ref (fs-edit "kinds.go" (hash 'old "A = 1" 'new "A = 2") force: #t) 'matched-by)"#,
-        r#"(hash-ref (fs-write "Cargo.lock" "version = 3\n" force: #t) 'created)"#,
+        r#"(cdr (assq 'matched-by (fs-edit "kinds.go" (hash 'old "A = 1" 'new "A = 2") force: #t)))"#,
+        r#"(cdr (assq 'created (fs-write "Cargo.lock" "version = 3\n" force: #t)))"#,
     ] {
         outcomes.push(value(kernel.as_ref(), cell).await);
     }
@@ -877,7 +877,7 @@ async fn sent_next(received: &mut tokio::sync::mpsc::UnboundedReceiver<Value>) -
 
 #[cfg(unix)]
 const EDIT_APP: &str = "(let ([done (fs-edit \"app.ts\" (hash 'append \"total += 1\"))])
-                          (list (hash-ref done 'check) (ends-with? (hash-ref done 'text) (hash-ref done 'check))))";
+                          (list (cdr (assq 'check done)) (ends-with? (cdr (assq 'text done)) (cdr (assq 'check done)))))";
 
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
@@ -1001,14 +1001,14 @@ async fn fs_write_creates_and_replaces_files_through_the_session_handler() {
     let created = value(
         kernel.as_ref(),
         "(let ([done (fs-write \"deep/er/new.txt\" \"alpha\\nbeta\\n\")])
-           (list (hash-ref done 'path) (hash-ref done 'created) (hash-ref done 'total-lines)))",
+           (list (cdr (assq 'path done)) (cdr (assq 'created done)) (cdr (assq 'total-lines done))))",
     )
     .await;
     let replaced = value(
         kernel.as_ref(),
         "(begin (fs-read \"old.txt\")
                 (fs-write \"old.txt\" \"three\\n\")
-                (hash-ref (hash-ref (fs-read \"old.txt\") 'seen) 'state))",
+                (cdr (assq 'state (cdr (assq 'seen (fs-read \"old.txt\"))))))",
     )
     .await;
     let refused = value(kernel.as_ref(), "(fs-write \"deep\" \"x\")").await;
@@ -1084,16 +1084,16 @@ async fn a_read_carries_related_handles_that_ctx_page_reads() {
     let read = value(
         kernel.as_ref(),
         "(let* ([view (fs-read \"src/store.rs\")]
-                [related (hash-ref view 'related)])
+                [related (cdr (assq 'related view))])
            (list related
-                 (hash-ref (output-read (hash-ref (car related) 'handle)) 'text)
-                 (hash-ref view 'text)))",
+                 (cdr (assq 'text (output-read (cdr (assq 'handle (car related))))))
+                 (cdr (assq 'text view))))",
     )
     .await
     .unwrap();
     let settled = value(
         kernel.as_ref(),
-        "(hash-contains? (fs-read \"src/store/cache.rs\") 'related)",
+        "(and (assq 'related (fs-read \"src/store/cache.rs\")) #t)",
     )
     .await;
     let handle = |text: &str| format!("out:{}", content_id(text));
@@ -1155,19 +1155,18 @@ async fn fs_write_and_fs_edit_show_their_change_on_the_card_as_edit_does() {
     };
     let mut cards = Vec::new();
     for code in [
-        r#"(hash-contains? (fs-write "new.txt" "a\nb\n") 'rewrite)"#,
-        r#"(hash-ref (fs-write "new.txt" "a\nc\n") 'created)"#,
-        r#"(hash-ref (fs-write "new.txt" "a\nc\n") 'created)"#,
+        r#"(and (assq 'rewrite (fs-write "new.txt" "a\nb\n")) #t)"#,
+        r#"(cdr (assq 'created (fs-write "new.txt" "a\nc\n")))"#,
+        r#"(cdr (assq 'created (fs-write "new.txt" "a\nc\n")))"#,
         r#"(let ([view (fs-read "new.txt")])
-             (hash-contains?
-               (fs-edit "new.txt" (list (hash 'replace 1 'text "A") (hash 'append "d"))
-                        (hash 'view view))
-               'rewrite))"#,
+             (and (assq 'rewrite
+                        (fs-edit "new.txt" (list (hash 'replace 1 'text "A") (hash 'append "d"))
+                                 (hash 'view view)))
+                  #t))"#,
         r#"(fs-edit "new.txt" (hash 'replace "1:aaa" 'text "x"))"#,
-        r#"(hash-ref (fs-edit "new.txt" (hash 'replace "1:aaa" 'text "x") (hash 'on-stale 'return))
-                     'applied)"#,
+        r#"(cdr (assq 'applied (fs-edit "new.txt" (hash 'replace "1:aaa" 'text "x") (hash 'on-stale 'return))))"#,
         r#"(fs-write "." "x")"#,
-        r#"(hash-ref (fs-edit "new.txt" (hash 'old "c" 'new "C")) 'start-line)"#,
+        r#"(cdr (assq 'start-line (fs-edit "new.txt" (hash 'old "c" 'new "C"))))"#,
     ] {
         let result = kernel
             .execute(

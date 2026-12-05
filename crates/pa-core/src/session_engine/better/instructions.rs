@@ -13,8 +13,8 @@ use super::{BetterMode, BriefDepth};
 /// What the helper may do, shared by both modes.
 const READ_ONLY_RULES: &str = "\
 This helper is read-only, and the host enforces it. `eval` accepts only file reads with literal \
-arguments, one call per form: `(displayln (hash-ref (fs-read \"src/lib.rs\" start: 1 end: 80) \
-'text))` reads a file, `(fs-grep \"fn parse\" path: \"src\" glob: \"*.rs\")` searches, \
+arguments, one call per form: `(displayln (cdr (assq 'text (fs-read \"src/lib.rs\" start: 1 \
+end: 80))))` reads a file, `(fs-grep \"fn parse\" path: \"src\" glob: \"*.rs\")` searches, \
 `(fs-find glob: \"**/*.toml\")` and `(fs-find name: \"Makefile\")` list files, \
 `(fs-symbol \"parse\")` finds where a name is defined and used. Definitions, variables, `bash`, \
 `fs-edit`, `fs-write` and every other function are refused. Do not carry out the task.";

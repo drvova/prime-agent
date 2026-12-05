@@ -22,7 +22,7 @@ computing a hash, comparing files byte-by-byte — run a tool on it with `bash`
 instead (the kernel has no image library):
 
 ```scheme
-(displayln (hash-ref (bash "file diagram.png && sha256sum diagram.png") 'output))
+(displayln (cdr (assq 'output (bash "file diagram.png && sha256sum diagram.png"))))
 ```
 
 That path does not put the image in the model's context; it only lets you

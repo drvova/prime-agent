@@ -14,7 +14,10 @@ Call it from the kernel:
 
 ```scheme
 (define children (job-list kind: "agents" children: #t))
-(define live (filter (lambda (child) (hash-try-get child 'active_session_id)) children))
+(define live
+  (filter (lambda (child)
+            (let ([id (assq 'active_session_id child)]) (and id (string? (cdr id)))))
+          children))
 (unless (null? live)
   (agent-send "Please inspect the latest result." to: (car live)))
 ;; Keep the child until this follow-up finishes so its result remains observable.

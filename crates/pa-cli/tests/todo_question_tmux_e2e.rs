@@ -123,15 +123,15 @@ fn start(dir: &Path) -> Pane {
                 r#"(todo (list {plan}))
 (todo (list (hash 'id "1" 'status "done") (hash 'id "2" 'status "in_progress")) merge: #t)
 (define r (ask "Which database should the cache use?" (list "sqlite" "postgres")))
-(fs-write (string-append (session-info "cwd") "/answer.txt") (string-append (hash-ref r 'status) ":" (hash-ref r 'answer)))"#,
+(fs-write (string-append (session-info "cwd") "/answer.txt") (string-append (cdr (assq 'status r)) ":" (cdr (assq 'answer r))))"#,
                 plan = plan.map(|item| format!("{item:?}")).join(" "),
             )),
             { "text": "asked" },
             cell(
-                r#"(todo (map (lambda (item) (hash 'text (hash-ref item 'text) 'status "done"))
-               (hash-ref (todo) 'items)))
+                r#"(todo (map (lambda (item) (hash 'text (cdr (assq 'text item)) 'status "done"))
+               (cdr (assq 'items (todo)))))
 (define checks (ask "Which checks?" (list "fmt" "clippy") multi: #t))
-(fs-write (string-append (session-info "cwd") "/checks.txt") (string-append (hash-ref checks 'status) ":" (string-join (hash-ref checks 'answer) ",")))"#,
+(fs-write (string-append (session-info "cwd") "/checks.txt") (string-append (cdr (assq 'status checks)) ":" (string-join (cdr (assq 'answer checks)) ",")))"#,
             ),
             { "text": "finished" },
             { "text": "you are welcome" },

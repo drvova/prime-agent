@@ -466,7 +466,7 @@ async fn a_collect_returns_once_the_child_settles() {
         "responses": [
             eval_cell(
                 "(rlm-spawn \"answer\" name: \"kid\") \
-                 (hash-ref (car (job-wait (list \"kid\") 60)) 'answer_text)",
+                 (cdr (assq 'answer_text (car (job-wait (list \"kid\") 60))))",
             ),
             { "text": "COLLECTED" },
         ],
@@ -824,7 +824,7 @@ async fn a_clients_follow_up_to_a_busy_session_queues_behind_its_turn() {
 async fn a_background_commands_end_runs_a_follow_up_turn_through_its_topic() {
     let mut bed = bed(json!({
         "responses": [
-            eval_cell("(hash-ref (bash \"sleep 1; echo hi\" background: #t) 'running)"),
+            eval_cell("(cdr (assq 'running (bash \"sleep 1; echo hi\" background: #t)))"),
             { "text": "STARTED" },
             { "text": "SAW IT" },
         ],

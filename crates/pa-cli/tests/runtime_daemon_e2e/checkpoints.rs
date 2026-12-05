@@ -113,12 +113,12 @@ async fn the_kernel_takes_and_lists_a_workspace_checkpoint() {
     let code = format!(
         "{}\n{}",
         record(
-            r#"(hash-ref (checkpoint "before") 'label)"#,
+            r#"(cdr (assq 'label (checkpoint "before")))"#,
             "created",
             &records
         ),
         record(
-            "(map (lambda (row) (hash-ref row 'label)) (checkpoint list: #t))",
+            "(map (lambda (row) (cdr (assq 'label row))) (checkpoint list: #t))",
             "listed",
             &records
         ),

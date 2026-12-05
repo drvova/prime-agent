@@ -96,7 +96,7 @@ async fn an_elevated_command_runs_after_consent_with_its_output_captured() {
     let ran = value(
         kernel.as_ref(),
         r#"(let ([r (bash "echo out; echo err >&2; pwd; exit 3" (hash 'elevated #t))])
-             (list (hash-ref r 'exit-code) (hash-ref r 'output) (hash-ref r 'running)))"#,
+             (list (cdr (assq 'exit-code r)) (cdr (assq 'output r)) (cdr (assq 'running r))))"#,
     )
     .await;
     assert_eq!(
@@ -124,7 +124,7 @@ async fn an_elevated_command_runs_after_consent_with_its_output_captured() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_declined_or_unavailable_elevation_returns_its_error_result() {
     let cell = r#"(let ([r (bash "touch ran" (hash 'elevated #t))])
-                    (list (hash-ref r 'exit-code) (hash-ref r 'output)))"#;
+                    (list (cdr (assq 'exit-code r)) (cdr (assq 'output r))))"#;
     let mut seen = Vec::new();
     for graphical in [true, false] {
         // No answer file: the askpass program fails, as a dismissed dialog does.
@@ -182,7 +182,7 @@ async fn killing_an_elevated_job_ends_what_its_command_started() {
     let begun = value(
         kernel.as_ref(),
         r#"(define job (bash "/bin/sleep 600 & echo $! > started; wait" (hash 'elevated #t 'background #t)))
-           (hash-ref job 'running)"#,
+           (cdr (assq 'running job))"#,
     )
     .await;
     let sleeper: u32 = read(&started).await.trim().parse().unwrap();

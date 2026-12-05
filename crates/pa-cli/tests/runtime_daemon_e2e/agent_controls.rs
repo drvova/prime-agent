@@ -40,7 +40,7 @@ const OFFLINE: &[(&str, &str)] = &[("PI_OFFLINE", "1")];
 pub(super) fn hold_until(marker: &Path) -> String {
     let check = format!("test -f '{}'", marker.display());
     format!(
-        "(define (hold) (if (= 0 (hash-ref (bash {check:?}) 'exit-code)) 'released \
+        "(define (hold) (if (= 0 (cdr (assq 'exit-code (bash {check:?})))) 'released \
          (begin (bash \"sleep 0.1\") (hold)))) (hold)"
     )
 }

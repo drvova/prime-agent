@@ -94,7 +94,7 @@ async fn an_end_turn_cell_ends_the_turn_without_another_assistant_response() {
         vec![(
             "call-1",
             pa_types::ai::KERNEL_TOOL_NAME,
-            json!({ "code": "(define job (bash \"sleep 3 && echo background-marker\" background: #t))\n(display (list \"ended\" (hash-ref (end-turn) 'endedTurn)))" }),
+            json!({ "code": "(define job (bash \"sleep 3 && echo background-marker\" background: #t))\n(display (list \"ended\" (cdr (assq 'endedTurn (end-turn)))))" }),
         )],
     )));
     provider.push_text_turn("never reached");

@@ -155,8 +155,9 @@ async fn a_stdio_server_is_opened_once_and_its_tools_resources_and_prompts_answe
             "required": ["message"],
         },
     });
-    let pid = json!({"name": "pid", "description": "The server process id", "inputSchema": {}});
-    let bare = |name: &str| json!({"name": name, "description": "", "inputSchema": {}});
+    // An empty schema object reads as '(), which JSON writes back as [].
+    let pid = json!({"name": "pid", "description": "The server process id", "inputSchema": []});
+    let bare = |name: &str| json!({"name": name, "description": "", "inputSchema": []});
     assert_eq!(
         (returned, fixture.log("files")),
         (
@@ -324,7 +325,7 @@ async fn a_tool_error_a_server_error_and_a_refused_call_raise() {
             "mcp-list: the MCP server answered with error -32002: Resource not found",
             "mcp-call: MCP tool 'secret' is disabled for server 'files'",
             "mcp-call: MCP server 'files' has no tool 'absent'",
-            "mcp-call: arguments must be a hash",
+            "mcp-call: arguments must be an alist or a hash",
             "mcp-list: MCP server 'ghost' is not declared in the user's settings",
             "mcp-list: MCP server 'off' is disabled",
         ]
@@ -555,7 +556,7 @@ async fn a_subscribed_resources_update_is_told_once_by_the_next_cell() {
         .unwrap();
     let mut printed = Vec::new();
     for cell in [
-        r#"(hash-ref (car (hash-ref (mcp-list "files" kind: "resources" uri: "memo://one" subscribe: #t) 'contents)) 'text)"#,
+        r#"(cdr (assq 'text (car (cdr (assq 'contents (mcp-list "files" kind: "resources" uri: "memo://one" subscribe: #t))))))"#,
         r#"(files/echo message: "touch")"#,
         "(+ 1 1)",
         r#"(mcp-list "files" kind: "resources" uri: "memo://one" subscribe: #t remove: #t)"#,
@@ -587,7 +588,7 @@ async fn a_subscribed_resources_update_is_told_once_by_the_next_cell() {
                     None,
                 ),
                 (String::new(), Some("2".to_string()), None),
-                (String::new(), None, None),
+                (String::new(), Some("null".to_string()), None),
                 (listed.to_string(), touched, None),
             ],
             [
@@ -1361,7 +1362,8 @@ async fn an_http_server_is_sent_the_refreshed_bearer_its_session_and_a_cancellat
         .await
         .unwrap();
     provisioner.kill().await;
-    let bare = |name: &str| json!({"name": name, "description": "", "inputSchema": {}});
+    // An empty schema object reads as '(), which JSON writes back as [].
+    let bare = |name: &str| json!({"name": name, "description": "", "inputSchema": []});
     assert_eq!(
         (returned, requests.lock().unwrap().clone()),
         (
@@ -1446,4 +1448,28 @@ fn no_mcp_name_replaces_a_builtin() {
         .filter(|name| builtins.contains(name))
         .collect();
     assert_eq!(taken, Vec::<&str>::new());
+}
+
+/// The kernel's one empty list stands for an empty object and an empty
+/// array, and crosses as `[]`: where a tool's schema says object it is sent
+/// as `{}`, through properties and items; elsewhere, and where the schema
+/// admits an array too, it stays `[]`.
+#[test]
+fn an_empty_list_is_sent_as_an_object_where_the_schema_says_object() {
+    let schema = json!({
+        "type": "object",
+        "properties": {
+            "options": {"type": "object"},
+            "tags": {"type": "array"},
+            "either": {"type": ["object", "array"]},
+            "rows": {"type": "array", "items": {"type": ["object", "null"]}},
+        },
+    });
+    assert_eq!(
+        super::connection::with_empty_objects(
+            &schema,
+            json!({"options": [], "tags": [], "either": [], "rows": [[], {"a": 1}], "free": []}),
+        ),
+        json!({"options": {}, "tags": [], "either": [], "rows": [{}, {"a": 1}], "free": []})
+    );
 }

@@ -11,7 +11,7 @@ A truncated output shows a handle, `[out:<id> · N chars · L lines · M chars n
 
 Compaction replaces older history with a dense summary. It runs automatically when few tokens are left, on the user's `/compact`, or when scheduled here; the kernel's definitions persist through it.
 
-- `(compact [instructions] status:)`: schedule a compaction for when the turn ends: `{scheduled #t}`, or `{scheduled #f, reason}` when there is nothing to compact. `instructions` focus the summary. The harness then resumes the task with the summary plus recent messages. One request per turn is enough. With `status: #t` it schedules nothing and returns the context usage `{tokens, context_window, percent, scheduled}`; `percent` is unset right after a compaction until the next model response
+- `(compact [instructions] status:)`: schedule a compaction for when the turn ends: `{scheduled #t}`, or `{scheduled #f, reason}` when there is nothing to compact. `instructions` focus the summary. The harness then resumes the task with the summary plus recent messages. One request per turn is enough. With `status: #t` it schedules nothing and returns the context usage `{tokens, context_window, percent, scheduled}`; `percent` is `null` right after a compaction until the next model response
 
 The context is editable: every `eval` result ends with `[result <handle>]` in what you re-read, and `context-edit` drops a result that turned out to be a dead end or notes a correction on it. Only your view changes; the transcript, `history-read` and the user's screen keep every result whole. An edit re-sends the conversation from the earliest result it touches as uncached input once, so batch edits and spend them on long results.
 

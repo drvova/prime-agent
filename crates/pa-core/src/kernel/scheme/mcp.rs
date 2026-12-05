@@ -9,9 +9,9 @@
 //! kernel's `mcp` module asked.
 //!
 //! - `(mcp-list [server] kind: ...)`: what a server or the host offers.
-//!   `kind: "tools"` (the default) is the server's tools, each a hash of
+//!   `kind: "tools"` (the default) is the server's tools, each an alist of
 //!   `'name`, `'description`, `'inputSchema`; complete or an error, never
-//!   partial. `tool: name` is one such hash; `search: query` (in `server`,
+//!   partial. `tool: name` is one such alist; `search: query` (in `server`,
 //!   or the connected ones without it) returns `'tools` (each
 //!   `'connectionId`, `'name`, `'description`), `'searched`, `'unavailable`,
 //!   `'truncated`. `"resources"` (`uri:`, `subscribe:`, `remove:`),

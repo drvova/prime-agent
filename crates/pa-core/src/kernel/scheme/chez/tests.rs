@@ -613,6 +613,41 @@ fn a_calls_arguments_are_evaluated_left_to_right() {
     );
 }
 
+/// The kernel API's JSON (`prelude/json.ss`): an object reads as an alist in
+/// its keys' order, a later duplicate key's value in the first one's place,
+/// `{}` as '() and null as the symbol `null`; written back, a list of pairs
+/// keyed by symbols (or strings, with a value that is not a list) is an
+/// object (a key's first value kept), rows that start with a string, '() and
+/// a vector arrays.
+/// `string->jsexpr` still reads Steel's hashes and void.
+#[test]
+fn the_api_codec_reads_objects_as_alists_and_writes_them_back() {
+    assert_eq!(
+        kernel_environment_runs(&[
+            r#"(%json-decode "{\"a\":\"x\",\"b\":null,\"a\":\"y\",\"c\":{},\"d\":[{\"e\":true},[]]}")"#,
+            r#"(value->jsexpr-string '((a . 1) ("a" . 2) (b . null) (c) (d . #(("x" 1))) (e (f . #t))))"#,
+            r#"(value->jsexpr-string '(("x" 1) ("y" 2)))"#,
+            "(value->jsexpr-string '((a 1) 2))",
+            r#"(list (hash? (string->jsexpr "{}")) (void? (string->jsexpr "null")))"#,
+        ]),
+        [
+            cell(
+                Some(r#"((a . "y") (b . null) (c) (d ((e . #t)) ()))"#),
+                "",
+                None
+            ),
+            cell(
+                Some(r#""{\"a\":1,\"b\":null,\"c\":[],\"d\":[[\"x\",1]],\"e\":{\"f\":true}}""#),
+                "",
+                None
+            ),
+            cell(Some(r#""[[\"x\",1],[\"y\",2]]""#), "", None),
+            cell(Some(r#""[[\"a\",1],2]""#), "", None),
+            cell(Some("(#t #t)"), "", None),
+        ]
+    );
+}
+
 /// Every whitelisted procedure that allocates by a count, a size hint, an
 /// exponent, a shift, or a length or exponent in text it reads refuses a
 /// request just past its bound (and a negative count) before Chez

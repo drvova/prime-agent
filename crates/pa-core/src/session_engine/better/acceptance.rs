@@ -593,8 +593,8 @@ mod tests {
             .unwrap();
         let mut returned = Vec::new();
         for expression in [
-            format!(r#"(hash-ref (output-read "{handle}") 'text)"#),
-            "(hash-ref (better status: #t) 'last)".to_string(),
+            format!(r#"(cdr (assq 'text (output-read "{handle}")))"#),
+            "(cdr (assq 'last (better status: #t)))".to_string(),
         ] {
             let result = kernel
                 .execute(

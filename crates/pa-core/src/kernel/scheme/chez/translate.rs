@@ -693,7 +693,7 @@ fn prefixed(prefix: Prefix, mode: Mode) -> (&'static str, Mode) {
 
 /// A symbol: bare when Chez reads the spelling back as this symbol, between
 /// bars otherwise (`|#:key|`, `|1+|`, `|#%name|`, `|.|`).
-pub(super) fn write_symbol(name: &str, out: &mut String) {
+pub(in crate::kernel::scheme) fn write_symbol(name: &str, out: &mut String) {
     if plain_symbol(name) {
         out.push_str(name);
         return;

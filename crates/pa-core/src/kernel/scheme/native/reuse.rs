@@ -52,7 +52,7 @@ pub(in crate::kernel::scheme) fn watch_skill_files(
 }
 
 /// Define `%reuse-report`: the rows of [`crate::reuse::report`] for this
-/// session's skills and the global harness store, as Scheme hashes.
+/// session's skills and the global harness store, as Scheme alists.
 pub(super) fn register(
     engine: &mut dyn crate::kernel::scheme::engine::KernelEngine,
     session: &crate::kernel::scheme::SessionEnvironment,
@@ -158,7 +158,7 @@ mod tests {
         evaluate(c.as_ref(), "(deploy-notes-steps)").await.unwrap();
         let reported = evaluate(
             a.as_ref(),
-            "(map (lambda (row) (map (lambda (field) (hash-ref row field))
+            "(map (lambda (row) (map (lambda (field) (cdr (assq field row)))
                                   '(key standing used-sessions uses own-uses created-here creator-known)))
                   (harness-query view: \"reuse\"))",
         )

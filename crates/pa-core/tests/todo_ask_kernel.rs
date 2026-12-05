@@ -159,14 +159,14 @@ async fn todo_and_ask_round_trip_through_a_real_kernel_and_survive_a_reload() {
         &provider,
         "(define (show todos)
            (for-each (lambda (item)
-                       (displayln (list (hash-ref item 'id) (hash-ref item 'status)
-                                        (hash-ref item 'text) (hash-try-get item 'note))))
-                     (hash-ref todos 'items)))
+                       (displayln (list (cdr (assq 'id item)) (cdr (assq 'status item))
+                                        (cdr (assq 'text item)) (cond [(assq 'note item) => cdr] [else #f]))))
+                     (cdr (assq 'items todos))))
          (define created (todo (list \"read the schema\" (hash 'text \"migrate\" 'status \"in_progress\"))))
          (define todos (todo (hash 'id \"1\" 'status \"done\" 'note \"3 tables\") merge: #t))
          (define answer (ask \"Which database?\" (list \"sqlite\" \"postgres\") default: \"sqlite\"))
          (show todos)
-         (displayln (list (hash-ref answer 'status) (hash-ref answer 'answer)))",
+         (displayln (list (cdr (assq 'status answer)) (cdr (assq 'answer answer))))",
     )
     .await;
     assert_eq!(
@@ -205,13 +205,13 @@ async fn todo_and_ask_round_trip_through_a_real_kernel_and_survive_a_reload() {
         &provider,
         "(define (show todos)
            (for-each (lambda (item)
-                       (displayln (list (hash-ref item 'id) (hash-ref item 'status)
-                                        (hash-ref item 'text) (hash-try-get item 'note))))
-                     (hash-ref todos 'items)))
+                       (displayln (list (cdr (assq 'id item)) (cdr (assq 'status item))
+                                        (cdr (assq 'text item)) (cond [(assq 'note item) => cdr] [else #f]))))
+                     (cdr (assq 'items todos))))
          (show (todo))
          (define started (current-milliseconds))
          (define answer (ask \"Still there?\" (list \"yes\" \"no\") default: \"yes\" timeout: 600))
-         (displayln (list (hash-ref answer 'status) (hash-ref answer 'answer)
+         (displayln (list (cdr (assq 'status answer)) (cdr (assq 'answer answer))
                           (< (- (current-milliseconds) started) 5000)))",
     )
     .await;

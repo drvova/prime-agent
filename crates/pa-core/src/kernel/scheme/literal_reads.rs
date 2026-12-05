@@ -13,8 +13,9 @@
 //!   `#:key`, as sessions saved before keywords were written `key:` spell it; for one release, as
 //!   the kernel's functions do, the options may instead be one `(hash 'key value ...)` of the
 //!   same names, but not both;
-//! - one of those inside `(displayln ...)`, `(display ...)`, or `(hash-ref ... 'text)`, the ways a
-//!   session prints a reader's result.
+//! - one of those inside `(displayln ...)`, `(display ...)`, `(cdr (assq 'text ...))`, or
+//!   `(hash-ref ... 'text)` (as sessions saved before the API's maps were alists read a field),
+//!   the ways a session prints a reader's result.
 //!
 //! Everything else is refused with the reason: a definition, a variable, a call of any other
 //! function (so no `bash`, `fs-edit`, `fs-write`, or Steel builtin), quasiquotation, and any `#`
@@ -238,6 +239,14 @@ fn call(form: &Datum) -> Result<FsCall, String> {
             ("hash-ref", [result, Datum::Quoted(key)]) if matches!(**key, Datum::Symbol(_)) => {
                 call(result)
             }
+            ("cdr", [Datum::List(field)]) => match field.as_slice() {
+                [Datum::Symbol(assq), Datum::Quoted(key), result]
+                    if assq == "assq" && matches!(**key, Datum::Symbol(_)) =>
+                {
+                    call(result)
+                }
+                _ => Err(SHAPE.to_string()),
+            },
             (name, _) if name.starts_with("fs-") => Err(format!(
                 "{name} is not a read; only fs-read, fs-grep, fs-find, fs-symbol"
             )),

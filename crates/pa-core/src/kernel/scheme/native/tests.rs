@@ -66,8 +66,8 @@ async fn a_command_runs_in_the_session_cwd_and_a_failing_one_is_a_result() {
     let cwd = pa_types::platform::canonicalize(dir.path()).unwrap();
     let kernel = kernel_in(&cwd).await;
     let shown = "(let ([r (bash command)])
-                   (list (hash-ref r 'exit-code) (hash-ref r 'output) (hash-ref r 'truncated)
-                         (hash-ref r 'timed-out)))";
+                   (list (cdr (assq 'exit-code r)) (cdr (assq 'output r)) (cdr (assq 'truncated r))
+                         (cdr (assq 'timed-out r))))";
     let passed = run(
         kernel.as_ref(),
         &format!("(define command \"pwd; echo $TERM\") {shown}"),
@@ -109,7 +109,7 @@ async fn a_timeout_kills_the_command_and_everything_it_started() {
     let own = run(
         kernel.as_ref(),
         "(let ([r (bash \"/bin/sleep 30 & echo $! > own.pid; wait\" (hash 'timeout-ms 2000))])
-           (list (hash-ref r 'timed-out) (hash-ref r 'exit-code)))",
+           (list (cdr (assq 'timed-out r)) (cdr (assq 'exit-code r))))",
         None,
         None,
     )
@@ -126,7 +126,7 @@ async fn a_timeout_kills_the_command_and_everything_it_started() {
     let cell_elapsed = started.elapsed();
     let after = run(
         kernel.as_ref(),
-        "(hash-ref (bash \"echo alive\") 'output)",
+        "(cdr (assq 'output (bash \"echo alive\")))",
         None,
         None,
     )
@@ -189,7 +189,7 @@ async fn an_abort_kills_a_running_command_and_the_kernel_stays_usable() {
     let stopped_within = aborted_at.elapsed();
     let after = run(
         kernel.as_ref(),
-        "(hash-ref (bash \"echo alive\") 'output)",
+        "(cdr (assq 'output (bash \"echo alive\")))",
         None,
         None,
     )
@@ -226,14 +226,14 @@ async fn read_grep_glob_and_find_see_the_session_tree() {
         kernel.as_ref(),
         "(define view (fs-read \"src/alpha.rs\" (hash 'start 2 'end 3)))
          (list
-           (list (hash-ref view 'path) (hash-ref view 'total-lines)
-                 (map (lambda (row) (list (hash-ref row 'line) (hash-ref row 'text)))
-                      (hash-ref view 'lines)))
-           (map (lambda (found) (list (hash-ref found 'path) (hash-ref found 'line) (hash-ref found 'text)))
-                (hash-ref (fs-grep \"needle\" (hash 'glob \"*.rs\")) 'matches))
-           (map (lambda (entry) (hash-ref entry 'path)) (hash-ref (fs-find (hash 'glob \"**/*.txt\")) 'entries))
-           (map (lambda (entry) (list (hash-ref entry 'path) (hash-ref entry 'kind)))
-                (hash-ref (fs-find (hash 'name \"*.md\" 'kind 'file)) 'entries)))",
+           (list (cdr (assq 'path view)) (cdr (assq 'total-lines view))
+                 (map (lambda (row) (list (cdr (assq 'line row)) (cdr (assq 'text row))))
+                      (cdr (assq 'lines view))))
+           (map (lambda (found) (list (cdr (assq 'path found)) (cdr (assq 'line found)) (cdr (assq 'text found))))
+                (cdr (assq 'matches (fs-grep \"needle\" (hash 'glob \"*.rs\")))))
+           (map (lambda (entry) (cdr (assq 'path entry))) (cdr (assq 'entries (fs-find (hash 'glob \"**/*.txt\")))))
+           (map (lambda (entry) (list (cdr (assq 'path entry)) (cdr (assq 'kind entry))))
+                (cdr (assq 'entries (fs-find (hash 'name \"*.md\" 'kind 'file))))))",
         None,
         None,
     )
@@ -270,14 +270,14 @@ async fn read_grep_glob_and_find_take_their_options_as_keywords() {
         kernel.as_ref(),
         "(define view (fs-read \"src/alpha.rs\" start: 2 end: 3))
          (list
-           (list (hash-ref view 'path) (hash-ref view 'total-lines)
-                 (map (lambda (row) (list (hash-ref row 'line) (hash-ref row 'text)))
-                      (hash-ref view 'lines)))
-           (map (lambda (found) (list (hash-ref found 'path) (hash-ref found 'line) (hash-ref found 'text)))
-                (hash-ref (fs-grep \"needle\" glob: \"*.rs\") 'matches))
-           (map (lambda (entry) (hash-ref entry 'path)) (hash-ref (fs-find glob: \"**/*.txt\") 'entries))
-           (map (lambda (entry) (list (hash-ref entry 'path) (hash-ref entry 'kind)))
-                (hash-ref (fs-find name: \"*.md\" kind: 'file) 'entries)))",
+           (list (cdr (assq 'path view)) (cdr (assq 'total-lines view))
+                 (map (lambda (row) (list (cdr (assq 'line row)) (cdr (assq 'text row))))
+                      (cdr (assq 'lines view))))
+           (map (lambda (found) (list (cdr (assq 'path found)) (cdr (assq 'line found)) (cdr (assq 'text found))))
+                (cdr (assq 'matches (fs-grep \"needle\" glob: \"*.rs\"))))
+           (map (lambda (entry) (cdr (assq 'path entry))) (cdr (assq 'entries (fs-find glob: \"**/*.txt\"))))
+           (map (lambda (entry) (list (cdr (assq 'path entry)) (cdr (assq 'kind entry))))
+                (cdr (assq 'entries (fs-find name: \"*.md\" kind: 'file)))))",
         None,
         None,
     )
@@ -305,9 +305,9 @@ async fn an_edit_rewrites_its_file_and_a_stale_anchor_raises_and_writes_nothing(
     let kernel = kernel_in(dir.path()).await;
     let applied = run(
         kernel.as_ref(),
-        "(define second (hash-ref (list-ref (hash-ref (fs-read \"list.txt\") 'lines) 1) 'anchor))
+        "(define second (cdr (assq 'anchor (list-ref (cdr (assq 'lines (fs-read \"list.txt\"))) 1))))
          (define done (fs-edit \"list.txt\" (hash 'replace second 'text (list \"deux\" \"zwei\"))))
-         (list (hash-ref done 'applied) (hash-ref done 'removed) (hash-ref done 'added))",
+         (list (cdr (assq 'applied done)) (cdr (assq 'removed done)) (cdr (assq 'added done)))",
         None,
         None,
     )

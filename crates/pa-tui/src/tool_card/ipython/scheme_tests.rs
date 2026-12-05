@@ -50,13 +50,14 @@ fn rows(card: &ToolCallCard, detail: Detail, width: usize) -> Vec<String> {
     .collect()
 }
 
-/// A hash as the kernel prints it: one `'key: value,` row per field.
-fn printed_hash(fields: &[(&str, &str)]) -> String {
-    let rows: Vec<String> = fields
+/// A reply as the kernel prints it: an alist, one `(key . value)` pair per
+/// field.
+fn printed_reply(fields: &[(&str, &str)]) -> String {
+    let pairs: Vec<String> = fields
         .iter()
-        .map(|(key, value)| format!("    '{key}: {value},\n"))
+        .map(|(key, value)| format!("({key} . {value})"))
         .collect();
-    format!("#<hashmap {{\n{}}}>", rows.concat())
+    format!("({})", pairs.join(" "))
 }
 
 /// A cell that ends in a command shows what the command printed and how it
@@ -69,11 +70,11 @@ fn a_command_cell_shows_its_output_and_its_exit_code() {
         json!({
             "status": "ok",
             "durationMs": 5300,
-            "result": printed_hash(&[
-                ("running", "#false"),
+            "result": printed_reply(&[
+                ("running", "#f"),
                 ("exit-code", "101"),
                 ("output", "\"running 2 tests\\ntest a ... FAILED\\n\""),
-                ("timed-out", "#false"),
+                ("timed-out", "#f"),
                 ("job", "\"j3\""),
                 ("pid", "4242"),
             ]),
@@ -97,7 +98,7 @@ fn a_command_cell_shows_its_output_and_its_exit_code() {
 /// blank field alone and said `no output`.
 #[test]
 fn a_returned_reply_with_a_blank_text_is_shown_not_no_output() {
-    let printed = printed_hash(&[
+    let printed = printed_reply(&[
         ("cell", "\"0381b300\""),
         ("duration-ms", "24750"),
         ("output", "\"\""),
@@ -111,16 +112,11 @@ fn a_returned_reply_with_a_blank_text_is_shown_not_no_output() {
     assert_eq!(
         rows(&card, Detail::All, 80),
         vec![
-            " \u{2713} scheme \u{b7} job-wait 0381b300 \u{b7} \u{2191} 1 \u{2193} 7 lines \u{b7} 24.8s",
+            " \u{2713} scheme \u{b7} job-wait 0381b300 \u{b7} \u{2191} 1 \u{2193} 1 lines \u{b7} 24.8s",
             " \u{2570}\u{2500} (job-wait \"0381b300\" 45)",
             "",
-            "  \u{203a} #<hashmap {",
-            "        'cell: \"0381b300\",",
-            "        'duration-ms: 24750,",
-            "        'output: \"\",",
-            "        'status: \"ok\",",
-            "        'text: \"\",",
-            "    }>",
+            "  \u{203a} ((cell . \"0381b300\") (duration-ms . 24750) (output . \"\") (status . \"ok\")",
+            "    (text . \"\"))",
         ]
     );
 }
@@ -136,7 +132,7 @@ fn a_value_the_card_already_shows_is_not_printed_again() {
         json!({
             "status": "ok",
             "durationMs": 5,
-            "result": printed_hash(&[
+            "result": printed_reply(&[
                 ("path", "\"/work/src/app.rs\""),
                 ("start-line", "10"),
                 ("text", "\"Edited /work/src/app.rs\""),
@@ -149,7 +145,7 @@ fn a_value_the_card_already_shows_is_not_printed_again() {
         json!({
             "status": "ok",
             "durationMs": 3,
-            "result": printed_hash(&[
+            "result": printed_reply(&[
                 ("id", "\"agentmsg_1\""),
                 ("delivery-status", "\"delivered\""),
             ]),
@@ -198,11 +194,11 @@ fn a_cell_whose_work_goes_on_is_not_titled_done() {
         json!({
             "status": "ok",
             "durationMs": 12,
-            "result": printed_hash(&[
+            "result": printed_reply(&[
                 ("job", "\"j4\""),
                 ("pid", "5151"),
                 ("command", "\"npm run dev\""),
-                ("running", "#true"),
+                ("running", "#t"),
             ]),
         }),
     );

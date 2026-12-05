@@ -82,11 +82,11 @@
 ;; stored text.
 (define (%ctx-read who type payload)
   (let ([reply (%host-call type payload)])
-    (if (equal? (hash-ref reply 'state) "stored")
+    (if (equal? (%field reply 'state) "stored")
         reply
-        (error who (string-append (hash-ref reply 'handle) " is " (hash-ref reply 'state)
-                              (if (string? (hash-try-get reply 'reason))
-                                  (string-append " (" (hash-ref reply 'reason) ")")
+        (error who (string-append (%field reply 'handle) " is " (%field reply 'state)
+                              (if (string? (%field reply 'reason #f))
+                                  (string-append " (" (%field reply 'reason) ")")
                                   "")
                               "; re-run the command to see its output")))))
 
@@ -142,11 +142,11 @@
     [(and listing label) (error 'checkpoint "list: takes no label")]
     [restore
      (let ([reply (%host-call "checkpoint.restore" (hash 'id restore 'question_id (%fresh-id)))])
-       (if (equal? (hash-ref reply 'status) "disabled")
-           (%raise (hash-ref reply 'message))
+       (if (equal? (%field reply 'status) "disabled")
+           (%raise (%field reply 'message))
            reply))]
-    [listing (hash-ref (%host-call "checkpoint.list" (hash)) 'checkpoints)]
-    [else (hash-ref (%host-call "checkpoint.create" (hash 'label (or label ""))) 'checkpoint)]))
+    [listing (%field (%host-call "checkpoint.list" (hash)) 'checkpoints)]
+    [else (%field (%host-call "checkpoint.create" (hash 'label (or label ""))) 'checkpoint)]))
 
 ;; The functions `output-read grep:` and `checkpoint` absorbed, kept
 ;; callable for one release as deprecated aliases (`deprecated/aliases.txt`);

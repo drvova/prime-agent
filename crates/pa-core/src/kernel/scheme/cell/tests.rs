@@ -177,7 +177,7 @@ async fn a_cells_host_calls_show_on_its_result_and_end_turn_marks_it() {
            (history-read limit: 1 role: "user")
            (fs-edit "notes.txt" (hash 'old "two" 'new "three"))
            (bash "true")
-           (hash-ref (end-turn) 'endedTurn)"#,
+           (cdr (assq 'endedTurn (end-turn)))"#,
     )
     .await;
     let sent = |id: &str, receiver_role| KernelSentAgentMessage {
@@ -268,7 +268,8 @@ async fn a_control_answer_is_written_as_the_kernel_writes_it() {
         r#"(list #t #f 7 1.5 1e21 1e-5 0.001 1e10 123456789.5 -0.0
                  (string-append "q\"\\\n\t" (string (integer->char 1) (integer->char 127)
                                                     (integer->char 233) (integer->char 133)))
-                 (list 1 "a"))"#,
+                 (list 1 "a") 'null
+                 '((path . "a") (sub (k . 1)) (items 1 2) (none) (camel-key . null)))"#,
     )
     .await;
     let answer = json!([
@@ -283,12 +284,11 @@ async fn a_control_answer_is_written_as_the_kernel_writes_it() {
         123_456_789.5,
         -0.0,
         "q\"\\\n\t\u{1}\u{7f}\u{e9}\u{85}",
-        [1, "a"]
+        [1, "a"],
+        null,
+        {"path": "a", "sub": {"k": 1}, "items": [1, 2], "none": [], "camelKey": null}
     ]);
-    assert_eq!(
-        printed.result,
-        Some(super::written(&answer, super::PrintMode::Write))
-    );
+    assert_eq!(printed.result, Some(super::written(&answer)));
 }
 
 /// The cell prints, then waits in the host until the stream has delivered
@@ -423,7 +423,7 @@ async fn a_cell_that_outlives_its_window_goes_on_in_the_background_and_holds_the
         kernel.as_ref(),
         &format!(
             "(let ([state (job-status \"{id}\")])
-               (list (hash-ref state 'status) (hash-ref state 'text) (hash-ref state 'output)))"
+               (list (cdr (assq 'status state)) (cdr (assq 'text state)) (cdr (assq 'output state))))"
         ),
     )
     .await;
@@ -594,7 +594,7 @@ async fn commands_run_under_the_sessions_shell_prefix_and_environment() {
     .unwrap();
     let result = run(
         kernel.as_ref(),
-        r#"(list (hash-ref (bash "echo $0 $greeting $EXTRA_SETTING $RLM_SESSION_ID $RLM_SESSION_DIR $PRIME_AGENT_CODING_AGENT_DIR") 'output)
+        r#"(list (cdr (assq 'output (bash "echo $0 $greeting $EXTRA_SETTING $RLM_SESSION_ID $RLM_SESSION_DIR $PRIME_AGENT_CODING_AGENT_DIR")))
                  (session-info "id")
                  (session-info "artifact-dir"))"#,
     )
@@ -1003,7 +1003,7 @@ async fn a_cut_cells_output_is_previewed_by_information_and_pages_back_whole() {
     .await;
     let paged = run(
         kernel.as_ref(),
-        &format!("(display (hash-ref (output-read \"out:{id}\" start: 1500 lines: 3) 'text))"),
+        &format!("(display (cdr (assq 'text (output-read \"out:{id}\" start: 1500 lines: 3))))"),
     )
     .await;
     let preview =
@@ -1072,7 +1072,7 @@ async fn a_question_answered_after_the_window_returns_in_its_own_call() {
     let (kernel, facts) = windowed_kernel(handlers, dir.path(), 1000).await;
     let call = run(
         kernel.as_ref(),
-        r#"(hash-ref (ask "Approve the prompt, then pick one" (list "done" "it failed")) 'answer)"#,
+        r#"(cdr (assq 'answer (ask "Approve the prompt, then pick one" (list "done" "it failed"))))"#,
     );
     tokio::pin!(call);
     tokio::select! {
@@ -1120,7 +1120,7 @@ async fn job_wait_until_returns_when_its_condition_holds_inside_the_call() {
         "(define checked 0)
          (let ([waited (job-wait until: (lambda () (set! checked (+ checked 1)) (time/sleep-ms 400) (and (>= checked 4) checked))
                                  every: 0.1)])
-           (list (hash-ref waited 'status) (hash-ref waited 'value) (hash-ref waited 'checks)))",
+           (list (cdr (assq 'status waited)) (cdr (assq 'value waited)) (cdr (assq 'checks waited))))",
     )
     .await;
     assert_eq!(
@@ -1153,7 +1153,7 @@ async fn job_wait_until_times_out_with_a_result_that_says_so() {
     let result = run(
         kernel.as_ref(),
         r#"(let ([waited (job-wait until: (lambda () (time/sleep-ms 250) #f) timeout-ms: 300 every: 0.1 label: "the flag file")])
-             (list (hash-ref waited 'status) (hash-ref waited 'value)))"#,
+             (list (cdr (assq 'status waited)) (cdr (assq 'value waited))))"#,
     )
     .await;
     assert_eq!(
@@ -1199,7 +1199,7 @@ async fn job_wait_until_takes_a_shell_command_that_holds_when_it_exits_0() {
         kernel.as_ref(),
         r#"(bash "sleep 0.3 && echo ready > flag" background: #t)
            (let ([waited (job-wait until: "test -f flag" every: 0.05)])
-             (list (hash-ref waited 'status) (hash-ref (hash-ref waited 'value) 'exit-code)))"#,
+             (list (cdr (assq 'status waited)) (cdr (assq 'exit-code (cdr (assq 'value waited))))))"#,
     )
     .await;
     assert_eq!(result.result, Some("(\"met\" 0)".to_string()));

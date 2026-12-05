@@ -108,20 +108,20 @@ fn start(dir: &Path) -> Pane {
     // sibling and messages it directly.
     let code = format!(
         r#"(define marker {marker:?})
-(if (not (= 0 (hash-ref (bash (string-append "test -e '" marker "'")) 'exit-code)))
+(if (not (= 0 (cdr (assq 'exit-code (bash (string-append "test -e '" marker "'"))))))
     (begin
       (fs-write marker "")
       (rlm-spawn "say hello to your sibling" name: "alpha")
       (rlm-spawn "say hello to your sibling" name: "beta"))
     (let loop ([tries 600])
       (let ([siblings (filter (lambda (agent)
-                                (and (equal? (hash-try-get agent 'relationship) "sibling")
-                                     (string? (hash-try-get agent 'sessionName))))
-                              (hash-ref (job-list kind: "agents") 'agents))])
+                                (and (equal? (cond [(assq 'relationship agent) => cdr] [else #f]) "sibling")
+                                     (string? (cond [(assq 'sessionName agent) => cdr] [else #f]))))
+                              (cdr (assq 'agents (job-list kind: "agents"))))])
         (cond
           [(pair? siblings)
            (agent-send "contract ready for review"
-                               to: (hash-ref (car siblings) 'sessionName))]
+                               to: (cdr (assq 'sessionName (car siblings))))]
           [(> tries 0) (bash "sleep 0.05") (loop (- tries 1))]
           [else (error "no sibling appeared")]))))
 "#,

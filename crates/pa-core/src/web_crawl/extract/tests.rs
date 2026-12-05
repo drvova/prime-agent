@@ -91,7 +91,7 @@ async fn web_read_select_reads_given_html_from_a_cell() {
         .await
         .unwrap();
     let cell = format!(
-        "(let ([found (web-read {PAGE:?} select: (hash 'heading \"h1\" 'hrefs (list \"//a/@href\" \"//li[2]/a/@href\")))]) (list (hash-ref found 'heading) (hash-ref found 'hrefs)))"
+        "(let ([found (web-read {PAGE:?} select: (hash 'heading \"h1\" 'hrefs (list \"//a/@href\" \"//li[2]/a/@href\")))]) (list (cdr (assq 'heading found)) (cdr (assq 'hrefs found))))"
     );
     let result = kernel
         .execute(

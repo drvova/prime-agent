@@ -113,7 +113,7 @@ fn start(dir: &Path) -> Pane {
         &script,
         json!({ "engine": "faux", "responses": [
             { "content": [{ "type": "toolCall", "id": "read-1", "name": "eval",
-                            "arguments": { "code": "(displayln (hash-ref (fs-read \"src/parser.rs\") 'text))" } }] },
+                            "arguments": { "code": "(displayln (cdr (assq 'text (fs-read \"src/parser.rs\"))))" } }] },
             { "text": format!("<depth>(1) a failing case first (2) the parser source (3) cargo \
                                test (4) the test</depth>\n<unresolved>\n</unresolved>\n\
                                <rewrite>\n{FIRST_REWRITE}\n</rewrite>") },

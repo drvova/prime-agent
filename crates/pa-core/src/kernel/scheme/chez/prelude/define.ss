@@ -8,14 +8,14 @@
 
 ;; The notices of the kernel's compatibility paths, each printed once per kernel the first time
 ;; its path is taken: `subject` names the path (`keyword` with the old spelling as `detail`, a
-;; string; `void`, `sort`, `parameters`, `error`). The front end writes a call into a cell's
-;; code under this gensym, which no source spells; the paths the prelude takes call it by the
-;; same name.
+;; string; `void`, `sort`, `parameters`, `error`; `alist` with the hash reader given an alist as
+;; `detail`, a symbol, each told once). The front end writes a call into a cell's code under
+;; this gensym, which no source spells; the paths the prelude takes call it by the same name.
 (define %noticed (make-eq-hashtable))
 
 (define (#{%semantics-notice pa-kernel-%semantics-notice} subject detail)
-  (unless (hashtable-contains? %noticed subject)
-    (hashtable-set! %noticed subject #t)
+  (unless (hashtable-contains? %noticed (if (eq? subject 'alist) detail subject))
+    (hashtable-set! %noticed (if (eq? subject 'alist) detail subject) #t)
     (put-string
       (current-output-port)
       (string-append
@@ -29,7 +29,17 @@
                                        "deprecated and go away in the next release: use "
                                        "case-lambda")]
           [(error) (string-append "(error message irritant ...) is deprecated and goes away in "
-                                  "the next release: use (error 'who \"message\" irritant ...)")])
+                                  "the next release: use (error 'who \"message\" irritant ...)")]
+          [(alist) (string-append (symbol->string detail)
+                                  " on an alist is deprecated and goes away in the next release: use "
+                                  (case detail
+                                    [(hash-ref) "(cdr (assq key alist))"]
+                                    [(hash-try-get) "(cond [(assq key alist) => cdr] [else #f])"]
+                                    [(hash-contains?) "(assq key alist)"]
+                                    [(hash-length) "(length alist)"]
+                                    [(hash->list) "the alist itself"]
+                                    [(hash-keys->list) "(map car alist)"]
+                                    [(hash-values->list) "(map cdr alist)"]))])
         "\n"))))
 
 ;; `void` is Chez's procedure: `(void)` is the void object. For one release a bare `void` is

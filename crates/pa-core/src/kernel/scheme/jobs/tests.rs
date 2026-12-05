@@ -79,11 +79,11 @@ async fn a_handle_names_its_kind_and_another_kinds_option_is_refused() {
     .unwrap();
     let mut answers = Vec::new();
     for cell in [
-        r#"(define job (bash "echo hi" background: #t)) (hash-ref (job-wait (hash-ref job 'job)) 'exit-code)"#,
-        r"(hash-ref (job-status job tail: 1) 'output)",
-        r#"(hash-ref (job-status "worker") 'status)"#,
-        r#"(hash-ref (job-cancel (hash 'rlm_child_id "sub-1")) 'outcome)"#,
-        r"(let ([all (job-list)]) (map (lambda (kind) (length (hash-ref all kind))) (list 'cell 'bash 'child)))",
+        r#"(define job (bash "echo hi" background: #t)) (cdr (assq 'exit-code (job-wait (cdr (assq 'job job)))))"#,
+        r"(cdr (assq 'output (job-status job tail: 1)))",
+        r#"(cdr (assq 'status (job-status "worker")))"#,
+        r#"(cdr (assq 'outcome (job-cancel (hash 'rlm_child_id "sub-1"))))"#,
+        r"(let ([all (job-list)]) (map (lambda (kind) (length (cdr (assq kind all)))) (list 'cell 'bash 'child)))",
         r#"(job-status "worker" tail: 3)"#,
         "(job-cancel job delete: #t)",
         r#"(job-wait "worker" 1 kind: "run")"#,
@@ -93,7 +93,7 @@ async fn a_handle_names_its_kind_and_another_kinds_option_is_refused() {
         r#"(job-cancel "lane-a" force: #t)"#,
         r#"(job-list "worker")"#,
         r#"(job-status "worker" kind: "agents")"#,
-        r#"(hash-ref (job-list kind: "agents") 'current)"#,
+        r#"(cdr (assq 'current (job-list kind: "agents")))"#,
         r#"(job-wait "worker" sender: "beta")"#,
         r#"(job-wait "worker" kind: "message" timeout-ms: 5)"#,
     ] {
@@ -115,7 +115,7 @@ async fn a_handle_names_its_kind_and_another_kinds_option_is_refused() {
                 Err("Exception in job-status: tail: is for a bash job, not a child job".to_string()),
                 Err("Exception in job-cancel: delete: is for a child job, not a bash job".to_string()),
                 Err("Exception in job-wait: kind: is one of cell, bash, child, rz, worktree, agents, not run".to_string()),
-                Err("Exception in job-status: the hash is no job's: it has none of 'cell, 'job, 'rlm_child_id, 'session, 'repo".to_string()),
+                Err("Exception in job-status: the row is no job's: it has none of 'cell, 'job, 'rlm_child_id, 'session, 'repo".to_string()),
                 Err("Exception in job-wait: an rz session has nothing to wait for".to_string()),
                 Err("Exception in job-status: no rizin session 7 in this kernel".to_string()),
                 Err("Exception in job-cancel: force: is for a worktree, not a child job".to_string()),
@@ -182,8 +182,8 @@ async fn a_deprecated_alias_says_so_once_per_session() {
         "(bash-jobs)",
         "(bash-jobs)",
         "(job-list kind: \"bash\")",
-        "(hash-ref (agent-roster) 'current)",
-        "(hash-ref (agent-roster) 'current)",
+        "(cdr (assq 'current (agent-roster)))",
+        "(cdr (assq 'current (agent-roster)))",
     ] {
         let result = run(kernel.as_ref(), cell, patience).await;
         printed.push((result.stdout, result.result));

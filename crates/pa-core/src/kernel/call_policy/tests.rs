@@ -133,8 +133,8 @@ async fn a_refused_budget_cannot_be_raised_or_removed_but_can_be_lowered() {
     for code in [
         "(session-info \"step-budget\" 2000000000)",
         "(session-info \"step-budget\" 0)",
-        "(hash-ref (session-info \"step-budget\" 500000000) 'limit)",
-        "(hash-ref (session-info \"step-budget\") 'limit)",
+        "(cdr (assq 'limit (session-info \"step-budget\" 500000000)))",
+        "(cdr (assq 'limit (session-info \"step-budget\")))",
     ] {
         let result = kernel
             .execute(

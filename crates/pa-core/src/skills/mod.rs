@@ -208,7 +208,7 @@ pub fn format_skills_for_prompt(
         .collect();
     let mut lines = vec![
         "\n\nThe following skills provide specialized instructions for specific tasks.".to_string(),
-        "Read a skill's file when the task matches its description: `(displayln (hash-ref (fs-read \"<location>\") 'text))`.".to_string(),
+        "Read a skill's file when the task matches its description: `(displayln (cdr (assq 'text (fs-read \"<location>\"))))`.".to_string(),
         "A skill of type scheme defines Scheme functions you can call from `eval`; its file describes them.".to_string(),
         "When a skill file references a relative path, resolve it against the skill directory (parent of SKILL.md / dirname of the path) and use that absolute path in tool commands.".to_string(),
     ];

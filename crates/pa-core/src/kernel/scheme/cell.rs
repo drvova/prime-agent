@@ -134,7 +134,7 @@ pub(super) const CELL_API: &str = r##"
   (when (null? paths)
     (error 'attach-image "pass at least one image path"))
   (let* ([model (%host-request "model.info" (hash 'type "model.info"))]
-         [input (hash-try-get model 'input)])
+         [input (%field model 'input #f)])
     (%cell "attach-images" paths crop pages ask (and (list? input) (member "image" input) #t))))
 "##;
 
@@ -624,58 +624,79 @@ impl Cells {
     }
 }
 
-/// How [`written`] prints a value: as a cell's result shows it, or as a
-/// hash's key or value inside it, where a list is quoted.
-#[derive(Clone, Copy)]
-enum PrintMode {
-    Write,
-    Debug,
-}
-
 /// A control form's answer as the cell's result shows it, without the
 /// engine (which a background cell holds): the value [`Shape::Tool`] makes
-/// of it, written as the kernel's printer writes it (`chez/prelude/print.ss`
-/// and `hash.ss`, Chez's `write`): `#t`, a list as `(a b)`, a hash as
-/// `#<hashmap {...}>` with an entry per line and each key a kebab-case
-/// symbol.
-fn written(value: &Value, printed: PrintMode) -> String {
+/// of it, written as the kernel's printer writes it (`chez/prelude/print.ss`,
+/// Chez's `write`): `#t`, `null`, a list as `(a b)`, an object as the alist
+/// `((key . value) ...)` with each key a kebab-case symbol, a pair whose
+/// value is a list written as that list (`(key a b)`, `(key)`).
+fn written(value: &Value) -> String {
+    let mut text = String::new();
+    write_value(value, &mut text);
+    text
+}
+
+/// [`written`] into `out`.
+fn write_value(value: &Value, out: &mut String) {
     match value {
-        Value::Null | Value::Bool(false) => "#f".to_string(),
-        Value::Bool(true) => "#t".to_string(),
-        Value::Number(number) => number.as_i64().map_or_else(
+        Value::Null => out.push_str("null"),
+        Value::Bool(false) => out.push_str("#f"),
+        Value::Bool(true) => out.push_str("#t"),
+        Value::Number(number) => out.push_str(&number.as_i64().map_or_else(
             || chez_flonum(number.as_f64().unwrap_or(0.0)),
             |whole| whole.to_string(),
-        ),
-        Value::String(text) => chez_string(text),
+        )),
+        Value::String(text) => out.push_str(&chez_string(text)),
         Value::Array(items) => {
-            let items: Vec<String> = items
-                .iter()
-                .map(|item| written(item, PrintMode::Write))
-                .collect();
-            let list = format!("({})", items.join(" "));
-            match printed {
-                PrintMode::Write => list,
-                PrintMode::Debug => format!("'{list}"),
-            }
+            out.push('(');
+            write_items(items.iter(), out);
+            out.push(')');
         }
-        Value::Object(fields) if fields.is_empty() => "#<hashmap {}>".to_string(),
         Value::Object(fields) => {
-            let mut text = String::from("#<hashmap {\n");
-            for (key, value) in fields {
-                let mut name = String::with_capacity(key.len() + 2);
-                for letter in key.chars() {
-                    if letter.is_ascii_uppercase() {
-                        name.push('-');
-                    }
-                    name.push(letter.to_ascii_lowercase());
-                }
-                // An entry's lines are nested one indentation deeper.
-                let entry = format!("'{name}: {}", written(value, PrintMode::Debug));
-                let _ = writeln!(text, "    {},", entry.replace('\n', "\n    "));
-            }
-            text.push_str("}>");
-            text
+            out.push('(');
+            write_fields(fields, out);
+            out.push(')');
         }
+    }
+}
+
+/// An object's `(key . value)` pairs written one after another, a space
+/// between each two.
+fn write_fields(fields: &serde_json::Map<String, Value>, out: &mut String) {
+    for (at, (key, item)) in fields.iter().enumerate() {
+        if at > 0 {
+            out.push(' ');
+        }
+        out.push('(');
+        super::chez::write_symbol(&Shape::Tool.key(key), out);
+        match item {
+            Value::Array(items) if items.is_empty() => {}
+            Value::Object(fields) if fields.is_empty() => {}
+            // The pair's cdr is a list: its items follow the key.
+            Value::Array(items) => {
+                out.push(' ');
+                write_items(items.iter(), out);
+            }
+            Value::Object(fields) => {
+                out.push(' ');
+                write_fields(fields, out);
+            }
+            Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {
+                out.push_str(" . ");
+                write_value(item, out);
+            }
+        }
+        out.push(')');
+    }
+}
+
+/// `items` written one after another, a space between each two.
+fn write_items<'a>(items: impl Iterator<Item = &'a Value>, out: &mut String) {
+    for (at, item) in items.enumerate() {
+        if at > 0 {
+            out.push(' ');
+        }
+        write_value(item, out);
     }
 }
 
@@ -1309,7 +1330,7 @@ pub(super) async fn execute(
             };
             return Ok(match answer {
                 Ok(answer) => ExecuteResult {
-                    result: Some(written(&answer, PrintMode::Write)),
+                    result: Some(written(&answer)),
                     duration_ms: elapsed(),
                     ..ExecuteResult::default()
                 },

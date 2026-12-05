@@ -9,14 +9,14 @@
 ;; check that raises fails its approach with the error as its tail.
 (define (%hypothesis-checked row check)
   (let ([outcome (with-handler (lambda (raised) (list 'raised (to-string raised)))
-                               (check (hash-ref (hash-ref row 'worktree) 'path)))])
+                               (check (%field (%field row 'worktree) 'path)))])
     (cond
       [(and (list? outcome) (= (length outcome) 2) (eq? (car outcome) 'raised))
-       (hash-insert (hash-insert row 'passed #f) 'check_tail (cadr outcome))]
+       (%field-set (%field-set row 'passed #f) 'check_tail (cadr outcome))]
       [(integer? outcome)
-       (hash-insert (hash-insert row 'passed (= outcome 0)) 'check_exit (exact outcome))]
+       (%field-set (%field-set row 'passed (= outcome 0)) 'check_exit (exact outcome))]
       [else
-       (hash-insert (hash-insert row 'passed (if outcome #t #f)) 'check_exit (if outcome 0 1))])))
+       (%field-set (%field-set row 'passed (if outcome #t #f)) 'check_exit (if outcome 0 1))])))
 
 ;; The fan-out `rlm-spawn approaches:` runs: try 2 to 6 distinct
 ;; `approaches` to `task`, one child per approach in its own worktree; once
@@ -30,7 +30,7 @@
 ;; diff is {name, files, lines, text, label} with the whole patch in text.
 ;; Every worktree but the winner's is removed (worktree is #f on those
 ;; rows); winner is the first row when it passed, else #f. Bring the winner
-;; home with (worktree-merge (hash-ref winner 'worktree)), then `job-cancel`
+;; home with (worktree-merge (cdr (assq 'worktree winner))), then `job-cancel`
 ;; it. Children still running after `timeout-ms` are aborted and their
 ;; approaches fail. `better` first checks each child's brief (see `better`).
 ;; With a shell check, a cell stopped midway still aborts the children and
@@ -48,10 +48,10 @@
         (%hypotheses "rank"
                      (hash 'task task
                            'rows (map (lambda (row)
-                                        (if (equal? (hash-ref row 'child_status) "timeout")
+                                        (if (equal? (%field row 'child_status) "timeout")
                                             row
                                             (%hypothesis-checked row check)))
-                                      (hash-ref (%hypotheses "run" request) 'rows)))))))
+                                      (%field (%hypotheses "run" request) 'rows)))))))
 
 ;; The fan-out `rlm-spawn approaches:` absorbed, kept callable for one
 ;; release as a deprecated alias (`deprecated/aliases.txt`); the next release

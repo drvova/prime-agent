@@ -75,7 +75,11 @@ fn required_text<'a>(
         })
 }
 
-/// The hash in `field` of a write when one was given, or the rejection.
+/// The record in `field` of a write when one was given, or the rejection.
+///
+/// An empty list is the empty record: a reply's empty object reads as `'()`,
+/// which the kernel writes as `[]`, so a row read back and put again keeps
+/// working.
 fn optional_record(
     kind: &str,
     entry: &str,
@@ -85,8 +89,9 @@ fn optional_record(
     match value {
         Value::Null => Ok(None),
         Value::Object(fields) => Ok(Some(fields.clone())),
+        Value::Array(items) if items.is_empty() => Ok(Some(Map::new())),
         Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Array(_) => Err(anyhow!(
-            "{kind} entry '{entry}' rejected: {field} must be a hash when provided, got {}",
+            "{kind} entry '{entry}' rejected: {field} must be an alist or a hash when provided, got {}",
             type_name(value)
         )),
     }
@@ -710,7 +715,7 @@ mod tests {
         let kernel = kernel_under(dir.path()).await;
         let seen = |expression: &str| {
             format!(
-                "(let ([entry {expression}]) (map (lambda (field) (hash-ref entry field)) '(id kind path scope source version created_at)))"
+                "(let ([entry {expression}]) (map (lambda (field) (cdr (assq field entry))) '(id kind path scope source version created_at)))"
             )
         };
         let mut returned = Vec::new();
@@ -723,7 +728,7 @@ mod tests {
             ),
             r#"(harness-delete "memory" "build_notes")"#.to_string(),
             r#"(harness-delete "memory" "build_notes")"#.to_string(),
-            r#"(map symbol->string (hash-keys->list (hash-ref (hash-ref (harness-query view: "state") 'entries) 'skill)))"#
+            r#"(map symbol->string (map car (cdr (assq 'skill (cdr (assq 'entries (harness-query view: "state")))))))"#
                 .to_string(),
         ] {
             returned.push(evaluate(kernel.as_ref(), &expression).await.map(|mut value| {
@@ -797,6 +802,38 @@ mod tests {
         );
     }
 
+    /// A row read back keeps its empty records as `'()`, and putting them
+    /// again stores empty records, not a refusal.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_row_read_back_is_put_again_with_its_empty_records() {
+        let dir = tempfile::tempdir().unwrap();
+        let kernel = kernel_under(dir.path()).await;
+        let put_again = evaluate(
+            kernel.as_ref(),
+            r#"(let ([row (harness-put "memory" "plain" "first body" title: "Plain" global: #t)])
+                 (cdr (assq 'version
+                            (harness-put "memory" "plain" "second body" global: #t
+                                         reference: (cdr (assq 'reference row))
+                                         arguments: (cdr (assq 'arguments row))
+                                         metadata: (cdr (assq 'metadata row))))))"#,
+        )
+        .await;
+        let stored = load_harness_state(
+            &dir.path().join("agent").join("harness"),
+            HarnessScope::Global,
+        );
+        let entry = &stored.entries[&RefinementKind::Memory]["plain"];
+        assert_eq!(
+            (
+                put_again,
+                entry.reference.clone(),
+                entry.arguments.clone(),
+                entry.metadata.clone()
+            ),
+            (Ok(json!(2)), Map::new(), Map::new(), Map::new())
+        );
+    }
+
     /// A write that would break the store or its contract is refused with
     /// the entry and the reason, and leaves the file as it was.
     #[tokio::test(flavor = "multi_thread")]
@@ -858,10 +895,10 @@ mod tests {
                  (harness-put "memory" "deploy_checklist" "run the deploy script, then verify" title: "Deploy checklist" path: "ops")
                  (harness-put "memory" "deploy_rollback" "revert the deploy with the rollback script" title: "Deploy rollback")
                  (harness-put "subagent" "reviewer" "review the diff for 修复登录 regressions" title: "Reviewer")
-                 (hash-ref (harness-put "refinement" #f "" trigger: "the deploy failed twice" changes: "create memory:deploy_rollback") 'id))"#,
-            r#"(map (lambda (entry) (hash-ref entry 'id)) (harness-query "rollback deploy?"))"#,
-            r#"(map (lambda (entry) (hash-ref entry 'id)) (harness-query "deploy" kind: "subagent"))"#,
-            r#"(map (lambda (entry) (hash-ref entry 'id)) (harness-query "登录 to" limit: 1))"#,
+                 (cdr (assq 'id (harness-put "refinement" #f "" trigger: "the deploy failed twice" changes: "create memory:deploy_rollback"))))"#,
+            r#"(map (lambda (entry) (cdr (assq 'id entry))) (harness-query "rollback deploy?"))"#,
+            r#"(map (lambda (entry) (cdr (assq 'id entry))) (harness-query "deploy" kind: "subagent"))"#,
+            r#"(map (lambda (entry) (cdr (assq 'id entry))) (harness-query "登录 to" limit: 1))"#,
             r#"(refine "tests flake" plan-only: #t)"#,
             "(harness-query limit: 1)",
         ] {
