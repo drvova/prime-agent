@@ -44,7 +44,6 @@ pub const API_DOCS: &[(&str, &str)] = &[
     topic!("web"),
     topic!("mcp"),
     topic!("rizin"),
-    topic!("logic"),
     topic!("user"),
     topic!("session"),
 ];

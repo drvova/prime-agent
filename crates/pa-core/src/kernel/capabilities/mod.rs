@@ -34,7 +34,6 @@ pub(crate) const MANIFESTS: &[(&str, &str)] = &[
     manifest!("fs"),
     manifest!("hypothesis"),
     manifest!("images"),
-    manifest!("logic"),
     manifest!("mcp"),
     manifest!("model"),
     manifest!("notify"),

@@ -47,7 +47,6 @@ mod jobs;
 mod layout;
 mod limits;
 pub(crate) mod literal_reads;
-mod logic;
 
 use std::future::Future;
 use std::path::PathBuf;
@@ -868,9 +867,6 @@ fn build(engine: &mut dyn engine::KernelEngine, inputs: BuildInputs) -> anyhow::
     mcp::register(engine, mcp, Arc::clone(&cell), refusals, admission)?;
     rizin::register(engine, rizin, Arc::clone(&cell), admission)?;
     jobs::load(engine)?;
-    engine
-        .load(logic::KANREN)
-        .map_err(|error| anyhow!("miniKanren failed to load: {error}"))?;
     skills.start(engine);
     engine
         .load(SESSION_INFO)

@@ -1,6 +1,5 @@
 ;; builtins.ss: the rest of what the prelude defines for cells and the kernel: the clock the
-;; kernel's `(clock)` reads, `time/sleep-ms`, a procedure's fixed arity for miniKanren, and
-;; `force` and `call/cc` as Chez has them.
+;; kernel's `(clock)` reads, `time/sleep-ms`, and `force` and `call/cc` as Chez has them.
 ;;
 ;; `time/sleep-ms` waits in the host (`%host-sleep`, src/kernel/scheme/chez/mod.rs), which
 ;; returns early when the cell is stopped.
@@ -23,15 +22,6 @@
                   "stopped")
     (let spin () (spin)))
   %void)
-
-;; How many arguments procedure `f` takes when that number is fixed, else #f: the kernel's
-;; miniKanren (logic/kanren.scm) makes one logic variable per parameter of the lambda it is
-;; given.
-(define (%procedure-fixed-arity f)
-  (let ([mask (procedure-arity-mask f)])
-    (and (> mask 0)
-         (= (bitwise-and mask (- mask 1)) 0)
-         (- (bitwise-length mask) 1))))
 
 ;; A promise of Chez's `delay` is a procedure.
 (define (force promise)

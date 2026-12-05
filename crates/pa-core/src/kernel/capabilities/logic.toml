@@ -1,5 +1,0 @@
-internal_host_requests = ["logic.used"]
-
-[[telemetry]]
-event = "agent kernel logic"
-properties = ["logic_run_count", "logic_answer_count"]
