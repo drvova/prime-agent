@@ -66,9 +66,9 @@
 
 ;; A cell of the kernel: the cell protocol in the cells' environment (core.ss `%cells-run`) on
 ;; the cell's ports.
-(define (%kernel-cell-run references defines macros forms)
+(define (%kernel-cell-run source kernel?)
   (parameterize ([current-output-port %cell-output] [current-error-port %cell-errors])
-    (%cells-run references defines macros forms)))
+    (%cells-run source kernel?)))
 
 ;; The names the session's cells have defined, one per line, as a bytevector (the cell
 ;; protocol's reply form).
@@ -114,31 +114,20 @@
   (%chez-for-each (lambda (name) (hashtable-set! %steel-names name #t)) names))
 
 ;; ---------------------------------------------------------------------------------------------
-;; `eval-string`: Steel's front end runs in the host (`%translate-source`, kernel.rs), which
-;; answers the source as the cell protocol takes it, or the error Steel's reader or compiler
-;; refuses it with. The forms then run as a cell's do, in the running cell.
-
-(define %translate-source (%primitive "%translate-source"))
-
-(define (%symbols names) (%chez-map string->symbol names))
+;; `eval-string`: the source read and lowered as a cell's (core.ss `%cell-run`), its forms run as
+;; a cell's do, in the running cell.
 
 (define (eval-string source)
-  (let* ([cell (%translate-source source)]
-         [part (lambda (key) (cdr (assq key cell)))])
-    (if (assq 'refused cell)
-        (%raise-text (part 'refused))
-        (let* ([defines (%symbols (part 'defines))]
-               [macros (%symbols (part 'macros))]
-               [free (%first-free (%chez-map %symbols (part 'references)) defines macros)])
-          (when free (%raise-free-identifier free))
-          (%chez-for-each (lambda (name) (hashtable-set! %session-macros name #t)) macros)
-          (%chez-for-each (lambda (name) (hashtable-set! %session-defined name #t)) defines)
-          (let loop ([forms (part 'forms)] [last '()])
-            (if (null? forms)
-                (if (null? last) %void (apply %chez-values last))
-                (loop (cdr forms)
-                      (%form-results
-                        last
-                        (lambda ()
-                          (%ordered-eval
-                            (%chez-read (%chez-open-input-string (car forms)))))))))))))
+  (%check-string 'eval-string source)
+  (let*-values ([(datums mark) (%read-source source)]
+                [(forms references defines macros contracts)
+                 (%cell-front-end datums mark #f)])
+    (let ([free (%first-free references defines macros)])
+      (when free (%raise-free-identifier free)))
+    (%chez-for-each (lambda (name) (hashtable-set! %session-macros name #t)) macros)
+    (%chez-for-each (lambda (name) (hashtable-set! %session-defined name #t)) defines)
+    (let loop ([forms forms] [last '()])
+      (if (null? forms)
+          (if (null? last) %void (apply %chez-values last))
+          (loop (cdr forms)
+                (%form-results last (lambda () (%ordered-eval (car forms)))))))))

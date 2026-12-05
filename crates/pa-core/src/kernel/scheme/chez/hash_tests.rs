@@ -39,17 +39,14 @@ fn the_trie_keeps_every_key_through_collisions_deep_paths_and_removals() {
     let runs: Vec<ChezCell> = cells
         .iter()
         .map(|cell| {
-            session
-                .run_as(
-                    &activation,
-                    cell,
-                    &CancelToken::new(),
-                    &StepBudget::unlimited(),
-                    "%cell-run",
-                    super::Dialect::Kernel,
-                )
-                .unwrap()
-                .0
+            session.run_as(
+                &activation,
+                cell,
+                &CancelToken::new(),
+                &StepBudget::unlimited(),
+                "%cell-run",
+                super::Dialect::Kernel,
+            )
         })
         .collect();
     assert_eq!(

@@ -1,15 +1,15 @@
 //! The kernel's Chez Scheme front end: cells run on embedded Chez
 //! (`pa-chez`), the kernel's engine, with R6RS and Chez's meaning for the
-//! names those define and Steel's reader, printer and errors for now.
+//! names those define, read by Chez's own reader.
 //!
-//! A cell is read with the dialect's reader ([`super::reader`], which reads
-//! as Steel's did), written back as Chez text ([`translate`]) with what it
-//! references ([`scope`]), and run in a session's sandbox under the cell
-//! protocol of the compatibility prelude (`prelude/core.ss`): the dialect's
-//! free-identifier check first, then each top-level form in order; the
-//! cell's result is the values of the last form that gave any besides a
-//! lone void, and an error ends it,
-//! each rendered by the prelude as Steel's cell showed it. The sandbox's own
+//! A cell's text goes to the sandbox as a string, and the prelude does the
+//! rest under the cell protocol (`prelude/core.ss` `%cell-run`): Chez's
+//! reader reads it behind the kernel's refusals (`prelude/read.ss`), the
+//! front end lowers what it read and finds what it references
+//! (`prelude/scope.ss`), the free-identifier check runs, then each
+//! top-level form in order; the cell's result is the values of the last
+//! form that gave any besides a lone void, and an error ends it, each
+//! rendered by the prelude as Chez's REPL shows it. The sandbox's own
 //! environment holds the names `whitelist.txt` lists and nothing else; the
 //! prelude (and the kernel's plumbing) is evaluated there, and a cell runs
 //! in a second environment made from it, the cells' environment: the
@@ -19,9 +19,9 @@
 //! [`kernel`] builds a session's kernel on it: the kernel's primitives bound
 //! through one host function, its Scheme sources loaded through the cell
 //! protocol, and one long-lived thread per session. The compatibility
-//! runtime (the dialect's printer, errors, structs, hashes and Steel-only
-//! builtins, and the guards on what a call may allocate) is the prelude; the golden corpus (`super::golden`) records
-//! what it answers.
+//! runtime (the dialect's structs, hashes and Steel-only builtins, and the
+//! guards on what a call may allocate) is the prelude; the golden corpus
+//! (`super::golden`) records what it answers.
 
 #[cfg(test)]
 mod confinement_tests;
@@ -30,11 +30,9 @@ mod fuzz_tests;
 #[cfg(test)]
 mod hash_tests;
 pub(super) mod kernel;
-mod scope;
 mod spares;
 #[cfg(test)]
 mod tests;
-mod translate;
 
 use std::fmt::Write as _;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -43,11 +41,6 @@ use std::time::{Duration, Instant};
 use pa_chez::{
     Activation, CancelToken, CellOutcome, HostFunction, HostResult, Sandbox, StepBudget,
 };
-
-#[cfg(test)]
-use translate::translate;
-pub(super) use translate::write_symbol;
-pub(crate) use translate::{Dialect, Untranslatable};
 
 /// The compatibility prelude: Scheme files evaluated in each sandbox before
 /// its first cell, in this order. Each file says what it defines and what a
@@ -59,6 +52,7 @@ const PRELUDE: &[(&str, &str)] = &[
     ("errors.ss", include_str!("prelude/errors.ss")),
     ("define.ss", include_str!("prelude/define.ss")),
     ("read.ss", include_str!("prelude/read.ss")),
+    ("scope.ss", include_str!("prelude/scope.ss")),
     ("hash.ss", include_str!("prelude/hash.ss")),
     ("json.ss", include_str!("prelude/json.ss")),
     ("checks.ss", include_str!("prelude/checks.ss")),
@@ -111,6 +105,25 @@ pub(crate) struct ChezCell {
     pub(crate) error: Option<String>,
 }
 
+/// Who wrote the source the cell protocol reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Dialect {
+    /// The kernel's own sources and a skill's: `define/kw` defines a
+    /// function with keyword and optional parameters, and the call
+    /// contracts of what it defines are read.
+    Kernel,
+    /// A cell: `define/kw` is not one of its names, and a deprecated
+    /// spelling is told once per kernel.
+    Cell,
+}
+
+/// What a source the cell protocol ran defines ([`ChezSession::last_load`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
+pub(crate) struct LastLoad {
+    /// The names it defines at the top level.
+    pub(crate) defines: Vec<String>,
+}
+
 impl ChezSession {
     /// A fresh sandbox with the prelude evaluated in it.
     ///
@@ -146,7 +159,7 @@ impl ChezSession {
         let mut sandbox = Sandbox::new(activation, &names, &hosts)?;
         let mut declared = String::from("(%sandbox-names! '(");
         for name in &names {
-            translate::write_symbol(name, &mut declared);
+            write_symbol(name, &mut declared);
             declared.push(' ');
         }
         declared.push_str("))");
@@ -196,20 +209,14 @@ impl ChezSession {
         Ok(Self { sandbox, running })
     }
 
-    /// Runs one Steel cell in the session: its definitions persist for the
-    /// next.
-    ///
-    /// # Errors
-    /// The cell nests too deep to be written as Chez text
-    /// ([`Untranslatable::TooDeep`]). A cell Steel's reader or compiler
-    /// refuses is not one: it ends with the error Steel raises.
+    /// Runs one cell in the session: its definitions persist for the next.
     #[cfg(test)]
     pub(crate) fn run(
         &mut self,
         activation: &Activation,
         source: &str,
         cancel: &CancelToken,
-    ) -> Result<ChezCell, Untranslatable> {
+    ) -> ChezCell {
         self.run_as(
             activation,
             source,
@@ -218,16 +225,10 @@ impl ChezSession {
             "%cells-run",
             Dialect::Cell,
         )
-        .map(|(cell, _)| cell)
     }
 
     /// [`Self::run`] under the cell protocol's procedure `runner`, called
-    /// as `%cells-run` is, within `steps`, read as `dialect` writes it: what
-    /// the cell did, and the names it defines at the top level (none when it
-    /// was refused before it ran).
-    ///
-    /// # Errors
-    /// As [`Self::run`].
+    /// as `%cells-run` is, within `steps`, read as `dialect` writes it.
     pub(crate) fn run_as(
         &mut self,
         activation: &Activation,
@@ -236,53 +237,13 @@ impl ChezSession {
         steps: &StepBudget,
         runner: &str,
         dialect: Dialect,
-    ) -> Result<(ChezCell, Vec<String>), Untranslatable> {
-        let refused = |error: String| {
-            (
-                ChezCell {
-                    result: None,
-                    output: String::new(),
-                    error_output: String::new(),
-                    error: Some(error),
-                },
-                Vec::new(),
-            )
-        };
-        let translated = match translate::translate(source, dialect) {
-            Ok(translated) => translated,
-            Err(Untranslatable::Read(error)) => {
-                return Ok(refused(translate::read_refusal(&error)))
-            }
-            Err(Untranslatable::Refused(error)) => return Ok(refused(error)),
-            Err(Untranslatable::TooDeep) => return Err(Untranslatable::TooDeep),
-        };
-        let symbols = |names: &mut dyn Iterator<Item = &str>, program: &mut String| {
-            program.push_str(" '(");
-            for name in names {
-                translate::write_symbol(name, program);
-                program.push(' ');
-            }
-            program.push(')');
-        };
-        let names = &translated.names;
-        let mut program = format!("({runner} '(");
-        for reference in &names.references {
-            program.push('(');
-            translate::write_symbol(&reference.name, &mut program);
-            for head in &reference.heads {
-                program.push(' ');
-                translate::write_symbol(head, &mut program);
-            }
-            program.push(')');
-        }
-        program.push(')');
-        symbols(&mut names.defines.iter().map(String::as_str), &mut program);
-        symbols(&mut names.macros.iter().map(String::as_str), &mut program);
-        program.push_str(" '(");
-        for form in &translated.forms {
-            let _ = writeln!(program, "{form}");
-        }
-        program.push_str("))");
+    ) -> ChezCell {
+        let mut program = format!("({runner} ");
+        write_text(source, &mut program);
+        program.push_str(match dialect {
+            Dialect::Kernel => " #t)",
+            Dialect::Cell => " #f)",
+        });
         *self.running.lock().unwrap_or_else(PoisonError::into_inner) = Some(cancel.clone());
         let report = self.sandbox.run_cell(activation, &program, cancel, steps);
         *self.running.lock().unwrap_or_else(PoisonError::into_inner) = None;
@@ -307,15 +268,30 @@ impl ChezSession {
                 )),
             ),
         };
-        Ok((
-            ChezCell {
-                result,
-                output: report.output,
-                error_output: report.error_output,
-                error,
-            },
-            translated.names.defines,
-        ))
+        ChezCell {
+            result,
+            output: report.output,
+            error_output: report.error_output,
+            error,
+        }
+    }
+
+    /// What the last run of the cell protocol read of its source
+    /// (`prelude/core.ss` `%last-load`): the names it defines at the top
+    /// level. Nothing when it was refused before it ran.
+    pub(crate) fn last_load(&mut self, activation: &Activation) -> Result<LastLoad, String> {
+        match self.run_raw(activation, "(%last-load)") {
+            CellOutcome::Value(written) => {
+                let text = written_bytes(&written)
+                    .ok_or_else(|| format!("the kernel's load record is not text: {written}"))?;
+                serde_json::from_str(&text)
+                    .map_err(|error| format!("the kernel's load record does not read: {error}"))
+            }
+            CellOutcome::Raised(text) | CellOutcome::HeapCapExceeded(text) => Err(text),
+            CellOutcome::Cancelled | CellOutcome::StepBudgetExhausted(_) => {
+                Err("reading the kernel's load record was stopped".to_string())
+            }
+        }
     }
 }
 
@@ -383,4 +359,66 @@ pub(crate) fn written_bytes(written: &str) -> Option<String> {
         .map(|byte| byte.parse().ok())
         .collect();
     Some(String::from_utf8_lossy(&bytes?).into_owned())
+}
+
+/// A symbol: bare when Chez reads the spelling back as this symbol, between
+/// bars otherwise (`|#:key|`, `|1+|`, `|#%name|`, `|.|`).
+pub(in crate::kernel::scheme) fn write_symbol(name: &str, out: &mut String) {
+    if plain_symbol(name) {
+        out.push_str(name);
+        return;
+    }
+    out.push('|');
+    for character in name.chars() {
+        if matches!(character, '|' | '\\') {
+            out.push('\\');
+        }
+        out.push(character);
+    }
+    out.push('|');
+}
+
+/// Whether Chez reads `name`, written bare, as the symbol `name`: ASCII
+/// identifier characters only, and nothing that starts like a number or
+/// one of Chez's `#` syntaxes.
+fn plain_symbol(name: &str) -> bool {
+    const SPECIAL: &str = "!$%&*/:<=>?^_~+-.";
+    let mut characters = name.chars();
+    let Some(first) = characters.next() else {
+        return false;
+    };
+    let ordinary = |c: char| c.is_ascii_alphanumeric() || SPECIAL.contains(c);
+    if !name.chars().all(ordinary) {
+        return false;
+    }
+    match first {
+        '0'..='9' => false,
+        // `+`, `-`, `...`, `->x` are symbols; `+1`, `-.5`, `.5`, `.x` are not.
+        '+' | '-' => match characters.next() {
+            None => true,
+            Some(second) => !second.is_ascii_digit() && second != '.',
+        },
+        '.' => name == "...",
+        _ => true,
+    }
+}
+
+/// `text` as a Chez string literal that reads back as exactly `text`:
+/// every character outside printable ASCII is a `\x<hex>;` escape, so no
+/// line ending or separator in it is read as another (Chez reads a line
+/// separator in a string as a newline).
+pub(in crate::kernel::scheme) fn write_text(text: &str, out: &mut String) {
+    out.reserve(text.len() + 2);
+    out.push('"');
+    for character in text.chars() {
+        match character {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            ' '..='~' => out.push(character),
+            other => {
+                let _ = write!(out, "\\x{:x};", u32::from(other));
+            }
+        }
+    }
+    out.push('"');
 }

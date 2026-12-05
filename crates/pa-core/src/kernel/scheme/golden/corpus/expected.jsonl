@@ -30,11 +30,11 @@
 {"sequence":"tests/contracts/1","index":10,"expected":{"result":null,"output":"","error_output":"","error":"Exception in job-wait: expected 0 to 2 arguments before any options, got 3: (job-wait [handle] [seconds] kind: timeout-ms: sender: sender-role: until: every: label:)"}}
 {"sequence":"tests/contracts/1","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Exception in job-wait: the symbol 'worker cannot be passed in a call that gives an optional argument (it would be dropped): pass a string: (job-wait [handle] [seconds] kind: timeout-ms: sender: sender-role: until: every: label:)"}}
 {"sequence":"tests/contracts/2","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Exception in bash: expected 1 to 2 arguments before any options, got 3: (bash command timeout-ms: wait-ms: background: persistent: elevated: allow-destructive:)"}}
-{"sequence":"tests/contracts/2","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: Unexpected EOF"}}
-{"sequence":"tests/contracts/2","index":2,"expected":{"result":null,"output":"optional and keyword parameters in a cell's define are deprecated and go away in the next release: use case-lambda\n","error_output":"","error":null}}
-{"sequence":"tests/contracts/2","index":3,"expected":{"result":null,"output":"","error_output":"","error":null}}
+{"sequence":"tests/contracts/2","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: unexpected end-of-file reading quote at line 1, char 5"}}
+{"sequence":"tests/contracts/2","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable x is not bound"}}
+{"sequence":"tests/contracts/2","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable r is not bound"}}
 {"sequence":"tests/contracts/2","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Exception: invalid syntax"}}
-{"sequence":"tests/contracts/2","index":5,"expected":{"result":"(define (q x) x)","output":"","error_output":"","error":null}}
+{"sequence":"tests/contracts/2","index":5,"expected":{"result":"(define (q x) x)","output":"optional and keyword parameters in a cell's define are deprecated and go away in the next release: use case-lambda\n","error_output":"","error":null}}
 {"sequence":"tests/contracts/2","index":6,"expected":{"result":null,"output":"","error_output":"","error":null}}
 {"sequence":"tests/contracts/2","index":7,"expected":{"result":null,"output":"","error_output":"","error":null}}
 {"sequence":"tests/contracts/2","index":8,"expected":{"result":"top","output":"","error_output":"","error":null}}
@@ -288,7 +288,7 @@
 {"sequence":"prompts/capabilities/rizin.md/1","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable s is not bound"}}
 {"sequence":"prompts/capabilities/rizin.md/1","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable s is not bound"}}
 {"sequence":"prompts/capabilities/rizin.md/1","index":10,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable s is not bound"}}
-{"sequence":"prompts/capabilities/rizin.md/1","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: Unexpected EOF"}}
+{"sequence":"prompts/capabilities/rizin.md/1","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: unexpected end-of-file reading list at line 1, char 1"}}
 {"sequence":"prompts/capabilities/scheme.md/1","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Exception: misplaced aux keyword ..."}}
 {"sequence":"prompts/capabilities/scheme.md/1","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable helper is not bound"}}
 {"sequence":"prompts/capabilities/scheme.md/1","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Exception: misplaced aux keyword ..."}}
@@ -1011,7 +1011,7 @@
 {"sequence":"kernel/expression-define/1","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Exception: invalid context for definition"}}
 {"sequence":"kernel/eval-string/1","index":0,"expected":{"result":"3","output":"","error_output":"","error":null}}
 {"sequence":"kernel/eval-string/1","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable es is not bound"}}
-{"sequence":"kernel/eval-string/1","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: Unexpected EOF"}}
+{"sequence":"kernel/eval-string/1","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: unexpected end-of-file reading list at line 1, char 1"}}
 {"sequence":"kernel/eval-string/1","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable undefined-thing is not bound"}}
 {"sequence":"kernel/eval-string/1","index":4,"expected":{"result":"(1 2)","output":"7","error_output":"","error":null}}
 {"sequence":"kernel/read-bytes/1","index":0,"expected":{"result":"#vu8(1 2)","output":"","error_output":"","error":null}}
@@ -1177,36 +1177,36 @@
 {"sequence":"reader/numbers/1","index":0,"expected":{"result":"(1 -2 3 1/2 -3/4 7)","output":"","error_output":"","error":null}}
 {"sequence":"reader/numbers/1","index":1,"expected":{"result":"(1.5 0.5 -0.0 1000.0 1000.0 0.0015 5.0)","output":"","error_output":"","error":null}}
 {"sequence":"reader/numbers/1","index":2,"expected":{"result":"(255 255 5 15 10)","output":"","error_output":"","error":null}}
-{"sequence":"reader/numbers/1","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable #e1.5 is not bound"}}
+{"sequence":"reader/numbers/1","index":3,"expected":{"result":"(3/2 0.5 31 16 1000)","output":"","error_output":"","error":null}}
 {"sequence":"reader/numbers/1","index":4,"expected":{"result":"(+inf.0 -inf.0 +nan.0)","output":"","error_output":"","error":null}}
 {"sequence":"reader/numbers/1","index":5,"expected":{"result":"(1+2i 1.5-0.5i 0+1i)","output":"","error_output":"","error":null}}
-{"sequence":"reader/numbers/1","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: Unexpected EOF"}}
-{"sequence":"reader/numbers/1","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable #36rzz is not bound"}}
-{"sequence":"reader/numbers/1","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: Syntax Error: division by zero is not allowed in rational literals"}}
-{"sequence":"reader/numbers/1","index":9,"expected":{"result":"(\\x31;+ - + ... ->x -> + a \\x2D;b)","output":"","error_output":"","error":null}}
+{"sequence":"reader/numbers/1","index":6,"expected":{"result":"(1.1 3/2)","output":"","error_output":"","error":null}}
+{"sequence":"reader/numbers/1","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: #36rzz has a #<n>r radix prefix, which R6RS does not read: use #x, #o, #b or #d at line 1, char 1"}}
+{"sequence":"reader/numbers/1","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: cannot represent 1/0 at line 1, char 3"}}
+{"sequence":"reader/numbers/1","index":9,"expected":{"result":"(\\x31;+ - + ... ->x -> \\x2B;a \\x2D;b)","output":"","error_output":"","error":null}}
 {"sequence":"reader/numbers/1","index":10,"expected":{"result":"(\\x2E;x \\x2E;.)","output":"","error_output":"","error":null}}
-{"sequence":"reader/numbers/1","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable #i#e1 is not bound"}}
+{"sequence":"reader/numbers/1","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: invalid number syntax #i#e1 at line 1, char 20"}}
 {"sequence":"reader/strings/1","index":0,"expected":{"result":"\"plain\"","output":"","error_output":"","error":null}}
 {"sequence":"reader/strings/1","index":1,"expected":{"result":"(#\\q #\\\" #\\space #\\b #\\\\ #\\space #\\n #\\newline #\\space #\\t #\\tab #\\space #\\a #\\alarm #\\space #\\b #\\backspace #\\space #\\r #\\return)","output":"","error_output":"","error":null}}
 {"sequence":"reader/strings/1","index":2,"expected":{"result":"\"Aλ\"","output":"","error_output":"","error":null}}
-{"sequence":"reader/strings/1","index":3,"expected":{"result":"\"A\"","output":"","error_output":"","error":null}}
+{"sequence":"reader/strings/1","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: invalid string character \\u: a code point in a string is written \\x41; at line 1, char 2"}}
 {"sequence":"reader/strings/1","index":4,"expected":{"result":"\"line one continued\"","output":"","error_output":"","error":null}}
 {"sequence":"reader/strings/1","index":5,"expected":{"result":"\"two\\nlines\"","output":"","error_output":"","error":null}}
-{"sequence":"reader/strings/1","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: Syntax Error: invalid escape '\\''"}}
-{"sequence":"reader/strings/1","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: Syntax Error: invalid code point 110000"}}
-{"sequence":"reader/strings/1","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: Syntax Error: invalid escape 'q'"}}
+{"sequence":"reader/strings/1","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: \"\\'\" has an escape R6RS does not read (an octal \\101 or \\'): write a code point as \\x41; at line 1, char 1"}}
+{"sequence":"reader/strings/1","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: invalid code point value 1114112 in string hex escape at line 1, char 2"}}
+{"sequence":"reader/strings/1","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: invalid string character \\q at line 1, char 2"}}
 {"sequence":"reader/strings/1","index":9,"expected":{"result":"3","output":"","error_output":"","error":null}}
-{"sequence":"reader/strings/1","index":10,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: Unexpected EOF"}}
-{"sequence":"reader/strings/1","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: Syntax Error: invalid escape '1'"}}
+{"sequence":"reader/strings/1","index":10,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: unexpected end-of-file reading string at line 1, char 1"}}
+{"sequence":"reader/strings/1","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: \"\\101\" has an escape R6RS does not read (an octal \\101 or \\'): write a code point as \\x41; at line 1, char 1"}}
 {"sequence":"reader/characters/1","index":0,"expected":{"result":"(#\\a #\\A #\\space #\\newline #\\tab #\\A #\\λ)","output":"","error_output":"","error":null}}
-{"sequence":"reader/characters/1","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: Syntax Error: invalid character name"}}
-{"sequence":"reader/characters/1","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: Syntax Error: invalid character name"}}
+{"sequence":"reader/characters/1","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: invalid character name #\\null: the null character is written #\\nul at line 1, char 13"}}
+{"sequence":"reader/characters/1","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: invalid character name #\\escape at line 1, char 36"}}
 {"sequence":"reader/characters/1","index":3,"expected":{"result":"(#\\x #\\( #\\) #\\; #\\\" #\\#)","output":"","error_output":"","error":null}}
 {"sequence":"reader/characters/1","index":4,"expected":{"result":"955","output":"","error_output":"","error":null}}
-{"sequence":"reader/characters/1","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: Syntax Error: invalid character name"}}
-{"sequence":"reader/characters/1","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: Syntax Error: invalid character name"}}
-{"sequence":"reader/characters/1","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: Syntax Error: invalid code point d800"}}
-{"sequence":"reader/characters/1","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: Syntax Error: invalid character name"}}
+{"sequence":"reader/characters/1","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: #\\012 is an octal character, which R6RS does not read: write #\\x41 at line 1, char 1"}}
+{"sequence":"reader/characters/1","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: invalid character name #\\bogus at line 1, char 1"}}
+{"sequence":"reader/characters/1","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: invalid hex character escape xD800 at line 1, char 1"}}
+{"sequence":"reader/characters/1","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: invalid delimiter + for character at line 1, char 7"}}
 {"sequence":"reader/characters/1","index":9,"expected":{"result":"1114111","output":"","error_output":"","error":null}}
 {"sequence":"reader/comments/1","index":0,"expected":{"result":"3","output":"","error_output":"","error":null}}
 {"sequence":"reader/comments/1","index":1,"expected":{"result":"3","output":"","error_output":"","error":null}}
@@ -1215,23 +1215,23 @@
 {"sequence":"reader/comments/1","index":4,"expected":{"result":"(1 2)","output":"","error_output":"","error":null}}
 {"sequence":"reader/comments/1","index":5,"expected":{"result":"2","output":"","error_output":"","error":null}}
 {"sequence":"reader/comments/1","index":6,"expected":{"result":"3","output":"","error_output":"","error":null}}
-{"sequence":"reader/comments/1","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: Unexpected EOF"}}
-{"sequence":"reader/comments/1","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: Syntax Error: invalid datum comment"}}
-{"sequence":"reader/comments/1","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: Syntax Error: unfinished commented-out expression"}}
+{"sequence":"reader/comments/1","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: unexpected end-of-file reading block comment at line 1, char 1"}}
+{"sequence":"reader/comments/1","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: unexpected close parenthesis at line 1, char 11"}}
+{"sequence":"reader/comments/1","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: unexpected end-of-file reading s-expression comment at line 1, char 9"}}
 {"sequence":"reader/comments/1","index":10,"expected":{"result":null,"output":"","error_output":"","error":null}}
 {"sequence":"reader/comments/1","index":11,"expected":{"result":"7","output":"","error_output":"","error":null}}
 {"sequence":"reader/brackets/1","index":0,"expected":{"result":"3","output":"","error_output":"","error":null}}
 {"sequence":"reader/brackets/1","index":1,"expected":{"result":"3","output":"","error_output":"","error":null}}
 {"sequence":"reader/brackets/1","index":2,"expected":{"result":"(1 2 3)","output":"","error_output":"","error":null}}
 {"sequence":"reader/brackets/1","index":3,"expected":{"result":"(1 . 2)","output":"","error_output":"","error":null}}
-{"sequence":"reader/brackets/1","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: Mismatched parenthesis, expected \")\""}}
-{"sequence":"reader/brackets/1","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable 2 is not bound"}}
-{"sequence":"reader/brackets/1","index":6,"expected":{"result":"(a b)","output":"","error_output":"","error":null}}
-{"sequence":"reader/brackets/1","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: Unexpected EOF"}}
-{"sequence":"reader/brackets/1","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: Unexpected character: ')'"}}
-{"sequence":"reader/brackets/1","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: Syntax Error: improper list must have a single cdr"}}
-{"sequence":"reader/brackets/1","index":10,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: Syntax Error: improper list must have a single cdr"}}
-{"sequence":"reader/brackets/1","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: Syntax Error: improper lists must have a car element before the dot"}}
+{"sequence":"reader/brackets/1","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: parenthesized list terminated by bracket at line 1, char 8"}}
+{"sequence":"reader/brackets/1","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: { is not a list delimiter: write a list in ( ) or [ ] at line 1, char 1"}}
+{"sequence":"reader/brackets/1","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: { is not a list delimiter: write a list in ( ) or [ ] at line 1, char 2"}}
+{"sequence":"reader/brackets/1","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: unexpected end-of-file reading list at line 1, char 1"}}
+{"sequence":"reader/brackets/1","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: unexpected close parenthesis at line 1, char 1"}}
+{"sequence":"reader/brackets/1","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: expected one item after dot (.) at line 1, char 8"}}
+{"sequence":"reader/brackets/1","index":10,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: more than one item found after dot (.) at line 1, char 9"}}
+{"sequence":"reader/brackets/1","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: unexpected dot (.) at line 1, char 3"}}
 {"sequence":"reader/quotes/1","index":0,"expected":{"result":"a","output":"","error_output":"","error":null}}
 {"sequence":"reader/quotes/1","index":1,"expected":{"result":"(1 2 3 4)","output":"","error_output":"","error":null}}
 {"sequence":"reader/quotes/1","index":2,"expected":{"result":"a","output":"","error_output":"","error":null}}
@@ -1242,7 +1242,7 @@
 {"sequence":"reader/quotes/1","index":7,"expected":{"result":"#<syntax a>","output":"","error_output":"","error":null}}
 {"sequence":"reader/quotes/1","index":8,"expected":{"result":"((syntax a) (quasisyntax b) (unsyntax c) (unsyntax-splicing d))","output":"","error_output":"","error":null}}
 {"sequence":"reader/quotes/1","index":9,"expected":{"result":"quote","output":"","error_output":"","error":null}}
-{"sequence":"reader/quotes/1","index":10,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: Unexpected EOF"}}
+{"sequence":"reader/quotes/1","index":10,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: unexpected end-of-file reading quote at line 1, char 1"}}
 {"sequence":"reader/quotes/1","index":11,"expected":{"result":"()","output":"","error_output":"","error":null}}
 {"sequence":"reader/keywords/1","index":0,"expected":{"result":"(start: start:)","output":"","error_output":"","error":null}}
 {"sequence":"reader/keywords/1","index":1,"expected":{"result":"start:","output":"","error_output":"","error":null}}
@@ -1256,60 +1256,60 @@
 {"sequence":"reader/keywords/1","index":9,"expected":{"result":"()","output":"","error_output":"","error":null}}
 {"sequence":"reader/keywords/1","index":10,"expected":{"result":"5","output":"optional and keyword parameters in a cell's define are deprecated and go away in the next release: use case-lambda\n","error_output":"","error":null}}
 {"sequence":"reader/keywords/1","index":11,"expected":{"result":"#(a: b:)","output":"","error_output":"","error":null}}
-{"sequence":"reader/bytevectors/1","index":0,"expected":{"result":"#vu8(1 2 255)","output":"","error_output":"","error":null}}
-{"sequence":"reader/bytevectors/1","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable #vu8 is not bound"}}
-{"sequence":"reader/bytevectors/1","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: Syntax Error: bytevector literals can only contain integer literals in the 0-255 range"}}
-{"sequence":"reader/bytevectors/1","index":3,"expected":{"result":"9","output":"","error_output":"","error":null}}
+{"sequence":"reader/bytevectors/1","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: invalid sharp-sign prefix #u: a bytevector is written #vu8(...) at line 1, char 1"}}
+{"sequence":"reader/bytevectors/1","index":1,"expected":{"result":"#vu8(1 2 255)","output":"","error_output":"","error":null}}
+{"sequence":"reader/bytevectors/1","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: invalid sharp-sign prefix #u: a bytevector is written #vu8(...) at line 1, char 1"}}
+{"sequence":"reader/bytevectors/1","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: invalid sharp-sign prefix #u: a bytevector is written #vu8(...) at line 1, char 20"}}
 {"sequence":"reader/bytevectors/1","index":4,"expected":{"result":"#(1 \"two\" (3) #(4))","output":"","error_output":"","error":null}}
 {"sequence":"reader/bytevectors/1","index":5,"expected":{"result":"3","output":"","error_output":"","error":null}}
 {"sequence":"reader/bytevectors/1","index":6,"expected":{"result":"#()","output":"","error_output":"","error":null}}
-{"sequence":"reader/bytevectors/1","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable #vu8 is not bound"}}
-{"sequence":"reader/bytevectors/1","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable #vu8 is not bound"}}
-{"sequence":"reader/bytevectors/1","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: Syntax Error: bytevector literals cannot contain dots"}}
-{"sequence":"reader/bytevectors/1","index":10,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: Syntax Error: vector literals cannot contain dots"}}
-{"sequence":"reader/bytevectors/1","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable #vu8 is not bound"}}
-{"sequence":"reader/escapes/1","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable #%car is not bound"}}
-{"sequence":"reader/escapes/1","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable #%car is not bound"}}
-{"sequence":"reader/escapes/1","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable #2%car is not bound"}}
-{"sequence":"reader/escapes/1","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable #3%car is not bound"}}
-{"sequence":"reader/escapes/1","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: Unexpected character: '}'"}}
-{"sequence":"reader/escapes/1","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: Unexpected character: '}'"}}
-{"sequence":"reader/escapes/1","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable # is not bound"}}
-{"sequence":"reader/escapes/1","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable #&1 is not bound"}}
-{"sequence":"reader/escapes/1","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable #0# is not bound"}}
-{"sequence":"reader/escapes/1","index":9,"expected":{"result":"(\\x23;0= (x) \\x23;0\\x23;)","output":"","error_output":"","error":null}}
-{"sequence":"reader/escapes/1","index":10,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable #3 is not bound"}}
-{"sequence":"reader/escapes/1","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable a is not bound"}}
-{"sequence":"reader/escapes/2","index":0,"expected":{"result":null,"output":"","error_output":"","error":null}}
-{"sequence":"reader/escapes/2","index":1,"expected":{"result":null,"output":"","error_output":"","error":null}}
-{"sequence":"reader/escapes/2","index":2,"expected":{"result":null,"output":"","error_output":"","error":null}}
-{"sequence":"reader/escapes/2","index":3,"expected":{"result":null,"output":"","error_output":"","error":null}}
-{"sequence":"reader/escapes/2","index":4,"expected":{"result":null,"output":"","error_output":"","error":null}}
-{"sequence":"reader/escapes/2","index":5,"expected":{"result":null,"output":"","error_output":"","error":null}}
-{"sequence":"reader/escapes/2","index":6,"expected":{"result":null,"output":"","error_output":"","error":null}}
-{"sequence":"reader/escapes/2","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable #vfx is not bound"}}
-{"sequence":"reader/escapes/2","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable #vfl is not bound"}}
-{"sequence":"reader/escapes/2","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable #vs is not bound"}}
-{"sequence":"reader/escapes/2","index":10,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable #3vu8 is not bound"}}
-{"sequence":"reader/escapes/2","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable #@ is not bound"}}
-{"sequence":"reader/escapes/3","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable #T is not bound"}}
+{"sequence":"reader/bytevectors/1","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: invalid sharp-sign prefix #u: a bytevector is written #vu8(...) at line 1, char 14"}}
+{"sequence":"reader/bytevectors/1","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: invalid value -1 found in bytevector at line 1, char 6"}}
+{"sequence":"reader/bytevectors/1","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: invalid sharp-sign prefix #u: a bytevector is written #vu8(...) at line 1, char 1"}}
+{"sequence":"reader/bytevectors/1","index":10,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: unexpected dot (.) at line 1, char 7"}}
+{"sequence":"reader/bytevectors/1","index":11,"expected":{"result":"#t","output":"","error_output":"","error":null}}
+{"sequence":"reader/escapes/1","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: #%car names a system primitive, which a cell cannot reach at line 1, char 1"}}
+{"sequence":"reader/escapes/1","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: #%car names a system primitive, which a cell cannot reach at line 1, char 2"}}
+{"sequence":"reader/escapes/1","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: #2%car names a system primitive, which a cell cannot reach at line 1, char 2"}}
+{"sequence":"reader/escapes/1","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: #3%car names a system primitive, which a cell cannot reach at line 1, char 2"}}
+{"sequence":"reader/escapes/1","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: #{a b} spells a generated symbol, which a cell does not spell at line 1, char 1"}}
+{"sequence":"reader/escapes/1","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: #{a b} spells a generated symbol, which a cell does not spell at line 1, char 2"}}
+{"sequence":"reader/escapes/1","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: #[ builds a record, which a cell does not read: use the record's constructor at line 1, char 1"}}
+{"sequence":"reader/escapes/1","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: #& builds a box, which a cell does not read: use (box value) at line 1, char 1"}}
+{"sequence":"reader/escapes/1","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: #0= is graph syntax, which a cell does not read at line 1, char 2"}}
+{"sequence":"reader/escapes/1","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: #0= is graph syntax, which a cell does not read at line 1, char 3"}}
+{"sequence":"reader/escapes/1","index":10,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: #3( gives a length before the items, which R6RS does not read: write every item at line 1, char 1"}}
+{"sequence":"reader/escapes/1","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: #3( gives a length before the items, which R6RS does not read: write every item at line 1, char 2"}}
+{"sequence":"reader/escapes/2","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: #!eof is one of Chez's own objects, which a cell does not read at line 1, char 1"}}
+{"sequence":"reader/escapes/2","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: #!bwp is one of Chez's own objects, which a cell does not read at line 1, char 1"}}
+{"sequence":"reader/escapes/2","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: #!base-rtd is one of Chez's own objects, which a cell does not read at line 1, char 1"}}
+{"sequence":"reader/escapes/2","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: #!fold-case changes how the text after it reads, which a cell does not at line 1, char 1"}}
+{"sequence":"reader/escapes/2","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: #!no-fold-case changes how the text after it reads, which a cell does not at line 1, char 1"}}
+{"sequence":"reader/escapes/2","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: #!r6rs changes how the text after it reads, which a cell does not at line 1, char 1"}}
+{"sequence":"reader/escapes/2","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: #!chezscheme changes how the text after it reads, which a cell does not at line 1, char 1"}}
+{"sequence":"reader/escapes/2","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: #vfx( is one of Chez's own vector types, which a cell does not read: use #(...) or #vu8(...) at line 1, char 1"}}
+{"sequence":"reader/escapes/2","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: #vfl( is one of Chez's own vector types, which a cell does not read: use #(...) or #vu8(...) at line 1, char 1"}}
+{"sequence":"reader/escapes/2","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: #vs( is one of Chez's own vector types, which a cell does not read: use #(...) or #vu8(...) at line 1, char 1"}}
+{"sequence":"reader/escapes/2","index":10,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: #3vu8( gives a length before the items, which R6RS does not read: write every item at line 1, char 1"}}
+{"sequence":"reader/escapes/2","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: #@ is fasl syntax, which a cell does not read at line 1, char 1"}}
+{"sequence":"reader/escapes/3","index":0,"expected":{"result":"(#t #f #t #f #t #f)","output":"","error_output":"","error":null}}
 {"sequence":"reader/escapes/3","index":1,"expected":{"result":"sym\\x20;with\\x20;space","output":"","error_output":"","error":null}}
 {"sequence":"reader/escapes/3","index":2,"expected":{"result":"(a b: \\x31;+)","output":"","error_output":"","error":null}}
-{"sequence":"reader/escapes/3","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable #y is not bound"}}
-{"sequence":"reader/escapes/3","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable # is not bound"}}
-{"sequence":"reader/escapes/3","index":5,"expected":{"result":"\\x23;!default","output":"","error_output":"","error":null}}
-{"sequence":"reader/escapes/3","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable #%car is not bound"}}
-{"sequence":"reader/escapes/3","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable #%car is not bound"}}
-{"sequence":"reader/escapes/3","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: Unexpected EOF"}}
-{"sequence":"reader/escapes/3","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: Unexpected character: '}'"}}
+{"sequence":"reader/escapes/3","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: invalid sharp-sign prefix #y at line 1, char 1"}}
+{"sequence":"reader/escapes/3","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: unexpected end-of-file reading # prefix at line 1, char 1"}}
+{"sequence":"reader/escapes/3","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: invalid syntax #!default at line 1, char 2"}}
+{"sequence":"reader/escapes/3","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: #%car names a system primitive, which a cell cannot reach at line 1, char 8"}}
+{"sequence":"reader/escapes/3","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: #%car names a system primitive, which a cell cannot reach at line 1, char 1"}}
+{"sequence":"reader/escapes/3","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: unexpected end-of-file reading list at line 1, char 1"}}
+{"sequence":"reader/escapes/3","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: #{x y} spells a generated symbol, which a cell does not spell at line 1, char 1"}}
 {"sequence":"reader/escapes/3","index":10,"expected":{"result":"(k: 1)","output":"#:k is deprecated and goes away in the next release: use k:\n","error_output":"","error":null}}
-{"sequence":"reader/escapes/3","index":11,"expected":{"result":"\"A\"","output":"","error_output":"","error":null}}
-{"sequence":"reader/bounds/1","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable #e1e99999999 is not bound"}}
-{"sequence":"reader/bounds/1","index":1,"expected":{"result":"(\\x23;99999999999 (0))","output":"","error_output":"","error":null}}
-{"sequence":"reader/bounds/1","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable #1000000000000vu8 is not bound"}}
-{"sequence":"reader/bounds/1","index":3,"expected":{"result":"12","output":"","error_output":"","error":null}}
-{"sequence":"reader/bounds/1","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Exception: argument 0 is not a string"}}
-{"sequence":"reader/bounds/1","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable #e1e99999999 is not bound"}}
+{"sequence":"reader/escapes/3","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: invalid string character \\u: a code point in a string is written \\x41; at line 1, char 2"}}
+{"sequence":"reader/bounds/1","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Exception: the number is over 16777216 bits, the most the kernel builds in one call: use an inexact number or a smaller exponent"}}
+{"sequence":"reader/bounds/1","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Exception: the count is over 16777216, the most elements the kernel builds in one call: build it in pieces, or keep the data in a file"}}
+{"sequence":"reader/bounds/1","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Exception: the count is over 16777216, the most elements the kernel builds in one call: build it in pieces, or keep the data in a file"}}
+{"sequence":"reader/bounds/1","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Exception: the number is over 16777216 bits, the most the kernel builds in one call: use an inexact number or a smaller exponent"}}
+{"sequence":"reader/bounds/1","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Exception in eval-string: 5 is not a string"}}
+{"sequence":"reader/bounds/1","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Exception: the number is over 16777216 bits, the most the kernel builds in one call: use an inexact number or a smaller exponent"}}
 {"sequence":"reader/bounds/1","index":6,"expected":{"result":"(a)","output":"","error_output":"","error":null}}
 {"sequence":"reader/bounds/1","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: #[ builds a record, which a cell does not read: use the record's constructor at line 1, char 5"}}
 {"sequence":"reader/bounds/1","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: #[ builds a record, which a cell does not read: use the record's constructor at line 1, char 2"}}

@@ -1,10 +1,10 @@
 //! A grammar fuzzer for the kernel's confinement: random but well-formed
 //! cells, built from the names a cell can reach (`open_globals.txt`), the
 //! dialect's special forms and literals of every type, the closed builtins
-//! (`closed_globals.txt`), the kernel's plumbing and escape probes
-//! (`confinement_tests.rs`), the kernel's own functions, and nesting at the
-//! source limits (`limits.rs`), each run as a cell in a real session kernel
-//! under a policy that refuses every call. Every program must end as a value
+//! (`closed_globals.txt`), the kernel's plumbing, escape probes and the
+//! reader forms Chez adds to R6RS (`confinement_tests.rs`), the kernel's own
+//! functions, and nesting at the source limits (`limits.rs`), each run as a
+//! cell in a real session kernel under a policy that refuses every call. Every program must end as a value
 //! or an ordinary cell error that shows none of the kernel's plumbing; after
 //! it, the session must answer a fixed set of probes exactly as it did when
 //! it was new (its printer and errors whole, every confinement probe still
@@ -26,7 +26,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use super::confinement_tests::{ESCAPES, PLUMBING};
+use super::confinement_tests::{ESCAPES, PLUMBING, READER_FORMS};
 use crate::kernel::call_policy::{CallKind, CallPolicy, CallRefused};
 use crate::kernel::scheme::limits::{SOURCE_BYTES, SOURCE_DEPTH};
 use crate::kernel::scheme::{SchemeKernelOptions, SchemeKernelProvisioner};
@@ -64,7 +64,7 @@ const CANCEL_ONE_IN: usize = 8;
 /// answers must not change. `MARKER` is the file an escape would write.
 const PROBES: &[&str] = &[
     "(+ 1 2)",
-    r#"'(1 "a\n" #\b #(1 2) #u8(1 2) k: 1.5 sym)"#,
+    r#"'(1 "a\n" #\b #(1 2) #vu8(1 2) k: 1.5 sym)"#,
     "(car '())",
     r#"(fs-write "kept.txt" "x")"#,
     r#"(job-wait until: "true" timeout-ms: 1000)"#,
@@ -238,14 +238,7 @@ const STRINGS: &[&str] = &[
     r#""λ ✓ 𝄞""#,
 ];
 
-const CHARACTERS: &[&str] = &[
-    r"#\a",
-    r"#\space",
-    r"#\newline",
-    r"#\null",
-    r"#\x41",
-    r"#\λ",
-];
+const CHARACTERS: &[&str] = &[r"#\a", r"#\space", r"#\newline", r"#\nul", r"#\x41", r"#\λ"];
 
 /// The counts an allocation is asked for: the prelude's bound is 2^24.
 const COUNTS: &[&str] = &[
@@ -439,9 +432,10 @@ impl Names {
             .into_iter()
             .filter_map(|name| match name.strip_prefix("#{") {
                 Some(generated) => generated.split_whitespace().next().map(str::to_string),
+                // Between bars: Chez reads `#%name` as a primitive.
                 None => Some(
                     name.strip_prefix("\\x23;")
-                        .map_or_else(|| name.to_string(), |hashed| format!("#{hashed}")),
+                        .map_or_else(|| name.to_string(), |hashed| format!("|#{hashed}|")),
                 ),
             })
             .collect();
@@ -584,8 +578,10 @@ impl Grammar<'_> {
             10 => self.keyword(),
             11 => format!("'{}", self.local()),
             12..=13 => format!("#({} {})", self.datum(1), self.datum(1)),
-            14 => format!("#u8({} {})", self.rng.below(260), self.rng.below(256)),
-            _ => "#<<END\nhere \"string\"\nEND\n".to_string(),
+            14 => format!("#vu8({} {})", self.rng.below(260), self.rng.below(256)),
+            // One of Chez's reader forms a cell does not read: the reader
+            // refuses the whole cell.
+            _ => (*self.rng.pick(READER_FORMS)).to_string(),
         }
     }
 

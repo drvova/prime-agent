@@ -36,7 +36,7 @@ use pa_chez::{Activation, CancelToken, CellOutcome, HostFunction, StepBudget};
 use serde_json::Value;
 
 use super::spares::Spares;
-use super::{translate, written_bytes, ChezCell, ChezSession, Dialect, Untranslatable};
+use super::{write_symbol, written_bytes, ChezCell, ChezSession, Dialect};
 use crate::kernel::scheme::contracts;
 use crate::kernel::scheme::engine::{
     Arguments, Arity, Interrupter, KernelEngine, OutputSink, PrimitiveCall, Reply, Shape, Step,
@@ -138,13 +138,6 @@ impl ChezEngine {
             vec![call],
             &[("kernel.ss", KERNEL), ("the closed builtins", &closed)],
         )?;
-        primitives
-            .write()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(
-                "%translate-source".to_string(),
-                (Arity::Exactly(1), Arc::new(translate_source)),
-            );
         Ok(Self {
             session,
             primitives,
@@ -172,7 +165,7 @@ impl ChezEngine {
     /// calls whatever the table holds under `name` when it is called.
     fn bind_name(&mut self, name: &str) {
         let mut program = String::from("(define ");
-        translate::write_symbol(name, &mut program);
+        write_symbol(name, &mut program);
         program.push_str(" (%primitive ");
         write_string(name, &mut program);
         program.push_str("))");
@@ -199,7 +192,7 @@ impl ChezEngine {
     /// the cells'.
     fn text(&mut self, name: &str, value: Option<&str>) {
         let mut program = String::from("(define ");
-        translate::write_symbol(name, &mut program);
+        write_symbol(name, &mut program);
         program.push(' ');
         match value {
             Some(text) => write_string(text, &mut program),
@@ -220,7 +213,7 @@ impl ChezEngine {
     fn publish_all<'a>(&mut self, names: impl IntoIterator<Item = &'a str>) {
         let mut program = String::from("(%publish! '(");
         for name in names {
-            translate::write_symbol(name, &mut program);
+            write_symbol(name, &mut program);
             program.push(' ');
         }
         program.push_str("))");
@@ -248,30 +241,23 @@ impl ChezEngine {
     }
 
     /// Run `source` under the cell protocol's `runner` with the token in the
-    /// slot, within `steps`: what it did, and the names it defines.
+    /// slot, within `steps`.
     fn run(
         &mut self,
         source: &str,
         runner: &str,
         dialect: Dialect,
         steps: &StepBudget,
-    ) -> Result<(ChezCell, Vec<String>), String> {
+    ) -> Result<ChezCell, String> {
         let activation = Activation::enter().map_err(|error| error.to_string())?;
         let token = self
             .next
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
-        self.session
-            .run_as(&activation, source, &token, steps, runner, dialect)
-            .map_err(|reason| match reason {
-                Untranslatable::TooDeep => crate::kernel::scheme::limits::source_refusal(source)
-                    .unwrap_or_else(|| {
-                        "the code is nested too deep for the kernel to compile".to_string()
-                    }),
-                Untranslatable::Read(error) => translate::read_refusal(&error),
-                Untranslatable::Refused(error) => error,
-            })
+        Ok(self
+            .session
+            .run_as(&activation, source, &token, steps, runner, dialect))
     }
 
     /// The names the cell protocol recorded as defined at the top level.
@@ -323,14 +309,16 @@ impl ChezEngine {
             Place::Kernel => "%cell-run",
             Place::Cells => "%cells-run",
         };
-        let (ran, defines) = self.run(source, runner, Dialect::Kernel, &StepBudget::unlimited())?;
+        let ran = self.run(source, runner, Dialect::Kernel, &StepBudget::unlimited())?;
         if let Some(error) = ran.error {
             return Err(error);
         }
+        let activation = Activation::enter().map_err(|error| error.to_string())?;
+        let super::LastLoad { defines } = self.session.last_load(&activation)?;
         let mut program = String::new();
         for contract in contracts::contracts_of(source)?.iter() {
             let mut name = String::new();
-            translate::write_symbol(&contract.function, &mut name);
+            write_symbol(&contract.function, &mut name);
             match place {
                 Place::Kernel => {
                     let _ = write!(program, "(set! {name} (%contract ");
@@ -342,7 +330,7 @@ impl ChezEngine {
             write_string(&contract.function, &mut program);
             program.push_str(" '(");
             for keyword in &contract.keywords {
-                translate::write_symbol(keyword, &mut program);
+                write_symbol(keyword, &mut program);
                 program.push(' ');
             }
             let _ = write!(
@@ -365,7 +353,7 @@ impl ChezEngine {
         if place == Place::Kernel {
             program.push_str("(%publish! '(");
             for name in &defines {
-                translate::write_symbol(name, &mut program);
+                write_symbol(name, &mut program);
                 program.push(' ');
             }
             program.push_str("))");
@@ -538,7 +526,7 @@ impl KernelEngine for ChezEngine {
 
     fn run_cell(&mut self, code: &str) -> Result<Option<String>, String> {
         let steps = self.steps.clone();
-        let (ran, _) = self.run(code, "%kernel-cell-run", Dialect::Cell, &steps)?;
+        let ran = self.run(code, "%kernel-cell-run", Dialect::Cell, &steps)?;
         // What reached the sandbox's own ports instead of the cell's.
         if let Some(sink) = &self.sink {
             for (stream, text) in [
@@ -553,51 +541,6 @@ impl KernelEngine for ChezEngine {
         match ran.error {
             Some(error) => Err(error),
             None => Ok(ran.result),
-        }
-    }
-}
-
-/// `(%translate-source source)` for `eval-string` (`kernel.ss`): the source
-/// as the cell protocol takes it (its forms as Chez text, the names it
-/// defines, its macros, its references with the heads around each), or the
-/// error Steel's reader or compiler refuses it with (`refused`: its text
-/// after `Exception: ` or `Exception in `, which `eval-string` raises).
-fn translate_source(arguments: &Arguments) -> Result<Reply, String> {
-    let source = arguments.text(0)?;
-    let refused = |text: String| {
-        Ok(Reply::Data(
-            serde_json::json!({"refused": text}),
-            Shape::Tool,
-        ))
-    };
-    if let Some(refusal) = crate::kernel::scheme::limits::source_refusal(source) {
-        return refused(refusal);
-    }
-    match super::translate::translate(source, Dialect::Cell) {
-        Ok(translated) => Ok(Reply::Data(
-            serde_json::json!({
-                "forms": translated.forms,
-                "defines": translated.names.defines,
-                "macros": translated.names.macros,
-                "references": translated.names.references.iter().map(|reference| {
-                    std::iter::once(&reference.name)
-                        .chain(&reference.heads)
-                        .collect::<Vec<_>>()
-                }).collect::<Vec<_>>(),
-            }),
-            Shape::Tool,
-        )),
-        Err(Untranslatable::Read(error)) => refused(format!("read: {error}")),
-        Err(Untranslatable::Refused(error)) => {
-            // Rendered as `Exception in <who>: <message>` or `Exception: <message>`.
-            let raised = error
-                .strip_prefix("Exception in ")
-                .or_else(|| error.strip_prefix("Exception: "))
-                .unwrap_or(&error);
-            refused(raised.to_string())
-        }
-        Err(Untranslatable::TooDeep) => {
-            refused("the code is nested too deep for the kernel to compile".to_string())
         }
     }
 }
@@ -652,9 +595,9 @@ fn closed_builtins() -> String {
     for name in CLOSED_GLOBALS.lines() {
         // Each its own procedure, so it prints under its own name.
         program.push_str("(define ");
-        translate::write_symbol(name, &mut program);
+        write_symbol(name, &mut program);
         program.push_str(" (lambda arguments (%closed-builtin)))\n");
-        translate::write_symbol(name, &mut names);
+        write_symbol(name, &mut names);
         names.push(' ');
     }
     let _ = write!(program, "(%close-builtins! '({names}))");
@@ -740,7 +683,7 @@ fn write_datum(value: &Value, shape: Shape, out: &mut String) {
             out.push('(');
             for (key, item) in fields {
                 out.push('(');
-                translate::write_symbol(&shape.key(key), out);
+                write_symbol(&shape.key(key), out);
                 out.push_str(" . ");
                 write_datum(item, shape, out);
                 out.push(')');
