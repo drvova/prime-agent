@@ -96,7 +96,7 @@
   (syntax-rules ()
     [(_ name label (param ...) body ...)
      (define name
-       (%builtin got label (param ...)
+       (lambda (param ...)
          (%check-string label param) ...
          body ...))]))
 
@@ -214,7 +214,7 @@
 (define-syntax %char-function
   (syntax-rules ()
     [(_ name label (param) body ...)
-     (define name (%builtin got label (param) (%check-char label param) body ...))]))
+     (define name (lambda (param) (%check-char label param) body ...))]))
 
 (%char-function char-digit? "char-digit?" (c) (char<=? #\0 c #\9))
 (%char-function char->number "char->number" (c)

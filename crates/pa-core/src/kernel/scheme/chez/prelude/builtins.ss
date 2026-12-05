@@ -11,16 +11,16 @@
 (define %chez-char? char?)
 
 ;; Identity.
-(define bool? (%builtin got "bool?" (v) (boolean? v)))
-(define function? (%builtin got "function?" (v) (procedure? v)))
+(define bool? (lambda (v) (boolean? v)))
+(define function? (lambda (v) (procedure? v)))
 (define (atom? . arguments)
   (and (pair? arguments) (not (pair? (car arguments)))
        (not (null? (car arguments)))))
-(define struct? (%builtin got "struct?" (v) (%struct? v)))
+(define struct? (lambda (v) (%struct? v)))
 (define continuation? (lambda (v) #f))
 (define (future? . arguments) #f)
-(define TypeId? (%builtin got "TypeId?" (v) #f))
-(define would-block-object? (%builtin got "would-block-object?" (v) #f))
+(define TypeId? (lambda (v) #f))
+(define would-block-object? (lambda (v) #f))
 
 ;; Options and results: Steel's transparent structs `Some`, `None`, `Ok` and `Err`.
 (define (%steel-struct name fields)
@@ -77,11 +77,11 @@
     (+ (* (time-second t) 1000000000) (time-nanosecond t))))
 
 (define current-inexact-milliseconds
-  (%builtin got "current-inexact-milliseconds" () (inexact (/ (%now-nanoseconds) 1000000))))
+  (lambda () (inexact (/ (%now-nanoseconds) 1000000))))
 (define current-milliseconds
-  (%builtin got "current-milliseconds" () (quotient (%now-nanoseconds) 1000000)))
+  (lambda () (quotient (%now-nanoseconds) 1000000)))
 (define current-second
-  (%builtin got "current-second" () (quotient (%now-nanoseconds) 1000000000)))
+  (lambda () (quotient (%now-nanoseconds) 1000000000)))
 
 ;; `Instant`, `SystemTime` and `Duration`, by the nanoseconds they hold.
 (define-record-type (%instant %make-instant %instant?) (fields nanos))
@@ -92,31 +92,31 @@
 (%printer-extend! %system-time? (lambda (v mode recur) "#<std::time::SystemTime>"))
 (%printer-extend! %duration? (lambda (v mode recur) "#<std::time::Duration>"))
 
-(define instant/now (%builtin got "instant/now" () (%make-instant (%now-nanoseconds))))
-(define system-time/now (%builtin got "system-time/now" () (%make-system-time (%now-nanoseconds))))
+(define instant/now (lambda () (%make-instant (%now-nanoseconds))))
+(define system-time/now (lambda () (%make-system-time (%now-nanoseconds))))
 
 (define (%check-record who ok? value type)
   (unless (ok? value) (%not-a who value type)))
 
 (define instant/elapsed
-  (%builtin got "instant/elapsed" (i)
+  (lambda (i)
     (%check-record "instant/elapsed" %instant? i "std::time::Instant")
     (%make-duration (- (%now-nanoseconds) (%instant-nanos i)))))
 
 (define duration-since
-  (%builtin got "duration-since" (later earlier)
+  (lambda (later earlier)
     (%check-record "duration-since" %instant? later "std::time::Instant")
     (%check-record "duration-since" %instant? earlier "std::time::Instant")
     (%make-duration (max 0 (- (%instant-nanos later) (%instant-nanos earlier))))))
 
 (define system-time-duration-since
-  (%builtin got "system-time-duration-since" (later earlier)
+  (lambda (later earlier)
     (%check-record "system-time-duration-since" %system-time? later "std::time::SystemTime")
     (%check-record "system-time-duration-since" %system-time? earlier "std::time::SystemTime")
     (%make-duration (max 0 (- (%system-time-nanos later) (%system-time-nanos earlier))))))
 
 (define (%system-time-compare label compare)
-  (%builtin got label (a b)
+  (lambda (a b)
     (%check-record label %system-time? a "std::time::SystemTime")
     (%check-record label %system-time? b "std::time::SystemTime")
     (compare (%system-time-nanos a) (%system-time-nanos b))))
@@ -127,7 +127,7 @@
 (define system-time>= (%system-time-compare "system-time>=" %chez->=))
 
 (define (%duration-in label divisor)
-  (%builtin got label (d)
+  (lambda (d)
     (%check-record label %duration? d "core::time::Duration")
     (quotient (%duration-nanos d) divisor)))
 
@@ -139,7 +139,7 @@
 ;; Rust's `{:?}` of a `Duration`: the largest unit that keeps a whole part, with the fraction
 ;; that is not zero (`1.5s`, `250ms`, `12.003µs`, `7ns`).
 (define duration->string
-  (%builtin got "duration->string" (d)
+  (lambda (d)
     (%check-record "duration->string" %duration? d "core::time::Duration")
     (let* ([nanos (%duration-nanos d)]
            [unit (cond [(>= nanos 1000000000) '(1000000000 . "s")]
@@ -165,12 +165,12 @@
 (%printer-extend! %naive-date? (lambda (v mode recur) "#<chrono::naive::date::NaiveDate>"))
 
 (define naive-current-date-local
-  (%builtin got "naive-current-date-local" ()
+  (lambda ()
     (let ([date (current-date)])
       (%make-naive-date (date-year date) (date-month date) (date-day date)))))
 
 (define (%date-field label accessor)
-  (%builtin got label (d)
+  (lambda (d)
     (%check-record label %naive-date? d "chrono::naive::date::NaiveDate")
     (accessor d)))
 
@@ -194,11 +194,11 @@
 ;; The platform the kernel runs on is defined after this file, from Rust's constants (mod.rs
 ;; `with_hosts`): `current-os!`, `path-separator`, `target-arch!`, `platform-dll-prefix!` and
 ;; `platform-dll-extension!`.
-(define feature-dylib-build? (%builtin got "feature-dylib-build?" () #f))
+(define feature-dylib-build? (lambda () #f))
 
 ;; A function's name: a builtin's, as its printed form names it.
 (define function-name
-  (%builtin got1 "function-name" (f)
+  (lambda (f)
     (let ([name (and (procedure? f) (hashtable-ref %procedure-names f #f))])
       (if (and name (> (string-length name) 12) (string=? (substring name 0 11) "#<function:"))
           (substring name 11 (- (string-length name) 1))
@@ -214,7 +214,7 @@
          (- (bitwise-length mask) 1))))
 
 ;; `value->string`: the value as `{:?}` shows it.
-(define value->string (%builtin got1 "value->string" (v) (%debug v)))
+(define value->string (lambda (v) (%debug v)))
 
 (define %chez-box box)
 
@@ -231,7 +231,7 @@
 
 (define error! error)
 
-(define exact-integer? (%builtin got "exact-integer?" (x) (and (integer? x) (exact? x))))
+(define exact-integer? (lambda (x) (and (integer? x) (exact? x))))
 
 (define (struct->list s)
   (unless (%struct? s) (%not-a 'struct->list s "struct"))
@@ -248,33 +248,33 @@
       [else (cadr found)])))
 
 (define plist-try-get
-  (%builtin got "plist-try-get" (lst key default)
+  (lambda (lst key default)
     (%check-list "plist-try-get" lst)
     (%plist-try-get lst key default)))
 
 (define plist-get-kwarg
-  (%builtin got "plist-get-kwarg" (lst key function)
+  (lambda (lst key function)
     (%check-list "plist-get-kwarg" lst)
     (%plist-get-kwarg lst key function)))
 
 (define plist-get-positional-arg
-  (%builtin got "plist-get-positional-arg" (lst index)
+  (lambda (lst index)
     (%check-list "plist-get-positional-arg" lst)
     (%plist-get-positional-arg lst (%usize-wrap "plist-get-positional-arg" index))))
 
 (define plist-get-positional-arg-list
-  (%builtin got "plist-get-positional-arg-list" (lst index)
+  (lambda (lst index)
     (%check-list "plist-get-positional-arg-list" lst)
     (%plist-get-positional-arg-list lst (%usize-wrap "plist-get-positional-arg-list" index))))
 
 (define plist-try-get-positional-arg
-  (%builtin got "plist-try-get-positional-arg" (lst index default)
+  (lambda (lst index default)
     (%check-list "plist-try-get-positional-arg" lst)
     (%plist-try-get-positional-arg lst (%usize-wrap "plist-try-get-positional-arg" index)
                                    default)))
 
 (define plist-validate-args
-  (%builtin got "plist-validate-args" (lst required-keywords required-positional
+  (lambda (lst required-keywords required-positional
                                        optional-keywords optional-positional rest?)
     (%check-list "plist-validate-args" lst)
     (%plist-validate-args lst required-keywords required-positional optional-keywords
@@ -282,11 +282,11 @@
 
 ;; Boxes: a strong box is a box; a weak box holds its value as long as anything else does,
 ;; which in a cell is as long as the box is reachable, so it is a box too.
-(define box-strong (%builtin got "box-strong" (value) (%chez-box value)))
-(define unbox-strong (%builtin got "unbox-strong" (b) (unbox b)))
-(define set-strong-box! (%builtin got "set-strong-box!" (b value) (set-box! b value)))
-(define make-weak-box (%builtin got "make-weak-box" (value) (%chez-box value)))
-(define weak-box-value (%builtin got "weak-box-value" (b) (unbox b)))
+(define box-strong (lambda (value) (%chez-box value)))
+(define unbox-strong (lambda (b) (unbox b)))
+(define set-strong-box! (lambda (b value) (set-box! b value)))
+(define make-weak-box (lambda (value) (%chez-box value)))
+(define weak-box-value (lambda (b) (unbox b)))
 
 ;; `assert!`: void for a true value. (Steel's panics its engine on a false one; here the cell
 ;; ends with an error.)

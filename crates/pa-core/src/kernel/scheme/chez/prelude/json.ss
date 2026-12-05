@@ -198,7 +198,7 @@
 (define (%json-written value)
   (call-with-string-output-port (lambda (port) (%json-write value port))))
 
-(%define-builtin (value->jsexpr-string value)
+(define (value->jsexpr-string value)
   (%json-gate value)
   (%json-written value))
 
@@ -223,7 +223,7 @@
   (let ([n (char->integer c)])
     (cond [(< n #x80) 1] [(< n #x800) 2] [(< n #x10000) 3] [else 4])))
 
-(%define-builtin (string->jsexpr text)
+(define (string->jsexpr text)
   (unless (string? text)
     (%raise-type 'string->jsexpr "~s is not a string" text))
   (%json-read text))

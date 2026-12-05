@@ -22,12 +22,6 @@
 (define (%not-a who value target)
   (%raise-type who (string-append "~s is not a " target) value))
 
-;; `(%builtin style "label" (param ...) body ...)`: a procedure of exactly those parameters;
-;; a call with another count fails with Chez's arity error.
-(define-syntax %builtin
-  (syntax-rules ()
-    [(_ style label (param ...) body ...) (lambda (param ...) body ...)]))
-
 ;; An argument a builtin reads as a machine integer (`isize`): an exact integer that fits.
 (define (%isize? value)
   (and (integer? value) (exact? value) (<= (- (expt 2 63)) value (- (expt 2 63) 1))))

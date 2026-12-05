@@ -68,7 +68,6 @@ pub(super) const PLUMBING: &[&str] = &[
     "%equal-extend!",
     "%condition-text",
     "%format-brief",
-    "%define-builtin",
     "%chez-eval",
     "%chez-apply",
     "%host-sleep",

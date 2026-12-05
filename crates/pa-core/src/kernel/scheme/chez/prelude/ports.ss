@@ -50,7 +50,7 @@
 (define %refused-ports (make-eq-hashtable))
 
 (define open-input-string
-  (%builtin got "open-input-string" (text)
+  (lambda (text)
     (%check-string "open-input-string" text)
     (let ([port (%chez-open-input-string text)])
       (guard (refusal [(condition? refusal) (hashtable-set! %refused-ports port refusal)])
@@ -58,13 +58,13 @@
       port)))
 
 (define open-output-string
-  (%builtin got "open-output-string" ()
+  (lambda ()
     (let ([port (%chez-open-output-string)])
       (hashtable-set! %string-outputs port #t)
       port)))
 
 (define get-output-string
-  (%builtin got "get-output-string" (port)
+  (lambda (port)
     (%check-port "get-output-string" port)
     (unless (hashtable-contains? %string-outputs port)
       (%raise-type 'get-output-string "~s is not a string output port" port))
@@ -74,21 +74,21 @@
       text)))
 
 (define open-input-bytevector
-  (%builtin got "open-input-bytevector" (b)
+  (lambda (b)
     (%check-bytes "open-input-bytevector" b)
     (let ([port (open-bytevector-input-port b)])
       (hashtable-set! %bytevector-inputs port #t)
       port)))
 
 (define open-output-bytevector
-  (%builtin got "open-output-bytevector" ()
+  (lambda ()
     (%chez-call-with-values open-bytevector-output-port
       (lambda (port extract)
         (hashtable-set! %bytevector-outputs port extract)
         port))))
 
 (define get-output-bytevector
-  (%builtin got "get-output-bytevector" (port)
+  (lambda (port)
     (%check-port "get-output-bytevector" port)
     (let ([extract (hashtable-ref %bytevector-outputs port #f)])
       (unless extract
@@ -97,11 +97,11 @@
         (put-bytevector port bytes)
         bytes))))
 
-(define input-port? (%builtin got "input-port?" (v) (and (%chez-port? v) (%chez-input-port? v))))
-(define output-port? (%builtin got "output-port?" (v) (and (%chez-port? v) (%chez-output-port? v))))
-(define port? (%builtin got "port?" (v) (%chez-port? v)))
+(define input-port? (lambda (v) (and (%chez-port? v) (%chez-input-port? v))))
+(define output-port? (lambda (v) (and (%chez-port? v) (%chez-output-port? v))))
+(define port? (lambda (v) (%chez-port? v)))
 
-(define eof-object (%builtin got "eof-object" () (%chez-eof-object)))
+(define eof-object (lambda () (%chez-eof-object)))
 
 ;; The input port of an optional port argument: the cell's (empty) input port when absent.
 (define (%input-of who rest)
@@ -129,7 +129,7 @@
 
 ;; ports.rs `read-line-from-port`: the line with its newline.
 (define read-line-from-port
-  (%builtin got "read-line-from-port" (port)
+  (lambda (port)
     (%check-port "read-line-from-port" port)
     (let ([line (get-line port)])
       (cond
@@ -204,7 +204,7 @@
 (define simple-display (lambda (value) (display value)))
 
 (define write-line!
-  (%builtin got "write-line!" (port value)
+  (lambda (port value)
     (%check-port "write-line!" port)
     (put-string port (%print value 'display))
     (put-char port #\newline)))
@@ -214,7 +214,7 @@
 (define %shared-ports '())
 
 (define (%closing who chez)
-  (%builtin got who (port)
+  (lambda (port)
     (%check-port who port)
     (when (memq port %shared-ports)
       (%raise-type who "~s is the cell's own output port, which stays open" port))
@@ -224,7 +224,7 @@
 (define close-input-port (%closing "close-input-port" %chez-close-input-port))
 (define close-output-port (%closing "close-output-port" %chez-close-output-port))
 (define flush-output-port
-  (%builtin got "flush-output-port" (port) (%check-port "flush-output-port" port) %void))
+  (lambda (port) (%check-port "flush-output-port" port) %void))
 
 (define (with-output-to-string thunk)
   (let ([port (%chez-open-output-string)])

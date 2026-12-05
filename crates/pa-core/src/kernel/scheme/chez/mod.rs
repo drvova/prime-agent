@@ -161,10 +161,7 @@ impl ChezSession {
         ] {
             // A Rust string literal of these ASCII constants reads as the
             // same Scheme string.
-            let _ = writeln!(
-                platform,
-                "(define {name} (%builtin got {name:?} () {value:?}))"
-            );
+            let _ = writeln!(platform, "(define ({name}) {value:?})");
         }
         let (builtins, names_file) = PRELUDE.split_at(PRELUDE.len() - 1);
         let files = builtins
