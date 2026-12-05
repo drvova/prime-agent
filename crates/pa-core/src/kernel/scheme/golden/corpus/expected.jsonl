@@ -1316,3 +1316,108 @@
 {"sequence":"reader/bounds/1","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: #!fold-case changes how the text after it reads, which a cell does not at line 1, char 1"}}
 {"sequence":"reader/bounds/1","index":10,"expected":{"result":"k:","output":"","error_output":"","error":null}}
 {"sequence":"reader/bounds/1","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: unexpected end-of-file reading list at line 1, char 1"}}
+{"sequence":"names/aliases/lists","index":0,"expected":{"result":"1","output":"","error_output":"","error":null}}
+{"sequence":"names/aliases/lists","index":1,"expected":{"result":"(2 3)","output":"","error_output":"","error":null}}
+{"sequence":"names/aliases/lists","index":2,"expected":{"result":"3","output":"","error_output":"","error":null}}
+{"sequence":"names/aliases/lists","index":3,"expected":{"result":"(1 2)","output":"","error_output":"","error":null}}
+{"sequence":"names/aliases/lists","index":4,"expected":{"result":"(3)","output":"","error_output":"","error":null}}
+{"sequence":"names/aliases/lists","index":5,"expected":{"result":"(0 1 2 3)","output":"","error_output":"","error":null}}
+{"sequence":"names/aliases/lists","index":6,"expected":{"result":"(0 1 2)","output":"","error_output":"","error":null}}
+{"sequence":"names/aliases/lists","index":7,"expected":{"result":"6","output":"","error_output":"","error":null}}
+{"sequence":"names/aliases/lists","index":8,"expected":{"result":"(3 2 1)","output":"","error_output":"","error":null}}
+{"sequence":"names/aliases/lists","index":9,"expected":{"result":"(#t #f)","output":"","error_output":"","error":null}}
+{"sequence":"names/aliases/lists","index":10,"expected":{"result":"#t","output":"","error_output":"","error":null}}
+{"sequence":"names/aliases/lists","index":11,"expected":{"result":"(#t #t #t)","output":"","error_output":"","error":null}}
+{"sequence":"names/aliases/strings","index":0,"expected":{"result":"\"a, b\"","output":"","error_output":"","error":null}}
+{"sequence":"names/aliases/strings","index":1,"expected":{"result":"\"ab\"","output":"","error_output":"","error":null}}
+{"sequence":"names/aliases/strings","index":2,"expected":{"result":"(\"a\" \"b\" \"\" \"c\")","output":"","error_output":"","error":null}}
+{"sequence":"names/aliases/strings","index":3,"expected":{"result":"(\"a\" \"b\" \"c\")","output":"","error_output":"","error":null}}
+{"sequence":"names/aliases/strings","index":4,"expected":{"result":"\"x\"","output":"","error_output":"","error":null}}
+{"sequence":"names/aliases/strings","index":5,"expected":{"result":"#t","output":"","error_output":"","error":null}}
+{"sequence":"names/aliases/strings","index":6,"expected":{"result":"#t","output":"","error_output":"","error":null}}
+{"sequence":"names/aliases/strings","index":7,"expected":{"result":"#t","output":"","error_output":"","error":null}}
+{"sequence":"names/aliases/strings","index":8,"expected":{"result":"\"a+b+c\"","output":"","error_output":"","error":null}}
+{"sequence":"names/aliases/strings","index":9,"expected":{"result":"\"1 a s (1 \\\"x\\\")\"","output":"","error_output":"","error":null}}
+{"sequence":"names/aliases/strings","index":10,"expected":{"result":null,"output":"x 1 (y) \n","error_output":"","error":null}}
+{"sequence":"names/aliases/strings","index":11,"expected":{"result":"#t","output":"","error_output":"","error":null}}
+{"sequence":"names/aliases/hashes","index":0,"expected":{"result":null,"output":"","error_output":"","error":null}}
+{"sequence":"names/aliases/hashes","index":1,"expected":{"result":"#<hashmap {\n    'a: 1,\n    'b: 2,\n}>","output":"","error_output":"","error":null}}
+{"sequence":"names/aliases/hashes","index":2,"expected":{"result":"1","output":"","error_output":"","error":null}}
+{"sequence":"names/aliases/hashes","index":3,"expected":{"result":"#f","output":"","error_output":"","error":null}}
+{"sequence":"names/aliases/hashes","index":4,"expected":{"result":"#t","output":"","error_output":"","error":null}}
+{"sequence":"names/aliases/hashes","index":5,"expected":{"result":"#<hashmap {\n    'a: 1,\n    'b: 2,\n    'c: 3,\n}>","output":"","error_output":"","error":null}}
+{"sequence":"names/aliases/hashes","index":6,"expected":{"result":"#<hashmap {\n    'b: 2,\n}>","output":"","error_output":"","error":null}}
+{"sequence":"names/aliases/hashes","index":7,"expected":{"result":"((a b) (1 2))","output":"","error_output":"","error":null}}
+{"sequence":"names/aliases/hashes","index":8,"expected":{"result":"((a . 1) (b . 2))","output":"","error_output":"","error":null}}
+{"sequence":"names/aliases/hashes","index":9,"expected":{"result":"2","output":"","error_output":"","error":null}}
+{"sequence":"names/aliases/hashes","index":10,"expected":{"result":"#<hashmap {\n    'a: '(1.0 #<void> 2.5),\n    'b: #<hashmap {}>,\n}>","output":"","error_output":"","error":null}}
+{"sequence":"names/aliases/hashes","index":11,"expected":{"result":"\"{\\\"a\\\":[1,2],\\\"b\\\":\\\"x\\\"}\"","output":"","error_output":"","error":null}}
+{"sequence":"names/aliases/control","index":0,"expected":{"result":"\"Exception in car: 5 is not a pair\"","output":"","error_output":"","error":null}}
+{"sequence":"names/aliases/control","index":1,"expected":{"result":"\"why with irritant 1\"","output":"","error_output":"","error":null}}
+{"sequence":"names/aliases/control","index":2,"expected":{"result":null,"output":"","error_output":"","error":null}}
+{"sequence":"names/aliases/control","index":3,"expected":{"result":"1","output":"","error_output":"","error":null}}
+{"sequence":"names/aliases/control","index":4,"expected":{"result":"(point)","output":"","error_output":"","error":null}}
+{"sequence":"names/aliases/control","index":5,"expected":{"result":"#t","output":"","error_output":"","error":null}}
+{"sequence":"names/aliases/control","index":6,"expected":{"result":"\"(point)\"","output":"","error_output":"","error":null}}
+{"sequence":"names/aliases/control","index":7,"expected":{"result":"#<hashmap {}>","output":"","error_output":"","error":null}}
+{"sequence":"names/aliases/control","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception in fs-edit: refused for an untrusted turn: fs-edit"}}
+{"sequence":"names/opened/lists","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable fold-left is not bound"}}
+{"sequence":"names/opened/lists","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable fold-right is not bound"}}
+{"sequence":"names/opened/lists","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable list-head is not bound"}}
+{"sequence":"names/opened/lists","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable last-pair is not bound"}}
+{"sequence":"names/opened/lists","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable remq is not bound"}}
+{"sequence":"names/opened/lists","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable partition is not bound"}}
+{"sequence":"names/opened/lists","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable find is not bound"}}
+{"sequence":"names/opened/lists","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable cons* is not bound"}}
+{"sequence":"names/opened/lists","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable iota is not bound"}}
+{"sequence":"names/opened/lists","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable list-sort is not bound"}}
+{"sequence":"names/opened/lists","index":10,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable vector-map is not bound"}}
+{"sequence":"names/opened/lists","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable 1+ is not bound"}}
+{"sequence":"names/opened/forms","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable point is not bound"}}
+{"sequence":"names/opened/forms","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable make-point is not bound"}}
+{"sequence":"names/opened/forms","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable make-point is not bound"}}
+{"sequence":"names/opened/forms","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable e is not bound"}}
+{"sequence":"names/opened/forms","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable e is not bound"}}
+{"sequence":"names/opened/forms","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable div-and-mod is not bound"}}
+{"sequence":"names/opened/forms","index":6,"expected":{"result":"(1 2)","output":"","error_output":"","error":null}}
+{"sequence":"names/opened/forms","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable fluid-let is not bound"}}
+{"sequence":"names/opened/forms","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable make-eq-hashtable is not bound"}}
+{"sequence":"names/opened/forms","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable make-eq-hashtable is not bound"}}
+{"sequence":"names/opened/forms","index":10,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable box? is not bound"}}
+{"sequence":"names/opened/forms","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable bitwise-arithmetic-shift is not bound"}}
+{"sequence":"names/closed/1","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable gensym is not bound"}}
+{"sequence":"names/closed/1","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable format is not bound"}}
+{"sequence":"names/closed/1","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable printf is not bound"}}
+{"sequence":"names/closed/1","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable current-time is not bound"}}
+{"sequence":"names/closed/1","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable random is not bound"}}
+{"sequence":"names/closed/1","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable set-car! is not bound"}}
+{"sequence":"names/closed/1","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable open-string-input-port is not bound"}}
+{"sequence":"names/closed/1","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable top-level-value is not bound"}}
+{"sequence":"names/closed/1","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable interaction-environment is not bound"}}
+{"sequence":"names/closed/1","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Exception: this Steel builtin is closed in a session's kernel: read and write files with fs-read, fs-write and fs-edit, find them with fs-find and fs-grep, and run commands with bash"}}
+{"sequence":"names/closed/1","index":10,"expected":{"result":null,"output":"","error_output":"","error":"Exception: this Steel builtin is closed in a session's kernel: read and write files with fs-read, fs-write and fs-edit, find them with fs-find and fs-grep, and run commands with bash"}}
+{"sequence":"names/closed/1","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Exception: this Steel builtin is closed in a session's kernel: read and write files with fs-read, fs-write and fs-edit, find them with fs-find and fs-grep, and run commands with bash"}}
+{"sequence":"names/api/1","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable text-split is not bound"}}
+{"sequence":"names/api/1","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable text-split is not bound"}}
+{"sequence":"names/api/1","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable text-join is not bound"}}
+{"sequence":"names/api/1","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable text-join is not bound"}}
+{"sequence":"names/api/1","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable text-contains? is not bound"}}
+{"sequence":"names/api/1","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable text-contains? is not bound"}}
+{"sequence":"names/api/1","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable text-trim is not bound"}}
+{"sequence":"names/api/1","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable text-replace is not bound"}}
+{"sequence":"names/api/1","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable clock is not bound"}}
+{"sequence":"names/api/1","index":9,"expected":{"result":"\"s 1 a\"","output":"","error_output":"","error":null}}
+{"sequence":"names/api/1","index":10,"expected":{"result":"(1.0 #<hashmap {\n    'k: #<void>,\n}>)","output":"","error_output":"","error":null}}
+{"sequence":"names/api/1","index":11,"expected":{"result":"\"{\\\"a\\\":1,\\\"b\\\":[1,2]}\"","output":"","error_output":"","error":null}}
+{"sequence":"names/removed/1","index":0,"expected":{"result":"#<hashset Gc({1, 2})>","output":"","error_output":"","error":null}}
+{"sequence":"names/removed/1","index":1,"expected":{"result":"#(1 2)","output":"","error_output":"","error":null}}
+{"sequence":"names/removed/1","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Exception: incorrect number of arguments 1 to #<procedure into-list>"}}
+{"sequence":"names/removed/1","index":3,"expected":{"result":"#<std::time::Instant>","output":"","error_output":"","error":null}}
+{"sequence":"names/removed/1","index":4,"expected":{"result":"(Some 1)","output":"","error_output":"","error":null}}
+{"sequence":"names/removed/1","index":5,"expected":{"result":"\"A\"","output":"","error_output":"","error":null}}
+{"sequence":"names/removed/1","index":6,"expected":{"result":"#t","output":"","error_output":"","error":null}}
+{"sequence":"names/removed/1","index":7,"expected":{"result":"(1 2)","output":"","error_output":"","error":null}}
+{"sequence":"names/removed/1","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception: this Steel builtin is closed in a session's kernel: read and write files with fs-read, fs-write and fs-edit, find them with fs-find and fs-grep, and run commands with bash"}}
+{"sequence":"names/removed/1","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Exception: this Steel builtin is closed in a session's kernel: read and write files with fs-read, fs-write and fs-edit, find them with fs-find and fs-grep, and run commands with bash"}}
+{"sequence":"names/removed/1","index":10,"expected":{"result":null,"output":"","error_output":"","error":"Exception: this Steel builtin is closed in a session's kernel: read and write files with fs-read, fs-write and fs-edit, find them with fs-find and fs-grep, and run commands with bash"}}
+{"sequence":"names/removed/1","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Exception: this Steel builtin is closed in a session's kernel: read and write files with fs-read, fs-write and fs-edit, find them with fs-find and fs-grep, and run commands with bash"}}
