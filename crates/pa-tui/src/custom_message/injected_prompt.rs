@@ -9,8 +9,8 @@
 //! child-originated mail, so those rows render in the `agent_message`
 //! class now, superseding the 2026-09-23 diamond-row divergence): the
 //! kinds here are the engine-injected turn prompts only — the heartbeat
-//! prompt, the goal context, the kernel-state restore, and the
-//! skills-unavailable report.
+//! prompt, the goal context, the kernel-state restore, the kernel-dialect
+//! change, and the skills-unavailable report.
 //!
 //! Second divergence (operator directive 2026-09-23): the heartbeat prompt
 //! row renders the `◷` clock glyph — the unified activity dock's
@@ -21,8 +21,8 @@
 use super::render::{spacer, text_rows, truncate_text};
 use super::{
     custom_content_text, GOAL_CONTEXT_CUSTOM_TYPE, HEARTBEAT_PROMPT_CUSTOM_TYPE,
-    IPYTHON_STATE_RESTORED_CUSTOM_TYPE, PYTHON_SKILLS_UNAVAILABLE_CUSTOM_TYPE,
-    SCHEME_SKILLS_UNAVAILABLE_CUSTOM_TYPE,
+    IPYTHON_STATE_RESTORED_CUSTOM_TYPE, KERNEL_DIALECT_CHANGED_CUSTOM_TYPE,
+    PYTHON_SKILLS_UNAVAILABLE_CUSTOM_TYPE, SCHEME_SKILLS_UNAVAILABLE_CUSTOM_TYPE,
 };
 use crate::chat::Detail;
 use crate::theme::{Theme, ThemeColor};
@@ -51,6 +51,9 @@ pub enum InjectedPromptKind {
     /// `◆ Restored Python kernel state` / `◆ Started fresh Python
     /// kernel`.
     KernelRestored { restored: bool },
+    /// `◆ Kernel dialect changed to R6RS`: the session's earlier cells are
+    /// in the kernel's old dialect.
+    KernelDialectChanged,
     /// `Skills unavailable · <skill names>` (muted label, dim
     /// names, no marker glyph), expandable to the full report.
     SkillsUnavailable { skills: Vec<String> },
@@ -83,6 +86,7 @@ pub(crate) fn injected_prompt_row(
         IPYTHON_STATE_RESTORED_CUSTOM_TYPE => InjectedPromptKind::KernelRestored {
             restored: details.get("restored").and_then(Value::as_bool) != Some(false),
         },
+        KERNEL_DIALECT_CHANGED_CUSTOM_TYPE => InjectedPromptKind::KernelDialectChanged,
         PYTHON_SKILLS_UNAVAILABLE_CUSTOM_TYPE | SCHEME_SKILLS_UNAVAILABLE_CUSTOM_TYPE => {
             InjectedPromptKind::SkillsUnavailable {
                 skills: details
@@ -97,16 +101,19 @@ pub(crate) fn injected_prompt_row(
                     }),
             }
         }
-        // The dispatch routes only this module's four kinds here; every
+        // The dispatch routes only this module's five kinds here; every
         // other custom type (the RLM child status notices included — they
         // render in the `agent_message` class now) owns its own dispatch
         // arm, and an unknown type never reaches this function.
-        _ => unreachable!("injected_prompt_row sees only its four kinds"),
+        _ => unreachable!("injected_prompt_row sees only its five kinds"),
     };
     let body = match &kind {
         // The kernel-state row stays header-only (TS keeps
-        // `ipython_state_restored` header-only).
-        InjectedPromptKind::KernelRestored { .. } => None,
+        // `ipython_state_restored` header-only), and the kernel-dialect row
+        // with it: its text is for the model.
+        InjectedPromptKind::KernelRestored { .. } | InjectedPromptKind::KernelDialectChanged => {
+            None
+        }
         _ => Some(content),
     };
     InjectedPromptRow { kind, body }
@@ -170,6 +177,11 @@ fn prompt_header(row: &InjectedPromptRow, theme: &Theme) -> Line {
                 .to_string(),
                 muted,
             ),
+        ],
+        InjectedPromptKind::KernelDialectChanged => vec![
+            Span::styled("\u{25c6}".to_string(), accent),
+            Span::raw(" "),
+            Span::styled("Kernel dialect changed to R6RS".to_string(), muted),
         ],
         InjectedPromptKind::SkillsUnavailable { skills } => {
             let mut spans = vec![Span::styled("Skills unavailable".to_string(), muted)];

@@ -158,6 +158,16 @@ pub const COMMAND_ENDED_STREAM: &str = "command-ended";
 /// output of the command it is waiting for.
 pub const RUNNING_COMMAND_DETAIL: &str = "runningCommand";
 
+/// The `details` field naming the language a cell result's code was written
+/// in. Every result the kernel writes carries it as [`CELL_DIALECT`]: a
+/// Scheme cell's result without it was written before the kernel spoke R6RS
+/// (the Steel dialect), which is how a session learns it owes the model the
+/// dialect notice (`crate::session_engine::kernel_dialect_notice`).
+pub const DIALECT_DETAIL: &str = "dialect";
+
+/// The dialect every cell result the kernel writes now names.
+pub const CELL_DIALECT: &str = "r6rs";
+
 pub type LateSentAgentMessageHandler =
     std::sync::Arc<dyn Fn(&str, crate::kernel::shared::KernelSentAgentMessage) + Send + Sync>;
 
@@ -408,7 +418,7 @@ files and commands are unchanged]"
         ExecuteStatus::Aborted => "aborted",
         ExecuteStatus::Error => "error",
     };
-    let mut details = json!({ "status": status });
+    let mut details = json!({ "status": status, DIALECT_DETAIL: CELL_DIALECT });
     if let Some(cell) = &r.backgrounded_cell {
         details["backgroundCell"] = json!(cell);
     }

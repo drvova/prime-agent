@@ -307,6 +307,8 @@ pub struct SchemeKernelOptions {
     pub on_cell_wait: Option<CellWaitObserver>,
     /// Hears each `api-help` call a cell makes, searches included.
     pub on_reference_lookup: Option<ReferenceLookupObserver>,
+    /// Hears each deprecated name the kernel tells its one-time notice for.
+    pub on_deprecated_name: Option<DeprecatedNameObserver>,
     /// The most steps of Scheme computation one cell may take before it is
     /// stopped (the `kernelCellStepBudget` setting): `None` for the default
     /// (500 billion steps), `Some(0)` for no budget. A cell can change it for
@@ -357,6 +359,14 @@ pub struct KernelStart {
 /// Hears each start of a session's kernel (the session's start counters).
 pub type KernelStartObserver = Arc<dyn Fn(KernelStart) + Send + Sync>;
 
+/// Hears each deprecated name a session's kernel tells its one-time notice
+/// for, once per kernel and name (`deprecated`): an alias's own name
+/// (`cell-status`, `first`), `options:<function>` for a function's options
+/// hash, `semantics:<path>` for a compatibility path of the prelude's
+/// (`semantics:keyword`, `semantics:struct`, ...). Always a name from the
+/// kernel's own fixed list, never a cell's text.
+pub type DeprecatedNameObserver = Arc<dyn Fn(&str) + Send + Sync>;
+
 /// A session's settings as its cells and host functions read them.
 pub(crate) struct SessionEnvironment {
     pub(crate) cwd: PathBuf,
@@ -371,6 +381,7 @@ pub(crate) struct SessionEnvironment {
     pub(crate) on_background_cell: Option<BackgroundCellObserver>,
     pub(crate) on_cell_wait: Option<CellWaitObserver>,
     pub(crate) on_reference_lookup: Option<ReferenceLookupObserver>,
+    pub(crate) on_deprecated_name: Option<DeprecatedNameObserver>,
     /// The step limit cells start with, until a cell changes it
     /// (`u64::MAX`: none).
     pub(crate) cell_step_limit: u64,
@@ -559,6 +570,7 @@ impl SchemeKernelProvisioner {
             on_background_cell: options.on_background_cell,
             on_cell_wait: options.on_cell_wait,
             on_reference_lookup: options.on_reference_lookup,
+            on_deprecated_name: options.on_deprecated_name,
             cell_step_limit: limits::step_limit(
                 options
                     .cell_step_budget
@@ -817,7 +829,7 @@ fn build(engine: &mut dyn engine::KernelEngine, inputs: BuildInputs) -> anyhow::
     engine
         .load(HOST_BRIDGE)
         .map_err(|error| anyhow!("the Scheme host bridge failed to load: {error}"))?;
-    deprecated::register(engine)?;
+    deprecated::register(engine, environment.on_deprecated_name.clone())?;
     cell::register(engine, &cells)?;
     native::register_session_tools(engine, &native_handlers, &environment);
     let cell = native::CellSignal::default();

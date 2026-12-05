@@ -779,3 +779,47 @@ async fn an_options_hash_tells_its_notice_once_per_function_and_cannot_join_keyw
         ]
     );
 }
+
+/// Each notice a kernel tells is heard once, by its name alone (the session's
+/// telemetry): an alias by its own name, an options hash as
+/// `options:<function>`, and a prelude path as `semantics:<path>`, never the
+/// `#:name` a cell spelled.
+#[tokio::test(flavor = "multi_thread")]
+async fn each_notice_told_is_heard_once_by_its_name() {
+    let heard = Arc::new(Mutex::new(Vec::new()));
+    let observer = Arc::clone(&heard);
+    let kernel =
+        SchemeKernelProvisioner::with_options(crate::kernel::scheme::SchemeKernelOptions {
+            cwd: "/".into(),
+            on_deprecated_name: Some(Arc::new(move |name: &str| {
+                observer.lock().unwrap().push(name.to_string());
+            })),
+            ..crate::kernel::scheme::SchemeKernelOptions::default()
+        })
+        .ensure(None, None)
+        .await
+        .unwrap();
+    printed(
+        kernel.as_ref(),
+        &[
+            "(first (list 1 2))",
+            "(first (list 1 2))",
+            "void",
+            "void",
+            r#"(text-contains? "ab" "a" #:at "start")"#,
+            r#"(fs-read "/nonexistent-p7a" (hash 'start 1))"#,
+            r#"(fs-read "/nonexistent-p7a" (hash 'start 1))"#,
+        ],
+    )
+    .await;
+    assert_eq!(
+        heard.lock().unwrap().clone(),
+        [
+            "first",
+            "semantics:void",
+            "semantics:keyword",
+            "hash",
+            "options:fs-read"
+        ]
+    );
+}

@@ -266,3 +266,55 @@ async fn cell_details_carry_the_cell_edit_diffs() {
         ])
     );
 }
+
+/// Every result the kernel writes names its dialect, however the cell ended:
+/// a Scheme cell's result without it is from before the kernel spoke R6RS.
+#[tokio::test]
+async fn every_cell_result_names_the_r6rs_dialect() {
+    let executions = vec![
+        ExecuteResult::default(),
+        ExecuteResult {
+            status: ExecuteStatus::Error,
+            ..ExecuteResult::default()
+        },
+        ExecuteResult {
+            status: ExecuteStatus::Aborted,
+            ..ExecuteResult::default()
+        },
+        ExecuteResult {
+            backgrounded_cell: Some("cell-1".to_string()),
+            ..ExecuteResult::default()
+        },
+    ];
+    let count = executions.len();
+    let options = KernelToolOptions {
+        provisioner: Arc::new(MockProvisioner {
+            kernel: Arc::new(MockKernel {
+                executions: Mutex::new(executions),
+                exec_calls: AtomicUsize::new(0),
+                next_index: AtomicUsize::new(0),
+            }),
+            ensure_calls: AtomicUsize::new(0),
+            kill_calls: AtomicUsize::new(0),
+        }),
+        on_late_sent_agent_message: None,
+        secret_masking: None,
+    };
+    let mut details = Vec::new();
+    for _ in 0..count {
+        let result = execute_kernel_cell(&options, "call-1", "1", None, None, None, None)
+            .await
+            .expect("cell executes");
+        details.push(result.details.expect("details"));
+    }
+    assert_eq!(
+        details,
+        vec![
+            serde_json::json!({ "status": "ok", "dialect": "r6rs" }),
+            serde_json::json!({ "status": "error", "dialect": "r6rs" }),
+            serde_json::json!({ "status": "aborted", "dialect": "r6rs" }),
+            serde_json::json!({ "status": "backgrounded", "dialect": "r6rs",
+                "backgroundCell": "cell-1" }),
+        ]
+    );
+}

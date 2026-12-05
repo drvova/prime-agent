@@ -287,6 +287,16 @@ pub fn track_sessions_exported(
     client.track("agent sessions exported", properties);
 }
 
+/// Track a deprecated kernel name a session's kernel told its one-time notice for (`kernel
+/// deprecated alias used`): the name alone, from the kernel's fixed list
+/// (`crate::kernel::scheme::DeprecatedNameObserver`), never a cell's text. Fire-and-forget from
+/// the kernel's thread: `track` only queues.
+pub fn track_deprecated_alias_used(client: &TelemetryClient, execution_mode: &str, alias: &str) {
+    let mut properties = base_properties(execution_mode);
+    properties.set("alias", Value::from(alias));
+    client.track("kernel deprecated alias used", properties);
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -391,6 +401,27 @@ mod tests {
                         "unchanged_count": 0, "failed_count": 0 })
                 ),
             ]
+        );
+    }
+
+    /// A deprecated name's notice tracks the catalogued `alias` (a key the
+    /// catalog does not know would be dropped).
+    #[tokio::test]
+    async fn a_deprecated_name_tracks_its_catalogued_alias() {
+        let mock = Arc::new(MockSink::new());
+        let mut config = TelemetryClientConfig::new("install-1");
+        config.sinks = vec![mock.clone() as Arc<dyn pa_telemetry::TelemetrySink>];
+        let client = TelemetryClient::spawn(config).expect("spawn client");
+        track_deprecated_alias_used(&client, "interactive", "semantics:keyword");
+        client.shutdown().await.expect("flush");
+        let events = mock.events();
+        let properties = serde_json::to_value(&events[0].properties).expect("serialize");
+        assert_eq!(
+            (events[0].name.as_str(), &properties["alias"]),
+            (
+                "kernel deprecated alias used",
+                &serde_json::json!("semantics:keyword")
+            )
         );
     }
 }

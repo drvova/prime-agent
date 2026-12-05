@@ -26,6 +26,7 @@ use crate::properties::Properties;
 pub const SCHEMA_VERSION: u64 = 2;
 
 mod capabilities;
+mod kernel_deprecated;
 mod reuse_listing;
 mod transcript_store;
 mod tui_discovery;
@@ -2032,6 +2033,7 @@ pub fn catalog() -> Vec<&'static EventRule> {
         &AGENT_SESSIONS_IMPORTED,
         &transcript_store::AGENT_TRANSCRIPTS_IMPORTED,
         &transcript_store::AGENT_SESSIONS_EXPORTED,
+        &kernel_deprecated::KERNEL_DEPRECATED_ALIAS_USED,
         &AGENT_BILLING_MODES,
         &AGENT_MESSAGES,
         &AGENT_MESSAGE_WAITS,
