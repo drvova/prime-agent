@@ -79,14 +79,14 @@ pub(crate) use native::JobObject;
 
 /// The Scheme side of the host bridge, defined in every session engine after
 /// its `%host-request-json` primitive is registered.
-const HOST_BRIDGE: &str = r#"
+const HOST_BRIDGE: &str = r"
 (define (%host-request type payload)
   (let ([reply (string->jsexpr (%host-request-json type (value->jsexpr-string payload)))])
     (if (hash-contains? reply 'error)
-        ;; A refusal's text as it is, with the leading space `error` gave it.
+        ;; A refusal's text, raised with its leading word as the who.
         (%raise (hash-ref reply 'error))
         (hash-ref reply 'value))))
-"#;
+";
 
 /// `(session-info [section] refresh:)`, defined once the host API and the
 /// skill loader are: what this session runs with, as one hash or one of its
