@@ -700,8 +700,8 @@ async fn a_condition_wait_or_reload_alias_does_what_its_replacement_does() {
     let returned = printed(
         kernel.as_ref(),
         &[
-            r#"(let ([w (wait-until (lambda () #f) timeout: 0.3 every: 0.1 label: "the flag")]) (display (list (hash-ref w 'status) (hash-ref w 'value))))"#,
-            r#"(let ([w (job-wait until: (lambda () #f) timeout-ms: 300 every: 0.1 label: "the flag")]) (display (list (hash-ref w 'status) (hash-ref w 'value))))"#,
+            r#"(let ([w (wait-until (lambda () #f) timeout: 0.3 every: 0.1 label: "the flag")]) (display (list (cdr (assq 'status w)) (cdr (assq 'value w)))))"#,
+            r#"(let ([w (job-wait until: (lambda () #f) timeout-ms: 300 every: 0.1 label: "the flag")]) (display (list (cdr (assq 'status w)) (cdr (assq 'value w)))))"#,
             r#"(display (equal? (rlm-reload) (session-info "reload")))"#,
         ],
     )

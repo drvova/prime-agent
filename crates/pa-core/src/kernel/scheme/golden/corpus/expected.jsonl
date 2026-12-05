@@ -47,7 +47,7 @@
 {"sequence":"tests/jobs/1","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Exception in bash-jobs: refused for an untrusted turn: bash-jobs"}}
 {"sequence":"tests/jobs/1","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable job is not bound"}}
 {"sequence":"tests/jobs/1","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception in job-wait: kind: is one of cell, bash, child, rz, worktree, agents, not run"}}
-{"sequence":"tests/jobs/1","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception in job-status: the hash is no job's: it has none of 'cell, 'job, 'rlm_child_id, 'session, 'repo"}}
+{"sequence":"tests/jobs/1","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception in job-status: the row is no job's: it has none of 'cell, 'job, 'rlm_child_id, 'session, 'repo"}}
 {"sequence":"tests/jobs/1","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Exception in job-wait: an rz session has nothing to wait for"}}
 {"sequence":"tests/jobs/1","index":10,"expected":{"result":null,"output":"","error_output":"","error":"Exception in job-status: refused for an untrusted turn: sessions"}}
 {"sequence":"tests/jobs/1","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Exception in bash-jobs: refused for an untrusted turn: bash-jobs"}}
@@ -274,8 +274,8 @@
 {"sequence":"prompts/capabilities/fs.md/1","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable path is not bound"}}
 {"sequence":"prompts/capabilities/fs.md/2","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable path is not bound"}}
 {"sequence":"prompts/capabilities/harness.md/1","index":0,"expected":{"result":"()","output":"","error_output":"","error":null}}
-{"sequence":"prompts/capabilities/jobs.md/1","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Exception in job-status: a job is a cell id, a bash job, a child (its name, id, handle or row), a rizin session id, or a worktree's name, or a hash one of them returned"}}
-{"sequence":"prompts/capabilities/jobs.md/1","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Exception in job-cancel: a job is a cell id, a bash job, a child (its name, id, handle or row), a rizin session id, or a worktree's name, or a hash one of them returned"}}
+{"sequence":"prompts/capabilities/jobs.md/1","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Exception in job-status: a job is a cell id, a bash job, a child (its name, id, handle or row), a rizin session id, or a worktree's name, or a row one of them returned"}}
+{"sequence":"prompts/capabilities/jobs.md/1","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Exception in job-cancel: a job is a cell id, a bash job, a child (its name, id, handle or row), a rizin session id, or a worktree's name, or a row one of them returned"}}
 {"sequence":"prompts/capabilities/mcp.md/1","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Exception in mcp-list: refused for an untrusted turn: list_connections"}}
 {"sequence":"prompts/capabilities/rizin.md/1","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable s is not bound"}}
 {"sequence":"prompts/capabilities/rizin.md/1","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable s is not bound"}}

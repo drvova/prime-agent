@@ -1,6 +1,6 @@
 ;; Isolated git worktrees for subagents: give a child its own checkout so its
-;; edits stay out of yours, (rlm-spawn task name: "lane-a" cwd: (hash-ref wt
-;; 'path)). Worktrees live under the agent dir, never inside the project, and
+;; edits stay out of yours, (rlm-spawn task name: "lane-a" cwd: (cdr (assq
+;; 'path wt))). Worktrees live under the agent dir, never inside the project, and
 ;; belong to this session; remove each one when its work is merged, with
 ;; (job-cancel wt), list them with (job-list kind: "worktree"), and read
 ;; one's changes with (job-status wt diff: #t). A

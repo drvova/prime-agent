@@ -154,7 +154,7 @@ async fn a_same_path_reopen_ends_the_replaced_kernel_and_starts_a_clean_one() {
     let pid: u32 = run_cell(
         &old,
         &old_model,
-        "(define kept 7) (display (hash-ref (bash \"exec sleep 600\" background: #t) 'pid))",
+        "(define kept 7) (display (cdr (assq 'pid (bash \"exec sleep 600\" background: #t))))",
     )
     .await
     .trim()

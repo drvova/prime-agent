@@ -155,8 +155,9 @@ async fn a_stdio_server_is_opened_once_and_its_tools_resources_and_prompts_answe
             "required": ["message"],
         },
     });
-    let pid = json!({"name": "pid", "description": "The server process id", "inputSchema": {}});
-    let bare = |name: &str| json!({"name": name, "description": "", "inputSchema": {}});
+    // An empty schema object reads as '(), which JSON writes back as [].
+    let pid = json!({"name": "pid", "description": "The server process id", "inputSchema": []});
+    let bare = |name: &str| json!({"name": name, "description": "", "inputSchema": []});
     assert_eq!(
         (returned, fixture.log("files")),
         (
@@ -555,7 +556,7 @@ async fn a_subscribed_resources_update_is_told_once_by_the_next_cell() {
         .unwrap();
     let mut printed = Vec::new();
     for cell in [
-        r#"(hash-ref (car (hash-ref (mcp-list "files" kind: "resources" uri: "memo://one" subscribe: #t) 'contents)) 'text)"#,
+        r#"(cdr (assq 'text (car (cdr (assq 'contents (mcp-list "files" kind: "resources" uri: "memo://one" subscribe: #t))))))"#,
         r#"(files/echo message: "touch")"#,
         "(+ 1 1)",
         r#"(mcp-list "files" kind: "resources" uri: "memo://one" subscribe: #t remove: #t)"#,
@@ -587,7 +588,7 @@ async fn a_subscribed_resources_update_is_told_once_by_the_next_cell() {
                     None,
                 ),
                 (String::new(), Some("2".to_string()), None),
-                (String::new(), None, None),
+                (String::new(), Some("null".to_string()), None),
                 (listed.to_string(), touched, None),
             ],
             [
@@ -1361,7 +1362,8 @@ async fn an_http_server_is_sent_the_refreshed_bearer_its_session_and_a_cancellat
         .await
         .unwrap();
     provisioner.kill().await;
-    let bare = |name: &str| json!({"name": name, "description": "", "inputSchema": {}});
+    // An empty schema object reads as '(), which JSON writes back as [].
+    let bare = |name: &str| json!({"name": name, "description": "", "inputSchema": []});
     assert_eq!(
         (returned, requests.lock().unwrap().clone()),
         (

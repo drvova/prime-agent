@@ -197,7 +197,7 @@ async fn a_skill_whose_source_fails_is_reported_by_name_and_the_other_skills_sti
         .collect();
     let listed = value(
         kernel,
-        "(map (lambda (row) (hash-ref row 'skill)) (session-info \"skills-unavailable\"))",
+        "(map (lambda (row) (cdr (assq 'skill row))) (session-info \"skills-unavailable\"))",
     )
     .await;
     assert_eq!(
@@ -276,13 +276,13 @@ async fn a_reload_loads_new_and_changed_sources_after_its_cell_and_reports_what_
     let unloaded_until_reload = value(kernel, "(greet-word)").await;
     let reloaded = value(
         kernel,
-        "(hash-ref (session-info \"reload\") (quote skills))",
+        "(cdr (assq (quote skills) (session-info \"reload\")))",
     )
     .await;
     let after = value(kernel, "(list (greet-word) (torn-open) (added-here))").await;
     let still_failing = value(
         kernel,
-        "(map (lambda (row) (hash-ref row 'skill)) (session-info \"skills-unavailable\"))",
+        "(map (lambda (row) (cdr (assq 'skill row))) (session-info \"skills-unavailable\"))",
     )
     .await;
     let reported: Vec<Vec<String>> = skills

@@ -19,7 +19,7 @@ fn harness_cell(receipt: &Path) -> String {
     (lambda (e) (hash 'ok #f 'error (to-string e)))
     (begin
       (harness-put "memory" "kernel-local-memory" "persisted from the session kernel" title: "kernel session-local memory")
-      (hash-ref (hash-ref (hash-ref (harness-query view: "state") 'entries) 'memory) 'kernel-local-memory)
+      (cdr (assq 'kernel-local-memory (cdr (assq 'memory (cdr (assq 'entries (harness-query view: "state")))))))
       (harness-put "memory" "kernel-global-memory" "persisted from the session kernel" title: "kernel global memory" global: #t)
       (hash 'ok #t 'error ""))))
 (fs-write {receipt:?} (value->jsexpr-string receipt))

@@ -239,6 +239,76 @@
   (%json-written value))
 
 ;; ---------------------------------------------------------------------------------------------
+;; The kernel's own reads and writes of API data. An object is an alist (`%json-object?`), or a
+;; hash a cell built, which the API still takes in its place.
+
+(define (%object? value) (or (%hash? value) (%json-object? value)))
+
+;; An object's fields as an alist: a hash's in its order, an alist itself.
+(define (%object-fields object)
+  (if (%hash? object)
+      (map (lambda (entry) (cons (%hentry-key entry) (%hentry-value entry))) (%hash-entries object))
+      object))
+
+;; An alist of `key value ...`, in that order: an object the kernel builds.
+(define (%object . arguments)
+  (let loop ([arguments arguments] [fields '()])
+    (cond
+      [(null? arguments) (reverse fields)]
+      [(null? (cdr arguments)) (%raise-type '%object "~s has no value after it" (car arguments))]
+      [else (loop (cddr arguments) (cons (cons (car arguments) (cadr arguments)) fields))])))
+
+;; The `(key . value)` pair of the field `key` (a symbol) names, a string of its text naming it
+;; too, or #f. An alist's items that are not pairs are passed over.
+(define (%field-entry object key)
+  (cond
+    [(%hash? object)
+     (let ([entry (or (%hash-lookup object key) (%hash-lookup object (symbol->string key)))])
+       (and entry (cons (%hentry-key entry) (%hentry-value entry))))]
+    [(list? object)
+     (let ([text (symbol->string key)])
+       (find (lambda (item)
+               (and (pair? item)
+                    (or (eq? (car item) key)
+                        (and (string? (car item)) (string=? (car item) text)))))
+             object))]
+    [else (%raise-type #f "~s is not an alist" object)]))
+
+;; The value of the field `key` names in `object`; without it `default`, or with no default the
+;; error naming the key, so a missing field never reads as #f.
+(define %field
+  (case-lambda
+    [(object key)
+     (let ([entry (%field-entry object key)])
+       (if entry
+           (cdr entry)
+           (%raise-generic #f "key ~s not found in ~s" key object)))]
+    [(object key default)
+     (let ([entry (%field-entry object key)])
+       (if entry (cdr entry) default))]))
+
+;; `object` with the field `key` set to `value`: a hash's set, an alist's pair replaced where it
+;; is or added at its end.
+(define (%field-set object key value)
+  (cond
+    [(%hash? object) (%hash-set object key value)]
+    [(%field-entry object key)
+     => (lambda (entry)
+          (map (lambda (item) (if (eq? item entry) (cons key value) item)) object))]
+    [else (append object (list (cons key value)))]))
+
+;; `object` without the field `key`.
+(define (%field-remove object key)
+  (if (%hash? object)
+      (%hash-delete object key)
+      (let ([text (symbol->string key)])
+        (filter (lambda (item)
+                  (not (and (pair? item)
+                            (or (eq? (car item) key)
+                                (and (string? (car item)) (string=? (car item) text))))))
+                object))))
+
+;; ---------------------------------------------------------------------------------------------
 ;; Reading.
 
 ;; `serde_json`'s powers of ten, 1e0 to 1e308.

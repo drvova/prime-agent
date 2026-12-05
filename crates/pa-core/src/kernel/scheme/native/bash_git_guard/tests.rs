@@ -91,7 +91,7 @@ async fn a_hard_reset_over_uncommitted_changes_is_refused_and_runs_on_a_clean_tr
         std::fs::write(dir.path().join("notes.txt"), "committed\n").unwrap();
         let clean = value(
             &*kernel,
-            r#"(hash-ref (bash "git reset --hard") 'exit-code)"#,
+            r#"(cdr (assq 'exit-code (bash "git reset --hard")))"#,
         )
         .await;
         assert_eq!(
@@ -135,7 +135,7 @@ async fn an_allowed_reset_saves_the_tree_and_prints_how_to_get_it_back() {
         let (_provisioner, kernel, mut received) = guarded_kernel(shell, dir.path()).await;
         let ran = execute(
             &*kernel,
-            r#"(hash-ref (bash "git reset --hard && git clean -fdq" allow-destructive: #t) 'exit-code)"#,
+            r#"(cdr (assq 'exit-code (bash "git reset --hard && git clean -fdq" allow-destructive: #t)))"#,
         )
         .await;
         let reset = std::fs::read_to_string(dir.path().join("notes.txt")).unwrap();
@@ -221,7 +221,7 @@ async fn a_forced_push_to_main_is_refused() {
         let refused = value(&*kernel, r#"(bash "git push --force origin main")"#).await;
         let own = value(
             &*kernel,
-            r#"(hash-ref (bash "git push --quiet --force origin main:topic") 'exit-code)"#,
+            r#"(cdr (assq 'exit-code (bash "git push --quiet --force origin main:topic")))"#,
         )
         .await;
         assert_eq!(
@@ -252,7 +252,7 @@ async fn the_built_in_shell_refuses_a_hidden_reset_as_it_starts() {
         guarded_kernel(KernelShell::BuiltIn, dir.path()).await;
     let output = value(
         &*kernel,
-        r#"(hash-ref (bash "g=git; $g reset --hard; echo after") 'output)"#,
+        r#"(cdr (assq 'output (bash "g=git; $g reset --hard; echo after")))"#,
     )
     .await;
     assert_eq!(

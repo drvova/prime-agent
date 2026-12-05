@@ -333,7 +333,7 @@ fn opened(id: u64, target: &str, debug: bool, write: bool) -> Value {
         "debug": debug,
         "write": write,
         "alive": true,
-        "reason": false,
+        "reason": null,
     })
 }
 
@@ -361,9 +361,9 @@ async fn the_functions_drive_rizin_over_its_pipe() {
             r#"(begin (define s (rz-open "/bin/app" write: #t arch: "arm" bits: 32 base: 4096 raw: #t analyze: #t flags: (list "-e" "bin.cache=true"))) s)"#,
             r#"(begin (define d (rz-open "/bin/app" debug: #t args: (list "-v" "x") stdin: "/tmp/in")) d)"#,
             r#"(rz-cmd s "nul")"#,
-            r#"(rz-cmd (hash-ref s 'session) "pdx 3 @ main")"#,
+            r#"(rz-cmd (cdr (assq 'session s)) "pdx 3 @ main")"#,
             r#"(rz-cmd s "ij" json: #t)"#,
-            r#"(number->string (hash-ref (rz-cmd s "drj" json: #t) 'rax))"#,
+            r#"(number->string (cdr (assq 'rax (rz-cmd s "drj" json: #t))))"#,
             r#"(rz-cmd s "warnj" json: #t)"#,
             r#"(rz-cmd s "nul" json: #t)"#,
             r#"(rz-cmd s "" json: #t)"#,
@@ -394,7 +394,7 @@ async fn the_functions_drive_rizin_over_its_pipe() {
                 Ok(json!("ERROR: Command 'pdx' does not exist.\n")),
                 Ok(json!({
                     "core": {"file": "/bin/app"},
-                    "PC": false,
+                    "PC": null,
                     "n": [1, 2.5],
                 })),
                 Ok(json!("18446744073709551100")),

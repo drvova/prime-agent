@@ -84,7 +84,7 @@
                   init-script: [init-script #f])
   (let* ([text (cond
                  [(string? source) (trim source)]
-                 [(and (hash? source) (string? (hash-try-get source 'url))) (trim (hash-ref source 'url))]
+                 [(and (%object? source) (string? (%field source 'url #f))) (trim (%field source 'url))]
                  [select (error 'web-read "the source must be a URL, carry one under 'url, or be HTML")]
                  [else (error 'web-read "the source must be a URL or carry one under 'url")])]
          [kind (%capture-kind format)]
@@ -163,9 +163,9 @@
     [(string? value) value]
     [else (error who "format: is 'markdown, 'commonmark, 'text, 'html2text, 'html or 'xml")]))
 
-;; transform: as a hash of options.
+;; transform: as a hash (or alist) of options.
 (define (%transform who value)
-  (if (hash? value)
+  (if (%object? value)
       value
       (error who "transform: is a hash such as (hash 'main-content #t 'root \"article\")")))
 
@@ -242,8 +242,8 @@
               (%options (hash 'url
                               (cond
                                 [(string? source) (trim source)]
-                                [(and (hash? source) (string? (hash-try-get source 'url)))
-                                 (trim (hash-ref source 'url))]
+                                [(and (%object? source) (string? (%field source 'url #f)))
+                                 (trim (%field source 'url))]
                                 [else (error 'web-crawl "the source must be a URL or carry one under 'url")]))
                         'maxPages (and max-pages (%integer "web-crawl" "max-pages:" max-pages))
                         'maxDepth (and max-depth (%integer "web-crawl" "max-depth:" max-depth))
@@ -296,7 +296,7 @@
 
 ;; A selectors map: names to a CSS selector or XPath expression, or a list of them.
 (define (%selectors who name value)
-  (if (hash? value)
+  (if (%object? value)
       value
       (error who (string-append name " is a hash of names to CSS selectors or XPath expressions"))))
 
@@ -322,7 +322,7 @@
 (define (%capture-url who source)
   (cond
     [(string? source) (trim source)]
-    [(and (hash? source) (string? (hash-try-get source 'url))) (trim (hash-ref source 'url))]
+    [(and (%object? source) (string? (%field source 'url #f))) (trim (%field source 'url))]
     [else (error who "the source must be a URL or carry one under 'url")]))
 
 ;; format: as a capture's format name: a string, a symbol's name, or #f.

@@ -710,7 +710,7 @@ mod tests {
         let kernel = kernel_under(dir.path()).await;
         let seen = |expression: &str| {
             format!(
-                "(let ([entry {expression}]) (map (lambda (field) (hash-ref entry field)) '(id kind path scope source version created_at)))"
+                "(let ([entry {expression}]) (map (lambda (field) (cdr (assq field entry))) '(id kind path scope source version created_at)))"
             )
         };
         let mut returned = Vec::new();
@@ -723,7 +723,7 @@ mod tests {
             ),
             r#"(harness-delete "memory" "build_notes")"#.to_string(),
             r#"(harness-delete "memory" "build_notes")"#.to_string(),
-            r#"(map symbol->string (hash-keys->list (hash-ref (hash-ref (harness-query view: "state") 'entries) 'skill)))"#
+            r#"(map symbol->string (map car (cdr (assq 'skill (cdr (assq 'entries (harness-query view: "state")))))))"#
                 .to_string(),
         ] {
             returned.push(evaluate(kernel.as_ref(), &expression).await.map(|mut value| {
@@ -858,10 +858,10 @@ mod tests {
                  (harness-put "memory" "deploy_checklist" "run the deploy script, then verify" title: "Deploy checklist" path: "ops")
                  (harness-put "memory" "deploy_rollback" "revert the deploy with the rollback script" title: "Deploy rollback")
                  (harness-put "subagent" "reviewer" "review the diff for 修复登录 regressions" title: "Reviewer")
-                 (hash-ref (harness-put "refinement" #f "" trigger: "the deploy failed twice" changes: "create memory:deploy_rollback") 'id))"#,
-            r#"(map (lambda (entry) (hash-ref entry 'id)) (harness-query "rollback deploy?"))"#,
-            r#"(map (lambda (entry) (hash-ref entry 'id)) (harness-query "deploy" kind: "subagent"))"#,
-            r#"(map (lambda (entry) (hash-ref entry 'id)) (harness-query "登录 to" limit: 1))"#,
+                 (cdr (assq 'id (harness-put "refinement" #f "" trigger: "the deploy failed twice" changes: "create memory:deploy_rollback"))))"#,
+            r#"(map (lambda (entry) (cdr (assq 'id entry))) (harness-query "rollback deploy?"))"#,
+            r#"(map (lambda (entry) (cdr (assq 'id entry))) (harness-query "deploy" kind: "subagent"))"#,
+            r#"(map (lambda (entry) (cdr (assq 'id entry))) (harness-query "登录 to" limit: 1))"#,
             r#"(refine "tests flake" plan-only: #t)"#,
             "(harness-query limit: 1)",
         ] {

@@ -43,8 +43,8 @@ use super::{ok, run_turn, Bed, Client, Daemon};
 const WAIT: Duration = Duration::from_secs(90);
 
 /// A form that writes `call`'s value as JSON to `<dir>/<name>.json`, or its
-/// error to `<name>.error`, with the call's wall time (`elapsedMs`) beside a
-/// hash result.
+/// error to `<name>.error`, with the call's wall time (`elapsedMs`) beside an
+/// alist (a reply) result.
 pub(super) fn record(call: &str, name: &str, dir: &Path) -> String {
     let path = dir.join(format!("{name}.json")).display().to_string();
     let error = dir.join(format!("{name}.error")).display().to_string();
@@ -55,7 +55,9 @@ pub(super) fn record(call: &str, name: &str, dir: &Path) -> String {
     (error (to-string e)))
   (let* ([started (current-milliseconds)]
          [result {call}]
-         [result (if (hash? result) (hash-insert result 'elapsedMs (- (current-milliseconds) started)) result)])
+         [result (if (and (pair? result) (pair? (car result)) (symbol? (caar result)))
+                     (append result (list (cons 'elapsedMs (- (current-milliseconds) started))))
+                     result)])
     (fs-write {path:?} (value->jsexpr-string result))))
 "
     )

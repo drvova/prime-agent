@@ -9,9 +9,9 @@
       [(assq 'error reply) => (lambda (refusal) (%native-raise (string-append who ": " (cdr refusal))))]
       [else (cdr (assq 'value reply))])))
 
-;; The id in a session (the hash rz-open returned), or the id itself.
+;; The id in a session (the row rz-open returned), or the id itself.
 (define (%rz-id session)
-  (if (hash? session) (hash-ref session 'session) session))
+  (if (%object? session) (%field session 'session) session))
 
 ;; Start a rizin on `target` (a path, a URI such as "malloc://512" or
 ;; "gdb://host:port", a pid with debug: #t, or "--" for no file) and return
@@ -50,7 +50,8 @@
 
 ;; Run one rizin command line and return what it printed, errors included.
 ;; With json: #t, run a command's JSON form and return the parsed value:
-;; hashes keyed by rizin's own names, lists, #f for null and for no output.
+;; alists keyed by rizin's own names, lists, the symbol null for null and
+;; for no output.
 (define/kw (rz-cmd session command json: [json #f] timeout-ms: [timeout-ms 120000])
   (%rz "rz-cmd"
        (if json "cmdj" "cmd")

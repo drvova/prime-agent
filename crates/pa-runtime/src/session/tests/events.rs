@@ -86,7 +86,7 @@ async fn a_publication_starts_a_turn_in_the_subscribed_session() {
         { "text": "defined" },
         eval_cell("(event-define \"deploy.finished\" kind: \"subscription\" prompt: \"Check the deploy.\" filter: (hash 'env \"prod\"))"),
         { "text": "subscribed" },
-        eval_cell("(hash-ref (event-publish \"deploy.finished\" (hash 'env \"prod\")) 'matched)"),
+        eval_cell("(cdr (assq 'matched (event-publish \"deploy.finished\" (hash 'env \"prod\"))))"),
         // The publisher's turn and the subscriber's run side by side: either
         // takes either reply.
         { "text": "done" },
@@ -136,7 +136,7 @@ async fn a_publication_reaches_no_mismatched_filter_and_not_its_publisher() {
         { "text": "defined" },
         eval_cell("(event-define \"deploy.finished\" kind: \"subscription\" prompt: \"Prod only.\" filter: (hash 'env \"prod\"))"),
         { "text": "subscribed" },
-        eval_cell("(hash-ref (event-publish \"deploy.finished\" (hash 'env \"staging\")) 'matched)"),
+        eval_cell("(cdr (assq 'matched (event-publish \"deploy.finished\" (hash 'env \"staging\"))))"),
         { "text": "published" },
     ]))
     .await;
@@ -168,7 +168,7 @@ async fn a_topic_filter_subscription_hears_the_topics_it_matches() {
         eval_cell("(event-define \"source/+/published\" kind: \"subscription\" prompt: \"Any source.\")"),
         { "text": "subscribed" },
         eval_cell(DEFINE),
-        eval_cell("(hash-ref (event-publish \"deploy.finished\" (hash 'env \"prod\")) 'matched)"),
+        eval_cell("(cdr (assq 'matched (event-publish \"deploy.finished\" (hash 'env \"prod\"))))"),
         { "text": "done" },
         { "text": "done" },
     ]))
@@ -472,7 +472,7 @@ async fn removing_a_timer_source_stops_it() {
         eval_cell("(event-define \"tick\" #f timer: (hash 'every \"1h\"))"),
         eval_cell("(event-define \"tick\" kind: \"subscription\" prompt: \"Tick.\")"),
         { "text": "subscribed" },
-        eval_cell("(hash-ref (event-define \"tick\" remove: #t) 'subscriptionsRemoved)"),
+        eval_cell("(cdr (assq 'subscriptionsRemoved (event-define \"tick\" remove: #t)))"),
         { "text": "removed" },
     ]))
     .await;

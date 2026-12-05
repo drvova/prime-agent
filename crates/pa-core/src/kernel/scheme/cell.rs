@@ -134,7 +134,7 @@ pub(super) const CELL_API: &str = r##"
   (when (null? paths)
     (error 'attach-image "pass at least one image path"))
   (let* ([model (%host-request "model.info" (hash 'type "model.info"))]
-         [input (hash-try-get model 'input)])
+         [input (%field model 'input #f)])
     (%cell "attach-images" paths crop pages ask (and (list? input) (member "image" input) #t))))
 "##;
 

@@ -646,18 +646,18 @@ mod tests {
         format!(
             "(let ([table {run}])
                (list (map (lambda (row)
-                            (list (hash-ref row 'rank)
-                                  (hash-ref row 'approach)
-                                  (hash-ref row 'passed)
-                                  (hash-ref row 'child_status)
-                                  (hash-ref row 'check_exit)
-                                  (hash-ref (hash-ref row 'diff) 'files)
-                                  (hash-ref row 'answer_preview)
-                                  (if (hash-ref row 'worktree) #t #f)))
-                          (hash-ref table 'rows))
-                     (if (hash-ref table 'winner) (hash-ref (hash-ref table 'winner) 'approach) #f)
+                            (list (cdr (assq 'rank row))
+                                  (cdr (assq 'approach row))
+                                  (cdr (assq 'passed row))
+                                  (cdr (assq 'child_status row))
+                                  (cdr (assq 'check_exit row))
+                                  (cdr (assq 'files (cdr (assq 'diff row))))
+                                  (cdr (assq 'answer_preview row))
+                                  (if (cdr (assq 'worktree row)) #t #f)))
+                          (cdr (assq 'rows table)))
+                     (if (cdr (assq 'winner table)) (cdr (assq 'approach (cdr (assq 'winner table)))) #f)
                      (length (job-list kind: \"worktree\"))
-                     (length (split-many (hash-ref table 'text) \"\\n\"))))"
+                     (length (split-many (cdr (assq 'text table)) \"\\n\"))))"
         )
     }
 
@@ -734,8 +734,8 @@ mod tests {
         let kernel = kernel_in(&root, handlers).await;
         let mut tables = Vec::new();
         for check in [
-            r#"(lambda (path) (pair? (hash-ref (fs-find glob: "fixed.txt" path: path) 'entries)))"#,
-            r#"(lambda (path) (if (pair? (hash-ref (fs-find glob: "fixed.txt" path: path) 'entries)) 3 (error 'check "no marker")))"#,
+            r#"(lambda (path) (pair? (cdr (assq 'entries (fs-find glob: "fixed.txt" path: path)))))"#,
+            r#"(lambda (path) (if (pair? (cdr (assq 'entries (fs-find glob: "fixed.txt" path: path)))) 3 (error 'check "no marker")))"#,
         ] {
             let run = format!(
                 r#"(rlm-spawn "make the check pass" approaches: (list "change nothing" "marker") check: {check})"#
@@ -901,7 +901,7 @@ mod tests {
         let root = pa_types::platform::canonicalize(dir.path()).unwrap();
         let (handlers, _received) = host(3, None);
         let kernel = kernel_in(&root, handlers).await;
-        let cell = r#"(display (hash-ref (hash-ref (rlm-hypotheses "make the check pass" (list "change nothing" "marker") check: "test -f fixed.txt" timeout-ms: 5000) 'winner) 'approach))"#;
+        let cell = r#"(display (cdr (assq 'approach (cdr (assq 'winner (rlm-hypotheses "make the check pass" (list "change nothing" "marker") check: "test -f fixed.txt" timeout-ms: 5000))))))"#;
         let mut printed = Vec::new();
         for _ in 0..2 {
             let result = kernel

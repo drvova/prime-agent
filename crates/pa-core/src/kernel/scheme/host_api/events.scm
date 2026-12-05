@@ -8,18 +8,19 @@
 ;; names, by id or label.
 (define (%named-recurring kind name include-inactive)
   (filter (lambda (entry)
-            (or (equal? (hash-try-get entry 'id) name) (equal? (hash-try-get entry 'label) name)))
+            (or (equal? (%field entry 'id #f) name) (equal? (%field entry 'label #f) name)))
           (if (equal? kind "schedule")
-              (hash-ref (%host-call "schedule.list" (hash 'include_inactive include-inactive)) 'jobs)
-              (hash-ref (%host-call "rlm_heartbeat.list" (hash 'include_inactive include-inactive))
-                        'heartbeats))))
+              (%field (%host-call "schedule.list" (hash 'include_inactive include-inactive)) 'jobs)
+              (%field (%host-call "rlm_heartbeat.list" (hash 'include_inactive include-inactive))
+                      'heartbeats))))
 
-;; A timer hash's one key: 'at, 'every, or 'cron, or an error naming `who`.
+;; A timer's one key (a hash's or an alist's): 'at, 'every, or 'cron, or an
+;; error naming `who`.
 (define (%timer-key who timer)
-  (let ([keys (filter (lambda (key) (hash-contains? timer key)) (list 'at 'every 'cron))])
-    (if (and (= (length keys) 1) (= (hash-length timer) 1))
+  (let ([keys (filter (lambda (key) (%field-entry timer key)) (list 'at 'every 'cron))])
+    (if (and (= (length keys) 1) (= (length (%object-fields timer)) 1))
         (car keys)
-        (error who "timer: is a hash of exactly one of 'at, 'every, 'cron"))))
+        (error who "timer: is a hash or alist of exactly one of 'at, 'every, 'cron"))))
 
 ;; Remove what `name` names (`event-define`'s remove: #t).
 (define (%remove-event name kind)
@@ -27,14 +28,14 @@
     [(equal? kind "source") (%host-call "event.remove_source" (hash 'name name))]
     [(equal? kind "subscription")
      (%host-call "event.unsubscribe"
-                 (hash 'subscriptionId (if (hash? name) (hash-ref name 'id) name)))]
+                 (hash 'subscriptionId (if (%object? name) (%field name 'id) name)))]
     [(member kind (list "schedule" "heartbeat"))
      (let ([named (%named-recurring kind name #f)])
        (when (null? named)
          (error 'event-define (string-append "no " kind " of this session is named " name)))
        (if (equal? kind "schedule")
-           (hash-ref (%host-call "schedule.cancel" (hash 'id (hash-ref (car named) 'id))) 'job)
-           (%host-call "rlm_heartbeat.delete" (hash 'id (hash-ref (car named) 'id)))))]
+           (%field (%host-call "schedule.cancel" (hash 'id (%field (car named) 'id))) 'job)
+           (%host-call "rlm_heartbeat.delete" (hash 'id (%field (car named) 'id)))))]
     [else
      (error 'event-define (string-append "unknown kind: " (to-string kind)
                            "; expected \"source\", \"schedule\", \"heartbeat\", or \"subscription\""))]))
@@ -110,27 +111,27 @@
     [(equal? kind "schedule")
      (when (or delivery-mode status)
        (error 'event-define "delivery-mode: and status: are for a \"heartbeat\""))
-     (unless (hash? timer)
+     (unless (%object? timer)
        (error 'event-define "a schedule needs its timer:"))
      (let* ([key (%timer-key "event-define" timer)]
-            [fires (hash-ref timer key)])
-       (for-each (lambda (job) (%host-call "schedule.cancel" (hash 'id (hash-ref job 'id))))
+            [fires (%field timer key)])
+       (for-each (lambda (job) (%host-call "schedule.cancel" (hash 'id (%field job 'id))))
                  (%named-recurring "schedule" name #f))
-       (hash-ref (%host-call "schedule.add"
-                             (hash 'prompt prompt
-                                   'label name
-                                   key (cond
-                                         [(not (number? fires)) fires]
-                                         [(equal? key 'cron) fires]
-                                         [(equal? key 'every)
-                                          (string-append (number->string (exact (round fires))) "s")]
-                                         [(> fires 0) (%utc-after (exact->inexact fires))]
-                                         [else (error 'event-define "a numeric 'at is a delay in seconds and must be positive")])))
-                 'job))]
+       (%field (%host-call "schedule.add"
+                           (hash 'prompt prompt
+                                 'label name
+                                 key (cond
+                                       [(not (number? fires)) fires]
+                                       [(equal? key 'cron) fires]
+                                       [(equal? key 'every)
+                                        (string-append (number->string (exact (round fires))) "s")]
+                                       [(> fires 0) (%utc-after (exact->inexact fires))]
+                                       [else (error 'event-define "a numeric 'at is a delay in seconds and must be positive")])))
+               'job))]
     [else
      (let ([interval (and timer
                           (if (equal? (%timer-key "event-define" timer) 'every)
-                              (hash-ref timer 'every)
+                              (%field timer 'every)
                               (error 'event-define "a heartbeat's timer: is (hash 'every interval)")))]
            [named (%named-recurring "heartbeat" name #f)])
        (if (null? named)
@@ -140,10 +141,10 @@
                                                 'delivery_mode delivery-mode))])
              (if status
                  (%host-call "rlm_heartbeat.update"
-                             (hash 'id (hash-ref (hash-ref created 'heartbeat) 'id) 'status status))
+                             (hash 'id (%field (%field created 'heartbeat) 'id) 'status status))
                  created))
            (%host-call "rlm_heartbeat.update"
-                       (%options (hash 'id (hash-ref (car named) 'id) 'instruction prompt)
+                       (%options (hash 'id (%field (car named) 'id) 'instruction prompt)
                                  'interval interval
                                  'status status
                                  'delivery_mode delivery-mode))))]))
@@ -184,7 +185,7 @@
        (error 'event-list "include-inactive: is for a \"schedule\" or \"heartbeat\" listing"))
      (%host-call "event.list" (hash))]
     [(equal? kind "schedule")
-     (hash-ref (%host-call "schedule.list" (hash 'include_inactive include-inactive)) 'jobs)]
+     (%field (%host-call "schedule.list" (hash 'include_inactive include-inactive)) 'jobs)]
     [(equal? kind "heartbeat")
      (%host-call "rlm_heartbeat.list" (hash 'include_inactive include-inactive))]
     [else

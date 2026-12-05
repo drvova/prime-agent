@@ -18,15 +18,16 @@
                                       'choices choices
                                       'default (and default (if (list? default) default (list default)))
                                       'timeoutSeconds (and timeout (max 1 (exact (round timeout))))))]
-         [status (hash-ref reply 'status)]
-         [answer (hash-ref reply 'answer)])
+         [status (%field reply 'status)]
+         [answer (%field reply 'answer)])
     ;; The settled question shows on the cell's card.
     (%cell "question" (hash 'text question 'status status 'answer answer))
-    (hash 'status status
-          'answer (cond
-                    [(null? answer) (and multi (equal? status "answered") answer)]
-                    [multi answer]
-                    [else (car answer)]))))
+    (%object 'status status
+             'answer (cond
+                       [(or (null? answer) (eq? answer 'null))
+                        (and multi (equal? status "answered") '())]
+                       [multi answer]
+                       [else (car answer)]))))
 
 ;; A changed todo list shows on the cell's card; the list.
 (define (%todo-changed todos)
@@ -45,21 +46,22 @@
     [(and merge (not items)) (error 'todo "merge: needs at least one item to change")]
     [(not items) (%host-call "todo.get" (hash))]
     [merge
-     (let ([changes (if (hash? items) (list items) items)])
+     (let ([changes (if (%object? items) (list items) items)])
        (when (null? changes)
          (error 'todo "merge: needs at least one item to change"))
        (foldl (lambda (change latest)
-                (unless (and (hash? change) (hash-contains? change 'id))
-                  (error 'todo "with merge: each item is a hash with the 'id it changes"))
-                (let ([fields (hash-remove change 'id)])
-                  (when (= (hash-length fields) 0)
+                (unless (and (%object? change) (%field-entry change 'id))
+                  (error 'todo "with merge: each item is a hash or alist with the 'id it changes"))
+                (let ([fields (%field-remove change 'id)])
+                  (when (null? (%object-fields fields))
                     (error 'todo "a merge: item changes at least one of 'status, 'text, 'note"))
                   (for-each (lambda (key)
                               (unless (member key (list 'status 'text 'note))
                                 (error 'todo (string-append "a merge: item takes 'id, 'status, 'text and 'note, not '"
                                                       (symbol->string key)))))
-                            (hash-keys->list fields))
-                  (%todo-changed (%host-call "todo.update" (hash-insert fields 'id (hash-ref change 'id))))))
+                            (map (lambda (field) (if (string? (car field)) (string->symbol (car field)) (car field)))
+                                 (%object-fields fields)))
+                  (%todo-changed (%host-call "todo.update" (%field-set fields 'id (%field change 'id))))))
               #f
               changes))]
     [else

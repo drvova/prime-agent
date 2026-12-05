@@ -158,7 +158,7 @@ mod tests {
         evaluate(c.as_ref(), "(deploy-notes-steps)").await.unwrap();
         let reported = evaluate(
             a.as_ref(),
-            "(map (lambda (row) (map (lambda (field) (hash-ref row field))
+            "(map (lambda (row) (map (lambda (field) (cdr (assq field row)))
                                   '(key standing used-sessions uses own-uses created-here creator-known)))
                   (harness-query view: \"reuse\"))",
         )

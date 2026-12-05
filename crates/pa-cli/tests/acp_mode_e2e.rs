@@ -2735,7 +2735,7 @@ fn update_meta(frame: &Value) -> &Value {
 /// `rlm_quiescence_barrier_e2e` lane): spawn one RLM child through the
 /// product `rlm-spawn` surface and print its child id.
 fn spawn_cell() -> &'static str {
-    "(define handle (rlm-spawn \"run the lane task\" name: \"kid\"))\n(displayln (hash-ref handle 'rlm_child_id))"
+    "(define handle (rlm-spawn \"run the lane task\" name: \"kid\"))\n(displayln (cdr (assq 'rlm_child_id handle)))"
 }
 
 /// The parent faux script whose turns run the spawn cell; the third
@@ -2842,7 +2842,7 @@ fn acp_prompt_reports_outstanding_background_bash_jobs() {
         "responses": [
             { "content": [
                 { "type": "toolCall", "name": "eval", "arguments": { "code":
-                    "(define job (bash \"sleep 5; echo QUIESCENT_JOB_DONE\" background: #t))\n(displayln \"job launched\" (hash-ref job 'running))" } },
+                    "(define job (bash \"sleep 5; echo QUIESCENT_JOB_DONE\" background: #t))\n(displayln \"job launched\" (cdr (assq 'running job)))" } },
             ] },
             { "text": "bash lane turn done" },
             { "text": "notice seen" },

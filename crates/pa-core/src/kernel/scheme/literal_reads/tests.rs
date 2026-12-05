@@ -51,7 +51,8 @@ fn a_cell_of_literal_reader_calls_parses_to_its_calls() {
 
 /// The keyword form, in either spelling (`key:`, or `#:key` as older
 /// sessions saved it), parses to the same calls as the options hash it
-/// replaces.
+/// replaces, a field read as `(cdr (assq 'text ...))` or, as older sessions
+/// wrote it, `(hash-ref ... 'text)`.
 #[test]
 fn a_cell_of_keyword_reader_calls_parses_to_the_calls_of_its_hash_form() {
     let hash_form = parse_eval_cell(
@@ -63,7 +64,7 @@ fn a_cell_of_keyword_reader_calls_parses_to_the_calls_of_its_hash_form() {
     assert_eq!(
         (
             parse_eval_cell(
-                "(displayln (hash-ref (fs-read \"src/lib.rs\" start: 1 end: 40) 'text))\n\
+                "(displayln (cdr (assq 'text (fs-read \"src/lib.rs\" start: 1 end: 40))))\n\
                  (fs-grep \"fn \\\\w+\" path: \"src\" glob: (list \"*.rs\" \"!target/**\")\n  case: \"smart\" word: #t)\n\
                  [fs-find kind: \"file\" max-depth: 2] (fs-find glob: \"**/*.toml\") (display (fs-symbol \"parse\"))",
             ),
@@ -88,6 +89,8 @@ fn anything_but_a_literal_reader_call_is_refused() {
         ("(begin (fs-read \"a\") (bash \"x\"))", SHAPE.to_string()),
         ("((lambda () (bash \"x\")))", SHAPE.to_string()),
         ("fs-read", SHAPE.to_string()),
+        ("(cdr (assq 'text (bash \"x\")))", SHAPE.to_string()),
+        ("(cdr (fs-read \"a\"))", SHAPE.to_string()),
         ("(fs-edit \"a\" (list))", format!("fs-edit {NOT_A_READ}")),
         ("(fs-write \"a\" \"x\")", format!("fs-write {NOT_A_READ}")),
         (

@@ -90,7 +90,7 @@ const HOST_BRIDGE: &str = r"
 ";
 
 /// `(session-info [section] refresh:)`, defined once the host API and the
-/// skill loader are: what this session runs with, as one hash or one of its
+/// skill loader are: what this session runs with, as one alist or one of its
 /// sections.
 const SESSION_INFO: &str = r#"
 ;; The session's facts: {id, cwd, artifact-dir, model, settings, usage,
@@ -134,31 +134,31 @@ const SESSION_INFO: &str = r#"
              [(equal? name "settings")
               (let* ([session (%host-call "settings.session" (hash))]
                      [host (%host-call "settings.host" (hash))])
-                (hash 'session session 'host host))]
+                (%object 'session session 'host host))]
              [(equal? name "usage")
               (let* ([session (%host-call "usage.session" (hash))]
                      [quotas (%host-call "usage.quotas" (hash 'refresh refresh))])
-                (hash 'session session 'quotas quotas))]
+                (%object 'session session 'quotas quotas))]
              [(equal? name "skills-unavailable") (%json-decode (%skills-unavailable-json))]
              [(equal? name "cell") (%cell "id")]
              [(equal? name "models")
-              (hash-ref (%host-call "rlm.find_models"
-                                    (hash 'query (or query "")
-                                          'limit (%integer "session-info" "limit:" (or limit 8))))
-                        'models)]
+              (%field (%host-call "rlm.find_models"
+                                  (hash 'query (or query "")
+                                        'limit (%integer "session-info" "limit:" (or limit 8))))
+                      'models)]
              [(and (equal? name "effort") value)
-              (hash-ref (%host-call "model.set_effort" (hash 'level value)) 'thinkingLevel)]
-             [(equal? name "effort") (hash-ref (%host-call "model.info" (hash)) 'thinkingLevel)]
+              (%field (%host-call "model.set_effort" (hash 'level value)) 'thinkingLevel)]
+             [(equal? name "effort") (%field (%host-call "model.info" (hash)) 'thinkingLevel)]
              [(and (equal? name "step-budget") value)
               (%cell "step-budget" (%integer "session-info" "the step budget" value))]
              [(equal? name "step-budget") (%cell "step-budget")]
              [(equal? name "name")
-              (hash-ref (%host-call "rlm.rename"
-                                    (%options (hash 'name value)
-                                              'session_id
-                                              (and session-id
-                                                   (%child-selector "session-info" session-id))))
-                        'name)]
+              (%field (%host-call "rlm.rename"
+                                  (%options (hash 'name value)
+                                            'session_id
+                                            (and session-id
+                                                 (%child-selector "session-info" session-id))))
+                      'name)]
              [(equal? name "reload") (%host-call "rlm.reload" (hash))]
              [else
               (error 'session-info (string-append "unknown section " (to-string name)
@@ -176,9 +176,8 @@ const SESSION_INFO: &str = r#"
        (error 'session-info "query: and limit: read the \"models\" section")]
       [section (part section)]
       [else
-       (foldl (lambda (name info) (hash-insert info (string->symbol name) (part name)))
-              (hash)
-              (list "id" "cwd" "artifact-dir" "model" "settings" "usage" "skills-unavailable"))])))
+       (map (lambda (name) (cons (string->symbol name) (part name)))
+            (list "id" "cwd" "artifact-dir" "model" "settings" "usage" "skills-unavailable"))])))
 
 ;; The functions `session-info` replaced, kept callable for one release as
 ;; deprecated aliases (`deprecated/aliases.txt`); the next release deletes
@@ -1054,7 +1053,7 @@ mod tests {
             .unwrap();
         let echoed = kernel
             .execute(
-                "(hash-ref (%host-request \"echo-upper\" (hash 'text \"quiet\")) 'text)",
+                "(cdr (assq 'text (%host-request \"echo-upper\" (hash 'text \"quiet\"))))",
                 options(None, None),
             )
             .await
@@ -1226,7 +1225,7 @@ mod tests {
             .unwrap();
         let budget = kernel
             .execute(
-                "(hash-ref (session-info \"step-budget\") 'limit)",
+                "(cdr (assq 'limit (session-info \"step-budget\")))",
                 options(None, None),
             )
             .await

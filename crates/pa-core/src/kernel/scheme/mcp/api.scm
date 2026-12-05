@@ -119,7 +119,7 @@
              "list_plugins"
              (hash 'connection_status connection-status 'limit (or limit 50) 'cursor cursor))])))
 
-;; Call `tool` with `arguments` (a hash; none by default) and return its
+;; Call `tool` with `arguments` (a hash or an alist; none by default) and return its
 ;; structured content when it has any, else its text, else its content
 ;; blocks, reshaped by the server's `resultTransforms` unless raw: #t asks
 ;; for it as returned. A result the server flags as an error raises, and so
@@ -129,21 +129,21 @@
 
 ;; A server's namespace (`server/tool`, defined from its tools): the value
 ;; of an option the call did not pass, and the call the generated functions
-;; make. `given` is the optional hash of arguments; each keyword passed wins
-;; over its key there.
+;; make. `given` is the optional hash or alist of arguments; each keyword
+;; passed wins over its key there.
 (define %mcp-absent '%mcp-absent)
 
 (define (%mcp-namespace who server tool given pairs)
   (let loop ([arguments (cond
-                          [(not given) (hash)]
-                          [(hash? given) given]
-                          [else (%mcp-raise (string-append who ": the optional argument is a hash of the tool's arguments"))])]
+                          [(or (not given) (null? given)) (hash)]
+                          [(%object? given) given]
+                          [else (%mcp-raise (string-append who ": the optional argument is a hash or alist of the tool's arguments"))])]
              [pairs pairs])
     (cond
       [(null? pairs)
        (%mcp who "call_tool" (hash 'server server 'tool tool 'arguments arguments 'via "namespace"))]
       [(equal? (cdr (car pairs)) %mcp-absent) (loop arguments (cdr pairs))]
-      [else (loop (hash-insert arguments (car (car pairs)) (cdr (car pairs))) (cdr pairs))])))
+      [else (loop (%field-set arguments (car (car pairs)) (cdr (car pairs))) (cdr pairs))])))
 
 ;; Close the connection to `server`, or every connection when none is named;
 ;; the next call opens it again with the current configuration. With

@@ -15,7 +15,7 @@
     [(equal? kind "agents") "the agents roster"]
     [else (string-append "a " kind " job")]))
 
-;; The kind of `handle`: kind: when given; else the hash's own key (a cell's
+;; The kind of `handle`: kind: when given; else the row's own key (a cell's
 ;; state has 'cell, a bash result or job 'job, a spawn handle or child row
 ;; 'rlm_child_id, a rizin session an integer 'session, a worktree 'repo and
 ;; 'path); a list is children; an integer is a rizin session's id; a bare
@@ -30,34 +30,34 @@
          (error who (string-append "kind: is one of cell, bash, child, rz, worktree,"
                                " agents, not "
                                (to-string kind))))]
-    [(hash? handle)
+    [(%object? handle)
      (cond
-       [(hash-contains? handle 'cell) "cell"]
-       [(string? (hash-try-get handle 'job)) "bash"]
-       [(hash-contains? handle 'rlm_child_id) "child"]
-       [(integer? (hash-try-get handle 'session)) "rz"]
-       [(and (hash-contains? handle 'repo) (hash-contains? handle 'path)) "worktree"]
-       [else (error who (string-append "the hash is no job's: it has none of 'cell, 'job,"
+       [(%field-entry handle 'cell) "cell"]
+       [(string? (%field handle 'job #f)) "bash"]
+       [(%field-entry handle 'rlm_child_id) "child"]
+       [(integer? (%field handle 'session #f)) "rz"]
+       [(and (%field-entry handle 'repo) (%field-entry handle 'path)) "worktree"]
+       [else (error who (string-append "the row is no job's: it has none of 'cell, 'job,"
                                    " 'rlm_child_id, 'session, 'repo"))])]
     [(list? handle) "child"]
     [(integer? handle) "rz"]
     [(string? handle)
      (let ([id (trim handle)])
        (cond
-         [(member id (map (lambda (row) (hash-ref row 'cell)) (%cell "list"))) "cell"]
-         [(member id (map (lambda (row) (hash-ref row 'job)) (%native "bash-jobs" (hash)))) "bash"]
+         [(member id (map (lambda (row) (%field row 'cell)) (%cell "list"))) "cell"]
+         [(member id (map (lambda (row) (%field row 'job)) (%native "bash-jobs" (hash)))) "bash"]
          [else "child"]))]
     [else
      (error who (string-append "a job is a cell id, a bash job, a child (its name, id, handle"
                            " or row), a rizin session id, or a worktree's"
-                           " name, or a hash one of them returned"))]))
+                           " name, or a row one of them returned"))]))
 
 ;; The id a cell or worktree handle names.
 (define (%job-id who handle key)
   (cond
     [(string? handle) (trim handle)]
-    [(and (hash? handle) (string? (hash-try-get handle key))) (hash-ref handle key)]
-    [else (error who (string-append "expected an id or a hash with a '" (symbol->string key)))]))
+    [(and (%object? handle) (string? (%field handle key #f))) (%field handle key)]
+    [else (error who (string-append "expected an id or a row with a '" (symbol->string key)))]))
 
 ;; Refuse an option that only one kind of job reads.
 (define (%job-only who kind option value reader)
@@ -100,19 +100,20 @@
 
 ;; The one row of `rows` whose `key` is `id`, or the error `missing`.
 (define (%job-row who rows key id missing)
-  (let ([found (filter (lambda (row) (equal? (hash-ref row key) id)) rows)])
+  (let ([found (filter (lambda (row) (equal? (%field row key) id)) rows)])
     (if (pair? found) (car found) (error who (string-append missing)))))
 
 ;; Collected rows of children: a list of rows for a list of handles, the row
 ;; for one handle. `timeout-ms` 0 does not wait.
 (define (%job-children who handle timeout-ms)
-  (let ([rows (hash-ref (%host-call "rlm.collect"
-                                    (hash 'targets (map (lambda (target) (%child-selector who target))
-                                                        (if (list? handle) handle (list handle)))
-                                          'timeout_ms timeout-ms))
-                        'results)])
+  (let* ([many (and (list? handle) (not (%object? handle)))]
+         [rows (%field (%host-call "rlm.collect"
+                                   (hash 'targets (map (lambda (target) (%child-selector who target))
+                                                       (if many handle (list handle)))
+                                         'timeout_ms timeout-ms))
+                       'results)])
     (cond
-      [(list? handle) rows]
+      [many rows]
       [(pair? rows) (car rows)]
       [else (error who (string-append "no direct child is " (%child-selector who handle)))])))
 
@@ -186,7 +187,7 @@
        (let* ([test (if (string? check)
                         (lambda ()
                           (let ([run (bash check)])
-                            (cons (equal? (hash-ref run 'exit-code) 0) run)))
+                            (cons (equal? (%field run 'exit-code) 0) run)))
                         (lambda () (let ([value (check)]) (cons value value))))]
               [what (cond [(string? label) label] [(string? check) check] [else "the condition"])]
               [timeout (let ([seconds (/ timeout-ms 1000)])
@@ -213,10 +214,10 @@
                                             (if met
                                                 (string-append ": met at check " (number->string checks))
                                                 (string-append ": timed out after " (number->string timeout) " s"))))
-                  (hash 'status status
-                        'value (cdr checked)
-                        'checks checks
-                        'waited-ms (exact (round (- now start)))))]
+                  (%object 'status status
+                           'value (cdr checked)
+                           'checks checks
+                           'waited-ms (exact (round (- now start)))))]
                [else
                 (let ([said (if (>= (- now said) 30000)
                                 (begin (displayln (string-append "still waiting for " what ": "
@@ -274,7 +275,7 @@
       [(equal? kind "child")
        (let ([target (%child-selector "job-cancel" handle)])
          (if delete-child
-             (hash-ref (%host-call "rlm.delete_subagent" (hash 'target target)) 'subagent)
+             (%field (%host-call "rlm.delete_subagent" (hash 'target target)) 'subagent)
              (%host-call "rlm.abort" (hash 'target target))))]
       [(equal? kind "rz") (%rz "job-cancel" "close" (hash 'session (%rz-id handle)))]
       [(equal? kind "worktree")
@@ -312,12 +313,12 @@
        (let* ([cell (job-list kind: "cell")]
               [bash (job-list kind: "bash")]
               [child (job-list kind: "child")])
-         (hash 'cell cell 'bash bash 'child child))]
+         (%object 'cell cell 'bash bash 'child child))]
       [(equal? kind "cell") (%cell "list")]
       [(equal? kind "bash")
        (%job-bash "job-list" (if persistent "bash-persistent-shells" "bash-jobs") (hash))]
       [(equal? kind "child")
-       (hash-ref (%host-call "rlm.collect" (hash 'targets '() 'timeout_ms 0)) 'results)]
+       (%field (%host-call "rlm.collect" (hash 'targets '() 'timeout_ms 0)) 'results)]
       [(equal? kind "rz") (%rz "job-list" "sessions" (hash))]
       [(equal? kind "worktree") (%job-worktree "job-list" "worktree-list" (hash))]
       [else (%agent-roster "job-list" target children recent limit max-chars)])))

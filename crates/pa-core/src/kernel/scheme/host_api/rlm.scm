@@ -12,8 +12,8 @@
     [status (%host-call "better.checks" (hash))]
     [(not task) (error 'better "pass the task to improve, or status: #t")]
     [else
-     (hash-ref (%host-call "better.run" (%options (hash 'task task 'mode (or mode "deepen")) 'cwd cwd))
-               'rewrite)]))
+     (%field (%host-call "better.run" (%options (hash 'task task 'mode (or mode "deepen")) 'cwd cwd))
+             'rewrite)]))
 
 ;; Spawn a child on `prompt` and return its handle once the task is admitted:
 ;; {rlm_child_id, name, session_dir, model, queued_ms}. name: is required
@@ -70,9 +70,9 @@
   (let ([reply (%host-call "rlm.decide"
                            (%options (hash 'question question 'options options 'cell (%cell "id"))
                                      'context context))])
-    (when (string? (hash-try-get reply 'row))
-      (displayln (hash-ref reply 'row)))
-    (list-ref options (hash-ref reply 'index))))
+    (when (string? (%field reply 'row #f))
+      (displayln (%field reply 'row)))
+    (list-ref options (%field reply 'index))))
 
 ;; One transcript read: this session's, a family member's (`agent`), or a
 ;; past session's of this project (`session`: a search hit or its id).
@@ -84,21 +84,21 @@
       [(and agent session) (error who "pass agent: or session:, not both")]
       [session
        (%host-call "rlm.session.saved_messages"
-                   (hash-insert request
-                                'session
-                                (if (hash? session) (hash-ref session 'session_id) session)))]
+                   (%field-set request
+                               'session
+                               (if (%object? session) (%field session 'session_id) session)))]
       [agent
        (%host-call "agent_observe.session_messages"
-                   (hash-insert request 'target (%child-selector who agent)))]
+                   (%field-set request 'target (%child-selector who agent)))]
       [else (%host-call "rlm.session.messages" request)])))
 
 ;; A tool result's text: its content string, or its text blocks joined.
 (define (%tool-result-text message)
-  (let ([content (hash-ref message 'content)])
+  (let ([content (%field message 'content)])
     (if (string? content)
         content
-        (string-join (map (lambda (block) (hash-ref block 'text))
-                          (filter (lambda (block) (equal? (hash-try-get block 'type) "text"))
+        (string-join (map (lambda (block) (%field block 'text))
+                          (filter (lambda (block) (equal? (%field block 'type #f) "text"))
                                   content))
                      "\n"))))
 
@@ -107,20 +107,20 @@
 ;; transcript's tool results, newest first, 50 at a time.
 (define (%history-tool-result tool-call-id)
   (let ([reply (%host-call "rlm.session.tool_result" (hash 'toolCallId tool-call-id))])
-    (if (hash-ref reply 'found)
-        (hash-ref reply 'text)
-        (let older ([end (hash-ref (%transcript "history-read" 0 0 "toolResult" #f #f) 'total)])
+    (if (%field reply 'found)
+        (%field reply 'text)
+        (let older ([end (%field (%transcript "history-read" 0 0 "toolResult" #f #f) 'total)])
           (when (<= end 0)
             (error 'history-read (string-append "no tool result in this session has the id "
                                   tool-call-id)))
           (let* ([start (max 0 (- end 50))]
                  [found (filter (lambda (row)
-                                  (equal? (hash-try-get (hash-ref row 'message) 'toolCallId) tool-call-id))
-                                (hash-ref (%transcript "history-read" start (- end start) "toolResult" #f #f)
-                                          'messages))])
+                                  (equal? (%field (%field row 'message) 'toolCallId #f) tool-call-id))
+                                (%field (%transcript "history-read" start (- end start) "toolResult" #f #f)
+                                        'messages))])
             (if (null? found)
                 (older start)
-                (%tool-result-text (hash-ref (car (reverse found)) 'message))))))))
+                (%tool-result-text (%field (car (reverse found)) 'message))))))))
 
 ;; Rows start: onward (from the end when negative), at most limit:, of the
 ;; transcript messages whose role matches role: (a glob or a list of globs):
@@ -141,9 +141,9 @@
     [(and search (or start role agent session tool-call))
      (error 'history-read "search: takes only limit:; drop start:, role:, agent:, session: and tool-call:")]
     [search
-     (hash-ref (%host-call "rlm.session.search"
-                           (hash 'query search 'limit (%integer "history-read" "limit:" limit)))
-               'hits)]
+     (%field (%host-call "rlm.session.search"
+                         (hash 'query search 'limit (%integer "history-read" "limit:" limit)))
+             'hits)]
     [tool-call
      (if (or agent session)
          (error 'history-read "tool-call: reads this session's own transcript; drop agent: and session:")
@@ -152,17 +152,17 @@
      (let* ([start (or start -10)]
             [role (or role "*")]
             [reply (%transcript "history-read" start limit role agent session)]
-            [messages (hash-ref reply 'messages)])
+            [messages (%field reply 'messages)])
        ;; A read of rows shows on the cell's card: how many, from where, of how
        ;; many. A count (limit: 0) shows nothing.
        (unless (equal? limit 0)
          (%cell "transcript-read"
                 (%options (hash 'returned (length messages)
-                                'first (if (null? messages) (void) (hash-ref (car messages) 'index))
-                                'total (hash-ref reply 'total)
+                                'first (if (null? messages) (void) (%field (car messages) 'index))
+                                'total (%field reply 'total)
                                 'roles (if (string? role) (list role) role))
-                          'agent (and (or agent session) (hash-try-get reply 'agent)))))
-       (hash 'total (hash-ref reply 'total) 'rows messages))]))
+                          'agent (and (or agent session) (%field reply 'agent #f)))))
+       (%object 'total (%field reply 'total) 'rows messages))]))
 
 ;; The search `history-read search:` absorbed, kept callable for one release
 ;; as a deprecated alias (`deprecated/aliases.txt`); the next release deletes

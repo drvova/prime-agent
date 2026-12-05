@@ -45,13 +45,13 @@ fn responses() -> Value {
     json!([
         cell(
             "Asking first.",
-            "(hash-ref (ask \"Ready?\" (list \"yes\" \"no\") default: \"no\") 'status)"
+            "(cdr (assq 'status (ask \"Ready?\" (list \"yes\" \"no\") default: \"no\")))"
         ),
         "asked first",
         cell(
             "Asking second.",
             "(begin (todo (list \"ship\")) (agent-send \"ready\" to: 'user) \
-             (hash-ref (ask \"Proceed?\" (list \"yes\" \"no\")) 'answer))"
+             (cdr (assq 'answer (ask \"Proceed?\" (list \"yes\" \"no\")))))"
         ),
         "asked second",
     ])

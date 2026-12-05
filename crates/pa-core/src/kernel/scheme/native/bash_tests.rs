@@ -217,33 +217,33 @@ async fn a_background_job_is_tailed_polled_waited_and_listed(shell) {
         kernel.as_ref(),
         "(define job (bash \"echo first; echo up > started; read -r line < gate; echo \\\"got $line\\\"\"
                            (hash 'background #t)))
-         (list (hash-ref job 'running) (hash-ref job 'queued) (hash-ref job 'persistent))",
+         (list (cdr (assq 'running job)) (cdr (assq 'queued job)) (cdr (assq 'persistent job)))",
     )
     .await;
     read(&started).await;
     let running = value(
         kernel.as_ref(),
-        "(define (shown) (let ([tail (hash-ref (job-status job) 'output)]) (if (equal? tail \"\") (shown) tail)))
-         (list (shown) (hash-ref (job-status job) 'exit-code) (hash-ref (job-status job) 'running)
-               (map (lambda (row) (hash-ref row 'status)) (job-list kind: \"bash\")))",
+        "(define (shown) (let ([tail (cdr (assq 'output (job-status job)))]) (if (equal? tail \"\") (shown) tail)))
+         (list (shown) (cdr (assq 'exit-code (job-status job))) (cdr (assq 'running (job-status job)))
+               (map (lambda (row) (cdr (assq 'status row))) (job-list kind: \"bash\")))",
     )
     .await;
     write(&gate, "go\n").await;
     let ended = value(
         kernel.as_ref(),
         "(define result (job-wait job))
-         (define (ended) (if (hash-ref (job-status job) 'running) (ended) (job-status job)))
-         (list (hash-ref result 'exit-code) (hash-ref result 'output) (hash-ref result 'running)
-               (hash-ref (ended) 'exit-code)
-               (hash-ref (job-status job tail: 1) 'output)
-               (map (lambda (row) (list (hash-ref row 'status) (hash-ref row 'exit-code))) (job-list kind: \"bash\")))",
+         (define (ended) (if (cdr (assq 'running (job-status job))) (ended) (job-status job)))
+         (list (cdr (assq 'exit-code result)) (cdr (assq 'output result)) (cdr (assq 'running result))
+               (cdr (assq 'exit-code (ended)))
+               (cdr (assq 'output (job-status job tail: 1)))
+               (map (lambda (row) (list (cdr (assq 'status row)) (cdr (assq 'exit-code row)))) (job-list kind: \"bash\")))",
     )
     .await;
     assert_eq!(
         (begun.as_str(), running.as_str(), ended.as_str()),
         (
             "(#t #f #f)",
-            "(\"first\\n\" #f #t (\"running\"))",
+            "(\"first\\n\" null #t (\"running\"))",
             "(0 \"first\\ngot go\\n\" #f 0 \"got go\" ((\"finished\" 0)))",
         )
     );
@@ -264,7 +264,7 @@ async fn a_waited_commands_output_streams_while_it_runs(shell) {
         let _ = sent.send((text.to_string(), stream));
     };
     let cell = kernel.execute(
-        "(displayln (hash-ref (bash \"echo first; read -r line < gate; echo second\") 'output))",
+        "(displayln (cdr (assq 'output (bash \"echo first; read -r line < gate; echo second\"))))",
         KernelExecuteOptions {
             signal: None,
             timeout_ms: Some(STEP.as_millis() as u64),
@@ -313,33 +313,33 @@ async fn a_background_job_started_by_keyword_is_tailed_polled_waited_and_listed(
         kernel.as_ref(),
         "(define job (bash \"echo first; echo up > started; read -r line < gate; echo \\\"got $line\\\"\"
                            background: #t))
-         (list (hash-ref job 'running) (hash-ref job 'queued) (hash-ref job 'persistent))",
+         (list (cdr (assq 'running job)) (cdr (assq 'queued job)) (cdr (assq 'persistent job)))",
     )
     .await;
     read(&started).await;
     let running = value(
         kernel.as_ref(),
-        "(define (shown) (let ([tail (hash-ref (job-status job) 'output)]) (if (equal? tail \"\") (shown) tail)))
-         (list (shown) (hash-ref (job-status job) 'exit-code) (hash-ref (job-status job) 'running)
-               (map (lambda (row) (hash-ref row 'status)) (job-list kind: \"bash\")))",
+        "(define (shown) (let ([tail (cdr (assq 'output (job-status job)))]) (if (equal? tail \"\") (shown) tail)))
+         (list (shown) (cdr (assq 'exit-code (job-status job))) (cdr (assq 'running (job-status job)))
+               (map (lambda (row) (cdr (assq 'status row))) (job-list kind: \"bash\")))",
     )
     .await;
     write(&gate, "go\n").await;
     let ended = value(
         kernel.as_ref(),
         "(define result (job-wait job))
-         (define (ended) (if (hash-ref (job-status job) 'running) (ended) (job-status job)))
-         (list (hash-ref result 'exit-code) (hash-ref result 'output) (hash-ref result 'running)
-               (hash-ref (ended) 'exit-code)
-               (hash-ref (job-status job tail: 1) 'output)
-               (map (lambda (row) (list (hash-ref row 'status) (hash-ref row 'exit-code))) (job-list kind: \"bash\")))",
+         (define (ended) (if (cdr (assq 'running (job-status job))) (ended) (job-status job)))
+         (list (cdr (assq 'exit-code result)) (cdr (assq 'output result)) (cdr (assq 'running result))
+               (cdr (assq 'exit-code (ended)))
+               (cdr (assq 'output (job-status job tail: 1)))
+               (map (lambda (row) (list (cdr (assq 'status row)) (cdr (assq 'exit-code row)))) (job-list kind: \"bash\")))",
     )
     .await;
     assert_eq!(
         (begun.as_str(), running.as_str(), ended.as_str()),
         (
             "(#t #f #f)",
-            "(\"first\\n\" #f #t (\"running\"))",
+            "(\"first\\n\" null #t (\"running\"))",
             "(0 \"first\\ngot go\\n\" #f 0 \"got go\" ((\"finished\" 0)))",
         )
     );
@@ -355,7 +355,7 @@ async fn killing_a_job_ends_every_process_of_its_group(shell) {
         kernel.as_ref(),
         "(define job (bash \"sh -c 'sleep 300' & echo $! > child.pid; echo up > started; wait\"
                            (hash 'background #t)))
-         (hash-ref job 'pid)",
+         (cdr (assq 'pid job))",
     )
     .await;
     read(&started).await;
@@ -363,8 +363,8 @@ async fn killing_a_job_ends_every_process_of_its_group(shell) {
     let killed = value(
         kernel.as_ref(),
         "(define signalled (job-cancel job))
-         (define (ended) (if (hash-ref (job-status job) 'running) (ended) (job-status job)))
-         (list signalled (hash-ref (ended) 'exit-code) (job-cancel job))",
+         (define (ended) (if (cdr (assq 'running (job-status job))) (ended) (job-status job)))
+         (list signalled (cdr (assq 'exit-code (ended))) (job-cancel job))",
     )
     .await;
     assert_eq!(
@@ -395,8 +395,8 @@ async fn a_command_that_outlives_its_window_runs_on_and_is_announced_when_it_end
             "(define quick (bash \"echo quick\" (hash 'background #t)))
              (define waited (job-wait quick))
              (define slow (bash \"{command}\" (hash 'wait-ms 100)))
-             (list (hash-ref waited 'output) (hash-ref slow 'running) (hash-ref slow 'exit-code)
-                   (string? (hash-ref slow 'job)) (hash-ref slow 'pid))"
+             (list (cdr (assq 'output waited)) (cdr (assq 'running slow)) (cdr (assq 'exit-code slow))
+                   (string? (cdr (assq 'job slow))) (cdr (assq 'pid slow)))"
         ),
     )
     .await;
@@ -406,7 +406,7 @@ async fn a_command_that_outlives_its_window_runs_on_and_is_announced_when_it_end
     let read_later = value(
         kernel.as_ref(),
         "(let ([result (job-wait slow)])
-           (list (hash-ref result 'running) (hash-ref result 'exit-code) (hash-ref result 'output)))",
+           (list (cdr (assq 'running result)) (cdr (assq 'exit-code result)) (cdr (assq 'output result))))",
     )
     .await;
     let withdrawn = next(&mut received).await;
@@ -420,7 +420,7 @@ async fn a_command_that_outlives_its_window_runs_on_and_is_announced_when_it_end
             received.try_recv().ok(),
         ),
         (
-            format!("(\"quick\\n\" #t #f #t {pid})"),
+            format!("(\"quick\\n\" #t null #t {pid})"),
             (
                 "bash.completed".to_string(),
                 json!({
@@ -452,7 +452,7 @@ async fn a_command_returns_at_its_own_end_while_what_it_started_runs_on(shell) {
     let returned = value(
         kernel.as_ref(),
         "(define result (bash \"sh -c 'sleep 300' & echo $! > left.pid; echo x\"))
-         (list (hash-ref result 'output) (hash-ref result 'exit-code) (hash-ref (job-status result) 'running))",
+         (list (cdr (assq 'output result)) (cdr (assq 'exit-code result)) (cdr (assq 'running (job-status result))))",
     )
     .await;
     let returned_within = called.elapsed();
@@ -480,7 +480,7 @@ async fn a_programs_standard_error_and_exit_code_are_in_its_result(shell) {
     let returned = value(
         kernel.as_ref(),
         "(define result (bash \"/bin/sh -c 'echo out; echo refused >&2; exit 7'\"))
-         (list (hash-ref result 'output) (hash-ref result 'exit-code))",
+         (list (cdr (assq 'output result)) (cdr (assq 'exit-code result)))",
     )
     .await;
     assert_eq!(returned, "(\"out\\nrefused\\n\" 7)");
@@ -495,7 +495,7 @@ async fn a_progress_bars_frames_collapse_to_what_the_terminal_shows(shell) {
     let (_provisioner, kernel) = kernel_in(shell, HostRequestHandlers::new(), dir.path()).await;
     let returned = value(
         kernel.as_ref(),
-        "(hash-ref (bash \"printf 'fetch  10%%\\rfetch  55%%\\rfetch 100%%\\ndone\\r\\nab12\\rxy\\n'\") 'output)",
+        "(cdr (assq 'output (bash \"printf 'fetch  10%%\\rfetch  55%%\\rfetch 100%%\\ndone\\r\\nab12\\rxy\\n'\")))",
     )
     .await;
     assert_eq!(returned, "\"fetch 100%\\ndone\\r\\nxy12\\n\"");
@@ -510,7 +510,7 @@ async fn a_killed_or_dropped_kernel_leaves_no_job_running(shell) {
         "(define held (bash \"sh -c 'sleep 300' & echo $! > child.pid; echo up > held.started; wait\"
                              (hash 'background #t)))
                 (define yielded (bash \"echo up > yielded.started; sleep 300\" (hash 'wait-ms 0)))
-                (list (hash-ref held 'pid) (hash-ref yielded 'pid))";
+                (list (cdr (assq 'pid held)) (cdr (assq 'pid yielded)))";
     let mut gone = Vec::new();
     for kill in [true, false] {
         let dir = tempfile::tempdir().unwrap();
@@ -553,7 +553,7 @@ async fn the_built_in_shell_runs_utilities_itself_and_counts_them() {
         kernel.as_ref(),
         "(define without (bash \"PATH=/nonexistent-bin; printf 'b\\na\\n' > f; sort f | head -n 1; echo $PRIME_AGENT_SHELL; ls --zero\"))
          (define with (bash \"/bin/sh -c 'echo from-a-program'; [ $$ -ge 536870912 ] && echo no-process-id\"))
-         (list (hash-ref without 'output) (hash-ref without 'exit-code) (hash-ref with 'output))",
+         (list (cdr (assq 'output without)) (cdr (assq 'exit-code without)) (cdr (assq 'output with)))",
     )
     .await;
     assert_eq!(
@@ -623,7 +623,7 @@ fn a_program_of_the_built_in_shell_is_journaled_while_it_runs() {
         value(
             kernel.as_ref(),
             "(job-cancel job signal: \"kill\")
-             (define (ended) (if (hash-ref (job-status job) 'running) (ended) #t))
+             (define (ended) (if (cdr (assq 'running (job-status job))) (ended) #t))
              (ended)",
         )
         .await;
@@ -643,7 +643,7 @@ async fn an_unchanged_read_only_command_is_answered_from_the_cache(shell) {
     let first = value(
         kernel.as_ref(),
         "(define (seen command)
-           (let ([result (bash command)]) (list (hash-ref result 'output) (hash-ref result 'cached))))
+           (let ([result (bash command)]) (list (cdr (assq 'output result)) (cdr (assq 'cached result)))))
          (list (seen \"cat note.txt\") (seen \"cat note.txt\")
                (seen \"cat note.txt | cat\") (seen \"cat note.txt | cat\"))",
     )
@@ -757,11 +757,11 @@ async fn a_waited_test_run_returns_and_prints_its_summary_with_handles(shell) {
         kernel.as_ref(),
         &format!(
             "(define result (bash \"cat '{captured}'; : cargo test; exit 101\"))
-             (define tests (hash-ref result 'tests))
-             (list (hash-ref result 'exit-code) (hash-ref tests 'runner) (hash-ref tests 'failed)
-                   (hash-ref tests 'output-handle)
-                   (map (lambda (failure) (hash-ref failure 'output-handle)) (hash-ref tests 'failures))
-                   (hash-contains? result 'announce))"
+             (define tests (cdr (assq 'tests result)))
+             (list (cdr (assq 'exit-code result)) (cdr (assq 'runner tests)) (cdr (assq 'failed tests))
+                   (cdr (assq 'output-handle tests))
+                   (map (lambda (failure) (cdr (assq 'output-handle failure))) (cdr (assq 'failures tests)))
+                   (and (assq 'announce result) #t))"
         ),
     )
     .await;
@@ -805,8 +805,8 @@ async fn a_large_output_is_spilled_under_the_handle_its_result_names(shell) {
     let handles = value(
         kernel.as_ref(),
         "(define large (bash \"seq 1 3000\"))
-         (list (hash-ref (bash \"echo small\") 'handle) (hash-ref large 'truncated)
-               (hash-ref large 'handle))",
+         (list (cdr (assq 'handle (bash \"echo small\"))) (cdr (assq 'truncated large))
+               (cdr (assq 'handle large)))",
     )
     .await;
     let id = handles
@@ -822,7 +822,7 @@ async fn a_large_output_is_spilled_under_the_handle_its_result_names(shell) {
             tokio::time::timeout(STEP, store.lookup(id)).await.unwrap(),
         ),
         (
-            format!("(#f #f \"out:{id}\")").as_str(),
+            format!("(null #f \"out:{id}\")").as_str(),
             SpillLookup::Stored(StoredSpill {
                 total_chars: whole.len(),
                 lines: 3000,
@@ -851,14 +851,14 @@ async fn a_command_over_the_job_limit_is_queued_until_a_slot_frees(shell) {
         "(define first (bash \"echo up > started; read -r line < gate\" (hash 'background #t)))
          (define second (bash \"echo second\" (hash 'background #t)))
          (define third (bash \"echo third\" (hash 'background #t)))
-         (list (hash-ref first 'queued) (hash-ref second 'queued) (hash-ref third 'queued)
-               (hash-ref (job-wait third) 'output)
-               (hash-ref (cadr (job-list kind: \"bash\")) 'status))",
+         (list (cdr (assq 'queued first)) (cdr (assq 'queued second)) (cdr (assq 'queued third))
+               (cdr (assq 'output (job-wait third)))
+               (cdr (assq 'status (cadr (job-list kind: \"bash\")))))",
     )
     .await;
     read(&started).await;
     write(&gate, "go\n").await;
-    let freed = value(kernel.as_ref(), "(hash-ref (job-wait second) 'output)").await;
+    let freed = value(kernel.as_ref(), "(cdr (assq 'output (job-wait second)))").await;
     assert_eq!(
         (queued.as_str(), freed.as_str()),
         (
@@ -895,7 +895,7 @@ async fn a_cells_commands_waits_and_failures_show_on_its_result(shell) {
         kernel.as_ref(),
         "(bash \"echo one\\necho two\")
          (bash \"cat build.log; exit 101\")
-         (hash-ref (bash \"sleep 300\" (hash 'wait-ms 0)) 'running)",
+         (cdr (assq 'running (bash \"sleep 300\" (hash 'wait-ms 0))))",
     )
     .await;
     let next_cell = run(kernel.as_ref(), "(+ 1 2)").await;
@@ -966,7 +966,7 @@ async fn a_persistent_shell_outlives_its_kernel_and_is_reattached_by_the_next() 
                 kernel.as_ref(),
                 "(define shell (bash \"echo lasting; read -r line < gate; echo \\\"got $line\\\"\"
                                      (hash 'persistent #t 'background #t)))
-                 (list (hash-ref shell 'persistent) (hash-ref shell 'pid))",
+                 (list (cdr (assq 'persistent shell)) (cdr (assq 'pid shell)))",
             )
             .await
         })
@@ -988,14 +988,14 @@ async fn a_persistent_shell_outlives_its_kernel_and_is_reattached_by_the_next() 
     let attached = value(
         second.as_ref(),
         "(define shells (job-list persistent: #t))
-         (map (lambda (shell) (list (hash-ref shell 'pid) (hash-ref shell 'running))) shells)",
+         (map (lambda (shell) (list (cdr (assq 'pid shell)) (cdr (assq 'running shell)))) shells)",
     )
     .await;
     write(&gate, "go\n").await;
     let ended = value(
         second.as_ref(),
         "(let ([result (job-wait (car shells))])
-           (list (hash-ref result 'exit-code) (hash-ref result 'output)))",
+           (list (cdr (assq 'exit-code result)) (cdr (assq 'output result))))",
     )
     .await;
     assert_eq!(
@@ -1029,7 +1029,7 @@ async fn a_backgrounded_cell_keeps_the_command_it_waits_for(shell) {
     let (_provisioner, kernel) = windowed_kernel_in(shell, dir.path()).await;
     let moved = run_within(
         kernel.as_ref(),
-        "(hash-ref (bash \"echo up > started; read -r line < gate; echo \\\"got $line\\\"\") 'output)",
+        "(cdr (assq 'output (bash \"echo up > started; read -r line < gate; echo \\\"got $line\\\"\")))",
         None,
     )
     .await;
@@ -1043,7 +1043,7 @@ async fn a_backgrounded_cell_keeps_the_command_it_waits_for(shell) {
         kernel.as_ref(),
         &format!(
             "(let ([state (job-status \"{cell}\")])
-               (list (hash-ref state 'status) (hash-ref state 'text)))"
+               (list (cdr (assq 'status state)) (cdr (assq 'text state))))"
         ),
     )
     .await;
@@ -1082,7 +1082,7 @@ async fn cancelling_a_background_cell_kills_its_command_and_keeps_its_jobs(shell
     let after = run(
         kernel.as_ref(),
         &format!(
-            "(list (hash-ref (job-status \"{cell}\") 'status) (hash-ref (job-status kept) 'running)
+            "(list (cdr (assq 'status (job-status \"{cell}\"))) (cdr (assq 'running (job-status kept)))
                    (job-cancel kept signal: \"kill\"))"
         ),
     )
@@ -1113,7 +1113,7 @@ fn no_bash_name_replaces_a_builtin() {
 const HELD_JOB: &str =
     "(define held (bash \"sh -c 'sleep 300' & echo $! > child.pid; echo up > started; wait\"
                         (hash 'background #t)))
-     (hash-ref held 'pid)";
+     (cdr (assq 'pid held))";
 
 on_each_shell! {
 /// A session thread that panics drops its runtime, and with it the task
@@ -1225,9 +1225,9 @@ async fn a_command_killed_with_its_kernel_is_announced_as_lost_by_the_next_kerne
         kernel.as_ref(),
         "(define lasting (bash \"echo up > started; sleep 300\" (hash 'background #t)))
          (define brief (bash \"true\" (hash 'background #t)))
-         (define (ended) (if (hash-ref (job-status brief) 'running) (ended) #t))
+         (define (ended) (if (cdr (assq 'running (job-status brief))) (ended) #t))
          (ended)
-         (hash-ref lasting 'pid)",
+         (cdr (assq 'pid lasting))",
     )
     .await;
     read(&started).await;
@@ -1341,7 +1341,7 @@ fn a_command_gets_quiet_defaults_under_the_sessions_own_values(shell) {
             .await;
             value(
                 kernel.as_ref(),
-                r#"(hash-ref (bash "echo \"$GIT_TERMINAL_PROMPT ${GIT_TERMINAL_PROMPTS-unset} $GH_PAGER $PIP_PROGRESS_BAR $TQDM_DISABLE ${LC_CTYPE-unset} ${LANG-unset}\"") 'output)"#,
+                r#"(cdr (assq 'output (bash "echo \"$GIT_TERMINAL_PROMPT ${GIT_TERMINAL_PROMPTS-unset} $GH_PAGER $PIP_PROGRESS_BAR $TQDM_DISABLE ${LC_CTYPE-unset} ${LANG-unset}\"")))"#,
             )
             .await
         })
@@ -1386,7 +1386,7 @@ async fn a_background_command_that_goes_quiet_is_reported_on_a_backoff(shell) {
         kernel.as_ref(),
         &format!(
             "(define loud (bash \"{command}\" (hash 'background #t)))
-             (list (hash-ref loud 'job) (hash-ref loud 'pid))"
+             (list (cdr (assq 'job loud)) (cdr (assq 'pid loud)))"
         ),
     )
     .await;
@@ -1433,7 +1433,7 @@ async fn a_background_command_that_goes_quiet_is_reported_on_a_backoff(shell) {
     let still = value(
         kernel.as_ref(),
         "(define still (bash \"read -r line < gate\" (hash 'background #t)))
-         (list (hash-ref still 'job) (hash-ref still 'pid))",
+         (list (cdr (assq 'job still)) (cdr (assq 'pid still)))",
     )
     .await;
     let after_kill = shape(next(&mut received).await, FIRST);
