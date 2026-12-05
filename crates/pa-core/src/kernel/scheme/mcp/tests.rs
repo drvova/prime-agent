@@ -324,7 +324,7 @@ async fn a_tool_error_a_server_error_and_a_refused_call_raise() {
             "mcp-list: the MCP server answered with error -32002: Resource not found",
             "mcp-call: MCP tool 'secret' is disabled for server 'files'",
             "mcp-call: MCP server 'files' has no tool 'absent'",
-            "mcp-call: arguments must be a hash",
+            "mcp-call: arguments must be an alist or a hash",
             "mcp-list: MCP server 'ghost' is not declared in the user's settings",
             "mcp-list: MCP server 'off' is disabled",
         ]
@@ -1446,4 +1446,28 @@ fn no_mcp_name_replaces_a_builtin() {
         .filter(|name| builtins.contains(name))
         .collect();
     assert_eq!(taken, Vec::<&str>::new());
+}
+
+/// The kernel's one empty list stands for an empty object and an empty
+/// array, and crosses as `[]`: where a tool's schema says object it is sent
+/// as `{}`, through properties and items; elsewhere, and where the schema
+/// admits an array too, it stays `[]`.
+#[test]
+fn an_empty_list_is_sent_as_an_object_where_the_schema_says_object() {
+    let schema = json!({
+        "type": "object",
+        "properties": {
+            "options": {"type": "object"},
+            "tags": {"type": "array"},
+            "either": {"type": ["object", "array"]},
+            "rows": {"type": "array", "items": {"type": ["object", "null"]}},
+        },
+    });
+    assert_eq!(
+        super::connection::with_empty_objects(
+            &schema,
+            json!({"options": [], "tags": [], "either": [], "rows": [[], {"a": 1}], "free": []}),
+        ),
+        json!({"options": {}, "tags": [], "either": [], "rows": [{}, {"a": 1}], "free": []})
+    );
 }

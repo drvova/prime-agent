@@ -5,9 +5,9 @@
 
 (define (%rz who operation options)
   (let ([reply (%rz-call operation options)])
-    (if (hash-contains? reply 'error)
-        (%native-raise (string-append who ": " (hash-ref reply 'error)))
-        (hash-ref reply 'value))))
+    (cond
+      [(assq 'error reply) => (lambda (refusal) (%native-raise (string-append who ": " (cdr refusal))))]
+      [else (cdr (assq 'value reply))])))
 
 ;; The id in a session (the hash rz-open returned), or the id itself.
 (define (%rz-id session)

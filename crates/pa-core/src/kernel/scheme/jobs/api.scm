@@ -74,25 +74,29 @@
 ;; A bash operation's reply, its refusals worded for `who`.
 (define (%job-bash who operation options)
   (let ([reply (%native-call operation options)])
-    (if (hash-contains? reply 'error)
-        (%native-raise
-         (let ([reason (hash-ref reply 'error)]
-               [prefix (string-append operation ": ")])
-           (if (starts-with? reason prefix)
-               (string-append who ": " (substring reason (string-length prefix) (string-length reason)))
-               reason)))
-        (%bash-settled (hash-ref reply 'value)))))
+    (cond
+      [(assq 'error reply)
+       => (lambda (refusal)
+            (%native-raise
+             (let ([reason (cdr refusal)]
+                   [prefix (string-append operation ": ")])
+               (if (starts-with? reason prefix)
+                   (string-append who ": " (substring reason (string-length prefix) (string-length reason)))
+                   reason))))]
+      [else (%bash-settled (cdr (assq 'value reply)))])))
 
 ;; A worktree operation's reply, its refusals worded for `who`.
 (define (%job-worktree who operation payload)
-  (let ([reply (string->jsexpr (%worktree-call operation (value->jsexpr-string payload)))]
+  (let ([reply (%json-decode (%worktree-call operation (value->jsexpr-string payload)))]
         [prefix (string-append operation ": ")])
-    (if (hash-contains? reply 'error)
-        (let ([reason (hash-ref reply 'error)])
-          (if (starts-with? reason prefix)
-              (error who (substring reason (string-length prefix) (string-length reason)))
-              (%raise-text reason)))
-        (%exact-integers (hash-ref reply 'value)))))
+    (cond
+      [(assq 'error reply)
+       => (lambda (refusal)
+            (let ([reason (cdr refusal)])
+              (if (starts-with? reason prefix)
+                  (error who (substring reason (string-length prefix) (string-length reason)))
+                  (%raise-text reason))))]
+      [else (%exact-integers (cdr (assq 'value reply)))])))
 
 ;; The one row of `rows` whose `key` is `id`, or the error `missing`.
 (define (%job-row who rows key id missing)

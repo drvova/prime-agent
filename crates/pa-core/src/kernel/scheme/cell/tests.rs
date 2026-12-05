@@ -268,7 +268,8 @@ async fn a_control_answer_is_written_as_the_kernel_writes_it() {
         r#"(list #t #f 7 1.5 1e21 1e-5 0.001 1e10 123456789.5 -0.0
                  (string-append "q\"\\\n\t" (string (integer->char 1) (integer->char 127)
                                                     (integer->char 233) (integer->char 133)))
-                 (list 1 "a"))"#,
+                 (list 1 "a") 'null
+                 '((path . "a") (sub (k . 1)) (items 1 2) (none) (camel-key . null)))"#,
     )
     .await;
     let answer = json!([
@@ -283,12 +284,11 @@ async fn a_control_answer_is_written_as_the_kernel_writes_it() {
         123_456_789.5,
         -0.0,
         "q\"\\\n\t\u{1}\u{7f}\u{e9}\u{85}",
-        [1, "a"]
+        [1, "a"],
+        null,
+        {"path": "a", "sub": {"k": 1}, "items": [1, 2], "none": [], "camelKey": null}
     ]);
-    assert_eq!(
-        printed.result,
-        Some(super::written(&answer, super::PrintMode::Write))
-    );
+    assert_eq!(printed.result, Some(super::written(&answer)));
 }
 
 /// The cell prints, then waits in the host until the stream has delivered

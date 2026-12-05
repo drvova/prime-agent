@@ -702,11 +702,12 @@ fn dispatch(primitives: &Primitives, request: &str) -> String {
 }
 
 /// `value` as the Chez datum `kernel.ss` reads back as the value `shape`
-/// describes ([`Shape`]): an object is a vector of alternating keys and
-/// values.
+/// describes ([`Shape`]): the kernel API's data, an object an alist of
+/// `(key . value)` pairs in its keys' order and null the symbol `null`.
 fn write_datum(value: &Value, shape: Shape, out: &mut String) {
     match value {
-        Value::Null | Value::Bool(false) => out.push_str("#f"),
+        Value::Null => out.push_str("null"),
+        Value::Bool(false) => out.push_str("#f"),
         Value::Bool(true) => out.push_str("#t"),
         Value::Number(number) => {
             let whole = match shape {
@@ -736,25 +737,13 @@ fn write_datum(value: &Value, shape: Shape, out: &mut String) {
             out.push(')');
         }
         Value::Object(fields) => {
-            out.push_str("#(");
+            out.push('(');
             for (key, item) in fields {
-                let name = match shape {
-                    Shape::Tool => {
-                        let mut name = String::with_capacity(key.len() + 2);
-                        for letter in key.chars() {
-                            if letter.is_ascii_uppercase() {
-                                name.push('-');
-                            }
-                            name.push(letter.to_ascii_lowercase());
-                        }
-                        name
-                    }
-                    Shape::Rizin => key.clone(),
-                };
-                translate::write_symbol(&name, out);
-                out.push(' ');
+                out.push('(');
+                translate::write_symbol(&shape.key(key), out);
+                out.push_str(" . ");
                 write_datum(item, shape, out);
-                out.push(' ');
+                out.push(')');
             }
             out.push(')');
         }

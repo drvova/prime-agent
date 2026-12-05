@@ -4,24 +4,20 @@
 
 ;; JSON numbers arrive as floats; whole ones become exact integers again, so
 ;; a count prints as 3 and can be sent back where the host wants an integer.
+;; Through lists and an object's alist alike.
 (define (%exact-integers value)
   (cond
     [(and (number? value) (inexact? value) (integer? value)) (exact value)]
-    [(list? value) (map %exact-integers value)]
-    [(hash? value)
-     (foldl (lambda (entry rebuilt)
-              (hash-insert rebuilt (car entry) (%exact-integers (cdr entry))))
-            (hash)
-            (hash->list value))]
+    [(pair? value) (cons (%exact-integers (car value)) (%exact-integers (cdr value)))]
     [else value]))
 
 ;; The reply of a function the kernel runs itself: its value, or its error
 ;; raised.
 (define (%kernel-reply reply-json)
-  (let ([reply (string->jsexpr reply-json)])
-    (if (hash-contains? reply 'error)
-        (%raise (hash-ref reply 'error))
-        (%exact-integers (hash-ref reply 'value)))))
+  (let ([reply (%json-decode reply-json)])
+    (cond
+      [(assq 'error reply) => (lambda (refusal) (%raise (cdr refusal)))]
+      [else (%exact-integers (cdr (assq 'value reply)))])))
 
 ;; Send `payload` as the host request `type` and return its reply. The type
 ;; rides in the payload too (some handlers read it there), set last so a

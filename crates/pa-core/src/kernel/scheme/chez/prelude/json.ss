@@ -1,27 +1,51 @@
 ;; json.ss: Steel's JSON (steel-core 0.8.3 src/values/json_vals.rs), as the kernel guards it
-;; (src/kernel/scheme/limits.rs).
+;; (src/kernel/scheme/limits.rs), and the kernel API's own JSON data.
 ;;
 ;; `string->jsexpr` reads JSON as `serde_json` reads it (the version in Cargo.lock, without its
 ;; `float_roundtrip` feature), with its error texts and their line and byte column: an object
 ;; is a hash with symbol keys (a later duplicate key winning), an array a list, a number a
-;; float, null void. `value->jsexpr-string` first refuses what the kernel's JSON gate refuses (a
-;; value nested deeper than 128 levels, a float that is not finite), then writes the value as
-;; `serde_json` does: compact, floats as `ryu` prints them, strings escaped as `serde_json`
-;; escapes them, an object's keys in the hash's order. The host bridge relies on both, so they
-;; are exact, not approximate.
+;; float, null void. `%json-decode` reads it the same way into the kernel API's data (below),
+;; which is what the host bridge reads replies with. `value->jsexpr-string` first refuses what
+;; the kernel's JSON gate refuses (a value nested deeper than 128 levels, a float that is not
+;; finite), then writes the value as `serde_json` does: compact, floats as `ryu` prints them,
+;; strings escaped as `serde_json` escapes them, an object's keys in the hash's (or the alist's)
+;; order. The host bridge relies on both, so they are exact, not approximate.
+;;
+;; The kernel API's data: a JSON object is an association list with symbol keys, in the order
+;; the host sent its keys, `((path . "a.txt") (size . 12))` (a later duplicate key's value at
+;; the first one's place), `{}` the empty list, and JSON null the symbol `null`. Written back,
+;; a list is an object when it is not empty and each of its items is a pair whose car is a
+;; symbol or a string (the key); a key given twice is written once, with its first value (the
+;; one `assq` finds). Any other list is an array, `'()` too, and so is a vector; the symbol
+;; `null` is null, and a hash is still an object. So a list whose items are lists that each
+;; start with a symbol or a string is an object (`'(("a" 1))` is `{"a":[1]}`): a vector writes
+;; such rows as an array.
 
 ;; ---------------------------------------------------------------------------------------------
 ;; Writing.
 
+;; Whether a list is written as a JSON object: not empty, each item a pair whose car is a symbol
+;; or a string.
+(define (%json-object? value)
+  (and (pair? value)
+       (let loop ([items value])
+         (cond
+           [(null? items) #t]
+           [(and (pair? items) (pair? (car items))
+                 (or (symbol? (caar items)) (string? (caar items))))
+            (loop (cdr items))]
+           [else #f]))))
+
 ;; The kernel's gate (`Check::Data`): its texts, and the depth it counts. A list (the empty one
-;; too), pair, immutable vector, hash or set is a level, and an immutable vector (a Chez vector,
-;; vectors.ss) is written as an array. A mutable vector (`vector`, vectors.ss's `%mvec`) is not:
+;; too), pair, immutable vector, hash or set is a level, an object's alist one level whose items
+;; are its values, and an immutable vector (a Chez vector, vectors.ss) is written as an array. A mutable vector (`vector`, vectors.ss's `%mvec`) is not:
 ;; the gate passes over it and JSON cannot carry it. `vector?` here is still Chez's, which
 ;; answers only for the immutable one.
 (define %json-depth 128)
 
 (define (%json-container-items value)
   (cond
+    [(%json-object? value) (map cdr value)]
     [(list? value) value]
     [(pair? value) (list (car value) (cdr value))]
     [(vector? value) (vector->list value)]
@@ -138,6 +162,38 @@
                           (if (negative? exponent) "e-" "e+")
                           (number->string (abs exponent)))])))))
 
+;; An object's fields, `(key . value)` each, in order: one field per key text (a symbol and a
+;; string of the same text are one key), where the text first came, with the `kept` value: the
+;; 'first (an alist's, as `assq` finds it) or the 'last (a hash's).
+(define (%json-write-object entries kept port)
+  (let* ([seen (make-hashtable string-hash string=?)]
+         [fields
+          (fold-left
+            (lambda (fields entry)
+              (let ([key (car entry)])
+                (unless (or (string? key) (symbol? key))
+                  (%raise-type #f "~s is not a string or symbol key" key))
+                (let* ([text (if (symbol? key) (symbol->string key) key)]
+                       [field (hashtable-ref seen text #f)])
+                  (cond
+                    [(not field)
+                     (let ([field (cons text (%json-written (cdr entry)))])
+                       (hashtable-set! seen text field)
+                       (cons field fields))]
+                    [(eq? kept 'last) (set-cdr! field (%json-written (cdr entry))) fields]
+                    [else fields]))))
+            '() entries)]
+         [fields (reverse fields)])
+    (put-char port #\{)
+    (let loop ([fields fields] [first #t])
+      (unless (null? fields)
+        (unless first (put-char port #\,))
+        (%json-write-string (caar fields) port)
+        (put-char port #\:)
+        (put-string port (cdar fields))
+        (loop (cdr fields) #f)))
+    (put-char port #\})))
+
 (define (%json-write value port)
   (cond
     [(eq? value #t) (put-string port "true")]
@@ -147,8 +203,10 @@
      (put-string port (number->string value))]
     [(char? value) (%json-write-string (string value) port)]
     [(string? value) (%json-write-string value port)]
+    [(eq? value 'null) (put-string port "null")]
     [(symbol? value) (%json-write-string (symbol->string value) port)]
     [(%void? value) (put-string port "null")]
+    [(%json-object? value) (%json-write-object value 'first port)]
     [(or (list? value) (vector? value) (%hashset? value))
      (put-char port #\[)
      (let loop ([items (%json-container-items value)] [first #t])
@@ -158,34 +216,9 @@
          (loop (cdr items) #f)))
      (put-char port #\])]
     [(%hash? value)
-     ;; A map of the keys' texts, each where its text first came: a symbol and a string of the
-     ;; same text are one key, the later value winning.
-     (let* ([seen (make-hashtable string-hash string=?)]
-            [fields
-             (fold-left
-               (lambda (fields entry)
-                 (let ([key (%hentry-key entry)])
-                   (unless (or (string? key) (symbol? key))
-                     (%raise-type #f "~s is not a string or symbol key" key))
-                   (let* ([text (if (symbol? key) (symbol->string key) key)]
-                          [written (%json-written (%hentry-value entry))]
-                          [field (hashtable-ref seen text #f)])
-                     (if field
-                         (begin (set-cdr! field written) fields)
-                         (let ([field (cons text written)])
-                           (hashtable-set! seen text field)
-                           (cons field fields))))))
-               '() (%hash-entries value))]
-            [fields (reverse fields)])
-       (put-char port #\{)
-       (let loop ([fields fields] [first #t])
-         (unless (null? fields)
-           (unless first (put-char port #\,))
-           (%json-write-string (caar fields) port)
-           (put-char port #\:)
-           (put-string port (cdar fields))
-           (loop (cdr fields) #f)))
-       (put-char port #\}))]
+     (%json-write-object
+       (map (lambda (entry) (cons (%hentry-key entry) (%hentry-value entry))) (%hash-entries value))
+       'last port)]
     [(and (procedure? value)
           (let ([name (hashtable-ref %procedure-names value #f)])
             (and name
@@ -226,9 +259,14 @@
 (define (string->jsexpr text)
   (unless (string? text)
     (%raise-type 'string->jsexpr "~s is not a string" text))
-  (%json-read text))
+  (%json-read text 'hash))
 
-(define (%json-read text)
+;; `text` as the kernel API's data: objects as alists, null as the symbol `null`.
+(define (%json-decode text) (%json-read text 'alist))
+
+;; `text` read with its objects in `shape`: 'hash (Steel's, null void) or 'alist (the kernel
+;; API's, null the symbol `null`).
+(define (%json-read text shape)
   (define n (string-length text))
   ;; The index of the next character.
   (define i 0)
@@ -475,37 +513,49 @@
                [else (loop (cons (value) items) #f)]))]
           [else (peek-error "expected `,` or `]`")]))))
 
+  ;; An alist's fields are gathered newest first, each key's pair found again by its symbol, so
+  ;; a later duplicate key's value replaces the first one's in its place.
   (define (object)
-    (let loop ([table %empty-hash] [first #t])
-      (let ([c (whitespace)])
-        (define (field)
-          (eat!)
-          (let ([key (string->symbol (string-part))])
-            (let ([c (whitespace)])
-              (cond
-                [(not c) (peek-error "EOF while parsing an object")]
-                [(char=? c #\:) (eat!)]
-                [else (peek-error "expected `:`")]))
-            (loop (%hash-set table key (value)) #f)))
-        (cond
-          [(not c) (peek-error "EOF while parsing an object")]
-          [(char=? c #\}) table]
-          [first (if (char=? c #\") (field) (peek-error "key must be a string"))]
-          [(char=? c #\,)
-           (eat!)
-           (let ([c (whitespace)])
-             (cond
-               [(not c) (peek-error "EOF while parsing a value")]
-               [(char=? c #\") (field)]
-               [(char=? c #\}) (peek-error "trailing comma")]
-               [else (peek-error "key must be a string")]))]
-          [else (peek-error "expected `,` or `}`")]))))
+    (let ([fields (make-eq-hashtable)])
+      (let loop ([table (if (eq? shape 'hash) %empty-hash '())] [first #t])
+        (let ([c (whitespace)])
+          (define (field)
+            (eat!)
+            (let ([key (string->symbol (string-part))])
+              (let ([c (whitespace)])
+                (cond
+                  [(not c) (peek-error "EOF while parsing an object")]
+                  [(char=? c #\:) (eat!)]
+                  [else (peek-error "expected `:`")]))
+              (let ([item (value)])
+                (loop (cond
+                        [(eq? shape 'hash) (%hash-set table key item)]
+                        [(hashtable-ref fields key #f)
+                         => (lambda (pair) (set-cdr! pair item) table)]
+                        [else
+                         (let ([pair (cons key item)])
+                           (hashtable-set! fields key pair)
+                           (cons pair table))])
+                      #f))))
+          (cond
+            [(not c) (peek-error "EOF while parsing an object")]
+            [(char=? c #\}) (if (eq? shape 'hash) table (reverse table))]
+            [first (if (char=? c #\") (field) (peek-error "key must be a string"))]
+            [(char=? c #\,)
+             (eat!)
+             (let ([c (whitespace)])
+               (cond
+                 [(not c) (peek-error "EOF while parsing a value")]
+                 [(char=? c #\") (field)]
+                 [(char=? c #\}) (peek-error "trailing comma")]
+                 [else (peek-error "key must be a string")]))]
+            [else (peek-error "expected `,` or `}`")])))))
 
   (define (value)
     (let ([c (whitespace)])
       (cond
         [(not c) (peek-error "EOF while parsing a value")]
-        [(char=? c #\n) (eat!) (ident '(#\u #\l #\l) %void)]
+        [(char=? c #\n) (eat!) (ident '(#\u #\l #\l) (if (eq? shape 'hash) %void 'null))]
         [(char=? c #\t) (eat!) (ident '(#\r #\u #\e) #t)]
         [(char=? c #\f) (eat!) (ident '(#\a #\l #\s #\e) #f)]
         [(char=? c #\-) (eat!) (integer #f)]

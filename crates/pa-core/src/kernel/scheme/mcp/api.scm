@@ -4,10 +4,10 @@
 ;; internal.
 
 (define (%mcp who operation payload)
-  (let ([reply (string->jsexpr (%mcp-call operation (value->jsexpr-string payload)))])
-    (if (hash-contains? reply 'error)
-        (%mcp-raise (string-append who ": " (hash-ref reply 'error)))
-        (%exact-integers (hash-ref reply 'value)))))
+  (let ([reply (%json-decode (%mcp-call operation (value->jsexpr-string payload)))])
+    (cond
+      [(assq 'error reply) => (lambda (refusal) (%mcp-raise (string-append who ": " (cdr refusal))))]
+      [else (%exact-integers (cdr (assq 'value reply)))])))
 
 ;; What `server` (or the user's MCP setup) offers, by kind::
 ;; - "tools" (the default): the server's tools, a list of {name,

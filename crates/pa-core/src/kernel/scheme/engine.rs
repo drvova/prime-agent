@@ -90,16 +90,37 @@ impl Arguments {
     }
 }
 
-/// How a JSON reply becomes a Scheme value.
+/// How a JSON reply becomes a Scheme value: an object an alist of
+/// `(key . value)` pairs with symbol keys, in its keys' order, and null the
+/// symbol `null`, as the host bridge reads JSON (`chez/prelude/json.ss`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Shape {
-    /// The native tools' shape: an object is a hash whose camelCase keys
-    /// become kebab-case symbols, null is `#f`, a whole number fitting 64
-    /// signed bits is an exact integer, any other number a float.
+    /// The native tools' shape: an object's camelCase keys become kebab-case
+    /// symbols, a whole number fitting 64 signed bits is an exact integer,
+    /// any other number a float.
     Tool,
-    /// rizin's: keys as they are, null `#f`, and a whole number up to 64
-    /// unsigned bits exact.
+    /// rizin's: keys as they are, and a whole number up to 64 unsigned bits
+    /// exact.
     Rizin,
+}
+
+impl Shape {
+    /// The name of the symbol an object's `key` becomes.
+    pub(super) fn key(self, key: &str) -> String {
+        match self {
+            Shape::Tool => {
+                let mut name = String::with_capacity(key.len() + 2);
+                for letter in key.chars() {
+                    if letter.is_ascii_uppercase() {
+                        name.push('-');
+                    }
+                    name.push(letter.to_ascii_lowercase());
+                }
+                name
+            }
+            Shape::Rizin => key.to_string(),
+        }
+    }
 }
 
 /// What a primitive answers.

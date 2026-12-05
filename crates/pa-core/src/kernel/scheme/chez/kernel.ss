@@ -13,8 +13,8 @@
 ;; (`KernelEngine::define_primitive`). An argument JSON cannot carry crosses as
 ;; `{"\u0000refused": <the gate's error>}`, which the primitive reads as that refusal. The
 ;; reply's first character says what follows: `T` a string, `V` void, `E` an error (its text
-;; raised as `%raise-text` raises it), `D` a Chez datum whose vectors are hashes (alternating
-;; keys and values).
+;; raised as `%raise-text` raises it), `D` a Chez datum: the kernel API's data, an object an
+;; alist with symbol keys and null the symbol `null` (json.ss).
 
 (define (%primitive-argument value)
   (guard (c [#t (string-append "{\"\\u0000refused\":"
@@ -33,27 +33,13 @@
           (put-string port (%primitive-argument (car arguments)))
           (loop (cdr arguments)))))))
 
-(define (%reply-value datum)
-  (cond
-    [(pair? datum)
-     (let loop ([items datum] [built '()])
-       (if (null? items)
-           (%chez-reverse built)
-           (loop (cdr items) (cons (%reply-value (car items)) built))))]
-    [(%chez-vector? datum)
-     (let loop ([items (%chez-vector->list datum)] [table %empty-hash])
-       (if (null? items)
-           table
-           (loop (cddr items) (%hash-set table (car items) (%reply-value (cadr items))))))]
-    [else datum]))
-
 (define (%primitive-reply reply)
   (let ([body (%chez-substring reply 1 (string-length reply))])
     (case (%chez-string-ref reply 0)
       [(#\T) body]
       [(#\V) %void]
       [(#\E) (%raise-text body)]
-      [else (%reply-value (%chez-read (%chez-open-input-string body)))])))
+      [else (%chez-read (%chez-open-input-string body))])))
 
 ;; The procedure a primitive's name is bound to.
 (define (%primitive name)
@@ -137,16 +123,17 @@
 (define (%symbols names) (%chez-map string->symbol names))
 
 (define (eval-string source)
-  (let ([cell (%translate-source source)])
-    (if (hash-contains? cell 'refused)
-        (%raise-text (hash-ref cell 'refused))
-        (let* ([defines (%symbols (hash-ref cell 'defines))]
-               [macros (%symbols (hash-ref cell 'macros))]
-               [free (%first-free (%chez-map %symbols (hash-ref cell 'references)) defines macros)])
+  (let* ([cell (%translate-source source)]
+         [part (lambda (key) (cdr (assq key cell)))])
+    (if (assq 'refused cell)
+        (%raise-text (part 'refused))
+        (let* ([defines (%symbols (part 'defines))]
+               [macros (%symbols (part 'macros))]
+               [free (%first-free (%chez-map %symbols (part 'references)) defines macros)])
           (when free (%raise-free-identifier free))
           (%chez-for-each (lambda (name) (hashtable-set! %session-macros name #t)) macros)
           (%chez-for-each (lambda (name) (hashtable-set! %session-defined name #t)) defines)
-          (let loop ([forms (hash-ref cell 'forms)] [last '()])
+          (let loop ([forms (part 'forms)] [last '()])
             (if (null? forms)
                 (if (null? last) %void (apply %chez-values last))
                 (loop (cdr forms)

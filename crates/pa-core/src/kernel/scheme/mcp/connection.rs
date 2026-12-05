@@ -39,6 +39,40 @@ const OPEN_SCHEMA_KEYWORDS: [&str; 9] = [
     "$ref",
 ];
 
+/// `value` with each empty list that `schema` says is an object written as
+/// `{}`: the kernel's data has one empty list, `'()`, for an empty object
+/// and an empty array, and it crosses as `[]`. Followed through the schema's
+/// `properties` and `items`; a type that admits both an object and an array
+/// keeps the `[]`.
+pub(super) fn with_empty_objects(schema: &Value, value: Value) -> Value {
+    let admits = |kind: &str| match &schema["type"] {
+        Value::String(named) => named == kind,
+        Value::Array(named) => named.iter().any(|named| named == kind),
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::Object(_) => false,
+    };
+    match value {
+        Value::Array(items) if items.is_empty() && admits("object") && !admits("array") => {
+            Value::Object(Map::new())
+        }
+        Value::Array(items) => Value::Array(
+            items
+                .into_iter()
+                .map(|item| with_empty_objects(&schema["items"], item))
+                .collect(),
+        ),
+        Value::Object(fields) => Value::Object(
+            fields
+                .into_iter()
+                .map(|(name, field)| {
+                    let field = with_empty_objects(&schema["properties"][name.as_str()], field);
+                    (name, field)
+                })
+                .collect(),
+        ),
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => value,
+    }
+}
+
 /// How a server is reached.
 enum Transport {
     Stdio(StdioTransport),
@@ -323,6 +357,7 @@ impl Connection {
         // dropped by the server, so the call is refused before it is sent.
         let described = self.tool(tool)?;
         let schema = &described["inputSchema"];
+        let arguments = &with_empty_objects(schema, arguments.clone());
         let declared = schema["properties"].as_object().filter(|properties| {
             match &schema["additionalProperties"] {
                 Value::Bool(open) => !open,

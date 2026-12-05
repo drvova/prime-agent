@@ -521,13 +521,17 @@ impl Registry {
                 .get(key)
                 .filter(|value| !matches!(value, Value::Null | Value::Bool(false)))
         };
-        // The arguments of a call or a prompt: a hash, none by default.
+        // The arguments of a call or a prompt: an object (an alist or a
+        // hash), none by default. The empty alist, `'()`, crosses as `[]`.
         let arguments = || match given("arguments") {
             None => Ok(json!({})),
+            Some(Value::Array(items)) if items.is_empty() => Ok(json!({})),
             Some(given) => given
                 .as_object()
                 .map(|arguments| Value::Object(arguments.clone()))
-                .ok_or_else(|| Failure::new(FailureKind::Invalid, "arguments must be a hash")),
+                .ok_or_else(|| {
+                    Failure::new(FailureKind::Invalid, "arguments must be an alist or a hash")
+                }),
         };
         // One sanitised page of a host inventory: its entries under `key`,
         // and the rest of the reply.

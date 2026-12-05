@@ -103,9 +103,9 @@ pub(super) fn register_session_tools(
 const TOOLS: &str = r#"
 (define (%native operation options)
   (let ([reply (%native-call operation options)])
-    (if (hash-contains? reply 'error)
-        (%native-raise (hash-ref reply 'error))
-        (hash-ref reply 'value))))
+    (cond
+      [(assq 'error reply) => (lambda (refusal) (%native-raise (cdr refusal)))]
+      [else (cdr (assq 'value reply))])))
 
 ;; The names of an options hash's keys.
 (define (%option-names options)

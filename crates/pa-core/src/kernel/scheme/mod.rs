@@ -82,11 +82,11 @@ pub(crate) use native::JobObject;
 /// its `%host-request-json` primitive is registered.
 const HOST_BRIDGE: &str = r"
 (define (%host-request type payload)
-  (let ([reply (string->jsexpr (%host-request-json type (value->jsexpr-string payload)))])
-    (if (hash-contains? reply 'error)
-        ;; A refusal's text, raised with its leading word as the who.
-        (%raise (hash-ref reply 'error))
-        (hash-ref reply 'value))))
+  (let ([reply (%json-decode (%host-request-json type (value->jsexpr-string payload)))])
+    (cond
+      ;; A refusal's text, raised with its leading word as the who.
+      [(assq 'error reply) => (lambda (refusal) (%raise (cdr refusal)))]
+      [else (cdr (assq 'value reply))])))
 ";
 
 /// `(session-info [section] refresh:)`, defined once the host API and the
@@ -139,7 +139,7 @@ const SESSION_INFO: &str = r#"
               (let* ([session (%host-call "usage.session" (hash))]
                      [quotas (%host-call "usage.quotas" (hash 'refresh refresh))])
                 (hash 'session session 'quotas quotas))]
-             [(equal? name "skills-unavailable") (string->jsexpr (%skills-unavailable-json))]
+             [(equal? name "skills-unavailable") (%json-decode (%skills-unavailable-json))]
              [(equal? name "cell") (%cell "id")]
              [(equal? name "models")
               (hash-ref (%host-call "rlm.find_models"
@@ -1083,6 +1083,48 @@ mod tests {
                 ),
                 ExecuteStatus::Error,
                 true
+            )
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn api_data_crosses_the_host_bridge_as_alists_and_null_as_the_symbol() {
+        let mut handlers = HostRequestHandlers::new();
+        handlers.register(
+            "echo",
+            host_handler(|payload: HostRequestPayload| async move {
+                Ok(json!({
+                    "sent": payload.data,
+                    "back": {"b": null, "a": {}, "c": ["x", {"d": "y"}]},
+                }))
+            }),
+        );
+        let kernel = SchemeKernelProvisioner::new(handlers, "/")
+            .ensure(None, None)
+            .await
+            .unwrap();
+        // A key given twice is sent with its first value (the one `assq`
+        // finds), a symbol and a string of one text being one key; '() is an
+        // array, a vector of rows too.
+        let echoed = kernel
+            .execute(
+                "(%host-request \"echo\" '((text . \"q\") (dup . \"first\") (\"dup\" . \"second\") \
+                 (none . null) (items) (rows . #((\"a\" \"b\")))))",
+                options(None, None),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            answer(echoed),
+            (
+                ExecuteStatus::Ok,
+                String::new(),
+                Some(
+                    "((sent (text . \"q\") (dup . \"first\") (none . null) (items) (rows (\"a\" \"b\"))) \
+                     (back (b . null) (a) (c \"x\" ((d . \"y\")))))"
+                        .to_string()
+                ),
+                None
             )
         );
     }

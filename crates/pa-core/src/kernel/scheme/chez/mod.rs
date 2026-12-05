@@ -47,6 +47,7 @@ use pa_chez::{
 #[cfg(test)]
 use translate::translate;
 pub(crate) use translate::{Dialect, Untranslatable};
+pub(super) use translate::write_symbol;
 
 /// The compatibility prelude: Scheme files evaluated in each sandbox before
 /// its first cell, in this order. Each file says what it defines and what a
