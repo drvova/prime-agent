@@ -183,8 +183,9 @@ impl ChezEngine {
         self.bind_name(name);
     }
 
-    /// Bind `name` to `value`, or to `#f`, in the kernel's environment and
-    /// the cells'.
+    /// Bind `name` to `value`, or to `#f`, in the kernel's environment: a
+    /// session value is reserved (`%session-cwd`), read by the kernel's
+    /// functions, never by a cell.
     fn text(&mut self, name: &str, value: Option<&str>) {
         let mut program = String::from("(define ");
         write_symbol(name, &mut program);
@@ -195,11 +196,12 @@ impl ChezEngine {
         }
         program.push(')');
         self.define(&program);
-        self.publish(name);
     }
 
-    /// Copy the kernel's binding of `name` into the cells' environment: the
-    /// session's primitives and values are bound for a cell.
+    /// Copy the kernel's binding of `name` into the cells' environment,
+    /// unless it is reserved (`prelude/core.ss` `%publish!`): a primitive is
+    /// bound for a cell only under a name without `%` (a debug build's test
+    /// seam).
     fn publish(&mut self, name: &str) {
         self.publish_all([name]);
     }
@@ -289,9 +291,9 @@ impl ChezEngine {
     /// binding is replaced in place by the function behind its check, so
     /// every caller, the kernel's own included, reaches the check. What the
     /// kernel's own source defines is then copied into the cells'
-    /// environment (its `%` helpers included): a cell that rebinds one
-    /// rebinds its own copy, and the kernel's functions keep calling the
-    /// kernel's. The names the source defines.
+    /// environment, its reserved `%` helpers left out (`%publish!`): a cell
+    /// that rebinds a function rebinds its own copy, and the kernel's
+    /// functions keep calling the kernel's. The names the source defines.
     fn load_in(&mut self, source: &str, place: Place) -> Result<Vec<String>, String> {
         if let Some(failed) = self.failed.take() {
             return Err(failed);
@@ -554,11 +556,19 @@ impl KernelEngine for ChezEngine {
 #[cfg(test)]
 pub(super) fn cell_environment_names() -> anyhow::Result<std::collections::BTreeSet<String>> {
     let activation = Activation::enter()?;
-    let mut engine = ChezEngine::new(&activation)?;
+    environment_names(&mut ChezEngine::new(&activation)?, &activation)
+}
+
+/// Every name bound in `engine`'s cells' environment, as Chez writes it.
+#[cfg(test)]
+fn environment_names(
+    engine: &mut ChezEngine,
+    activation: &Activation,
+) -> anyhow::Result<std::collections::BTreeSet<String>> {
     let program = "(%chez-string->utf8 (call-with-string-output-port (lambda (port) \
                    (%chez-for-each (lambda (name) (%chez-write name port) (%chez-newline port)) \
                    (environment-symbols %cell-environment)))))";
-    match engine.session.run_raw(&activation, program) {
+    match engine.session.run_raw(activation, program) {
         CellOutcome::Value(written) => Ok(written_bytes(&written)
             .ok_or_else(|| anyhow!("not a bytevector: {written}"))?
             .lines()
@@ -722,6 +732,14 @@ impl ChezKernel {
         &self,
         job: impl FnOnce(&mut dyn KernelEngine) -> R + Send + 'static,
     ) -> Result<R, String> {
+        self.run_engine(move |engine| job(engine))
+    }
+
+    /// [`Self::run`] with the session's Chez engine itself.
+    fn run_engine<R: Send + 'static>(
+        &self,
+        job: impl FnOnce(&mut ChezEngine) -> R + Send + 'static,
+    ) -> Result<R, String> {
         let (answer, answered) = mpsc::sync_channel(1);
         let (names, busy) = (Arc::clone(&self.defined), Arc::clone(&self.busy));
         self.jobs
@@ -742,6 +760,24 @@ impl ChezKernel {
             Ok(Err(panic)) => std::panic::resume_unwind(panic),
             Err(_) => Err("the Chez kernel's thread ended while it ran the cell".to_string()),
         }
+    }
+
+    /// Every name bound in the session's cells' environment, as
+    /// [`cell_environment_names`] lists a fresh engine's: what a cell of
+    /// this session can reach, its kernel's functions and skills included.
+    ///
+    /// # Errors
+    ///
+    /// The session's thread has ended, or the names could not be read.
+    #[cfg(test)]
+    pub(super) fn cell_environment_names(
+        &self,
+    ) -> anyhow::Result<std::collections::BTreeSet<String>> {
+        self.run_engine(|engine| {
+            let activation = Activation::enter()?;
+            environment_names(engine, &activation)
+        })
+        .map_err(|error| anyhow!(error))?
     }
 
     /// The names the session's cells have defined, sorted; `None` while a
@@ -807,7 +843,7 @@ pub(in crate::kernel::scheme) fn spares() -> usize {
 ///
 /// Chez could not build the sandbox, a step failed, or the build panicked:
 /// the session that would have taken the engine builds its own.
-fn build_spare() -> anyhow::Result<ChezEngine> {
+pub(super) fn build_spare() -> anyhow::Result<ChezEngine> {
     std::panic::catch_unwind(|| {
         let activation = Activation::enter()?;
         let mut engine = ChezEngine::new(&activation)?;

@@ -145,7 +145,7 @@ def restart(client, provider, phase, active, agent, binary, process, observation
     # daemon's environment): a native call no interrupt reaches, which writes
     # its marker once it is inside and returns when the marker is gone.
     marker = agent.parent / ('wedged-' + phase)
-    provider.phase, provider.code = phase, '(%%test-block %s)' % json.dumps(str(marker))
+    provider.phase, provider.code = phase, '(test-block %s)' % json.dumps(str(marker))
     client.follow(active)
     since = len(client.events)
     client.call('prompt', activeSessionId=active, message='Wedge ' + phase)

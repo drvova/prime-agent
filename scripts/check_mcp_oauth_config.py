@@ -27,7 +27,10 @@ DEFAULT = {'type': 'http', 'url': 'https://fixture.invalid/default', 'oauth': Tr
 BEFORE = {'type': 'http', 'url': 'https://fixture.invalid/mcp', 'oauth': True,
           'clientId': 'fixture-client-before', 'callbackPort': 3118}
 AFTER = {**BEFORE, 'clientId': 'fixture-client-after', 'callbackPort': 4118}
-CELL = """(define (oauth-config name) (%host-request "mcp.config" (list (cons 'server name))))
+# The kernel's own `mcp.config` request reaches no cell: a debug build's
+# session opens it to its cells as `test-host-request` with this variable set.
+SEAM = {'PRIME_AGENT_TEST_HOST_REQUEST_SEAM': '1'}
+CELL = """(define (oauth-config name) (test-host-request "mcp.config" (list (cons 'server name))))
 (displayln (string-append "MCP_OAUTH_CONFIG_RESULT="
                           (value->jsexpr-string (list (cons 'fixture-oauth (oauth-config "fixture-oauth"))
                                                       (cons 'fixture-default (oauth-config "fixture-default"))))))"""
@@ -97,6 +100,7 @@ def validate(observed):
 def observe(binary, root, observed):
     env = env_for(root)
     env[TAG] = str(root)
+    env.update(SEAM)
     provider = Provider()
     thread = threading.Thread(target=provider.serve_forever, daemon=True)
     thread.start()

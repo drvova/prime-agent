@@ -19,7 +19,7 @@
 //!   client that opens the revived session is answered with it.
 //!
 //! The crashes use the debug-only seams: the faux script's `panicOn` and the
-//! kernel's `(%test-block marker)`.
+//! kernel's `(test-block marker)`.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -116,7 +116,7 @@ pub(super) fn await_file(path: &Path) {
 /// `marker` once it is inside, and returns once the marker is gone.
 pub(super) fn wedged_cell(marker: &Path) -> String {
     format!(
-        "(%test-block {})",
+        "(test-block {})",
         serde_json::to_string(&marker.to_string_lossy()).expect("a Scheme string literal")
     )
 }

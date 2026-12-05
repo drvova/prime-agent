@@ -12,8 +12,9 @@
 ;; environment, the kernel's. A cell runs in another, the cells' environment (`%open-cells!`
 ;; below): a copy of the names `names.ss` opens to cells, made once the prelude and the kernel's
 ;; plumbing (kernel.ss) have loaded; the session's primitives and the kernel's functions are
-;; copied in as they are defined (kernel.rs). The prelude's and kernel.ss's reserved names are
-;; not copied, so a cell can neither name nor rebind one. A binding the cell
+;; copied in as they are defined (kernel.rs). No reserved `%` name is copied (the prelude's,
+;; kernel.ss's, the session's primitives and values, the kernel's sources' helpers: `%publish!`),
+;; so a cell can neither name nor rebind one. A binding the cell
 ;; changes there (`define`, `set!`) is the copy's: the procedures and macros defined here were
 ;; compiled against the kernel's environment and keep reading its bindings, so nothing a cell
 ;; defines changes how the prelude, the kernel's functions or their call checks behave. (Chez
@@ -247,8 +248,15 @@
       (set! %last-contracts contracts)
       (let ([free (%first-free references defines macros)])
         (when free (%raise-free-identifier free)))
-      (for-each (lambda (name) (hashtable-set! %session-macros name #t)) macros)
-      (for-each (lambda (name) (hashtable-set! %session-defined name #t)) defines)
+      ;; A reserved name the kernel's own sources define is the kernel's, never a cell's to
+      ;; reference (`%publish!` keeps it out of the cells' environment).
+      (let ([record (lambda (table)
+                      (lambda (name)
+                        (unless (and (%reserved-name? name)
+                                     (not (eq? (interaction-environment) %cell-environment)))
+                          (hashtable-set! table name #t))))])
+        (for-each (record %session-macros) macros)
+        (for-each (record %session-defined) defines))
       (let loop ([forms forms] [last '()])
         (if (null? forms)
             (if (null? last)
@@ -324,13 +332,21 @@
        (set! %cell-environment
          (copy-environment (interaction-environment) #t (cons %primitive-form kept)))])))
 
+;; Whether `name` is reserved: it starts with `%`, as every name the kernel keeps for itself
+;; does (the prelude's, kernel.ss's, the session's primitives and values, and the helpers the
+;; kernel's own sources define).
+(define (%reserved-name? name)
+  (let ([text (%chez-symbol->string name)])
+    (and (fx> (string-length text) 0) (char=? (%chez-string-ref text 0) #\%))))
+
 ;; Copies the kernel's own definitions `names` (its functions, loaded after the cells'
 ;; environment was made) into the cells' environment: its values (a record type's name, syntax, stays
-;; the kernel's).
+;; the kernel's), and never a reserved name. The kernel's functions were compiled in the kernel's
+;; environment and keep reaching the helpers they name there.
 (define (%publish! names)
   (%chez-for-each
     (lambda (name)
-      (when (eq? (%binding-kind name) 'value)
+      (when (and (not (%reserved-name? name)) (eq? (%binding-kind name) 'value))
         (define-top-level-value name (top-level-value name) %cell-environment)))
     names))
 

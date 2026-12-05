@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
-"""Check the real kernel mcp.config before and after a live settings reload.
+"""Check the real kernel's MCP configuration before and after a live settings reload.
 
 The owned daemon executes cells through an offline provider. The public reload
 command refreshes settings between probes. The kernel (and its already registered
-host handler) must stay alive. Exact config objects are checked without filtering.
+host handler) must stay alive. Each probe lists every fixture server's tools with
+the public `mcp-list`, which resolves the server's configuration through that
+handler: a declared server answers with the tool its configuration names, an
+undeclared one with the kernel's "not declared" refusal.
 """
 import argparse
 import http.server
@@ -22,16 +25,38 @@ from check_restore_notice import texts
 MARKER = 'LIVE_MCP_PARITY_RESULT='
 CELL = """(define probes-so-far (guard (e [#t 0]) (eval 'kept-probe-count)))
 (eval (list 'define 'kept-probe-count (+ 1 probes-so-far)))
-(define (live-mcp-config name)
-  (%host-request "mcp.config" (list (cons 'server name))))
+(define (live-mcp-tools name)
+  (guard (e [(message-condition? e) (condition-message e)])
+    (map (lambda (tool) (cdr (assq 'name tool))) (mcp-list name))))
 (displayln (string-append "LIVE_MCP_PARITY_RESULT="
                           (value->jsexpr-string
                             (list (cons 'probe (+ 1 probes-so-far))
-                                  (cons 'configs
-                                        (list (cons 'fixture-before (live-mcp-config "fixture-before"))
-                                              (cons 'fixture-after (live-mcp-config "fixture-after"))))))))"""
-BEFORE = {'type': 'stdio', 'command': 'python3', 'args': ['-c', 'print("before")']}
-AFTER = {'type': 'stdio', 'command': 'python3', 'args': ['-c', 'print("after")']}
+                                  (cons 'tools
+                                        (list (cons 'fixture-before (live-mcp-tools "fixture-before"))
+                                              (cons 'fixture-after (live-mcp-tools "fixture-after"))))))))"""
+# A stdio MCP server whose one tool is named by its argument: the tool a probe
+# lists says which configuration the kernel resolved.
+SERVER = '''import json, sys
+for line in sys.stdin:
+    message = json.loads(line) if line.strip() else None
+    if not message or message.get('id') is None:
+        continue
+    method = message.get('method')
+    if method == 'initialize':
+        result = {'protocolVersion': (message.get('params') or {}).get('protocolVersion') or '2024-11-05',
+                  'capabilities': {'tools': {'listChanged': False}},
+                  'serverInfo': {'name': 'live-mcp-fixture', 'version': '1.0.0'}}
+    elif method == 'tools/list':
+        result = {'tools': [{'name': sys.argv[1], 'description': 'fixture',
+                             'inputSchema': {'type': 'object', 'properties': {}}}]}
+    else:
+        result = {}
+    sys.stdout.write(json.dumps({'jsonrpc': '2.0', 'id': message['id'], 'result': result}) + '\\n')
+    sys.stdout.flush()
+'''
+BEFORE = {'type': 'stdio', 'command': 'python3', 'args': ['-c', SERVER, 'before_tool']}
+AFTER = {'type': 'stdio', 'command': 'python3', 'args': ['-c', SERVER, 'after_tool']}
+NOT_DECLARED = 'is not declared in the user\'s settings'
 
 
 def latest_probe(requests):
@@ -114,14 +139,17 @@ def stop(process):
         process.wait(timeout=5)
 
 
-def configs(probe):
-    # A server with no config is the empty alist, which JSON writes as [].
-    return {name: config or {} for name, config in probe['configs'].items()}
+def resolved(probe):
+    # A declared server lists its tool names; an undeclared one is refused.
+    return {name: tools if isinstance(tools, list) else NOT_DECLARED in tools and 'undeclared'
+            for name, tools in probe['tools'].items()}
 
 
 def validate_observation(observation):
-    assert configs(observation['before']) == {'fixture-before': BEFORE, 'fixture-after': {}}, observation['before']
-    assert configs(observation['after']) == {'fixture-before': {}, 'fixture-after': AFTER}, observation['after']
+    assert resolved(observation['before']) == {'fixture-before': ['before_tool'],
+                                                'fixture-after': 'undeclared'}, observation['before']
+    assert resolved(observation['after']) == {'fixture-before': 'undeclared',
+                                               'fixture-after': ['after_tool']}, observation['after']
     # A definition made by the first cell is still there for the second.
     observation['kernel_kept'] = (observation['before']['probe'], observation['after']['probe']) == (1, 2)
     assert observation['kernel_kept'], 'reload replaced the kernel; stale-handler regression was not exercised'

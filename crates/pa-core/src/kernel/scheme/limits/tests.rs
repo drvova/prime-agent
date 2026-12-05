@@ -47,7 +47,7 @@ async fn a_runaway_cell_fails_alone_and_another_session_keeps_working() {
         "echo",
         host_handler(|payload: HostRequestPayload| async move { Ok(payload.data) }),
     );
-    let runaway = SchemeKernelProvisioner::new(handlers, "/");
+    let runaway = SchemeKernelProvisioner::with_host_request_seam(handlers, "/");
     let other = SchemeKernelProvisioner::new(HostRequestHandlers::new(), "/");
     cell(
         &runaway,
@@ -91,14 +91,13 @@ async fn a_runaway_cell_fails_alone_and_another_session_keeps_working() {
             too_deep_data.clone(),
         ),
         (
-            "(%host-request \"echo\" deep)".to_string(),
+            "(test-host-request \"echo\" deep)".to_string(),
             too_deep_data.clone(),
         ),
         (
-            "(%native \"fs-read\" deep)".to_string(),
+            "(fs-read deep)".to_string(),
             Err("Exception in fs-read: the options are no".to_string()),
         ),
-        ("(%cell \"todo\" deep)".to_string(), too_deep_data.clone()),
         (
             "(string->jsexpr (string-append (make-string 100000 #\\[) (make-string 100000 #\\])))"
                 .to_string(),
@@ -171,7 +170,7 @@ async fn an_oversized_count_or_a_number_json_cannot_take_is_its_cells_error() {
         "echo",
         host_handler(|payload: HostRequestPayload| async move { Ok(payload.data) }),
     );
-    let provisioner = SchemeKernelProvisioner::new(handlers, "/");
+    let provisioner = SchemeKernelProvisioner::with_host_request_seam(handlers, "/");
     let too_many = Err("the count is over 16777216, the most ele".to_string());
     let negative = Err("the count is negative: a builtin that bu".to_string());
     let not_finite = Err("the value holds a number that is not fin".to_string());
@@ -186,10 +185,14 @@ async fn an_oversized_count_or_a_number_json_cannot_take_is_its_cells_error() {
         ("(vector-length (make-vector 20000000 0))", too_many.clone()),
         ("(value->jsexpr-string (/ 0. 0.))", not_finite.clone()),
         (
-            "(%host-request \"echo\" (list (cons 'a (list 1 (/ 1. 0.)))))",
+            "(test-host-request \"echo\" (list (cons 'a (list 1 (/ 1. 0.)))))",
             not_finite.clone(),
         ),
-        ("(%cell \"todo\" (- (/ 1. 0.)))", not_finite.clone()),
+        // A primitive's argument: the native reports the gate's refusal.
+        (
+            "(fs-read \"a.txt\" start: (- (/ 1. 0.)))",
+            Err("Exception in fs-read: the options are no".to_string()),
+        ),
         // A call spread over the most elements a builtin builds in one
         // call fits the cell's stack.
         (

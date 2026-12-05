@@ -21,8 +21,9 @@
 )]
 
 //! Verifier: the turn-boundary host-request contract (`model.info`, `compact.*`, `refine.*`) over a
-//! REAL kernel: one turn's `eval` cell calls `(%host-request ...)` directly; the raw
-//! handler responses are asserted, then the scheduled refinement reaches the boundary seam.
+//! REAL kernel: one turn's `eval` cell calls the kernel functions that send them
+//! (`session-info "model"`, `compact`, `refine`); the handler responses they return are
+//! asserted, then the scheduled refinement reaches the boundary seam.
 #![cfg(unix)]
 
 use std::path::Path;
@@ -51,18 +52,17 @@ fn whole_numbers(value: Value) -> Value {
     }
 }
 
-/// The kernel cell: the raw host requests the `refine`/`compact` skill modules
-/// issue, recorded on disk for the verifier (and printed so the tool result
+/// The kernel cell: the host requests the kernel's `session-info`, `compact` and
+/// `refine` send, their answers recorded on disk for the verifier (and printed so the tool result
 /// carries the same proof into the session transcript).
 fn harness_cell(receipt_path: &Path) -> String {
     format!(
-        "(define model-info (%host-request \"model.info\" '()))
-         (define compact-status (%host-request \"compact.status\" '()))
-         (define refine-before (%host-request \"refine.status\" '()))
-         (define refine-run (%host-request \"refine.run\"
-                                          '((instructions . \"persist the kernel round-trip contract observation\") (global . #t))))
-         (define refine-after (%host-request \"refine.status\" '()))
-         (define compact-run (%host-request \"compact.run\" '((instructions . \"keep the observation\"))))
+        "(define model-info (session-info \"model\"))
+         (define compact-status (compact status: #t))
+         (define refine-before (refine status: #t))
+         (define refine-run (refine \"persist the kernel round-trip contract observation\" global: #t))
+         (define refine-after (refine status: #t))
+         (define compact-run (compact \"keep the observation\"))
          (define written
            (fs-write {receipt_path:?}
                      (value->jsexpr-string

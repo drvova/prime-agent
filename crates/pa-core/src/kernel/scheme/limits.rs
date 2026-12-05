@@ -150,7 +150,7 @@ pub(super) fn source_refusal(source: &str) -> Option<String> {
 }
 
 /// Set to `1` in a session's environment, a debug build's kernel gets
-/// `(%test-block marker)`: one native call that nothing interrupts. It
+/// `(test-block marker)`: one native call that nothing interrupts. It
 /// writes the file `marker` once it is inside the call and returns when the
 /// file is gone, so a test that has seen the marker knows the cell is past
 /// every interrupt, and the call lasts until the test lets it go (or its
@@ -159,6 +159,11 @@ pub(super) fn source_refusal(source: &str) -> Option<String> {
 /// more. Release builds do not have it.
 #[cfg(debug_assertions)]
 pub(super) const BLOCKING_SEAM_ENV: &str = "PRIME_AGENT_TEST_BLOCKING_CELL_SEAM";
+
+/// Debug builds only: a session whose launch environment sets this to `1`
+/// gives its cells `(test-host-request type payload)`.
+#[cfg(debug_assertions)]
+pub(super) const HOST_REQUEST_SEAM_ENV: &str = "PRIME_AGENT_TEST_HOST_REQUEST_SEAM";
 
 #[cfg(test)]
 mod tests;

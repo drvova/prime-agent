@@ -25,10 +25,6 @@ const PANIC_PROMPT: &str = "panic now";
 /// The prompt whose model calls wait at the builder's [`Hold`].
 const HOLD_PROMPT: &str = "hold on";
 
-/// A host request every bed's sessions answer that the trust table does not
-/// list.
-const UNLISTED_REQUEST: &str = "bed.unlisted";
-
 /// Where a model call of a turn holding [`HOLD_PROMPT`] waits: it says it
 /// has started, then waits for one permit, which it gives back.
 struct Hold {
@@ -93,17 +89,7 @@ impl SessionBuilder for FauxBuilder {
                     &sessions,
                     &pa_core::session::manager::get_session_file_path(&sessions, id),
                 )),
-                extra_host_handlers: Some({
-                    // The runtime's, then a request the trust table does not list.
-                    let mut handlers = seams.host_handlers;
-                    handlers.register(
-                        UNLISTED_REQUEST,
-                        pa_core::kernel::shared::host_handler(|_payload| async {
-                            Ok(json!("answered"))
-                        }),
-                    );
-                    handlers
-                }),
+                extra_host_handlers: Some(seams.host_handlers),
                 conversation_log_path: None,
                 additional_skill_paths: Vec::new(),
                 additional_prompt_paths: Vec::new(),
@@ -1040,32 +1026,6 @@ async fn an_untrusted_tasks_reads_stay_under_the_sessions_directory() {
             answers[1].contains("the outside secret"),
         ),
         (2, true, true, false),
-        "{answers:?}"
-    );
-    bed.runtime.shutdown().await;
-}
-
-/// A host request the trust table does not list is refused to an untrusted
-/// task, though the session answers it.
-#[tokio::test]
-async fn an_unlisted_host_request_is_refused_to_an_untrusted_task() {
-    let mut bed = bed(json!([
-        eval_cell(&format!("(%host-request {UNLISTED_REQUEST:?} '())")),
-        { "text": "refused" },
-    ]))
-    .await;
-    bed.input_with("ask it", None, Trust::Untrusted).await;
-    let (stream, _) = bed.until_done().await;
-    let answers = cell_answers(&stream);
-    assert_eq!(
-        (
-            answers.len(),
-            answers[0].contains(&format!(
-                "refused for an untrusted turn: {UNLISTED_REQUEST}"
-            )),
-            answers[0].contains("answered"),
-        ),
-        (1, true, false),
         "{answers:?}"
     );
     bed.runtime.shutdown().await;
