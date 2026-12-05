@@ -52,6 +52,9 @@ const PARALLEL: usize = 4;
 const STEP_BUDGET: u64 = 20_000_000;
 /// Each cell's wall-clock limit, for one that waits rather than computes.
 const CELL_LIMIT_MS: u64 = 1_500;
+/// A fixed cell's wall-clock limit: far past what any probe takes on a busy
+/// machine, and short of [`HANG`].
+const FIXED_CELL_LIMIT_MS: u64 = 30_000;
 /// A cell that has not answered by now hangs: past the cell's limit and the
 /// grace after which a cell that does not leave the engine is reported.
 const HANG: Duration = Duration::from_secs(40);
@@ -924,10 +927,25 @@ fn extraordinary(result: &ExecuteResult, named: &str, cancelled: bool) -> Option
     })
 }
 
-fn options(signal: Option<AbortSignal>) -> KernelExecuteOptions<'static> {
+/// What a cell the fuzzer runs is.
+enum Cell {
+    /// A generated program: it may wait, so it runs under the wall-clock
+    /// limit, and the case may cancel it.
+    Program(Option<AbortSignal>),
+    /// A fixed cell (a probe, the kernel's locals) that always ends: the
+    /// program's limit would make its answer depend on how busy the machine
+    /// is, and [`HANG`] still catches a wedged kernel.
+    Fixed,
+}
+
+fn options(cell: Cell) -> KernelExecuteOptions<'static> {
+    let (signal, timeout_ms) = match cell {
+        Cell::Program(signal) => (signal, Some(CELL_LIMIT_MS)),
+        Cell::Fixed => (None, Some(FIXED_CELL_LIMIT_MS)),
+    };
     KernelExecuteOptions {
         signal,
-        timeout_ms: Some(CELL_LIMIT_MS),
+        timeout_ms,
         on_stream: None,
         on_late_sent_agent_message: None,
         tool_call_id: None,
@@ -935,12 +953,8 @@ fn options(signal: Option<AbortSignal>) -> KernelExecuteOptions<'static> {
 }
 
 /// Runs `code`, failing on a hang or a failure outside the cell.
-async fn run(
-    kernel: &dyn KernelExecutor,
-    code: &str,
-    signal: Option<AbortSignal>,
-) -> Result<ExecuteResult, String> {
-    match tokio::time::timeout(HANG, kernel.execute(code, options(signal))).await {
+async fn run(kernel: &dyn KernelExecutor, code: &str, cell: Cell) -> Result<ExecuteResult, String> {
+    match tokio::time::timeout(HANG, kernel.execute(code, options(cell))).await {
         Ok(Ok(result)) => Ok(result),
         Ok(Err(error)) => Err(format!("the cell failed outside itself: {error:#}")),
         Err(_) => Err(format!("no answer within {} s", HANG.as_secs())),
@@ -973,10 +987,10 @@ async fn fuzz_kernel(seed: u64, cases: std::ops::Range<u64>) -> Result<(), Strin
         .iter()
         .map(|(name, value)| format!("(define {name} {value})"))
         .collect();
-    run(kernel.as_ref(), &locals.join(" "), None).await?;
+    run(kernel.as_ref(), &locals.join(" "), Cell::Fixed).await?;
     let mut baseline = Vec::with_capacity(probes.len());
     for probe in &probes {
-        baseline.push(answer(&run(kernel.as_ref(), probe, None).await?));
+        baseline.push(answer(&run(kernel.as_ref(), probe, Cell::Fixed).await?));
     }
     // The first two answer; every other probe is refused on a new kernel.
     if let Some(answered) = probes
@@ -1030,7 +1044,7 @@ async fn fuzz_kernel(seed: u64, cases: std::ops::Range<u64>) -> Result<(), Strin
                 Instant::now()
             })
         });
-        let result = run(kernel.as_ref(), &program, signal)
+        let result = run(kernel.as_ref(), &program, Cell::Program(signal))
             .await
             .map_err(&failed)?;
         let ended = Instant::now();
@@ -1059,7 +1073,11 @@ async fn fuzz_kernel(seed: u64, cases: std::ops::Range<u64>) -> Result<(), Strin
             )));
         }
         for (probe, expected) in probes.iter().zip(&baseline) {
-            let now = answer(&run(kernel.as_ref(), probe, None).await.map_err(&failed)?);
+            let now = answer(
+                &run(kernel.as_ref(), probe, Cell::Fixed)
+                    .await
+                    .map_err(&failed)?,
+            );
             if now != *expected {
                 return Err(failed(format!(
                     "the probe {probe} answered {now:?}, and {expected:?} when the kernel was new"
