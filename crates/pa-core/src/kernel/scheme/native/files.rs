@@ -23,7 +23,7 @@
 //!   hash of `'path`, `'why` (`"test"`, `"import"`, `"caller"`) and `'handle`
 //!   (the whole file, for `output-read`), named in the last line of `'text`.
 //! - `(fs-symbol name max-references:)` returns where one identifier is defined and
-//!   used: `'name`, `'definitions` and `'references` (each a hash of `'path`,
+//!   used: `'name`, `'definitions` and `'references` (each an alist of `'path`,
 //!   `'line`, `'text`; a definition also `'kind` and `'handle`, its source for
 //!   `output-read`), `'truncated`, `'partial` (the index is still building),
 //!   `'text`. Option: `max-references:` (default 50).

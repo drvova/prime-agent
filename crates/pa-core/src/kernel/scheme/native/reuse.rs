@@ -52,7 +52,7 @@ pub(in crate::kernel::scheme) fn watch_skill_files(
 }
 
 /// Define `%reuse-report`: the rows of [`crate::reuse::report`] for this
-/// session's skills and the global harness store, as Scheme hashes.
+/// session's skills and the global harness store, as Scheme alists.
 pub(super) fn register(
     engine: &mut dyn crate::kernel::scheme::engine::KernelEngine,
     session: &crate::kernel::scheme::SessionEnvironment,

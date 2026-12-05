@@ -19,7 +19,7 @@ command); these kernel functions are the interface to it:
 
 ## API
 
-- `(refine status: #t)` — the current refine state as a hash: `pending`
+- `(refine status: #t)` — the current refine state as an alist: `pending`
   (whether a requested refine is already queued for this turn) and `in_flight`
   (whether a refine is currently planning or applying).
 - `(refine [instructions] global:)` — schedule refinement. Returns

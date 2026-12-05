@@ -23,7 +23,7 @@
 ;;   cell prints. remove: #t beside subscribe: ends the subscription instead.
 ;; - "templates": the server's resource templates.
 ;; - "prompts": the server's prompts; with name: one prompt rendered with
-;;   arguments: (a hash of strings; none by default): {description, messages}.
+;;   arguments: (a hash or alist of strings; none by default): {description, messages}.
 ;; - "connections": without `server`, the user's current connections, whose
 ;;   `connectionId` is the server name the other kinds take. With `server` (a
 ;;   name or a list of names), open and list each, bounded by timeout-ms:

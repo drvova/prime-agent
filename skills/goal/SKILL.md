@@ -20,8 +20,8 @@ interface to it:
 
 ## API
 
-- `(goal)` — the current goal as a hash: `goal` (unset when no goal is
-  set), `remaining_tokens`, and `completion_budget_report`. The `goal` hash
+- `(goal)` — the current goal as an alist: `goal` (`null` when no goal is
+  set), `remaining_tokens`, and `completion_budget_report`. The `goal` alist
   carries `objective`, `status`, `token_budget`, `tokens_used`,
   `time_used_seconds`, and timestamps.
 - `(goal objective token-budget: check: verify: max-cost-usd:)` —

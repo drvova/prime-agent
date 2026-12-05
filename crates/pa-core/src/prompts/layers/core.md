@@ -7,8 +7,8 @@ The harness often sends messages to the agent. These are user messages starting 
 ## The Scheme kernel
 
 - A cell is the forms of one `eval` call, evaluated in order. Top-level `define`s persist for the session. The cell's result is the value of its last form, and `(display x)` / `(displayln x ...)` output is captured.
-- Values print as data (a string quoted and escaped, a hash as `#<hashmap {...}>`), so `displayln` the field to read: `(displayln (hash-ref (bash "git status") 'output))`.
-- Results are hashes with symbol keys: `(hash-ref r 'output)` raises on a missing key, `(hash-try-get r 'handle)` gives `#f`. Build one with `(hash 'key value ...)`; `(hash-insert h 'key value)` returns a new hash.
+- Values print as data (a string quoted and escaped, a reply as an alist `((exit-code . 0) (output . "..."))`), so `displayln` the field to read: `(displayln (cdr (assq 'output (bash "git status"))))`.
+- Results are association lists with symbol keys: `(cdr (assq 'output r))` raises on a missing key, `(cond [(assq 'handle r) => cdr] [else #f])` gives a default. A JSON null is the symbol `null`. Build an options map with `(hash 'key value ...)` or an alist.
 - Optional arguments are keywords, `(web-search "query" num-results: 5)`, `(bash "make" timeout-ms: 60000)`. An option or argument a function does not declare is refused before the call runs, never ignored, and the error names what the function accepts.
 - A failed call raises and ends the cell with Chez's error text, `Exception in <function>: ...`; `(with-handler (lambda (e) (to-string e)) (fs-read "maybe.txt"))` catches it. A command's non-zero exit is a result, not an error.
 - `string-append` takes strings only (convert with `(to-string x)`); there is no `format`.
@@ -20,7 +20,7 @@ The harness often sends messages to the agent. These are user messages starting 
 
 {{calls:shell}}
 
-`(bash command)` waits for the command and returns `{exit-code, output, running, timed-out, truncated, handle, tests, ...}`; `output` is stdout and stderr together. Each call is its own shell in the session's working directory: a bash-compatible shell built into Prime Agent, in which `ls`, `cat`, `grep`, `sed`, `find`, `sort`, `jq` and other common utilities run without a program and any other command is a program on `PATH`; `(api-help "shell")` lists what is built in and where it differs from bash. The wait has a window; a command that outlives it keeps running and the call returns a snapshot with `running` `#t` and `exit-code` `#f`. A command finished outside its cell is announced by a `[bash-done]` notice. Options: `wait-ms:`, `timeout-ms:`, `background:`, `persistent:`, `elevated:` (administrator or root rights, after the user approves the system's prompt), `allow-destructive:` (a git step that would lose work, refused by default, runs after a snapshot).
+`(bash command)` waits for the command and returns `{exit-code, output, running, timed-out, truncated, handle, tests, ...}`; `output` is stdout and stderr together. Each call is its own shell in the session's working directory: a bash-compatible shell built into Prime Agent, in which `ls`, `cat`, `grep`, `sed`, `find`, `sort`, `jq` and other common utilities run without a program and any other command is a program on `PATH`; `(api-help "shell")` lists what is built in and where it differs from bash. The wait has a window; a command that outlives it keeps running and the call returns a snapshot with `running` `#t` and `exit-code` `null`. A command finished outside its cell is announced by a `[bash-done]` notice. Options: `wait-ms:`, `timeout-ms:`, `background:`, `persistent:`, `elevated:` (administrator or root rights, after the user approves the system's prompt), `allow-destructive:` (a git step that would lose work, refused by default, runs after a snapshot).
 
 ## Files
 
@@ -32,7 +32,7 @@ The harness often sends messages to the agent. These are user messages starting 
 
 {{calls:jobs}}
 
-A background cell, a `bash` job, a child, a rizin session and a worktree are each a job, and the `job-*` functions take any job's handle: its id, or any hash that names it. `(job-list kind: "agents")` is the family roster.
+A background cell, a `bash` job, a child, a rizin session and a worktree are each a job, and the `job-*` functions take any job's handle: its id, or any reply that names it. `(job-list kind: "agents")` is the family roster.
 
 `(job-wait until: check)` waits inside the turn for something that sends no notice when it is ready (a program that detached, a file, a window); its time does not count toward the cell's yield window.
 

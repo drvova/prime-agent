@@ -6,22 +6,22 @@
 //! deprecation notice (`%tool-options`).
 //!
 //! - `(bash command timeout-ms: ...)` runs a shell command in the session's working
-//!   directory and returns a hash: `'exit-code`, `'output` (stdout and stderr
+//!   directory and returns an alist: `'exit-code`, `'output` (stdout and stderr
 //!   together, in the order written), `'truncated`, `'timed-out`,
 //!   `'duration-ms`, and more. A failing command is a result, not an error.
 //!   Background jobs, wait windows, and the `bash-*` job functions are
 //!   described in `native/bash.rs`.
 //! - `(fs-read path start: end:)` returns a file's lines under edit anchors:
-//!   `'path`, `'start`, `'end`, `'total-lines`, `'lines` (each a hash of
+//!   `'path`, `'start`, `'end`, `'total-lines`, `'lines` (each an alist of
 //!   `'line`, `'anchor`, `'text`), `'truncated`, `'line-ends`, `'encoding`,
 //!   `'final-newline`, `'text`. Options: `start:`, `end:` (1-based, inclusive).
-//! - `(fs-grep pattern path: ...)` returns `'matches` (each a hash of `'path`,
+//! - `(fs-grep pattern path: ...)` returns `'matches` (each an alist of `'path`,
 //!   `'line`, `'column`, `'text`, `'extra-lines`, `'before`, `'after`),
 //!   `'files-searched`, `'files-matched`, `'truncated`, `'unreadable`, `'text`.
 //!   Options: `path:`, `glob:`, `type:`, `case:`, `literal:`, `word:`,
 //!   `multiline:`, `context:`, `before:`, `after:`, `hidden:`,
 //!   `gitignore:`, `max-results:`, `max-per-file:`, `max-columns:`.
-//! - `(fs-find path: ...)` returns `'entries` (each a hash of `'path`,
+//! - `(fs-find path: ...)` returns `'entries` (each an alist of `'path`,
 //!   `'kind`, and for files `'size`), `'truncated`, `'text`. Options:
 //!   `path:`, `hidden:`, `gitignore:`, `max-results:`, and either
 //!   `glob:` (a path glob) or `name:`, `kind:`, `ignore-case:`,

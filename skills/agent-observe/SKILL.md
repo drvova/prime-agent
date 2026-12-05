@@ -20,9 +20,12 @@ Call them from the kernel:
 
 ```scheme
 (define children (job-list kind: "agents" children: #t))
-(define live (filter (lambda (child) (hash-try-get child 'active_session_id)) children))
+(define live
+  (filter (lambda (child)
+            (let ([id (assq 'active_session_id child)]) (and id (string? (cdr id)))))
+          children))
 (unless (null? live)
-  (let ([name (hash-ref (car live) 'session_name)])
+  (let ([name (cdr (assq 'session_name (car live)))])
     (displayln (job-list name kind: "agents"))
     (displayln (job-list name kind: "agents" recent: #t limit: 6))
     ;; Deletion is a parent-owned RLM operation, not an observe mutation:

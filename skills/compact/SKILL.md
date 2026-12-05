@@ -18,7 +18,7 @@ functions are the interface to it:
 
 ## API
 
-- `(compact status: #t)` — current context usage as a hash: `tokens`,
+- `(compact status: #t)` — current context usage as an alist: `tokens`,
   `context_window`, and `percent` (unset right after a compaction until the
   next model response), plus `scheduled` (whether a requested compaction is
   already pending).

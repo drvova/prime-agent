@@ -65,8 +65,9 @@ connects mid-task, the connection works on the next call without a reload.
   result never claims to be exhaustive).
 - Prefer narrow catalog searches over paging the whole catalog; don't dump all
   schemas into context.
-- Results are already-parsed data (a hash for structured output, otherwise a
-  string). Keys are the server's own, as symbols (`'inputSchema`).
+- Results are already-parsed data (an alist for a structured object, otherwise
+  a string). Keys are the server's own, as symbols (`'inputSchema`); read one
+  with `(cdr (assq 'inputSchema tool))`.
 
 ## Large or integrity-critical payloads
 
@@ -77,7 +78,7 @@ exact (financial figures, generated rows), keep the payload in code:
 
 ```scheme
 ;; /tmp/updates.json was written by code, never typed by the model.
-(define args (string->jsexpr (hash-ref (bash "cat /tmp/updates.json") 'output)))
+(define args (string->jsexpr (cdr (assq 'output (bash "cat /tmp/updates.json")))))
 (define result (mcp-call "sheets" "update_spreadsheet" args))
 (fs-write "/tmp/updates.result.json" (value->jsexpr-string result))
 (displayln (length (hash-ref args 'requests)))

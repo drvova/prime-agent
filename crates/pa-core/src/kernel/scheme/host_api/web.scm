@@ -44,7 +44,7 @@
 ;; 'main-content, 'filter-images, 'filter-svg, 'clean-html (#t) and 'root,
 ;; 'exclude (CSS selectors) run on the page first.
 ;; With select: (a hash of names to a CSS selector or an XPath expression,
-;; or a list of them), the values those selectors find instead: a hash of
+;; or a list of them), the values those selectors find instead: an alist of
 ;; each name to the list of what its selectors found. `source` may then also
 ;; be HTML text (starting with "<"), read as given; a URL is read as a
 ;; one-page crawl (robots.txt and the user's web.crawl identity apply), and

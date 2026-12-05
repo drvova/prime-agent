@@ -24,13 +24,13 @@ two steps; don't ask them to set environment variables.
 
 ```scheme
 (define found (web-search "latest Prime Agent release"))
-(displayln (hash-ref found 'text))
+(displayln (cdr (assq 'text found)))
 
 ;; Options are keywords: results, recency, one provider, seconds per request.
 (web-search "tokio select cancel safety" num-results: 8 recency: "year")
 
 ;; Read a result as markdown.
-(displayln (hash-ref (web-read (car (hash-ref found 'sources))) 'text))
+(displayln (cdr (assq 'text (web-read (car (cdr (assq 'sources found)))))))
 ```
 
 `text` is the readable numbered list; `sources` holds `{title, url, snippet,
