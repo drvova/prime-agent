@@ -149,11 +149,11 @@ impl Walker {
         match head {
             "define/kw" if !self.definer => {}
             "define" | "define/contract" | "define/kw" => {
-                let mut target = items.get(1);
-                // `(define ((f a) b) ...)`: the name is innermost.
-                while let Some(inner) = target.and_then(list_of) {
-                    target = inner.0.first();
-                }
+                let target = items.get(1);
+                // `(define (f a) ...)`: the name is the signature's head.
+                let target = target
+                    .and_then(list_of)
+                    .map_or(target, |(inner, _)| inner.first());
                 names.extend(target.and_then(name_of).map(str::to_string));
             }
             "define-values" => {
@@ -414,20 +414,18 @@ impl Walker {
             self.codes(&rest[1..]);
             return;
         }
-        // `(define (name . parameters) body ...)`, curried or not: every name
-        // in the signature is a parameter of the body.
-        let mut signature = target;
+        // `(define (name . parameters) body ...)`: every other name in the
+        // signature is a parameter of the body. A signature without a name
+        // at its head (`(define ((f a) b) ...)`) is not read: Chez refuses
+        // the form when it runs.
         let mut parameters: Vec<&Datum> = Vec::new();
-        while let Some((items, tail)) = list_of(signature) {
+        if let Some((items, tail)) = list_of(target) {
+            let Some(name) = items.first().and_then(name_of) else {
+                return;
+            };
+            self.bind(name);
             parameters.extend(items.get(1..).unwrap_or_default());
             parameters.extend(tail);
-            match items.first() {
-                Some(inner) => signature = inner,
-                None => break,
-            }
-        }
-        if let Some(name) = name_of(signature) {
-            self.bind(name);
         }
         self.scoped(|walker| {
             let defaults = walker.parameters(parameters.into_iter());

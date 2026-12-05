@@ -352,13 +352,15 @@ types, a function with a rest parameter (it reads its own rest list), and functi
 for itself.
 
 Chez front end and golden corpus (`kernel::scheme::chez`, `kernel::scheme::golden`): the
-kernel runs on embedded Chez Scheme (`pa-chez`), its only engine, and cells speak Steel's
-dialect. The front end reads a cell with the dialect's reader (`kernel::scheme::reader`, held to
+kernel runs on embedded Chez Scheme (`pa-chez`), its only engine. A name R6RS or Chez also
+defines means what they define; cells keep Steel's reader, printer, error texts and Steel-only
+builtins until the dialect's removal completes. The front end reads a cell with the dialect's reader (`kernel::scheme::reader`, held to
 what Steel's reader read by `reader/steels_reads.jsonl`), writes it back as Chez text (a keyword
 `k:` is the symbol named `k:`, as Steel passed it at run time), and runs it in a sandbox
 exposing the names `chez/whitelist.txt` lists, under the cell protocol of the compatibility
-prelude (`chez/prelude/`: the result is the last non-void value, printed and raised as Steel
-did). The golden corpus (`golden/corpus/`: the sequences, and `expected.jsonl` with the
+prelude (`chez/prelude/`: the result is the values of the last form that gave any besides a
+lone void, printed and raised as Steel did; the free-identifier check and left-to-right
+evaluation are the kernel's own rules). The golden corpus (`golden/corpus/`: the sequences, and `expected.jsonl` with the
 kernel's own recorded results) is replayed on a session kernel built as a session's is, each
 sequence in a fresh directory with every side-effecting call refused, and each cell's result,
 output, error output and error text (printed hashes with their entries sorted) must match its

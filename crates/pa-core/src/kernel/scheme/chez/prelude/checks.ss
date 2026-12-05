@@ -268,3 +268,57 @@
     (if (null? items)
         (reverse acc)
         (let ([value (f (car items))]) (loop (cdr items) (%chez-cons value acc))))))
+
+;; ---------------------------------------------------------------------------------------------
+;; Every whitelisted procedure that allocates by a count, a size hint, an exponent, a shift, or
+;; a length or exponent in text it reads is guarded, in the kernel's environment, which the
+;; cells' environment is copied from: one a cell reaches today is guarded where the prelude
+;; defines it (`make-vector`, `make-string`, `make-bytes`, `expt`, `arithmetic-shift`,
+;; `string->number`, `read`), and the rest are bound here under their own names to their
+;; guarded versions, so opening one to cells needs no new guard:
+;;
+;;   make-list, iota                               the count (`%guard-count`)
+;;   make-eq-hashtable, make-eqv-hashtable,        the size hint (`%guard-count`)
+;;   make-hashtable
+;;   bitwise-arithmetic-shift,                     the result's bits (`%guard-bits`)
+;;   bitwise-arithmetic-shift-left,
+;;   bitwise-arithmetic-shift-right (a negative shift)
+;;
+;; `format`, `printf` and `fprintf` take a field width from their directives (`~Na`), which no
+;; guard here bounds: they stay closed to cells until one does.
+(define %chez-make-list make-list)
+(define %chez-iota iota)
+(define %chez-make-eq-hashtable make-eq-hashtable)
+(define %chez-make-eqv-hashtable make-eqv-hashtable)
+(define %chez-make-hashtable make-hashtable)
+(define %chez-bitwise-arithmetic-shift-left bitwise-arithmetic-shift-left)
+(define %chez-bitwise-arithmetic-shift-right bitwise-arithmetic-shift-right)
+(define %chez-bitwise-arithmetic-shift bitwise-arithmetic-shift)
+
+(define (make-list n . fill) (%guard-count n) (apply %chez-make-list n fill))
+(define (iota n . more) (%guard-count n) (apply %chez-iota n more))
+
+;; The size hint, an optional last argument after `before` others.
+(define (%size-hinted chez before)
+  (lambda arguments
+    (when (> (length arguments) before) (%guard-count (list-ref arguments before)))
+    (apply chez arguments)))
+
+(define make-eq-hashtable (%size-hinted %chez-make-eq-hashtable 0))
+(define make-eqv-hashtable (%size-hinted %chez-make-eqv-hashtable 0))
+(define make-hashtable (%size-hinted %chez-make-hashtable 2))
+
+;; `n` shifted left by `shift` bits: refused past the bit bound before Chez builds it.
+(define (%guard-shift n shift)
+  (when (and (integer? n) (exact? n) (integer? shift) (exact? shift) (> shift 0))
+    (%guard-bits (+ (bitwise-length n) shift))))
+
+(define (bitwise-arithmetic-shift n shift)
+  (%guard-shift n shift)
+  (%chez-bitwise-arithmetic-shift n shift))
+(define (bitwise-arithmetic-shift-left n shift)
+  (%guard-shift n shift)
+  (%chez-bitwise-arithmetic-shift-left n shift))
+(define (bitwise-arithmetic-shift-right n shift)
+  (when (and (integer? shift) (exact? shift)) (%guard-shift n (- shift)))
+  (%chez-bitwise-arithmetic-shift-right n shift))

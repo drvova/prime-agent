@@ -203,6 +203,12 @@ async fn an_oversized_count_or_a_number_json_cannot_take_is_its_cells_error() {
             not_finite.clone(),
         ),
         ("(%cell \"todo\" (- (/ 1. 0.)))", not_finite.clone()),
+        // A call spread over the most elements a builtin builds in one
+        // call fits the cell's stack.
+        (
+            "(apply + (range 16777216))",
+            Ok("140737479966720".to_string()),
+        ),
         // What the same builtins are for still works: a fill value, an
         // exponent and a shift are not counts.
         (

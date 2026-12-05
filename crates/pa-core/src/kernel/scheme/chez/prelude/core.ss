@@ -4,8 +4,10 @@
 ;; void value; and the cell protocol with its free-identifier check.
 ;;
 ;; Reserved names. Every name the prelude defines for its own use starts with `%` (Steel's
-;; kernel plumbing uses the same prefix, `%raise`, `%contract-check`). The others are Steel's own
-;; names, defined to behave as Steel's do.
+;; kernel plumbing uses the same prefix, `%raise`, `%contract-check`). A name R6RS or Chez also
+;; defines answers what R6RS and Chez define, behind Steel's argument checks and error texts
+;; until those change; a Steel-only name behaves as Steel's does. The free-identifier check and
+;; the left-to-right evaluation order below are the kernel's own rules.
 ;;
 ;; Two environments. Everything here, and the kernel after it, is evaluated in the sandbox's own
 ;; environment, the kernel's. A cell runs in another, the cells' environment (`%open-cells!`
@@ -27,7 +29,7 @@
 ;; Chez's versions through the `%chez-` names below, never the rebound ones, because a
 ;; top-level reference reads the binding current when it runs.
 
-(define %chez-void (lambda () (if #f #f)))
+(define %chez-void void)
 (define %chez-values values)
 (define %chez-call-with-values call-with-values)
 (define %chez-display display)
@@ -36,7 +38,7 @@
 ;; Chez's `eval`: Steel's (checks.ss) refuses code nested past the kernel's depth first.
 (define %chez-eval eval)
 
-;; Steel's void: a value, not a procedure (`(void)` is an application of a non-procedure).
+;; The void object, `(void)`.
 (define %void (if #f #f))
 
 (define (%void? value) (eq? value %void))
@@ -66,14 +68,15 @@
 ;; environment are kept (the kernel's own sources reference names a cell cannot).
 (define %visible-cache (make-eq-hashtable))
 
-;; What the sandbox binds `name` to: 'value, 'syntax (a keyword: evaluating it is a syntax
-;; error), or 'unbound.
+;; What the sandbox binds `name` to: 'value, 'syntax (a keyword: reading its value is an
+;; error), or 'unbound. The value is read, never evaluated: an identifier macro (`void`) would
+;; run.
 (define (%binding-kind name)
   (guard (c [(and (condition? c) (message-condition? c)
                   (equal? (condition-message c) "variable ~:s is not bound"))
              'unbound]
             [#t 'syntax])
-    (%chez-eval name)
+    (top-level-value name)
     'value))
 
 ;; Whether a cell may reference `name`: bound, and not one of Chez's own names that Steel
@@ -107,12 +110,8 @@
        (loop (cdr references))]
       [else (caar references)])))
 
-;; Each form as it is evaluated; a later file replaces this (builtins.ss interns the
-;; cell's string literals, as Steel's compiler keeps one copy of each constant).
-(define (%cell-form form) form)
-
 ;; ---------------------------------------------------------------------------------------------
-;; Evaluation order. Steel evaluates a call's arguments left to right, then the function; Chez
+;; Evaluation order, a kernel rule: a call's arguments left to right, then the function; Chez
 ;; in no set order, and the same for a `let`'s bindings and a `letrec`'s. So a form is not
 ;; evaluated as it is written: it is first expanded (`expand`, in the environment it runs in,
 ;; so its macros, the cell's own `define-syntax` and `syntax-rules` ones included, are
@@ -144,7 +143,7 @@
 
 ;; It runs once every file has loaded, so it holds Chez's procedures as this file sees them (a
 ;; later file binds Steel's under some of their names) and dispatches with `cond` and `eq?`
-;; (`case` expands to a call of the `memv` a later file rebinds).
+;; (Chez's `case` expands to a call of `member`, which a later file rebinds behind Steel's checks).
 (define %in-order
   (let ([pair? pair?] [symbol? symbol?] [null? null?] [not not] [eq? eq?] [car car] [cdr cdr]
         [cadr cadr] [cddr cddr] [caar caar] [cadar cadar] [caddr caddr] [cons cons]
@@ -210,7 +209,7 @@
                  (loop (cdr raw) (cdr arguments) (fx+ at 1) (cons (car arguments) names))])))))
     in-order))
 
-;; Evaluates `form` in the interaction environment with Steel's evaluation order.
+;; Evaluates `form` in the interaction environment with the kernel's evaluation order.
 (define %ordered-eval
   (let ([eval eval] [expand expand])
     (lambda (form)
@@ -226,27 +225,36 @@
 ;; The references, definitions and macros are what the front end read of the cell
 ;; (src/kernel/scheme/chez/scope.rs). The check runs first, so a cell with a free identifier
 ;; runs nothing, as on Steel. Then each form is evaluated at top level in order; the result is
-;; the last value that is not void. An error ends the cell and is rendered as Steel's
-;; (errors.ss); what the cell printed before it stays printed. The reply is a UTF-8
-;; bytevector (Chez writes it as plain numbers, so the text crosses intact) whose first byte
-;; says what follows: `N` no result, `V` the rendered result, `E` the rendered error.
+;; the values of the last form that gave any besides one void (`%form-results`), each written
+;; on its own line. An error ends the cell and is rendered as Steel's (errors.ss); what the
+;; cell printed before it stays printed. The reply is a UTF-8 bytevector (Chez writes it as
+;; plain numbers, so the text crosses intact) whose first byte says what follows: `N` no
+;; result, `V` the rendered result, `E` the rendered error.
 (define (%cell-run references defines macros forms)
   (guard (c [#t (string->utf8 (string-append "E" (%error->string (%as-steel-error c))))])
     (let ([free (%first-free references defines macros)])
       (when free (%raise-free-identifier free)))
     (for-each (lambda (name) (hashtable-set! %session-macros name #t)) macros)
     (for-each (lambda (name) (hashtable-set! %session-defined name #t)) defines)
-    (let loop ([forms forms] [last %void])
+    (let loop ([forms forms] [last '()])
       (if (null? forms)
-          (if (%void? last)
+          (if (null? last)
               (string->utf8 "N")
-              (string->utf8 (string-append "V" (%print last 'write))))
+              (string->utf8
+                (string-append "V" (%join (%chez-map (lambda (value) (%print value 'write)) last)
+                                          "\n"))))
           (loop (cdr forms)
-                (%chez-call-with-values
-                  (lambda () (%ordered-eval (%cell-form (car forms))))
-                  (case-lambda
-                    [() last]
-                    [(value . _) (if (%void? value) last value)])))))))
+                (%form-results last (lambda () (%ordered-eval (car forms)))))))))
+
+;; The values a cell (or `eval-string`) answers once `thunk`, its next form, has run, given
+;; `last`, the values it answered before (a list, empty for none): the form's values, unless
+;; it gave none or only the void object.
+(define (%form-results last thunk)
+  (%chez-call-with-values thunk
+    (case-lambda
+      [() last]
+      [(value) (if (%void? value) last (list value))]
+      [values values])))
 
 ;; ---------------------------------------------------------------------------------------------
 ;; The cells' environment. Its procedures run once every file has loaded, so they call Chez's own

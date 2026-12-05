@@ -158,7 +158,7 @@
        (unless (equal? limit 0)
          (%cell "transcript-read"
                 (%options (hash 'returned (length messages)
-                                'first (if (null? messages) void (hash-ref (car messages) 'index))
+                                'first (if (null? messages) (void) (hash-ref (car messages) 'index))
                                 'total (hash-ref reply 'total)
                                 'roles (if (string? role) (list role) role))
                           'agent (and (or agent session) (hash-try-get reply 'agent)))))

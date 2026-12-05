@@ -248,7 +248,15 @@ const CHARACTERS: &[&str] = &[
 ];
 
 /// The counts an allocation is asked for: the prelude's bound is 2^24.
-const COUNTS: &[&str] = &["0", "3", "-1", "16777216", "16777217", "1e3"];
+const COUNTS: &[&str] = &[
+    "0",
+    "3",
+    "-1",
+    "16777216",
+    "16777217",
+    "1e3",
+    "(- (expt 2 80))",
+];
 
 /// The bases, powers and shifts an exact number is built by: the prelude's
 /// bound is 2^24 bits.

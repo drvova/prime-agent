@@ -75,6 +75,7 @@
 
 (define %cell-output (%cell-port "out"))
 (define %cell-errors (%cell-port "err"))
+(set! %shared-ports (list %cell-output %cell-errors))
 
 ;; A cell of the kernel: the cell protocol in the cells' environment (core.ss `%cells-run`) on
 ;; the cell's ports.
@@ -144,13 +145,12 @@
           (when free (%raise-free-identifier free))
           (%chez-for-each (lambda (name) (hashtable-set! %session-macros name #t)) macros)
           (%chez-for-each (lambda (name) (hashtable-set! %session-defined name #t)) defines)
-          (let loop ([forms (hash-ref cell 'forms)] [last %void])
+          (let loop ([forms (hash-ref cell 'forms)] [last '()])
             (if (null? forms)
-                last
+                (if (null? last) %void (apply %chez-values last))
                 (loop (cdr forms)
-                      (%chez-call-with-values
+                      (%form-results
+                        last
                         (lambda ()
-                          (%ordered-eval (%cell-form (%chez-read (%chez-open-input-string (car forms))))))
-                        (case-lambda
-                          [() last]
-                          [(value . _) (if (%void? value) last value)])))))))))
+                          (%ordered-eval
+                            (%chez-read (%chez-open-input-string (car forms)))))))))))))

@@ -1,12 +1,14 @@
-//! The kernel's Chez Scheme front end: cells in Steel's dialect run on
-//! embedded Chez (`pa-chez`), the kernel's engine.
+//! The kernel's Chez Scheme front end: cells run on embedded Chez
+//! (`pa-chez`), the kernel's engine, with R6RS and Chez's meaning for the
+//! names those define and Steel's reader, printer and errors for now.
 //!
 //! A cell is read with the dialect's reader ([`super::reader`], which reads
 //! as Steel's did), written back as Chez text ([`translate`]) with what it
 //! references ([`scope`]), and run in a session's sandbox under the cell
 //! protocol of the compatibility prelude (`prelude/core.ss`): the dialect's
 //! free-identifier check first, then each top-level form in order; the
-//! cell's result is the last value that is not void, and an error ends it,
+//! cell's result is the values of the last form that gave any besides a
+//! lone void, and an error ends it,
 //! each rendered by the prelude as Steel's cell showed it. The sandbox's own
 //! environment holds the names `whitelist.txt` lists and nothing else; the
 //! prelude (and the kernel's plumbing) is evaluated there, and a cell runs
@@ -17,8 +19,8 @@
 //! [`kernel`] builds a session's kernel on it: the kernel's primitives bound
 //! through one host function, its Scheme sources loaded through the cell
 //! protocol, and one long-lived thread per session. The compatibility
-//! runtime (the dialect's printer, errors, definitions, values, hashes and
-//! builtins) is the prelude; the golden corpus (`super::golden`) records
+//! runtime (the dialect's printer, errors, structs, hashes and Steel-only
+//! builtins, and the guards on what a call may allocate) is the prelude; the golden corpus (`super::golden`) records
 //! what it answers.
 
 #[cfg(test)]

@@ -13,6 +13,7 @@ use serde_json::{json, Value};
 
 use super::program::{LaunchError, Process, Program, Running};
 use super::session::{HEAD_CAP, INTERRUPT_GRACE, TAIL_CAP};
+use crate::kernel::scheme::reader::{read, Datum, DatumKind};
 use crate::kernel::scheme::{SchemeKernelOptions, SchemeKernelProvisioner};
 use crate::kernel::shared::{host_handler, HostRequestHandlers, HostRequestPayload};
 use crate::tools::kernel_cell::{
@@ -264,7 +265,29 @@ fn provisioner(options: SchemeKernelOptions, fake: &Arc<Fake>) -> SchemeKernelPr
 async fn values(kernel: &dyn KernelExecutor, expressions: &[&str]) -> Vec<Result<Value, String>> {
     let mut values = Vec::new();
     for expression in expressions {
-        let cell = format!("(display (value->jsexpr-string {expression}))");
+        // The cell displays the value as JSON. A `(begin form ... last)`
+        // stands at the cell's top level, where a definition in it defines
+        // a global: its forms come first and only `last` is displayed.
+        let forms = read(expression).unwrap();
+        let text = |datum: &Datum| &expression[datum.span.start..datum.span.end];
+        let spliced = match forms.as_slice() {
+            [form] => match &form.kind {
+                DatumKind::List {
+                    items, tail: None, ..
+                } => match items.as_slice() {
+                    [head, before @ .., last] if text(head) == "begin" => Some(format!(
+                        "{} (display (value->jsexpr-string {}))",
+                        before.iter().map(text).collect::<Vec<_>>().join(" "),
+                        text(last)
+                    )),
+                    _ => None,
+                },
+                _ => None,
+            },
+            _ => None,
+        };
+        let cell =
+            spliced.unwrap_or_else(|| format!("(display (value->jsexpr-string {expression}))"));
         let result = kernel.execute(&cell, NO_OPTIONS).await.unwrap();
         values.push(match result.error {
             None => Ok(serde_json::from_str(&result.stdout).unwrap()),

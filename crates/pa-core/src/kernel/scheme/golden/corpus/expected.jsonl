@@ -31,9 +31,9 @@
 {"sequence":"tests/contracts/1","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: job-wait: the symbol 'worker cannot be passed in a call that gives an optional argument (it would be dropped): pass a string: (job-wait [handle] [seconds] kind: timeout-ms: sender: sender-role: until: every: label:)"}}
 {"sequence":"tests/contracts/2","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: bash: expected 1 to 2 arguments before any options, got 3: (bash command timeout-ms: wait-ms: background: persistent: elevated: allow-destructive:)"}}
 {"sequence":"tests/contracts/2","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Error: Parse: Unexpected EOF"}}
-{"sequence":"tests/contracts/2","index":2,"expected":{"result":null,"output":"","error_output":"","error":null}}
+{"sequence":"tests/contracts/2","index":2,"expected":{"result":null,"output":"optional and keyword parameters in a cell's define are deprecated and go away in the next release: use case-lambda\n","error_output":"","error":null}}
 {"sequence":"tests/contracts/2","index":3,"expected":{"result":null,"output":"","error_output":"","error":null}}
-{"sequence":"tests/contracts/2","index":4,"expected":{"result":null,"output":"","error_output":"","error":null}}
+{"sequence":"tests/contracts/2","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: invalid syntax"}}
 {"sequence":"tests/contracts/2","index":5,"expected":{"result":"(define (q x) x)","output":"","error_output":"","error":null}}
 {"sequence":"tests/contracts/2","index":6,"expected":{"result":null,"output":"","error_output":"","error":null}}
 {"sequence":"tests/contracts/2","index":7,"expected":{"result":null,"output":"","error_output":"","error":null}}
@@ -230,7 +230,7 @@
 {"sequence":"tests/skills/1","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Error: FreeIdentifier: Cannot reference an identifier before its definition: measure-area"}}
 {"sequence":"tests/skills/1","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Error: FreeIdentifier: Cannot reference an identifier before its definition: measure-area"}}
 {"sequence":"tests/skills/1","index":4,"expected":{"result":"()","output":"","error_output":"","error":null}}
-{"sequence":"tests/skills/1","index":5,"expected":{"result":null,"output":"","error_output":"","error":null}}
+{"sequence":"tests/skills/1","index":5,"expected":{"result":null,"output":"optional and keyword parameters in a cell's define are deprecated and go away in the next release: use case-lambda\n","error_output":"","error":null}}
 {"sequence":"tests/skills/1","index":6,"expected":{"result":"(\"a.rs\" #true)","output":"","error_output":"","error":null}}
 {"sequence":"tests/skills/1","index":7,"expected":{"result":"(\"a.rs\" #false)","output":"","error_output":"","error":null}}
 {"sequence":"tests/skills/1","index":8,"expected":{"result":"(\"a.rs\" \"fxi:\")","output":"","error_output":"","error":null}}
@@ -246,7 +246,7 @@
 {"sequence":"tests/skills/2","index":6,"expected":{"result":"\"hello\"","output":"","error_output":"","error":null}}
 {"sequence":"tests/skills/2","index":7,"expected":{"result":null,"output":"","error_output":"","error":null}}
 {"sequence":"tests/skills/2","index":8,"expected":{"result":null,"output":"","error_output":"","error":null}}
-{"sequence":"tests/skills/2","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: index out of bounds, index given: 3, length of vector: 0"}}
+{"sequence":"tests/skills/2","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: Index out of bounds - attempted to access index: 3 with length: 0"}}
 {"sequence":"tests/skills/2","index":10,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic:  unknown host request: rlm.reload"}}
 {"sequence":"tests/skills/2","index":11,"expected":{"result":"(\"good day\" \"mended\" \"new\")","output":"","error_output":"","error":null}}
 {"sequence":"prompts/capabilities/events.md/1","index":0,"expected":{"result":"#<hashmap {\n    'properties: #<hashmap {\n        'env: #<hashmap {\n            'type: \"string\",\n        }>,\n    }>,\n    'required: '(\"env\"),\n    'type: \"object\",\n}>","output":"","error_output":"","error":null}}
@@ -447,7 +447,7 @@
 {"sequence":"builtins/lists/4","index":2,"expected":{"result":"#false","output":"","error_output":"","error":null}}
 {"sequence":"builtins/lists/4","index":3,"expected":{"result":"(\"b\" 2)","output":"","error_output":"","error":null}}
 {"sequence":"builtins/lists/4","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: car expected a list or pair, found: 5"}}
-{"sequence":"builtins/lists/4","index":5,"expected":{"result":"(1 2 3)","output":"","error_output":"","error":null}}
+{"sequence":"builtins/lists/4","index":5,"expected":{"result":"(1 2 3)","output":"(sort list less?) is deprecated and goes away in the next release: use (sort less? list)\n","error_output":"","error":null}}
 {"sequence":"builtins/lists/4","index":6,"expected":{"result":"(\"a\" \"b\" \"c\")","output":"","error_output":"","error":null}}
 {"sequence":"builtins/lists/4","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: #%list-sort: Cannot convert steel value: 5 to steel list"}}
 {"sequence":"builtins/lists/4","index":8,"expected":{"result":"()","output":"","error_output":"","error":null}}
@@ -504,12 +504,12 @@
 {"sequence":"builtins/numbers/2","index":6,"expected":{"result":"0+2i","output":"","error_output":"","error":null}}
 {"sequence":"builtins/numbers/2","index":7,"expected":{"result":"1e21","output":"","error_output":"","error":null}}
 {"sequence":"builtins/numbers/2","index":8,"expected":{"result":"0.1","output":"","error_output":"","error":null}}
-{"sequence":"builtins/numbers/2","index":9,"expected":{"result":"0.0","output":"","error_output":"","error":null}}
+{"sequence":"builtins/numbers/2","index":9,"expected":{"result":"-0.0","output":"","error_output":"","error":null}}
 {"sequence":"builtins/numbers/2","index":10,"expected":{"result":"2.0","output":"","error_output":"","error":null}}
 {"sequence":"builtins/numbers/2","index":11,"expected":{"result":"5","output":"","error_output":"","error":null}}
 {"sequence":"builtins/numbers/3","index":0,"expected":{"result":"2","output":"","error_output":"","error":null}}
 {"sequence":"builtins/numbers/3","index":1,"expected":{"result":"-1","output":"","error_output":"","error":null}}
-{"sequence":"builtins/numbers/3","index":2,"expected":{"result":"\"ff\"","output":"","error_output":"","error":null}}
+{"sequence":"builtins/numbers/3","index":2,"expected":{"result":"\"FF\"","output":"","error_output":"","error":null}}
 {"sequence":"builtins/numbers/3","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: + expects a number, found: \"2\""}}
 {"sequence":"builtins/numbers/3","index":4,"expected":{"result":"#true","output":"","error_output":"","error":null}}
 {"sequence":"builtins/numbers/3","index":5,"expected":{"result":"#true","output":"","error_output":"","error":null}}
@@ -556,13 +556,13 @@
 {"sequence":"builtins/control/4","index":3,"expected":{"result":"#\\a","output":"","error_output":"","error":null}}
 {"sequence":"builtins/control/4","index":4,"expected":{"result":"sym","output":"","error_output":"","error":null}}
 {"sequence":"builtins/control/4","index":5,"expected":{"result":"kw:","output":"","error_output":"","error":null}}
-{"sequence":"builtins/control/4","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Error: BadSyntax: Function application not a procedure or function type not supported: #<void>"}}
-{"sequence":"builtins/control/4","index":7,"expected":{"result":null,"output":"","error_output":"","error":null}}
+{"sequence":"builtins/control/4","index":6,"expected":{"result":null,"output":"","error_output":"","error":null}}
+{"sequence":"builtins/control/4","index":7,"expected":{"result":null,"output":"void is a procedure now and the value goes away in the next release: use (void)\n","error_output":"","error":null}}
 {"sequence":"builtins/control/4","index":8,"expected":{"result":"#true","output":"","error_output":"","error":null}}
 {"sequence":"builtins/control/4","index":9,"expected":{"result":"(#<void> 1)","output":"","error_output":"","error":null}}
 {"sequence":"builtins/control/4","index":10,"expected":{"result":null,"output":"","error_output":"","error":null}}
 {"sequence":"builtins/control/4","index":11,"expected":{"result":"#true","output":"","error_output":"","error":null}}
-{"sequence":"builtins/control/5","index":0,"expected":{"result":"#true","output":"","error_output":"","error":null}}
+{"sequence":"builtins/control/5","index":0,"expected":{"result":"#false","output":"","error_output":"","error":null}}
 {"sequence":"builtins/errors/1","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic:  why 42"}}
 {"sequence":"builtins/errors/1","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic:  plain"}}
 {"sequence":"builtins/errors/1","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic:  who msg 1"}}
@@ -582,11 +582,11 @@
 {"sequence":"divergence/redefinition","index":4,"expected":{"result":"2","output":"","error_output":"","error":null}}
 {"sequence":"divergence/redefinition","index":5,"expected":{"result":null,"output":"","error_output":"","error":null}}
 {"sequence":"divergence/redefinition","index":6,"expected":{"result":"2","output":"","error_output":"","error":null}}
-{"sequence":"divergence/sort","index":0,"expected":{"result":"(1 2 3)","output":"","error_output":"","error":null}}
+{"sequence":"divergence/sort","index":0,"expected":{"result":"(1 2 3)","output":"(sort list less?) is deprecated and goes away in the next release: use (sort less? list)\n","error_output":"","error":null}}
 {"sequence":"divergence/sort","index":1,"expected":{"result":"(3.5 2 1)","output":"","error_output":"","error":null}}
 {"sequence":"divergence/sort","index":2,"expected":{"result":"(\"a\" \"b\")","output":"","error_output":"","error":null}}
-{"sequence":"divergence/void","index":0,"expected":{"result":null,"output":"","error_output":"","error":null}}
-{"sequence":"divergence/void","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Error: BadSyntax: Function application not a procedure or function type not supported: #<void>"}}
+{"sequence":"divergence/void","index":0,"expected":{"result":null,"output":"void is a procedure now and the value goes away in the next release: use (void)\n","error_output":"","error":null}}
+{"sequence":"divergence/void","index":1,"expected":{"result":null,"output":"","error_output":"","error":null}}
 {"sequence":"divergence/void","index":2,"expected":{"result":"#true","output":"","error_output":"","error":null}}
 {"sequence":"divergence/void","index":3,"expected":{"result":"(#<void>)","output":"","error_output":"","error":null}}
 {"sequence":"divergence/void","index":4,"expected":{"result":null,"output":"#<void>\n","error_output":"","error":null}}
@@ -600,7 +600,7 @@
 {"sequence":"divergence/division","index":1,"expected":{"result":"-7/2","output":"","error_output":"","error":null}}
 {"sequence":"divergence/division","index":2,"expected":{"result":"3.5","output":"","error_output":"","error":null}}
 {"sequence":"divergence/division","index":3,"expected":{"result":"3.5","output":"","error_output":"","error":null}}
-{"sequence":"divergence/keywords","index":0,"expected":{"result":null,"output":"","error_output":"","error":null}}
+{"sequence":"divergence/keywords","index":0,"expected":{"result":null,"output":"optional and keyword parameters in a cell's define are deprecated and go away in the next release: use case-lambda\n","error_output":"","error":null}}
 {"sequence":"divergence/keywords","index":1,"expected":{"result":"\"hi bo\"","output":"","error_output":"","error":null}}
 {"sequence":"divergence/keywords","index":2,"expected":{"result":"\"yo bo\"","output":"","error_output":"","error":null}}
 {"sequence":"divergence/keywords","index":3,"expected":{"result":"\"hi bo\"","output":"","error_output":"","error":null}}
@@ -646,7 +646,7 @@
 {"sequence":"2b/hash/2","index":8,"expected":{"result":"(#true #false #false)","output":"","error_output":"","error":null}}
 {"sequence":"2b/hash/2","index":9,"expected":{"result":"(#(a) #(1) #((a . 1)))","output":"","error_output":"","error":null}}
 {"sequence":"2b/hash/2","index":10,"expected":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: hash-keys->vector: Cannot convert steel value: 5 to hashmap"}}
-{"sequence":"2b/hash/2","index":11,"expected":{"result":"#<hashmap {\n    'k: #(1 x),\n    'l: '(\"s\" #\\a),\n    'm: (1 . 2),\n}>","output":"","error_output":"","error":null}}
+{"sequence":"2b/hash/2","index":11,"expected":{"result":"#<hashmap {\n    'k: '#(1 x),\n    'l: '(\"s\" #\\a),\n    'm: (1 . 2),\n}>","output":"","error_output":"","error":null}}
 {"sequence":"2b/hash/3","index":0,"expected":{"result":"#<hashmap {\n    'a: '(#<hashmap {\n        'b: 1,\n    }> 2),\n}>","output":"","error_output":"","error":null}}
 {"sequence":"2b/hash/3","index":1,"expected":{"result":null,"output":"#hash((a . #hash((b . s))) (c . (1 t)))","error_output":"","error":null}}
 {"sequence":"2b/hash/3","index":2,"expected":{"result":null,"output":"(#hash((a . 1)) #hash())\n","error_output":"","error":null}}
@@ -731,7 +731,7 @@
 {"sequence":"2b/json/3","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: string->jsexpr failed: invalid escape at line 1 column 8"}}
 {"sequence":"2b/json/4","index":0,"expected":{"result":"\"[1,2.5,1e+21,1e-7,0.1,100.0,1000000000000000.0,1e+16,123456789.125,0.000123,0.000015]\"","output":"","error_output":"","error":null}}
 {"sequence":"2b/json/4","index":1,"expected":{"result":"\"\\\"q\\\\\\\"\\\\\\\\/\\\\n\\\\t\\\\r é\\\\u0001\\\\b\\\\f\\u{7f}\\\"\"","output":"","error_output":"","error":null}}
-{"sequence":"2b/json/4","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: type not serializable"}}
+{"sequence":"2b/json/4","index":2,"expected":{"result":"\"{\\\"k\\\":[1,\\\"sym\\\",\\\"c\\\"]}\"","output":"","error_output":"","error":null}}
 {"sequence":"2b/json/4","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Error: ConversionError: Expected string"}}
 {"sequence":"2b/json/4","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: type not serializable"}}
 {"sequence":"2b/json/4","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: type not serializable"}}
@@ -747,7 +747,7 @@
 {"sequence":"2b/json/5","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Error: ArityMismatch: value->jsexpr-string expected 1 arguments, got 2"}}
 {"sequence":"2b/json/5","index":4,"expected":{"result":"\"{\\\"x\\\":[1.0,{\\\"y\\\":null}]}\"","output":"","error_output":"","error":null}}
 {"sequence":"2b/json/5","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: type not serializable"}}
-{"sequence":"2b/json/5","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: type not serializable"}}
+{"sequence":"2b/json/5","index":6,"expected":{"result":"(\"[]\" \"{}\" \"[]\")","output":"","error_output":"","error":null}}
 {"sequence":"2b/json/5","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: the value holds a number that is not finite (an infinity or not-a-number), which JSON between the kernel and its host does not carry"}}
 {"sequence":"2b/json/5","index":8,"expected":{"result":"\"\\\"sym\\\"\"","output":"","error_output":"","error":null}}
 {"sequence":"2b/json/5","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: type not serializable"}}
@@ -771,7 +771,7 @@
 {"sequence":"2c/tier1/2","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: car expected a list or pair, found: 5"}}
 {"sequence":"2c/tier1/2","index":4,"expected":{"result":"(1 3 5)","output":"","error_output":"","error":null}}
 {"sequence":"2c/tier1/2","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Error: BadSyntax: Function application not a procedure or function type not supported: 5"}}
-{"sequence":"2c/tier1/2","index":6,"expected":{"result":"(1 2 3)","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier1/2","index":6,"expected":{"result":"(1 2 3)","output":"(sort list less?) is deprecated and goes away in the next release: use (sort less? list)\n","error_output":"","error":null}}
 {"sequence":"2c/tier1/2","index":7,"expected":{"result":"((0 . a) (0 . d) (1 . b) (1 . c))","output":"","error_output":"","error":null}}
 {"sequence":"2c/tier1/2","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: #%list-sort: Cannot convert steel value: x to steel list"}}
 {"sequence":"2c/tier1/2","index":9,"expected":{"result":"b","output":"","error_output":"","error":null}}
@@ -788,7 +788,7 @@
 {"sequence":"2c/tier1/3","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: car expected a list or pair, found: 5"}}
 {"sequence":"2c/tier1/3","index":9,"expected":{"result":"10","output":"","error_output":"","error":null}}
 {"sequence":"2c/tier1/3","index":10,"expected":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: apply expects a list, found: 1"}}
-{"sequence":"2c/tier1/3","index":11,"expected":{"result":"(11 22)","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier1/3","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: map: lists (1 2) and (10 20 30) differ in length"}}
 {"sequence":"2c/tier1/4","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Error: BadSyntax: Function application not a procedure or function type not supported: 5"}}
 {"sequence":"2c/tier1/4","index":1,"expected":{"result":null,"output":"1ab","error_output":"","error":null}}
 {"sequence":"2c/tier1/4","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic:  for-each expected a list, found:  5"}}
@@ -816,13 +816,13 @@
 {"sequence":"2c/tier1/6","index":0,"expected":{"result":"\"a/b/c\"","output":"","error_output":"","error":null}}
 {"sequence":"2c/tier1/6","index":1,"expected":{"result":"\"-a-b-c-\"","output":"","error_output":"","error":null}}
 {"sequence":"2c/tier1/6","index":2,"expected":{"result":"42","output":"","error_output":"","error":null}}
-{"sequence":"2c/tier1/6","index":3,"expected":{"result":"1000","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier1/6","index":3,"expected":{"result":"#false","output":"","error_output":"","error":null}}
 {"sequence":"2c/tier1/6","index":4,"expected":{"result":"#false","output":"","error_output":"","error":null}}
 {"sequence":"2c/tier1/6","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: string->number: Cannot convert steel value: x to steel string"}}
-{"sequence":"2c/tier1/6","index":6,"expected":{"result":"\"ff\"","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier1/6","index":6,"expected":{"result":"\"FF\"","output":"","error_output":"","error":null}}
 {"sequence":"2c/tier1/6","index":7,"expected":{"result":"\"1.5\"","output":"","error_output":"","error":null}}
 {"sequence":"2c/tier1/6","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: number->string expects a number type, found: x"}}
-{"sequence":"2c/tier1/6","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Error: ContractViolation: radix value given to string->number must be between 2 and 16, found: 1"}}
+{"sequence":"2c/tier1/6","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Error: ContractViolation: radix value given to string->number must be between 2 and 36, found: 1"}}
 {"sequence":"2c/tier1/6","index":10,"expected":{"result":"\"STRASSE\"","output":"","error_output":"","error":null}}
 {"sequence":"2c/tier1/6","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: string-upcase: Cannot convert steel value: x to steel string"}}
 {"sequence":"2c/tier1/7","index":0,"expected":{"result":"\"1 a b (1 \\\"x\\\")\"","output":"","error_output":"","error":null}}
@@ -844,12 +844,12 @@
 {"sequence":"2c/tier1/8","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: time/sleep-ms takes a count of milliseconds"}}
 {"sequence":"2c/tier1/8","index":5,"expected":{"result":"42","output":"","error_output":"","error":null}}
 {"sequence":"2c/tier1/8","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Error: ArityMismatch: function expected 1 arguments, found 0"}}
-{"sequence":"2c/tier1/8","index":7,"expected":{"result":"#true","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier1/8","index":7,"expected":{"result":"#true","output":"void is a procedure now and the value goes away in the next release: use (void)\n","error_output":"","error":null}}
 {"sequence":"2c/tier1/8","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Error: ArityMismatch: void? expected 1 arguments, got 2"}}
-{"sequence":"2c/tier1/8","index":9,"expected":{"result":"#true","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier1/8","index":9,"expected":{"result":"#false","output":"","error_output":"","error":null}}
 {"sequence":"2c/tier1/8","index":10,"expected":{"result":"#false","output":"","error_output":"","error":null}}
-{"sequence":"2c/tier1/8","index":11,"expected":{"result":"0.0","output":"","error_output":"","error":null}}
-{"sequence":"2c/tier1/9","index":0,"expected":{"result":"(0.0 -0.0)","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier1/8","index":11,"expected":{"result":"-0.0","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier1/9","index":0,"expected":{"result":"(-0.0 -0.0)","output":"","error_output":"","error":null}}
 {"sequence":"2c/tier2/1","index":0,"expected":{"result":"2","output":"","error_output":"","error":null}}
 {"sequence":"2c/tier2/1","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: second: index out of bounds - list did not have an element in the second position: [1]"}}
 {"sequence":"2c/tier2/1","index":2,"expected":{"result":"3","output":"","error_output":"","error":null}}
@@ -863,7 +863,7 @@
 {"sequence":"2c/tier2/1","index":10,"expected":{"result":"(1 2 3)","output":"","error_output":"","error":null}}
 {"sequence":"2c/tier2/1","index":11,"expected":{"result":"#true","output":"","error_output":"","error":null}}
 {"sequence":"2c/tier2/2","index":0,"expected":{"result":"#true","output":"","error_output":"","error":null}}
-{"sequence":"2c/tier2/2","index":1,"expected":{"result":"#true","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier2/2","index":1,"expected":{"result":"#false","output":"","error_output":"","error":null}}
 {"sequence":"2c/tier2/2","index":2,"expected":{"result":"(\"k\" \"v=w\")","output":"","error_output":"","error":null}}
 {"sequence":"2c/tier2/2","index":3,"expected":{"result":"\"xxa\"","output":"","error_output":"","error":null}}
 {"sequence":"2c/tier2/2","index":4,"expected":{"result":"(#\\é #\\l)","output":"","error_output":"","error":null}}
@@ -883,26 +883,26 @@
 {"sequence":"2c/tier2/3","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: concat-symbol expected only symbols, found [\"a\"]"}}
 {"sequence":"2c/tier2/3","index":7,"expected":{"result":"1","output":"","error_output":"","error":null}}
 {"sequence":"2c/tier2/3","index":8,"expected":{"result":"(3 1)","output":"","error_output":"","error":null}}
-{"sequence":"2c/tier2/3","index":9,"expected":{"result":"(4 1)","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier2/3","index":9,"expected":{"result":"4\n1","output":"","error_output":"","error":null}}
 {"sequence":"2c/tier2/3","index":10,"expected":{"result":"1267650600228229401496703205376","output":"","error_output":"","error":null}}
 {"sequence":"2c/tier2/3","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: expt expected two numbers but found x and 2"}}
 {"sequence":"2c/tier2/4","index":0,"expected":{"result":"2.0","output":"","error_output":"","error":null}}
 {"sequence":"2c/tier2/4","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: log: division by zero (log 0 2.718281828459045)"}}
 {"sequence":"2c/tier2/4","index":2,"expected":{"result":"1","output":"","error_output":"","error":null}}
-{"sequence":"2c/tier2/4","index":3,"expected":{"result":"0.0","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier2/4","index":3,"expected":{"result":"0","output":"","error_output":"","error":null}}
 {"sequence":"2c/tier2/4","index":4,"expected":{"result":"0+2i","output":"","error_output":"","error":null}}
 {"sequence":"2c/tier2/4","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: abs expects a real number, found: x"}}
 {"sequence":"2c/tier2/4","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: even? requires an integer, found: 'x"}}
 {"sequence":"2c/tier2/4","index":7,"expected":{"result":"8","output":"","error_output":"","error":null}}
 {"sequence":"2c/tier2/4","index":8,"expected":{"result":"1024","output":"","error_output":"","error":null}}
-{"sequence":"2c/tier2/4","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Error: ArityMismatch: = expected 2 arguments, got 3"}}
+{"sequence":"2c/tier2/4","index":9,"expected":{"result":"#true","output":"","error_output":"","error":null}}
 {"sequence":"2c/tier2/4","index":10,"expected":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: expected real numbers, found: x"}}
 {"sequence":"2c/tier2/4","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: + expects a number, found: 'x"}}
-{"sequence":"2c/tier2/5","index":0,"expected":{"result":"#(1 2 3)","output":"","error_output":"","error":null}}
-{"sequence":"2c/tier2/5","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: index out of bounds, index given: 5, length of vector: 2"}}
+{"sequence":"2c/tier2/5","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: vector-push! expects a vector, found: '#(1 2)"}}
+{"sequence":"2c/tier2/5","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: Index out of bounds - attempted to access index: 5 with length: 2"}}
 {"sequence":"2c/tier2/5","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: Index out of bounds - attempted to access index: 5 with length: 2"}}
-{"sequence":"2c/tier2/5","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: vector-set!: Cannot convert steel value: #(1 2) to steel mutable vector"}}
-{"sequence":"2c/tier2/5","index":4,"expected":{"result":"#true","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier2/5","index":3,"expected":{"result":null,"output":"","error_output":"","error":null}}
+{"sequence":"2c/tier2/5","index":4,"expected":{"result":"#false","output":"","error_output":"","error":null}}
 {"sequence":"2c/tier2/5","index":5,"expected":{"result":"#true","output":"","error_output":"","error":null}}
 {"sequence":"2c/tier2/5","index":6,"expected":{"result":"(2 3)","output":"","error_output":"","error":null}}
 {"sequence":"2c/tier2/5","index":7,"expected":{"result":"#(a a)","output":"","error_output":"","error":null}}
@@ -934,7 +934,7 @@
 {"sequence":"2c/tier2/7","index":9,"expected":{"result":"2","output":"","error_output":"","error":null}}
 {"sequence":"2c/tier2/7","index":10,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: Key not found: c:"}}
 {"sequence":"2c/tier2/7","index":11,"expected":{"result":"#true","output":"","error_output":"","error":null}}
-{"sequence":"2c/tier2/8","index":0,"expected":{"result":"#false","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier2/8","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: exact? expects a number, found: x"}}
 {"sequence":"2c/tier2/8","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Error: ArityMismatch: make_mutable_box expects exactly 1 arguments, found: 2"}}
 {"sequence":"2c/tier2/8","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Error: BadSyntax: Function application not a procedure or function type not supported: 1"}}
 {"sequence":"int/equal/1","index":0,"expected":{"result":"#true","output":"","error_output":"","error":null}}
@@ -953,7 +953,7 @@
 {"sequence":"int/member/1","index":2,"expected":{"result":"((Some 1) . 2)","output":"","error_output":"","error":null}}
 {"sequence":"int/member/1","index":3,"expected":{"result":"(#<hashmap {\n    'k: 1,\n}> found)","output":"","error_output":"","error":null}}
 {"sequence":"int/member/1","index":4,"expected":{"result":"#true","output":"","error_output":"","error":null}}
-{"sequence":"int/member/1","index":5,"expected":{"result":"(#<hashmap {\n    'a: #(1),\n}>)","output":"","error_output":"","error":null}}
+{"sequence":"int/member/1","index":5,"expected":{"result":"(#<hashmap {\n    'a: '#(1),\n}>)","output":"","error_output":"","error":null}}
 {"sequence":"int/member/1","index":6,"expected":{"result":"(#(1) . immutable)","output":"","error_output":"","error":null}}
 {"sequence":"int/keys/1","index":0,"expected":{"result":"v","output":"","error_output":"","error":null}}
 {"sequence":"int/keys/1","index":1,"expected":{"result":"v","output":"","error_output":"","error":null}}
@@ -964,8 +964,8 @@
 {"sequence":"int/keys/1","index":6,"expected":{"result":"1","output":"","error_output":"","error":null}}
 {"sequence":"int/keys/1","index":7,"expected":{"result":"#true","output":"","error_output":"","error":null}}
 {"sequence":"int/keys/1","index":8,"expected":{"result":"#true","output":"","error_output":"","error":null}}
-{"sequence":"int/print/1","index":0,"expected":{"result":"#<hashmap {\n    'a: #(1 2),\n    'b: '#(1 2),\n}>","output":"","error_output":"","error":null}}
-{"sequence":"int/print/1","index":1,"expected":{"result":"#<hashmap {\n    'v: #(1 2),\n}>","output":"","error_output":"","error":null}}
+{"sequence":"int/print/1","index":0,"expected":{"result":"#<hashmap {\n    'a: '#(1 2),\n    'b: '#(1 2),\n}>","output":"","error_output":"","error":null}}
+{"sequence":"int/print/1","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: vector-push! expects a vector, found: '#(1)"}}
 {"sequence":"int/print/1","index":2,"expected":{"result":"#<hashmap {\n    'e: '#(),\n    'm: '(#(c)),\n    'n: '(1 #(2 b)),\n}>","output":"","error_output":"","error":null}}
 {"sequence":"int/print/1","index":3,"expected":{"result":"#<hashmap {\n    'i: (Some #(1)),\n    'j: (Some (1 a)),\n    'k: (Some x),\n}>","output":"","error_output":"","error":null}}
 {"sequence":"int/print/1","index":4,"expected":{"result":"#<hashmap {\n    'r: (R x #(1)),\n}>","output":"","error_output":"","error":null}}
@@ -977,7 +977,7 @@
 {"sequence":"int/json/1","index":0,"expected":{"result":"\"[2,4,6]\"","output":"","error_output":"","error":null}}
 {"sequence":"int/json/1","index":1,"expected":{"result":"\"{\\\"a\\\":[2,3]}\"","output":"","error_output":"","error":null}}
 {"sequence":"int/json/1","index":2,"expected":{"result":"\"[\\\"xy\\\",[1],{}]\"","output":"","error_output":"","error":null}}
-{"sequence":"int/json/1","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: type not serializable"}}
+{"sequence":"int/json/1","index":3,"expected":{"result":"\"[1,2]\"","output":"","error_output":"","error":null}}
 {"sequence":"int/json/1","index":4,"expected":{"result":"\"[1,2]\"","output":"","error_output":"","error":null}}
 {"sequence":"int/json/1","index":5,"expected":{"result":"\"{\\\"v\\\":[1,2]}\"","output":"","error_output":"","error":null}}
 {"sequence":"int/json/1","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: the value holds a number that is not finite (an infinity or not-a-number), which JSON between the kernel and its host does not carry"}}
@@ -990,7 +990,7 @@
 {"sequence":"int/reduce/1","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: Hashmap iterator expects an iterable with two elements, found: ['a, 1, 2]"}}
 {"sequence":"int/reduce/1","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: Hashmap iterator expects an iterable with two elements, found: Gc(['a, 1, 2])"}}
 {"sequence":"int/reduce/1","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: Unable to convert: 5 to pair that can be used to construct a hashmap"}}
-{"sequence":"int/reduce/1","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: Unable to convert: #(a 1) to pair that can be used to construct a hashmap"}}
+{"sequence":"int/reduce/1","index":4,"expected":{"result":"#<hashmap {\n    'a: 1,\n}>","output":"","error_output":"","error":null}}
 {"sequence":"int/reduce/1","index":5,"expected":{"result":"2","output":"","error_output":"","error":null}}
 {"sequence":"int/reduce/1","index":6,"expected":{"result":"#<hashmap {\n    'a: 2,\n}>","output":"","error_output":"","error":null}}
 {"sequence":"int/reduce/1","index":7,"expected":{"result":"(#<reducer> #<function>)","output":"","error_output":"","error":null}}
@@ -1004,11 +1004,11 @@
 {"sequence":"kernel/argument-order/1","index":4,"expected":{"result":"\"ab\"","output":"xy","error_output":"","error":null}}
 {"sequence":"kernel/argument-order/1","index":5,"expected":{"result":"(1 10)","output":"","error_output":"","error":null}}
 {"sequence":"kernel/argument-order/1","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: car resulted in an error - empty list"}}
-{"sequence":"kernel/expression-define/1","index":0,"expected":{"result":null,"output":"1","error_output":"","error":null}}
-{"sequence":"kernel/expression-define/1","index":1,"expected":{"result":"1","output":"","error_output":"","error":null}}
-{"sequence":"kernel/expression-define/1","index":2,"expected":{"result":"(2 3)","output":"","error_output":"","error":null}}
-{"sequence":"kernel/expression-define/1","index":3,"expected":{"result":"2","output":"","error_output":"","error":null}}
-{"sequence":"kernel/expression-define/1","index":4,"expected":{"result":"4","output":"","error_output":"","error":null}}
+{"sequence":"kernel/expression-define/1","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: invalid context for definition"}}
+{"sequence":"kernel/expression-define/1","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Error: FreeIdentifier: Cannot reference an identifier before its definition: x"}}
+{"sequence":"kernel/expression-define/1","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: invalid context for definition"}}
+{"sequence":"kernel/expression-define/1","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Error: FreeIdentifier: Cannot reference an identifier before its definition: y"}}
+{"sequence":"kernel/expression-define/1","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: invalid context for definition"}}
 {"sequence":"kernel/eval-string/1","index":0,"expected":{"result":"3","output":"","error_output":"","error":null}}
 {"sequence":"kernel/eval-string/1","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Error: FreeIdentifier: Cannot reference an identifier before its definition: es"}}
 {"sequence":"kernel/eval-string/1","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Error: Parse: Unexpected EOF"}}
@@ -1036,7 +1036,7 @@
 {"sequence":"kernel/order/forms","index":5,"expected":{"result":"(#<void> #<void>)","output":"12","error_output":"","error":null}}
 {"sequence":"deprecated/hash-keywords","index":0,"expected":{"result":"()","output":"#:kind is deprecated and goes away in the next release: use kind:\n","error_output":"","error":null}}
 {"sequence":"deprecated/hash-keywords","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: job-list: refused for an untrusted turn: bash-jobs"}}
-{"sequence":"deprecated/hash-keywords","index":2,"expected":{"result":null,"output":"","error_output":"","error":null}}
+{"sequence":"deprecated/hash-keywords","index":2,"expected":{"result":null,"output":"optional and keyword parameters in a cell's define are deprecated and go away in the next release: use case-lambda\n","error_output":"","error":null}}
 {"sequence":"deprecated/hash-keywords","index":3,"expected":{"result":"(\"bo.\" \"bo?\" #true punct: punct:)","output":"","error_output":"","error":null}}
 {"sequence":"deprecated/hash-keywords","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: job-wait: pass the job's handle, or kind: \"message\""}}
 {"sequence":"deprecated/hash-keywords","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: fs-read: unknown option strat:. Did you mean start:? fs-read accepts start: end:"}}
@@ -1048,3 +1048,120 @@
 {"sequence":"kernel/number-bounds/1","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: the count is over 16777216, the most elements the kernel builds in one call: build it in pieces, or keep the data in a file"}}
 {"sequence":"kernel/number-bounds/1","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: the number is over 16777216 bits, the most the kernel builds in one call: use an inexact number or a smaller exponent"}}
 {"sequence":"kernel/number-bounds/1","index":7,"expected":{"result":"(10000000000000000 1e20 200000000 1500 #(1 1 1))","output":"","error_output":"","error":null}}
+{"sequence":"semantics/void","index":0,"expected":{"result":null,"output":"","error_output":"","error":null}}
+{"sequence":"semantics/void","index":1,"expected":{"result":"(#<void>)","output":"void is a procedure now and the value goes away in the next release: use (void)\n","error_output":"","error":null}}
+{"sequence":"semantics/void","index":2,"expected":{"result":"(#true #true #true)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/void","index":3,"expected":{"result":"#true","output":"","error_output":"","error":null}}
+{"sequence":"semantics/void","index":4,"expected":{"result":"(#<void>)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/values","index":0,"expected":{"result":"3","output":"","error_output":"","error":null}}
+{"sequence":"semantics/values","index":1,"expected":{"result":"1\n2","output":"","error_output":"","error":null}}
+{"sequence":"semantics/values","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: returned 2 values to single value return context"}}
+{"sequence":"semantics/values","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: length: Cannot convert steel value: 1 to steel list"}}
+{"sequence":"semantics/values","index":4,"expected":{"result":null,"output":"","error_output":"","error":null}}
+{"sequence":"semantics/values","index":5,"expected":{"result":"3","output":"","error_output":"","error":null}}
+{"sequence":"semantics/values","index":6,"expected":{"result":"(1 2)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/values","index":7,"expected":{"result":"4\n1","output":"","error_output":"","error":null}}
+{"sequence":"semantics/values","index":8,"expected":{"result":"(4 1)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/values","index":9,"expected":{"result":"(a . b)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/set","index":0,"expected":{"result":null,"output":"","error_output":"","error":null}}
+{"sequence":"semantics/set","index":1,"expected":{"result":null,"output":"","error_output":"","error":null}}
+{"sequence":"semantics/set","index":2,"expected":{"result":"(#<void> 7)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/set","index":3,"expected":{"result":"7","output":"","error_output":"","error":null}}
+{"sequence":"semantics/set","index":4,"expected":{"result":null,"output":"","error_output":"","error":null}}
+{"sequence":"semantics/set","index":5,"expected":{"result":"8","output":"","error_output":"","error":null}}
+{"sequence":"semantics/expression-define","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: invalid context for definition"}}
+{"sequence":"semantics/expression-define","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Error: FreeIdentifier: Cannot reference an identifier before its definition: a"}}
+{"sequence":"semantics/expression-define","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: invalid context for definition"}}
+{"sequence":"semantics/expression-define","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Error: FreeIdentifier: Cannot reference an identifier before its definition: w"}}
+{"sequence":"semantics/expression-define","index":4,"expected":{"result":"3","output":"","error_output":"","error":null}}
+{"sequence":"semantics/expression-define","index":5,"expected":{"result":"4","output":"","error_output":"","error":null}}
+{"sequence":"semantics/curried-define","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: invalid syntax"}}
+{"sequence":"semantics/curried-define","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Error: FreeIdentifier: Cannot reference an identifier before its definition: adder"}}
+{"sequence":"semantics/curried-define","index":2,"expected":{"result":"5","output":"","error_output":"","error":null}}
+{"sequence":"semantics/cell-parameters","index":0,"expected":{"result":null,"output":"optional and keyword parameters in a cell's define are deprecated and go away in the next release: use case-lambda\n","error_output":"","error":null}}
+{"sequence":"semantics/cell-parameters","index":1,"expected":{"result":"((1 10) (1 2))","output":"","error_output":"","error":null}}
+{"sequence":"semantics/cell-parameters","index":2,"expected":{"result":null,"output":"","error_output":"","error":null}}
+{"sequence":"semantics/cell-parameters","index":3,"expected":{"result":"((1 1) (1 5))","output":"","error_output":"","error":null}}
+{"sequence":"semantics/cell-parameters","index":4,"expected":{"result":"(1 2)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/cell-parameters","index":5,"expected":{"result":"(1 (2 3))","output":"","error_output":"","error":null}}
+{"sequence":"semantics/equivalence","index":0,"expected":{"result":"(#false #false #true)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/equivalence","index":1,"expected":{"result":"(#false #true #true)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/equivalence","index":2,"expected":{"result":"(#false #true #true)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/equivalence","index":3,"expected":{"result":"(#true #true #false #false)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/equivalence","index":4,"expected":{"result":"(#false (1.5) (\"a\"))","output":"","error_output":"","error":null}}
+{"sequence":"semantics/equivalence","index":5,"expected":{"result":"(#false (2 . two) (\"k\" . 1))","output":"","error_output":"","error":null}}
+{"sequence":"semantics/equivalence","index":6,"expected":{"result":"(matched matched matched)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/equivalence","index":7,"expected":{"result":"(#false #true #true #true)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/equivalence","index":8,"expected":{"result":"(#true #true)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/equivalence","index":9,"expected":{"result":"#false","output":"","error_output":"","error":null}}
+{"sequence":"semantics/numbers/1","index":0,"expected":{"result":"#true","output":"","error_output":"","error":null}}
+{"sequence":"semantics/numbers/1","index":1,"expected":{"result":"(#true #true)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/numbers/1","index":2,"expected":{"result":"(3.0 1.0 3 1.5)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/numbers/1","index":3,"expected":{"result":"(0 1 0 0 0 0 1)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/numbers/1","index":4,"expected":{"result":"(0.479425538604203 2.718281828459045 7.38905609893065 1.6487212707001282)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/numbers/1","index":5,"expected":{"result":"0.7853981633974483","output":"","error_output":"","error":null}}
+{"sequence":"semantics/numbers/1","index":6,"expected":{"result":"(1.5707963267948966-1.3169578969248166i 0.0+1.3169578969248166i)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/numbers/1","index":7,"expected":{"result":"(0 3.141592653589793 0 1 1.7551651237807455+0.958851077208406i)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/numbers/1","index":8,"expected":{"result":"(0 2.0 3.0 1.0)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/numbers/1","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: log: division by zero (log 0 2.718281828459045)"}}
+{"sequence":"semantics/numbers/1","index":10,"expected":{"result":"(6 12)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/numbers/1","index":11,"expected":{"result":"(3 12 0 1)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/numbers/2","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: exact? expects a number, found: a"}}
+{"sequence":"semantics/numbers/2","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: inexact? expects a number, found: \"x\""}}
+{"sequence":"semantics/numbers/2","index":2,"expected":{"result":"(#true #true)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/numbers/2","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Error: ConversionError: integer 4294967361 is out of range for a character"}}
+{"sequence":"semantics/numbers/2","index":4,"expected":{"result":"#\\A","output":"","error_output":"","error":null}}
+{"sequence":"semantics/numbers/2","index":5,"expected":{"result":"(#false 255 1000.0)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/numbers/2","index":6,"expected":{"result":"35","output":"","error_output":"","error":null}}
+{"sequence":"semantics/numbers/2","index":7,"expected":{"result":"(\"FF\" \"11111111\" \"-FF\" \"1/FF\")","output":"","error_output":"","error":null}}
+{"sequence":"semantics/numbers/2","index":8,"expected":{"result":"(-0.0 -inf.0 #false -0.0)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/numbers/2","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: returned 2 values to single value return context"}}
+{"sequence":"semantics/vectors","index":0,"expected":{"result":null,"output":"","error_output":"","error":null}}
+{"sequence":"semantics/vectors","index":1,"expected":{"result":"#(9 2 3)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/vectors","index":2,"expected":{"result":"#(9 2)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/vectors","index":3,"expected":{"result":"#(7 7)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/vectors","index":4,"expected":{"result":"#(0 0)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/vectors","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: vector-push! expects a vector, found: '#(9 2 3)"}}
+{"sequence":"semantics/vectors","index":6,"expected":{"result":"(#true #false #true 3)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/vectors","index":7,"expected":{"result":"(#false #true #false)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/vectors","index":8,"expected":{"result":"(#(1) 2 2 2)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/vectors","index":9,"expected":{"result":"(#(x x) #(1 2) (1 2) #true)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/vectors","index":10,"expected":{"result":"(#(1 2) 2)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/lists","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: map: lists (1 2 3) and (10 20) differ in length"}}
+{"sequence":"semantics/lists","index":1,"expected":{"result":"(11 22)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/lists","index":2,"expected":{"result":"(3 2 1)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/lists","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Error: TypeMismatch: car expected a list or pair, found: 2"}}
+{"sequence":"semantics/lists","index":4,"expected":{"result":null,"output":"1122","error_output":"","error":null}}
+{"sequence":"semantics/lists","index":5,"expected":{"result":null,"output":"12","error_output":"","error":null}}
+{"sequence":"semantics/lists","index":6,"expected":{"result":"(1 2 3)","output":"(sort list less?) is deprecated and goes away in the next release: use (sort less? list)\n","error_output":"","error":null}}
+{"sequence":"semantics/lists","index":7,"expected":{"result":"(1 2 3)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/lists","index":8,"expected":{"result":"((0 . b) (0 . d) (0 . f) (1 . a) (1 . c) (1 . e))","output":"","error_output":"","error":null}}
+{"sequence":"semantics/lists","index":9,"expected":{"result":"(6 (1 . (2 . 3)) (2 1) (2 3) 2 2)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/strings","index":0,"expected":{"result":"(#false \"u\" #true)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/strings","index":1,"expected":{"result":"(u #true)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/ports","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: read-char: not permitted on closed port #<input port string>"}}
+{"sequence":"semantics/ports","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: read-char: not permitted on closed port #<input port string>"}}
+{"sequence":"semantics/ports","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Error: Generic: put-string: not permitted on closed port #<output port string>"}}
+{"sequence":"semantics/ports","index":3,"expected":{"result":"#\\a","output":"","error_output":"","error":null}}
+{"sequence":"semantics/arity","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Error: ArityMismatch: char? expected 1 arguments, got 0"}}
+{"sequence":"semantics/arity","index":1,"expected":{"result":"(#true #false)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/arity","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Error: ArityMismatch: make_mutable_box expects exactly 1 arguments, found: 2"}}
+{"sequence":"semantics/arity","index":3,"expected":{"result":"1","output":"","error_output":"","error":null}}
+{"sequence":"semantics/unchanged","index":0,"expected":{"result":null,"output":"","error_output":"","error":null}}
+{"sequence":"semantics/unchanged","index":1,"expected":{"result":"(#<void> #<void> #<void>)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/unchanged","index":2,"expected":{"result":null,"output":"","error_output":"","error":null}}
+{"sequence":"semantics/unchanged","index":3,"expected":{"result":null,"output":"","error_output":"","error":null}}
+{"sequence":"semantics/unchanged","index":4,"expected":{"result":"(y y y)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/unchanged","index":5,"expected":{"result":"(2 1 0)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/unchanged","index":6,"expected":{"result":"6","output":"","error_output":"","error":null}}
+{"sequence":"semantics/unchanged","index":7,"expected":{"result":"((1 2) (2 3))","output":"","error_output":"","error":null}}
+{"sequence":"semantics/unchanged","index":8,"expected":{"result":null,"output":"","error_output":"","error":null}}
+{"sequence":"semantics/unchanged","index":9,"expected":{"result":null,"output":"","error_output":"","error":null}}
+{"sequence":"semantics/unchanged","index":10,"expected":{"result":"(2 5 2 120)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/unchanged","index":11,"expected":{"result":"2","output":"1","error_output":"","error":null}}
+{"sequence":"semantics/notices","index":0,"expected":{"result":"(#<void>)","output":"void is a procedure now and the value goes away in the next release: use (void)\n","error_output":"","error":null}}
+{"sequence":"semantics/notices","index":1,"expected":{"result":"(#<void>)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/notices","index":2,"expected":{"result":"(1 2)","output":"(sort list less?) is deprecated and goes away in the next release: use (sort less? list)\n","error_output":"","error":null}}
+{"sequence":"semantics/notices","index":3,"expected":{"result":"(1 2)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/notices","index":4,"expected":{"result":null,"output":"optional and keyword parameters in a cell's define are deprecated and go away in the next release: use case-lambda\n","error_output":"","error":null}}
+{"sequence":"semantics/notices","index":5,"expected":{"result":null,"output":"","error_output":"","error":null}}

@@ -1,9 +1,10 @@
-;; numbers.ss: Steel's numeric builtins (steel-core 0.8.3 src/primitives/numbers.rs).
+;; numbers.ss: the numeric builtins (steel-core 0.8.3 src/primitives/numbers.rs for their
+;; checks).
 ;;
 ;; Chez's numeric tower is Steel's (fixnums and bignums, exact rationals, flonums, complex
-;; numbers), so most builtins are Chez's with Steel's checks and error texts in front. Steel
-;; computes the transcendental functions on floats: `(sin 0)` is `0.0`, where Chez keeps an
-;; exact argument exact.
+;; numbers), and every builtin answers what Chez's does: Steel's argument checks and error
+;; texts stay in front of it until the error texts change. An exact argument stays exact where
+;; Chez keeps it so: `(sin 0)` is `0`.
 
 (define %chez-= =)
 (define %chez-< <)
@@ -45,8 +46,11 @@
 (define %chez-bitwise-ior bitwise-ior)
 (define %chez-bitwise-xor bitwise-xor)
 (define %chez-bitwise-not bitwise-not)
-(define %chez-bitwise-arithmetic-shift bitwise-arithmetic-shift)
 (define %chez-make-polar make-polar)
+(define %chez-max max)
+(define %chez-min min)
+(define %chez-gcd gcd)
+(define %chez-lcm lcm)
 (define %chez-make-rectangular make-rectangular)
 (define %chez-angle angle)
 (define %chez-magnitude magnitude)
@@ -90,14 +94,15 @@
     [(a b) (%chez-* a b)]
     [arguments (%numbers-in-order "*" arguments) (apply %chez-* arguments)]))
 
-;; Steel's `=` takes exactly two numbers.
+;; `=` takes one or more numbers.
 (define (%equal-numbers-error a b)
   (%raise-type (string-append "= expects two numbers, found: " (%debug a) " and " (%debug b))))
 
 (define =
   (case-lambda
     [(a b) (if (and (number? a) (number? b)) (%chez-= a b) (%equal-numbers-error a b))]
-    [arguments (%raise-arity (%arity-text 'got "=" 2 (length arguments)))]))
+    [() (%raise-arity "= expects at least 1 arguments, found: 0")]
+    [arguments (%numbers-in-order "=" arguments) (apply %chez-= arguments)]))
 
 ;; `<` and its kin: at least one argument, every one real.
 (define (%not-real value)
@@ -131,33 +136,33 @@
   (lambda (v) (string-append "abs expects a real number, found: " (%written v)))
   (x) (%chez-abs x))
 
-(define-syntax %float-function
+;; The transcendental functions: Chez's, which keep an exact argument exact where the result
+;; is exact (`(sin 0)` is `0`) and give a complex number outside a real domain (`(asin 2)`).
+(define-syntax %transcendental
   (syntax-rules ()
     [(_ name label chez)
      (%numeric name label number? TypeMismatch
        (lambda (v) (string-append label " expects a number, found: " (%written v)))
-       (x) (chez (if (real? x) (%chez-inexact x) x)))]))
+       (x) (chez x))]))
 
-(%float-function sin "sin" %chez-sin)
-(%float-function cos "cos" %chez-cos)
-(%float-function tan "tan" %chez-tan)
-(%float-function atan "atan" %chez-atan)
+(%transcendental sin "sin" %chez-sin)
+(%transcendental cos "cos" %chez-cos)
+(%transcendental tan "tan" %chez-tan)
+(%transcendental asin "asin" %chez-asin)
+(%transcendental acos "acos" %chez-acos)
 
-;; asin and acos of a real outside [-1, 1] are NaN, as Rust computes them.
-(%numeric asin "asin" number? TypeMismatch
-  (lambda (v) (string-append "asin expects a number, found: " (%written v)))
-  (x) (if (and (real? x) (> (%chez-abs x) 1)) +nan.0 (%chez-asin (%chez-inexact x))))
-(%numeric acos "acos" number? TypeMismatch
-  (lambda (v) (string-append "acos expects a number, found: " (%written v)))
-  (x) (if (and (real? x) (> (%chez-abs x) 1)) +nan.0 (%chez-acos (%chez-inexact x))))
+(%numeric exp "exp" number? Generic (lambda (v) "exp expected a real number")
+  (x) (%chez-exp x))
 
-(define %e 2.718281828459045)
-
-(%numeric exp "exp" real? Generic (lambda (v) "exp expected a real number")
-  (x) (cond
-        [(eqv? x 0) 1]
-        [(%isize? x) (%chez-expt %e x)]
-        [else (%chez-expt %e (%chez-inexact x))]))
+;; `(atan z)`, or `(atan y x)` of two reals.
+(define atan
+  (case-lambda
+    [(z) (if (number? z)
+             (%chez-atan z)
+             (%raise-type (string-append "atan expects a number, found: " (%written z))))]
+    [(y x) (for-each (lambda (v) (unless (real? v) (%not-real v))) (list y x))
+           (%chez-atan y x)]
+    [arguments (%raise-arity (%arity-text 'got "atan" 1 (length arguments)))]))
 
 (define-syntax %complex-part
   (syntax-rules ()
@@ -166,8 +171,7 @@
        (lambda (v) (string-append label " expects a number, found " (%written v)))
        (x) (chez x))]))
 
-(%complex-part angle "angle" (lambda (x) (if (real? x) (if (negative? x) (%chez-atan 0.0 -1.0) 0.0)
-                                            (%chez-angle x))))
+(%complex-part angle "angle" %chez-angle)
 (%complex-part magnitude "magnitude" %chez-magnitude)
 (%complex-part real-part "real-part" %chez-real-part)
 (%complex-part imag-part "imag-part" %chez-imag-part)
@@ -269,32 +273,26 @@
 (define exact-integer-sqrt
   (%builtin got "exact-integer-sqrt" (x)
     (if (and (integer? x) (exact? x) (>= x 0))
-        (%chez-call-with-values (lambda () (%chez-exact-integer-sqrt x)) list)
+        (%chez-exact-integer-sqrt x)
         (%raise-type (string-append "exact-integer-sqrt expects a non-negative integer but found "
                                     (%written x))))))
 
-;; numbers.rs `log`: of an exact 1, 0; of machine integers and floats, a float.
+;; `(log z)` or `(log z base)`: Chez's. An exact zero keeps Steel's text until the error texts
+;; change.
 (define (log . arguments)
   (unless (<= 1 (length arguments) 2)
     (%raise-arity (string-append "log expects 1 to 2 arguments, found: "
                                  (%count (length arguments)))))
-  (let* ([x (car arguments)]
-         [base (if (null? (cdr arguments)) %e (cadr arguments))]
-         [steel-number? (lambda (v) (or (%isize? v) (and (real? v) (inexact? v))))]
-         [zero-division (lambda ()
-                          (%raise-generic (string-append "log: division by zero (log "
-                                                         (%written x) " " (%written base) ")")))])
-    (cond
-      [(eqv? x 1) 0]
-      [(not (and (steel-number? x) (steel-number? base)))
-       (%raise-type (string-append "log expects one or two numbers, found: " (%written x)
-                                   " and " (%written base)))]
-      [(and (%isize? x) (%isize? base) (or (< x 0) (< base 0)))
-       (%raise-generic "log: negative values not yet supported")]
-      [(eqv? x 0) (zero-division)]
-      [(or (eqv? base 0) (eqv? base 1)) (zero-division)]
-      [else (let ([ln (lambda (v) (if (< v 0) +nan.0 (%chez-log (%chez-inexact v))))])
-              (%chez-/ (ln x) (ln base)))])))
+  (unless (for-all number? arguments)
+    (%raise-type (string-append "log expects one or two numbers, found: "
+                                (%join (%chez-map %written arguments) " and "))))
+  (when (eqv? (car arguments) 0)
+    (%raise-generic (string-append "log: division by zero (log 0 "
+                                   (if (null? (cdr arguments))
+                                       "2.718281828459045"
+                                       (%written (cadr arguments)))
+                                   ")")))
+  (apply %chez-log arguments))
 
 (define expt
   (%builtin got "expt" (base power)
@@ -340,11 +338,7 @@
               (list a b))
     (chez a b)))
 
-(define make-polar
-  (%polar "make-polar"
-          (lambda (r theta)
-            (let ([z (%chez-make-polar (%chez-inexact r) (%chez-inexact theta))])
-              (if (zero? (%chez-imag-part z)) (%chez-real-part z) z)))))
+(define make-polar (%polar "make-polar" %chez-make-polar))
 (define make-rectangular (%polar "make-rectangular" %chez-make-rectangular))
 
 ;; Integer division: both arguments integers (an integral float counts), a zero divisor

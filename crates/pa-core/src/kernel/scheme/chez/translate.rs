@@ -19,12 +19,12 @@
 //!   its body is read, `anonymous function` otherwise);
 //! - in a kernel source or a skill's ([`Dialect::Kernel`]), `(define/kw (name
 //!   parameter ...) body ...)` is the prelude's `define/kw` macro; in a cell
-//!   it is no name of the cell's;
-//! - `set!` becomes `%set!`, which returns the previous value as Steel's does;
-//! - a `define` inside a `begin` that stands where an expression does
-//!   (`(display (begin (define x 1) x))`) defines a global, as on Steel,
-//!   where Chez allows a definition only at the top level or in a body: it
-//!   becomes `(%global-define (define ...))` (`prelude/define.ss`).
+//!   it is no name of the cell's.
+//!
+//! Such parameters in a cell's own `define` or `lambda` are deprecated: a
+//! cell that declares one starts with a call of `%semantics-notice`
+//! (subject `parameters`), which tells the kernel's first such cell to use
+//! `case-lambda`.
 //!
 //! Each of those helpers is written as a gensym ([`helpers`]): the cells'
 //! environment binds the helpers under them, and no Steel source spells one
@@ -51,8 +51,8 @@
 //! inside a quotation it is the bare symbol, and the printer writes it
 //! `name:`. The old spelling `#:name` is read as the same keyword for one
 //! release: a cell that spells one starts with a call of
-//! `%keyword-notice`, which tells the kernel's first such cell how it is
-//! written now.
+//! `%semantics-notice` (subject `keyword`), which tells the kernel's first
+//! such cell how it is written now.
 
 use std::fmt::Write as _;
 
@@ -110,11 +110,9 @@ const ANONYMOUS: &str = "anonymous function";
 /// names, as the gensyms `prelude/define.ss` binds (`#{pretty unique}`, read
 /// by Chez as the gensym with that unique name).
 mod helpers {
-    pub(super) const SET: &str = "#{%set! pa-kernel-%set!}";
-    pub(super) const GLOBAL_DEFINE: &str = "#{%global-define pa-kernel-%global-define}";
     pub(super) const LAMBDA_KW: &str = "#{%lambda/kw pa-kernel-%lambda/kw}";
     pub(super) const DEFINE_KW: &str = "#{define/kw pa-kernel-define/kw}";
-    pub(super) const KEYWORD_NOTICE: &str = "#{%keyword-notice pa-kernel-%keyword-notice}";
+    pub(super) const SEMANTICS_NOTICE: &str = "#{%semantics-notice pa-kernel-%semantics-notice}";
 }
 
 /// Who wrote the source the front end reads.
@@ -145,14 +143,14 @@ pub(crate) fn translate(source: &str, dialect: Dialect) -> Result<Translated, Un
         .collect();
     let mut translated = Vec::with_capacity(forms.len() + 1);
     if let (Dialect::Cell, Some(keyword)) = (dialect, &code.old_spelling) {
-        let mut notice = format!("({} ", helpers::KEYWORD_NOTICE);
+        let mut notice = format!("({} (quote keyword) ", helpers::SEMANTICS_NOTICE);
         write_string(keyword, &mut notice);
         notice.push(')');
         translated.push(notice);
     }
+    let mut lowered_parameters = false;
     for form in &forms {
         let mut writer = Writer {
-            place: Place::Definition,
             dialect,
             ..Writer::default()
         };
@@ -164,7 +162,16 @@ pub(crate) fn translate(source: &str, dialect: Dialect) -> Result<Translated, Un
             )));
         }
         writer.datum(form, Mode::Code, 0)?;
+        lowered_parameters |= writer.lowered_parameters;
         translated.push(writer.out);
+    }
+    if dialect == Dialect::Cell && lowered_parameters {
+        // After the keyword notice, when the cell has one.
+        let at = usize::from(code.old_spelling.is_some());
+        translated.insert(
+            at,
+            format!("({} (quote parameters) #f)", helpers::SEMANTICS_NOTICE),
+        );
     }
     Ok(Translated {
         forms: translated,
@@ -206,46 +213,27 @@ fn name_of(datum: &Datum) -> Option<&str> {
     }
 }
 
-/// Where a form stands, for the `define`s and calls in it.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-enum Place {
-    /// Where Chez takes a definition: the top level, a body.
-    Definition,
-    /// An item of a `begin` that stands where an expression does.
-    Begin,
-    /// Where an expression does.
-    Expression,
-    /// A `let` form's bindings.
-    Bindings,
-    /// One binding, or a `cond` or `case` clause: its items from `from` on
-    /// are expressions.
-    Clause { from: usize },
-    /// Inside a form whose shape the front end does not read.
-    #[default]
-    Unknown,
-}
-
 struct Writer {
     dialect: Dialect,
-    /// Where the datum written next stands: set by the form around it, and
-    /// taken by [`Self::datum`].
-    place: Place,
     out: String,
     /// The name of the `define` being written, as Steel's expander tracks
     /// it: set by each `define`, cleared when it ends (not restored).
     define_name: Option<String>,
     /// How many macro templates the datum being written is inside.
     templates: usize,
+    /// Whether a `define` or `lambda` with keyword or optional parameters
+    /// was written as `%lambda/kw`.
+    lowered_parameters: bool,
 }
 
 impl Default for Writer {
     fn default() -> Self {
         Writer {
             dialect: Dialect::Cell,
-            place: Place::default(),
             out: String::new(),
             define_name: None,
             templates: 0,
+            lowered_parameters: false,
         }
     }
 }
@@ -255,7 +243,6 @@ impl Writer {
         if depth > SOURCE_DEPTH {
             return Err(Untranslatable::TooDeep);
         }
-        let place = std::mem::take(&mut self.place);
         match &datum.kind {
             DatumKind::Symbol(name) => write_symbol(name, &mut self.out),
             DatumKind::Syntax(SyntaxWord::Ellipsis)
@@ -282,12 +269,7 @@ impl Writer {
             }
             DatumKind::Boolean(true) => self.out.push_str("#t"),
             DatumKind::Boolean(false) => self.out.push_str("#f"),
-            DatumKind::Number(number) => {
-                // Steel reads the literal `-0.0` as `0.0`.
-                let text = number.to_string();
-                self.out
-                    .push_str(if text == "-0.0" { "0.0" } else { &text });
-            }
+            DatumKind::Number(number) => self.out.push_str(&number.to_string()),
             DatumKind::List { items, tail, .. } => {
                 let head = items.first().and_then(name_of);
                 if mode == Mode::Code && self.templates == 0 {
@@ -296,21 +278,10 @@ impl Writer {
                             return self.lambda(&items[1], &items[2..], depth);
                         }
                         (Some("define"), None) if items.len() >= 2 => {
-                            return self.placed_define(items, place, depth);
+                            return self.define(items, depth);
                         }
                         (Some("define/kw"), None) if self.dialect == Dialect::Kernel => {
                             return self.define_kw(items, depth);
-                        }
-                        (Some("begin"), None) => return self.begin(items, place, depth),
-                        (Some("set!"), None) if items.len() == 3 => {
-                            self.out.push('(');
-                            self.out.push_str(helpers::SET);
-                            for item in &items[1..] {
-                                self.out.push(' ');
-                                self.datum(item, Mode::Code, depth + 1)?;
-                            }
-                            self.out.push(')');
-                            return Ok(());
                         }
                         _ => {}
                     }
@@ -320,7 +291,7 @@ impl Writer {
                 if template {
                     self.templates += 1;
                 }
-                let written = self.list(items, tail.as_deref(), mode, place, depth);
+                let written = self.list(items, tail.as_deref(), mode, depth);
                 if template {
                     self.templates -= 1;
                 }
@@ -349,18 +320,13 @@ impl Writer {
         items: &[Datum],
         tail: Option<&Datum>,
         mode: Mode,
-        place: Place,
         depth: usize,
     ) -> Result<(), Untranslatable> {
-        let code = mode == Mode::Code && self.templates == 0;
         let (head_mode, rest_mode) = list_modes(items, mode);
         self.out.push('(');
         for (at, item) in items.iter().enumerate() {
             if at > 0 {
                 self.out.push(' ');
-            }
-            if code {
-                self.place = item_place(items, at, place);
             }
             let item_mode = if at == 0 { head_mode } else { rest_mode };
             self.datum(item, item_mode, depth + 1)?;
@@ -381,49 +347,10 @@ impl Writer {
         Ok(())
     }
 
-    /// A `define` standing at `place`.
-    fn placed_define(
-        &mut self,
-        items: &[Datum],
-        place: Place,
-        depth: usize,
-    ) -> Result<(), Untranslatable> {
-        if place != Place::Begin {
-            return self.define(items, depth);
-        }
-        self.out.push('(');
-        self.out.push_str(helpers::GLOBAL_DEFINE);
-        self.out.push(' ');
-        self.define(items, depth)?;
-        self.out.push(')');
-        Ok(())
-    }
-
-    /// `(begin form ...)` standing at `place`: its forms stand where it does,
-    /// or, where an expression does, as items of an expression's `begin`.
-    fn begin(&mut self, items: &[Datum], place: Place, depth: usize) -> Result<(), Untranslatable> {
-        self.out.push_str("(begin");
-        for item in &items[1..] {
-            self.place = match place {
-                Place::Definition => Place::Definition,
-                Place::Begin
-                | Place::Expression
-                | Place::Bindings
-                | Place::Clause { .. }
-                | Place::Unknown => Place::Begin,
-            };
-            self.out.push(' ');
-            self.datum(item, Mode::Code, depth + 1)?;
-        }
-        self.out.push(')');
-        Ok(())
-    }
-
-    /// A body's forms: each where Chez takes a definition.
+    /// A body's forms.
     fn body(&mut self, forms: &[Datum], depth: usize) -> Result<(), Untranslatable> {
         for form in forms {
             self.out.push(' ');
-            self.place = Place::Definition;
             self.datum(form, Mode::Code, depth + 1)?;
         }
         Ok(())
@@ -432,62 +359,6 @@ impl Writer {
     /// `(define ...)`: Steel names every lambda in it after it.
     fn define(&mut self, items: &[Datum], depth: usize) -> Result<(), Untranslatable> {
         let target = &items[1];
-        // A curried `(define ((name . inner) . outer) body ...)` is, as Steel
-        // lowers it, `(define (name . outer) (lambda inner body ...))`: the
-        // function takes the outer parameters first.
-        if let DatumKind::List {
-            items: signature,
-            tail,
-            read_as,
-        } = &target.kind
-        {
-            if let Some(DatumKind::List {
-                items: inner,
-                tail: inner_tail,
-                read_as: inner_read_as,
-            }) = signature.first().map(|head| &head.kind)
-            {
-                let Some(name) = inner.first() else {
-                    return Err(Untranslatable::Refused(
-                        "Error: BadSyntax: define: missing the function's name".to_string(),
-                    ));
-                };
-                let mut lambda = vec![
-                    Datum {
-                        kind: DatumKind::Syntax(SyntaxWord::Lambda),
-                        span: target.span,
-                    },
-                    Datum {
-                        kind: DatumKind::List {
-                            items: inner[1..].to_vec(),
-                            tail: inner_tail.clone(),
-                            read_as: *inner_read_as,
-                        },
-                        span: target.span,
-                    },
-                ];
-                lambda.extend(items[2..].iter().cloned());
-                let lambda = Datum {
-                    kind: DatumKind::List {
-                        items: lambda,
-                        tail: None,
-                        read_as: *read_as,
-                    },
-                    span: target.span,
-                };
-                let mut outer = vec![name.clone()];
-                outer.extend(signature[1..].iter().cloned());
-                let outer = Datum {
-                    kind: DatumKind::List {
-                        items: outer,
-                        tail: tail.clone(),
-                        read_as: *read_as,
-                    },
-                    span: target.span,
-                };
-                return self.define(&[items[0].clone(), outer, lambda], depth);
-            }
-        }
         let written = match &target.kind {
             // `(define (name . parameters) body ...)` is
             // `(define name (lambda parameters body ...))`.
@@ -565,6 +436,7 @@ impl Writer {
             return Ok(());
         }
         check_parameters(&items)?;
+        self.lowered_parameters = true;
         // The body first: the name is the one current after it.
         let mut body_text = std::mem::take(&mut self.out);
         self.body(body, depth)?;
@@ -783,45 +655,6 @@ fn list_modes(items: &[Datum], mode: Mode) -> (Mode, Mode) {
         (mode, _) => mode,
     };
     (mode, rest)
-}
-
-/// Where the item at `at` of the code list `items`, standing at `place`,
-/// stands: the parts of the forms whose shape the front end reads (`if`,
-/// `when`, `unless`, `and`, `or`, the `let` forms, `cond`, `case`), and
-/// [`Place::Unknown`] under any other form or an unknown place. (A call's
-/// arguments, a body's forms and a `begin`'s items are placed where they are
-/// written.)
-fn item_place(items: &[Datum], at: usize, place: Place) -> Place {
-    match place {
-        Place::Bindings => return Place::Clause { from: 1 },
-        Place::Clause { from } if at >= from => return Place::Expression,
-        Place::Clause { .. } | Place::Unknown => return Place::Unknown,
-        Place::Definition | Place::Begin | Place::Expression => {}
-    }
-    if at == 0 {
-        return Place::Unknown;
-    }
-    let named = matches!(
-        items.get(1).map(|second| &second.kind),
-        Some(DatumKind::Symbol(_))
-    );
-    match items.first().and_then(name_of) {
-        Some("let" | "let*" | "letrec" | "letrec*") => {
-            let bindings = if named { 2 } else { 1 };
-            match at.cmp(&bindings) {
-                std::cmp::Ordering::Less => Place::Unknown,
-                std::cmp::Ordering::Equal => Place::Bindings,
-                std::cmp::Ordering::Greater => Place::Definition,
-            }
-        }
-        // A `when` or `unless` body is a `begin`'s, as Steel expands it.
-        Some("when" | "unless") if at >= 2 => Place::Begin,
-        Some("if" | "when" | "unless" | "and" | "or") => Place::Expression,
-        Some("cond") => Place::Clause { from: 0 },
-        Some("case") if at == 1 => Place::Expression,
-        Some("case") => Place::Clause { from: 1 },
-        _ => Place::Unknown,
-    }
 }
 
 /// The Chez form an abbreviation stands for, and how its operand is read.

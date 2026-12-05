@@ -1,7 +1,5 @@
-#{%global-define pa-kernel-%global-define}
-#{%keyword-notice pa-kernel-%keyword-notice}
 #{%lambda/kw pa-kernel-%lambda/kw}
-#{%set! pa-kernel-%set!}
+#{%semantics-notice pa-kernel-%semantics-notice}
 #{define/kw pa-kernel-define/kw}
 %memo-table-set!
 %string->render-markdown

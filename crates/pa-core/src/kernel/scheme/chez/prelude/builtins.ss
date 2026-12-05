@@ -10,18 +10,9 @@
 (define %chez-eqv? eqv?)
 (define %chez-char? char?)
 
-;; Steel's `eq?` compares numbers by value and other values by identity, and its compiler
-;; keeps one copy of equal string constants: two literal strings with the same text are
-;; `eq?`. A literal string is immutable here, a string built at run time is not.
-(define (%eq? a b)
-  (cond
-    [(%chez-eq? a b) #t]
-    [(number? a) (%chez-eqv? a b)]
-    [(and (string? a) (string? b) (immutable-string? a) (immutable-string? b)) (string=? a b)]
-    [else #f]))
-
-(define eq? (%builtin got "eq?" (a b) (%eq? a b)))
-(define eqv? (%builtin got "eqv?" (a b) (or (%eq? a b) (%chez-eqv? a b))))
+;; `eq?` and `eqv?` are Chez's, behind Steel's arity texts.
+(define eq? (%builtin got "eq?" (a b) (%chez-eq? a b)))
+(define eqv? (%builtin got "eqv?" (a b) (%chez-eqv? a b)))
 
 ;; Identity.
 (define bool? (%builtin got "bool?" (v) (boolean? v)))
@@ -256,12 +247,18 @@
 (define %chez-box box)
 (define box (%builtin exactly "make_mutable_box" (value) (%chez-box value)))
 
-(define (char? . arguments) (and (= (length arguments) 1) (%chez-char? (car arguments))))
+(define char? (%builtin got "char?" (value) (%chez-char? value)))
 
 (define %chez-exact? exact?)
 (define %chez-inexact? inexact?)
-(define exact? (%builtin got "exact?" (x) (and (number? x) (%chez-exact? x))))
-(define inexact? (%builtin got "inexact?" (x) (and (number? x) (%chez-inexact? x))))
+;; Of a number only, as Chez's.
+(define (%exactness-of label chez)
+  (%builtin got label (x)
+    (if (number? x)
+        (chez x)
+        (%raise-type (string-append label " expects a number, found: " (%written x))))))
+(define exact? (%exactness-of "exact?" %chez-exact?))
+(define inexact? (%exactness-of "inexact?" %chez-inexact?))
 
 ;; Applying what is not a procedure in tail position, as `force` and `call/cc` do.
 (define (%tail-call-error value)
@@ -305,30 +302,6 @@
         (%chez-map (lambda (v) (if (box? v) (unbox v) v)) (%chez-vector->list (%struct-values s)))
         (%raise-type (string-append "struct->list: Cannot convert value to struct: "
                                     (%written s))))))
-
-;; A cell's string literals: Steel's compiler keeps one constant per text, so two literal
-;; strings with the same text are one value (`eq?`). Each literal becomes the session's one
-;; immutable string with its text before the form is evaluated.
-(define %literal-strings (make-hashtable string-hash string=?))
-
-(define (%intern-literal text)
-  (or (hashtable-ref %literal-strings text #f)
-      (let ([interned (string->immutable-string text)])
-        (hashtable-set! %literal-strings interned interned)
-        interned)))
-
-(define (%intern-literals datum)
-  (cond
-    [(string? datum) (%intern-literal datum)]
-    [(pair? datum)
-     (let ([head (%intern-literals (car datum))] [tail (%intern-literals (cdr datum))])
-       (if (and (eq? head (car datum)) (eq? tail (cdr datum))) datum (%chez-cons head tail)))]
-    [(%chez-vector? datum)
-     (let ([items (%chez-map %intern-literals (%chez-vector->list datum))])
-       (%chez-list->vector items))]
-    [else datum]))
-
-(set! %cell-form %intern-literals)
 
 ;; Steel's own lowering of keyword arguments, callable (lists.rs `plist-*`): the procedures
 ;; define.ss's lowered functions use, under Steel's names and argument checks.

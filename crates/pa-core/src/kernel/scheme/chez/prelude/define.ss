@@ -1,43 +1,45 @@
-;; define.ss: Steel's definitions and core values beyond Chez's.
+;; define.ss: Steel's definitions beyond Chez's, and the compatibility paths' notices.
 ;;
 ;; Keyword and optional parameters are lowered here, by the macros `%lambda/kw` and
 ;; `define/kw` below, into a rest list read by the `%plist-*` procedures, exactly as Steel's
 ;; expander does (steel-core 0.8.3 src/parser/expand_visitor.rs). The front end
 ;; (src/kernel/scheme/chez/translate.rs) only checks the parameter list's shape and hands it
-;; over, and turns `set!` into `%set!`. The rest are Steel forms and values defined here:
-;; `void`, `values`, `define-values`, `struct`.
+;; over. The rest are Steel's `struct`, defined here, and `void`'s compatibility path.
 
-;; Steel's void is a value; `(void)` applies a non-procedure.
-(define void %void)
-(define (void? value) (%void? value))
+;; The notices of the kernel's compatibility paths, each printed once per kernel the first time
+;; its path is taken: `subject` names the path (`keyword` with the old spelling as `detail`, a
+;; string; `void`, `sort`, `parameters`). The front end writes a call into a cell's code under
+;; this gensym, which no source spells; the paths the prelude takes call it by the same name.
+(define %noticed (make-eq-hashtable))
 
-;; Steel's `set!` returns the variable's previous value. Like every name the front end writes
-;; into a cell's code (translate.rs `HELPERS`), it is bound under a gensym (`#{pretty unique}`):
-;; the cells' environment has it (prelude/core.ss `%cell-name?`), and no Steel source can spell
-;; it, so a cell can neither call nor rebind it.
-(define-syntax #{%set! pa-kernel-%set!}
-  (syntax-rules ()
-    [(_ name expr) (let ([previous name]) (set! name expr) previous)]))
+(define (#{%semantics-notice pa-kernel-%semantics-notice} subject detail)
+  (unless (hashtable-contains? %noticed subject)
+    (hashtable-set! %noticed subject #t)
+    (put-string
+      (current-output-port)
+      (string-append
+        (case subject
+          [(keyword) (string-append detail " is deprecated and goes away in the next release: use "
+                                    (%symbol-text (string->symbol detail)))]
+          [(void) "void is a procedure now and the value goes away in the next release: use (void)"]
+          [(sort) (string-append "(sort list less?) is deprecated and goes away in the next "
+                                 "release: use (sort less? list)")]
+          [(parameters) (string-append "optional and keyword parameters in a cell's define are "
+                                       "deprecated and go away in the next release: use "
+                                       "case-lambda")])
+        "\n"))))
 
-;; Steel's `values` is `list`, and `call-with-values` applies the consumer to the list (or to
-;; the one value a producer returned).
-(define values list)
-
-(define (call-with-values producer consumer)
-  (let ([produced (producer)])
-    (apply consumer (if (list? produced) produced (list produced)))))
-
-;; `(define-values (name ...) expr)`: each name the item of `expr`'s list at its place.
-(define %define-values-list '())
-
-(define-syntax define-values
+;; `void` is Chez's procedure: `(void)` is the void object. For one release a bare `void` is
+;; that object too (the dialect's value), with a notice: `void` is an identifier macro until
+;; then, so `(procedure? void)` is #f.
+(define-syntax void
   (lambda (form)
     (syntax-case form ()
-      [(_ (name ...) expr)
-       (with-syntax ([(index ...) (iota (length (syntax->datum #'(name ...))))])
-         #'(begin
-             (set! %define-values-list expr)
-             (define name (list-ref %define-values-list index)) ...))])))
+      [(_ argument ...) #'(%chez-void argument ...)]
+      [_ (identifier? form)
+       #'(begin (#{%semantics-notice pa-kernel-%semantics-notice} 'void #f) %void)])))
+
+(define (void? value) (%void? value))
 
 ;; The lowered keyword and optional arguments (steel-core 0.8.3 src/primitives/lists.rs). A
 ;; function's rest list holds its arguments after its plain ones; a keyword (a symbol whose
@@ -215,21 +217,9 @@
                  (%define-struct 'name '(field ...) mutable? transparent?))
                (define name (car %struct-definition))
                (define predicate (cadr %struct-definition))
-               (define-values (accessor ...) (caddr %struct-definition))
-               (define-values (setter ...) (cadddr %struct-definition))
+               (define-values (accessor ...) (apply %chez-values (caddr %struct-definition)))
+               (define-values (setter ...) (apply %chez-values (cadddr %struct-definition)))
                %void)))])))
-
-;; A `define` inside a `begin` that stands where an expression does (translate.rs writes it
-;; `(#{%global-define pa-kernel-%global-define} (define name value))`): Steel defines the
-;; global, as at the top level, and the form's value is void.
-(define (%define-global! name value)
-  (hashtable-set! %session-defined name #t)
-  (%chez-eval (list 'define name (list 'quote value)))
-  %void)
-
-(define-syntax #{%global-define pa-kernel-%global-define}
-  (syntax-rules (define)
-    [(_ (define name value)) (%define-global! 'name value)]))
 
 ;; ---------------------------------------------------------------------------------------------
 ;; Keyword and optional parameters.
@@ -247,8 +237,8 @@
 ;; names `function`. The rest list is the macro's own identifier, so no body can capture it.
 ;;
 ;; The front end writes a cell's (and a skill's) `define` or `lambda` with keyword or
-;; optional parameters as this, under its gensym, which no source spells; a cell's own
-;; keyword parameters spelled `#:key` are deprecated with every other `#:key`.
+;; optional parameters as this, under its gensym, which no source spells. In a cell they are
+;; deprecated (the front end writes a `parameters` notice ahead of such a cell).
 (define-syntax #{%lambda/kw pa-kernel-%lambda/kw}
   (lambda (form)
     (define (keyword? parameter)
@@ -353,13 +343,3 @@
        (with-syntax ([function (symbol->string (syntax->datum #'name))])
          #'(define name (#{%lambda/kw pa-kernel-%lambda/kw} function parameters body ...)))])))
 
-;; The notice a cell that spells a keyword `#:name` gets, once per kernel (the front end
-;; writes the call first in such a cell, naming the first such keyword).
-(define %keyword-noticed #f)
-
-(define (#{%keyword-notice pa-kernel-%keyword-notice} keyword)
-  (unless %keyword-noticed
-    (set! %keyword-noticed #t)
-    (put-string (current-output-port)
-                (string-append keyword " is deprecated and goes away in the next release: use "
-                               (%symbol-text (string->symbol keyword)) "\n"))))

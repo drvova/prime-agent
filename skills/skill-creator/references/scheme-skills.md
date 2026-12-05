@@ -29,7 +29,7 @@ word-count/
                           (hash-insert counts word (+ 1 (or (hash-try-get counts word) 0))))
                         (hash)
                         words)]
-         [ranked (sort (hash->list counts) (lambda (a b) (> (cdr a) (cdr b))))])
+         [ranked (sort (lambda (a b) (> (cdr a) (cdr b))) (hash->list counts))])
     (take ranked (min top (length ranked)))))
 ```
 

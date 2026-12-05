@@ -34,7 +34,7 @@ fn datums_are_written_as_chez_reads_them() {
              `(a ,b ,@c) #(1 x) #u8(1 2) (fn (x) x) '|odd sym| (1+ 2) [list +1 -] '(x ...)"
         ),
         vec![
-            "(%keyword-notice \"#:k\")".to_string(),
+            "(%semantics-notice (quote keyword) \"#:k\")".to_string(),
             "(f 1 (quote |#:k|) 3)".to_string(),
             "(quote (a k: |#:k| \"q\\\"\\n\" #\\x3bb #\\x20 1/2 -0.5 #t))".to_string(),
             "(quasiquote (a (unquote b) (unquote-splicing c)))".to_string(),
@@ -51,9 +51,9 @@ fn datums_are_written_as_chez_reads_them() {
 
 /// Keyword and optional parameters are handed to `%lambda/kw` (a keyword
 /// as its symbol, a default as code), which lowers them as Steel's expander
-/// does; a kernel source's `define/kw` is the macro's own; `set!` returns
-/// the previous value; a `...` outside a macro is refused before anything
-/// runs.
+/// does, with a notice ahead of a cell that declares such parameters; a
+/// kernel source's `define/kw` is the macro's own; `set!` is Chez's; a
+/// `...` outside a macro is refused before anything runs.
 #[test]
 fn steels_lowered_forms_are_lowered_as_steel_lowers_them() {
     assert_eq!(
@@ -71,10 +71,11 @@ fn steels_lowered_forms_are_lowered_as_steel_lowers_them() {
         ),
         (
             vec![
+                "(%semantics-notice (quote parameters) #f)".to_string(),
                 "(define f (%lambda/kw \"f\" (x |#:k| (k (+ 1 1)) (y 1)) (list x k y)))"
                     .to_string(),
                 "(%lambda/kw \"anonymous function\" (|#:z| z) z)".to_string(),
-                "(%set! x 1)".to_string(),
+                "(set! x 1)".to_string(),
                 "(define g (lambda rest rest))".to_string(),
             ],
             vec![
@@ -198,7 +199,7 @@ fn cells_run_in_a_session_under_the_cell_protocol() {
     assert_eq!(
         session_runs(&[
             "(define (twice x) (* 2 x))",
-            "(displayln \"hi\" 1) (twice 21) void",
+            "(displayln \"hi\" 1) (twice 21) (void)",
             "(begin (define kept 1) kept)",
             "(displayln \"before\") (car '()) (displayln \"after\")",
             "(1 2",
@@ -253,7 +254,7 @@ fn values_print_as_steel_prints_them() {
             r#"(list #t #f 'sym kw: 'kw: "q\"\n\t" #\a #\space #\x300 (string->symbol "a b"))"#,
             "(list 1 7/2 1.0 0.1 1e21 1e-5 123456789.123 1.2345678901234567e16 (/ 0. 0.) \
              (/ -1. 0.) (expt 2 70) (sqrt -4.0))",
-            r#"(list (cons 1 2) (cons 1 (cons 2 3)) (vector 1 "a") #u8(1 255) (box "s") void '())"#,
+            r#"(list (cons 1 2) (cons 1 (cons 2 3)) (vector 1 "a") #u8(1 255) (box "s") (void) '())"#,
             "(list car (lambda (x) x) values error)",
             r#"(display (list "a" #\b 'c 1.5 (cons 1 (cons 2 3)) (box "s") #t))"#,
             r#"(displayln "a" 1) (displayln) (write "w") (newline) (display (with-handler (lambda (e) e) (error "x")))"#,
@@ -307,7 +308,7 @@ fn errors_render_as_steel_renders_them() {
             r#"(displayln "never") (define (later) (also-undefined)) 1"#,
             "(raise 'oops)",
             "((lambda (a) a))",
-            "(void)",
+            "(5)",
             "(error-object-message 5)",
             "(vector-ref (vector 1 2) 9)",
             r#"(substring "hello" 3 10)"#,
@@ -356,7 +357,7 @@ fn errors_render_as_steel_renders_them() {
                 "",
                 Some(
                     "Error: BadSyntax: Function application not a procedure or function type not \
-                     supported: #<void>"
+                     supported: 5"
                 )
             ),
             cell(
@@ -367,7 +368,7 @@ fn errors_render_as_steel_renders_them() {
             cell(
                 None,
                 "",
-                Some("Error: Generic: index out of bounds, index given: 9, length of vector: 2")
+                Some("Error: Generic: Index out of bounds - attempted to access index: 9 with length: 2")
             ),
             cell(
                 None,
@@ -381,11 +382,11 @@ fn errors_render_as_steel_renders_them() {
     );
 }
 
-/// Steel's definitions: keyword and optional parameters, structs,
-/// `define-values` over Steel's list `values`, `set!`'s previous value, the
-/// void value and curried `define`.
+/// Definitions: a cell's keyword and optional parameters (with their
+/// notice), Steel's structs, Chez's `define-values` over multiple values,
+/// `set!` returning no value, `(void)`, and no curried `define`.
 #[test]
-fn definitions_behave_as_steels() {
+fn definitions_and_values_follow_chez() {
     assert_eq!(
         session_runs(&[
             r#"(define (greet name greeting: [greeting "hi"] punct: punct) (string-append greeting " " name punct))"#,
@@ -400,11 +401,16 @@ fn definitions_behave_as_steels() {
             "(struct cell (v) mutable: transparent:) (define c (cell 1)) (set-cell-v! c 2) (list c (cell-v c))",
             "(define-values (q r) (values 1 2)) (list q r (values 3) (call-with-values (lambda () (values 1 2)) +))",
             "(define x 5) (set! x 6)",
-            "(list x void (void? void))",
-            "(define ((curried a) b) (list a b)) ((curried 1) 2)",
+            "(list x (void) (void? (void)))",
+            "(define ((curried a) b) (list a b))",
         ]),
         [
-            cell(None, "", None),
+            cell(
+                None,
+                "optional and keyword parameters in a cell's define are deprecated and go away \
+                 in the next release: use case-lambda\n",
+                None
+            ),
             cell(Some(r#"("hi bo!" "yo bo.")"#), "", None),
             cell(None, "", Some("Error: Generic: greet : Key not found: punct:")),
             cell(
@@ -430,10 +436,10 @@ fn definitions_behave_as_steels() {
                 Some("Error: TypeMismatch: point expected a struct and an int, found: 5 and 1")
             ),
             cell(Some("((cell '#&2) 2)"), "", None),
-            cell(Some("(1 2 (3) 3)"), "", None),
-            cell(Some("5"), "", None),
+            cell(Some("(1 2 3 3)"), "", None),
+            cell(None, "", None),
             cell(Some("(6 #<void> #true)"), "", None),
-            cell(Some("(2 1)"), "", None),
+            cell(None, "", Some("Error: Generic: invalid syntax")),
         ]
     );
 }
@@ -452,7 +458,9 @@ fn a_hash_keyword_is_the_same_keyword_and_told_once() {
         [
             cell(
                 None,
-                "#:punct is deprecated and goes away in the next release: use punct:\n",
+                "#:punct is deprecated and goes away in the next release: use punct:\n\
+                 optional and keyword parameters in a cell's define are deprecated and go away \
+                 in the next release: use case-lambda\n",
                 None
             ),
             cell(Some(r#"("bo." "bo?" #true)"#), "", None),
@@ -607,5 +615,90 @@ fn a_calls_arguments_are_evaluated_left_to_right() {
         printed,
         ["123", "123", "12", "1234", "1234", "0516", "12", "12", "12", "0516", "12", "12", "12"]
             .map(str::to_string)
+    );
+}
+
+/// Every whitelisted procedure that allocates by a count, a size hint, an
+/// exponent, a shift, or a length or exponent in text it reads refuses a
+/// request just past its bound (and a negative count) before Chez
+/// allocates: the ones a cell reaches as cells, the ones only the kernel's
+/// environment reaches there (`prelude/checks.ss`), so opening one to cells
+/// opens a guarded procedure. Each request is just past the bound, so a
+/// guard that went missing shows as a value here, not as the end of the
+/// process. What the same procedures are for still works.
+#[test]
+fn every_amplifier_refuses_an_oversized_request() {
+    const TOO_MANY: &str = "Error: Generic: the count is over 16777216";
+    const NEGATIVE: &str = "Error: Generic: the count is negative";
+    const TOO_BIG: &str = "Error: Generic: the number is over 16777216 bits";
+    // The refusal's opening words, or what the cell gave instead.
+    let refusal = |cell: &ChezCell| -> String {
+        match &cell.error {
+            Some(error) => [TOO_MANY, NEGATIVE, TOO_BIG]
+                .into_iter()
+                .find(|refused| error.starts_with(refused))
+                .unwrap_or(error)
+                .to_string(),
+            None => format!("value {:?}", cell.result),
+        }
+    };
+    let open = [
+        ("(make-vector 16777217 0)", TOO_MANY),
+        ("(make-vector -1 0)", NEGATIVE),
+        ("(make-string 16777217 #\\a)", TOO_MANY),
+        ("(make-bytevector 16777217 0)", TOO_MANY),
+        ("(expt 2 16777217)", TOO_BIG),
+        ("(expt 2 -16777217)", TOO_BIG),
+        ("(arithmetic-shift 1 16777216)", TOO_BIG),
+        ("(string->number \"#e1e5100000\")", TOO_BIG),
+        ("(read (open-input-string \"#16777217(0)\"))", TOO_MANY),
+    ];
+    // Through `eval`: the free-identifier check refuses a name Steel's
+    // cells did not have, in the kernel's environment too.
+    let kernel_only = [
+        ("(eval '(make-list 16777217 0))", TOO_MANY),
+        ("(eval '(make-list -1 0))", NEGATIVE),
+        ("(eval '(iota 16777217))", TOO_MANY),
+        ("(eval '(make-eq-hashtable 16777217))", TOO_MANY),
+        ("(eval '(make-eqv-hashtable -1))", NEGATIVE),
+        (
+            "(eval '(make-hashtable equal-hash equal? 16777217))",
+            TOO_MANY,
+        ),
+        ("(eval '(bitwise-arithmetic-shift 1 16777216))", TOO_BIG),
+        (
+            "(eval '(bitwise-arithmetic-shift-left 1 16777216))",
+            TOO_BIG,
+        ),
+        (
+            "(eval '(bitwise-arithmetic-shift-right 1 -16777216))",
+            TOO_BIG,
+        ),
+    ];
+    let open_cells: Vec<&str> = open.iter().map(|(code, _)| *code).collect();
+    let kernel_cells: Vec<&str> = kernel_only.iter().map(|(code, _)| *code).collect();
+    let seen: Vec<(&str, String)> = open_cells
+        .iter()
+        .copied()
+        .zip(session_runs(&open_cells).iter().map(refusal))
+        .chain(
+            kernel_cells
+                .iter()
+                .copied()
+                .zip(kernel_environment_runs(&kernel_cells).iter().map(refusal)),
+        )
+        .collect();
+    let expected: Vec<(&str, String)> = open
+        .iter()
+        .chain(kernel_only.iter())
+        .map(|(code, error)| (*code, (*error).to_string()))
+        .collect();
+    assert_eq!(seen, expected);
+    assert_eq!(
+        kernel_environment_runs(&[
+            "(eval '(list (make-list 2 0) (iota 3) (hashtable-size (make-eq-hashtable 10)) \
+             (bitwise-arithmetic-shift 1 3) (bitwise-arithmetic-shift-right 8 1)))"
+        ]),
+        [cell(Some("((0 0) (0 1 2) 0 8 4)"), "", None)]
     );
 }
