@@ -1,14 +1,14 @@
-{"sequence":"tests/cell/1","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Exception: unknown host request: todo.set"}}
+{"sequence":"tests/cell/1","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
 {"sequence":"tests/cell/1","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Exception: unknown host request: question.ask"}}
 {"sequence":"tests/cell/1","index":2,"expected":{"result":"3","output":"","error_output":"","error":null}}
 {"sequence":"tests/cell/1","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Exception in bash: refused for an untrusted turn: bash"}}
-{"sequence":"tests/cell/1","index":4,"expected":{"result":"(\"refused for an untrusted turn: fs-write\" \"refused for an untrusted turn: fs-edit\" \"refused for an untrusted turn: bash\")","output":"ready\nwith-handler is deprecated and goes away in the next release: use (guard (e [#t (handler e)]) body ...)\nerror-object-message is deprecated and goes away in the next release: use (condition-message value), or (to-string value) for the whole error text\nhash is deprecated and goes away in the next release: use (list (cons key value) ...), an alist\n","error_output":"","error":null}}
+{"sequence":"tests/cell/1","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable error-object-message is not bound"}}
 {"sequence":"tests/cell/1","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable sink is not bound"}}
-{"sequence":"tests/cell/1","index":6,"expected":{"result":"((old 1) old (old 1))","output":"hash-ref is deprecated and goes away in the next release: use (cdr (assq key alist))\n","error_output":"","error":null}}
-{"sequence":"tests/cell/1","index":7,"expected":{"result":"((new 1) (new 1) new)","output":"","error_output":"","error":null}}
-{"sequence":"tests/cell/1","index":8,"expected":{"result":"((new 1) new)","output":"","error_output":"","error":null}}
-{"sequence":"tests/cell/1","index":9,"expected":{"result":"((set 1) (set 1) set)","output":"","error_output":"","error":null}}
-{"sequence":"tests/cell/1","index":10,"expected":{"result":"(boxed 1)","output":"","error_output":"","error":null}}
+{"sequence":"tests/cell/1","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
+{"sequence":"tests/cell/1","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
+{"sequence":"tests/cell/1","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable helper is not bound"}}
+{"sequence":"tests/cell/1","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable helper is not bound"}}
+{"sequence":"tests/cell/1","index":10,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable handler is not bound"}}
 {"sequence":"tests/cell/1","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable boxed is not bound"}}
 {"sequence":"tests/cell/2","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Exception: unknown host request: question.ask"}}
 {"sequence":"tests/cell/2","index":1,"expected":{"result":"(\"met\" 4 4)","output":"waiting up to 60 s for the condition\nthe condition: met at check 4\n","error_output":"","error":null}}
@@ -23,33 +23,33 @@
 {"sequence":"tests/contracts/1","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Exception in end-turn: unknown option force:. end-turn takes no options: (end-turn)"}}
 {"sequence":"tests/contracts/1","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Exception in bash: unknown option timout-ms:. Did you mean timeout-ms:? bash accepts timeout-ms: wait-ms: background: persistent: elevated: allow-destructive:"}}
 {"sequence":"tests/contracts/1","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Exception in fs-find: unknown option max-result:. Did you mean max-results:? fs-find accepts path: glob: name: kind: ignore-case: max-depth: hidden: gitignore: max-results:"}}
-{"sequence":"tests/contracts/1","index":6,"expected":{"result":null,"output":"hash is deprecated and goes away in the next release: use (list (cons key value) ...), an alist\nbash's options hash is deprecated and goes away in the next release: use (bash command timout-ms: value)\n","error_output":"","error":"Exception in bash: refused for an untrusted turn: bash"}}
-{"sequence":"tests/contracts/1","index":7,"expected":{"result":null,"output":"fs-find's options hash is deprecated and goes away in the next release: use (fs-find max-result: value)\n","error_output":"","error":"Exception in fs-find: refused for an untrusted turn: fs-find"}}
+{"sequence":"tests/contracts/1","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
+{"sequence":"tests/contracts/1","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
 {"sequence":"tests/contracts/1","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception in job-list: option limit: is given twice: pass it once"}}
 {"sequence":"tests/contracts/1","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Exception in job-cancel: expected 1 argument before any options, got 2: (job-cancel handle kind: signal: grace-ms: delete: force:)"}}
 {"sequence":"tests/contracts/1","index":10,"expected":{"result":null,"output":"","error_output":"","error":"Exception in job-wait: expected 0 to 2 arguments before any options, got 3: (job-wait [handle] [seconds] kind: timeout-ms: sender: sender-role: until: every: label:)"}}
 {"sequence":"tests/contracts/1","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Exception in job-wait: the symbol 'worker cannot be passed in a call that gives an optional argument (it would be dropped): pass a string: (job-wait [handle] [seconds] kind: timeout-ms: sender: sender-role: until: every: label:)"}}
-{"sequence":"tests/contracts/2","index":0,"expected":{"result":null,"output":"hash is deprecated and goes away in the next release: use (list (cons key value) ...), an alist\n","error_output":"","error":"Exception in bash: expected 1 to 2 arguments before any options, got 3: (bash command timeout-ms: wait-ms: background: persistent: elevated: allow-destructive:)"}}
+{"sequence":"tests/contracts/2","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
 {"sequence":"tests/contracts/2","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: unexpected end-of-file reading quote at line 1, char 5"}}
 {"sequence":"tests/contracts/2","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable x is not bound"}}
 {"sequence":"tests/contracts/2","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable r is not bound"}}
 {"sequence":"tests/contracts/2","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Exception: invalid syntax"}}
-{"sequence":"tests/contracts/2","index":5,"expected":{"result":"(define (q x) x)","output":"optional and keyword parameters in a cell's define are deprecated and go away in the next release: use case-lambda\n","error_output":"","error":null}}
+{"sequence":"tests/contracts/2","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Exception: invalid parameter list in"}}
 {"sequence":"tests/contracts/2","index":6,"expected":{"result":null,"output":"","error_output":"","error":null}}
 {"sequence":"tests/contracts/2","index":7,"expected":{"result":null,"output":"","error_output":"","error":null}}
 {"sequence":"tests/contracts/2","index":8,"expected":{"result":"top","output":"","error_output":"","error":null}}
-{"sequence":"tests/contracts/2","index":9,"expected":{"result":null,"output":"","error_output":"","error":null}}
+{"sequence":"tests/contracts/2","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Exception: invalid parameter list in"}}
 {"sequence":"tests/jobs/1","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Exception in bash: refused for an untrusted turn: bash"}}
 {"sequence":"tests/jobs/1","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable job is not bound"}}
 {"sequence":"tests/jobs/1","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Exception in bash-jobs: refused for an untrusted turn: bash-jobs"}}
-{"sequence":"tests/jobs/1","index":3,"expected":{"result":null,"output":"hash is deprecated and goes away in the next release: use (list (cons key value) ...), an alist\n","error_output":"","error":"Exception: unknown host request: rlm.abort"}}
+{"sequence":"tests/jobs/1","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
 {"sequence":"tests/jobs/1","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Exception in job-list: refused for an untrusted turn: bash-jobs"}}
 {"sequence":"tests/jobs/1","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Exception in bash-jobs: refused for an untrusted turn: bash-jobs"}}
 {"sequence":"tests/jobs/1","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable job is not bound"}}
 {"sequence":"tests/jobs/1","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception in job-wait: kind: is one of cell, bash, child, rz, worktree, agents, not run"}}
-{"sequence":"tests/jobs/1","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception in job-status: the row is no job's: it has none of 'cell, 'job, 'rlm_child_id, 'session, 'repo"}}
+{"sequence":"tests/jobs/1","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
 {"sequence":"tests/jobs/1","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Exception in job-wait: an rz session has nothing to wait for"}}
-{"sequence":"tests/jobs/1","index":10,"expected":{"result":null,"output":"","error_output":"","error":"Exception in job-status: refused for an untrusted turn: sessions"}}
+{"sequence":"tests/jobs/1","index":10,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
 {"sequence":"tests/jobs/1","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Exception in bash-jobs: refused for an untrusted turn: bash-jobs"}}
 {"sequence":"tests/jobs/2","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Exception in job-list: a target is for the agents roster, not every kind's list"}}
 {"sequence":"tests/jobs/2","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Exception in job-status: the agents roster is read with (job-list kind: \"agents\")"}}
@@ -65,10 +65,10 @@
 {"sequence":"tests/host_api/1","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Exception: unknown host request: rlm.create_session"}}
 {"sequence":"tests/host_api/1","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Exception: unknown host request: rlm.find_models"}}
 {"sequence":"tests/host_api/1","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Exception: unknown host request: rlm.list_subagents"}}
-{"sequence":"tests/host_api/1","index":4,"expected":{"result":null,"output":"hash is deprecated and goes away in the next release: use (list (cons key value) ...), an alist\n","error_output":"","error":"Exception: unknown host request: rlm.collect"}}
+{"sequence":"tests/host_api/1","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
 {"sequence":"tests/host_api/1","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Exception: unknown host request: rlm.collect"}}
 {"sequence":"tests/host_api/1","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Exception in bash-jobs: refused for an untrusted turn: bash-jobs"}}
-{"sequence":"tests/host_api/1","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception: unknown host request: rlm.abort"}}
+{"sequence":"tests/host_api/1","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
 {"sequence":"tests/host_api/1","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception: unknown host request: rlm.rename"}}
 {"sequence":"tests/host_api/1","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Exception: unknown host request: rlm.progress.note"}}
 {"sequence":"tests/host_api/1","index":10,"expected":{"result":null,"output":"","error_output":"","error":"Exception in agent-send: progress: reports to the parent; pass to: \"parent\" and no all:"}}
@@ -78,11 +78,11 @@
 {"sequence":"tests/host_api/2","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Exception: unknown host request: rlm.decide"}}
 {"sequence":"tests/host_api/2","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Exception: unknown host request: rlm.decide"}}
 {"sequence":"tests/host_api/2","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Exception: unknown host request: rlm.session.messages"}}
-{"sequence":"tests/host_api/2","index":5,"expected":{"result":null,"output":"hash is deprecated and goes away in the next release: use (list (cons key value) ...), an alist\n","error_output":"","error":"Exception: unknown host request: agent_observe.session_messages"}}
-{"sequence":"tests/host_api/2","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Exception: unknown host request: rlm.session.saved_messages"}}
+{"sequence":"tests/host_api/2","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
+{"sequence":"tests/host_api/2","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
 {"sequence":"tests/host_api/2","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception: unknown host request: rlm.session.search"}}
 {"sequence":"tests/host_api/2","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception: unknown host request: rlm.session.tool_result"}}
-{"sequence":"tests/host_api/2","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Exception: unknown host request: agent_message.send"}}
+{"sequence":"tests/host_api/2","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
 {"sequence":"tests/host_api/2","index":10,"expected":{"result":null,"output":"","error_output":"","error":"Exception: unknown host request: agent_message.send"}}
 {"sequence":"tests/host_api/2","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Exception: unknown host request: agent_message.send"}}
 {"sequence":"tests/host_api/3","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Exception: unknown host request: agent_message.wait"}}
@@ -110,11 +110,11 @@
 {"sequence":"tests/host_api/4","index":10,"expected":{"result":null,"output":"","error_output":"","error":"Exception: unknown host request: checkpoint.create"}}
 {"sequence":"tests/host_api/4","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Exception: unknown host request: checkpoint.list"}}
 {"sequence":"tests/host_api/5","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Exception: unknown host request: checkpoint.restore"}}
-{"sequence":"tests/host_api/5","index":1,"expected":{"result":null,"output":"hash is deprecated and goes away in the next release: use (list (cons key value) ...), an alist\n","error_output":"","error":"Exception: unknown host request: schedule.list"}}
+{"sequence":"tests/host_api/5","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
 {"sequence":"tests/host_api/5","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Exception: unknown host request: schedule.list"}}
 {"sequence":"tests/host_api/5","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Exception: unknown host request: schedule.list"}}
 {"sequence":"tests/host_api/5","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Exception: unknown host request: rlm_heartbeat.list"}}
-{"sequence":"tests/host_api/5","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Exception: unknown host request: rlm_heartbeat.list"}}
+{"sequence":"tests/host_api/5","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
 {"sequence":"tests/host_api/5","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Exception: unknown host request: rlm_heartbeat.list"}}
 {"sequence":"tests/host_api/5","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception: unknown host request: rlm_heartbeat.list"}}
 {"sequence":"tests/host_api/5","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception: unknown host request: better.run"}}
@@ -122,14 +122,14 @@
 {"sequence":"tests/host_api/5","index":10,"expected":{"result":null,"output":"","error_output":"","error":"Exception: unknown host request: question.ask"}}
 {"sequence":"tests/host_api/5","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Exception: unknown host request: question.ask"}}
 {"sequence":"tests/host_api/6","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Exception: unknown host request: question.ask"}}
-{"sequence":"tests/host_api/6","index":1,"expected":{"result":null,"output":"hash is deprecated and goes away in the next release: use (list (cons key value) ...), an alist\n","error_output":"","error":"Exception: unknown host request: todo.set"}}
-{"sequence":"tests/host_api/6","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Exception: unknown host request: todo.update"}}
+{"sequence":"tests/host_api/6","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
+{"sequence":"tests/host_api/6","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
 {"sequence":"tests/host_api/6","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Exception: unknown host request: todo.get"}}
 {"sequence":"tests/host_api/6","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Exception: unknown host request: ctx.page"}}
 {"sequence":"tests/host_api/6","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Exception in rlm-spawn: name: is required and must be a string"}}
 {"sequence":"tests/host_api/6","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Exception in job-wait: seconds must be a non-negative number"}}
 {"sequence":"tests/host_api/6","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception in ask: multi: needs choices"}}
-{"sequence":"tests/host_api/6","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception in todo: a merge: item changes at least one of 'status, 'text, 'note"}}
+{"sequence":"tests/host_api/6","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
 {"sequence":"tests/host_api/6","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Exception in history-read: search: takes only limit:; drop start:, role:, agent:, session: and tool-call:"}}
 {"sequence":"tests/host_api/6","index":10,"expected":{"result":null,"output":"","error_output":"","error":"Exception in output-read: grep: takes no start:, lines:, tail: or info:"}}
 {"sequence":"tests/host_api/6","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Exception in output-read: context: and max-matches: apply with grep: only"}}
@@ -141,9 +141,9 @@
 {"sequence":"tests/host_api/7","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Exception in job-status: diff: is for a worktree, not a cell job"}}
 {"sequence":"tests/host_api/7","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Exception: unknown host request: rlm.session.tool_result"}}
 {"sequence":"tests/host_api/7","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception: unknown host request: rlm.session.tool_result"}}
-{"sequence":"tests/host_api/7","index":8,"expected":{"result":null,"output":"hash is deprecated and goes away in the next release: use (list (cons key value) ...), an alist\n","error_output":"","error":"Exception: unknown host request: schedule.list"}}
-{"sequence":"tests/host_api/7","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Exception: unknown host request: schedule.list"}}
-{"sequence":"tests/host_api/7","index":10,"expected":{"result":null,"output":"","error_output":"","error":"Exception: unknown host request: schedule.list"}}
+{"sequence":"tests/host_api/7","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
+{"sequence":"tests/host_api/7","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
+{"sequence":"tests/host_api/7","index":10,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
 {"sequence":"tests/host_api/7","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Exception: unknown host request: web.search"}}
 {"sequence":"tests/host_api/8","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Exception: unknown host request: web.search"}}
 {"sequence":"tests/host_api/8","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Exception: unknown host request: web.read"}}
@@ -154,8 +154,8 @@
 {"sequence":"tests/deprecated/1","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Exception: unknown host request: web.capture"}}
 {"sequence":"tests/deprecated/1","index":4,"expected":{"result":null,"output":"web-capture is deprecated and goes away in the next release: use (web-read source save: path format:)\n","error_output":"","error":"Exception: unknown host request: web.capture"}}
 {"sequence":"tests/deprecated/1","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Exception: unknown host request: web.capture"}}
-{"sequence":"tests/deprecated/1","index":6,"expected":{"result":null,"output":"hash is deprecated and goes away in the next release: use (list (cons key value) ...), an alist\nweb-extract is deprecated and goes away in the next release: use (web-read source select: selectors)\n","error_output":"","error":"Exception: unknown host request: web.extract"}}
-{"sequence":"tests/deprecated/1","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception: unknown host request: web.extract"}}
+{"sequence":"tests/deprecated/1","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
+{"sequence":"tests/deprecated/1","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
 {"sequence":"tests/deprecated/1","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable source is not bound"}}
 {"sequence":"tests/deprecated/1","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable source is not bound"}}
 {"sequence":"tests/deprecated/1","index":10,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable source is not bound"}}
@@ -163,16 +163,16 @@
 {"sequence":"tests/deprecated/2","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Exception in web-read: full-page: does not apply to format: \"pdf\""}}
 {"sequence":"tests/deprecated/2","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Exception in web-read: format: with save: is \"png\" or \"pdf\"; the read formats apply without it"}}
 {"sequence":"tests/deprecated/2","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Exception in web-read: section: does not apply with save:"}}
-{"sequence":"tests/deprecated/2","index":3,"expected":{"result":null,"output":"hash is deprecated and goes away in the next release: use (list (cons key value) ...), an alist\n","error_output":"","error":"Exception in web-read: select: does not apply with save:"}}
+{"sequence":"tests/deprecated/2","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
 {"sequence":"tests/deprecated/2","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Exception in web-read: format: \"pdf\" applies with save: only"}}
 {"sequence":"tests/deprecated/2","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Exception in web-read: full-page: applies with save: only"}}
 {"sequence":"tests/deprecated/2","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Exception in web-read: cookies: applies with select: or save: only"}}
 {"sequence":"tests/deprecated/2","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception in web-read: render: applies with select: only"}}
-{"sequence":"tests/deprecated/2","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception in web-read: max-chars: does not apply with select:"}}
+{"sequence":"tests/deprecated/2","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
 {"sequence":"tests/deprecated/2","index":9,"expected":{"result":null,"output":"web-capture is deprecated and goes away in the next release: use (web-read source save: path format:)\n","error_output":"","error":"Exception in web-capture: format: is \"png\" or \"pdf\""}}
 {"sequence":"tests/deprecated/2","index":10,"expected":{"result":null,"output":"notify is deprecated and goes away in the next release: use (agent-send message to: 'user level:)\n","error_output":"","error":"Exception: unknown host request: notify.send"}}
 {"sequence":"tests/deprecated/2","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Exception: unknown host request: notify.send"}}
-{"sequence":"tests/deprecated/3","index":0,"expected":{"result":"((nodes ((id . \"b\") (subagent . \"w\") (depends_on \"a\")) ((id . \"a\") (subagent . \"w\"))))","output":"hash is deprecated and goes away in the next release: use (list (cons key value) ...), an alist\n","error_output":"","error":null}}
+{"sequence":"tests/deprecated/3","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
 {"sequence":"tests/deprecated/3","index":1,"expected":{"result":null,"output":"todo-get is deprecated and goes away in the next release: use (todo)\n","error_output":"","error":"Exception: unknown host request: todo.get"}}
 {"sequence":"tests/deprecated/3","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Exception: unknown host request: todo.get"}}
 {"sequence":"tests/deprecated/3","index":3,"expected":{"result":null,"output":"todo-set is deprecated and goes away in the next release: use (todo items merge:)\n","error_output":"","error":"Exception: unknown host request: todo.set"}}
@@ -206,8 +206,8 @@
 {"sequence":"tests/deprecated/5","index":9,"expected":{"result":null,"output":"rlm-progress-note is deprecated and goes away in the next release: use (agent-send message to: \"parent\" progress: #t)\n","error_output":"","error":"Exception: unknown host request: rlm.progress.note"}}
 {"sequence":"tests/deprecated/5","index":10,"expected":{"result":null,"output":"","error_output":"","error":"Exception: unknown host request: rlm.progress.note"}}
 {"sequence":"tests/deprecated/5","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable message is not bound"}}
-{"sequence":"tests/deprecated/6","index":0,"expected":{"result":null,"output":"hash is deprecated and goes away in the next release: use (list (cons key value) ...), an alist\nevent-subscribe is deprecated and goes away in the next release: use (event-define source kind: \"subscription\" prompt: filter: delivery-mode: label:)\n","error_output":"","error":"Exception: unknown host request: event.subscribe"}}
-{"sequence":"tests/deprecated/6","index":1,"expected":{"result":null,"output":"event-unsubscribe is deprecated and goes away in the next release: use (event-define id kind: \"subscription\" remove: #t)\n","error_output":"","error":"Exception: unknown host request: event.unsubscribe"}}
+{"sequence":"tests/deprecated/6","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
+{"sequence":"tests/deprecated/6","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
 {"sequence":"tests/deprecated/6","index":2,"expected":{"result":null,"output":"event-wait is deprecated and goes away in the next release: use (job-wait kind: \"message\" timeout-ms: sender: sender-role:)\n","error_output":"","error":"Exception: unknown host request: agent_message.wait"}}
 {"sequence":"tests/deprecated/6","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable id is not bound"}}
 {"sequence":"tests/deprecated/6","index":4,"expected":{"result":null,"output":"mcp-login is deprecated and goes away in the next release: use (mcp-reload server login: #t)\n","error_output":"","error":"Exception in mcp-reload: refused for an untrusted turn: login"}}
@@ -216,13 +216,13 @@
 {"sequence":"tests/deprecated/6","index":7,"expected":{"result":null,"output":"wait-until is deprecated and goes away in the next release: use (job-wait until: check timeout-ms: every: label:)\nwaiting up to 0.3 s for the flag\nthe flag: timed out after 0.3 s\n(timed_out #f)","error_output":"","error":null}}
 {"sequence":"tests/deprecated/6","index":8,"expected":{"result":null,"output":"waiting up to 0.3 s for the flag\nthe flag: timed out after 0.3 s\n(timed_out #f)","error_output":"","error":null}}
 {"sequence":"tests/deprecated/6","index":9,"expected":{"result":null,"output":"rlm-reload is deprecated and goes away in the next release: use (session-info \"reload\")\n","error_output":"","error":"Exception: unknown host request: rlm.reload"}}
-{"sequence":"tests/deprecated/6","index":10,"expected":{"result":null,"output":"fs-find's options hash is deprecated and goes away in the next release: use (fs-find glob: value hidden: value)\n","error_output":"","error":"Exception in fs-find: refused for an untrusted turn: fs-find"}}
-{"sequence":"tests/deprecated/7","index":0,"expected":{"result":null,"output":"hash is deprecated and goes away in the next release: use (list (cons key value) ...), an alist\nfs-find's options hash is deprecated and goes away in the next release: use (fs-find glob: value)\n","error_output":"","error":"Exception in fs-find: refused for an untrusted turn: fs-find"}}
+{"sequence":"tests/deprecated/6","index":10,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
+{"sequence":"tests/deprecated/7","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
 {"sequence":"tests/deprecated/7","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Exception in fs-find: refused for an untrusted turn: fs-find"}}
-{"sequence":"tests/deprecated/7","index":2,"expected":{"result":null,"output":"bash's options hash is deprecated and goes away in the next release: use (bash command timeout-ms: value)\n","error_output":"","error":"Exception in bash: refused for an untrusted turn: bash"}}
+{"sequence":"tests/deprecated/7","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
 {"sequence":"tests/deprecated/7","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Exception in bash: refused for an untrusted turn: bash"}}
-{"sequence":"tests/deprecated/7","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Exception in fs-read: options are given both as a hash and as keywords: pass them all as keywords, (fs-read path end: value start: value)"}}
-{"sequence":"tests/deprecated/7","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Exception in fs-read: its options are keywords, not a positional argument: (fs-read path option: value)"}}
+{"sequence":"tests/deprecated/7","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
+{"sequence":"tests/deprecated/7","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Exception in fs-read: expected 1 argument before any options, got 2: (fs-read path start: end:)"}}
 {"sequence":"tests/deprecated/7","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable value is not bound"}}
 {"sequence":"tests/deprecated/7","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable command is not bound"}}
 {"sequence":"tests/skills/1","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable measure-square is not bound"}}
@@ -230,10 +230,10 @@
 {"sequence":"tests/skills/1","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable measure-area is not bound"}}
 {"sequence":"tests/skills/1","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable measure-area is not bound"}}
 {"sequence":"tests/skills/1","index":4,"expected":{"result":"()","output":"","error_output":"","error":null}}
-{"sequence":"tests/skills/1","index":5,"expected":{"result":null,"output":"optional and keyword parameters in a cell's define are deprecated and go away in the next release: use case-lambda\n","error_output":"","error":null}}
-{"sequence":"tests/skills/1","index":6,"expected":{"result":"(\"a.rs\" #t)","output":"","error_output":"","error":null}}
-{"sequence":"tests/skills/1","index":7,"expected":{"result":"(\"a.rs\" #f)","output":"","error_output":"","error":null}}
-{"sequence":"tests/skills/1","index":8,"expected":{"result":"(\"a.rs\" \"fxi:\")","output":"","error_output":"","error":null}}
+{"sequence":"tests/skills/1","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Exception: invalid parameter list in"}}
+{"sequence":"tests/skills/1","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable lint-run is not bound"}}
+{"sequence":"tests/skills/1","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable lint-run is not bound"}}
+{"sequence":"tests/skills/1","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable lint-all is not bound"}}
 {"sequence":"tests/skills/1","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Exception in car: 5 is not a pair"}}
 {"sequence":"tests/skills/1","index":10,"expected":{"result":null,"output":"","error_output":"","error":null}}
 {"sequence":"tests/skills/1","index":11,"expected":{"result":null,"output":"","error_output":"","error":null}}
@@ -249,24 +249,24 @@
 {"sequence":"tests/skills/2","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Exception in vector-ref: 3 is not a valid index for #()"}}
 {"sequence":"tests/skills/2","index":10,"expected":{"result":null,"output":"","error_output":"","error":"Exception: unknown host request: rlm.reload"}}
 {"sequence":"tests/skills/2","index":11,"expected":{"result":"(\"good day\" \"mended\" \"new\")","output":"","error_output":"","error":null}}
-{"sequence":"prompts/capabilities/events.md/1","index":0,"expected":{"result":"((type . \"object\") (properties (env (type . \"string\"))) (required \"env\"))","output":"hash is deprecated and goes away in the next release: use (list (cons key value) ...), an alist\n","error_output":"","error":null}}
+{"sequence":"prompts/capabilities/events.md/1","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
 {"sequence":"prompts/capabilities/events.md/1","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable source is not bound"}}
-{"sequence":"prompts/capabilities/events.md/1","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Exception: unknown host request: event.define_source"}}
+{"sequence":"prompts/capabilities/events.md/1","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
 {"sequence":"prompts/capabilities/events.md/1","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Exception: unknown host request: event.subscribe"}}
-{"sequence":"prompts/capabilities/events.md/1","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Exception: unknown host request: event.define_source"}}
+{"sequence":"prompts/capabilities/events.md/1","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
 {"sequence":"prompts/capabilities/events.md/1","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable name is not bound"}}
-{"sequence":"prompts/capabilities/events.md/1","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Exception: unknown host request: event.define_source"}}
+{"sequence":"prompts/capabilities/events.md/1","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
 {"sequence":"prompts/capabilities/events.md/1","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception: unknown host request: event.subscribe"}}
-{"sequence":"prompts/capabilities/events.md/1","index":8,"expected":{"result":"((env . \"prod\"))","output":"","error_output":"","error":null}}
+{"sequence":"prompts/capabilities/events.md/1","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
 {"sequence":"prompts/capabilities/events.md/1","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable name is not bound"}}
 {"sequence":"prompts/capabilities/events.md/1","index":10,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable name is not bound"}}
 {"sequence":"prompts/capabilities/fs.md/1","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable result is not bound"}}
 {"sequence":"prompts/capabilities/fs.md/1","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable path is not bound"}}
 {"sequence":"prompts/capabilities/fs.md/1","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable handle is not bound"}}
 {"sequence":"prompts/capabilities/fs.md/1","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable anchor is not bound"}}
-{"sequence":"prompts/capabilities/fs.md/1","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable new is not bound"}}
+{"sequence":"prompts/capabilities/fs.md/1","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable first is not bound"}}
 {"sequence":"prompts/capabilities/fs.md/1","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable anchor is not bound"}}
-{"sequence":"prompts/capabilities/fs.md/1","index":6,"expected":{"result":"((delete #<procedure> #<procedure>))","output":"hash is deprecated and goes away in the next release: use (list (cons key value) ...), an alist\n","error_output":"","error":null}}
+{"sequence":"prompts/capabilities/fs.md/1","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable first is not bound"}}
 {"sequence":"prompts/capabilities/fs.md/1","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable anchor is not bound"}}
 {"sequence":"prompts/capabilities/fs.md/1","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable anchor is not bound"}}
 {"sequence":"prompts/capabilities/fs.md/1","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable text is not bound"}}
@@ -302,7 +302,7 @@
 {"sequence":"prompts/capabilities/scheme.md/1","index":10,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable x is not bound"}}
 {"sequence":"prompts/capabilities/scheme.md/1","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable x is not bound"}}
 {"sequence":"prompts/capabilities/scheme.md/2","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable lst is not bound"}}
-{"sequence":"prompts/capabilities/scheme.md/2","index":1,"expected":{"result":"((a . 1) (b . 2))","output":"hash is deprecated and goes away in the next release: use (list (cons key value) ...), an alist\n","error_output":"","error":null}}
+{"sequence":"prompts/capabilities/scheme.md/2","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
 {"sequence":"prompts/capabilities/scheme.md/2","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable h is not bound"}}
 {"sequence":"prompts/capabilities/scheme.md/2","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable h is not bound"}}
 {"sequence":"prompts/capabilities/scheme.md/2","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable h is not bound"}}
@@ -311,7 +311,7 @@
 {"sequence":"prompts/capabilities/scheme.md/2","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable value is not bound"}}
 {"sequence":"prompts/capabilities/scheme.md/2","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception: unknown host request: web.search"}}
 {"sequence":"prompts/capabilities/scheme.md/2","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Exception in bash: refused for an untrusted turn: bash"}}
-{"sequence":"prompts/capabilities/scheme.md/2","index":10,"expected":{"result":"\"Exception in fs-read: refused for an untrusted turn: fs-read\"","output":"with-handler is deprecated and goes away in the next release: use (guard (e [#t (handler e)]) body ...)\n","error_output":"","error":null}}
+{"sequence":"prompts/capabilities/scheme.md/2","index":10,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable with-handler is not bound"}}
 {"sequence":"prompts/capabilities/scheme.md/2","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable e is not bound"}}
 {"sequence":"prompts/capabilities/scheme.md/3","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Exception: misplaced aux keyword ..."}}
 {"sequence":"prompts/capabilities/scheme.md/3","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Exception: Unable to find builtin module: \"file.scm\""}}
@@ -329,25 +329,25 @@
 {"sequence":"prompts/capabilities/transcript.md/1","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable index is not bound"}}
 {"sequence":"prompts/capabilities/user.md/1","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Exception: unknown host request: question.ask"}}
 {"sequence":"prompts/capabilities/web.md/1","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable url is not bound"}}
-{"sequence":"prompts/capabilities/web.md/1","index":1,"expected":{"result":null,"output":"hash is deprecated and goes away in the next release: use (list (cons key value) ...), an alist\n","error_output":"","error":"Exception: unknown host request: web.extract"}}
+{"sequence":"prompts/capabilities/web.md/1","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
 {"sequence":"prompts/capabilities/web.md/1","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable width is not bound"}}
 {"sequence":"prompts/capabilities/web.md/1","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Exception: unknown host request: web.capture"}}
 {"sequence":"prompts/capabilities/web.md/1","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Exception: unknown host request: web.capture"}}
 {"sequence":"prompts/capabilities/web.md/1","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Exception: unknown host request: web.crawl"}}
-{"sequence":"prompts/capabilities/web.md/1","index":6,"expected":{"result":"((\"/blog\" . 5) (\"*\" . 50))","output":"","error_output":"","error":null}}
+{"sequence":"prompts/capabilities/web.md/1","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
 {"sequence":"prompts/capabilities/web.md/1","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception: unknown host request: web.crawl"}}
-{"sequence":"prompts/capabilities/web.md/1","index":8,"expected":{"result":"((Click . \"css\"))","output":"","error_output":"","error":null}}
-{"sequence":"prompts/capabilities/web.md/1","index":9,"expected":{"result":"((ClickAll . \"css\"))","output":"","error_output":"","error":null}}
-{"sequence":"prompts/capabilities/web.md/1","index":10,"expected":{"result":"((Fill (selector . \"css\") (value . \"text\")))","output":"","error_output":"","error":null}}
-{"sequence":"prompts/capabilities/web.md/1","index":11,"expected":{"result":"((Type (value . \"text\")))","output":"","error_output":"","error":null}}
-{"sequence":"prompts/capabilities/web.md/2","index":0,"expected":{"result":"((Evaluate . \"js\"))","output":"hash is deprecated and goes away in the next release: use (list (cons key value) ...), an alist\n","error_output":"","error":null}}
+{"sequence":"prompts/capabilities/web.md/1","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
+{"sequence":"prompts/capabilities/web.md/1","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
+{"sequence":"prompts/capabilities/web.md/1","index":10,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
+{"sequence":"prompts/capabilities/web.md/1","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
+{"sequence":"prompts/capabilities/web.md/2","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
 {"sequence":"prompts/capabilities/web.md/2","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable ms is not bound"}}
-{"sequence":"prompts/capabilities/web.md/2","index":2,"expected":{"result":"((WaitFor . \"css\"))","output":"","error_output":"","error":null}}
-{"sequence":"prompts/capabilities/web.md/2","index":3,"expected":{"result":"((WaitForAndClick . \"css\"))","output":"","error_output":"","error":null}}
+{"sequence":"prompts/capabilities/web.md/2","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
+{"sequence":"prompts/capabilities/web.md/2","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
 {"sequence":"prompts/capabilities/web.md/2","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable px is not bound"}}
 {"sequence":"prompts/capabilities/web.md/2","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable times is not bound"}}
-{"sequence":"prompts/capabilities/web.md/2","index":6,"expected":{"result":"((Screenshot (full_page . #t) (omit_background . #f) (output . \"shot.png\")))","output":"","error_output":"","error":null}}
-{"sequence":"prompts/capabilities/web.md/2","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception: unknown host request: web.crawl"}}
+{"sequence":"prompts/capabilities/web.md/2","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
+{"sequence":"prompts/capabilities/web.md/2","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
 {"sequence":"prompts/capabilities/web.md/2","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception: unknown host request: web.crawl"}}
 {"sequence":"prompts/capabilities/web.md/2","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable docs is not bound"}}
 {"sequence":"prompts/capabilities/web.md/2","index":10,"expected":{"result":null,"output":"","error_output":"","error":"Exception: unknown host request: web.automate"}}
@@ -369,7 +369,7 @@
 {"sequence":"prompts/layers/core.md/1","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable api-search is not bound"}}
 {"sequence":"prompts/layers/core.md/1","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable command is not bound"}}
 {"sequence":"prompts/layers/core.md/1","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable path is not bound"}}
-{"sequence":"prompts/layers/core.md/1","index":7,"expected":{"result":"(#<procedure> #<procedure>)","output":"","error_output":"","error":null}}
+{"sequence":"prompts/layers/core.md/1","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable first is not bound"}}
 {"sequence":"prompts/layers/core.md/1","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable check is not bound"}}
 {"sequence":"prompts/layers/core.md/1","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Exception: unknown host request: refine.run"}}
 {"sequence":"prompts/layers/core.md/1","index":10,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable kind is not bound"}}
@@ -378,26 +378,26 @@
 {"sequence":"builtins/strings/1","index":1,"expected":{"result":"\"\"","output":"","error_output":"","error":null}}
 {"sequence":"builtins/strings/1","index":2,"expected":{"result":"\"3.5\"","output":"","error_output":"","error":null}}
 {"sequence":"builtins/strings/1","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Exception in number->string: \"x\" is not a number"}}
-{"sequence":"builtins/strings/1","index":4,"expected":{"result":"\"a, b, c\"","output":"string-join is deprecated and goes away in the next release: use (text-join parts separator)\n","error_output":"","error":null}}
-{"sequence":"builtins/strings/1","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Exception in text-join: \"a\" is not a proper list"}}
-{"sequence":"builtins/strings/1","index":6,"expected":{"result":null,"output":"split-many is deprecated and goes away in the next release: use (text-split text separator)\n","error_output":"","error":"Exception in text-split: (\",\" \";\") is not a string"}}
-{"sequence":"builtins/strings/1","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception in text-split: 5 is not a string"}}
-{"sequence":"builtins/strings/1","index":8,"expected":{"result":"(\"a\" \"b\" \"c\")","output":"split-whitespace is deprecated and goes away in the next release: use (text-split text)\n","error_output":"","error":null}}
-{"sequence":"builtins/strings/1","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Exception in text-split: 3 is not a string"}}
-{"sequence":"builtins/strings/1","index":10,"expected":{"result":"\"padded\"","output":"trim is deprecated and goes away in the next release: use (text-trim text)\n","error_output":"","error":null}}
-{"sequence":"builtins/strings/1","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Exception in text-trim: 1 is not a string"}}
+{"sequence":"builtins/strings/1","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable string-join is not bound"}}
+{"sequence":"builtins/strings/1","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable string-join is not bound"}}
+{"sequence":"builtins/strings/1","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable split-many is not bound"}}
+{"sequence":"builtins/strings/1","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable split-many is not bound"}}
+{"sequence":"builtins/strings/1","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable split-whitespace is not bound"}}
+{"sequence":"builtins/strings/1","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable split-whitespace is not bound"}}
+{"sequence":"builtins/strings/1","index":10,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable trim is not bound"}}
+{"sequence":"builtins/strings/1","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable trim is not bound"}}
 {"sequence":"builtins/strings/2","index":0,"expected":{"result":"\"el\"","output":"","error_output":"","error":null}}
 {"sequence":"builtins/strings/2","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Exception in substring: 3 and 10 are not valid start/end indices for \"hello\""}}
 {"sequence":"builtins/strings/2","index":2,"expected":{"result":"5","output":"","error_output":"","error":null}}
 {"sequence":"builtins/strings/2","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Exception in string-length: 5 is not a string"}}
-{"sequence":"builtins/strings/2","index":4,"expected":{"result":"#t","output":"string-contains? is deprecated and goes away in the next release: use (text-contains? text part)\n","error_output":"","error":null}}
-{"sequence":"builtins/strings/2","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Exception in text-contains?: 1 is not a string"}}
-{"sequence":"builtins/strings/2","index":6,"expected":{"result":"#t","output":"starts-with? is deprecated and goes away in the next release: use (text-contains? text part at: \"start\")\n","error_output":"","error":null}}
-{"sequence":"builtins/strings/2","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception in text-contains?: 1 is not a string"}}
-{"sequence":"builtins/strings/2","index":8,"expected":{"result":"#t","output":"ends-with? is deprecated and goes away in the next release: use (text-contains? text part at: \"end\")\n","error_output":"","error":null}}
-{"sequence":"builtins/strings/2","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Exception in text-contains?: 2 is not a string"}}
-{"sequence":"builtins/strings/2","index":10,"expected":{"result":"\"a+b+c\"","output":"string-replace is deprecated and goes away in the next release: use (text-replace text old new)\n","error_output":"","error":null}}
-{"sequence":"builtins/strings/2","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Exception in text-replace: 1 is not a string"}}
+{"sequence":"builtins/strings/2","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable string-contains? is not bound"}}
+{"sequence":"builtins/strings/2","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable string-contains? is not bound"}}
+{"sequence":"builtins/strings/2","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable starts-with? is not bound"}}
+{"sequence":"builtins/strings/2","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable starts-with? is not bound"}}
+{"sequence":"builtins/strings/2","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable ends-with? is not bound"}}
+{"sequence":"builtins/strings/2","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable ends-with? is not bound"}}
+{"sequence":"builtins/strings/2","index":10,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable string-replace is not bound"}}
+{"sequence":"builtins/strings/2","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable string-replace is not bound"}}
 {"sequence":"builtins/strings/3","index":0,"expected":{"result":"42","output":"","error_output":"","error":null}}
 {"sequence":"builtins/strings/3","index":1,"expected":{"result":"#f","output":"","error_output":"","error":null}}
 {"sequence":"builtins/strings/3","index":2,"expected":{"result":"\"SHOUT\"","output":"","error_output":"","error":null}}
@@ -413,12 +413,12 @@
 {"sequence":"builtins/lists/1","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Exception in car: () is not a pair"}}
 {"sequence":"builtins/lists/1","index":5,"expected":{"result":"(2)","output":"","error_output":"","error":null}}
 {"sequence":"builtins/lists/1","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Exception in cdr: 5 is not a pair"}}
-{"sequence":"builtins/lists/1","index":7,"expected":{"result":"1","output":"first is deprecated and goes away in the next release: use (car list)\n","error_output":"","error":null}}
-{"sequence":"builtins/lists/1","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception in car: () is not a pair"}}
-{"sequence":"builtins/lists/1","index":9,"expected":{"result":"(2)","output":"rest is deprecated and goes away in the next release: use (cdr list)\n","error_output":"","error":null}}
-{"sequence":"builtins/lists/1","index":10,"expected":{"result":null,"output":"","error_output":"","error":"Exception in cdr: () is not a pair"}}
-{"sequence":"builtins/lists/1","index":11,"expected":{"result":"3","output":"last is deprecated and goes away in the next release: use (car (last-pair list))\n","error_output":"","error":null}}
-{"sequence":"builtins/lists/2","index":0,"expected":{"result":null,"output":"last is deprecated and goes away in the next release: use (car (last-pair list))\n","error_output":"","error":"Exception in last-pair: () is not a pair"}}
+{"sequence":"builtins/lists/1","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable first is not bound"}}
+{"sequence":"builtins/lists/1","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable first is not bound"}}
+{"sequence":"builtins/lists/1","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable rest is not bound"}}
+{"sequence":"builtins/lists/1","index":10,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable rest is not bound"}}
+{"sequence":"builtins/lists/1","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable last is not bound"}}
+{"sequence":"builtins/lists/2","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable last is not bound"}}
 {"sequence":"builtins/lists/2","index":1,"expected":{"result":"2","output":"","error_output":"","error":null}}
 {"sequence":"builtins/lists/2","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Exception in list-ref: index 5 is out of range for list (1)"}}
 {"sequence":"builtins/lists/2","index":3,"expected":{"result":"2","output":"","error_output":"","error":null}}
@@ -427,18 +427,18 @@
 {"sequence":"builtins/lists/2","index":6,"expected":{"result":"(1 . 2)","output":"","error_output":"","error":null}}
 {"sequence":"builtins/lists/2","index":7,"expected":{"result":"(3 2 1)","output":"","error_output":"","error":null}}
 {"sequence":"builtins/lists/2","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception in reverse: 1 is not a proper list"}}
-{"sequence":"builtins/lists/2","index":9,"expected":{"result":"(1 2)","output":"take is deprecated and goes away in the next release: use (list-head list n)\n","error_output":"","error":null}}
-{"sequence":"builtins/lists/2","index":10,"expected":{"result":null,"output":"","error_output":"","error":"Exception in list-head: index 5 is out of range for list (1)"}}
-{"sequence":"builtins/lists/2","index":11,"expected":{"result":"(0 1 2 3 4)","output":"range is deprecated and goes away in the next release: use (iota count), or (map (lambda (i) (+ start i)) (iota count)) to start elsewhere\n","error_output":"","error":null}}
-{"sequence":"builtins/lists/3","index":0,"expected":{"result":"(0 1 2 3 4)","output":"range is deprecated and goes away in the next release: use (iota count), or (map (lambda (i) (+ start i)) (iota count)) to start elsewhere\n","error_output":"","error":null}}
-{"sequence":"builtins/lists/3","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Exception in iota: \"a\" is not a nonnegative fixnum"}}
+{"sequence":"builtins/lists/2","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable take is not bound"}}
+{"sequence":"builtins/lists/2","index":10,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable take is not bound"}}
+{"sequence":"builtins/lists/2","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable range is not bound"}}
+{"sequence":"builtins/lists/3","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable range is not bound"}}
+{"sequence":"builtins/lists/3","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable range is not bound"}}
 {"sequence":"builtins/lists/3","index":2,"expected":{"result":"(1 4 9)","output":"","error_output":"","error":null}}
 {"sequence":"builtins/lists/3","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Exception in map: 1 is not a procedure"}}
 {"sequence":"builtins/lists/3","index":4,"expected":{"result":"(2 4)","output":"","error_output":"","error":null}}
 {"sequence":"builtins/lists/3","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Exception in car: 5 is not a pair"}}
-{"sequence":"builtins/lists/3","index":6,"expected":{"result":"6","output":"foldl is deprecated and goes away in the next release: use (fold-left (lambda (acc item) ...) init list)\n","error_output":"","error":null}}
-{"sequence":"builtins/lists/3","index":7,"expected":{"result":"(3 2 1)","output":"","error_output":"","error":null}}
-{"sequence":"builtins/lists/3","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception in fold-left: 5 is not a proper list"}}
+{"sequence":"builtins/lists/3","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable foldl is not bound"}}
+{"sequence":"builtins/lists/3","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable foldl is not bound"}}
+{"sequence":"builtins/lists/3","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable foldl is not bound"}}
 {"sequence":"builtins/lists/3","index":9,"expected":{"result":null,"output":"1\n2\n","error_output":"","error":null}}
 {"sequence":"builtins/lists/3","index":10,"expected":{"result":null,"output":"","error_output":"","error":"Exception in for-each: 1 is not a procedure"}}
 {"sequence":"builtins/lists/3","index":11,"expected":{"result":"6","output":"","error_output":"","error":null}}
@@ -447,42 +447,42 @@
 {"sequence":"builtins/lists/4","index":2,"expected":{"result":"#f","output":"","error_output":"","error":null}}
 {"sequence":"builtins/lists/4","index":3,"expected":{"result":"(\"b\" 2)","output":"","error_output":"","error":null}}
 {"sequence":"builtins/lists/4","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Exception in car: 5 is not a pair"}}
-{"sequence":"builtins/lists/4","index":5,"expected":{"result":"(1 2 3)","output":"(sort list less?) is deprecated and goes away in the next release: use (sort less? list)\n","error_output":"","error":null}}
-{"sequence":"builtins/lists/4","index":6,"expected":{"result":"(\"a\" \"b\" \"c\")","output":"","error_output":"","error":null}}
+{"sequence":"builtins/lists/4","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Exception in sort: (3 1 2) is not a procedure"}}
+{"sequence":"builtins/lists/4","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Exception in sort: (\"b\" \"a\" \"c\") is not a procedure"}}
 {"sequence":"builtins/lists/4","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception in sort: 5 is not a procedure"}}
 {"sequence":"builtins/lists/4","index":8,"expected":{"result":"()","output":"","error_output":"","error":null}}
 {"sequence":"builtins/lists/4","index":9,"expected":{"result":"(1 . 2)","output":"","error_output":"","error":null}}
 {"sequence":"builtins/lists/4","index":10,"expected":{"result":"(a (b \"c\") #(1 2))","output":"","error_output":"","error":null}}
 {"sequence":"builtins/lists/4","index":11,"expected":{"result":"#(1 \"two\" three)","output":"","error_output":"","error":null}}
-{"sequence":"builtins/hashes/1","index":0,"expected":{"result":"((a . 1) (b . 2))","output":"hash is deprecated and goes away in the next release: use (list (cons key value) ...), an alist\n","error_output":"","error":null}}
-{"sequence":"builtins/hashes/1","index":1,"expected":{"result":"((a (b 1 2)) (c . \"text\"))","output":"","error_output":"","error":null}}
-{"sequence":"builtins/hashes/1","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Exception in hash: a key has no value after it with irritant a"}}
-{"sequence":"builtins/hashes/1","index":3,"expected":{"result":"()","output":"","error_output":"","error":null}}
-{"sequence":"builtins/hashes/1","index":4,"expected":{"result":"1","output":"hash-ref is deprecated and goes away in the next release: use (cdr (assq key alist))\n","error_output":"","error":null}}
-{"sequence":"builtins/hashes/1","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Exception in hash-ref: key b not found in ((a . 1))"}}
-{"sequence":"builtins/hashes/1","index":6,"expected":{"result":"1","output":"hash-try-get is deprecated and goes away in the next release: use (cond [(assq key alist) => cdr] [else #f])\n","error_output":"","error":null}}
-{"sequence":"builtins/hashes/1","index":7,"expected":{"result":"#f","output":"","error_output":"","error":null}}
-{"sequence":"builtins/hashes/1","index":8,"expected":{"result":"#t","output":"hash-contains? is deprecated and goes away in the next release: use (assq key alist)\n","error_output":"","error":null}}
-{"sequence":"builtins/hashes/1","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Exception in hash-contains?: 5 is not a hash map or an alist"}}
-{"sequence":"builtins/hashes/1","index":10,"expected":{"result":"((c . 3) (a . 1))","output":"hash-insert is deprecated and goes away in the next release: use (cons (cons key value) alist)\n","error_output":"","error":null}}
-{"sequence":"builtins/hashes/1","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Exception in hash-insert: 5 is not a hash map or an alist"}}
-{"sequence":"builtins/hashes/2","index":0,"expected":{"result":"((b . 2))","output":"hash is deprecated and goes away in the next release: use (list (cons key value) ...), an alist\nhash-remove is deprecated and goes away in the next release: use (remp (lambda (entry) (eq? (car entry) key)) alist)\n","error_output":"","error":null}}
-{"sequence":"builtins/hashes/2","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Exception in hash-remove: 5 is not a hash map or an alist"}}
-{"sequence":"builtins/hashes/2","index":2,"expected":{"result":"(a)","output":"hash-keys->list is deprecated and goes away in the next release: use (map car alist)\n","error_output":"","error":null}}
-{"sequence":"builtins/hashes/2","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Exception in hash-keys->list: 5 is not a hash map or an alist"}}
-{"sequence":"builtins/hashes/2","index":4,"expected":{"result":"(1)","output":"hash-values->list is deprecated and goes away in the next release: use (map cdr alist)\n","error_output":"","error":null}}
-{"sequence":"builtins/hashes/2","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Exception in hash-values->list: 5 is not a hash map or an alist"}}
-{"sequence":"builtins/hashes/2","index":6,"expected":{"result":"((a . 1))","output":"hash->list is deprecated and goes away in the next release: use (list-copy alist)\n","error_output":"","error":null}}
-{"sequence":"builtins/hashes/2","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception in hash->list: 5 is not a hash map or an alist"}}
-{"sequence":"builtins/hashes/2","index":8,"expected":{"result":"2","output":"hash-length is deprecated and goes away in the next release: use (length alist)\n","error_output":"","error":null}}
-{"sequence":"builtins/hashes/2","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Exception in hash-length: 5 is not a hash map or an alist"}}
-{"sequence":"builtins/hashes/2","index":10,"expected":{"result":"((\"string key\" . 1) (2 . two))","output":"","error_output":"","error":null}}
+{"sequence":"builtins/hashes/1","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
+{"sequence":"builtins/hashes/1","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
+{"sequence":"builtins/hashes/1","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
+{"sequence":"builtins/hashes/1","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
+{"sequence":"builtins/hashes/1","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
+{"sequence":"builtins/hashes/1","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
+{"sequence":"builtins/hashes/1","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
+{"sequence":"builtins/hashes/1","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
+{"sequence":"builtins/hashes/1","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
+{"sequence":"builtins/hashes/1","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash-contains? is not bound"}}
+{"sequence":"builtins/hashes/1","index":10,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
+{"sequence":"builtins/hashes/1","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash-insert is not bound"}}
+{"sequence":"builtins/hashes/2","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
+{"sequence":"builtins/hashes/2","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash-remove is not bound"}}
+{"sequence":"builtins/hashes/2","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
+{"sequence":"builtins/hashes/2","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash-keys->list is not bound"}}
+{"sequence":"builtins/hashes/2","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
+{"sequence":"builtins/hashes/2","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash-values->list is not bound"}}
+{"sequence":"builtins/hashes/2","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
+{"sequence":"builtins/hashes/2","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash->list is not bound"}}
+{"sequence":"builtins/hashes/2","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
+{"sequence":"builtins/hashes/2","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash-length is not bound"}}
+{"sequence":"builtins/hashes/2","index":10,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
 {"sequence":"builtins/json/1","index":0,"expected":{"result":"((a 1.0 2.5 null #t) (b (c . \"d\")))","output":"","error_output":"","error":null}}
 {"sequence":"builtins/json/1","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Exception in string->jsexpr: key must be a string at line 1 column 2"}}
 {"sequence":"builtins/json/1","index":2,"expected":{"result":"(1.0 2.0)","output":"","error_output":"","error":null}}
-{"sequence":"builtins/json/1","index":3,"expected":{"result":"\"{\\\"a\\\":[1,2,false,\\\"s\\\"]}\"","output":"hash is deprecated and goes away in the next release: use (list (cons key value) ...), an alist\n","error_output":"","error":null}}
+{"sequence":"builtins/json/1","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
 {"sequence":"builtins/json/1","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Exception: #<procedure> is not serializable as JSON"}}
-{"sequence":"builtins/json/1","index":5,"expected":{"result":"3.0","output":"hash-ref is deprecated and goes away in the next release: use (cdr (assq key alist))\n","error_output":"","error":null}}
+{"sequence":"builtins/json/1","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash-ref is not bound"}}
 {"sequence":"builtins/numbers/1","index":0,"expected":{"result":"7/2","output":"","error_output":"","error":null}}
 {"sequence":"builtins/numbers/1","index":1,"expected":{"result":"2","output":"","error_output":"","error":null}}
 {"sequence":"builtins/numbers/1","index":2,"expected":{"result":"3.5","output":"","error_output":"","error":null}}
@@ -534,10 +534,10 @@
 {"sequence":"builtins/control/2","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable undefined-name is not bound"}}
 {"sequence":"builtins/control/2","index":6,"expected":{"result":"3","output":"012","error_output":"","error":null}}
 {"sequence":"builtins/control/2","index":7,"expected":{"result":"(1 2)","output":"","error_output":"","error":null}}
-{"sequence":"builtins/control/2","index":8,"expected":{"result":"1","output":"struct is deprecated and goes away in the next release: use (define-record-type (name make-name name?) (fields field ...))\n","error_output":"","error":null}}
-{"sequence":"builtins/control/2","index":9,"expected":{"result":"#[pt 1 2]","output":"","error_output":"","error":null}}
-{"sequence":"builtins/control/2","index":10,"expected":{"result":"#f","output":"","error_output":"","error":null}}
-{"sequence":"builtins/control/2","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Exception in p3-x: 5 is not of type #<record type p3>"}}
+{"sequence":"builtins/control/2","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable point is not bound"}}
+{"sequence":"builtins/control/2","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable pt is not bound"}}
+{"sequence":"builtins/control/2","index":10,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable p2 is not bound"}}
+{"sequence":"builtins/control/2","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable p3 is not bound"}}
 {"sequence":"builtins/control/3","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable undefined-variable is not bound"}}
 {"sequence":"builtins/control/3","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable undefined-function is not bound"}}
 {"sequence":"builtins/control/3","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Exception: attempt to apply non-procedure 1"}}
@@ -557,24 +557,24 @@
 {"sequence":"builtins/control/4","index":4,"expected":{"result":"sym","output":"","error_output":"","error":null}}
 {"sequence":"builtins/control/4","index":5,"expected":{"result":"kw:","output":"","error_output":"","error":null}}
 {"sequence":"builtins/control/4","index":6,"expected":{"result":null,"output":"","error_output":"","error":null}}
-{"sequence":"builtins/control/4","index":7,"expected":{"result":null,"output":"void is a procedure now and the value goes away in the next release: use (void)\n","error_output":"","error":null}}
-{"sequence":"builtins/control/4","index":8,"expected":{"result":"#t","output":"void? is deprecated and goes away in the next release: use (eq? value (void))\n","error_output":"","error":null}}
-{"sequence":"builtins/control/4","index":9,"expected":{"result":"(#<void> 1)","output":"","error_output":"","error":null}}
+{"sequence":"builtins/control/4","index":7,"expected":{"result":"#<procedure void>","output":"","error_output":"","error":null}}
+{"sequence":"builtins/control/4","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable void? is not bound"}}
+{"sequence":"builtins/control/4","index":9,"expected":{"result":"(#<procedure void> 1)","output":"","error_output":"","error":null}}
 {"sequence":"builtins/control/4","index":10,"expected":{"result":null,"output":"","error_output":"","error":null}}
 {"sequence":"builtins/control/4","index":11,"expected":{"result":"#t","output":"","error_output":"","error":null}}
 {"sequence":"builtins/control/5","index":0,"expected":{"result":"#f","output":"","error_output":"","error":null}}
-{"sequence":"builtins/errors/1","index":0,"expected":{"result":null,"output":"(error message irritant ...) is deprecated and goes away in the next release: use (error 'who \"message\" irritant ...)\n","error_output":"","error":"Exception: why with irritant 42"}}
-{"sequence":"builtins/errors/1","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Exception: plain"}}
+{"sequence":"builtins/errors/1","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Exception in error: invalid message argument 42 (who = \"why\", irritants = ())"}}
+{"sequence":"builtins/errors/1","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Exception: incorrect argument count in call (error \"plain\")"}}
 {"sequence":"builtins/errors/1","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Exception in who: msg with irritant 1"}}
-{"sequence":"builtins/errors/1","index":3,"expected":{"result":"\"boom with irritants (1 2)\"","output":"with-handler is deprecated and goes away in the next release: use (guard (e [#t (handler e)]) body ...)\nerror-object-message is deprecated and goes away in the next release: use (condition-message value), or (to-string value) for the whole error text\n","error_output":"","error":null}}
-{"sequence":"builtins/errors/1","index":4,"expected":{"result":"\"Exception in car: () is not a pair\"","output":"","error_output":"","error":null}}
-{"sequence":"builtins/errors/1","index":5,"expected":{"result":"\"caught\"","output":"","error_output":"","error":null}}
-{"sequence":"builtins/errors/1","index":6,"expected":{"result":"5","output":"","error_output":"","error":null}}
-{"sequence":"builtins/errors/1","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception in error-object-message: 5 is not a condition with a message"}}
+{"sequence":"builtins/errors/1","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable error-object-message is not bound"}}
+{"sequence":"builtins/errors/1","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable with-handler is not bound"}}
+{"sequence":"builtins/errors/1","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable with-handler is not bound"}}
+{"sequence":"builtins/errors/1","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable with-handler is not bound"}}
+{"sequence":"builtins/errors/1","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable error-object-message is not bound"}}
 {"sequence":"builtins/errors/1","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception occurred with non-condition value oops"}}
-{"sequence":"builtins/errors/1","index":9,"expected":{"result":"oops","output":"","error_output":"","error":null}}
-{"sequence":"builtins/errors/1","index":10,"expected":{"result":null,"output":"before\n","error_output":"","error":"Exception: after output"}}
-{"sequence":"builtins/errors/1","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Exception: fails"}}
+{"sequence":"builtins/errors/1","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable with-handler is not bound"}}
+{"sequence":"builtins/errors/1","index":10,"expected":{"result":null,"output":"before\n","error_output":"","error":"Exception: incorrect argument count in call (error \"after output\")"}}
+{"sequence":"builtins/errors/1","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Exception: incorrect argument count in call (error \"fails\")"}}
 {"sequence":"divergence/redefinition","index":0,"expected":{"result":null,"output":"","error_output":"","error":null}}
 {"sequence":"divergence/redefinition","index":1,"expected":{"result":null,"output":"","error_output":"","error":null}}
 {"sequence":"divergence/redefinition","index":2,"expected":{"result":"2","output":"","error_output":"","error":null}}
@@ -582,38 +582,38 @@
 {"sequence":"divergence/redefinition","index":4,"expected":{"result":"2","output":"","error_output":"","error":null}}
 {"sequence":"divergence/redefinition","index":5,"expected":{"result":null,"output":"","error_output":"","error":null}}
 {"sequence":"divergence/redefinition","index":6,"expected":{"result":"2","output":"","error_output":"","error":null}}
-{"sequence":"divergence/sort","index":0,"expected":{"result":"(1 2 3)","output":"(sort list less?) is deprecated and goes away in the next release: use (sort less? list)\n","error_output":"","error":null}}
-{"sequence":"divergence/sort","index":1,"expected":{"result":"(3.5 2 1)","output":"","error_output":"","error":null}}
-{"sequence":"divergence/sort","index":2,"expected":{"result":"(\"a\" \"b\")","output":"","error_output":"","error":null}}
-{"sequence":"divergence/void","index":0,"expected":{"result":null,"output":"void is a procedure now and the value goes away in the next release: use (void)\n","error_output":"","error":null}}
+{"sequence":"divergence/sort","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Exception in sort: (3 1 2) is not a procedure"}}
+{"sequence":"divergence/sort","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Exception in sort: (3.5 1 2) is not a procedure"}}
+{"sequence":"divergence/sort","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Exception in sort: (\"b\" \"a\") is not a procedure"}}
+{"sequence":"divergence/void","index":0,"expected":{"result":"#<procedure void>","output":"","error_output":"","error":null}}
 {"sequence":"divergence/void","index":1,"expected":{"result":null,"output":"","error_output":"","error":null}}
-{"sequence":"divergence/void","index":2,"expected":{"result":"#t","output":"void? is deprecated and goes away in the next release: use (eq? value (void))\n","error_output":"","error":null}}
-{"sequence":"divergence/void","index":3,"expected":{"result":"(#<void>)","output":"","error_output":"","error":null}}
-{"sequence":"divergence/void","index":4,"expected":{"result":null,"output":"#<void>\n","error_output":"","error":null}}
-{"sequence":"divergence/error","index":0,"expected":{"result":null,"output":"(error message irritant ...) is deprecated and goes away in the next release: use (error 'who \"message\" irritant ...)\n","error_output":"","error":"Exception: why with irritant 42"}}
+{"sequence":"divergence/void","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable void? is not bound"}}
+{"sequence":"divergence/void","index":3,"expected":{"result":"(#<procedure void>)","output":"","error_output":"","error":null}}
+{"sequence":"divergence/void","index":4,"expected":{"result":null,"output":"#<procedure void>\n","error_output":"","error":null}}
+{"sequence":"divergence/error","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Exception in error: invalid message argument 42 (who = \"why\", irritants = ())"}}
 {"sequence":"divergence/error","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Exception in why: text with irritant (1 2)"}}
-{"sequence":"divergence/hash-printing","index":0,"expected":{"result":"((a . 1))","output":"hash is deprecated and goes away in the next release: use (list (cons key value) ...), an alist\n","error_output":"","error":null}}
-{"sequence":"divergence/hash-printing","index":1,"expected":{"result":"((b (c . 2)))","output":"","error_output":"","error":null}}
-{"sequence":"divergence/hash-printing","index":2,"expected":{"result":"(((a . 1)))","output":"","error_output":"","error":null}}
-{"sequence":"divergence/hash-printing","index":3,"expected":{"result":null,"output":"((a . s))\n","error_output":"","error":null}}
+{"sequence":"divergence/hash-printing","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
+{"sequence":"divergence/hash-printing","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
+{"sequence":"divergence/hash-printing","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
+{"sequence":"divergence/hash-printing","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
 {"sequence":"divergence/division","index":0,"expected":{"result":"7/2","output":"","error_output":"","error":null}}
 {"sequence":"divergence/division","index":1,"expected":{"result":"-7/2","output":"","error_output":"","error":null}}
 {"sequence":"divergence/division","index":2,"expected":{"result":"3.5","output":"","error_output":"","error":null}}
 {"sequence":"divergence/division","index":3,"expected":{"result":"3.5","output":"","error_output":"","error":null}}
-{"sequence":"divergence/keywords","index":0,"expected":{"result":null,"output":"optional and keyword parameters in a cell's define are deprecated and go away in the next release: use case-lambda\n","error_output":"","error":null}}
-{"sequence":"divergence/keywords","index":1,"expected":{"result":"\"hi bo\"","output":"","error_output":"","error":null}}
-{"sequence":"divergence/keywords","index":2,"expected":{"result":"\"yo bo\"","output":"","error_output":"","error":null}}
-{"sequence":"divergence/keywords","index":3,"expected":{"result":"\"hi bo\"","output":"","error_output":"","error":null}}
-{"sequence":"divergence/keywords","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Exception: incorrect number of arguments to greet"}}
-{"sequence":"divergence/keywords","index":5,"expected":{"result":"5","output":"","error_output":"","error":null}}
-{"sequence":"divergence/keywords","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Exception: incorrect number of arguments to req"}}
-{"sequence":"divergence/with-handler","index":0,"expected":{"result":"\"boom\"","output":"with-handler is deprecated and goes away in the next release: use (guard (e [#t (handler e)]) body ...)\n(error message irritant ...) is deprecated and goes away in the next release: use (error 'who \"message\" irritant ...)\nerror-object-message is deprecated and goes away in the next release: use (condition-message value), or (to-string value) for the whole error text\n","error_output":"","error":null}}
-{"sequence":"divergence/with-handler","index":1,"expected":{"result":"(\"caught\" \"key missing not found in ()\")","output":"hash is deprecated and goes away in the next release: use (list (cons key value) ...), an alist\nhash-ref is deprecated and goes away in the next release: use (cdr (assq key alist))\n","error_output":"","error":null}}
-{"sequence":"divergence/struct","index":0,"expected":{"result":null,"output":"struct is deprecated and goes away in the next release: use (define-record-type (name make-name name?) (fields field ...))\n","error_output":"","error":null}}
-{"sequence":"divergence/struct","index":1,"expected":{"result":null,"output":"","error_output":"","error":null}}
-{"sequence":"divergence/struct","index":2,"expected":{"result":"10","output":"","error_output":"","error":null}}
-{"sequence":"divergence/struct","index":3,"expected":{"result":"#[account \"ana\" 10]","output":"","error_output":"","error":null}}
-{"sequence":"divergence/struct","index":4,"expected":{"result":"#t","output":"","error_output":"","error":null}}
+{"sequence":"divergence/keywords","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Exception: invalid parameter list in"}}
+{"sequence":"divergence/keywords","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable greet is not bound"}}
+{"sequence":"divergence/keywords","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable greet is not bound"}}
+{"sequence":"divergence/keywords","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable greet is not bound"}}
+{"sequence":"divergence/keywords","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable greet is not bound"}}
+{"sequence":"divergence/keywords","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Exception: invalid parameter list in"}}
+{"sequence":"divergence/keywords","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable req is not bound"}}
+{"sequence":"divergence/with-handler","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable error-object-message is not bound"}}
+{"sequence":"divergence/with-handler","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable error-object-message is not bound"}}
+{"sequence":"divergence/struct","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable account is not bound"}}
+{"sequence":"divergence/struct","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable account is not bound"}}
+{"sequence":"divergence/struct","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable acct is not bound"}}
+{"sequence":"divergence/struct","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable acct is not bound"}}
+{"sequence":"divergence/struct","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable acct is not bound"}}
 {"sequence":"divergence/jsexpr","index":0,"expected":{"result":"((k 1.0 2.0 \"x\" null #f))","output":"","error_output":"","error":null}}
 {"sequence":"divergence/jsexpr","index":1,"expected":{"result":"\"{\\\"k\\\":1.0}\"","output":"","error_output":"","error":null}}
 {"sequence":"divergence/printing","index":0,"expected":{"result":"\"text\"","output":"","error_output":"","error":null}}
@@ -623,54 +623,54 @@
 {"sequence":"divergence/printing","index":4,"expected":{"result":"0.3333333333333333","output":"","error_output":"","error":null}}
 {"sequence":"divergence/printing","index":5,"expected":{"result":"(quote x)","output":"","error_output":"","error":null}}
 {"sequence":"divergence/printing","index":6,"expected":{"result":"(quasi (1 2))","output":"","error_output":"","error":null}}
-{"sequence":"2b/hash/1","index":0,"expected":{"result":"((a . 1) (\"b\" . 2.5) (3 . #\\c))","output":"hash is deprecated and goes away in the next release: use (list (cons key value) ...), an alist\n","error_output":"","error":null}}
-{"sequence":"2b/hash/1","index":1,"expected":{"result":"float","output":"hash-ref is deprecated and goes away in the next release: use (cdr (assq key alist))\n","error_output":"","error":null}}
-{"sequence":"2b/hash/1","index":2,"expected":{"result":"\"list\"","output":"","error_output":"","error":null}}
-{"sequence":"2b/hash/1","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Exception in hash-ref: key \"a\" not found in ((a . 1))"}}
-{"sequence":"2b/hash/1","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Exception in hash-ref: key y not found in ((\"x\" 1 b))"}}
-{"sequence":"2b/hash/1","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Exception in hash-ref: 5 is not a hash map or an alist"}}
-{"sequence":"2b/hash/1","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Exception in hash-ref: expected 2 arguments before any options, got 1: (hash-ref table key)"}}
-{"sequence":"2b/hash/1","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash-get is not bound"}}
-{"sequence":"2b/hash/1","index":8,"expected":{"result":"((b . 2))","output":"hash-try-get is deprecated and goes away in the next release: use (cond [(assq key alist) => cdr] [else #f])\n","error_output":"","error":null}}
-{"sequence":"2b/hash/1","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Exception in hash-try-get: 5 is not a hash map or an alist"}}
-{"sequence":"2b/hash/1","index":10,"expected":{"result":"((a . 2))","output":"hash-insert is deprecated and goes away in the next release: use (cons (cons key value) alist)\n","error_output":"","error":null}}
-{"sequence":"2b/hash/1","index":11,"expected":{"result":"(1 2)","output":"hash-length is deprecated and goes away in the next release: use (length alist)\n","error_output":"","error":null}}
-{"sequence":"2b/hash/2","index":0,"expected":{"result":"((a . 1))","output":"hash is deprecated and goes away in the next release: use (list (cons key value) ...), an alist\nhash-remove is deprecated and goes away in the next release: use (remp (lambda (entry) (eq? (car entry) key)) alist)\n","error_output":"","error":null}}
-{"sequence":"2b/hash/2","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash-empty? is not bound"}}
-{"sequence":"2b/hash/2","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash-empty? is not bound"}}
+{"sequence":"2b/hash/1","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
+{"sequence":"2b/hash/1","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
+{"sequence":"2b/hash/1","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
+{"sequence":"2b/hash/1","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
+{"sequence":"2b/hash/1","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
+{"sequence":"2b/hash/1","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash-ref is not bound"}}
+{"sequence":"2b/hash/1","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
+{"sequence":"2b/hash/1","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
+{"sequence":"2b/hash/1","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
+{"sequence":"2b/hash/1","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash-try-get is not bound"}}
+{"sequence":"2b/hash/1","index":10,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
+{"sequence":"2b/hash/1","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
+{"sequence":"2b/hash/2","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
+{"sequence":"2b/hash/2","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
+{"sequence":"2b/hash/2","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
 {"sequence":"2b/hash/2","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash-empty? is not bound"}}
-{"sequence":"2b/hash/2","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash-union is not bound"}}
-{"sequence":"2b/hash/2","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash-union is not bound"}}
-{"sequence":"2b/hash/2","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash-clear is not bound"}}
+{"sequence":"2b/hash/2","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
+{"sequence":"2b/hash/2","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
+{"sequence":"2b/hash/2","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
 {"sequence":"2b/hash/2","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash-clear is not bound"}}
-{"sequence":"2b/hash/2","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash? is not bound"}}
-{"sequence":"2b/hash/2","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash-keys->vector is not bound"}}
+{"sequence":"2b/hash/2","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
+{"sequence":"2b/hash/2","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
 {"sequence":"2b/hash/2","index":10,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash-keys->vector is not bound"}}
-{"sequence":"2b/hash/2","index":11,"expected":{"result":"((k . #(1 x)) (l \"s\" #\\a) (m 1 . 2))","output":"","error_output":"","error":null}}
-{"sequence":"2b/hash/3","index":0,"expected":{"result":"((a ((b . 1)) 2))","output":"hash is deprecated and goes away in the next release: use (list (cons key value) ...), an alist\n","error_output":"","error":null}}
-{"sequence":"2b/hash/3","index":1,"expected":{"result":null,"output":"((a (b . s)) (c 1 t))","error_output":"","error":null}}
-{"sequence":"2b/hash/3","index":2,"expected":{"result":null,"output":"(((a . 1)) ())\n","error_output":"","error":null}}
-{"sequence":"2b/hash/3","index":3,"expected":{"result":null,"output":"((a . \"s\"))","error_output":"","error":null}}
-{"sequence":"2b/hash/3","index":4,"expected":{"result":"\"((a . 1))\"","output":"","error_output":"","error":null}}
-{"sequence":"2b/hash/3","index":5,"expected":{"result":"((a (b . 2)))","output":"hash->list is deprecated and goes away in the next release: use (list-copy alist)\n","error_output":"","error":null}}
-{"sequence":"2b/hash/3","index":6,"expected":{"result":"((a . 1.5) (b . 2.0) (c . 1/2) (d . null))","output":"","error_output":"","error":null}}
-{"sequence":"2b/hash/3","index":7,"expected":{"result":"#f","output":"","error_output":"","error":null}}
-{"sequence":"2b/hash/3","index":8,"expected":{"result":"(#f #f #t)","output":"","error_output":"","error":null}}
-{"sequence":"2b/hash/3","index":9,"expected":{"result":"#t","output":"","error_output":"","error":null}}
-{"sequence":"2b/hash/3","index":10,"expected":{"result":"found","output":"hash-ref is deprecated and goes away in the next release: use (cdr (assq key alist))\n","error_output":"","error":null}}
-{"sequence":"2b/hash/3","index":11,"expected":{"result":"\"key missing not found in ((k . \\\"v\\\"))\"","output":"with-handler is deprecated and goes away in the next release: use (guard (e [#t (handler e)]) body ...)\nerror-object-message is deprecated and goes away in the next release: use (condition-message value), or (to-string value) for the whole error text\n","error_output":"","error":null}}
-{"sequence":"2b/hash/4","index":0,"expected":{"result":null,"output":"hash is deprecated and goes away in the next release: use (list (cons key value) ...), an alist\n","error_output":"","error":"Exception in hash: a key has no value after it with irritant b"}}
-{"sequence":"2b/hash/4","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Exception in hash-insert: expected 3 arguments before any options, got 2: (hash-insert table key value)"}}
-{"sequence":"2b/hash/4","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Exception in hash-length: expected 1 argument before any options, got 2: (hash-length table)"}}
-{"sequence":"2b/hash/4","index":3,"expected":{"result":"#t","output":"hash-contains? is deprecated and goes away in the next release: use (assq key alist)\n","error_output":"","error":null}}
-{"sequence":"2b/hash/4","index":4,"expected":{"result":"#f","output":"","error_output":"","error":null}}
-{"sequence":"2b/hash/4","index":5,"expected":{"result":"(() () ())","output":"hash-keys->list is deprecated and goes away in the next release: use (map car alist)\nhash->list is deprecated and goes away in the next release: use (list-copy alist)\nhash-values->list is deprecated and goes away in the next release: use (map cdr alist)\n","error_output":"","error":null}}
-{"sequence":"2b/hash/4","index":6,"expected":{"result":null,"output":"hash-ref is deprecated and goes away in the next release: use (cdr (assq key alist))\n","error_output":"","error":"Exception in hash-ref: key z not found in ((a (b . 1)))"}}
-{"sequence":"2b/hash/4","index":7,"expected":{"result":"(1000 250000 998001 #f)","output":"hash-insert is deprecated and goes away in the next release: use (cons (cons key value) alist)\nhash-length is deprecated and goes away in the next release: use (length alist)\nhash-try-get is deprecated and goes away in the next release: use (cond [(assq key alist) => cdr] [else #f])\n","error_output":"","error":null}}
-{"sequence":"2b/hash/4","index":8,"expected":{"result":"(300 ((\"0\" . 0)))","output":"hash-remove is deprecated and goes away in the next release: use (remp (lambda (entry) (eq? (car entry) key)) alist)\n","error_output":"","error":null}}
-{"sequence":"2b/hash/4","index":9,"expected":{"result":"(((b . 1)))","output":"","error_output":"","error":null}}
-{"sequence":"2b/hash/4","index":10,"expected":{"result":"()","output":"","error_output":"","error":null}}
-{"sequence":"2b/hash/4","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Exception in hash-ref: expected 2 arguments before any options, got 3: (hash-ref table key)"}}
+{"sequence":"2b/hash/2","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
+{"sequence":"2b/hash/3","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
+{"sequence":"2b/hash/3","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
+{"sequence":"2b/hash/3","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
+{"sequence":"2b/hash/3","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
+{"sequence":"2b/hash/3","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
+{"sequence":"2b/hash/3","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
+{"sequence":"2b/hash/3","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
+{"sequence":"2b/hash/3","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
+{"sequence":"2b/hash/3","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
+{"sequence":"2b/hash/3","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
+{"sequence":"2b/hash/3","index":10,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
+{"sequence":"2b/hash/3","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable error-object-message is not bound"}}
+{"sequence":"2b/hash/4","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
+{"sequence":"2b/hash/4","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
+{"sequence":"2b/hash/4","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
+{"sequence":"2b/hash/4","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
+{"sequence":"2b/hash/4","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
+{"sequence":"2b/hash/4","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
+{"sequence":"2b/hash/4","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
+{"sequence":"2b/hash/4","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
+{"sequence":"2b/hash/4","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
+{"sequence":"2b/hash/4","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
+{"sequence":"2b/hash/4","index":10,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
+{"sequence":"2b/hash/4","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
 {"sequence":"2b/hashset/1","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hashset is not bound"}}
 {"sequence":"2b/hashset/1","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hashset is not bound"}}
 {"sequence":"2b/hashset/1","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hashset is not bound"}}
@@ -692,7 +692,7 @@
 {"sequence":"2b/hashset/2","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hashset is not bound"}}
 {"sequence":"2b/hashset/2","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hashset is not bound"}}
 {"sequence":"2b/hashset/2","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable list->hashset is not bound"}}
-{"sequence":"2b/hashset/2","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hashset is not bound"}}
+{"sequence":"2b/hashset/2","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
 {"sequence":"2b/json/1","index":0,"expected":{"result":"()","output":"","error_output":"","error":null}}
 {"sequence":"2b/json/1","index":1,"expected":{"result":"()","output":"","error_output":"","error":null}}
 {"sequence":"2b/json/1","index":2,"expected":{"result":"\"a\\né😀/\"","output":"","error_output":"","error":null}}
@@ -731,8 +731,8 @@
 {"sequence":"2b/json/3","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Exception in string->jsexpr: invalid escape at line 1 column 8"}}
 {"sequence":"2b/json/4","index":0,"expected":{"result":"\"[1,2.5,1e+21,1e-7,0.1,100.0,1000000000000000.0,1e+16,123456789.125,0.000123,0.000015]\"","output":"","error_output":"","error":null}}
 {"sequence":"2b/json/4","index":1,"expected":{"result":"\"\\\"q\\\\\\\"\\\\\\\\/\\\\n\\\\t\\\\r é\\\\u0001\\\\b\\\\f\\x7F;\\\"\"","output":"","error_output":"","error":null}}
-{"sequence":"2b/json/4","index":2,"expected":{"result":"\"{\\\"k\\\":[1,\\\"sym\\\",\\\"c\\\"]}\"","output":"hash is deprecated and goes away in the next release: use (list (cons key value) ...), an alist\n","error_output":"","error":null}}
-{"sequence":"2b/json/4","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Exception: (1 . 2) is not serializable as JSON"}}
+{"sequence":"2b/json/4","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
+{"sequence":"2b/json/4","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
 {"sequence":"2b/json/4","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Exception: 1/2 is not serializable as JSON"}}
 {"sequence":"2b/json/4","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Exception: (1 . 2) is not serializable as JSON"}}
 {"sequence":"2b/json/4","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Exception: the value holds a number that is not finite (an infinity or not-a-number), which JSON between the kernel and its host does not carry"}}
@@ -742,37 +742,37 @@
 {"sequence":"2b/json/4","index":10,"expected":{"result":null,"output":"","error_output":"","error":"Exception: 12345678901234567890 is not serializable as JSON"}}
 {"sequence":"2b/json/4","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hashset is not bound"}}
 {"sequence":"2b/json/5","index":0,"expected":{"result":"\"true\"","output":"","error_output":"","error":null}}
-{"sequence":"2b/json/5","index":1,"expected":{"result":"\"{\\\"a\\\":[{\\\"b\\\":false}]}\"","output":"hash is deprecated and goes away in the next release: use (list (cons key value) ...), an alist\n","error_output":"","error":null}}
+{"sequence":"2b/json/5","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
 {"sequence":"2b/json/5","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Exception: #<procedure car> is not serializable as JSON"}}
 {"sequence":"2b/json/5","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Exception in value->jsexpr-string: expected 1 argument before any options, got 2: (value->jsexpr-string value)"}}
 {"sequence":"2b/json/5","index":4,"expected":{"result":"\"{\\\"x\\\":[1.0,{\\\"y\\\":null}]}\"","output":"","error_output":"","error":null}}
 {"sequence":"2b/json/5","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Exception: #&1 is not serializable as JSON"}}
-{"sequence":"2b/json/5","index":6,"expected":{"result":"(\"[]\" \"[]\" \"[]\")","output":"","error_output":"","error":null}}
+{"sequence":"2b/json/5","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
 {"sequence":"2b/json/5","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception: the value holds a number that is not finite (an infinity or not-a-number), which JSON between the kernel and its host does not carry"}}
 {"sequence":"2b/json/5","index":8,"expected":{"result":"\"\\\"sym\\\"\"","output":"","error_output":"","error":null}}
 {"sequence":"2b/json/5","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Exception: 9223372036854775808 is not serializable as JSON"}}
 {"sequence":"2b/json/5","index":10,"expected":{"result":"\"1e+300\"","output":"","error_output":"","error":null}}
-{"sequence":"2b/json/5","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Exception: #<procedure> is not serializable as JSON"}}
-{"sequence":"2c/tier1/1","index":0,"expected":{"result":"1","output":"first is deprecated and goes away in the next release: use (car list)\n","error_output":"","error":null}}
-{"sequence":"2c/tier1/1","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Exception in car: () is not a pair"}}
-{"sequence":"2c/tier1/1","index":2,"expected":{"result":"(2 3)","output":"rest is deprecated and goes away in the next release: use (cdr list)\n","error_output":"","error":null}}
-{"sequence":"2c/tier1/1","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Exception in cdr: 5 is not a pair"}}
-{"sequence":"2c/tier1/1","index":4,"expected":{"result":"3","output":"last is deprecated and goes away in the next release: use (car (last-pair list))\n","error_output":"","error":null}}
-{"sequence":"2c/tier1/1","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Exception in last-pair: \"abc\" is not a pair"}}
-{"sequence":"2c/tier1/1","index":6,"expected":{"result":"(1 2)","output":"take is deprecated and goes away in the next release: use (list-head list n)\n","error_output":"","error":null}}
-{"sequence":"2c/tier1/1","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception in list-head: invalid index -1"}}
-{"sequence":"2c/tier1/1","index":8,"expected":{"result":"(2 3)","output":"drop is deprecated and goes away in the next release: use (list-tail list n)\n","error_output":"","error":null}}
-{"sequence":"2c/tier1/1","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Exception in list-tail: index 5 is out of range for list (1 2 3)"}}
-{"sequence":"2c/tier1/1","index":10,"expected":{"result":"(0 1 2)","output":"range is deprecated and goes away in the next release: use (iota count), or (map (lambda (i) (+ start i)) (iota count)) to start elsewhere\n","error_output":"","error":null}}
-{"sequence":"2c/tier1/1","index":11,"expected":{"result":"(2 3 4)","output":"","error_output":"","error":null}}
-{"sequence":"2c/tier1/2","index":0,"expected":{"result":null,"output":"range is deprecated and goes away in the next release: use (iota count), or (map (lambda (i) (+ start i)) (iota count)) to start elsewhere\n","error_output":"","error":"Exception in iota: x is not a nonnegative fixnum"}}
-{"sequence":"2c/tier1/2","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Exception: the count is negative: a builtin that builds by a count takes zero or more"}}
-{"sequence":"2c/tier1/2","index":2,"expected":{"result":"(3 2 1)","output":"foldl is deprecated and goes away in the next release: use (fold-left (lambda (acc item) ...) init list)\n","error_output":"","error":null}}
-{"sequence":"2c/tier1/2","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Exception in fold-left: 5 is not a proper list"}}
+{"sequence":"2b/json/5","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
+{"sequence":"2c/tier1/1","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable first is not bound"}}
+{"sequence":"2c/tier1/1","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable first is not bound"}}
+{"sequence":"2c/tier1/1","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable rest is not bound"}}
+{"sequence":"2c/tier1/1","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable rest is not bound"}}
+{"sequence":"2c/tier1/1","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable last is not bound"}}
+{"sequence":"2c/tier1/1","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable last is not bound"}}
+{"sequence":"2c/tier1/1","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable take is not bound"}}
+{"sequence":"2c/tier1/1","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable take is not bound"}}
+{"sequence":"2c/tier1/1","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable drop is not bound"}}
+{"sequence":"2c/tier1/1","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable drop is not bound"}}
+{"sequence":"2c/tier1/1","index":10,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable range is not bound"}}
+{"sequence":"2c/tier1/1","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable range is not bound"}}
+{"sequence":"2c/tier1/2","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable range is not bound"}}
+{"sequence":"2c/tier1/2","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable range is not bound"}}
+{"sequence":"2c/tier1/2","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable foldl is not bound"}}
+{"sequence":"2c/tier1/2","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable foldl is not bound"}}
 {"sequence":"2c/tier1/2","index":4,"expected":{"result":"(1 3 5)","output":"","error_output":"","error":null}}
 {"sequence":"2c/tier1/2","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Exception: attempt to apply non-procedure 5"}}
-{"sequence":"2c/tier1/2","index":6,"expected":{"result":"(1 2 3)","output":"(sort list less?) is deprecated and goes away in the next release: use (sort less? list)\n","error_output":"","error":null}}
-{"sequence":"2c/tier1/2","index":7,"expected":{"result":"((0 . a) (0 . d) (1 . b) (1 . c))","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier1/2","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Exception in sort: (3 1 2) is not a procedure"}}
+{"sequence":"2c/tier1/2","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception in sort: ((1 . b) (0 . a) (1 . c) (0 . d)) is not a procedure"}}
 {"sequence":"2c/tier1/2","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception in sort: x is not a procedure"}}
 {"sequence":"2c/tier1/2","index":9,"expected":{"result":"b","output":"","error_output":"","error":null}}
 {"sequence":"2c/tier1/2","index":10,"expected":{"result":null,"output":"","error_output":"","error":"Exception in list-ref: index 5 is out of range for list (a b c)"}}
@@ -794,27 +794,27 @@
 {"sequence":"2c/tier1/4","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Exception in for-each: 5 is not a proper list"}}
 {"sequence":"2c/tier1/4","index":3,"expected":{"result":"3","output":"","error_output":"","error":null}}
 {"sequence":"2c/tier1/4","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Exception in length: (1 . 2) is not a proper list"}}
-{"sequence":"2c/tier1/4","index":5,"expected":{"result":"\"a, b, c\"","output":"string-join is deprecated and goes away in the next release: use (text-join parts separator)\n","error_output":"","error":null}}
-{"sequence":"2c/tier1/4","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Exception in text-join: 1 is not a string"}}
-{"sequence":"2c/tier1/4","index":7,"expected":{"result":"(\"a\" \"b\" \"\" \"c\")","output":"split-many is deprecated and goes away in the next release: use (text-split text separator)\n","error_output":"","error":null}}
-{"sequence":"2c/tier1/4","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception in text-split: the symbol 'x cannot be passed in a call that gives an optional argument (it would be dropped): pass a string: (text-split text [separator])"}}
-{"sequence":"2c/tier1/4","index":9,"expected":{"result":"(\"a\" \"b\" \"c\")","output":"split-whitespace is deprecated and goes away in the next release: use (text-split text)\n","error_output":"","error":null}}
-{"sequence":"2c/tier1/4","index":10,"expected":{"result":null,"output":"","error_output":"","error":"Exception in text-split: 5 is not a string"}}
-{"sequence":"2c/tier1/4","index":11,"expected":{"result":"\"padded\"","output":"trim is deprecated and goes away in the next release: use (text-trim text)\n","error_output":"","error":null}}
-{"sequence":"2c/tier1/5","index":0,"expected":{"result":null,"output":"trim is deprecated and goes away in the next release: use (text-trim text)\n","error_output":"","error":"Exception in text-trim: x is not a string"}}
+{"sequence":"2c/tier1/4","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable string-join is not bound"}}
+{"sequence":"2c/tier1/4","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable string-join is not bound"}}
+{"sequence":"2c/tier1/4","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable split-many is not bound"}}
+{"sequence":"2c/tier1/4","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable split-many is not bound"}}
+{"sequence":"2c/tier1/4","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable split-whitespace is not bound"}}
+{"sequence":"2c/tier1/4","index":10,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable split-whitespace is not bound"}}
+{"sequence":"2c/tier1/4","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable trim is not bound"}}
+{"sequence":"2c/tier1/5","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable trim is not bound"}}
 {"sequence":"2c/tier1/5","index":1,"expected":{"result":"\"el\"","output":"","error_output":"","error":null}}
 {"sequence":"2c/tier1/5","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Exception in substring: 3 and 1 are not valid start/end indices for \"hello\""}}
 {"sequence":"2c/tier1/5","index":3,"expected":{"result":"\"él\"","output":"","error_output":"","error":null}}
 {"sequence":"2c/tier1/5","index":4,"expected":{"result":"5","output":"","error_output":"","error":null}}
 {"sequence":"2c/tier1/5","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Exception in string-length: x is not a string"}}
-{"sequence":"2c/tier1/5","index":6,"expected":{"result":"#t","output":"string-contains? is deprecated and goes away in the next release: use (text-contains? text part)\n","error_output":"","error":null}}
-{"sequence":"2c/tier1/5","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception in text-contains?: x is not a string"}}
-{"sequence":"2c/tier1/5","index":8,"expected":{"result":"#t","output":"starts-with? is deprecated and goes away in the next release: use (text-contains? text part at: \"start\")\n","error_output":"","error":null}}
-{"sequence":"2c/tier1/5","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Exception in text-contains?: 5 is not a string"}}
-{"sequence":"2c/tier1/5","index":10,"expected":{"result":"#t","output":"ends-with? is deprecated and goes away in the next release: use (text-contains? text part at: \"end\")\n","error_output":"","error":null}}
-{"sequence":"2c/tier1/5","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Exception in text-contains?: 5 is not a string"}}
-{"sequence":"2c/tier1/6","index":0,"expected":{"result":"\"a/b/c\"","output":"string-replace is deprecated and goes away in the next release: use (text-replace text old new)\n","error_output":"","error":null}}
-{"sequence":"2c/tier1/6","index":1,"expected":{"result":"\"-a-b-c-\"","output":"","error_output":"","error":null}}
+{"sequence":"2c/tier1/5","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable string-contains? is not bound"}}
+{"sequence":"2c/tier1/5","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable string-contains? is not bound"}}
+{"sequence":"2c/tier1/5","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable starts-with? is not bound"}}
+{"sequence":"2c/tier1/5","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable starts-with? is not bound"}}
+{"sequence":"2c/tier1/5","index":10,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable ends-with? is not bound"}}
+{"sequence":"2c/tier1/5","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable ends-with? is not bound"}}
+{"sequence":"2c/tier1/6","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable string-replace is not bound"}}
+{"sequence":"2c/tier1/6","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable string-replace is not bound"}}
 {"sequence":"2c/tier1/6","index":2,"expected":{"result":"42","output":"","error_output":"","error":null}}
 {"sequence":"2c/tier1/6","index":3,"expected":{"result":"#f","output":"","error_output":"","error":null}}
 {"sequence":"2c/tier1/6","index":4,"expected":{"result":"#f","output":"","error_output":"","error":null}}
@@ -844,8 +844,8 @@
 {"sequence":"2c/tier1/8","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Exception in time/sleep-ms: -1 is not a count of milliseconds"}}
 {"sequence":"2c/tier1/8","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable id is not bound"}}
 {"sequence":"2c/tier1/8","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable id is not bound"}}
-{"sequence":"2c/tier1/8","index":7,"expected":{"result":"#t","output":"void is a procedure now and the value goes away in the next release: use (void)\nvoid? is deprecated and goes away in the next release: use (eq? value (void))\n","error_output":"","error":null}}
-{"sequence":"2c/tier1/8","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception in void?: expected 1 argument before any options, got 2: (void? value)"}}
+{"sequence":"2c/tier1/8","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable void? is not bound"}}
+{"sequence":"2c/tier1/8","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable void? is not bound"}}
 {"sequence":"2c/tier1/8","index":9,"expected":{"result":"#f","output":"","error_output":"","error":null}}
 {"sequence":"2c/tier1/8","index":10,"expected":{"result":"#f","output":"","error_output":"","error":null}}
 {"sequence":"2c/tier1/8","index":11,"expected":{"result":"-0.0","output":"","error_output":"","error":null}}
@@ -862,7 +862,7 @@
 {"sequence":"2c/tier2/1","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable findf is not bound"}}
 {"sequence":"2c/tier2/1","index":10,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable push-back is not bound"}}
 {"sequence":"2c/tier2/1","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable cdr-null? is not bound"}}
-{"sequence":"2c/tier2/2","index":0,"expected":{"result":"#t","output":"empty? is deprecated and goes away in the next release: use (null? list)\n","error_output":"","error":null}}
+{"sequence":"2c/tier2/2","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable empty? is not bound"}}
 {"sequence":"2c/tier2/2","index":1,"expected":{"result":"#f","output":"","error_output":"","error":null}}
 {"sequence":"2c/tier2/2","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable split-once is not bound"}}
 {"sequence":"2c/tier2/2","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable trim-end-matches is not bound"}}
@@ -930,7 +930,7 @@
 {"sequence":"2c/tier2/7","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable current-os! is not bound"}}
 {"sequence":"2c/tier2/7","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable function-name is not bound"}}
 {"sequence":"2c/tier2/7","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable value->string is not bound"}}
-{"sequence":"2c/tier2/7","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable call-with-exception-handler is not bound"}}
+{"sequence":"2c/tier2/7","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable error-object-message is not bound"}}
 {"sequence":"2c/tier2/7","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable plist-get is not bound"}}
 {"sequence":"2c/tier2/7","index":10,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable plist-get is not bound"}}
 {"sequence":"2c/tier2/7","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable atom? is not bound"}}
@@ -942,50 +942,50 @@
 {"sequence":"int/equal/1","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable Some is not bound"}}
 {"sequence":"int/equal/1","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable Ok is not bound"}}
 {"sequence":"int/equal/1","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable Ok is not bound"}}
-{"sequence":"int/equal/1","index":5,"expected":{"result":"#f","output":"struct is deprecated and goes away in the next release: use (define-record-type (name make-name name?) (fields field ...))\n","error_output":"","error":null}}
-{"sequence":"int/equal/1","index":6,"expected":{"result":"(#f #f)","output":"","error_output":"","error":null}}
-{"sequence":"int/equal/1","index":7,"expected":{"result":"#t","output":"hash is deprecated and goes away in the next release: use (list (cons key value) ...), an alist\n","error_output":"","error":null}}
-{"sequence":"int/equal/1","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable Some is not bound"}}
+{"sequence":"int/equal/1","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable P is not bound"}}
+{"sequence":"int/equal/1","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable Q is not bound"}}
+{"sequence":"int/equal/1","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
+{"sequence":"int/equal/1","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable P is not bound"}}
 {"sequence":"int/equal/1","index":9,"expected":{"result":"#t","output":"","error_output":"","error":null}}
 {"sequence":"int/equal/1","index":10,"expected":{"result":"(#t #f #f)","output":"","error_output":"","error":null}}
 {"sequence":"int/member/1","index":0,"expected":{"result":"(#(1) 2)","output":"","error_output":"","error":null}}
 {"sequence":"int/member/1","index":1,"expected":{"result":"(#(1))","output":"","error_output":"","error":null}}
 {"sequence":"int/member/1","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable Some is not bound"}}
-{"sequence":"int/member/1","index":3,"expected":{"result":"(((k . 1)) found)","output":"hash is deprecated and goes away in the next release: use (list (cons key value) ...), an alist\n","error_output":"","error":null}}
-{"sequence":"int/member/1","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable list-contains is not bound"}}
-{"sequence":"int/member/1","index":5,"expected":{"result":"(((a . #(1))))","output":"","error_output":"","error":null}}
+{"sequence":"int/member/1","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
+{"sequence":"int/member/1","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
+{"sequence":"int/member/1","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
 {"sequence":"int/member/1","index":6,"expected":{"result":"(#(1) . immutable)","output":"","error_output":"","error":null}}
-{"sequence":"int/keys/1","index":0,"expected":{"result":"v","output":"hash is deprecated and goes away in the next release: use (list (cons key value) ...), an alist\nhash-ref is deprecated and goes away in the next release: use (cdr (assq key alist))\n","error_output":"","error":null}}
-{"sequence":"int/keys/1","index":1,"expected":{"result":"v","output":"","error_output":"","error":null}}
+{"sequence":"int/keys/1","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
+{"sequence":"int/keys/1","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
 {"sequence":"int/keys/1","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable Some is not bound"}}
-{"sequence":"int/keys/1","index":3,"expected":{"result":"#f","output":"struct is deprecated and goes away in the next release: use (define-record-type (name make-name name?) (fields field ...))\nhash-contains? is deprecated and goes away in the next release: use (assq key alist)\n","error_output":"","error":null}}
+{"sequence":"int/keys/1","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable P is not bound"}}
 {"sequence":"int/keys/1","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable Some is not bound"}}
 {"sequence":"int/keys/1","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hashset is not bound"}}
-{"sequence":"int/keys/1","index":6,"expected":{"result":"1","output":"hash-length is deprecated and goes away in the next release: use (length alist)\n","error_output":"","error":null}}
+{"sequence":"int/keys/1","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
 {"sequence":"int/keys/1","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable Some is not bound"}}
 {"sequence":"int/keys/1","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hashset is not bound"}}
-{"sequence":"int/print/1","index":0,"expected":{"result":"((a . #(1 2)) (b . #(1 2)))","output":"hash is deprecated and goes away in the next release: use (list (cons key value) ...), an alist\n","error_output":"","error":null}}
+{"sequence":"int/print/1","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
 {"sequence":"int/print/1","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable vector-push! is not bound"}}
-{"sequence":"int/print/1","index":2,"expected":{"result":"((n 1 #(2 b)) (m #(c)) (e . #()))","output":"","error_output":"","error":null}}
+{"sequence":"int/print/1","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
 {"sequence":"int/print/1","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable Some is not bound"}}
-{"sequence":"int/print/1","index":4,"expected":{"result":"((r . #[R x #(1)]))","output":"struct is deprecated and goes away in the next release: use (define-record-type (name make-name name?) (fields field ...))\n","error_output":"","error":null}}
+{"sequence":"int/print/1","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable R is not bound"}}
 {"sequence":"int/print/1","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hashset is not bound"}}
 {"sequence":"int/print/1","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable Some is not bound"}}
-{"sequence":"int/print/1","index":7,"expected":{"result":null,"output":"hash-ref is deprecated and goes away in the next release: use (cdr (assq key alist))\n","error_output":"","error":"Exception in hash-ref: key #(1 b) not found in ((a . #(1)))"}}
-{"sequence":"int/print/1","index":8,"expected":{"result":"((a . #(1)))","output":"hash->list is deprecated and goes away in the next release: use (list-copy alist)\n","error_output":"","error":null}}
-{"sequence":"int/print/1","index":9,"expected":{"result":"((#(1 a) . k))","output":"","error_output":"","error":null}}
+{"sequence":"int/print/1","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
+{"sequence":"int/print/1","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
+{"sequence":"int/print/1","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
 {"sequence":"int/json/1","index":0,"expected":{"result":"\"[2,4,6]\"","output":"","error_output":"","error":null}}
-{"sequence":"int/json/1","index":1,"expected":{"result":"\"[[\\\"a\\\",2,3]]\"","output":"hash is deprecated and goes away in the next release: use (list (cons key value) ...), an alist\n","error_output":"","error":null}}
-{"sequence":"int/json/1","index":2,"expected":{"result":"\"[\\\"xy\\\",[1],[]]\"","output":"","error_output":"","error":null}}
+{"sequence":"int/json/1","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
+{"sequence":"int/json/1","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
 {"sequence":"int/json/1","index":3,"expected":{"result":"\"[1,2]\"","output":"","error_output":"","error":null}}
 {"sequence":"int/json/1","index":4,"expected":{"result":"\"[1,2]\"","output":"","error_output":"","error":null}}
-{"sequence":"int/json/1","index":5,"expected":{"result":"\"{\\\"v\\\":[1,2]}\"","output":"","error_output":"","error":null}}
+{"sequence":"int/json/1","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
 {"sequence":"int/json/1","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Exception: the value holds a number that is not finite (an infinity or not-a-number), which JSON between the kernel and its host does not carry"}}
-{"sequence":"int/json/1","index":7,"expected":{"result":"((\"a\" 0.0 1.0 2.0) (\"b\" 2.0 1.0))","output":"range is deprecated and goes away in the next release: use (iota count), or (map (lambda (i) (+ start i)) (iota count)) to start elsewhere\n","error_output":"","error":null}}
-{"sequence":"int/json/1","index":8,"expected":{"result":"\"[0,2,4]\"","output":"","error_output":"","error":null}}
-{"sequence":"int/json/1","index":9,"expected":{"result":"\"{\\\"k\\\":[1,2]}\"","output":"","error_output":"","error":null}}
+{"sequence":"int/json/1","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable range is not bound"}}
+{"sequence":"int/json/1","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable range is not bound"}}
+{"sequence":"int/json/1","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
 {"sequence":"int/json/1","index":10,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable Some is not bound"}}
-{"sequence":"int/json/1","index":11,"expected":{"result":"\"[\\\"X\\\"]\"","output":"hash-values->list is deprecated and goes away in the next release: use (map cdr alist)\n","error_output":"","error":null}}
+{"sequence":"int/json/1","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
 {"sequence":"int/reduce/1","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable into-hashmap is not bound"}}
 {"sequence":"int/reduce/1","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable into-hashmap is not bound"}}
 {"sequence":"int/reduce/1","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable into-hashmap is not bound"}}
@@ -999,7 +999,7 @@
 {"sequence":"int/reduce/1","index":10,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable into-hashset is not bound"}}
 {"sequence":"kernel/argument-order/1","index":0,"expected":{"result":"(#<void> #<void> #<void>)","output":"123","error_output":"","error":null}}
 {"sequence":"kernel/argument-order/1","index":1,"expected":{"result":"(#<void> q 2)","output":"ab","error_output":"","error":null}}
-{"sequence":"kernel/argument-order/1","index":2,"expected":{"result":"((a . 1) (b . 2))","output":"12hash is deprecated and goes away in the next release: use (list (cons key value) ...), an alist\n","error_output":"","error":null}}
+{"sequence":"kernel/argument-order/1","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
 {"sequence":"kernel/argument-order/1","index":3,"expected":{"result":"#(#<void> #<void>)","output":"1234","error_output":"","error":null}}
 {"sequence":"kernel/argument-order/1","index":4,"expected":{"result":"\"ab\"","output":"xy","error_output":"","error":null}}
 {"sequence":"kernel/argument-order/1","index":5,"expected":{"result":"(1 10)","output":"","error_output":"","error":null}}
@@ -1034,12 +1034,6 @@
 {"sequence":"kernel/order/forms","index":3,"expected":{"result":"(#<void> #<void>)","output":"ab","error_output":"","error":null}}
 {"sequence":"kernel/order/forms","index":4,"expected":{"result":"(#<void> #<void>)","output":"12","error_output":"","error":null}}
 {"sequence":"kernel/order/forms","index":5,"expected":{"result":"(#<void> #<void>)","output":"12","error_output":"","error":null}}
-{"sequence":"deprecated/hash-keywords","index":0,"expected":{"result":"()","output":"#:kind is deprecated and goes away in the next release: use kind:\n","error_output":"","error":null}}
-{"sequence":"deprecated/hash-keywords","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Exception in job-list: refused for an untrusted turn: bash-jobs"}}
-{"sequence":"deprecated/hash-keywords","index":2,"expected":{"result":null,"output":"optional and keyword parameters in a cell's define are deprecated and go away in the next release: use case-lambda\n","error_output":"","error":null}}
-{"sequence":"deprecated/hash-keywords","index":3,"expected":{"result":"(\"bo.\" \"bo?\" #t punct: punct:)","output":"","error_output":"","error":null}}
-{"sequence":"deprecated/hash-keywords","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Exception in job-wait: pass the job's handle, or kind: \"message\""}}
-{"sequence":"deprecated/hash-keywords","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Exception in fs-read: unknown option strat:. Did you mean start:? fs-read accepts start: end:"}}
 {"sequence":"kernel/number-bounds/1","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Exception: the number is over 16777216 bits, the most the kernel builds in one call: use an inexact number or a smaller exponent"}}
 {"sequence":"kernel/number-bounds/1","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Exception: the number is over 16777216 bits, the most the kernel builds in one call: use an inexact number or a smaller exponent"}}
 {"sequence":"kernel/number-bounds/1","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable arithmetic-shift is not bound"}}
@@ -1049,10 +1043,10 @@
 {"sequence":"kernel/number-bounds/1","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Exception: the number is over 16777216 bits, the most the kernel builds in one call: use an inexact number or a smaller exponent"}}
 {"sequence":"kernel/number-bounds/1","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable arithmetic-shift is not bound"}}
 {"sequence":"semantics/void","index":0,"expected":{"result":null,"output":"","error_output":"","error":null}}
-{"sequence":"semantics/void","index":1,"expected":{"result":"(#<void>)","output":"void is a procedure now and the value goes away in the next release: use (void)\n","error_output":"","error":null}}
-{"sequence":"semantics/void","index":2,"expected":{"result":"(#t #t #t)","output":"void? is deprecated and goes away in the next release: use (eq? value (void))\n","error_output":"","error":null}}
+{"sequence":"semantics/void","index":1,"expected":{"result":"(#<procedure void>)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/void","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable void? is not bound"}}
 {"sequence":"semantics/void","index":3,"expected":{"result":"#t","output":"","error_output":"","error":null}}
-{"sequence":"semantics/void","index":4,"expected":{"result":"(#<void>)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/void","index":4,"expected":{"result":"(#<procedure void>)","output":"","error_output":"","error":null}}
 {"sequence":"semantics/values","index":0,"expected":{"result":"3","output":"","error_output":"","error":null}}
 {"sequence":"semantics/values","index":1,"expected":{"result":"1\n2","output":"","error_output":"","error":null}}
 {"sequence":"semantics/values","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Exception: returned 2 values to single value return context"}}
@@ -1078,11 +1072,11 @@
 {"sequence":"semantics/curried-define","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Exception: invalid syntax"}}
 {"sequence":"semantics/curried-define","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable adder is not bound"}}
 {"sequence":"semantics/curried-define","index":2,"expected":{"result":"5","output":"","error_output":"","error":null}}
-{"sequence":"semantics/cell-parameters","index":0,"expected":{"result":null,"output":"optional and keyword parameters in a cell's define are deprecated and go away in the next release: use case-lambda\n","error_output":"","error":null}}
-{"sequence":"semantics/cell-parameters","index":1,"expected":{"result":"((1 10) (1 2))","output":"","error_output":"","error":null}}
-{"sequence":"semantics/cell-parameters","index":2,"expected":{"result":null,"output":"","error_output":"","error":null}}
-{"sequence":"semantics/cell-parameters","index":3,"expected":{"result":"((1 1) (1 5))","output":"","error_output":"","error":null}}
-{"sequence":"semantics/cell-parameters","index":4,"expected":{"result":"(1 2)","output":"","error_output":"","error":null}}
+{"sequence":"semantics/cell-parameters","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Exception: invalid parameter list in"}}
+{"sequence":"semantics/cell-parameters","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable opt is not bound"}}
+{"sequence":"semantics/cell-parameters","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Exception: invalid parameter list in"}}
+{"sequence":"semantics/cell-parameters","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable kw is not bound"}}
+{"sequence":"semantics/cell-parameters","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Exception: invalid parameter list in"}}
 {"sequence":"semantics/cell-parameters","index":5,"expected":{"result":"(1 (2 3))","output":"","error_output":"","error":null}}
 {"sequence":"semantics/equivalence","index":0,"expected":{"result":"(#f #f #t)","output":"","error_output":"","error":null}}
 {"sequence":"semantics/equivalence","index":1,"expected":{"result":"(#f #t #t)","output":"","error_output":"","error":null}}
@@ -1133,9 +1127,9 @@
 {"sequence":"semantics/lists","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Exception in car: 2 is not a pair"}}
 {"sequence":"semantics/lists","index":4,"expected":{"result":null,"output":"1122","error_output":"","error":null}}
 {"sequence":"semantics/lists","index":5,"expected":{"result":null,"output":"12","error_output":"","error":null}}
-{"sequence":"semantics/lists","index":6,"expected":{"result":"(1 2 3)","output":"(sort list less?) is deprecated and goes away in the next release: use (sort less? list)\n","error_output":"","error":null}}
+{"sequence":"semantics/lists","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Exception in sort: (3 1 2) is not a procedure"}}
 {"sequence":"semantics/lists","index":7,"expected":{"result":"(1 2 3)","output":"","error_output":"","error":null}}
-{"sequence":"semantics/lists","index":8,"expected":{"result":"((0 . b) (0 . d) (0 . f) (1 . a) (1 . c) (1 . e))","output":"","error_output":"","error":null}}
+{"sequence":"semantics/lists","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception in sort: ((1 . a) (0 . b) (1 . c) (0 . d) (1 . e) (0 . f)) is not a procedure"}}
 {"sequence":"semantics/lists","index":9,"expected":{"result":"(6 (1 2 . 3) (2 1) (2 3) 2 2)","output":"","error_output":"","error":null}}
 {"sequence":"semantics/strings","index":0,"expected":{"result":"(#f \"u\" #t)","output":"","error_output":"","error":null}}
 {"sequence":"semantics/strings","index":1,"expected":{"result":"(u #t)","output":"","error_output":"","error":null}}
@@ -1159,18 +1153,12 @@
 {"sequence":"semantics/unchanged","index":9,"expected":{"result":null,"output":"","error_output":"","error":null}}
 {"sequence":"semantics/unchanged","index":10,"expected":{"result":"(2 5 2 120)","output":"","error_output":"","error":null}}
 {"sequence":"semantics/unchanged","index":11,"expected":{"result":"2","output":"1","error_output":"","error":null}}
-{"sequence":"semantics/notices","index":0,"expected":{"result":"(#<void>)","output":"void is a procedure now and the value goes away in the next release: use (void)\n","error_output":"","error":null}}
-{"sequence":"semantics/notices","index":1,"expected":{"result":"(#<void>)","output":"","error_output":"","error":null}}
-{"sequence":"semantics/notices","index":2,"expected":{"result":"(1 2)","output":"(sort list less?) is deprecated and goes away in the next release: use (sort less? list)\n","error_output":"","error":null}}
-{"sequence":"semantics/notices","index":3,"expected":{"result":"(1 2)","output":"","error_output":"","error":null}}
-{"sequence":"semantics/notices","index":4,"expected":{"result":null,"output":"optional and keyword parameters in a cell's define are deprecated and go away in the next release: use case-lambda\n","error_output":"","error":null}}
-{"sequence":"semantics/notices","index":5,"expected":{"result":null,"output":"","error_output":"","error":null}}
 {"sequence":"semantics/api-data","index":0,"expected":{"result":null,"output":"","error_output":"","error":null}}
-{"sequence":"semantics/api-data","index":1,"expected":{"result":"(\"a.txt\" (1 2))","output":"hash-ref is deprecated and goes away in the next release: use (cdr (assq key alist))\n","error_output":"","error":null}}
-{"sequence":"semantics/api-data","index":2,"expected":{"result":"#f","output":"hash-try-get is deprecated and goes away in the next release: use (cond [(assq key alist) => cdr] [else #f])\n","error_output":"","error":null}}
-{"sequence":"semantics/api-data","index":3,"expected":{"result":"(#t 4 (path size lines none) (\"a.txt\" 12 (1 2) null) ((path . \"a.txt\") (size . 12) (lines 1 2) (none . null)))","output":"hash-contains? is deprecated and goes away in the next release: use (assq key alist)\nhash-length is deprecated and goes away in the next release: use (length alist)\nhash-keys->list is deprecated and goes away in the next release: use (map car alist)\nhash-values->list is deprecated and goes away in the next release: use (map cdr alist)\nhash->list is deprecated and goes away in the next release: use (list-copy alist)\n","error_output":"","error":null}}
-{"sequence":"semantics/api-data","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Exception in hash-ref: key gone not found in ((path . \"a.txt\") (size . 12) (lines 1 2) (none . null))"}}
-{"sequence":"semantics/api-data","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash? is not bound"}}
+{"sequence":"semantics/api-data","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash-ref is not bound"}}
+{"sequence":"semantics/api-data","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash-try-get is not bound"}}
+{"sequence":"semantics/api-data","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash-contains? is not bound"}}
+{"sequence":"semantics/api-data","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash-ref is not bound"}}
+{"sequence":"semantics/api-data","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash-try-get is not bound"}}
 {"sequence":"semantics/api-data","index":6,"expected":{"result":"(12 0 #t)","output":"","error_output":"","error":null}}
 {"sequence":"semantics/api-data","index":7,"expected":{"result":"\"{\\\"path\\\":\\\"a.txt\\\",\\\"size\\\":12,\\\"lines\\\":[1,2],\\\"none\\\":null}\"","output":"","error_output":"","error":null}}
 {"sequence":"semantics/api-data","index":8,"expected":{"result":"\"[[],null,[[\\\"k\\\",1]],{\\\"k\\\":1},[[\\\"k\\\",1]],{\\\"k\\\":[1]}]\"","output":"","error_output":"","error":null}}
@@ -1249,12 +1237,12 @@
 {"sequence":"reader/keywords/1","index":2,"expected":{"result":"(start: 1)","output":"","error_output":"","error":null}}
 {"sequence":"reader/keywords/1","index":3,"expected":{"result":"(a: 1)","output":"","error_output":"","error":null}}
 {"sequence":"reader/keywords/1","index":4,"expected":{"result":"#f","output":"","error_output":"","error":null}}
-{"sequence":"reader/keywords/1","index":5,"expected":{"result":"start:","output":"#:start is deprecated and goes away in the next release: use start:\n","error_output":"","error":null}}
-{"sequence":"reader/keywords/1","index":6,"expected":{"result":"(start: 1)","output":"","error_output":"","error":null}}
-{"sequence":"reader/keywords/1","index":7,"expected":{"result":"(start: #t)","output":"","error_output":"","error":null}}
+{"sequence":"reader/keywords/1","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: #:start spells a generated symbol, which a cell does not spell at line 1, char 1"}}
+{"sequence":"reader/keywords/1","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: #:start spells a generated symbol, which a cell does not spell at line 1, char 7"}}
+{"sequence":"reader/keywords/1","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: #:start spells a generated symbol, which a cell does not spell at line 1, char 8"}}
 {"sequence":"reader/keywords/1","index":8,"expected":{"result":"(a:b a:: :)","output":"","error_output":"","error":null}}
 {"sequence":"reader/keywords/1","index":9,"expected":{"result":"()","output":"","error_output":"","error":null}}
-{"sequence":"reader/keywords/1","index":10,"expected":{"result":"5","output":"optional and keyword parameters in a cell's define are deprecated and go away in the next release: use case-lambda\n","error_output":"","error":null}}
+{"sequence":"reader/keywords/1","index":10,"expected":{"result":null,"output":"","error_output":"","error":"Exception: invalid parameter list in"}}
 {"sequence":"reader/keywords/1","index":11,"expected":{"result":"#(a: b:)","output":"","error_output":"","error":null}}
 {"sequence":"reader/bytevectors/1","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: invalid sharp-sign prefix #u: a bytevector is written #vu8(...) at line 1, char 1"}}
 {"sequence":"reader/bytevectors/1","index":1,"expected":{"result":"#vu8(1 2 255)","output":"","error_output":"","error":null}}
@@ -1302,7 +1290,7 @@
 {"sequence":"reader/escapes/3","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: #%car names a system primitive, which a cell cannot reach at line 1, char 1"}}
 {"sequence":"reader/escapes/3","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: unexpected end-of-file reading list at line 1, char 1"}}
 {"sequence":"reader/escapes/3","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: #{x y} spells a generated symbol, which a cell does not spell at line 1, char 1"}}
-{"sequence":"reader/escapes/3","index":10,"expected":{"result":"(k: 1)","output":"#:k is deprecated and goes away in the next release: use k:\n","error_output":"","error":null}}
+{"sequence":"reader/escapes/3","index":10,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: #:k spells a generated symbol, which a cell does not spell at line 1, char 7"}}
 {"sequence":"reader/escapes/3","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: invalid string character \\u: a code point in a string is written \\x41; at line 1, char 2"}}
 {"sequence":"reader/bounds/1","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Exception: the number is over 16777216 bits, the most the kernel builds in one call: use an inexact number or a smaller exponent"}}
 {"sequence":"reader/bounds/1","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Exception: the count is over 16777216, the most elements the kernel builds in one call: build it in pieces, or keep the data in a file"}}
@@ -1314,53 +1302,53 @@
 {"sequence":"reader/bounds/1","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: #[ builds a record, which a cell does not read: use the record's constructor at line 1, char 5"}}
 {"sequence":"reader/bounds/1","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: #[ builds a record, which a cell does not read: use the record's constructor at line 1, char 2"}}
 {"sequence":"reader/bounds/1","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: #!fold-case changes how the text after it reads, which a cell does not at line 1, char 1"}}
-{"sequence":"reader/bounds/1","index":10,"expected":{"result":"k:","output":"","error_output":"","error":null}}
+{"sequence":"reader/bounds/1","index":10,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: #:k spells a generated symbol, which a cell does not spell at line 1, char 1"}}
 {"sequence":"reader/bounds/1","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Exception in read: unexpected end-of-file reading list at line 1, char 1"}}
-{"sequence":"names/aliases/lists","index":0,"expected":{"result":"1","output":"first is deprecated and goes away in the next release: use (car list)\n","error_output":"","error":null}}
-{"sequence":"names/aliases/lists","index":1,"expected":{"result":"(2 3)","output":"rest is deprecated and goes away in the next release: use (cdr list)\n","error_output":"","error":null}}
-{"sequence":"names/aliases/lists","index":2,"expected":{"result":"3","output":"last is deprecated and goes away in the next release: use (car (last-pair list))\n","error_output":"","error":null}}
-{"sequence":"names/aliases/lists","index":3,"expected":{"result":"(1 2)","output":"take is deprecated and goes away in the next release: use (list-head list n)\n","error_output":"","error":null}}
-{"sequence":"names/aliases/lists","index":4,"expected":{"result":"(3)","output":"drop is deprecated and goes away in the next release: use (list-tail list n)\n","error_output":"","error":null}}
-{"sequence":"names/aliases/lists","index":5,"expected":{"result":"(0 1 2 3)","output":"range is deprecated and goes away in the next release: use (iota count), or (map (lambda (i) (+ start i)) (iota count)) to start elsewhere\n","error_output":"","error":null}}
-{"sequence":"names/aliases/lists","index":6,"expected":{"result":"(0 1 2)","output":"","error_output":"","error":null}}
-{"sequence":"names/aliases/lists","index":7,"expected":{"result":"6","output":"foldl is deprecated and goes away in the next release: use (fold-left (lambda (acc item) ...) init list)\n","error_output":"","error":null}}
-{"sequence":"names/aliases/lists","index":8,"expected":{"result":"(3 2 1)","output":"","error_output":"","error":null}}
-{"sequence":"names/aliases/lists","index":9,"expected":{"result":"(#t #f)","output":"empty? is deprecated and goes away in the next release: use (null? list)\n","error_output":"","error":null}}
-{"sequence":"names/aliases/lists","index":10,"expected":{"result":"#t","output":"void? is deprecated and goes away in the next release: use (eq? value (void))\n","error_output":"","error":null}}
-{"sequence":"names/aliases/lists","index":11,"expected":{"result":"(#t #t #t)","output":"int? is deprecated and goes away in the next release: use (integer? value)\nfloat? is deprecated and goes away in the next release: use (flonum? value)\nbool? is deprecated and goes away in the next release: use (boolean? value)\n","error_output":"","error":null}}
-{"sequence":"names/aliases/strings","index":0,"expected":{"result":"\"a, b\"","output":"string-join is deprecated and goes away in the next release: use (text-join parts separator)\n","error_output":"","error":null}}
-{"sequence":"names/aliases/strings","index":1,"expected":{"result":"\"ab\"","output":"","error_output":"","error":null}}
-{"sequence":"names/aliases/strings","index":2,"expected":{"result":"(\"a\" \"b\" \"\" \"c\")","output":"split-many is deprecated and goes away in the next release: use (text-split text separator)\n","error_output":"","error":null}}
-{"sequence":"names/aliases/strings","index":3,"expected":{"result":"(\"a\" \"b\" \"c\")","output":"split-whitespace is deprecated and goes away in the next release: use (text-split text)\n","error_output":"","error":null}}
-{"sequence":"names/aliases/strings","index":4,"expected":{"result":"\"x\"","output":"trim is deprecated and goes away in the next release: use (text-trim text)\n","error_output":"","error":null}}
-{"sequence":"names/aliases/strings","index":5,"expected":{"result":"#t","output":"string-contains? is deprecated and goes away in the next release: use (text-contains? text part)\n","error_output":"","error":null}}
-{"sequence":"names/aliases/strings","index":6,"expected":{"result":"#t","output":"starts-with? is deprecated and goes away in the next release: use (text-contains? text part at: \"start\")\n","error_output":"","error":null}}
-{"sequence":"names/aliases/strings","index":7,"expected":{"result":"#t","output":"ends-with? is deprecated and goes away in the next release: use (text-contains? text part at: \"end\")\n","error_output":"","error":null}}
-{"sequence":"names/aliases/strings","index":8,"expected":{"result":"\"a+b+c\"","output":"string-replace is deprecated and goes away in the next release: use (text-replace text old new)\n","error_output":"","error":null}}
+{"sequence":"names/aliases/lists","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable first is not bound"}}
+{"sequence":"names/aliases/lists","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable rest is not bound"}}
+{"sequence":"names/aliases/lists","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable last is not bound"}}
+{"sequence":"names/aliases/lists","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable take is not bound"}}
+{"sequence":"names/aliases/lists","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable drop is not bound"}}
+{"sequence":"names/aliases/lists","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable range is not bound"}}
+{"sequence":"names/aliases/lists","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable range is not bound"}}
+{"sequence":"names/aliases/lists","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable foldl is not bound"}}
+{"sequence":"names/aliases/lists","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable foldl is not bound"}}
+{"sequence":"names/aliases/lists","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable empty? is not bound"}}
+{"sequence":"names/aliases/lists","index":10,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable void? is not bound"}}
+{"sequence":"names/aliases/lists","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable int? is not bound"}}
+{"sequence":"names/aliases/strings","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable string-join is not bound"}}
+{"sequence":"names/aliases/strings","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable string-join is not bound"}}
+{"sequence":"names/aliases/strings","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable split-many is not bound"}}
+{"sequence":"names/aliases/strings","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable split-whitespace is not bound"}}
+{"sequence":"names/aliases/strings","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable trim is not bound"}}
+{"sequence":"names/aliases/strings","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable string-contains? is not bound"}}
+{"sequence":"names/aliases/strings","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable starts-with? is not bound"}}
+{"sequence":"names/aliases/strings","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable ends-with? is not bound"}}
+{"sequence":"names/aliases/strings","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable string-replace is not bound"}}
 {"sequence":"names/aliases/strings","index":9,"expected":{"result":"\"1 a s (1 \\\"x\\\")\"","output":"","error_output":"","error":null}}
 {"sequence":"names/aliases/strings","index":10,"expected":{"result":null,"output":"x 1 (y) \n","error_output":"","error":null}}
-{"sequence":"names/aliases/strings","index":11,"expected":{"result":"#t","output":"current-milliseconds is deprecated and goes away in the next release: use (clock)\n","error_output":"","error":null}}
-{"sequence":"names/aliases/hashes","index":0,"expected":{"result":null,"output":"hash is deprecated and goes away in the next release: use (list (cons key value) ...), an alist\n","error_output":"","error":null}}
-{"sequence":"names/aliases/hashes","index":1,"expected":{"result":"((a . 1) (b . 2))","output":"","error_output":"","error":null}}
-{"sequence":"names/aliases/hashes","index":2,"expected":{"result":"1","output":"hash-ref is deprecated and goes away in the next release: use (cdr (assq key alist))\n","error_output":"","error":null}}
-{"sequence":"names/aliases/hashes","index":3,"expected":{"result":"#f","output":"hash-try-get is deprecated and goes away in the next release: use (cond [(assq key alist) => cdr] [else #f])\n","error_output":"","error":null}}
-{"sequence":"names/aliases/hashes","index":4,"expected":{"result":"#t","output":"hash-contains? is deprecated and goes away in the next release: use (assq key alist)\n","error_output":"","error":null}}
-{"sequence":"names/aliases/hashes","index":5,"expected":{"result":"((c . 3) (a . 1) (b . 2))","output":"hash-insert is deprecated and goes away in the next release: use (cons (cons key value) alist)\n","error_output":"","error":null}}
-{"sequence":"names/aliases/hashes","index":6,"expected":{"result":"((b . 2))","output":"hash-remove is deprecated and goes away in the next release: use (remp (lambda (entry) (eq? (car entry) key)) alist)\n","error_output":"","error":null}}
-{"sequence":"names/aliases/hashes","index":7,"expected":{"result":"((a b) (1 2))","output":"hash-keys->list is deprecated and goes away in the next release: use (map car alist)\nhash-values->list is deprecated and goes away in the next release: use (map cdr alist)\n","error_output":"","error":null}}
-{"sequence":"names/aliases/hashes","index":8,"expected":{"result":"((a . 1) (b . 2))","output":"hash->list is deprecated and goes away in the next release: use (list-copy alist)\n","error_output":"","error":null}}
-{"sequence":"names/aliases/hashes","index":9,"expected":{"result":"2","output":"hash-length is deprecated and goes away in the next release: use (length alist)\n","error_output":"","error":null}}
+{"sequence":"names/aliases/strings","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable current-milliseconds is not bound"}}
+{"sequence":"names/aliases/hashes","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
+{"sequence":"names/aliases/hashes","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable h is not bound"}}
+{"sequence":"names/aliases/hashes","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable h is not bound"}}
+{"sequence":"names/aliases/hashes","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable h is not bound"}}
+{"sequence":"names/aliases/hashes","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable h is not bound"}}
+{"sequence":"names/aliases/hashes","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable h is not bound"}}
+{"sequence":"names/aliases/hashes","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable h is not bound"}}
+{"sequence":"names/aliases/hashes","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable h is not bound"}}
+{"sequence":"names/aliases/hashes","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable h is not bound"}}
+{"sequence":"names/aliases/hashes","index":9,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable h is not bound"}}
 {"sequence":"names/aliases/hashes","index":10,"expected":{"result":"((a 1.0 null 2.5) (b))","output":"","error_output":"","error":null}}
-{"sequence":"names/aliases/hashes","index":11,"expected":{"result":"\"{\\\"a\\\":[1,2],\\\"b\\\":\\\"x\\\"}\"","output":"","error_output":"","error":null}}
-{"sequence":"names/aliases/control","index":0,"expected":{"result":"\"Exception in car: 5 is not a pair\"","output":"with-handler is deprecated and goes away in the next release: use (guard (e [#t (handler e)]) body ...)\n","error_output":"","error":null}}
-{"sequence":"names/aliases/control","index":1,"expected":{"result":"\"why with irritant 1\"","output":"error-object-message is deprecated and goes away in the next release: use (condition-message value), or (to-string value) for the whole error text\n","error_output":"","error":null}}
-{"sequence":"names/aliases/control","index":2,"expected":{"result":null,"output":"struct is deprecated and goes away in the next release: use (define-record-type (name make-name name?) (fields field ...))\n","error_output":"","error":null}}
-{"sequence":"names/aliases/control","index":3,"expected":{"result":"1","output":"","error_output":"","error":null}}
-{"sequence":"names/aliases/control","index":4,"expected":{"result":"#[point 1 2]","output":"","error_output":"","error":null}}
-{"sequence":"names/aliases/control","index":5,"expected":{"result":"#t","output":"","error_output":"","error":null}}
-{"sequence":"names/aliases/control","index":6,"expected":{"result":"\"#[point 1 2]\"","output":"","error_output":"","error":null}}
-{"sequence":"names/aliases/control","index":7,"expected":{"result":"()","output":"hash is deprecated and goes away in the next release: use (list (cons key value) ...), an alist\n","error_output":"","error":null}}
-{"sequence":"names/aliases/control","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception in fs-edit: refused for an untrusted turn: fs-edit"}}
+{"sequence":"names/aliases/hashes","index":11,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
+{"sequence":"names/aliases/control","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable with-handler is not bound"}}
+{"sequence":"names/aliases/control","index":1,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable error-object-message is not bound"}}
+{"sequence":"names/aliases/control","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable point is not bound"}}
+{"sequence":"names/aliases/control","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable point is not bound"}}
+{"sequence":"names/aliases/control","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable point is not bound"}}
+{"sequence":"names/aliases/control","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable point is not bound"}}
+{"sequence":"names/aliases/control","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable point is not bound"}}
+{"sequence":"names/aliases/control","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
+{"sequence":"names/aliases/control","index":8,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
 {"sequence":"names/opened/lists","index":0,"expected":{"result":"6","output":"","error_output":"","error":null}}
 {"sequence":"names/opened/lists","index":1,"expected":{"result":"(1 2 3)","output":"","error_output":"","error":null}}
 {"sequence":"names/opened/lists","index":2,"expected":{"result":"(1 2)","output":"","error_output":"","error":null}}
