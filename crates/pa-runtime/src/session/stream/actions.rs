@@ -351,24 +351,36 @@ fn waiting_rows(agent: Option<&Agent>) -> Vec<(String, QueueLane, bool)> {
         return Vec::new();
     };
     let lane = |batches: Vec<Vec<AgentMessage>>, lane: QueueLane| {
-        batches.into_iter().map(move |batch| {
-            let preview = batch
-                .iter()
-                .filter_map(row_preview)
-                .collect::<Vec<_>>()
-                .join(" ");
-            let notice = batch.iter().any(|message| {
-                matches!(
-                    custom_type(message),
-                    Some(RLM_CHILD_TERMINAL_NOTICE_CUSTOM_TYPE | RLM_CHILD_FAILURE_CUSTOM_TYPE)
-                )
-            });
-            (preview, lane, notice)
-        })
+        batches
+            .into_iter()
+            .filter(|batch| !batch.iter().all(hidden))
+            .map(move |batch| {
+                let preview = batch
+                    .iter()
+                    .filter_map(row_preview)
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let notice = batch.iter().any(|message| {
+                    matches!(
+                        custom_type(message),
+                        Some(RLM_CHILD_TERMINAL_NOTICE_CUSTOM_TYPE | RLM_CHILD_FAILURE_CUSTOM_TYPE)
+                    )
+                });
+                (preview, lane, notice)
+            })
     };
     lane(agent.steering_batches(), QueueLane::Steering)
         .chain(lane(agent.follow_up_batches(), QueueLane::FollowUp))
         .collect()
+}
+
+/// A custom row the user never sees (`display: false`, a reminder or nested
+/// context meant for the model only) is not listed while it waits either.
+fn hidden(message: &AgentMessage) -> bool {
+    match message {
+        AgentMessage::Custom(custom) => custom.payload.get("display") == Some(&Value::Bool(false)),
+        AgentMessage::Standard(_) => false,
+    }
 }
 
 fn custom_type(message: &AgentMessage) -> Option<&str> {
@@ -414,5 +426,32 @@ fn row_preview(message: &AgentMessage) -> Option<String> {
                 _ => None,
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pa_agent::agent::{Agent, AgentOptions};
+    use pa_agent::types::{AgentMessage, CustomAgentMessage};
+    use serde_json::json;
+
+    use super::{waiting_rows, QueueLane};
+
+    fn custom(display: bool, text: &str) -> AgentMessage {
+        AgentMessage::Custom(CustomAgentMessage {
+            role: "custom".to_string(),
+            payload: json!({ "customType": "note", "content": text, "display": display }),
+        })
+    }
+
+    #[test]
+    fn a_hidden_steered_row_is_not_listed_while_it_waits() {
+        let agent = Agent::new(AgentOptions::default());
+        agent.steer(custom(false, "model-only reminder"));
+        agent.steer(custom(true, "shown notice"));
+        assert_eq!(
+            waiting_rows(Some(&agent)),
+            vec![("shown notice".to_string(), QueueLane::Steering, false)]
+        );
     }
 }

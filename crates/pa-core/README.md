@@ -595,8 +595,12 @@ host requests, the todo list persisted as `session_todo_list` custom entries (th
 newest wins; the session window tracks it like the goal state), and one open question whose
 wait parks on the reply, the timeout, and the embedding's presence notification. The embedding
 supplies the `InteractionSurface` (the daemon worker's attached clients); without one the
-session is headless and `ask` settles as `no_user` at once. Adoption counts ride the
-`agent todos and questions` telemetry event. The kernel's `todo.set`/`todo.update` also show the
+session is headless and `ask` settles as `no_user` at once. A root session with a surface
+also gets the todo reminder (`session_engine::todo_reminder`): a hidden `[todo-reminder]` row
+steered after the cell whose run reached 4 cells without an open list, or 6 cells without a
+change to one, once per stale stretch and never in a turn its call policy bars from asking the
+user. Adoption counts, the reminders and the multi-cell turns that are their denominator, ride
+the `agent todos and questions` telemetry event. The kernel's `todo.set`/`todo.update` also show the
 new list on the running cell (the `todo` display MIME; the cell keeps its last as the tool
 result's `todoList` detail), so the transcript records each plan change; a settled `ask(...)`
 shows likewise (the `question` display MIME, every one kept as the `questions` detail). A choice

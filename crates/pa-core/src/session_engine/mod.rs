@@ -92,6 +92,7 @@ mod loop_guard;
 mod nested_context;
 mod prompt_retry;
 mod spend_line;
+mod todo_reminder;
 mod window_learning;
 mod wiring;
 

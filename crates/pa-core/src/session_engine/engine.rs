@@ -1616,6 +1616,13 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
             std::sync::Arc::clone(&session_counters),
         ))
     });
+    // A run whose work outgrew its todo list is told so, where a user watches the list.
+    let todo_reminder = super::todo_reminder::TodoReminder::for_session(
+        config.rlm_depth.unwrap_or(0),
+        &wiring.interaction,
+        config.call_policy.clone(),
+        std::sync::Arc::clone(&session_counters),
+    );
     let repeat_call_guard =
         (loop_guard_level != Some(pa_agent::types::LoopGuardLevel::Off)).then(|| {
             super::loop_guard::repeat_call_guard(std::sync::Arc::clone(&repeat_nudge_telemetry))
@@ -1665,9 +1672,15 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
             }))
         },
         should_stop_before_turn: config.queued_steering_probe.clone(),
-        after_tool_call: spend_line.budget_hook(match &nested_context {
-            Some(nested) => Some(nested.after_tool_call(repeat_call_guard)),
-            None => repeat_call_guard,
+        after_tool_call: spend_line.budget_hook({
+            let guarded = match &nested_context {
+                Some(nested) => Some(nested.after_tool_call(repeat_call_guard)),
+                None => repeat_call_guard,
+            };
+            match &todo_reminder {
+                Some(reminder) => Some(reminder.after_tool_call(guarded)),
+                None => guarded,
+            }
         }),
         steering_mode: config.steering_mode,
         follow_up_mode: config.follow_up_mode,
@@ -1678,6 +1691,9 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
     let _ = agent_slot.set(Arc::downgrade(&agent));
     if let Some(nested) = &nested_context {
         nested.bind(&agent);
+    }
+    if let Some(reminder) = &todo_reminder {
+        reminder.bind(&agent).await;
     }
     // The in-process bash-notice sinks bind their agent late: their
     // handlers registered before the agent existed.

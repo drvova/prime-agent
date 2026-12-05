@@ -36,6 +36,12 @@ A background cell, a `bash` job, a child, a rizin session and a worktree are eac
 
 `(job-wait until: check)` waits inside the turn for something that sends no notice when it is ready (a program that detached, a file, a window); its time does not count toward the cell's yield window.
 
+## The user
+
+Keep a todo list, which the user sees live, for work with 3+ steps: set it in the first cell, then mark items `in_progress` and `done` inside the cells that do the work, not in cells of their own: `(fs-edit ...) (todo '(((id . "2") (status . "done"))) merge: #t)`. `ask` is for a decision only the user can make or a step only the user can take, and waits inside the turn for the answer.
+
+{{calls:user}}
+
 ## Subagents
 
 A subagent is a persistent session one level deeper, up to a depth limit; the root is depth 0. An agent can message its nuclear family: its parent (none at depth 0), its siblings, and its children.
@@ -108,12 +114,6 @@ Reverse engineering of binaries the user owns or is authorized to examine, throu
 miniKanren for constraint problems stated as relations (versions that satisfy constraints, inputs that meet a condition, valid configurations), as functions rather than macros: a logic variable is a lambda's parameter, `(mk-run 5 (lambda (q) goal))`, `(mk-fresh (lambda (x y) goal))`; `(api-help "logic")` has a worked example.
 
 {{names:logic}}
-
-## The user
-
-`ask` is for a decision only the user can make or a step only the user can take, and waits inside the turn for the answer. Keep a todo list, which the user sees live, for work with 3+ steps, marking items `in_progress` and `done` as you go.
-
-{{calls:user}}
 
 ## Session
 
