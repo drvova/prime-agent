@@ -11,11 +11,17 @@
 ;; its path is taken: `subject` names the path (`keyword` with the old spelling as `detail`, a
 ;; string; `void`, `sort`, `parameters`, `error`, `struct`, `with-handler`). The front end writes a call into a cell's code under
 ;; this gensym, which the reader refuses to spell (read.ss); the paths the prelude takes call it by the same name.
+;; Each notice told is reported, by its subject alone, to `%semantics-used`: the session's kernel
+;; binds it to its primitive (src/kernel/scheme/deprecated.rs), which its telemetry hears; a
+;; sandbox without the kernel keeps this one, which does nothing.
 (define %noticed (make-eq-hashtable))
+
+(define (%semantics-used subject) %void)
 
 (define (#{%semantics-notice pa-kernel-%semantics-notice} subject detail)
   (unless (hashtable-contains? %noticed subject)
     (hashtable-set! %noticed subject #t)
+    (%semantics-used (symbol->string subject))
     (put-string
       (current-output-port)
       (string-append

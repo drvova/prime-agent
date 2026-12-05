@@ -14,6 +14,12 @@
 //! keywords, and still take the hash for one release: `%deprecated-options`
 //! tells the same notice, once per kernel and function, naming the keyword
 //! form of the call.
+//!
+//! Each notice told is also heard by the session's
+//! [`super::DeprecatedNameObserver`] (its telemetry): the alias's name,
+//! `options:<function>` for an options hash, and `semantics:<path>` for the
+//! prelude's compatibility paths (`chez/prelude/define.ss`
+//! `%semantics-notice`, which reports through `%semantics-used`).
 
 use std::collections::BTreeSet;
 use std::fmt::Write;
@@ -44,6 +50,18 @@ pub(super) const SCHEME: &str = r"
     (when (> (string-length notice) 0) (displayln notice))))
 ";
 
+/// The prelude's compatibility paths (`chez/prelude/define.ss`
+/// `%semantics-notice`), the only subjects `%semantics-used` reports.
+const SEMANTICS_PATHS: [&str; 7] = [
+    "keyword",
+    "void",
+    "sort",
+    "parameters",
+    "error",
+    "struct",
+    "with-handler",
+];
+
 /// The line that tells `subject` is deprecated, naming `replacement`.
 fn notice(subject: &str, replacement: Option<&str>) -> String {
     match replacement {
@@ -54,22 +72,24 @@ fn notice(subject: &str, replacement: Option<&str>) -> String {
     }
 }
 
-/// The replacement [`ALIASES`] names for `name`.
-fn replacement(name: &str) -> Option<&'static str> {
+/// The line of [`ALIASES`] for `name`: its name and its replacement.
+fn alias(name: &str) -> Option<(&'static str, &'static str)> {
     ALIASES
         .lines()
         .filter(|line| !line.starts_with('#'))
         .find_map(|line| line.split_once(' ').filter(|(old, _)| *old == name))
-        .map(|(_, new)| new)
 }
 
 /// Define `%deprecated` in a session's `engine`. Each engine tells each name
-/// once.
+/// once, and `observer` hears each name it tells.
 ///
 /// # Errors
 ///
 /// The Scheme definition failed to load.
-pub(super) fn register(engine: &mut dyn KernelEngine) -> anyhow::Result<()> {
+pub(super) fn register(
+    engine: &mut dyn KernelEngine,
+    observer: Option<super::DeprecatedNameObserver>,
+) -> anyhow::Result<()> {
     let told: Arc<Mutex<BTreeSet<String>>> = Arc::default();
     let first = move |subject: &str| {
         told.lock()
@@ -77,29 +97,53 @@ pub(super) fn register(engine: &mut dyn KernelEngine) -> anyhow::Result<()> {
             .insert(subject.to_string())
     };
     let first_options = first.clone();
+    let heard = move |name: &str| {
+        if let Some(observer) = &observer {
+            observer(name);
+        }
+    };
+    let heard_options = heard.clone();
+    let heard_semantics = heard.clone();
     engine.define_primitive(
         "%deprecation-notice",
         Arity::Exactly(1),
         Arc::new(move |arguments| {
             let name = arguments.text(0)?;
-            Ok(Reply::Text(if first(name) {
-                // The guard in `tests/prompt_guards.rs` lists every caller.
-                notice(name, replacement(name))
-            } else {
-                String::new()
-            }))
+            if !first(name) {
+                return Ok(Reply::Text(String::new()));
+            }
+            // The guard in `tests/prompt_guards.rs` lists every caller.
+            let alias = alias(name);
+            if let Some((name, _)) = alias {
+                heard(name);
+            }
+            Ok(Reply::Text(notice(name, alias.map(|(_, new)| new))))
         }),
     );
     engine.define_primitive(
         "%options-notice",
         Arity::Exactly(2),
         Arc::new(move |arguments| {
-            let subject = format!("{}'s options hash", arguments.text(0)?);
-            Ok(Reply::Text(if first_options(&subject) {
-                notice(&subject, Some(arguments.text(1)?))
-            } else {
-                String::new()
-            }))
+            let function = arguments.text(0)?;
+            let subject = format!("{function}'s options hash");
+            if !first_options(&subject) {
+                return Ok(Reply::Text(String::new()));
+            }
+            heard_options(&format!("options:{function}"));
+            Ok(Reply::Text(notice(&subject, Some(arguments.text(1)?))))
+        }),
+    );
+    // The prelude tells its paths' notices itself, once per kernel, and
+    // reports each one here.
+    engine.define_primitive(
+        "%semantics-used",
+        Arity::Exactly(1),
+        Arc::new(move |arguments| {
+            let subject = arguments.text(0)?;
+            if SEMANTICS_PATHS.contains(&subject) {
+                heard_semantics(&format!("semantics:{subject}"));
+            }
+            Ok(Reply::Void)
         }),
     );
     // The keyword form of a call to `name` with its `arguments`, naming the

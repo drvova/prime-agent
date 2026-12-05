@@ -322,6 +322,7 @@ mod tests {
             )
                 .prop_map(|(kind, objective)| InjectedPromptKind::Goal { kind, objective }),
             any::<bool>().prop_map(|restored| InjectedPromptKind::KernelRestored { restored }),
+            Just(InjectedPromptKind::KernelDialectChanged),
             prop::collection::vec("[a-z 数据]{1,12}", 0..4)
                 .prop_map(|skills| InjectedPromptKind::SkillsUnavailable { skills }),
         ]

@@ -37,6 +37,7 @@ pub(super) fn steps() -> Vec<Step> {
         Step::Source(super::HOST_BRIDGE),
         Step::Primitive("%deprecation-notice"),
         Step::Primitive("%options-notice"),
+        Step::Primitive("%semantics-used"),
         Step::Primitive("%keyword-form"),
         Step::Source(deprecated::SCHEME),
         Step::Own("%cell-write"),

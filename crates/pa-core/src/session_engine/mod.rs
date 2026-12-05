@@ -44,6 +44,7 @@ mod image_budget;
 pub mod image_model_routing;
 mod image_usage;
 pub mod kernel_activity;
+pub mod kernel_dialect_notice;
 pub mod kernel_state_notice;
 pub mod late_sent_messages;
 mod logic_usage;

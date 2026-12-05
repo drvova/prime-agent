@@ -52,6 +52,8 @@ pub const AGENT_MESSAGE_CUSTOM_TYPE: &str = "agent_message";
 pub const HEARTBEAT_PROMPT_CUSTOM_TYPE: &str = "heartbeat_prompt";
 pub const GOAL_CONTEXT_CUSTOM_TYPE: &str = "goal_context";
 pub const IPYTHON_STATE_RESTORED_CUSTOM_TYPE: &str = "ipython_state_restored";
+/// Wire twin of `pa_core::session_engine::kernel_dialect_notice::KERNEL_DIALECT_CHANGED_CUSTOM_TYPE`.
+pub const KERNEL_DIALECT_CHANGED_CUSTOM_TYPE: &str = "kernel_dialect_changed";
 pub const PYTHON_SKILLS_UNAVAILABLE_CUSTOM_TYPE: &str = "python_skills_unavailable";
 /// The Scheme kernel's notice that a skill's source failed to load.
 pub const SCHEME_SKILLS_UNAVAILABLE_CUSTOM_TYPE: &str = "scheme_skills_unavailable";
@@ -312,6 +314,7 @@ pub fn custom_message_entries(message: &Value) -> Vec<ChatEntry> {
         HEARTBEAT_PROMPT_CUSTOM_TYPE
         | GOAL_CONTEXT_CUSTOM_TYPE
         | IPYTHON_STATE_RESTORED_CUSTOM_TYPE
+        | KERNEL_DIALECT_CHANGED_CUSTOM_TYPE
         | PYTHON_SKILLS_UNAVAILABLE_CUSTOM_TYPE
         | SCHEME_SKILLS_UNAVAILABLE_CUSTOM_TYPE => {
             vec![ChatEntry::InjectedPrompt(Box::new(injected_prompt_row(
@@ -785,6 +788,20 @@ mod tests {
             restored.as_slice(),
             [ChatEntry::InjectedPrompt(boxed)] if boxed.body.is_none()
         ));
+        // Nor does the kernel-dialect row: its text is for the model.
+        let dialect = decoded(&json!({
+            "role": "custom",
+            "customType": KERNEL_DIALECT_CHANGED_CUSTOM_TYPE,
+            "content": "[kernel-dialect-changed]",
+            "display": true,
+        }));
+        assert_eq!(
+            dialect,
+            vec![ChatEntry::InjectedPrompt(Box::new(InjectedPromptRow {
+                kind: InjectedPromptKind::KernelDialectChanged,
+                body: None,
+            }))]
+        );
     }
 
     /// The RLM child status notices decode to the subagent-mail class

@@ -1102,6 +1102,25 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
             std::sync::Arc::new(move |fact| counters.note_reference_lookup(fact))
                 as crate::kernel::shared::ReferenceLookupObserver
         }),
+        // Each deprecated name a kernel tells its notice for (P8's evidence
+        // for deleting them): the name alone, queued as it is told, and only
+        // while telemetry is on.
+        on_deprecated_name: config.telemetry.as_ref().map(|telemetry| {
+            let client = telemetry.client.clone();
+            let execution_mode = telemetry
+                .execution_mode
+                .clone()
+                .unwrap_or_else(|| super::telemetry::EXECUTION_MODE_UNKNOWN.to_string());
+            let enabled = telemetry
+                .telemetry_enabled
+                .as_ref()
+                .map(|switch| Arc::clone(&switch.enabled));
+            Arc::new(move |alias: &str| {
+                if enabled.as_ref().is_none_or(|enabled| enabled()) {
+                    super::telemetry::track_deprecated_alias_used(&client, &execution_mode, alias);
+                }
+            }) as crate::kernel::scheme::DeprecatedNameObserver
+        }),
         cell_step_budget,
         // Each cell the step budget stopped, and each change of the budget
         // (counts only: never a limit or a count of steps).
@@ -1218,12 +1237,15 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
     // defined is gone, and the model is told once, ahead of its next turn.
     if has_kernel_tool {
         let earlier = wiring.session.lock().await.active_context().messages;
-        if let Some(row) = super::state_restore_notice::notice_for_resumed(&earlier) {
-            boot_notice_rows
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .push(row);
-        }
+        // And a context holding cells in the kernel's old dialect is told,
+        // once, that it changed.
+        let rows = super::state_restore_notice::notice_for_resumed(&earlier)
+            .into_iter()
+            .chain(super::kernel_dialect_notice::notice_for_context(&earlier));
+        boot_notice_rows
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .extend(rows);
     }
 
     // A subagent starts its kernel early like a top-level session: its first
