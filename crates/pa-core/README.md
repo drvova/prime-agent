@@ -353,13 +353,16 @@ for itself.
 
 Chez front end and golden corpus (`kernel::scheme::chez`, `kernel::scheme::golden`): the
 kernel runs on embedded Chez Scheme (`pa-chez`), its only engine. A name R6RS or Chez also
-defines means what they define; cells keep Steel's reader and Steel-only builtins until the
+defines means what they define; cells keep Steel's keywords and Steel-only builtins until the
 dialect's removal completes. Values print as Chez's `write` writes them, and an error is a Chez
-condition, shown as Chez's REPL shows it (`Exception in car: 5 is not a pair`). The front end reads a cell with the dialect's reader (`kernel::scheme::reader`, held to
-what Steel's reader read by `reader/steels_reads.jsonl`), writes it back as Chez text (a keyword
-`k:` is the symbol named `k:`, as Steel passed it at run time), and runs it in a sandbox
-exposing the names `chez/whitelist.txt` lists, under the cell protocol of the compatibility
-prelude (`chez/prelude/`: the result is the values of the last form that gave any besides a
+condition, shown as Chez's REPL shows it (`Exception in car: 5 is not a pair`). A cell's text is
+passed to the sandbox as a string and read there by Chez's own reader, behind the kernel's
+refusals (`chez/prelude/read.ss`: the size and count guards, then a pass over Chez's tokens that
+refuses every `#` form Chez adds to R6RS and the `#!` directives, then only R6RS's datum types);
+the front end (`chez/prelude/scope.ss`) lowers what was read (a keyword `k:` is the symbol named
+`#:k`, as Steel passed it at run time), reads what it references and a kernel source's call
+contracts, and it runs in a sandbox exposing the names `chez/whitelist.txt` lists, under the cell
+protocol of the compatibility prelude (`chez/prelude/`: the result is the values of the last form that gave any besides a
 lone void, printed by Chez's `write` and raised as Chez's conditions; the free-identifier check and left-to-right
 evaluation are the kernel's own rules). The golden corpus (`golden/corpus/`: the sequences, and `expected.jsonl` with the
 kernel's own recorded results) is replayed on a session kernel built as a session's is, each

@@ -10,9 +10,12 @@
 //!   limits are what a cell meets first, never the end of the stack. The
 //!   stack is address space; only the pages a cell touches are memory.
 //! - **Depth is refused first** wherever source enters something that
-//!   recurses: a cell's source and every string given to `eval-string` is
-//!   refused when it nests deeper than [`SOURCE_DEPTH`], before the reader
-//!   and the translation to Chez text see it.
+//!   recurses: a cell's source is refused when it nests deeper than
+//!   [`SOURCE_DEPTH`] ([`source_refusal`]), before the kernel sees it, and
+//!   every text the kernel reads (a cell's, `eval-string`'s, what a cell's
+//!   `read` takes) is refused at that depth by the reader's refusal pass,
+//!   which counts Chez's own tokens, before Chez's recursive reader reads
+//!   it (`chez/prelude/read.ss`).
 //! - **Size is refused first** for a cell's source ([`SOURCE_BYTES`]).
 //! - **Computation is budgeted** per cell ([`DEFAULT_CELL_STEP_BUDGET`]): a
 //!   cell that takes more steps of Scheme computation than its session's
@@ -31,11 +34,11 @@
 use std::sync::OnceLock;
 
 /// The deepest nesting of brackets and quotes in source text handed to the
-/// reader and the translation, which recurse once per level.
+/// reader and the front end, which recurse once per level (the prelude's
+/// `%source-depth`, `chez/prelude/checks.ss`).
 pub(super) const SOURCE_DEPTH: usize = 1_000;
 
-/// The longest source one cell may be: a cell is read and translated in one
-/// uninterruptible step.
+/// The longest source one cell may be.
 pub(super) const SOURCE_BYTES: usize = 1 << 20;
 
 /// The steps of Scheme computation one cell may take when the session sets
@@ -78,7 +81,11 @@ pub(super) fn cell_stack_bytes() -> usize {
 }
 
 /// Why `source` may not be read or compiled, when it may not: it is nested
-/// deeper than [`SOURCE_DEPTH`]. A quote counts as the level it adds.
+/// deeper than [`SOURCE_DEPTH`]. A quote counts as the level it adds. The
+/// scan reads brackets, strings, comments and character literals as Chez's
+/// lexer does (a `;` comment ends at any of its line endings, `#;` is a
+/// datum comment, braces delimit nothing); where it cannot tell, it counts
+/// more, never less.
 pub(super) fn source_refusal(source: &str) -> Option<String> {
     // What each open bracket added: itself and the quotes before it.
     let mut open: Vec<usize> = Vec::new();
@@ -86,12 +93,12 @@ pub(super) fn source_refusal(source: &str) -> Option<String> {
     let mut letters = source.chars().peekable();
     while let Some(letter) = letters.next() {
         match letter {
-            '(' | '[' | '{' => {
+            '(' | '[' => {
                 open.push(1 + quotes);
                 depth += 1 + quotes;
                 quotes = 0;
             }
-            ')' | ']' | '}' => depth -= open.pop().unwrap_or(0),
+            ')' | ']' => depth -= open.pop().unwrap_or(0),
             '\'' | '`' | ',' => quotes += 1,
             '"' => {
                 quotes = 0;
@@ -106,7 +113,14 @@ pub(super) fn source_refusal(source: &str) -> Option<String> {
                 }
             }
             ';' => {
-                letters.by_ref().find(|inside| *inside == '\n');
+                letters
+                    .by_ref()
+                    .find(|inside| matches!(inside, '\n' | '\r' | '\u{85}' | '\u{2028}'));
+            }
+            '#' if letters.peek() == Some(&';') => {
+                // A datum comment: the datum after it is read, and nests.
+                letters.next();
+                quotes += 1;
             }
             '#' if letters.peek() == Some(&'\\') => {
                 // A character literal: `#\(` opens nothing.

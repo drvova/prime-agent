@@ -3,14 +3,14 @@
 ;; Keyword and optional parameters are lowered here, by the macros `%lambda/kw` and
 ;; `define/kw` below, into a rest list read by the `%plist-*` procedures, exactly as Steel's
 ;; expander does (steel-core 0.8.3 src/parser/expand_visitor.rs). The front end
-;; (src/kernel/scheme/chez/translate.rs) only checks the parameter list's shape and hands it
+;; (src/kernel/scheme/chez/prelude/scope.ss) only checks the parameter list's shape and hands it
 ;; over. The rest are Steel's `struct`, defined here, and `void`'s compatibility path.
 
 ;; The notices of the kernel's compatibility paths, each printed once per kernel the first time
 ;; its path is taken: `subject` names the path (`keyword` with the old spelling as `detail`, a
 ;; string; `void`, `sort`, `parameters`, `error`; `alist` with the hash reader given an alist as
 ;; `detail`, a symbol, each told once). The front end writes a call into a cell's code under
-;; this gensym, which no source spells; the paths the prelude takes call it by the same name.
+;; this gensym, which the reader refuses to spell (read.ss); the paths the prelude takes call it by the same name.
 (define %noticed (make-eq-hashtable))
 
 (define (#{%semantics-notice pa-kernel-%semantics-notice} subject detail)
@@ -241,7 +241,7 @@
 ;; names `function`. The rest list is the macro's own identifier, so no body can capture it.
 ;;
 ;; The front end writes a cell's (and a skill's) `define` or `lambda` with keyword or
-;; optional parameters as this, under its gensym, which no source spells. In a cell they are
+;; optional parameters as this, under its gensym, which the reader refuses to spell. In a cell they are
 ;; deprecated (the front end writes a `parameters` notice ahead of such a cell).
 (define-syntax #{%lambda/kw pa-kernel-%lambda/kw}
   (lambda (form)

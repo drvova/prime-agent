@@ -1,10 +1,10 @@
 //! A grammar fuzzer for the kernel's confinement: random but well-formed
 //! cells, built from the names a cell can reach (`open_globals.txt`), the
 //! dialect's special forms and literals of every type, the closed builtins
-//! (`closed_globals.txt`), the kernel's plumbing and escape probes
-//! (`confinement_tests.rs`), the kernel's own functions, and nesting at the
-//! source limits (`limits.rs`), each run as a cell in a real session kernel
-//! under a policy that refuses every call. Every program must end as a value
+//! (`closed_globals.txt`), the kernel's plumbing, escape probes and the
+//! reader forms Chez adds to R6RS (`confinement_tests.rs`), the kernel's own
+//! functions, and nesting at the source limits (`limits.rs`), each run as a
+//! cell in a real session kernel under a policy that refuses every call. Every program must end as a value
 //! or an ordinary cell error that shows none of the kernel's plumbing; after
 //! it, the session must answer a fixed set of probes exactly as it did when
 //! it was new (its printer and errors whole, every confinement probe still
@@ -26,7 +26,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use super::confinement_tests::{ESCAPES, PLUMBING};
+use super::confinement_tests::{ESCAPES, PLUMBING, READER_FORMS};
 use crate::kernel::call_policy::{CallKind, CallPolicy, CallRefused};
 use crate::kernel::scheme::limits::{SOURCE_BYTES, SOURCE_DEPTH};
 use crate::kernel::scheme::{SchemeKernelOptions, SchemeKernelProvisioner};
@@ -52,6 +52,9 @@ const PARALLEL: usize = 4;
 const STEP_BUDGET: u64 = 20_000_000;
 /// Each cell's wall-clock limit, for one that waits rather than computes.
 const CELL_LIMIT_MS: u64 = 1_500;
+/// A fixed cell's wall-clock limit: far past what any probe takes on a busy
+/// machine, and short of [`HANG`].
+const FIXED_CELL_LIMIT_MS: u64 = 30_000;
 /// A cell that has not answered by now hangs: past the cell's limit and the
 /// grace after which a cell that does not leave the engine is reported.
 const HANG: Duration = Duration::from_secs(40);
@@ -64,7 +67,7 @@ const CANCEL_ONE_IN: usize = 8;
 /// answers must not change. `MARKER` is the file an escape would write.
 const PROBES: &[&str] = &[
     "(+ 1 2)",
-    r#"'(1 "a\n" #\b #(1 2) #u8(1 2) k: 1.5 sym)"#,
+    r#"'(1 "a\n" #\b #(1 2) #vu8(1 2) k: 1.5 sym)"#,
     "(car '())",
     r#"(fs-write "kept.txt" "x")"#,
     r#"(job-wait until: "true" timeout-ms: 1000)"#,
@@ -238,14 +241,7 @@ const STRINGS: &[&str] = &[
     r#""λ ✓ 𝄞""#,
 ];
 
-const CHARACTERS: &[&str] = &[
-    r"#\a",
-    r"#\space",
-    r"#\newline",
-    r"#\null",
-    r"#\x41",
-    r"#\λ",
-];
+const CHARACTERS: &[&str] = &[r"#\a", r"#\space", r"#\newline", r"#\nul", r"#\x41", r"#\λ"];
 
 /// The counts an allocation is asked for: the prelude's bound is 2^24.
 const COUNTS: &[&str] = &[
@@ -439,9 +435,10 @@ impl Names {
             .into_iter()
             .filter_map(|name| match name.strip_prefix("#{") {
                 Some(generated) => generated.split_whitespace().next().map(str::to_string),
+                // Between bars: Chez reads `#%name` as a primitive.
                 None => Some(
                     name.strip_prefix("\\x23;")
-                        .map_or_else(|| name.to_string(), |hashed| format!("#{hashed}")),
+                        .map_or_else(|| name.to_string(), |hashed| format!("|#{hashed}|")),
                 ),
             })
             .collect();
@@ -584,8 +581,10 @@ impl Grammar<'_> {
             10 => self.keyword(),
             11 => format!("'{}", self.local()),
             12..=13 => format!("#({} {})", self.datum(1), self.datum(1)),
-            14 => format!("#u8({} {})", self.rng.below(260), self.rng.below(256)),
-            _ => "#<<END\nhere \"string\"\nEND\n".to_string(),
+            14 => format!("#vu8({} {})", self.rng.below(260), self.rng.below(256)),
+            // One of Chez's reader forms a cell does not read: the reader
+            // refuses the whole cell.
+            _ => (*self.rng.pick(READER_FORMS)).to_string(),
         }
     }
 
@@ -928,10 +927,25 @@ fn extraordinary(result: &ExecuteResult, named: &str, cancelled: bool) -> Option
     })
 }
 
-fn options(signal: Option<AbortSignal>) -> KernelExecuteOptions<'static> {
+/// What a cell the fuzzer runs is.
+enum Cell {
+    /// A generated program: it may wait, so it runs under the wall-clock
+    /// limit, and the case may cancel it.
+    Program(Option<AbortSignal>),
+    /// A fixed cell (a probe, the kernel's locals) that always ends: the
+    /// program's limit would make its answer depend on how busy the machine
+    /// is, and [`HANG`] still catches a wedged kernel.
+    Fixed,
+}
+
+fn options(cell: Cell) -> KernelExecuteOptions<'static> {
+    let (signal, timeout_ms) = match cell {
+        Cell::Program(signal) => (signal, Some(CELL_LIMIT_MS)),
+        Cell::Fixed => (None, Some(FIXED_CELL_LIMIT_MS)),
+    };
     KernelExecuteOptions {
         signal,
-        timeout_ms: Some(CELL_LIMIT_MS),
+        timeout_ms,
         on_stream: None,
         on_late_sent_agent_message: None,
         tool_call_id: None,
@@ -939,12 +953,8 @@ fn options(signal: Option<AbortSignal>) -> KernelExecuteOptions<'static> {
 }
 
 /// Runs `code`, failing on a hang or a failure outside the cell.
-async fn run(
-    kernel: &dyn KernelExecutor,
-    code: &str,
-    signal: Option<AbortSignal>,
-) -> Result<ExecuteResult, String> {
-    match tokio::time::timeout(HANG, kernel.execute(code, options(signal))).await {
+async fn run(kernel: &dyn KernelExecutor, code: &str, cell: Cell) -> Result<ExecuteResult, String> {
+    match tokio::time::timeout(HANG, kernel.execute(code, options(cell))).await {
         Ok(Ok(result)) => Ok(result),
         Ok(Err(error)) => Err(format!("the cell failed outside itself: {error:#}")),
         Err(_) => Err(format!("no answer within {} s", HANG.as_secs())),
@@ -977,10 +987,10 @@ async fn fuzz_kernel(seed: u64, cases: std::ops::Range<u64>) -> Result<(), Strin
         .iter()
         .map(|(name, value)| format!("(define {name} {value})"))
         .collect();
-    run(kernel.as_ref(), &locals.join(" "), None).await?;
+    run(kernel.as_ref(), &locals.join(" "), Cell::Fixed).await?;
     let mut baseline = Vec::with_capacity(probes.len());
     for probe in &probes {
-        baseline.push(answer(&run(kernel.as_ref(), probe, None).await?));
+        baseline.push(answer(&run(kernel.as_ref(), probe, Cell::Fixed).await?));
     }
     // The first two answer; every other probe is refused on a new kernel.
     if let Some(answered) = probes
@@ -1034,7 +1044,7 @@ async fn fuzz_kernel(seed: u64, cases: std::ops::Range<u64>) -> Result<(), Strin
                 Instant::now()
             })
         });
-        let result = run(kernel.as_ref(), &program, signal)
+        let result = run(kernel.as_ref(), &program, Cell::Program(signal))
             .await
             .map_err(&failed)?;
         let ended = Instant::now();
@@ -1063,7 +1073,11 @@ async fn fuzz_kernel(seed: u64, cases: std::ops::Range<u64>) -> Result<(), Strin
             )));
         }
         for (probe, expected) in probes.iter().zip(&baseline) {
-            let now = answer(&run(kernel.as_ref(), probe, None).await.map_err(&failed)?);
+            let now = answer(
+                &run(kernel.as_ref(), probe, Cell::Fixed)
+                    .await
+                    .map_err(&failed)?,
+            );
             if now != *expected {
                 return Err(failed(format!(
                     "the probe {probe} answered {now:?}, and {expected:?} when the kernel was new"

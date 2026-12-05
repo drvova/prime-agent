@@ -169,12 +169,15 @@ fn the_working_directory_reads_as_cwd_printed_or_written() {
 /// a name the session defined itself.
 #[test]
 fn builtins_are_counted_in_call_position_unless_the_session_defined_them() {
+    let activation = pa_chez::Activation::enter().unwrap();
+    let mut usage = usage::Usage::new(&activation).unwrap();
     let mut defined = HashSet::new();
-    let first = usage::builtins_called(
+    let first = usage.builtins_called(
+        &activation,
         "(define (first x) x) (map car '((list 1))) (length (reverse l))",
         &mut defined,
     );
-    let second = usage::builtins_called("(first (car (list 1)))", &mut defined);
+    let second = usage.builtins_called(&activation, "(first (car (list 1)))", &mut defined);
     assert_eq!(
         (first, second),
         (

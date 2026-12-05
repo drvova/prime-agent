@@ -8,7 +8,9 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use super::super::reader::{self, Datum, DatumKind};
+use pa_chez::{Activation, CellOutcome};
+
+use super::super::chez::{write_text, written_bytes, ChezSession};
 use crate::kernel::call_refusals::{register_call_refusal_handler, CallRefusal};
 use crate::kernel::scheme::SchemeKernelProvisioner;
 use crate::kernel::shared::{host_handler, HostRequestHandlers, HostRequestPayload};
@@ -36,28 +38,71 @@ async fn errors(kernel: &dyn KernelExecutor, cells: &[String]) -> Vec<Option<Str
     errors
 }
 
-/// The signature of a `(define (name parameter ...) body ...)` form: its
-/// name, then its parameters (a rest parameter last).
-fn signature(define: &Datum) -> Vec<&Datum> {
-    let DatumKind::List { items, .. } = &define.kind else {
-        panic!("{define} is not a definition");
-    };
-    let Some(DatumKind::List {
-        items: signature,
-        tail,
-        ..
-    }) = items.get(1).map(|signature| &signature.kind)
-    else {
-        panic!("{define} is not a function");
-    };
-    signature.iter().chain(tail.as_deref()).collect()
+/// What one definition declares: how many arguments it requires, its
+/// optional arguments' names, each keyword with the variable it binds,
+/// whether a rest parameter takes what follows, and every symbol its body
+/// names.
+#[derive(Debug, Default)]
+struct Definition {
+    required: usize,
+    optional: Vec<String>,
+    keywords: Vec<(String, String)>,
+    rest: bool,
+    body: BTreeSet<String>,
 }
+
+/// Reads a `(define (name parameter ...) body ...)` form with the kernel's
+/// reader (`prelude/read.ss`), as lines: `N name`, then `R` per required
+/// parameter, `O binding`, `K keyword binding`, `V` for a rest parameter,
+/// and `B symbol` per symbol of the body.
+const SIGNATURE: &str = r#"
+(define (%signature text)
+  (string->utf8
+    (call-with-string-output-port
+      (lambda (port)
+        (define (line . parts)
+          (%chez-for-each (lambda (part) (put-string port part)) parts)
+          (put-char port #\newline))
+        (define (keyword datum)
+          (cond
+            [(%keyword-mark? datum) (%keyword-mark-name datum)]
+            [(symbol? datum)
+             (let* ([name (symbol->string datum)] [n (string-length name)])
+               (and (> n 1) (char=? (string-ref name (- n 1)) #\:) (substring name 0 (- n 1))))]
+            [else #f]))
+        (define (binding datum)
+          (symbol->string (if (pair? datum) (car datum) datum)))
+        (let*-values ([(forms mark) (%read-source text)])
+          (let* ([form (car forms)] [signature (cadr form)])
+            (line "N " (symbol->string (car signature)))
+            (let loop ([parameters (cdr signature)])
+              (cond
+                [(null? parameters) #f]
+                [(symbol? parameters) (line "V")]
+                [(keyword (car parameters))
+                 => (lambda (name)
+                      (line "K #:" name " " (binding (cadr parameters)))
+                      (loop (cddr parameters)))]
+                [(pair? (car parameters))
+                 (line "O " (binding (car parameters)))
+                 (loop (cdr parameters))]
+                [else (line "R") (loop (cdr parameters))]))
+            (let walk ([datum (cddr form)])
+              (cond
+                [(pair? datum) (walk (car datum)) (walk (cdr datum))]
+                [(vector? datum) (walk (vector->list datum))]
+                [(symbol? datum) (line "B " (symbol->string datum))]
+                [else #f]))))))))
+"#;
 
 /// Every public function the kernel's product sources define at the top
 /// level (`(define (name ...) ...)` at the start of a line in a `.scm` file
-/// or in the Scheme text a `.rs` file embeds), read as Steel reads it.
+/// or in the Scheme text a `.rs` file embeds), read as the kernel reads it.
 /// Test files hold doubles, not the product's surface.
-fn kernel_definitions() -> BTreeMap<String, Datum> {
+fn kernel_definitions() -> BTreeMap<String, Definition> {
+    let activation = Activation::enter().unwrap();
+    let mut session =
+        ChezSession::with_hosts(&activation, Vec::new(), &[("signature", SIGNATURE)]).unwrap();
     let mut definitions = BTreeMap::new();
     let mut stack = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("src/kernel/scheme")];
     while let Some(dir) = stack.pop() {
@@ -118,47 +163,41 @@ fn kernel_definitions() -> BTreeMap<String, Datum> {
                 }
                 let form =
                     &source[at + 1..end.unwrap_or_else(|| panic!("unclosed form in {name}"))];
-                let parsed = reader::read_code(form)
-                    .unwrap_or_else(|error| panic!("{name}: {form}: {error}"))
-                    .forms;
-                let [define] = &parsed[..] else {
-                    panic!("{name}: not one definition: {form}");
+                let mut program = String::from("(%signature ");
+                write_text(form, &mut program);
+                program.push(')');
+                let lines = match session.run_raw(&activation, &program) {
+                    CellOutcome::Value(written) => written_bytes(&written).unwrap(),
+                    other => panic!("{name}: {form}: {other:?}"),
                 };
-                let function = signature(define)[0].symbol().unwrap().to_string();
+                let mut function = String::new();
+                let mut definition = Definition::default();
+                for line in lines.lines() {
+                    let (kind, rest) = line.split_once(' ').unwrap_or((line, ""));
+                    match kind {
+                        "N" => function = rest.to_string(),
+                        "R" => definition.required += 1,
+                        "O" => definition.optional.push(rest.to_string()),
+                        "K" => {
+                            let (keyword, binding) = rest.split_once(' ').unwrap();
+                            definition
+                                .keywords
+                                .push((keyword.to_string(), binding.to_string()));
+                        }
+                        "V" => definition.rest = true,
+                        "B" => {
+                            definition.body.insert(rest.to_string());
+                        }
+                        other => panic!("{name}: {form}: {other}"),
+                    }
+                }
                 if !function.starts_with('%') {
-                    definitions.insert(function, define.clone());
+                    definitions.insert(function, definition);
                 }
             }
         }
     }
     definitions
-}
-
-/// A definition's parameters as a call sees them: how many arguments it
-/// requires, its optional arguments' names, each keyword with the variable
-/// it binds, and whether a rest parameter takes what follows.
-fn parameters(define: &Datum) -> (usize, Vec<String>, Vec<(String, String)>, bool) {
-    let rest = matches!(
-        &define.kind,
-        DatumKind::List { items, .. }
-            if matches!(&items[1].kind, DatumKind::List { tail: Some(_), .. })
-    );
-    let binding = |parameter: &Datum| match &parameter.kind {
-        DatumKind::List { items, .. } => items[0].to_string(),
-        _ => parameter.to_string(),
-    };
-    let (mut required, mut optional, mut keywords) = (0, Vec::new(), Vec::new());
-    let mut declared = signature(define).into_iter().skip(1).peekable();
-    while let Some(parameter) = declared.next() {
-        if let DatumKind::Keyword(keyword) = &parameter.kind {
-            keywords.push((keyword.clone(), binding(declared.next().unwrap())));
-        } else if let DatumKind::List { .. } = &parameter.kind {
-            optional.push(binding(parameter));
-        } else if !(rest && declared.peek().is_none()) {
-            required += 1;
-        }
-    }
-    (required, optional, keywords, rest)
 }
 
 /// What Steel's own keyword binding let through: a misspelt option ran the
@@ -310,18 +349,21 @@ async fn every_kernel_function_refuses_an_option_it_does_not_declare() {
     let definitions = kernel_definitions();
     let mut variadic = Vec::new();
     let mut probes = Vec::new();
-    for (name, define) in &definitions {
-        let (required, optional, _, rest) = parameters(define);
-        if rest {
+    for (name, definition) in &definitions {
+        if definition.rest {
             variadic.push(name.as_str());
             continue;
         }
-        let arguments = " \"x\"".repeat(required);
+        let arguments = " \"x\"".repeat(definition.required);
         probes.push((
             format!("({name}{arguments} no-such-option: 1)"),
             format!("Exception in {name}: unknown option no-such-option:."),
         ));
-        if optional.iter().any(|optional| optional == "options") {
+        if definition
+            .optional
+            .iter()
+            .any(|optional| optional == "options")
+        {
             probes.push((
                 format!("({name}{arguments} (hash 'no-such-option 1))"),
                 format!("Exception in {name}: unknown option 'no-such-option."),
@@ -360,22 +402,11 @@ async fn every_kernel_function_refuses_an_option_it_does_not_declare() {
 fn every_declared_option_is_read_by_its_function() {
     let unread: Vec<String> = kernel_definitions()
         .iter()
-        .flat_map(|(name, define)| {
-            let DatumKind::List { items, .. } = &define.kind else {
-                panic!("{name} is not a function");
-            };
-            let body = items[2..]
+        .flat_map(|(name, definition)| {
+            definition
+                .keywords
                 .iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-                .join(" ");
-            let used: BTreeSet<&str> = body
-                .split(|letter: char| letter.is_whitespace() || "()[]'".contains(letter))
-                .collect();
-            parameters(define)
-                .2
-                .into_iter()
-                .filter(|(_, binding)| !used.contains(binding.as_str()))
+                .filter(|(_, binding)| !definition.body.contains(binding))
                 .map(|(keyword, _)| format!("{name} {keyword}"))
                 .collect::<Vec<_>>()
         })

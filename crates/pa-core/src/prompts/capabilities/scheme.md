@@ -1,10 +1,10 @@
 # scheme: the kernel, its language, and this reference
 
-The kernel is one Chez Scheme engine per session, speaking Steel's dialect (mostly R5RS). It is not Python: there are no Python packages, no `import`, no `await`. Every call blocks its cell until it returns.
+The kernel is one Chez Scheme engine per session, speaking Steel's dialect (mostly R5RS), read by Chez's own reader as R6RS writes it. It is not Python: there are no Python packages, no `import`, no `await`. Every call blocks its cell until it returns.
 
 Cells and values
 
-- A cell is the forms of one `eval` call, evaluated in order. Top-level `define`s persist for the session, across compaction too; they are lost only when the kernel restarts.
+- A cell is the forms of one `eval` call, read whole before any runs, then evaluated in order. It is written as R6RS writes it: `[ ]` as `( )`, `;` and `#| |#` comments, `#;` before a form to comment it out, `#vu8(1 2)` for a bytevector. Chez's own `#` forms (`#%name`, `#{...}`, `#[...]`, `#&`, `#0=`, `#3(...)`, `#!eof`, `#!fold-case` and the like) and braces are refused when the cell is read, as is text that does not read: the error says where, `Exception in read: unexpected end-of-file reading list at line 1, char 1`. Top-level `define`s persist for the session, across compaction too; they are lost only when the kernel restarts.
 - A cell that was running when its session crashed or the daemon stopped is never run again: its result says its outcome is unknown and what is known of it. Check its effects before you run it again.
 - A `define` of a name that already exists replaces it: every caller then sees the new one, functions defined in earlier cells included, and `(set! helper ...)` does the same. Within one cell, the later of two definitions of a name wins.
 - The cell's result is the value of its last form, printed as data as Chez's `write` writes it: a string in quotes with escapes, `#t`/`#f`, `(1 2 . 3)`, `#(1 2)`, a reply as the alist `((path . "a.rs") (total-lines . 12))`, a hash as `#<hashmap {...}>`. Print with `(displayln x ...)` or `(display x)` to read text as it is: `(displayln (cdr (assq 'text (fs-read "a.rs"))))`.
@@ -15,7 +15,7 @@ Cells and values
 
 Data
 
-- Strings: `string-append` takes strings only, so convert with `(to-string x)` or `number->string`. Also `string-join`, `split-many`, `split-whitespace`, `trim`, `substring`, `string-length`, `string-contains?`, `starts-with?`, `ends-with?`, `string-replace`, `string->number`, `string-upcase`. There is no `format`. Inside a string write `\"`, `\\`, `\n`; a literal may span lines.
+- Strings: `string-append` takes strings only, so convert with `(to-string x)` or `number->string`. Also `string-join`, `split-many`, `split-whitespace`, `trim`, `substring`, `string-length`, `string-contains?`, `starts-with?`, `ends-with?`, `string-replace`, `string->number`, `string-upcase`. There is no `format`. Inside a string write `\"`, `\\`, `\n`, and a code point as `\x41;` (not `\u{41}`); a literal may span lines.
 - Lists: `list`, `cons`, `car`, `cdr`, `first`, `rest`, `last`, `list-ref`, `length`, `append`, `reverse`, `take`, `range`, `map`, `filter`, `foldl`, `for-each`, `apply`, `member`, `assoc`, `(sort < lst)`.
 - Replies are association lists with symbol keys, in the host's order: `((path . "a.txt") (size . 12))`. Read a field with `(cdr (assq 'path r))` (an error when it is missing), with a default as `(cond [(assq 'size r) => cdr] [else 0])`; `(map car r)` lists the keys. A field whose value is a list prints after its key, `(lines 1 2)` for `lines` = `(1 2)`, and an empty object is `'()`.
 - Hashes are immutable maps a cell builds, usually with symbol keys: `(hash 'a 1 'b 2)`, `(hash-ref h 'a)` (raises when the key is missing), `(hash-try-get h 'a)` (`#f` when missing), `(hash-contains? h 'a)`, `(hash-insert h 'c 3)` (a new hash), `hash-remove`, `hash-keys->list`, `hash-values->list`, `hash->list`, `hash-length`.

@@ -49,12 +49,17 @@
 ;; refused port is kept, for the kernel's life.
 (define %refused-ports (make-eq-hashtable))
 
+;; The text of each string port made here, for as long as the port lives: `read` passes the
+;; text it reads from through the reader's refusals first (read.ss `%read-port-datum`).
+(define %port-texts (make-weak-eq-hashtable))
+
 (define open-input-string
   (lambda (text)
     (%check-string "open-input-string" text)
     (let ([port (%chez-open-input-string text)])
       (guard (refusal [(condition? refusal) (hashtable-set! %refused-ports port refusal)])
         (%guard-datum-text text 0))
+      (hashtable-set! %port-texts port text)
       port)))
 
 (define open-output-string
@@ -148,19 +153,22 @@
 (define (write-bytevector bytes . port) (put-bytevector (%output-of "write-bytevector" port) bytes))
 (define write-bytes write-bytevector)
 
-;; Steel reads source text with its reader, which the kernel's guard keeps from text nested
-;; past `%source-depth` (limits.rs `Check::Source`); Chez's reader takes it whole, and the
-;; datum is refused instead. A port whose text holds what Chez's reader would build past the
-;; count or size guard is refused before Chez reads from it (`%refused-ports`).
+;; Chez's reader, behind the reader's refusals (read.ss): a port whose text holds what Chez's
+;; reader would build past the count or size guard is refused before Chez reads from it
+;; (`%refused-ports`), and the text the next datum is read from passes the refusal pass, which
+;; refuses Chez's own `#` forms (`#[...]` would build a record as it is read) and text nested
+;; past `%source-depth` (`%read-port-datum`). The only port without a known text a cell reads
+;; from is its own input port, which is empty.
 (define (read . port)
   (let ([in (%input-of "read" port)])
     (let ([refusal (hashtable-ref %refused-ports in #f)])
       (when refusal (raise refusal)))
-    (let ([datum (%chez-read in)])
-      (when (%nests-deeper-than? datum %source-depth)
-        (%code-too-deep
-          ": build a deeply nested value with a loop instead of writing it out"))
-      datum)))
+    (let ([text (hashtable-ref %port-texts in #f)])
+      (cond
+        [text (%read-port-datum in text)]
+        [(and (textual-port? in) (not (eof-object? (%chez-peek-char in))))
+         (%raise-type 'read "~s is not a port the kernel reads from" in)]
+        [else (%chez-read in)]))))
 
 ;; ports.scm `read-bytes` (`#%read-bytes`): up to `amount` bytes of the port, or the eof
 ;; object when it has none; the count is guarded as Steel's (limits.rs `Check::Size`).

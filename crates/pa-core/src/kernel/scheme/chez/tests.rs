@@ -1,152 +1,178 @@
-use pa_chez::{Activation, CancelToken, StepBudget};
+use pa_chez::{Activation, CancelToken, CellOutcome, StepBudget};
 
-use super::scope::{CellNames, Reference};
-use super::{translate, ChezCell, ChezSession, Dialect, Untranslatable};
+use super::{write_text, written_bytes, ChezCell, ChezSession, Dialect};
 
-/// Each form of the translated cell, with the front end's helper gensyms
-/// (`#{%lambda/kw pa-kernel-%lambda/kw}`) written by their pretty names.
-fn translated(source: &str) -> Vec<String> {
-    translated_as(source, Dialect::Cell)
-}
-
-/// [`translated`], read as `dialect` writes it.
-fn translated_as(source: &str, dialect: Dialect) -> Vec<String> {
-    translate(source, dialect)
-        .unwrap()
-        .forms
-        .into_iter()
-        .map(|mut form| {
-            while let Some(at) = form.find("#{") {
-                let end = at + form[at..].find('}').unwrap();
-                let pretty = form[at + 2..end].split(' ').next().unwrap().to_string();
-                form.replace_range(at..=end, &pretty);
+/// What the front end makes of `source` read as `dialect` writes it
+/// (`prelude/scope.ss` `%cell-front-end`), in a new session's own
+/// environment: each form as Chez writes it, with the front end's helper
+/// gensyms (`#{%lambda/kw pa-kernel-%lambda/kw}`) written by their pretty
+/// names, then each reference (`name head ...`), the names defined and the
+/// macros defined, each a line; or the error that refused it.
+fn front_end(source: &str, dialect: Dialect) -> Result<Vec<String>, String> {
+    let activation = Activation::enter().unwrap();
+    let mut session = ChezSession::new(&activation).unwrap();
+    let mut program = String::from(
+        "(guard (c [#t (string->utf8 (string-append \"E\" (%condition-text c)))]) \
+           (let*-values ([(datums mark) (%read-source ",
+    );
+    write_text(source, &mut program);
+    program.push_str(match dialect {
+        Dialect::Kernel => {
+            ")] [(forms references defines macros contracts) (%cell-front-end datums mark #t)])"
+        }
+        Dialect::Cell => {
+            ")] [(forms references defines macros contracts) (%cell-front-end datums mark #f)])"
+        }
+    });
+    program.push_str(
+        " (string->utf8 (call-with-string-output-port (lambda (port) \
+             (define (line value) (%chez-write value port) (%chez-newline port)) \
+             (%chez-for-each line forms) \
+             (%chez-for-each line references) \
+             (line defines) (line macros))))))",
+    );
+    let written = match session.run_raw(&activation, &program) {
+        CellOutcome::Value(written) => written_bytes(&written).unwrap(),
+        other => panic!("the front end did not answer: {other:?}"),
+    };
+    if let Some(error) = written.strip_prefix('E') {
+        return Err(error.to_string());
+    }
+    Ok(written
+        .lines()
+        .map(|line| {
+            let mut line = line.to_string();
+            while let Some(at) = line.find("#{") {
+                let end = at + line[at..].find('}').unwrap();
+                let pretty = line[at + 2..end].split(' ').next().unwrap().to_string();
+                line.replace_range(at..=end, &pretty);
             }
-            form
+            line
         })
-        .collect()
+        .collect())
 }
 
+/// A cell reads as Chez reads it, and a keyword in code is the symbol the
+/// kernel holds it as (`#:k`, which Chez writes `\x23;:k`), quoted.
 #[test]
-fn datums_are_written_as_chez_reads_them() {
+fn a_cell_is_read_as_chez_reads_it() {
     assert_eq!(
-        translated(
+        front_end(
             "(f 1 k: 3) '(a k: #:k \"q\\\"\\n\" #\\λ #\\space 1/2 -0.5 #t) \
-             `(a ,b ,@c) #(1 x) #u8(1 2) (fn (x) x) '|odd sym| (1+ 2) [list +1 -] '(x ...)"
+             `(a ,b ,@c) #(1 x) #vu8(1 2) '|odd sym| (1+ 2) [list +1 -] '(x ...)",
+            Dialect::Cell
         ),
-        vec![
+        Ok(vec![
             "(%semantics-notice (quote keyword) \"#:k\")".to_string(),
-            "(f 1 (quote |#:k|) 3)".to_string(),
-            "(quote (a k: |#:k| \"q\\\"\\n\" #\\x3bb #\\x20 1/2 -0.5 #t))".to_string(),
+            "(f 1 (quote \\x23;:k) 3)".to_string(),
+            "(quote (a k: \\x23;:k \"q\\\"\\n\" #\\λ #\\space 1/2 -0.5 #t))".to_string(),
             "(quasiquote (a (unquote b) (unquote-splicing c)))".to_string(),
             "(quote #(1 x))".to_string(),
             "(quote #vu8(1 2))".to_string(),
-            "(lambda (x) x)".to_string(),
-            "(quote |odd sym|)".to_string(),
-            "(|1+| 2)".to_string(),
+            "(quote odd\\x20;sym)".to_string(),
+            "(\\x31;+ 2)".to_string(),
             "(list 1 -)".to_string(),
             "(quote (x ...))".to_string(),
-        ]
+            "(f)".to_string(),
+            "(b)".to_string(),
+            "(c)".to_string(),
+            "(\\x31;+)".to_string(),
+            "(- list)".to_string(),
+            "(list)".to_string(),
+            "()".to_string(),
+            "()".to_string(),
+        ])
     );
 }
 
 /// Keyword and optional parameters are handed to `%lambda/kw` (a keyword
 /// as its symbol, a default as code), which lowers them as Steel's expander
-/// does, with a notice ahead of a cell that declares such parameters; a
+/// did, with a notice ahead of a cell that declares such parameters; a
 /// kernel source's `define/kw` is the macro's own; `set!` is Chez's; a
 /// `...` outside a macro is refused before anything runs.
 #[test]
-fn steels_lowered_forms_are_lowered_as_steel_lowers_them() {
+fn keyword_parameters_are_lowered_as_steel_lowered_them() {
     assert_eq!(
         (
-            translated(
-                ";;@doc\n;; adds\n(define (f x k: [k (+ 1 1)] [y 1]) (list x k y)) \
-                 (lambda (z: z) z) (set! x 1) (define (g . rest) rest)"
-            ),
-            translated_as(
+            front_end(
+                "(define (f x k: [k (+ 1 1)] [y 1]) (list x k y)) \
+                 (lambda (z: z) z) (set! x 1) (define (g . rest) rest)",
+                Dialect::Cell
+            )
+            .map(|lines| lines[..5].to_vec()),
+            front_end(
                 "(define/kw (fs-read path [legacy-options #f] start: [start void] . more) more)",
                 Dialect::Kernel
-            ),
-            translate("(list x ...)", Dialect::Cell),
-            translate("(lambda (a k:) a)", Dialect::Cell),
+            )
+            .map(|lines| lines[..1].to_vec()),
+            front_end("(list x ...)", Dialect::Cell),
+            front_end("(lambda (a k:) a)", Dialect::Cell),
         ),
         (
-            vec![
+            Ok(vec![
                 "(%semantics-notice (quote parameters) #f)".to_string(),
-                "(define f (%lambda/kw \"f\" (x |#:k| (k (+ 1 1)) (y 1)) (list x k y)))"
+                "(define f (%lambda/kw \"f\" (x \\x23;:k (k (+ 1 1)) (y 1)) (list x k y)))"
                     .to_string(),
-                "(%lambda/kw \"anonymous function\" (|#:z| z) z)".to_string(),
+                "(%lambda/kw \"anonymous function\" (\\x23;:z z) z)".to_string(),
                 "(set! x 1)".to_string(),
                 "(define g (lambda rest rest))".to_string(),
-            ],
-            vec![
-                "(define/kw (fs-read . (path (legacy-options #f) |#:start| (start void) . more)) \
+            ]),
+            Ok(vec![
+                "(define/kw (fs-read path (legacy-options #f) \\x23;:start (start void) . more) \
                  more)"
                     .to_string()
-            ],
-            Err(Untranslatable::Refused(
-                "Exception: misplaced aux keyword ...".to_string()
-            )),
-            Err(Untranslatable::Refused(
-                "Exception: invalid syntax: keyword arg missing variable name: k:".to_string()
-            )),
+            ]),
+            Err("Exception: misplaced aux keyword ...".to_string()),
+            Err("Exception: invalid syntax: keyword arg missing variable name: k:".to_string()),
         )
     );
 }
 
 /// What a cell references for the free-identifier check: names no form
-/// around binds, arguments before the function as Steel compiles a call,
+/// around binds, arguments before the function as Steel compiled a call,
 /// with the heads around each.
 #[test]
 fn a_cells_free_references_are_read_with_the_heads_around_them() {
-    let reference = |name: &str, heads: &[&str]| Reference {
-        name: name.to_string(),
-        heads: heads.iter().map(|head| (*head).to_string()).collect(),
-    };
+    let lines = front_end(
+        "(define (f a k: [k dflt]) (g a k b)) (let loop ([x 1]) (loop x)) '(q r) `(,u v) \
+         (struct pt (x)) (pt-x (my-macro z)) (define-syntax my-macro (syntax-rules () [(_ e) e]))",
+        Dialect::Cell,
+    )
+    .unwrap();
     assert_eq!(
-        translate(
-            "(define (f a k: [k dflt]) (g a k b)) (let loop ([x 1]) (loop x)) '(q r) `(,u v) \
-             (struct pt (x)) (pt-x (my-macro z)) (define-syntax my-macro (syntax-rules () [(_ e) e]))",
-            Dialect::Cell,
-        )
-        .unwrap()
-        .names,
-        CellNames {
-            references: vec![
-                reference("dflt", &[]),
-                reference("b", &["g"]),
-                reference("g", &[]),
-                reference("u", &[]),
-                reference("z", &["pt-x", "my-macro"]),
-            ],
-            defines: vec![
-                "f".to_string(),
-                "pt".to_string(),
-                "pt?".to_string(),
-                "pt-x".to_string(),
-            ],
-            macros: vec!["my-macro".to_string()],
-        }
+        lines[lines.len() - 7..],
+        [
+            "(dflt)",
+            "(b g)",
+            "(g)",
+            "(u)",
+            "(z pt-x my-macro)",
+            "(f pt pt? pt-x)",
+            "(my-macro)",
+        ]
     );
 }
 
-/// On a cell's stack, as every translation runs (the session's thread):
-/// a test thread's is too small for a debug build's frames at the limit.
+/// Text nested past the kernel's limit is refused by the reader's refusal
+/// pass, before Chez's recursive reader sees it.
 #[test]
-fn source_nested_past_the_kernels_limit_is_untranslatable() {
+fn source_nested_past_the_kernels_limit_is_refused_before_it_is_read() {
     let deep = format!("{}{}", "(".repeat(1_100), ")".repeat(1_100));
-    let translated = std::thread::Builder::new()
-        .stack_size(super::super::limits::cell_stack_bytes())
-        .spawn(move || translate(&deep, Dialect::Cell))
-        .unwrap()
-        .join()
-        .unwrap();
-    assert_eq!(translated, Err(Untranslatable::TooDeep));
+    assert_eq!(
+        session_runs(&[&deep]),
+        [cell(
+            None,
+            "",
+            Some(
+                "Exception: the code is nested deeper than 1000 levels, which the kernel does \
+                 not compile: build a deeply nested value with a loop instead of writing it out"
+            )
+        )]
+    );
 }
 
 fn run(session: &mut ChezSession, activation: &Activation, source: &str) -> ChezCell {
-    session
-        .run(activation, source, &CancelToken::new())
-        .unwrap()
+    session.run(activation, source, &CancelToken::new())
 }
 
 /// The cells, in order, in one new session.
@@ -167,17 +193,14 @@ fn kernel_environment_runs(cells: &[&str]) -> Vec<ChezCell> {
     cells
         .iter()
         .map(|cell| {
-            session
-                .run_as(
-                    &activation,
-                    cell,
-                    &CancelToken::new(),
-                    &StepBudget::unlimited(),
-                    "%cell-run",
-                    Dialect::Kernel,
-                )
-                .unwrap()
-                .0
+            session.run_as(
+                &activation,
+                cell,
+                &CancelToken::new(),
+                &StepBudget::unlimited(),
+                "%cell-run",
+                Dialect::Kernel,
+            )
         })
         .collect()
 }
@@ -209,7 +232,11 @@ fn cells_run_in_a_session_under_the_cell_protocol() {
             cell(Some("42"), "hi 1 \n", None),
             cell(Some("1"), "", None),
             cell(None, "before\n", Some("Exception in car: () is not a pair")),
-            cell(None, "", Some("Exception in read: Unexpected EOF")),
+            cell(
+                None,
+                "",
+                Some("Exception in read: unexpected end-of-file reading list at line 1, char 1")
+            ),
         ]
     );
 }
@@ -251,7 +278,7 @@ fn values_print_as_chez_writes_them() {
             r#"(list #t #f 'sym kw: 'kw: "q\"\n\t" #\a #\space #\x300 (string->symbol "a b"))"#,
             "(list 1 7/2 1.0 0.1 1e21 1e-5 123456789.123 1.2345678901234567e16 (/ 0. 0.) \
              (/ -1. 0.) (expt 2 70) (sqrt -4.0))",
-            r#"(list (cons 1 2) (cons 1 (cons 2 3)) (vector 1 "a") #u8(1 255) (box "s") (void) '())"#,
+            r#"(list (cons 1 2) (cons 1 (cons 2 3)) (vector 1 "a") #vu8(1 255) (box "s") (void) '())"#,
             "(list car (lambda (x) x) values error)",
             r#"(display (list "a" #\b 'c 1.5 (cons 1 (cons 2 3)) (box "s") #t))"#,
             r#"(displayln "a" 1) (displayln) (write "w") (newline) (display (with-handler (lambda (e) e) (error 'f "x")))"#,
@@ -292,7 +319,7 @@ fn values_print_as_chez_writes_them() {
 /// `error`'s who, message and irritants (its R7RS form with its notice), the
 /// condition `with-handler` hands over and its message, Chez's own
 /// conditions, a free identifier anywhere in the cell before anything runs,
-/// and the errors Steel's reader and compiler raise. In the kernel's own
+/// and the errors the front end raises. In the kernel's own
 /// environment, whose sources raise a native's error with `%native-raise`.
 #[test]
 fn errors_render_as_chez_renders_them() {
@@ -537,7 +564,8 @@ fn the_whitelist_closes_files_processes_and_other_environments() {
 }
 
 /// Every builtin `unimplemented.txt` lists is free in a Chez cell, as Steel's
-/// compiler reports a name it does not bind: nothing in Chez answers to it.
+/// compiler reported a name it does not bind: nothing in Chez answers to it.
+/// Each is spelled as Chez reads it back as that symbol (`|reader.#%intern|`).
 #[test]
 fn unimplemented_builtins_are_free_identifiers() {
     let activation = Activation::enter().unwrap();
@@ -546,7 +574,11 @@ fn unimplemented_builtins_are_free_identifiers() {
         .lines()
         .filter(|line| !line.starts_with(';'))
         .filter_map(|line| line.split_whitespace().next())
-        .map(|name| (name, run(&mut session, &activation, name)))
+        .map(|name| {
+            let mut spelled = String::new();
+            super::write_symbol(name, &mut spelled);
+            (name, run(&mut session, &activation, &spelled))
+        })
         .filter(|(name, cell)| {
             cell.error != Some(format!("Exception: variable {name} is not bound"))
         })
@@ -567,9 +599,7 @@ fn a_sleeping_cell_stops_when_it_is_stopped() {
         stopper.cancel();
     });
     let started = std::time::Instant::now();
-    let ended = session
-        .run(&activation, "(time/sleep-ms 60000) 'woke", &cancel)
-        .unwrap();
+    let ended = session.run(&activation, "(time/sleep-ms 60000) 'woke", &cancel);
     stopping.join().unwrap();
     assert_eq!(
         (

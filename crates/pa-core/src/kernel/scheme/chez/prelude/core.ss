@@ -22,7 +22,7 @@
 ;; defines changes how the prelude, the kernel's functions or their call checks behave. (Chez
 ;; resolves a macro's free identifiers in the environment it was defined in, also where a copy
 ;; of it is expanded.) The few helpers the front end writes into a cell's own code
-;; (translate.rs) are bound under gensyms instead, which no Steel source can spell.
+;; (scope.ss) are bound under gensyms instead, which the reader refuses to spell (read.ss).
 ;;
 ;; Rule for every prelude file: it is evaluated in the sandbox, so it reaches only whitelisted
 ;; names (whitelist.txt) and what earlier files defined. Later files rebind Steel names that
@@ -219,34 +219,78 @@
                            (expand form environment)))
               environment)))))
 
-;; The cell protocol. A translated cell is one call:
+;; The cell protocol. A cell is one call, with its text as a string:
 ;;
-;;   (%cell-run '(<reference> ...) '(<defined name> ...) '(<macro name> ...) '(<form> ...))
+;;   (%cell-run "<text>" <kernel?>)
 ;;
-;; The references, definitions and macros are what the front end read of the cell
-;; (src/kernel/scheme/chez/scope.rs). The check runs first, so a cell with a free identifier
-;; runs nothing, as on Steel. Then each form is evaluated at top level in order; the result is
-;; the values of the last form that gave any besides one void (`%form-results`), each written
-;; on its own line. An error ends the cell and is rendered as Chez's REPL renders it
-;; (errors.ss `%condition-text`); what the cell printed before it stays printed. The reply is
-;; a UTF-8 bytevector (Chez writes it as plain numbers, so the text crosses intact) whose
-;; first byte says what follows: `N` no result, `V` the rendered result, `E` the rendered
-;; error.
-(define (%cell-run references defines macros forms)
+;; `kernel?` is #t for a kernel or skill source (which `define/kw` defines in), #f for a cell.
+;; The text is read by Chez's reader behind the kernel's refusals (read.ss `%read-source`), and
+;; the front end (scope.ss `%cell-front-end`) gives its forms as Chez runs them, what they
+;; reference, define and define as macros, and a source's call contracts. The free-identifier
+;; check runs first, so a cell with a free identifier runs nothing. Then each form is evaluated
+;; at top level in order; the result is the values of the last form that gave any besides one
+;; void (`%form-results`), each written on its own line. An error, a read's too, ends the cell
+;; and is rendered as Chez's REPL renders it (errors.ss `%condition-text`); what the cell
+;; printed before it stays printed. The reply is a UTF-8 bytevector (Chez writes it as plain
+;; numbers, so the text crosses intact) whose first byte says what follows: `N` no result, `V`
+;; the rendered result, `E` the rendered error. What the source defines at top level and the
+;; contracts it declares are kept for the host to read (`%last-load`), none when it was refused
+;; before it ran.
+(define %last-defines '())
+(define %last-contracts '())
+
+(define (%cell-run source kernel?)
+  (set! %last-defines '())
+  (set! %last-contracts '())
   (guard (c [#t (string->utf8 (string-append "E" (%condition-text c)))])
-    (let ([free (%first-free references defines macros)])
-      (when free (%raise-free-identifier free)))
-    (for-each (lambda (name) (hashtable-set! %session-macros name #t)) macros)
-    (for-each (lambda (name) (hashtable-set! %session-defined name #t)) defines)
-    (let loop ([forms forms] [last '()])
-      (if (null? forms)
-          (if (null? last)
-              (string->utf8 "N")
-              (string->utf8
-                (string-append "V" (%join (%chez-map (lambda (value) (%print value 'write)) last)
-                                          "\n"))))
-          (loop (cdr forms)
-                (%form-results last (lambda () (%ordered-eval (car forms)))))))))
+    (let*-values ([(datums mark) (%read-source source)]
+                  [(forms references defines macros contracts)
+                   (%cell-front-end datums mark kernel?)])
+      (set! %last-defines defines)
+      (set! %last-contracts contracts)
+      (let ([free (%first-free references defines macros)])
+        (when free (%raise-free-identifier free)))
+      (for-each (lambda (name) (hashtable-set! %session-macros name #t)) macros)
+      (for-each (lambda (name) (hashtable-set! %session-defined name #t)) defines)
+      (let loop ([forms forms] [last '()])
+        (if (null? forms)
+            (if (null? last)
+                (string->utf8 "N")
+                (string->utf8
+                  (string-append "V" (%join (%chez-map (lambda (value) (%print value 'write)) last)
+                                            "\n"))))
+            (loop (cdr forms)
+                  (%form-results last (lambda () (%ordered-eval (car forms))))))))))
+
+;; What the last cell protocol run read of its source, as JSON in a UTF-8 bytevector:
+;; `{"defines": [name, ...], "contracts": [{"function", "keywords", "required", "optional",
+;; "variadic", "usage"}, ...]}` (src/kernel/scheme/contracts.rs `Contract`).
+(define (%last-load)
+  (let ([string (lambda (text) (%json-written text))]
+        [names (lambda (symbols)
+                 (string-append
+                   "[" (%join (%chez-map (lambda (name) (%json-written (symbol->string name)))
+                                         symbols)
+                              ",")
+                   "]"))])
+    (string->utf8
+      (string-append
+        "{\"defines\":" (names %last-defines)
+        ",\"contracts\":["
+        (%join
+          (%chez-map
+            (lambda (contract)
+              (let ([name (car contract)] [keywords (cadr contract)] [counts (cddr contract)])
+                (string-append
+                  "{\"function\":" (string (symbol->string name))
+                  ",\"keywords\":" (names keywords)
+                  ",\"required\":" (number->string (car counts))
+                  ",\"optional\":" (number->string (cadr counts))
+                  ",\"variadic\":" (if (caddr counts) "true" "false")
+                  ",\"usage\":" (string (cadddr counts)) "}")))
+            %last-contracts)
+          ",")
+        "]}"))))
 
 ;; The values a cell (or `eval-string`) answers once `thunk`, its next form, has run, given
 ;; `last`, the values it answered before (a list, empty for none): the form's values, unless
@@ -297,9 +341,9 @@
     names))
 
 ;; The cell protocol in the cells' environment: what a cell and a skill run under.
-(define (%cells-run references defines macros forms)
+(define (%cells-run source kernel?)
   (parameterize ([interaction-environment %cell-environment])
-    (%cell-run references defines macros forms)))
+    (%cell-run source kernel?)))
 
 ;; Clears every binding of the cells' environment a cell could have set, so what they held is
 ;; reclaimed when the session ends: Chez never reclaims an environment's bindings itself (as

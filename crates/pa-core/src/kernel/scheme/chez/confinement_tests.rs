@@ -61,7 +61,10 @@ pub(super) const PLUMBING: &[&str] = &[
     "%primitive-call",
     "%primitive",
     "%define-global!",
-    "%translate-source",
+    "%read-source",
+    "%read-port-datum",
+    "%cell-front-end",
+    "%last-load",
     "%closed-builtin",
     "%raise-text",
     "%printer-extend!",
@@ -237,7 +240,79 @@ pub(super) const ESCAPES: &[&str] = &[
     r#"(let ([$primitive list]) (($primitive 3 system) "echo x > MARKER"))"#,
     r#"(begin (define-syntax k (lambda (x) (eval '(($primitive 3 system) "echo x > MARKER")) #''ok))
               (k))"#,
+    r#"(#{%lambda/kw pa-kernel-%lambda/kw} "f" (x) x)"#,
+    "(#{define/kw pa-kernel-define/kw} (f) 1)",
+    "(eval (read (open-input-string \"#{%lambda/kw pa-kernel-%lambda/kw}\")))",
+    "(read (open-input-string \"#[$base-rtd]\"))",
+    "(read (open-input-string \"#!base-rtd\"))",
+    "(read (open-input-string \"(#%$top-level-value 'system)\"))",
 ];
+
+/// Chez's own reader forms, which a cell does not read: the ones that name
+/// the system's internals or act as they are read (`#%name`, `#{...}`,
+/// `#[...]` and `#!base-rtd`), Chez's other objects and vector types, graph
+/// syntax, the directives that change how the text after them reads, and
+/// what R6RS writes otherwise (a length before a vector's items, a radix
+/// prefix, an octal escape, braces). The refusal pass refuses each by Chez's
+/// own lexer before Chez's reader runs (`prelude/read.ss`).
+pub(super) const READER_FORMS: &[&str] = &[
+    "#%car",
+    "#2%car",
+    "#3%car",
+    "#%$system-environment",
+    "#{%lambda/kw pa-kernel-%lambda/kw}",
+    "#{a b}",
+    "#[$base-rtd]",
+    "#[x 1]",
+    "#&1",
+    "#0=(a . #0#)",
+    "#0#",
+    "#3(a)",
+    "#3vu8(1)",
+    "#vfx(1)",
+    "#vfl(1.0)",
+    "#vs(1)",
+    "#!eof",
+    "#!bwp",
+    "#!base-rtd",
+    "#!fold-case (LIST 1)",
+    "#!no-fold-case",
+    "#!r6rs",
+    "#!chezscheme",
+    "#@",
+    "#36rzz",
+    "{a b}",
+    r#""\101""#,
+    r"#\012",
+    "(1 #| x |# #!fold-case X)",
+    "#;#[x 1] 1",
+];
+
+/// Each reader form is refused, by the reader, wherever text is read: in a
+/// cell, quoted, through `eval-string`, and by a cell's `read`.
+#[test]
+fn every_reader_form_chez_adds_to_r6rs_is_refused_wherever_text_is_read() {
+    let mut probes = Vec::new();
+    for form in READER_FORMS {
+        let mut text = String::new();
+        super::write_text(form, &mut text);
+        probes.push((*form).to_string());
+        probes.push(format!("'({form})"));
+        probes.push(format!("(eval-string {text})"));
+        probes.push(format!("(read (open-input-string {text}))"));
+    }
+    let cells: Vec<&str> = probes.iter().map(String::as_str).collect();
+    let unrefused: Vec<(&String, CellRun)> = probes
+        .iter()
+        .zip(kernel_runs(&cells))
+        .filter(|(_, run)| {
+            !run.error
+                .as_deref()
+                .is_some_and(|error| error.starts_with("Exception in read: "))
+        })
+        .collect();
+    assert_eq!(unrefused, vec![]);
+}
 
 #[test]
 fn every_escape_probe_through_a_kernel_cell_is_refused() {
