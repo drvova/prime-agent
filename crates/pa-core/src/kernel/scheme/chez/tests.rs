@@ -631,7 +631,11 @@ fn the_api_codec_reads_objects_as_alists_and_writes_them_back() {
             r#"(list (hash? (string->jsexpr "{}")) (void? (string->jsexpr "null")))"#,
         ]),
         [
-            cell(Some(r#"((a . "y") (b . null) (c) (d ((e . #t)) ()))"#), "", None),
+            cell(
+                Some(r#"((a . "y") (b . null) (c) (d ((e . #t)) ()))"#),
+                "",
+                None
+            ),
             cell(
                 Some(r#""{\"a\":1,\"b\":null,\"c\":[],\"d\":[[\"x\",1]],\"e\":{\"f\":true}}""#),
                 "",
