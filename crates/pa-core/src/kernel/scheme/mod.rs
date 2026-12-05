@@ -21,10 +21,13 @@
 //! cannot unwind native code, so a host function that blocks watches the
 //! cell's signal and returns on its own.
 //!
-//! Scheme reaches the host through one primitive, `(%host-request type
+//! Scheme reaches the host through one function, `(%host-request type
 //! payload)`: the payload crosses as JSON to the session's
 //! [`HostRequestHandlers`], the same handlers the Python kernel's host
 //! requests reach, and the reply comes back as a Scheme value or raises.
+//! Each request runs on the session's runtime under a ticket
+//! ([`host_requests`]), which the kernel's own `%host-submit` starts and
+//! `%host-await-any` waits for; no cell reaches those two.
 
 mod api_help;
 mod attach;
@@ -37,6 +40,7 @@ mod engine;
 #[cfg(test)]
 mod golden;
 mod host_api;
+mod host_requests;
 #[cfg(test)]
 mod interleavings;
 mod jobs;
@@ -51,13 +55,12 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use anyhow::anyhow;
-use serde_json::{json, Value};
+use serde_json::Value;
 
-use crate::kernel::call_policy::CallKind;
 use crate::kernel::cell_window::CellWindow;
 use crate::kernel::shared::{
-    BackgroundCellObserver, CellWaitObserver, HostRequestHandlers, HostRequestPayload,
-    ReferenceLookupObserver, StepBudgetObserver, END_TURN_REQUEST_TYPE,
+    BackgroundCellObserver, CellWaitObserver, HostRequestHandlers, ReferenceLookupObserver,
+    StepBudgetObserver,
 };
 use crate::tools::kernel_cell::{
     BootstrapProgressHandler, ExecuteResult, KernelExecuteOptions, KernelExecutor,
@@ -83,10 +86,12 @@ pub(crate) use native::JobObject;
 const LANGUAGE: &str = include_str!("language.scm");
 
 /// The Scheme side of the host bridge, defined in every session engine after
-/// its `%host-request-json` primitive is registered.
+/// its `%host-submit` and `%host-await-any` primitives are registered
+/// ([`host_requests`]): a request is its ticket's submit and its await.
 const HOST_BRIDGE: &str = r"
 (define (%host-request type payload)
-  (let ([reply (%json-decode (%host-request-json type (value->jsexpr-string payload)))])
+  (let ([reply (%json-decode
+                 (%host-await-any (list (%host-submit type (value->jsexpr-string payload)))))])
     (cond
       ;; A refusal's text, raised with its leading word as the who.
       [(assq 'error reply) => (lambda (refusal) (%raise (cdr refusal)))]
@@ -206,10 +211,6 @@ const SESSION_INFO: &str = r#"
   (%deprecated "rlm-reload")
   (session-info "reload"))
 "#;
-
-/// How long a stopped cell waits for the host to take back the question it
-/// had open.
-const WITHDRAW_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// How long the end of a session's lifetime waits for the cell on the engine
 /// to leave it, before the host shuts the session's runtime down. Longer than
@@ -819,7 +820,7 @@ fn build(engine: &mut dyn engine::KernelEngine, inputs: BuildInputs) -> anyhow::
         engine.interrupter(),
         engine.step_budget(),
     );
-    define_host_request(engine, handlers, environment.admission.clone(), runtime);
+    host_requests::define(engine, handlers, environment.admission.clone(), runtime);
     #[cfg(debug_assertions)]
     if blocking_seam {
         engine.define_primitive(
@@ -905,125 +906,15 @@ fn build(engine: &mut dyn engine::KernelEngine, inputs: BuildInputs) -> anyhow::
     })
 }
 
-/// Define `(%host-request-json type payload-json)`: the one primitive every
-/// host request goes through. It answers `rlm.end_turn` itself and asks the
-/// session's `handlers` everything else, waiting on `runtime` for the
-/// answer until the running cell is stopped.
-fn define_host_request(
-    engine: &mut dyn engine::KernelEngine,
-    handlers: HostRequestHandlers,
-    admission: crate::kernel::call_policy::Admission,
-    runtime: tokio::runtime::Handle,
-) {
-    engine.define_primitive(
-        "%host-request-json",
-        engine::Arity::Exactly(2),
-        Arc::new(move |arguments| {
-            let request_type = arguments.text(0)?;
-            let payload = arguments.text(1)?;
-            let running = cell::current();
-            let reply = match (
-                request_type == END_TURN_REQUEST_TYPE,
-                handlers.get(request_type),
-                serde_json::from_str::<Value>(payload),
-            ) {
-                // The kernel's own answer, as the Python kernel's
-                // manager gave it: the running cell is marked,
-                // and its result ends the turn.
-                // The one request answered here rather than by a handler
-                // asks the policy here.
-                (true, _, payload) => match admission
-                    .admit(CallKind::HostRequest {
-                        kind: END_TURN_REQUEST_TYPE,
-                        payload: payload.as_ref().unwrap_or(&Value::Null),
-                    })
-                    .and_then(|()| {
-                        running.ok_or_else(|| {
-                            anyhow!("rlm.end_turn has no running cell to end the turn for")
-                        })
-                    })
-                    .and_then(|cell| cell.end_turn())
-                {
-                    Ok(value) => json!({ "value": value }),
-                    Err(error) => json!({ "error": format!("{error:#}") }),
-                },
-                (false, None, _) => {
-                    json!({ "error": format!("unknown host request: {request_type}") })
-                }
-                (false, Some(_), Err(error)) => {
-                    json!({ "error": format!("{request_type}: payload is not JSON: {error}") })
-                }
-                (false, Some(handler), Ok(data)) => {
-                    // The engine cannot interrupt this wait: it
-                    // ends with the cell's signal instead, and
-                    // dropping the request withdraws it.
-                    let stopped = running.as_ref().map(cell::CellHandle::signal);
-                    let question = (request_type == "question.ask")
-                        .then(|| data.get("id").cloned())
-                        .flatten();
-                    // A question waits for the user inside the
-                    // turn: the cell's yield window stops meanwhile.
-                    if let (Some(_), Some(cell)) = (&question, &running) {
-                        cell.hold(None);
-                    }
-                    let answered = runtime.block_on(async {
-                        let request = handler(HostRequestPayload { data });
-                        match &stopped {
-                            Some(stopped) => tokio::select! {
-                                answer = request => Some(answer),
-                                () = stopped.cancelled() => None,
-                            },
-                            None => Some(request.await),
-                        }
-                    });
-                    if let (Some(_), Some(cell)) = (&question, &running) {
-                        cell.release();
-                    }
-                    match answered {
-                        Some(Ok(value)) => json!({ "value": value }),
-                        Some(Err(error)) => json!({ "error": format!("{error:#}") }),
-                        None => {
-                            // An open question must leave the
-                            // user's terminal with its cell.
-                            if let (Some(id), Some(cancel)) =
-                                (question, handlers.get("question.cancel"))
-                            {
-                                // Bounded: the cell is being
-                                // stopped and must leave the
-                                // engine whatever the host does.
-                                let withdrawn = runtime.block_on(tokio::time::timeout(
-                                    WITHDRAW_WAIT,
-                                    cancel(HostRequestPayload {
-                                        data: json!({ "type": "question.cancel", "id": id }),
-                                    }),
-                                ));
-                                match withdrawn {
-                                    Ok(Ok(_)) => {}
-                                    Ok(Err(error)) => {
-                                        tracing::warn!("the host refused question.cancel: {error:#}");
-                                    }
-                                    Err(_) => {
-                                        tracing::warn!("the host did not answer question.cancel in time");
-                                    }
-                                }
-                            }
-                            json!({ "error": format!("{request_type}: the cell was stopped while it waited") })
-                        }
-                    }
-                }
-            };
-            Ok(engine::Reply::Text(reply.to_string()))
-        }),
-    );
-}
-
 #[cfg(test)]
 mod tests {
 
     use std::sync::Mutex;
 
+    use serde_json::json;
+
     use super::*;
-    use crate::kernel::shared::host_handler;
+    use crate::kernel::shared::{host_handler, HostRequestPayload};
     use crate::tools::kernel_cell::ExecuteStatus;
 
     fn options(

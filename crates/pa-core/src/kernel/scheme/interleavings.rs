@@ -11,9 +11,9 @@
 //! A model that can stop making progress fails: `loom` reports the
 //! deadlock, or a thread that would have to run forever for the others.
 //!
-//! The spare-pool model is checked over every schedule with at most
-//! [`PREEMPTIONS`] preemptions, which keeps it to about a second; the
-//! others over every schedule.
+//! The spare-pool and ticket models are checked over every schedule with at
+//! most [`PREEMPTIONS`] preemptions, which keeps each to seconds; the others
+//! over every schedule.
 
 use loom::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use loom::sync::{Arc, Condvar, Mutex};
@@ -261,4 +261,90 @@ fn a_command_notice_read_while_it_is_sent_is_withdrawn_once() {
         let sent = announcing.join().unwrap();
         assert_eq!(withdrawals.load(Ordering::SeqCst), usize::from(sent));
     });
+}
+
+/// What a host request's task and its cell share (`host_requests`): the
+/// handler's answer and the cell's stop, which the task waits on
+/// (`tokio::select!` in `host_requests::answer`), and the task's reply, which
+/// the cell waits on (the task's `JoinHandle` in `HostRequests::await_any`).
+#[derive(Default)]
+struct TicketState {
+    answer: Option<u8>,
+    stopped: bool,
+    /// The task's reply: `Some(true)` the handler's answer, `Some(false)`
+    /// the stop's error.
+    reply: Option<bool>,
+}
+
+/// A cell submits a host request and its task runs on another thread,
+/// while a third stops the cell and the host answers (before the stop,
+/// after it, or never): the cell is resumed exactly once, by a reply that
+/// matches what happened, after the task dropped the handler's future once
+/// and released the question's hold on the cell's yield window.
+#[test]
+fn a_ticket_answered_or_stopped_resumes_its_cell_once() {
+    for (host_answers, answer_first) in [(true, true), (true, false), (false, false)] {
+        let mut schedules = loom::model::Builder::new();
+        schedules.preemption_bound = Some(PREEMPTIONS);
+        schedules.check(move || {
+            let ticket = Arc::new((Mutex::new(TicketState::default()), Condvar::new()));
+            let hold = Arc::new(AtomicUsize::new(0));
+            let dropped = Arc::new(AtomicUsize::new(0));
+            // `HostRequests::submit`: the hold, then the task.
+            hold.fetch_add(1, Ordering::SeqCst);
+            let task = {
+                let (ticket, hold, dropped) =
+                    (Arc::clone(&ticket), Arc::clone(&hold), Arc::clone(&dropped));
+                thread::spawn(move || {
+                    let mut state = ticket.0.lock().unwrap();
+                    while state.answer.is_none() && !state.stopped {
+                        state = ticket.1.wait(state).unwrap();
+                    }
+                    let answered = state.answer.is_some();
+                    drop(state);
+                    // The select ends: the handler's future is gone.
+                    dropped.fetch_add(1, Ordering::SeqCst);
+                    hold.fetch_sub(1, Ordering::SeqCst);
+                    ticket.0.lock().unwrap().reply = Some(answered);
+                    ticket.1.notify_all();
+                })
+            };
+            let outside = {
+                let ticket = Arc::clone(&ticket);
+                thread::spawn(move || {
+                    let answer = || {
+                        if host_answers {
+                            ticket.0.lock().unwrap().answer = Some(7);
+                            ticket.1.notify_all();
+                        }
+                    };
+                    if answer_first {
+                        answer();
+                    }
+                    ticket.0.lock().unwrap().stopped = true;
+                    ticket.1.notify_all();
+                    if !answer_first {
+                        answer();
+                    }
+                })
+            };
+            // `HostRequests::await_any`: the cell waits for the reply.
+            let (reply, answer, stopped) = {
+                let mut state = ticket.0.lock().unwrap();
+                while state.reply.is_none() {
+                    state = ticket.1.wait(state).unwrap();
+                }
+                (state.reply, state.answer, state.stopped)
+            };
+            assert_eq!(hold.load(Ordering::SeqCst), 0);
+            assert_eq!(dropped.load(Ordering::SeqCst), 1);
+            match reply {
+                Some(true) => assert_eq!(answer, Some(7)),
+                Some(false) => assert!(stopped),
+                None => unreachable!("the wait ends on a reply"),
+            }
+            task.join().unwrap();
+            outside.join().unwrap();
+        });
+    }
 }
