@@ -14,25 +14,28 @@
 ;; The kernel API's data: a JSON object is an association list with symbol keys, in the order
 ;; the host sent its keys, `((path . "a.txt") (size . 12))` (a later duplicate key's value at
 ;; the first one's place), `{}` the empty list, and JSON null the symbol `null`. Written back,
-;; a list is an object when it is not empty and each of its items is a pair whose car is a
-;; symbol or a string (the key); a key given twice is written once, with its first value (the
-;; one `assq` finds). Any other list is an array, `'()` too, and so is a vector; the symbol
-;; `null` is null, and a hash is still an object. So a list whose items are lists that each
-;; start with a symbol or a string is an object (`'(("a" 1))` is `{"a":[1]}`): a vector writes
-;; such rows as an array.
+;; a list is an object when it is not empty and each of its items is a field: a pair whose car
+;; is a symbol, or a string with a value that is not a list (`("a" . 1)`). A key given twice is
+;; written once, with its first value (the one `assq` finds). Any other list is an array, `'()`
+;; too, and so is a vector; the symbol `null` is null, and a hash is still an object. So rows
+;; that start with a string stay an array (`'(("a" 1))` is `[["a",1]]`), as JSON's own arrays
+;; of arrays read back do, while rows that each start with a symbol are an object
+;; (`'((a 1))` is `{"a":[1]}`): a vector writes those as an array.
 
 ;; ---------------------------------------------------------------------------------------------
 ;; Writing.
 
-;; Whether a list is written as a JSON object: not empty, each item a pair whose car is a symbol
-;; or a string.
+;; Whether a list is written as a JSON object: not empty, each item a pair whose car is a symbol,
+;; or a string with a value that is not a list.
 (define (%json-object? value)
   (and (pair? value)
        (let loop ([items value])
          (cond
            [(null? items) #t]
            [(and (pair? items) (pair? (car items))
-                 (or (symbol? (caar items)) (string? (caar items))))
+                 (or (symbol? (caar items))
+                     (and (string? (caar items))
+                          (not (or (null? (cdar items)) (pair? (cdar items)))))))
             (loop (cdr items))]
            [else #f]))))
 

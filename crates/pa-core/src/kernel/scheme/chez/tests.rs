@@ -615,8 +615,10 @@ fn a_calls_arguments_are_evaluated_left_to_right() {
 
 /// The kernel API's JSON (`prelude/json.ss`): an object reads as an alist in
 /// its keys' order, a later duplicate key's value in the first one's place,
-/// `{}` as '() and null as the symbol `null`; written back, a list of keyed
-/// pairs is an object (a key's first value kept), '() and a vector arrays.
+/// `{}` as '() and null as the symbol `null`; written back, a list of pairs
+/// keyed by symbols (or strings, with a value that is not a list) is an
+/// object (a key's first value kept), rows that start with a string, '() and
+/// a vector arrays.
 /// `string->jsexpr` still reads Steel's hashes and void.
 #[test]
 fn the_api_codec_reads_objects_as_alists_and_writes_them_back() {
@@ -635,7 +637,7 @@ fn the_api_codec_reads_objects_as_alists_and_writes_them_back() {
                 "",
                 None
             ),
-            cell(Some(r#""{\"x\":[1],\"y\":[2]}""#), "", None),
+            cell(Some(r#""[[\"x\",1],[\"y\",2]]""#), "", None),
             cell(Some(r#""[[\"a\",1],2]""#), "", None),
             cell(Some("(#t #t)"), "", None),
         ]
