@@ -106,7 +106,7 @@ async fn an_elevated_command_runs_after_consent_with_its_output_captured() {
             next(&mut counted).await,
         ),
         (
-            format!("(3 \"out\\nerr\\n{}\\n\" #false)", dir.path().display()),
+            format!("(3 \"out\\nerr\\n{}\\n\" #f)", dir.path().display()),
             "Prime Agent asks to run as root: echo out; echo err >&2; pwd; exit 3. Password for %p: "
                 .to_string(),
             (
@@ -189,6 +189,6 @@ async fn killing_an_elevated_job_ends_what_its_command_started() {
     let killed = value(kernel.as_ref(), "(job-cancel job)").await;
     assert_eq!(
         (begun, killed, exited(sleeper).await),
-        ("#true".to_string(), "#true".to_string(), true)
+        ("#t".to_string(), "#t".to_string(), true)
     );
 }

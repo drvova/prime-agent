@@ -377,8 +377,8 @@
       (%raise-type (string-append "concat-symbol expected only symbols, found ["
                                   (%join (%chez-map %debug symbols) ", ") "]"))))
 
-;; Numbers as text. `number->string` writes a float as Rust's `{:?}` (the printer's form) and
-;; other numbers as Chez does, in radixes from 2 to 36; `string->number` reads Chez's number
+;; Numbers as text. `number->string` writes a number as Chez does (the printer's form), in
+;; radixes from 2 to 36; `string->number` reads Chez's number
 ;; syntax and refuses an exact number over the size guard (checks.ss `%guard-number-text`).
 (define (%radix who rest)
   (and (pair? rest)
@@ -392,15 +392,7 @@
            radix))))
 
 (define (%number-text n radix)
-  (cond
-    [(and (real? n) (inexact? n)) (%number->string n)]
-    [(not (real? n))
-     (let ([re (real-part n)] [im (imag-part n)])
-       (string-append (%number-text re radix)
-                      (if (or (negative? im) (and (inexact? im) (not (%chez-finite? im)))) "" "+")
-                      (%number-text im radix) "i"))]
-    [(and radix (not (= radix 10))) (%chez-number->string n radix)]
-    [else (%chez-number->string n)]))
+  (if radix (%chez-number->string n radix) (%chez-number->string n)))
 
 (define (number->string . arguments)
   (%required "number->string" 1 arguments)

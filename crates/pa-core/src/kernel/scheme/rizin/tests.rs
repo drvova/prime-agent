@@ -467,7 +467,7 @@ async fn the_rz_aliases_answer_as_their_replacements_and_tell_their_notices_once
             result.error.map(|error| error.evalue),
         ));
     }
-    let answered = |stdout: &str| (stdout.to_string(), Some("#true".to_string()), None);
+    let answered = |stdout: &str| (stdout.to_string(), Some("#t".to_string()), None);
     assert_eq!(
         printed,
         vec![

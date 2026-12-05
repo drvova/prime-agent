@@ -219,7 +219,7 @@ fn cells_run_in_a_session_under_the_cell_protocol() {
 }
 
 /// The platform builtins answer the platform the kernel was built for, as
-/// Steel's do (Rust's constants), and print as Steel's procedures.
+/// Steel's do (Rust's constants), and print as Chez writes procedures.
 #[test]
 fn the_platform_builtins_name_the_platform_the_kernel_runs_on() {
     let platform = [
@@ -239,16 +239,17 @@ fn the_platform_builtins_name_the_platform_the_kernel_runs_on() {
         ]),
         [
             cell(Some(&format!("({platform})")), "", None),
-            cell(Some("#<function:current-os!>"), "", None),
+            cell(Some("#<procedure current-os!>"), "", None),
         ]
     );
 }
 
 // The expected results below are Steel's, for the same cells.
 
-/// Values print as Steel's cell result, `display` and `write` show them.
+/// Values print as Chez's `write` and `display` show them, a keyword as
+/// `name:`.
 #[test]
-fn values_print_as_steel_prints_them() {
+fn values_print_as_chez_writes_them() {
     assert_eq!(
         session_runs(&[
             r#"(list #t #f 'sym kw: 'kw: "q\"\n\t" #\a #\space #\x300 (string->symbol "a b"))"#,
@@ -262,7 +263,7 @@ fn values_print_as_steel_prints_them() {
         ]),
         [
             cell(
-                Some(r#"(#true #false sym kw: kw: "q\"\n\t" #\a #\space #\u0300 a b)"#),
+                Some("(#t #f sym kw: kw: \"q\\\"\\n\\t\" #\\a #\\space #\\\u{300} a\\x20;b)"),
                 "",
                 None
             ),
@@ -275,16 +276,16 @@ fn values_print_as_steel_prints_them() {
                 None
             ),
             cell(
-                Some(r#"((1 . 2) (1 . (2 . 3)) #(1 "a") #u8(#x01 #xFF) '#&"s" #<void> ())"#),
+                Some(r#"((1 . 2) (1 2 . 3) #(1 "a") #vu8(1 255) #&"s" #<void> ())"#),
                 "",
                 None
             ),
             cell(
-                Some("(#<function:car> #<bytecode-closure> #<function:list> #<function>)"),
+                Some("(#<procedure car> #<procedure> #<procedure values> #<procedure error>)"),
                 "",
                 None
             ),
-            cell(None, r#"(a b c 1.5 (1 2 . 3) '#&"s" #true)"#, None),
+            cell(None, "(a b c 1.5 (1 2 . 3) #&s #t)", None),
             cell(None, "a 1 \n\n\"w\"\nError: Generic:  x", None),
             cell(Some(r#""a\\nb x (\"q\") 4.0""#), "", None),
         ]
@@ -320,7 +321,7 @@ fn errors_render_as_steel_renders_them() {
             cell(None, "", Some(r#"Error: Generic:  why 42 s (1 "t")"#)),
             cell(None, "", Some("Error: Generic:  who msg 1")),
             cell(
-                Some(r#"(" boom 1" "Error: Generic:  boom 1" #true)"#),
+                Some(r#"(" boom 1" "Error: Generic:  boom 1" #t)"#),
                 "",
                 None
             ),
@@ -426,7 +427,7 @@ fn definitions_and_values_follow_chez() {
             ),
             cell(Some("((1 1 ()) (1 5 (6 7)))"), "", None),
             cell(
-                Some("((point) 1 #true #false #<function:point>)"),
+                Some("((point) 1 #t #f #<procedure constructor>)"),
                 "",
                 None
             ),
@@ -435,10 +436,10 @@ fn definitions_and_values_follow_chez() {
                 "",
                 Some("Error: TypeMismatch: point expected a struct and an int, found: 5 and 1")
             ),
-            cell(Some("((cell '#&2) 2)"), "", None),
+            cell(Some("((cell #&2) 2)"), "", None),
             cell(Some("(1 2 3 3)"), "", None),
             cell(None, "", None),
-            cell(Some("(6 #<void> #true)"), "", None),
+            cell(Some("(6 #<void> #t)"), "", None),
             cell(None, "", Some("Error: Generic: invalid syntax")),
         ]
     );
@@ -463,8 +464,8 @@ fn a_hash_keyword_is_the_same_keyword_and_told_once() {
                  in the next release: use case-lambda\n",
                 None
             ),
-            cell(Some(r#"("bo." "bo?" #true)"#), "", None),
-            cell(Some("(start: #false)"), "", None),
+            cell(Some(r#"("bo." "bo?" #t)"#), "", None),
+            cell(Some("(start: #f)"), "", None),
         ]
     );
 }

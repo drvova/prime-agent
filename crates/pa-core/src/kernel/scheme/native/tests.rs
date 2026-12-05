@@ -88,11 +88,11 @@ async fn a_command_runs_in_the_session_cwd_and_a_failing_one_is_a_result() {
         (
             (
                 ExecuteStatus::Ok,
-                Some(format!("(0 \"{here}\" #false #false)"))
+                Some(format!("(0 \"{here}\" #f #f)"))
             ),
             (
                 ExecuteStatus::Ok,
-                Some("(3 \"partial\\nbroken\\n\" #false #false)".to_string())
+                Some("(3 \"partial\\nbroken\\n\" #f #f)".to_string())
             )
         )
     );
@@ -148,7 +148,7 @@ async fn a_timeout_kills_the_command_and_everything_it_started() {
             exited(&cell_pid).await,
         ),
         (
-            (ExecuteStatus::Ok, Some("(#true 143)".to_string())),
+            (ExecuteStatus::Ok, Some("(#t 143)".to_string())),
             (ExecuteStatus::Error, Some("Timeout".to_string())),
             (ExecuteStatus::Ok, Some("\"alive\\n\"".to_string())),
             true,
@@ -334,7 +334,7 @@ async fn an_edit_rewrites_its_file_and_a_stale_anchor_raises_and_writes_nothing(
             std::fs::read_to_string(&file).unwrap(),
         ),
         (
-            (ExecuteStatus::Ok, Some("(#true 1 2)".to_string())),
+            (ExecuteStatus::Ok, Some("(#t 1 2)".to_string())),
             "one\ndeux\nzwei\nthree\n".to_string(),
             ExecuteStatus::Error,
             true,

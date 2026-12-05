@@ -206,7 +206,7 @@ async fn a_cells_host_calls_show_on_its_result_and_end_turn_marks_it() {
         ),
         (
             None,
-            Some("#true".to_string()),
+            Some("#t".to_string()),
             Some(json!({"items": [{"id": "1", "text": "write the tests", "status": "pending"}]})),
             vec![json!({"text": "Which store?", "status": "no_user", "answer": ["sqlite"]})],
             vec![sent("am_1", Some(ReceiverRole::Child)), sent("am_2", None)],
@@ -749,7 +749,7 @@ async fn a_stopped_cell_leaves_the_engine_whatever_it_was_waiting_in() {
         ),
         (
             ExecuteStatus::Aborted,
-            Some("(#true #<void> #true #true #true)".to_string()),
+            Some("(#t #<void> #t #t #t)".to_string()),
             None
         )
     );
@@ -1121,7 +1121,7 @@ async fn job_wait_until_times_out_with_a_result_that_says_so() {
         (result.status, result.result, result.stdout),
         (
             ExecuteStatus::Ok,
-            Some("(\"timed_out\" #false)".to_string()),
+            Some("(\"timed_out\" #f)".to_string()),
             "waiting up to 0.3 s for the flag file\nthe flag file: timed out after 0.3 s\n"
                 .to_string()
         )

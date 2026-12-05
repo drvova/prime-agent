@@ -1188,12 +1188,12 @@ async fn fs_write_and_fs_edit_show_their_change_on_the_card_as_edit_does() {
     assert_eq!(
         cards,
         vec![
-            (shown("#false"), false, vec![diff("", "a\nb\n", 1)]),
-            (shown("#false"), false, vec![diff("a\nb\n", "a\nc\n", 1)]),
-            (shown("#false"), false, vec![diff("a\nc\n", "a\nc\n", 1)]),
-            (shown("#false"), false, vec![diff("a\nc\n", "A\nc\nd\n", 1)]),
+            (shown("#f"), false, vec![diff("", "a\nb\n", 1)]),
+            (shown("#f"), false, vec![diff("a\nb\n", "a\nc\n", 1)]),
+            (shown("#f"), false, vec![diff("a\nc\n", "a\nc\n", 1)]),
+            (shown("#f"), false, vec![diff("a\nc\n", "A\nc\nd\n", 1)]),
             (None, true, vec![]),
-            (shown("#false"), false, vec![]),
+            (shown("#f"), false, vec![]),
             (None, true, vec![]),
             (shown("2"), false, vec![diff("c", "C", 2)]),
         ]

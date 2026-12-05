@@ -290,8 +290,8 @@
                        (- (%hashmap-count table) 1))
         table)))
 
-;; Steel's `Debug` of a hash's key or value: a symbol, list or immutable vector quoted, a
-;; mutable vector not (print.ss, vectors.ss).
+;; A hash's key or value as its printed entry shows it: a symbol or list quoted (print.ss's
+;; 'debug mode).
 (define (%hash-debug value recur)
   (recur value 'debug))
 

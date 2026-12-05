@@ -257,7 +257,7 @@ async fn the_old_names_answer_as_mcp_list_and_a_kind_refuses_an_option_it_does_n
     let told = |old: &str, new: &str| {
         Ok((
             format!("{old} is deprecated and goes away in the next release: use {new}\n"),
-            Some("#true".to_string()),
+            Some("#t".to_string()),
         ))
     };
     let refused = |reason: &str| Err(format!("Error: Generic: mcp-list: {reason}"));
@@ -269,9 +269,9 @@ async fn the_old_names_answer_as_mcp_list_and_a_kind_refuses_an_option_it_does_n
                     "mcp-tools is deprecated and goes away in the next release: use {}\n{MOUNTED}",
                     r#"(mcp-list [server] kind: "tools")"#
                 ),
-                Some("#true".to_string())
+                Some("#t".to_string())
             )),
-            Ok((String::new(), Some("#true".to_string()))),
+            Ok((String::new(), Some("#t".to_string()))),
             told(
                 "mcp-resources",
                 r#"(mcp-list server kind: "resources") or kind: "templates""#
@@ -645,10 +645,10 @@ async fn a_changed_tool_list_is_listed_again_and_its_namespace_follows() {
                 "{MOUNTED}[mcp] files changed its tools; from the next cell its functions are: (files/echo message:), (files/pid), (files/fail), (files/hang), (files/shape), (files/ask), (files/secret), (files/added)\n"
             ),
             vec![
-                Some("#true".to_string()),
+                Some("#t".to_string()),
                 Some("\"relist\"".to_string()),
                 Some("8".to_string()),
-                Some("#true".to_string()),
+                Some("#t".to_string()),
             ],
             4,
         )

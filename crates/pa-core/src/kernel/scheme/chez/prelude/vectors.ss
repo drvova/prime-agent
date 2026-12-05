@@ -55,10 +55,9 @@
     (%chez-vector-set! (%mvec-buffer v) count value)
     (%mvec-count-set! v (+ count 1))))
 
-;; Steel's `Debug` quotes only the immutable vector, so a mutable one shows as written there.
+;; A growable vector prints as the vector of its elements.
 (%printer-extend! %mvec?
-  (lambda (v mode recur)
-    (recur (%chez-list->vector (%mvec->list v)) (if (eq? mode 'debug) 'write mode))))
+  (lambda (v mode recur) (recur (%chez-list->vector (%mvec->list v)) mode)))
 
 ;; Steel's `equal?` compares a mutable vector by its elements, with either vector; as a hash
 ;; key it hashes apart from an immutable one (hash.ss).

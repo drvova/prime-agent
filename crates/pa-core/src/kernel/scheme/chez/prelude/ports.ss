@@ -28,8 +28,6 @@
 (define %chez-close-input-port close-input-port)
 (define %chez-close-output-port close-output-port)
 
-(%printer-extend! eof-object? (lambda (value mode recur) "(eof)"))
-
 (%printer-extend! %chez-port?
   (lambda (port mode recur)
     (cond

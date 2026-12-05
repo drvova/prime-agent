@@ -20,7 +20,7 @@
       (string-append
         (case subject
           [(keyword) (string-append detail " is deprecated and goes away in the next release: use "
-                                    (%symbol-text (string->symbol detail)))]
+                                    (%symbol-text (string->symbol detail) 'write))]
           [(void) "void is a procedure now and the value goes away in the next release: use (void)"]
           [(sort) (string-append "(sort list less?) is deprecated and goes away in the next "
                                  "release: use (sort less? list)")]

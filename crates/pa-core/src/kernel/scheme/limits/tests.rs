@@ -115,7 +115,7 @@ async fn a_runaway_cell_fails_alone_and_another_session_keeps_working() {
         ),
         (
             "(equal? deep (nest 100000 1))".to_string(),
-            Ok("#true".to_string()),
+            Ok("#t".to_string()),
         ),
         (
             "(string-length (to-string deep))".to_string(),
@@ -215,7 +215,7 @@ async fn an_oversized_count_or_a_number_json_cannot_take_is_its_cells_error() {
             "(list (make-vector 2 -1) (make-vector 1 100000000) (expt 2 -1) (arithmetic-shift 8 -1)
                    (range-vec 1 4) (make-string 2 #\\a) (value->jsexpr-string 1.5)
                    (read-bytes 2 (open-input-bytevector (bytes 1 2 3))))",
-            Ok("(#(-1 -1) #(100000000) 1/2 4 #(1 2 3) \"aa\" \"1.5\" #u8(#x01 #x02))".to_string()),
+            Ok("(#(-1 -1) #(100000000) 1/2 4 #(1 2 3) \"aa\" \"1.5\" #vu8(1 2))".to_string()),
         ),
     ];
     let mut seen = Vec::new();

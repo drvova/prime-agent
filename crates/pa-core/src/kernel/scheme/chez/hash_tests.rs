@@ -55,6 +55,6 @@ fn the_trie_keeps_every_key_through_collisions_deep_paths_and_removals() {
     assert_eq!(
         runs.last()
             .map(|cell| (cell.result.clone(), cell.error.clone())),
-        Some((Some("(#true #true #true)".to_string()), None))
+        Some((Some("(#t #t #t)".to_string()), None))
     );
 }

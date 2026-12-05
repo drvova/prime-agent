@@ -1112,20 +1112,20 @@ pub(super) mod tests {
         assert_eq!(
             printed,
             vec![
-                (String::new(), Some("#true".to_string())),
+                (String::new(), Some("#t".to_string())),
                 (
                     notice("worktree-list", r#"(job-list kind: "worktree")"#),
-                    Some("#true".to_string())
+                    Some("#t".to_string())
                 ),
-                (String::new(), Some("#true".to_string())),
+                (String::new(), Some("#t".to_string())),
                 (
                     notice("worktree-diff", "(job-status worktree diff: #t)"),
-                    Some("#true".to_string())
+                    Some("#t".to_string())
                 ),
-                (String::new(), Some("#true".to_string())),
+                (String::new(), Some("#t".to_string())),
                 (
                     notice("worktree-remove", "(job-cancel worktree force:)"),
-                    Some("#true".to_string())
+                    Some("#t".to_string())
                 ),
                 (String::new(), Some("()".to_string())),
             ]
