@@ -118,10 +118,13 @@ pub(crate) enum Dialect {
 }
 
 /// What a source the cell protocol ran defines ([`ChezSession::last_load`]).
-#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Deserialize)]
 pub(crate) struct LastLoad {
     /// The names it defines at the top level.
     pub(crate) defines: Vec<String>,
+    /// The call contracts of the public functions a kernel or skill source
+    /// defines.
+    pub(crate) contracts: Vec<super::contracts::Contract>,
 }
 
 impl ChezSession {
@@ -278,7 +281,8 @@ impl ChezSession {
 
     /// What the last run of the cell protocol read of its source
     /// (`prelude/core.ss` `%last-load`): the names it defines at the top
-    /// level. Nothing when it was refused before it ran.
+    /// level and, for a kernel or skill source, the call contracts it
+    /// declares. Nothing when it was refused before it ran.
     pub(crate) fn last_load(&mut self, activation: &Activation) -> Result<LastLoad, String> {
         match self.run_raw(activation, "(%last-load)") {
             CellOutcome::Value(written) => {

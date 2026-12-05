@@ -314,9 +314,9 @@ impl ChezEngine {
             return Err(error);
         }
         let activation = Activation::enter().map_err(|error| error.to_string())?;
-        let super::LastLoad { defines } = self.session.last_load(&activation)?;
+        let super::LastLoad { defines, contracts } = self.session.last_load(&activation)?;
         let mut program = String::new();
-        for contract in contracts::contracts_of(source)?.iter() {
+        for contract in &contracts {
             let mut name = String::new();
             write_symbol(&contract.function, &mut name);
             match place {

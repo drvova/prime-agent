@@ -34,6 +34,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use futures::StreamExt as _;
+use pa_chez::Activation;
 use serde::{Deserialize, Serialize};
 
 pub(crate) use report::Report;
@@ -135,6 +136,19 @@ pub(crate) fn replay(
     for sequence in compared {
         cells.extend(sequence?);
     }
+    // Which builtins each cell calls, read in one sandbox, each sequence's
+    // definitions seen by its later cells.
+    let activation = Activation::enter()?;
+    let mut usage = usage::Usage::new(&activation)?;
+    let mut defined = std::collections::HashSet::new();
+    let mut sequence = None;
+    for cell in &mut cells {
+        if sequence.as_ref() != Some(&cell.sequence) {
+            defined.clear();
+            sequence = Some(cell.sequence.clone());
+        }
+        cell.builtins = usage.builtins_called(&activation, &cell.code, &mut defined);
+    }
     Ok(Report::of(cells))
 }
 
@@ -146,14 +160,12 @@ async fn compare(
 ) -> anyhow::Result<Vec<CellDiff>> {
     std::fs::create_dir_all(&dir)?;
     let runs = kernel::run(&sequence.cells, &dir).await?;
-    let mut defined = std::collections::HashSet::new();
     Ok(sequence
         .cells
         .iter()
         .zip(runs)
         .enumerate()
         .map(|(index, (code, got))| {
-            let builtins = usage::builtins_called(code, &mut defined);
             let recorded = expected.get(&(sequence.name.clone(), index)).cloned();
             let outcome = match &recorded {
                 Some(recorded) => Outcome::from_runs(recorded, &got),
@@ -168,7 +180,8 @@ async fn compare(
                 sequence: sequence.name.clone(),
                 index,
                 code: code.clone(),
-                builtins,
+                // Read once every sequence ran ([`replay`]).
+                builtins: Vec::new(),
                 outcome,
                 expected: recorded,
                 got,
