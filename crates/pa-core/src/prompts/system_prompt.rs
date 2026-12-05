@@ -229,7 +229,6 @@ pub fn system_prompt_breakdown(options: &BuildSystemPromptOptions) -> SystemProm
         .clone()
         .unwrap_or_else(|| vec![pa_types::ai::SCHEME_TOOL_NAME]);
     let has_kernel = tools.contains(&pa_types::ai::KERNEL_TOOL_NAME);
-    let has_file_access = has_kernel || tools.contains(&"bash");
 
     let context = context_files_section(&options.context_files);
     if !context.is_empty() {
@@ -257,7 +256,7 @@ pub fn system_prompt_breakdown(options: &BuildSystemPromptOptions) -> SystemProm
         .iter()
         .filter(|skill| !skill.disable_model_invocation)
         .collect();
-    if has_file_access && !visible_skills.is_empty() {
+    if has_kernel && !visible_skills.is_empty() {
         let inventory = format_skills_for_prompt(&options.skills, &options.skill_standings)
             .trim()
             .to_string();

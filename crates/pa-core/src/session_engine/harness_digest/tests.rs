@@ -12,7 +12,6 @@ fn empty_state_digest_renders_placeholder() {
         global_dir: tmp.path().join("harness"),
         local_dir: None,
         include_kernel_tool: true,
-        include_shell_examples: false,
         include_refine: true,
         reuse: None,
     };
@@ -332,7 +331,6 @@ async fn placement_rig(
             global_dir,
             local_dir: Some(local_dir),
             include_kernel_tool: false,
-            include_shell_examples: false,
             include_refine: false,
             reuse: None,
         }),

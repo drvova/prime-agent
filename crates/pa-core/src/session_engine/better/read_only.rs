@@ -2,11 +2,8 @@
 //! requests share the session's cached prompt prefix), with host-side executors that can only
 //! read.
 //!
-//! Why the host executes them instead of the session's kernel and shell: neither can be
-//! restricted from the inside. A cell can call `fs-write`, `fs-edit`, or `bash`, and a shell
-//! line can redirect, pipe into anything, or reach a program through a reading command's own
-//! flags (`rg --pre`, `find -exec`, `git grep -O`, a repository-configured fsmonitor hook or
-//! diff driver). So the helper never reaches either:
+//! Why the host executes them instead of the session's kernel: it cannot be restricted from the
+//! inside. A cell can call `fs-write`, `fs-edit`, or `bash`. So the helper never reaches it:
 //!
 //! - `eval` accepts only calls of `fs-read`/`fs-grep`/`fs-find`/`fs-symbol` with
 //!   literal arguments (`(displayln (cdr (assq 'text (fs-read "src/lib.rs" start: 1 end: 80))))`,
@@ -14,16 +11,8 @@
 //!   each call through the readers the kernel's own functions use
 //!   ([`crate::kernel::scheme::literal_reads`]). Anything
 //!   else is refused with what is accepted.
-//! - `bash` accepts only one read-only `git` command (`log`, `show`, `diff`, `status`,
-//!   `ls-files`, `grep`, `rev-parse`), parsed without a shell: no pipes, redirects,
-//!   substitutions, or variables, and no flag that opens a pager, writes a file, or starts a
-//!   program. It runs with the autonomous gates' hardening overrides (no fsmonitor hook, no
-//!   index write, no lazy fetch, no text conversion or external diff). The one residual those
-//!   overrides document stays: a `.gitattributes` clean filter can run on a modified tracked
-//!   file for `diff`/`status`.
-//! - Every other tool (`edit` and the internal helpers) is refused: this helper never writes.
+//! - Every other tool is refused: this helper never writes.
 
-use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
@@ -44,31 +33,6 @@ pub type ReadProgress = Arc<dyn Fn(&str) + Send + Sync>;
 /// rewrite, not for copying files, so a few screens per call is plenty.
 const RESULT_MAX_CHARS: usize = 12_000;
 
-/// How long one read-only git command may run.
-const GIT_TIMEOUT_MS: u64 = 15_000;
-
-/// The git subcommands the helper may run: each only reads the repository.
-const GIT_READ_SUBCOMMANDS: [&str; 7] = [
-    "log",
-    "show",
-    "diff",
-    "status",
-    "ls-files",
-    "grep",
-    "rev-parse",
-];
-
-/// Flag prefixes refused on any git subcommand: each writes a file (`--output`), opens a pager
-/// program (`-O`, `--open-files-in-pager`), or re-enables a program the overrides turn off.
-const GIT_REFUSED_FLAGS: [&str; 6] = [
-    "--output",
-    "-O",
-    "--open-files-in-pager",
-    "--ext-diff",
-    "--textconv",
-    "--exec",
-];
-
 pub(crate) const EDIT_REFUSED: &str = "Refused: the /better helper is read-only. It cannot edit, \
      write, or delete files, or evaluate code. Read what you need with eval's file readers, \
      then reply with your <rewrite> block.";
@@ -78,10 +42,6 @@ const EVAL_ACCEPTS: &str = "eval in this read-only helper accepts only file read
      \"src/lib.rs\" start: 1 end: 80))))`, `(fs-grep \"fn parse\" path: \"src\" \
      glob: \"*.rs\")`, `(fs-find glob: \"**/*.toml\")`, `(fs-find name: \"Makefile\")`, \
      `(fs-symbol \"parse\")`.";
-
-const BASH_ACCEPTS: &str = "bash in this read-only helper runs only one read-only git command \
-     (`git log`, `show`, `diff`, `status`, `ls-files`, `grep`, `rev-parse`) without pipes, \
-     redirects, or substitutions. Read a file with `git show HEAD:path` and search with `git grep`.";
 
 /// The helper's read allowance, shared by its tools: each pass grants more on top.
 #[derive(Debug, Default)]
@@ -146,7 +106,6 @@ impl ReadContext {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Executor {
     FsCalls,
-    Git,
     Refused,
 }
 
@@ -167,7 +126,6 @@ pub(crate) fn read_only_tools(
         .map(|tool| {
             let executor = match tool.name() {
                 pa_types::ai::KERNEL_TOOL_NAME => Executor::FsCalls,
-                "bash" => Executor::Git,
                 _ => Executor::Refused,
             };
             Arc::new(ReadOnlyTool {
@@ -209,10 +167,6 @@ impl AgentTool for ReadOnlyTool {
                 Executor::FsCalls => {
                     let code = params.get("code").and_then(Value::as_str).unwrap_or("");
                     run_eval_cell(code, &self.context).await
-                }
-                Executor::Git => {
-                    let command = params.get("command").and_then(Value::as_str).unwrap_or("");
-                    run_git_command(command, &self.context).await
                 }
             };
             Ok(AgentToolResult::text(text))
@@ -261,163 +215,6 @@ fn capped(text: String) -> String {
         ),
         None => text,
     }
-}
-
-// ---------------------------------------------------------------------------------------------
-// bash: one read-only git command
-
-/// Split a command line into words without a shell: single and double quotes group, a
-/// backslash escapes the next character, and every shell operator is refused.
-fn shell_words(command: &str) -> Result<Vec<String>, String> {
-    let mut words = Vec::new();
-    let mut word = String::new();
-    let mut in_word = false;
-    let mut chars = command.trim().chars();
-    while let Some(c) = chars.next() {
-        match c {
-            '\'' => {
-                in_word = true;
-                loop {
-                    match chars.next() {
-                        Some('\'') => break,
-                        Some(inner) => word.push(inner),
-                        None => return Err("a quote is not closed".to_string()),
-                    }
-                }
-            }
-            '"' => {
-                in_word = true;
-                loop {
-                    match chars.next() {
-                        Some('"') => break,
-                        Some('$' | '`') => {
-                            return Err("substitutions are not accepted".to_string());
-                        }
-                        Some('\\') => match chars.next() {
-                            Some(escaped) => word.push(escaped),
-                            None => return Err("a quote is not closed".to_string()),
-                        },
-                        Some(inner) => word.push(inner),
-                        None => return Err("a quote is not closed".to_string()),
-                    }
-                }
-            }
-            '\\' => {
-                in_word = true;
-                match chars.next() {
-                    Some(escaped) => word.push(escaped),
-                    None => return Err("a trailing backslash is not accepted".to_string()),
-                }
-            }
-            '|' | '&' | ';' | '<' | '>' | '$' | '`' | '(' | ')' | '{' | '}' | '\n' | '*' | '?'
-            | '~' | '!' => {
-                return Err(format!("`{c}` is a shell operator and is not accepted"));
-            }
-            c if c.is_whitespace() => {
-                if in_word {
-                    words.push(std::mem::take(&mut word));
-                    in_word = false;
-                }
-            }
-            c => {
-                in_word = true;
-                word.push(c);
-            }
-        }
-    }
-    if in_word {
-        words.push(word);
-    }
-    Ok(words)
-}
-
-/// The full argument list for one accepted read-only git command, or why it is refused.
-pub(crate) fn git_arguments(command: &str) -> Result<Vec<String>, String> {
-    let words = shell_words(command)?;
-    let Some((program, rest)) = words.split_first() else {
-        return Err("the command is empty".to_string());
-    };
-    if program != "git" {
-        return Err(format!("`{program}` is not read-only git"));
-    }
-    let Some((subcommand, arguments)) = rest.split_first() else {
-        return Err("name a git subcommand".to_string());
-    };
-    if !GIT_READ_SUBCOMMANDS.contains(&subcommand.as_str()) {
-        return Err(format!(
-            "`git {subcommand}` is not one of the read-only subcommands"
-        ));
-    }
-    if let Some(flag) = arguments.iter().find(|argument| {
-        GIT_REFUSED_FLAGS
-            .iter()
-            .any(|refused| argument.starts_with(refused))
-    }) {
-        return Err(format!("`{flag}` can write a file or start a program"));
-    }
-    let mut full: Vec<String> = crate::autonomous::SNAPSHOT_GIT_OVERRIDES
-        .iter()
-        .map(ToString::to_string)
-        .collect();
-    full.extend(
-        ["--no-pager", "-c", "core.pager=cat"]
-            .iter()
-            .map(ToString::to_string),
-    );
-    full.push(subcommand.clone());
-    let hardening: &[&str] = match subcommand.as_str() {
-        "diff" | "show" | "log" => &["--no-ext-diff", "--no-textconv"],
-        "grep" => &["--no-textconv"],
-        "status" => &["--ignore-submodules=all"],
-        _ => &[],
-    };
-    full.extend(hardening.iter().map(ToString::to_string));
-    full.extend(arguments.iter().cloned());
-    Ok(full)
-}
-
-/// Run one `bash` call: an accepted git command, against the budget.
-async fn run_git_command(command: &str, context: &ReadContext) -> String {
-    let arguments = match git_arguments(command) {
-        Ok(arguments) => arguments,
-        Err(reason) => return format!("Refused: {reason}. {BASH_ACCEPTS}"),
-    };
-    if !context.budget.take() {
-        return context.budget_spent();
-    }
-    (context.progress)(command.trim());
-    // The same transport lock-down as the gates' snapshot probes: no lazy fetch can start a
-    // repository-chosen transport.
-    let result = crate::autonomous::run_child_process(
-        "git",
-        &arguments,
-        &context.cwd,
-        GIT_TIMEOUT_MS,
-        &[
-            ("GIT_ALLOW_PROTOCOL", ""),
-            ("GIT_NO_LAZY_FETCH", "1"),
-            ("GIT_PAGER", "cat"),
-            ("GIT_OPTIONAL_LOCKS", "0"),
-        ],
-    )
-    .await;
-    let text = match result {
-        Ok(result) if result.timed_out => {
-            format!("git timed out after {GIT_TIMEOUT_MS} ms")
-        }
-        Ok(result) => {
-            let mut text = result.stdout;
-            if !result.stderr.is_empty() {
-                text.push_str(&result.stderr);
-            }
-            if result.status != Some(0) {
-                let _ = write!(text, "\n[exit {}]", result.status.unwrap_or(-1));
-            }
-            text
-        }
-        Err(error) => format!("git did not run: {error:#}"),
-    };
-    capped(text)
 }
 
 #[cfg(test)]

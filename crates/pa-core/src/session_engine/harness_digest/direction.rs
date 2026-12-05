@@ -123,7 +123,6 @@ async fn direction_rig(
                     .join("harness"),
             ),
             include_kernel_tool: false,
-            include_shell_examples: false,
             include_refine: false,
             reuse: None,
         }),

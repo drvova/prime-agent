@@ -279,7 +279,6 @@ pub struct HarnessStatePromptOptions {
     pub max_refinements: Option<usize>,
     pub max_content_length: Option<usize>,
     pub include_kernel_examples: Option<bool>,
-    pub include_shell_examples: bool,
     pub include_refine_examples: Option<bool>,
     pub query_terms: Option<HarnessQueryTerms>,
 }
@@ -321,8 +320,6 @@ pub fn format_harness_state_for_prompt(
         String::new(),
         if include_kernel_tool {
             "Call contract: read each installed skill's SKILL.md and call the Scheme functions it documents in an `eval` cell; a skill that documents none is instructions to follow. Use `<skill_import> ...` in `(bash ...)` when a CLI exists. A continual harness skill entry names its function in `reference` (`skill`, `callable`, `call_pattern`); one whose `reference.type` is `python` predates the Scheme kernel and cannot be called: use its description as guidance. Spawn a continual harness subagent spec by composing a concise task prompt and calling `(define handle (rlm-spawn \"sub-task\" name: \"worker\"))`; admission returns immediately with `rlm_child_id`, `name`, `session_dir`, and `model`, never the child's answer. Results arrive only through explicit agent-message replies or files; children reply with `(agent-send message to: \"parent\")`. Use `(job-list kind: \"agents\" children: #t)` to recover direct child handles and `(agent-send message to: name)` for follow-ups. Do not invent wrappers such as `call-skill`, `run-subagent`, or named subagent registries.".to_string()
-        } else if options.include_shell_examples {
-            "Call contract: use installed skills as shell commands when available (for example `<skill_import> ...`). Continual harness entries are routing/context hints only in sessions without the `eval` tool; do not use kernel function examples unless the prompt also documents the kernel.".to_string()
         } else {
             "Call contract: continual harness entries are routing/context hints only in sessions without the `eval` tool or shell access; do not use kernel functions or shell skill commands unless the prompt also documents those interfaces.".to_string()
         },
@@ -414,7 +411,6 @@ pub const HARNESS_DIGEST_FINGERPRINT_VERSION: u32 = 1;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HarnessDigestRenderFlags {
     pub include_kernel_examples: bool,
-    pub include_shell_examples: bool,
     pub include_refine_examples: bool,
 }
 
@@ -500,22 +496,15 @@ pub fn harness_digest_fingerprint(
             serde_json::Value::Object(material)
         })
         .collect::<Vec<_>>();
-    // The shell call-contract renders only when kernel examples are
-    // absent: fingerprint only the flags the render reads.
-    let effective_shell_examples = if render_flags.include_kernel_examples {
-        false
-    } else {
-        render_flags.include_shell_examples
-    };
     let mut flags_material = serde_json::Map::new();
     flags_material.insert(
         "includeIpythonExamples".to_string(),
         serde_json::json!(render_flags.include_kernel_examples),
     );
-    flags_material.insert(
-        "includeShellExamples".to_string(),
-        serde_json::json!(effective_shell_examples),
-    );
+    // No session renders the shell call contract any more; the key stays,
+    // always false, so fingerprints minted before its removal (kept in
+    // compaction rows) still compare equal.
+    flags_material.insert("includeShellExamples".to_string(), serde_json::json!(false));
     flags_material.insert(
         "includeRefineExamples".to_string(),
         serde_json::json!(render_flags.include_refine_examples),
@@ -691,7 +680,6 @@ mod tests {
             .insert("zeta".to_string(), zeta);
         let flags = HarnessDigestRenderFlags {
             include_kernel_examples: true,
-            include_shell_examples: false,
             include_refine_examples: false,
         };
         let baseline = harness_digest_fingerprint(&state, flags);
@@ -722,22 +710,6 @@ mod tests {
             .content
             .push_str(" more");
         assert_ne!(harness_digest_fingerprint(&changed, flags), baseline);
-        // The shell flag cannot change the digest while kernel examples
-        // take precedence: it is normalized out of the material.
-        let shell_on = HarnessDigestRenderFlags {
-            include_kernel_examples: true,
-            include_shell_examples: true,
-            include_refine_examples: false,
-        };
-        assert_eq!(harness_digest_fingerprint(&state, shell_on), baseline);
-        // Without kernel examples the shell contract renders, so the flag
-        // participates; so does the refine flag while the kernel examples are on.
-        let shell_only = HarnessDigestRenderFlags {
-            include_kernel_examples: false,
-            include_shell_examples: true,
-            include_refine_examples: false,
-        };
-        assert_ne!(harness_digest_fingerprint(&state, shell_only), baseline);
     }
 
     #[test]
@@ -775,7 +747,6 @@ mod tests {
             });
         let flags = HarnessDigestRenderFlags {
             include_kernel_examples: true,
-            include_shell_examples: false,
             include_refine_examples: true,
         };
         let baseline = harness_digest_fingerprint(&state, flags);

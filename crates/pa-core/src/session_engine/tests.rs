@@ -141,7 +141,6 @@ async fn digest_session(provider: Arc<ScriptedProvider>) -> (AgentSession, tempf
         global_dir: tmp.path().join("harness"),
         local_dir: None,
         include_kernel_tool: false,
-        include_shell_examples: false,
         include_refine: false,
         reuse: None,
     };
@@ -273,7 +272,6 @@ async fn resume_dedupes_by_state_fingerprint_and_appends_stale_digest_update() {
         global_dir: harness_dir.clone(),
         local_dir: None,
         include_kernel_tool: false,
-        include_shell_examples: false,
         include_refine: false,
         reuse: None,
     };

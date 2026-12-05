@@ -1065,7 +1065,6 @@ async fn refinement_preserves_provider_prefix_and_completed_state_across_resume(
         global_dir: global_dir.clone(),
         local_dir: None,
         include_kernel_tool: false,
-        include_shell_examples: false,
         include_refine: false,
         reuse: None,
     };

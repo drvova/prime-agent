@@ -1371,7 +1371,6 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
         global_dir: crate::refinement::get_global_harness_state_dir(&config.agent_dir),
         local_dir: local_harness_dir,
         include_kernel_tool: has_kernel_tool,
-        include_shell_examples: active_tool_names.iter().any(|name| name == "bash"),
         include_refine: model_visible_skills.iter().any(|skill| {
             !skill.disable_model_invocation
                 && skill.name == crate::prompts::system_prompt::REFINE_SKILL_NAME
