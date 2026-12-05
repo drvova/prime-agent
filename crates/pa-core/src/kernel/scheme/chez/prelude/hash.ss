@@ -389,25 +389,48 @@
 
 (define (hash? value) (%hash? value))
 
+;; For one release the readers below also read an alist, the kernel API's maps (json.ss: a
+;; non-empty list of pairs keyed by symbols or strings, or '()), as `assoc` reads it, with a
+;; notice naming what to write instead the first time each is taken (define.ss
+;; `%semantics-notice`). A hash a cell builds reads as before.
+(define (%alist-read? who table)
+  (and (not (%hash? table))
+       (or (null? table) (%json-object? table))
+       (begin (#{%semantics-notice pa-kernel-%semantics-notice} 'alist who) #t)))
+
+(define (%alist-entry table key)
+  (find (lambda (entry) (%steel-equal? (car entry) key)) table))
+
 (define (hash-ref table key)
-  (%with-hash 'hash-ref table
-    (let ([entry (%hash-lookup table key)])
-      (if entry
-          (%hentry-value entry)
-          (%raise-generic 'hash-ref "key ~s not found in ~a" key (%hash-inline table))))))
+  (if (%alist-read? 'hash-ref table)
+      (let ([entry (%alist-entry table key)])
+        (if entry
+            (cdr entry)
+            (%raise-generic 'hash-ref "key ~s not found in ~s" key table)))
+      (%with-hash 'hash-ref table
+        (let ([entry (%hash-lookup table key)])
+          (if entry
+              (%hentry-value entry)
+              (%raise-generic 'hash-ref "key ~s not found in ~a" key (%hash-inline table)))))))
 
 (define hash-get hash-ref)
 
 (define (hash-try-get table key)
-  (%with-hash 'hash-try-get table
-    (let ([entry (%hash-lookup table key)])
-      (if entry (%hentry-value entry) #f))))
+  (if (%alist-read? 'hash-try-get table)
+      (let ([entry (%alist-entry table key)]) (if entry (cdr entry) #f))
+      (%with-hash 'hash-try-get table
+        (let ([entry (%hash-lookup table key)])
+          (if entry (%hentry-value entry) #f)))))
 
 (define (hash-contains? table key)
-  (%with-hash 'hash-contains? table (and (%hash-lookup table key) #t)))
+  (if (%alist-read? 'hash-contains? table)
+      (and (%alist-entry table key) #t)
+      (%with-hash 'hash-contains? table (and (%hash-lookup table key) #t))))
 
 (define (hash-length table)
-  (%with-hash 'hash-length table (%hashmap-count table)))
+  (if (%alist-read? 'hash-length table)
+      (length table)
+      (%with-hash 'hash-length table (%hashmap-count table))))
 
 (define (hash-empty? table)
   (%with-hash 'hash-empty? table (zero? (%hashmap-count table))))
@@ -434,20 +457,26 @@
       (%not-a-hash 'hash-union (if (%hash? left) right left))))
 
 (define (hash->list table)
-  (%with-hash 'hash->list table
-    (map (lambda (entry) (cons (%hentry-key entry) (%hentry-value entry))) (%hash-entries table))))
+  (if (%alist-read? 'hash->list table)
+      (map (lambda (entry) (cons (car entry) (cdr entry))) table)
+      (%with-hash 'hash->list table
+        (map (lambda (entry) (cons (%hentry-key entry) (%hentry-value entry))) (%hash-entries table)))))
 
 (define (hash->vector table)
   (%with-hash 'hash->vector table (list->vector (hash->list table))))
 
 (define (hash-keys->list table)
-  (%with-hash 'hash-keys->list table (map %hentry-key (%hash-entries table))))
+  (if (%alist-read? 'hash-keys->list table)
+      (map car table)
+      (%with-hash 'hash-keys->list table (map %hentry-key (%hash-entries table)))))
 
 (define (hash-keys->vector table)
   (%with-hash 'hash-keys->vector table (list->vector (map %hentry-key (%hash-entries table)))))
 
 (define (hash-values->list table)
-  (%with-hash 'hash-values->list table (map %hentry-value (%hash-entries table))))
+  (if (%alist-read? 'hash-values->list table)
+      (map cdr table)
+      (%with-hash 'hash-values->list table (map %hentry-value (%hash-entries table)))))
 
 (define (hash-values->vector table)
   (%with-hash 'hash-values->vector table (list->vector (map %hentry-value (%hash-entries table)))))
