@@ -8,8 +8,9 @@
 
 ;; The notices of the kernel's compatibility paths, each printed once per kernel the first time
 ;; its path is taken: `subject` names the path (`keyword` with the old spelling as `detail`, a
-;; string; `void`, `sort`, `parameters`). The front end writes a call into a cell's code under
-;; this gensym, which no source spells; the paths the prelude takes call it by the same name.
+;; string; `void`, `sort`, `parameters`, `error`). The front end writes a call into a cell's
+;; code under this gensym, which no source spells; the paths the prelude takes call it by the
+;; same name.
 (define %noticed (make-eq-hashtable))
 
 (define (#{%semantics-notice pa-kernel-%semantics-notice} subject detail)
@@ -26,7 +27,9 @@
                                  "release: use (sort less? list)")]
           [(parameters) (string-append "optional and keyword parameters in a cell's define are "
                                        "deprecated and go away in the next release: use "
-                                       "case-lambda")])
+                                       "case-lambda")]
+          [(error) (string-append "(error message irritant ...) is deprecated and goes away in "
+                                  "the next release: use (error 'who \"message\" irritant ...)")])
         "\n"))))
 
 ;; `void` is Chez's procedure: `(void)` is the void object. For one release a bare `void` is
@@ -69,7 +72,7 @@
 (define (%plist-get-positional-arg rest index)
   (let loop ([rest rest] [at 0])
     (cond
-      [(null? rest) (%steel-raise 'Generic "Missing positional arg")]
+      [(null? rest) (%chez-error #f "missing positional argument")]
       [(%keyword? (car rest)) (loop (if (pair? (cdr rest)) (cddr rest) '()) at)]
       [(= at index) (car rest)]
       [else (loop (cdr rest) (+ at 1))])))
@@ -99,11 +102,8 @@
   (let ([found (memq keyword rest)])
     (cond
       [(not found)
-       (%steel-raise 'Generic (string-append (%print function 'write) " : Key not found: "
-                                             (%print keyword 'write)))]
-      [(null? (cdr found))
-       (%steel-raise 'Generic (string-append (%print function 'write) " : Missing value for key: "
-                                             (%print keyword 'write)))]
+       (%raise-generic function "keyword ~s is required" keyword)]
+      [(null? (cdr found)) (%raise-generic function "keyword ~s has no value" keyword)]
       [else (cadr found)])))
 
 ;; An optional keyword's value, or `default`.
@@ -112,7 +112,7 @@
     (if (and found (pair? (cdr found))) (cadr found) default)))
 
 (define (%optional-arity-error function)
-  (%steel-raise 'Generic (string-append " Optional args - arity mismatch: " function)))
+  (%chez-error #f (string-append "incorrect number of arguments to " function)))
 
 ;; Steel's structs (steel-core 0.8.3 src/scheme/kernel.scm `struct-impl`).
 ;; `(struct name (field ...) option ...)` defines the constructor `name`, the predicate
@@ -147,18 +147,12 @@
           (lambda arguments
             (if (= (length arguments) count)
                 (%make-struct type (list->vector (if mutable? (map box arguments) arguments)))
-                (%steel-raise 'ArityMismatch
-                              (string-append label " expected " (number->string count)
-                                             " arguments, found "
-                                             (number->string (length arguments))))))]
+                (%raise-type name "incorrect number of arguments ~s" (length arguments))))]
          [predicate (lambda (value) (and (%struct? value) (eq? (%struct-type value) type)))]
          [field-of (lambda (instance index)
                      (if (predicate instance)
                          (vector-ref (%struct-values instance) index)
-                         (%steel-raise 'TypeMismatch
-                                       (string-append label " expected a struct and an int, found: "
-                                                      (%print instance 'write) " and "
-                                                      (number->string index)))))]
+                         (%raise-type name "~s is not a ~a" instance name)))]
          [accessors (let loop ([index 0])
                       (if (= index count)
                           '()

@@ -48,13 +48,13 @@
 (define (%json-gate value)
   (cond
     [(%json-nests-deeper? value %json-depth)
-     (%steel-raise 'Generic
+     (%raise-generic
                    (string-append "the value is nested deeper than "
                                   (number->string %json-depth)
                                   " levels, which JSON between the kernel and its host does not "
                                   "carry"))]
     [(%json-holds-non-finite? value)
-     (%steel-raise 'Generic
+     (%raise-generic
                    (string-append "the value holds a number that is not finite (an infinity or "
                                   "not-a-number), which JSON between the kernel and its host "
                                   "does not carry"))]
@@ -63,8 +63,8 @@
 (define %json-min-int (- (expt 2 63)))
 (define %json-max-int (- (expt 2 63) 1))
 
-(define (%json-not-serializable)
-  (%steel-raise 'Generic "type not serializable"))
+(define (%json-not-serializable value)
+  (%raise-type #f "~s is not serializable as JSON" value))
 
 ;; `serde_json`'s escapes: the quote, the backslash, five controls by letter, every other
 ;; control as `\u00xx`.
@@ -166,7 +166,7 @@
                (lambda (fields entry)
                  (let ([key (%hentry-key entry)])
                    (unless (or (string? key) (symbol? key))
-                     (%steel-raise 'ConversionError "Expected string"))
+                     (%raise-type #f "~s is not a string or symbol key" key))
                    (let* ([text (if (symbol? key) (symbol->string key) key)]
                           [written (%json-written (%hentry-value entry))]
                           [field (hashtable-ref seen text #f)])
@@ -192,8 +192,8 @@
                  (or (string=? name "#<function>")
                      (and (> (string-length name) 11)
                           (string=? (substring name 0 11) "#<function:"))))))
-     (%steel-raise 'Generic "function not serializable")]
-    [else (%json-not-serializable)]))
+     (%json-not-serializable value)]
+    [else (%json-not-serializable value)]))
 
 (define (%json-written value)
   (call-with-string-output-port (lambda (port) (%json-write value port))))
@@ -225,9 +225,7 @@
 
 (%define-builtin (string->jsexpr text)
   (unless (string? text)
-    (%steel-raise 'TypeMismatch
-                  (string-append "string->jsexpr: Cannot convert steel value: "
-                                 (%print text 'write) " to steel string")))
+    (%raise-type 'string->jsexpr "~s is not a string" text))
   (%json-read text))
 
 (define (%json-read text)
@@ -250,8 +248,8 @@
             (if (char=? c #\newline)
                 (loop (+ k 1) next (+ line 1) next)
                 (loop (+ k 1) next line line-start)))
-          (%steel-raise 'Generic
-                        (string-append "string->jsexpr failed: " code " at line "
+          (%raise-text
+                        (string-append "string->jsexpr: " code " at line "
                                        (number->string line) " column "
                                        (number->string (- byte line-start)))))))
 

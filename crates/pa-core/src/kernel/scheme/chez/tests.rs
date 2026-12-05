@@ -84,10 +84,10 @@ fn steels_lowered_forms_are_lowered_as_steel_lowers_them() {
                     .to_string()
             ],
             Err(Untranslatable::Refused(
-                "Error: UnexpectedToken: ...".to_string()
+                "Exception: misplaced aux keyword ...".to_string()
             )),
             Err(Untranslatable::Refused(
-                "Error: BadSyntax: keyword arg missing variable name: k:".to_string()
+                "Exception: invalid syntax: keyword arg missing variable name: k:".to_string()
             )),
         )
     );
@@ -208,12 +208,8 @@ fn cells_run_in_a_session_under_the_cell_protocol() {
             cell(None, "", None),
             cell(Some("42"), "hi 1 \n", None),
             cell(Some("1"), "", None),
-            cell(
-                None,
-                "before\n",
-                Some("Error: Generic: car resulted in an error - empty list")
-            ),
-            cell(None, "", Some("Error: Parse: Unexpected EOF")),
+            cell(None, "before\n", Some("Exception in car: () is not a pair")),
+            cell(None, "", Some("Exception in read: Unexpected EOF")),
         ]
     );
 }
@@ -258,7 +254,7 @@ fn values_print_as_chez_writes_them() {
             r#"(list (cons 1 2) (cons 1 (cons 2 3)) (vector 1 "a") #u8(1 255) (box "s") (void) '())"#,
             "(list car (lambda (x) x) values error)",
             r#"(display (list "a" #\b 'c 1.5 (cons 1 (cons 2 3)) (box "s") #t))"#,
-            r#"(displayln "a" 1) (displayln) (write "w") (newline) (display (with-handler (lambda (e) e) (error "x")))"#,
+            r#"(displayln "a" 1) (displayln) (write "w") (newline) (display (with-handler (lambda (e) e) (error 'f "x")))"#,
             r#"(to-string "a\nb" 'x (list "q") 4.0)"#,
         ]),
         [
@@ -286,24 +282,25 @@ fn values_print_as_chez_writes_them() {
                 None
             ),
             cell(None, "(a b c 1.5 (1 2 . 3) #&s #t)", None),
-            cell(None, "a 1 \n\n\"w\"\nError: Generic:  x", None),
+            cell(None, "a 1 \n\n\"w\"\nException in f: x", None),
             cell(Some(r#""a\\nb x (\"q\") 4.0""#), "", None),
         ]
     );
 }
 
-/// Errors render as Steel's: `error`'s message, the error object
-/// `with-handler` hands over, Chez's conditions as Steel's kinds and texts,
-/// a free identifier anywhere in the cell before anything runs, and the
-/// errors Steel's reader and compiler raise. In the kernel's own
+/// Errors render as Chez's REPL renders them (`display-condition`):
+/// `error`'s who, message and irritants (its R7RS form with its notice), the
+/// condition `with-handler` hands over and its message, Chez's own
+/// conditions, a free identifier anywhere in the cell before anything runs,
+/// and the errors Steel's reader and compiler raise. In the kernel's own
 /// environment, whose sources raise a native's error with `%native-raise`.
 #[test]
-fn errors_render_as_steel_renders_them() {
+fn errors_render_as_chez_renders_them() {
     assert_eq!(
         kernel_environment_runs(&[
             r#"(error "why" 42 "s" (list 1 "t"))"#,
             r#"(error 'who "msg" 1)"#,
-            r#"(with-handler (lambda (e) (list (error-object-message e) (to-string e) (error-object? e))) (error "boom" 1))"#,
+            r#"(with-handler (lambda (e) (list (error-object-message e) (to-string e) (error-object? e))) (error 'f "boom ~s" 1))"#,
             "(with-handler (lambda (e) (to-string e)) (car 1 2))",
             r#"(displayln "before") (+ 1 "x") (displayln "after")"#,
             r#"(displayln "never") (define (later) (also-undefined)) 1"#,
@@ -316,69 +313,72 @@ fn errors_render_as_steel_renders_them() {
             "(/ 1 0)",
             r#"(%native-raise "fs-read: no such file")"#,
             "(hash 'a 1 ...)",
+            "(error 'deep \"at\" (list 1 2 3 4 5 6 7 8) '(1 (2 (3 (4)))))",
         ]),
         [
-            cell(None, "", Some(r#"Error: Generic:  why 42 s (1 "t")"#)),
-            cell(None, "", Some("Error: Generic:  who msg 1")),
             cell(
-                Some(r#"(" boom 1" "Error: Generic:  boom 1" #t)"#),
+                None,
+                "(error message irritant ...) is deprecated and goes away in the next release: \
+                 use (error 'who \"message\" irritant ...)\n",
+                Some(r#"Exception: why with irritants (42 "s" (1 "t"))"#)
+            ),
+            cell(None, "", Some("Exception in who: msg with irritant 1")),
+            cell(
+                Some(r#"("boom ~s with irritant 1" "Exception in f: boom ~s with irritant 1" #t)"#),
                 "",
                 None
             ),
             cell(
-                Some(r#""Error: ArityMismatch: car expected 1 arguments, got 2""#),
+                Some(r#""Exception: incorrect argument count in call (car 1 2)""#),
                 "",
                 None
             ),
             cell(
                 None,
                 "before\n",
-                Some(r#"Error: TypeMismatch: + expects a number, found: "x""#)
+                Some(r#"Exception in +: "x" is not a number"#)
+            ),
+            cell(
+                None,
+                "",
+                Some("Exception: variable also-undefined is not bound")
+            ),
+            cell(None, "", Some("Exception: variable raise is not bound")),
+            cell(
+                None,
+                "",
+                Some("Exception: incorrect argument count in call ((lambda (a) a))")
+            ),
+            cell(
+                None,
+                "",
+                Some("Exception: attempt to apply non-procedure 5")
+            ),
+            cell(
+                None,
+                "",
+                Some("Exception in error-object-message: 5 is not a condition with a message")
+            ),
+            cell(
+                None,
+                "",
+                Some("Exception in vector-ref: 9 is not a valid index for #(1 2)")
             ),
             cell(
                 None,
                 "",
                 Some(
-                    "Error: FreeIdentifier: Cannot reference an identifier before its \
-                     definition: also-undefined"
+                    r#"Exception in substring: 3 and 10 are not valid start/end indices for "hello""#
                 )
             ),
+            cell(None, "", Some("Exception in /: undefined for 0")),
+            cell(None, "", Some("Exception in fs-read: no such file")),
+            cell(None, "", Some("Exception: misplaced aux keyword ...")),
             cell(
                 None,
                 "",
-                Some("Error: FreeIdentifier: Cannot reference an identifier before its definition: raise")
+                Some("Exception in deep: at with irritants ((1 2 3 4 5 6 ...) (1 (2 (...))))")
             ),
-            cell(
-                None,
-                "",
-                Some("Error: ArityMismatch: function expected 1 arguments, found 0")
-            ),
-            cell(
-                None,
-                "",
-                Some(
-                    "Error: BadSyntax: Function application not a procedure or function type not \
-                     supported: 5"
-                )
-            ),
-            cell(
-                None,
-                "",
-                Some("Error: TypeMismatch: error-object-message: expected an error object")
-            ),
-            cell(
-                None,
-                "",
-                Some("Error: Generic: Index out of bounds - attempted to access index: 9 with length: 2")
-            ),
-            cell(
-                None,
-                "",
-                Some("Error: Generic: substring: index out of bounds: right bound: 10")
-            ),
-            cell(None, "", Some("Error: Generic: /: division by zero")),
-            cell(None, "", Some("Error: Generic: fs-read: no such file")),
-            cell(None, "", Some("Error: UnexpectedToken: ...")),
         ]
     );
 }
@@ -413,17 +413,17 @@ fn definitions_and_values_follow_chez() {
                 None
             ),
             cell(Some(r#"("hi bo!" "yo bo.")"#), "", None),
-            cell(None, "", Some("Error: Generic: greet : Key not found: punct:")),
+            cell(None, "", Some("Exception in greet: keyword punct: is required")),
             cell(
                 None,
                 "",
-                Some("Error: Generic:  Optional args - arity mismatch: greet")
+                Some("Exception: incorrect number of arguments to greet")
             ),
             cell(Some("((1 10 20) (1 2 20) (1 10 20) (1 2 3))"), "", None),
             cell(
                 None,
                 "",
-                Some("Error: Generic:  Optional args - arity mismatch: anonymous function")
+                Some("Exception: incorrect number of arguments to anonymous function")
             ),
             cell(Some("((1 1 ()) (1 5 (6 7)))"), "", None),
             cell(
@@ -434,13 +434,13 @@ fn definitions_and_values_follow_chez() {
             cell(
                 None,
                 "",
-                Some("Error: TypeMismatch: point expected a struct and an int, found: 5 and 1")
+                Some("Exception in point: 5 is not a point")
             ),
             cell(Some("((cell #&2) 2)"), "", None),
             cell(Some("(1 2 3 3)"), "", None),
             cell(None, "", None),
             cell(Some("(6 #<void> #t)"), "", None),
-            cell(None, "", Some("Error: Generic: invalid syntax")),
+            cell(None, "", Some("Exception: invalid syntax")),
         ]
     );
 }
@@ -487,15 +487,12 @@ fn define_kw_is_the_kernels_own() {
         (
             vec![
                 cell(Some("((0 1 2 ()) (0 5 6 (7 8)))"), "", None),
-                cell(None, "", Some("Error: Generic: g : Key not found: need:")),
+                cell(None, "", Some("Exception in g: keyword need: is required")),
             ],
             vec![cell(
                 None,
                 "",
-                Some(
-                    "Error: FreeIdentifier: Cannot reference an identifier before its \
-                     definition: define/kw"
-                )
+                Some("Exception: variable define/kw is not bound")
             )],
         )
     );
@@ -551,10 +548,7 @@ fn unimplemented_builtins_are_free_identifiers() {
         .filter_map(|line| line.split_whitespace().next())
         .map(|name| (name, run(&mut session, &activation, name)))
         .filter(|(name, cell)| {
-            cell.error
-                != Some(format!(
-                    "Error: FreeIdentifier: Cannot reference an identifier before its definition: {name}"
-                ))
+            cell.error != Some(format!("Exception: variable {name} is not bound"))
         })
         .collect();
     assert_eq!(bound, vec![]);
@@ -629,9 +623,9 @@ fn a_calls_arguments_are_evaluated_left_to_right() {
 /// process. What the same procedures are for still works.
 #[test]
 fn every_amplifier_refuses_an_oversized_request() {
-    const TOO_MANY: &str = "Error: Generic: the count is over 16777216";
-    const NEGATIVE: &str = "Error: Generic: the count is negative";
-    const TOO_BIG: &str = "Error: Generic: the number is over 16777216 bits";
+    const TOO_MANY: &str = "Exception: the count is over 16777216";
+    const NEGATIVE: &str = "Exception: the count is negative";
+    const TOO_BIG: &str = "Exception: the number is over 16777216 bits";
     // The refusal's opening words, or what the cell gave instead.
     let refusal = |cell: &ChezCell| -> String {
         match &cell.error {

@@ -269,7 +269,7 @@ impl ChezEngine {
                     .unwrap_or_else(|| {
                         "the code is nested too deep for the kernel to compile".to_string()
                     }),
-                Untranslatable::Read(error) => format!("Error: Parse: {error}"),
+                Untranslatable::Read(error) => translate::read_refusal(&error),
                 Untranslatable::Refused(error) => error,
             })
     }
@@ -560,17 +560,18 @@ impl KernelEngine for ChezEngine {
 /// `(%translate-source source)` for `eval-string` (`kernel.ss`): the source
 /// as the cell protocol takes it (its forms as Chez text, the names it
 /// defines, its macros, its references with the heads around each), or the
-/// kind and message of the error Steel's reader or compiler refuses it with.
+/// error Steel's reader or compiler refuses it with (`refused`: its text
+/// after `Exception: ` or `Exception in `, which `eval-string` raises).
 fn translate_source(arguments: &Arguments) -> Result<Reply, String> {
     let source = arguments.text(0)?;
-    let refused = |kind: &str, message: String| {
+    let refused = |text: String| {
         Ok(Reply::Data(
-            serde_json::json!({"kind": kind, "message": message}),
+            serde_json::json!({"refused": text}),
             Shape::Tool,
         ))
     };
     if let Some(refusal) = crate::kernel::scheme::limits::source_refusal(source) {
-        return refused("Generic", refusal);
+        return refused(refusal);
     }
     match super::translate::translate(source, Dialect::Cell) {
         Ok(translated) => Ok(Reply::Data(
@@ -586,17 +587,18 @@ fn translate_source(arguments: &Arguments) -> Result<Reply, String> {
             }),
             Shape::Tool,
         )),
-        Err(Untranslatable::Read(error)) => refused("Parse", error.to_string()),
+        Err(Untranslatable::Read(error)) => refused(format!("read: {error}")),
         Err(Untranslatable::Refused(error)) => {
-            // Rendered as `Error: <Kind>: <message>`.
-            let rendered = error.strip_prefix("Error: ").unwrap_or(&error);
-            let (kind, message) = rendered.split_once(": ").unwrap_or(("Generic", rendered));
-            refused(kind, message.to_string())
+            // Rendered as `Exception in <who>: <message>` or `Exception: <message>`.
+            let raised = error
+                .strip_prefix("Exception in ")
+                .or_else(|| error.strip_prefix("Exception: "))
+                .unwrap_or(&error);
+            refused(raised.to_string())
         }
-        Err(Untranslatable::TooDeep) => refused(
-            "Generic",
-            "the code is nested too deep for the kernel to compile".to_string(),
-        ),
+        Err(Untranslatable::TooDeep) => {
+            refused("the code is nested too deep for the kernel to compile".to_string())
+        }
     }
 }
 
@@ -635,7 +637,7 @@ pub(super) fn cell_environment_names() -> anyhow::Result<std::collections::BTree
 /// [`CLOSED_REFUSAL`].
 const CLOSED_GLOBALS: &str = include_str!("closed_globals.txt");
 
-/// The Generic error a closed builtin raises.
+/// The error a closed builtin raises.
 const CLOSED_REFUSAL: &str =
     "this Steel builtin is closed in a session's kernel: read and write files with \
      fs-read, fs-write and fs-edit, find them with fs-find and fs-grep, and run \
@@ -643,15 +645,15 @@ const CLOSED_REFUSAL: &str =
 
 /// The program that binds [`CLOSED_GLOBALS`] (`kernel.ss`).
 fn closed_builtins() -> String {
-    let mut program = String::from("(define (%closed-builtin . arguments) (%steel-raise 'Generic ");
+    let mut program = String::from("(define (%closed-builtin) (%raise-text ");
     write_string(CLOSED_REFUSAL, &mut program);
-    // The refusal prints as a native function no name was registered for.
-    program.push_str("))\n(%procedure-name! %closed-builtin \"#<function>\")\n");
+    program.push_str("))\n");
     let mut names = String::new();
     for name in CLOSED_GLOBALS.lines() {
+        // Each its own procedure, so it prints under its own name.
         program.push_str("(define ");
         translate::write_symbol(name, &mut program);
-        program.push_str(" %closed-builtin)\n");
+        program.push_str(" (lambda arguments (%closed-builtin)))\n");
         translate::write_symbol(name, &mut names);
         names.push(' ');
     }

@@ -53,7 +53,7 @@
   (%builtin got "open-input-string" (text)
     (%check-string "open-input-string" text)
     (let ([port (%chez-open-input-string text)])
-      (guard (refusal [(%steel-error? refusal) (hashtable-set! %refused-ports port refusal)])
+      (guard (refusal [(condition? refusal) (hashtable-set! %refused-ports port refusal)])
         (%guard-datum-text text 0))
       port)))
 
@@ -67,7 +67,7 @@
   (%builtin got "get-output-string" (port)
     (%check-port "get-output-string" port)
     (unless (hashtable-contains? %string-outputs port)
-      (%raise-type "get-output-string expects an output port created with open-output-string"))
+      (%raise-type 'get-output-string "~s is not a string output port" port))
     ;; Chez's extraction empties the port; Steel's leaves what it holds.
     (let ([text (%chez-get-output-string port)])
       (put-string port text)
@@ -92,8 +92,7 @@
     (%check-port "get-output-bytevector" port)
     (let ([extract (hashtable-ref %bytevector-outputs port #f)])
       (unless extract
-        (%raise-type
-          "get-output-bytevector expects an output port created with open-output-bytevector"))
+        (%raise-type 'get-output-bytevector "~s is not a bytevector output port" port))
       (let ([bytes (extract)])
         (put-bytevector port bytes)
         bytes))))
@@ -115,8 +114,7 @@
   (cond
     [(null? rest) (current-output-port)]
     [(%chez-port? (car rest)) (car rest)]
-    [else (%raise-type (string-append who ": Cannot convert steel value: " (%written (car rest))
-                                      " to steel port"))]))
+    [else (%not-a who (car rest) "port")]))
 
 (define (%output-of who rest)
   (if (pair? rest)
@@ -189,24 +187,19 @@
 (define (write-char c . port) (put-char (%output-of "write-char" port) c))
 (define (write-string text . port) (put-string (%output-of "write-string" port) text))
 (define (newline . port)
-  (put-char (%raw-port "#%raw-write-char" port) #\newline))
+  (put-char (%raw-port 'newline port) #\newline))
 
 ;; `display` and `write`: a value, to the cell's port or the one given.
-(define (%case-lambda-arity count)
-  (%raise-generic (string-append " Arity mismatch in case lambda: attempted to call function "
-                                 "with arg length:  " (%count count) " expecting length:  2")))
 
 (define display
   (case-lambda
     [(value) (put-string (current-output-port) (%print value 'display))]
-    [(value port) (put-string (%raw-port "#%raw-display" (list port)) (%print value 'display))]
-    [arguments (%case-lambda-arity (length arguments))]))
+    [(value port) (put-string (%raw-port 'display (list port)) (%print value 'display))]))
 
 (define write
   (case-lambda
     [(value) (put-string (current-output-port) (%print value 'write))]
-    [(value port) (put-string (%raw-port "#%raw-write" (list port)) (%print value 'write))]
-    [arguments (%case-lambda-arity (length arguments))]))
+    [(value port) (put-string (%raw-port 'write (list port)) (%print value 'write))]))
 
 (define simple-display (lambda (value) (display value)))
 
@@ -224,7 +217,7 @@
   (%builtin got who (port)
     (%check-port who port)
     (when (memq port %shared-ports)
-      (%raise-generic (string-append who ": the cell's own output port stays open")))
+      (%raise-type who "~s is the cell's own output port, which stays open" port))
     (chez port)))
 
 (define close-port (%closing "close-port" %chez-close-port))
@@ -255,12 +248,10 @@
 (define print
   (case-lambda
     [(value) (put-string (current-output-port) (%debug value))]
-    [(value port) (put-string (%raw-port "#%raw-write" (list port)) (%debug value))]
-    [arguments (%case-lambda-arity (length arguments))]))
+    [(value port) (put-string (%raw-port 'print (list port)) (%debug value))]))
 
 (define println
   (case-lambda
     [(value) (print value) (newline)]
-    [(value port) (print value port) (newline port)]
-    [arguments (%case-lambda-arity (length arguments))]))
+    [(value port) (print value port) (newline port)]))
 (define (simple-displayln value) (display value) (newline))

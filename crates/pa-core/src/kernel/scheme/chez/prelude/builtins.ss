@@ -10,10 +10,6 @@
 (define %chez-eqv? eqv?)
 (define %chez-char? char?)
 
-;; `eq?` and `eqv?` are Chez's, behind Steel's arity texts.
-(define eq? (%builtin got "eq?" (a b) (%chez-eq? a b)))
-(define eqv? (%builtin got "eqv?" (a b) (%chez-eqv? a b)))
-
 ;; Identity.
 (define bool? (%builtin got "bool?" (v) (boolean? v)))
 (define function? (%builtin got "function?" (v) (procedure? v)))
@@ -29,19 +25,14 @@
 ;; Options and results: Steel's transparent structs `Some`, `None`, `Ok` and `Err`.
 (define (%steel-struct name fields)
   (let* ([made (%define-struct name fields #f #t)]
-         [label (symbol->string name)]
          [constructor (car made)]
          [predicate (cadr made)])
-    (list (case-lambda
-            [arguments
-             (if (= (length arguments) (length fields))
-                 (apply constructor arguments)
-                 (%raise-arity (%arity-text 'found label (length fields) (length arguments))))])
-          (%builtin one (string-append label "?") (value) (predicate value))
-          (%chez-map (lambda (accessor)
-                       (case-lambda
-                         [(instance) (accessor instance)]
-                         [arguments (%raise-arity "struct-ref expected one argument")]))
+    (list (lambda arguments
+            (if (= (length arguments) (length fields))
+                (apply constructor arguments)
+                (%raise-type name "incorrect number of arguments ~s" (length arguments))))
+          (lambda (value) (predicate value))
+          (%chez-map (lambda (accessor) (lambda (instance) (accessor instance)))
                      (caddr made)))))
 
 (define %option-some (%steel-struct 'Some '(value)))
@@ -66,24 +57,17 @@
 
 (define empty-stream (%make-stream #f #f))
 
-(define (stream-cons . arguments)
-  (cond
-    [(not (= (length arguments) 2)) (%raise-arity "stream-cons requires 2 argments")]
-    [(not (procedure? (cadr arguments)))
-     (%raise-type "stream-cons takes a function in the second position")]
-    [else (%make-stream (car arguments) (cadr arguments))]))
+(define (stream-cons first rest)
+  (unless (procedure? rest) (%not-a 'stream-cons rest "procedure"))
+  (%make-stream first rest))
 
-(define (stream-empty? . arguments)
-  (cond
-    [(not (= (length arguments) 1)) (%raise-arity "stream-empty takes 1 argument")]
-    [(not (%stream? (car arguments))) (%raise-type "stream-empty? takes a stream")]
-    [else (eq? (car arguments) empty-stream)]))
+(define (stream-empty? s)
+  (unless (%stream? s) (%not-a 'stream-empty? s "stream"))
+  (eq? s empty-stream))
 
-(define (stream-car . arguments)
-  (cond
-    [(not (= (length arguments) 1)) (%raise-arity "stream-car takes 1 argument")]
-    [(not (%stream? (car arguments))) (%raise-type "stream-car takes a stream")]
-    [else (%stream-first (car arguments))]))
+(define (stream-car s)
+  (unless (%stream? s) (%not-a 'stream-car s "stream"))
+  (%stream-first s))
 
 (%printer-extend! %stream? (lambda (s mode recur) "#<stream>"))
 
@@ -111,18 +95,8 @@
 (define instant/now (%builtin got "instant/now" () (%make-instant (%now-nanoseconds))))
 (define system-time/now (%builtin got "system-time/now" () (%make-system-time (%now-nanoseconds))))
 
-;; A value of another of these native types is named by its type; any other value is not
-;; one of them at all.
 (define (%check-record who ok? value type)
-  (unless (ok? value)
-    (%raise-type
-      (string-append who ": Type Mismatch: Type of SteelVal: "
-                     (if (or (%instant? value) (%system-time? value) (%duration? value)
-                             (%naive-date? value))
-                         (string-append (%written value) ", did not match the given type: " type)
-                         (string-append (%debug value)
-                                        " did not match the given type, expecting opaque struct: "
-                                        type))))))
+  (unless (ok? value) (%not-a who value type)))
 
 (define instant/elapsed
   (%builtin got "instant/elapsed" (i)
@@ -206,18 +180,16 @@
 
 ;; `time/sleep-ms` (src/kernel/scheme/limits.rs `sleep`): a count of milliseconds, waited out
 ;; in the host until the cell is stopped.
-(define (time/sleep-ms . arguments)
-  (let ([ms (and (= (length arguments) 1) (car arguments))])
-    (unless (and ms (real? ms) (not (nan? ms)) (>= ms 0) (or (exact? ms) (inexact? ms))
-                 (or (%isize? ms) (inexact? ms)))
-      (%raise-type "time/sleep-ms takes a count of milliseconds"))
-    ;; The host answers "stopped" when the cell was stopped during the wait: the cell then
-    ;; spins until its engine slice ends it, as a stopped cell ends.
-    (when (string=? (%host-sleep (%chez-number->string
-                                   (if (exact? ms) ms (exact (floor (min ms 1e18))))))
-                    "stopped")
-      (let spin () (spin)))
-    %void))
+(define (time/sleep-ms ms)
+  (unless (and (real? ms) (not (nan? ms)) (>= ms 0) (or (%isize? ms) (inexact? ms)))
+    (%raise-type 'time/sleep-ms "~s is not a count of milliseconds" ms))
+  ;; The host answers "stopped" when the cell was stopped during the wait: the cell then
+  ;; spins until its engine slice ends it, as a stopped cell ends.
+  (when (string=? (%host-sleep (%chez-number->string
+                                 (if (exact? ms) ms (exact (floor (min ms 1e18))))))
+                  "stopped")
+    (let spin () (spin)))
+  %void)
 
 ;; The platform the kernel runs on is defined after this file, from Rust's constants (mod.rs
 ;; `with_hosts`): `current-os!`, `path-separator`, `target-arch!`, `platform-dll-prefix!` and
@@ -245,75 +217,35 @@
 (define value->string (%builtin got1 "value->string" (v) (%debug v)))
 
 (define %chez-box box)
-(define box (%builtin exactly "make_mutable_box" (value) (%chez-box value)))
-
-(define char? (%builtin got "char?" (value) (%chez-char? value)))
 
 (define %chez-exact? exact?)
 (define %chez-inexact? inexact?)
-;; Of a number only, as Chez's.
-(define (%exactness-of label chez)
-  (%builtin got label (x)
-    (if (number? x)
-        (chez x)
-        (%raise-type (string-append label " expects a number, found: " (%written x))))))
-(define exact? (%exactness-of "exact?" %chez-exact?))
-(define inexact? (%exactness-of "inexact?" %chez-inexact?))
-
-;; Applying what is not a procedure in tail position, as `force` and `call/cc` do.
-(define (%tail-call-error value)
-  (%steel-raise 'BadSyntax
-                (string-append "TailCall - Application not a procedure or function type\n"
-                               "                    not supported: " (%written value))))
 
 ;; A promise of Chez's `delay` is a procedure, as Steel's is a thunk.
-(define (force promise) (if (procedure? promise) (promise) (%tail-call-error promise)))
+(define (force promise)
+  (if (procedure? promise) (promise) (%not-a 'force promise "promise")))
 
 (define %chez-call/cc call/cc)
-(define (call/cc f) (if (procedure? f) (%chez-call/cc f) (%tail-call-error f)))
+(define call/cc %chez-call/cc)
 (define call-with-current-continuation call/cc)
-
-(define %chez-dynamic-wind dynamic-wind)
-(define (dynamic-wind before thunk after)
-  (for-each (lambda (f)
-              (unless (procedure? f)
-                (%steel-raise 'BadSyntax
-                              (string-append "Function application not a procedure or function "
-                                             "type not supported: " (%written f)))))
-            (list before thunk after))
-  (%chez-dynamic-wind before thunk after))
-
-(define (raise-error . arguments)
-  (if (and (pair? arguments) (%steel-error? (car arguments)))
-      (raise (car arguments))
-      (%raise-conversion
-        (string-append "Type Mismatch: Type of SteelVal: "
-                       (if (pair? arguments) (%debug (car arguments)) "")
-                       " did not match the given type, expecting opaque struct: "
-                       "steel::rerrs::SteelErr"))))
 
 (define error! error)
 
 (define exact-integer? (%builtin got "exact-integer?" (x) (and (integer? x) (exact? x))))
 
-(define struct->list
-  (%builtin got "struct->list" (s)
-    (if (%struct? s)
-        (%chez-map (lambda (v) (if (box? v) (unbox v) v)) (%chez-vector->list (%struct-values s)))
-        (%raise-type (string-append "struct->list: Cannot convert value to struct: "
-                                    (%written s))))))
+(define (struct->list s)
+  (unless (%struct? s) (%not-a 'struct->list s "struct"))
+  (%chez-map (lambda (v) (if (box? v) (unbox v) v)) (%chez-vector->list (%struct-values s))))
 
 ;; Steel's own lowering of keyword arguments, callable (lists.rs `plist-*`): the procedures
 ;; define.ss's lowered functions use, under Steel's names and argument checks.
-(define plist-get
-  (%builtin got "plist-get" (lst key)
-    (%check-list "plist-get" lst)
-    (let ([found (memq key lst)])
-      (cond
-        [(not found) (%raise-generic (string-append "Key not found: " (%written key)))]
-        [(null? (cdr found)) (%raise-generic (string-append "Missing value for key: "
-                                                            (%written key)))]
-        [else (cadr found)]))))
+(define (plist-get lst key)
+  (%check-list 'plist-get lst)
+  (let ([found (memq key lst)])
+    (cond
+      [(not found) (%raise-generic 'plist-get "key ~s not found" key)]
+      [(null? (cdr found)) (%raise-generic 'plist-get "key ~s has no value" key)]
+      [else (cadr found)])))
 
 (define plist-try-get
   (%builtin got "plist-try-get" (lst key default)
@@ -359,24 +291,16 @@
 ;; `assert!`: void for a true value. (Steel's panics its engine on a false one; here the cell
 ;; ends with an error.)
 (define (assert! value)
-  (if value %void (%raise-generic "Value given not true!")))
+  (if value %void (%raise-generic 'assert! "the value is #f")))
 
-;; `(call-with-exception-handler handler thunk)`: the thunk's value, or the handler's for the
-;; error it raised.
-(define call-with-exception-handler
-  (%builtin exactly "call-with-exception-handler" (handler thunk)
-    (guard (condition [#t (handler (%as-steel-error condition))])
-      (thunk))))
+;; `(call-with-exception-handler handler thunk)`: the thunk's value, or the handler's for what
+;; it raised.
+(define (call-with-exception-handler handler thunk)
+  (guard (condition [#t (handler condition)])
+    (thunk)))
 
 ;; The span arguments of Steel's span-carrying raises are where the error came from; a cell
 ;; has no spans, so they are ignored.
-(define (error-with-span . arguments)
-  (when (< (length arguments) 2)
-    (%raise-arity "error-with-span expects at least 2 arguments - the span and the error message"))
-  (apply error (cdr arguments)))
+(define (error-with-span span . arguments) (apply error arguments))
 
-(define (raise-error-with-span . arguments)
-  (when (< (length arguments) 2)
-    (%raise-arity
-      "raise-error-with-span expects at least 2 arguments - the error object and the span"))
-  (raise-error (car arguments)))
+(define (raise-error-with-span error span) (raise-error error))

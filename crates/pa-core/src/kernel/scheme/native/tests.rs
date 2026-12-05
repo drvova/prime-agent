@@ -86,10 +86,7 @@ async fn a_command_runs_in_the_session_cwd_and_a_failing_one_is_a_result() {
     assert_eq!(
         (settled(passed), settled(failed)),
         (
-            (
-                ExecuteStatus::Ok,
-                Some(format!("(0 \"{here}\" #f #f)"))
-            ),
+            (ExecuteStatus::Ok, Some(format!("(0 \"{here}\" #f #f)"))),
             (
                 ExecuteStatus::Ok,
                 Some("(3 \"partial\\nbroken\\n\" #f #f)".to_string())

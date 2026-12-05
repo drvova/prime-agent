@@ -107,7 +107,7 @@
     [(%equal-extension b) => (lambda (extension) (%steel-equal? a ((cadr extension) b)))]
     [else (%chez-equal? a b)]))
 
-(define equal? %steel-equal?)
+(define (equal? a b) (%steel-equal? a b))
 
 (define %hash-mask #x3FFFFFFF)
 
@@ -369,30 +369,18 @@
 ;; ---------------------------------------------------------------------------------------------
 ;; Steel's hash builtins.
 
-;; `(%define-builtin (name param ...) body ...)`: a builtin of fixed arity that a call with
-;; another count of arguments fails as Steel's native does (`hash-insert expected 3 arguments,
-;; got 2`), whatever the builtin prints as. json.ss uses it too.
-(define (%builtin-arity-error name expected arguments)
-  (%steel-raise 'ArityMismatch
-                (string-append (symbol->string name) " expected " (number->string expected)
-                               " arguments, got " (number->string (length arguments)))))
+;; `(%define-builtin (name param ...) body ...)`: a builtin of fixed arity; a call with another
+;; count of arguments fails with Chez's arity error. json.ss uses it too.
 
 (define-syntax %define-builtin
   (syntax-rules ()
-    [(_ (name param ...) body ...)
-     (define name
-       (case-lambda
-         [(param ...) body ...]
-         [arguments (%builtin-arity-error 'name (length '(param ...)) arguments)]))]))
+    [(_ (name param ...) body ...) (define (name param ...) body ...)]))
 
 (define (%not-a-hash who value)
-  (%steel-raise 'TypeMismatch
-                (string-append who ": Cannot convert steel value: " (%print value 'write)
-                               " to hashmap")))
+  (%raise-type who "~s is not a hash map" value))
 
 (define (%expects-a-hash who value)
-  (%steel-raise 'TypeMismatch (string-append who " expects a hash map, found: "
-                                             (%print value 'debug))))
+  (%not-a-hash who value))
 
 (define-syntax %with-hash
   (syntax-rules ()
@@ -404,47 +392,44 @@
     (cond
       [(null? arguments) table]
       [(null? (cdr arguments))
-       (%steel-raise 'ArityMismatch "hash map must have a value for every key!")]
+       (%raise-type 'hash "~s has no value after it" (car arguments))]
       [else (loop (cddr arguments) (%hash-set table (car arguments) (cadr arguments)))])))
 
 (%define-builtin (hash? value) (%hash? value))
 
 (%define-builtin (hash-ref table key)
-  (%with-hash "hash-ref" table
+  (%with-hash 'hash-ref table
     (let ([entry (%hash-lookup table key)])
       (if entry
           (%hentry-value entry)
-          (%steel-raise 'Generic
-                        (string-append "key not found in hash map: " (%print key 'write)
-                                       " - map: Gc(" (%hash-inline table) ")"))))))
+          (%raise-generic 'hash-ref "key ~s not found in ~a" key (%hash-inline table))))))
 
 (define hash-get hash-ref)
 
 (%define-builtin (hash-try-get table key)
-  (%with-hash "hash-try-get" table
+  (%with-hash 'hash-try-get table
     (let ([entry (%hash-lookup table key)])
       (if entry (%hentry-value entry) #f))))
 
 (%define-builtin (hash-contains? table key)
-  (%with-hash "hash-contains?" table (and (%hash-lookup table key) #t)))
+  (%with-hash 'hash-contains? table (and (%hash-lookup table key) #t)))
 
 (%define-builtin (hash-length table)
-  (%with-hash "hash-length" table (%hashmap-count table)))
+  (%with-hash 'hash-length table (%hashmap-count table)))
 
 (%define-builtin (hash-empty? table)
-  (%with-hash "hash-empty?" table (zero? (%hashmap-count table))))
+  (%with-hash 'hash-empty? table (zero? (%hashmap-count table))))
 
 (%define-builtin (hash-insert table key value)
-  (if (%hash? table) (%hash-set table key value) (%expects-a-hash "hash-insert" table)))
+  (if (%hash? table) (%hash-set table key value) (%expects-a-hash 'hash-insert table)))
 
 (%define-builtin (hash-remove table key)
-  (if (%hash? table) (%hash-delete table key) (%expects-a-hash "hash-remove" table)))
+  (if (%hash? table) (%hash-delete table key) (%expects-a-hash 'hash-remove table)))
 
 (%define-builtin (hash-clear table)
   (if (%hash? table)
       %empty-hash
-      (%steel-raise 'TypeMismatch (string-append "hash-clear expected a hashmap, found: "
-                                                 (%print table 'debug)))))
+      (%not-a-hash 'hash-clear table)))
 
 ;; The union keeps the left map's value for a key both hold.
 (%define-builtin (hash-union left right)
@@ -454,28 +439,26 @@
                        table
                        (%hash-set table (%hentry-key entry) (%hentry-value entry))))
                  left (%hash-entries right))
-      (%steel-raise 'TypeMismatch
-                    (string-append "hash-union expects two hash maps, found: "
-                                   (%print left 'debug) " and " (%print right 'debug)))))
+      (%not-a-hash 'hash-union (if (%hash? left) right left))))
 
 (%define-builtin (hash->list table)
-  (%with-hash "hash->list" table
+  (%with-hash 'hash->list table
     (map (lambda (entry) (cons (%hentry-key entry) (%hentry-value entry))) (%hash-entries table))))
 
 (%define-builtin (hash->vector table)
-  (%with-hash "hash->vector" table (list->vector (hash->list table))))
+  (%with-hash 'hash->vector table (list->vector (hash->list table))))
 
 (%define-builtin (hash-keys->list table)
-  (%with-hash "hash-keys->list" table (map %hentry-key (%hash-entries table))))
+  (%with-hash 'hash-keys->list table (map %hentry-key (%hash-entries table))))
 
 (%define-builtin (hash-keys->vector table)
-  (%with-hash "hash-keys->vector" table (list->vector (map %hentry-key (%hash-entries table)))))
+  (%with-hash 'hash-keys->vector table (list->vector (map %hentry-key (%hash-entries table)))))
 
 (%define-builtin (hash-values->list table)
-  (%with-hash "hash-values->list" table (map %hentry-value (%hash-entries table))))
+  (%with-hash 'hash-values->list table (map %hentry-value (%hash-entries table))))
 
 (%define-builtin (hash-values->vector table)
-  (%with-hash "hash-values->vector" table (list->vector (map %hentry-value (%hash-entries table)))))
+  (%with-hash 'hash-values->vector table (list->vector (map %hentry-value (%hash-entries table)))))
 
 ;; Not Steel's number (its SipHash of its own value layout): one that equal values share.
 (%define-builtin (hash-code value) (%key-hash value))
@@ -484,9 +467,7 @@
 ;; Sets.
 
 (define (%not-a-set who value)
-  (%steel-raise 'TypeMismatch
-                (string-append who ": Cannot convert steel value: " (%print value 'write)
-                               " to steel hashset")))
+  (%raise-type who "~s is not a hash set" value))
 
 (define-syntax %with-set
   (syntax-rules ()
@@ -503,60 +484,57 @@
 (%define-builtin (set? value) (%hashset? value))
 
 (%define-builtin (hashset-length set)
-  (%with-set "hashset-length" set (%hashmap-count (%hashset-map set))))
+  (%with-set 'hashset-length set (%hashmap-count (%hashset-map set))))
 
 (%define-builtin (hashset-contains? set key)
-  (%with-set "hashset-contains?" set (and (%hash-lookup (%hashset-map set) key) #t)))
+  (%with-set 'hashset-contains? set (and (%hash-lookup (%hashset-map set) key) #t)))
 
 (%define-builtin (hashset-insert set key)
   (if (%hashset? set)
       (%make-hashset (%hash-set (%hashset-map set) key #t))
-      (%steel-raise 'TypeMismatch "set insert takes a set")))
+      (%not-a-set 'hashset-insert set)))
 
 (%define-builtin (hashset->list set)
-  (%with-set "hashset->list" set (%set-keys set)))
+  (%with-set 'hashset->list set (%set-keys set)))
 
 (%define-builtin (hashset->immutable-vector set)
-  (%with-set "hashset->immutable-vector" set (list->vector (%set-keys set))))
+  (%with-set 'hashset->immutable-vector set (list->vector (%set-keys set))))
 
 (%define-builtin (hashset->vector set)
   (if (%hashset? set)
       (list->vector (%set-keys set))
-      (%steel-raise 'TypeMismatch "hashset->vector takes a hashset")))
+      (%not-a-set 'hashset->vector set)))
 
 (%define-builtin (hashset-clear set)
   (if (%hashset? set)
       (%make-hashset %empty-hash)
-      (%steel-raise 'TypeMismatch (string-append "hashset-clear takes a hashset, found: "
-                                                 (%print set 'write)))))
+      (%not-a-set 'hashset-clear set)))
 
 (define (%set-has? set key) (and (%hash-lookup (%hashset-map set) key) #t))
 
 (%define-builtin (hashset-subset? left right)
-  (%with-set "hashset-subset?" left
-    (%with-set "hashset-subset?" right
+  (%with-set 'hashset-subset? left
+    (%with-set 'hashset-subset? right
       (for-all (lambda (key) (%set-has? right key)) (%set-keys left)))))
 
 (%define-builtin (hashset-union left right)
-  (%with-set "hashset-union" left
-    (%with-set "hashset-union" right
+  (%with-set 'hashset-union left
+    (%with-set 'hashset-union right
       (%set-of (append (%set-keys left) (%set-keys right))))))
 
 (%define-builtin (hashset-intersection left right)
-  (%with-set "hashset-intersection" left
-    (%with-set "hashset-intersection" right
+  (%with-set 'hashset-intersection left
+    (%with-set 'hashset-intersection right
       (%set-of (filter (lambda (key) (%set-has? right key)) (%set-keys left))))))
 
 ;; Steel's `difference` is im's, which is the symmetric difference.
 (%define-builtin (hashset-difference left right)
-  (%with-set "hashset-difference" left
-    (%with-set "hashset-difference" right
+  (%with-set 'hashset-difference left
+    (%with-set 'hashset-difference right
       (%set-of (append (filter (lambda (key) (not (%set-has? right key))) (%set-keys left))
                        (filter (lambda (key) (not (%set-has? left key))) (%set-keys right)))))))
 
 (%define-builtin (list->hashset keys)
   (if (list? keys)
       (%set-of keys)
-      (%steel-raise 'TypeMismatch
-                    (string-append "list->hashset: Cannot convert steel value: "
-                                   (%print keys 'write) " to steel list"))))
+      (%raise-type 'list->hashset "~s is not a proper list" keys)))

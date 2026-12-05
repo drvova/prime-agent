@@ -22,8 +22,8 @@
 ;;
 ;; Shared and cyclic structure is not numbered (`#0=`): the printer stops at a depth bound
 ;; instead, printing `...` past 128 levels. `%print-brief` writes as Chez's condition text
-;; does (print-level 3, print-length 6): `...` for a list or vector nested deeper than three
-;; and for the items after a sixth.
+;; does (print-level 3, print-length 6): `(...)` for a list (`#(...)` a vector) nested deeper
+;; than three, and `...` for the items after a sixth.
 
 (define %printer-extensions '())
 
@@ -40,9 +40,9 @@
 (define (%print value mode)
   (%print-at value mode 1 %print-depth-limit #f))
 
-;; `value` written with Chez's print-level 3 and print-length 6.
-(define (%print-brief value)
-  (%print-at value 'write 1 3 6))
+;; `value` in `mode` with Chez's print-level 3 and print-length 6.
+(define (%print-brief value mode)
+  (%print-at value mode 1 3 6))
 
 ;; `value` at `depth` (1 at the top), with at most `levels` levels and, when `items` is a
 ;; number, that many items of a list or vector.
@@ -50,7 +50,8 @@
   (let ([recur (lambda (inner inner-mode)
                  (%print-at inner inner-mode (+ depth 1) levels items))])
     (cond
-      [(and (> depth levels) (or (pair? value) (vector? value))) "..."]
+      [(and (> depth levels) (pair? value)) "(...)"]
+      [(and (> depth levels) (vector? value)) "#(...)"]
       [(> depth %print-depth-limit) "..."]
       [else
        (let ([extension (find (lambda (entry) ((car entry) value)) %printer-extensions)])

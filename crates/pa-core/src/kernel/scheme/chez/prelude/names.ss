@@ -1,7 +1,7 @@
 ;; names.ss: the last file of the prelude. It names what Steel's engine binds for a cell, for
-;; the free-identifier check (core.ss), and how each of Steel's builtin procedures prints
-;; (print.ss), then records that for the procedures the prelude binds under those names:
-;; whatever a file before this one defined is covered.
+;; the free-identifier check (core.ss), and the name Steel gave each of its builtin procedures
+;; (`function-name`, builtins.ss), then records that for the procedures the prelude binds under
+;; those names: whatever a file before this one defined is covered.
 ;;
 ;; The data is Steel's own answer, taken from the engine a session ran when Steel was the
 ;; kernel's engine: the Chez keywords a Steel cell found unbound, and every name a Steel cell

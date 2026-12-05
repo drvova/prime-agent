@@ -252,7 +252,7 @@ impl ChezSession {
         let translated = match translate::translate(source, dialect) {
             Ok(translated) => translated,
             Err(Untranslatable::Read(error)) => {
-                return Ok(refused(format!("Error: Parse: {error}")))
+                return Ok(refused(translate::read_refusal(&error)))
             }
             Err(Untranslatable::Refused(error)) => return Ok(refused(error)),
             Err(Untranslatable::TooDeep) => return Err(Untranslatable::TooDeep),
