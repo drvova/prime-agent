@@ -555,6 +555,21 @@ async fn cancelling_a_background_cell_stops_it_and_frees_the_engine() {
     )
     .await;
     let id = long.backgrounded_cell.unwrap();
+    // Stopped once it is parked: its end needs no turn the cancelling cell holds.
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let status = run_to_its_end(kernel.as_ref(), &format!("(job-status \"{id}\")")).await;
+            if status
+                .result
+                .is_some_and(|state| state.contains("(parked . #t)"))
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
     let cancelled = run_to_its_end(kernel.as_ref(), &format!("(job-cancel \"{id}\")")).await;
     let after = run_to_its_end(kernel.as_ref(), "(+ 1 2)").await;
     assert_eq!(
