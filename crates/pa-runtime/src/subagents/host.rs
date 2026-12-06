@@ -134,6 +134,8 @@ impl RlmSubagentHost for SessionSubagents {
                     error: None,
                     started_at_ms: now_ms(),
                     replied_since_task: false,
+                    notice_withheld: request.settle_notice
+                        == pa_core::session_engine::rlm_host::SettleNotice::Withheld,
                 }),
                 published: std::sync::Mutex::new(None),
                 reopened: std::sync::atomic::AtomicBool::new(false),
@@ -651,6 +653,7 @@ impl Subagents {
                     error: None,
                     started_at_ms: now_ms(),
                     replied_since_task: false,
+                    notice_withheld: false,
                 }),
                 published: std::sync::Mutex::new(None),
                 reopened: std::sync::atomic::AtomicBool::new(true),

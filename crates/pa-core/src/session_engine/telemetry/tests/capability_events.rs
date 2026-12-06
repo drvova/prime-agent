@@ -303,6 +303,7 @@ fn drive(counters: &SessionCounters) {
     ] {
         counters.note_query(fact);
     }
+    counters.note_capability("rlm_task_list_child_count", 3);
     for fact in [
         EventRequestFact::SourceDefined {
             kind: EventSourceKind::Bus,
@@ -834,6 +835,7 @@ const EXPECTED: &[(&str, &str)] = &[
         "agent kernel call refusals",
         r#"{"call_refused_unknown_option_count":3,"call_refused_repeated_option_count":1,"call_refused_option_without_value_count":2,"call_refused_arity_count":4,"call_refused_tool_argument_count":2}"#,
     ),
+    ("agent rlm task lists", r#"{"rlm_task_list_child_count":3}"#),
     (
         "agent repl query",
         r#"{"query_count":2,"query_failed_count":1}"#,

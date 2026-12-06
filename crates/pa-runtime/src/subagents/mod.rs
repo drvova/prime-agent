@@ -1079,6 +1079,11 @@ struct ChildState {
     /// An agent message to the parent arrived since the task was admitted;
     /// the no-reply terminal notice is withheld once set.
     replied_since_task: bool,
+    /// The parent's cell collects this child's first settle itself (a
+    /// spawn from a task list, `SettleNotice::Withheld`): no notice is
+    /// delivered for it. Cleared by that settle, so a later task's settle
+    /// is told as any child's.
+    notice_withheld: bool,
 }
 
 /// How many tool calls the assistant messages on the session's active
@@ -1388,6 +1393,10 @@ async fn settle_child(child: &Arc<Child>, cut: Option<RunCut>, trust: Trust) {
                 )
             })
         };
+        // A child its parent's cell collects itself is told in that cell's
+        // table, not by a notice.
+        let withheld = std::mem::take(&mut state.notice_withheld);
+        let notice = notice.filter(|_| !withheld);
         // The notice queues on the parent's agent while this lock is held:
         // every reader of `settled` reads it under this same lock, so none
         // can observe the settled child before the parent's queue holds its

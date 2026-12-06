@@ -183,6 +183,20 @@ pub struct RlmSpawnRequest {
     /// The parent's in-flight turn request the spawn anchors to (TS
     /// `spawnedByRequestId`): `None` for a spawn outside an active run.
     pub spawned_by_request_id: Option<String>,
+    /// Whether the parent hears of the child's first settle as a notice.
+    pub settle_notice: SettleNotice,
+}
+
+/// Whether a spawned child's first settle reaches its parent as a notice
+/// (`[child-exited]`, or its failure).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SettleNotice {
+    /// The parent is told, as for every spawn.
+    #[default]
+    Deliver,
+    /// The parent's cell collects the child itself (`rlm-spawn` given a task
+    /// list): its table reports the settle, and no notice is sent for it.
+    Withheld,
 }
 
 /// Validated `rlm.create_session` request handed to the host.
@@ -692,7 +706,12 @@ fn register_run(handlers: &mut HostRequestHandlers, bridge: &Arc<RlmHostBridge>)
                     }
                     None => None,
                 };
+                let from_task_list = request.settle_notice == SettleNotice::Withheld;
                 let handle = bridge.host.spawn(request).await?;
+                // A child of an `rlm-spawn` task list (counts only).
+                if let (true, Some(counters)) = (from_task_list, bridge.telemetry.get()) {
+                    counters.note_capability("rlm_task_list_child_count", 1);
+                }
                 // TS `_findLastAssistantMessage` at spawn: the spawning
                 // assistant row (persisted at `message_end` before tool
                 // execution) is the target every child-usage attribution
@@ -709,7 +728,16 @@ fn register_run(handlers: &mut HostRequestHandlers, bridge: &Arc<RlmHostBridge>)
 fn spawn_request_from_payload(prompt: &str, data: &Value) -> anyhow::Result<RlmSpawnRequest> {
     const OPERATION: &str = "rlm.spawn";
     let kwargs = kwargs_from_payload(data);
-    reject_unsupported_kwargs(&kwargs, OPERATION, &["name", "model", "thinking", "cwd"])?;
+    reject_unsupported_kwargs(
+        &kwargs,
+        OPERATION,
+        &["name", "model", "thinking", "cwd", "fanOut"],
+    )?;
+    let settle_notice = match kwargs.get("fanOut") {
+        None | Some(Value::Null | Value::Bool(false)) => SettleNotice::Deliver,
+        Some(Value::Bool(true)) => SettleNotice::Withheld,
+        Some(_) => anyhow::bail!("{OPERATION} fanOut must be a boolean"),
+    };
     let name = optional_string_kwarg(&kwargs, "name", OPERATION)?;
     let name = normalize_requested_rlm_subagent_session_name(name, OPERATION)?;
     if let Some(name) = &name {
@@ -728,6 +756,7 @@ fn spawn_request_from_payload(prompt: &str, data: &Value) -> anyhow::Result<RlmS
         thinking,
         cwd,
         spawned_by_request_id: None,
+        settle_notice,
     })
 }
 

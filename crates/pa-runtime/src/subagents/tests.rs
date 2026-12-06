@@ -451,6 +451,7 @@ async fn a_spawn_at_the_depth_bound_is_refused() {
             thinking: None,
             cwd: None,
             spawned_by_request_id: None,
+            settle_notice: pa_core::session_engine::rlm_host::SettleNotice::Deliver,
         })
         .await
         .map(|handle| handle.rlm_child_id)
@@ -1031,4 +1032,53 @@ async fn a_reopened_family_builds_a_child_only_once_one_is_used() {
         )
     );
     second.close().await;
+}
+
+/// `rlm-spawn` given a task list starts one child per task and returns one
+/// table in task order once they settle: each child's answer, a refused
+/// spawn reported on its own row, and no settle notice for any of them.
+#[tokio::test]
+async fn a_task_list_spawns_its_children_and_returns_their_table_in_order() {
+    let mut bed = bed(json!({
+        "responses": [
+            eval_cell(
+                "(map (lambda (row) (list (cdr (assq 'name row)) (cdr (assq 'status row)) (cdr (assq 'answer row)))) \
+                   (rlm-spawn (list '((name . \"first\") (prompt . \"one\")) \
+                                    '((name . \"second\") (prompt . \"two\")) \
+                                    '((name . \"first\") (prompt . \"again\")))))",
+            ),
+            { "text": "TABLED" },
+        ],
+        "children": {
+            "first": [{ "text": "first answered" }],
+            "second": [{ "text": "second answered" }],
+        },
+    }))
+    .await;
+    bed.input("fan out").await;
+    let (stream, done) = bed.until_done().await;
+    let tables: Vec<Value> = stream
+        .iter()
+        .filter(|payload| payload["type"] == "tool_execution_end")
+        .map(|payload| payload["result"]["details"]["result"].clone())
+        .collect();
+    let notices = bed
+        .close()
+        .await
+        .into_iter()
+        .filter(|entry| {
+            entry["customType"] == "rlm_child_terminal_notice"
+                || entry["customType"] == "rlm_child_failure"
+        })
+        .count();
+    assert_eq!(
+        (done.outcome, tables, notices),
+        (
+            TaskState::Done,
+            vec![json!(
+                "((\"first\" \"done\" \"first answered\") (\"second\" \"done\" \"second answered\") (\"first\" \"refused\" #f))"
+            )],
+            0
+        )
+    );
 }

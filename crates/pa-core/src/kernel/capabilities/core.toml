@@ -9,3 +9,7 @@ properties = ["rlm_depth_raised_count", "rlm_depth_lowered_count", "rlm_depth_sc
 [[telemetry]]
 event = "agent rlm collect waits"
 properties = ["rlm_collect_waiting_on_you_count"]
+
+[[telemetry]]
+event = "agent rlm task lists"
+properties = ["rlm_task_list_child_count"]

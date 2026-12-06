@@ -26,7 +26,11 @@
 ;; once check: has run in every checkout (`%hypotheses-run`); better: #t
 ;; then checks each child's brief. The fan-out names each child and gives it
 ;; its checkout and the session's model, so it takes no name:, model:,
-;; thinking:, cwd: or root:; check: and timeout-ms: go with it only.
+;; thinking:, cwd: or root:; check: and timeout-ms: go with it only. Given a
+;; list of tasks instead of one prompt (each an alist with name and prompt,
+;; and optional model and thinking; 1 to 6 of them), it spawns them together
+;; and returns one table once all have settled or timeout-ms: (default
+;; 1800000) has passed: a row per task in order (`%rlm-spawn-tasks`).
 (define/kw (rlm-spawn prompt
                    name: [name #f]
                    model: [model #f]
@@ -38,6 +42,10 @@
                    check: [check #f]
                    timeout-ms: [timeout-ms #f])
   (cond
+    [(and (pair? prompt) (list? prompt))
+     (when (or name model thinking cwd check-brief root approaches check)
+       (error 'rlm-spawn "a task list names each task's child and model itself, so it takes only timeout-ms:"))
+     (%rlm-spawn-tasks prompt (or timeout-ms 1800000))]
     [(and approaches (or name model thinking cwd root))
      (error 'rlm-spawn "approaches: names each child and gives it its own worktree, so it takes no name:, model:, thinking:, cwd: or root:")]
     [approaches (%hypotheses-run prompt approaches check (or timeout-ms 1800000) check-brief)]
@@ -50,6 +58,77 @@
          [(not (string? name)) (error 'rlm-spawn "name: is required and must be a string")]
          ;; The wire type stays "rlm.run": hosts of every version answer it.
          [else (%host-call "rlm.run" (%hash 'prompt prompt 'kwargs kwargs))]))]))
+
+;; The most tasks one task list spawns.
+(define %spawn-tasks-max 6)
+
+;; One task of a task list, checked: (name prompt model thinking).
+(define (%spawn-task task)
+  (unless (and (list? task) (for-all pair? task))
+    (error 'rlm-spawn "each task is an alist with name and prompt, and optionally model and thinking" task))
+  (for-each
+    (lambda (entry)
+      (unless (memq (car entry) '(name prompt model thinking))
+        (error 'rlm-spawn (string-append "a task takes name, prompt, model and thinking, not "
+                                         (to-string (car entry))))))
+    task)
+  (let ([text (lambda (key required)
+                (let ([value (%field task key #f)])
+                  (cond
+                    [(string? value) value]
+                    [(and (not value) (not required)) #f]
+                    [else (error 'rlm-spawn (string-append "a task's " (symbol->string key)
+                                                           " must be a string"))])))])
+    (list (text 'name #t) (text 'prompt #t) (text 'model #f) (text 'thinking #f))))
+
+;; Spawn `tasks` together and return their table once every child has settled or
+;; `timeout-ms` has passed: per task, in order, {name, status, answer, error,
+;; rlm_child_id}, `status` "done", "error", "cancelled", "running" (still at the timeout), or
+;; "refused" (its spawn was refused: `error` says why). The parent's cell collects the
+;; children itself, so none of them sends it a settle notice.
+(define (%rlm-spawn-tasks tasks timeout-ms)
+  (unless (<= 1 (length tasks) %spawn-tasks-max)
+    (error 'rlm-spawn (string-append "a task list holds 1 to "
+                                     (number->string %spawn-tasks-max) " tasks")))
+  (let* ([tasks (map %spawn-task tasks)]
+         [spawned
+          (par-map
+            (lambda (task)
+              (%host-call "rlm.run"
+                          (%hash 'prompt (cadr task)
+                                 'kwargs (%options (%hash 'name (car task) 'fanOut #t)
+                                                   'model (caddr task)
+                                                   'thinking (cadddr task)))))
+            tasks
+            settle: #t)]
+         [ids (filter string?
+                      (map (lambda (outcome)
+                             (and (%field outcome 'ok)
+                                  (%field (%field outcome 'value) 'rlm_child_id)))
+                           spawned))]
+         [rows (if (null? ids)
+                   '()
+                   (%field (%host-call "rlm.collect"
+                                       (%hash 'targets ids
+                                              'timeout_ms (%integer "rlm-spawn" "timeout-ms:"
+                                                                    timeout-ms)))
+                           'results))])
+    (map (lambda (task outcome)
+           (if (%field outcome 'ok)
+               (let* ([id (%field (%field outcome 'value) 'rlm_child_id)]
+                      [row (find (lambda (row) (equal? (%field row 'rlm_child_id) id)) rows)])
+                 (list (cons 'name (car task))
+                       (cons 'status (if row (%field row 'status) "running"))
+                       (cons 'answer (and row (%field row 'answer_text #f)))
+                       (cons 'error (and row (%field row 'error #f)))
+                       (cons 'rlm_child_id id)))
+               (list (cons 'name (car task))
+                     (cons 'status "refused")
+                     (cons 'answer #f)
+                     (cons 'error (%field outcome 'error))
+                     (cons 'rlm_child_id #f))))
+         tasks
+         spawned)))
 
 ;; End the turn once this cell's batch settles. Raises where the host cannot.
 (define (end-turn)
