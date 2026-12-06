@@ -288,6 +288,9 @@ pub struct SchemeKernelOptions {
     pub host_concurrency: Option<u32>,
     /// Hears each fan-out a cell runs.
     pub on_concurrency: Option<ConcurrencyObserver>,
+    /// How the background commands of one cell are told to the session
+    /// (the `kernelMergedJobNotices` setting).
+    pub job_notices: crate::kernel::shared::JobNotices,
     /// The source lines a failed command a cell waited for gets on the
     /// cell's result. The default attaches none.
     pub error_context: crate::kernel::error_context::ErrorContext,
@@ -366,6 +369,7 @@ pub(crate) struct SessionEnvironment {
     /// [`SchemeKernelOptions::host_concurrency`], at least 1.
     pub(crate) host_concurrency: u32,
     pub(crate) on_concurrency: Option<ConcurrencyObserver>,
+    pub(crate) job_notices: crate::kernel::shared::JobNotices,
     pub(crate) agent_dir: Option<PathBuf>,
     pub(crate) error_context: crate::kernel::error_context::ErrorContext,
     pub(crate) background: session::BackgroundWork,
@@ -586,6 +590,7 @@ impl SchemeKernelProvisioner {
                 .unwrap_or(scheduler::DEFAULT_HOST_CONCURRENCY)
                 .max(1),
             on_concurrency: options.on_concurrency,
+            job_notices: options.job_notices,
             agent_dir: options.agent_dir,
             error_context: options.error_context,
             background: session::BackgroundWork::new(options.on_background_work_settled),

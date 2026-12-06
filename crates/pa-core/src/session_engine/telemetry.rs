@@ -972,6 +972,9 @@ impl SessionCounters {
                 self.note_capability("jobs_done_notice_count", 1);
                 self.note_capability("jobs_done_job_count", jobs);
             }
+            ConcurrencyFact::ScopedJobToldAlone => {
+                self.note_capability("scoped_job_own_notice_count", 1);
+            }
         }
     }
 

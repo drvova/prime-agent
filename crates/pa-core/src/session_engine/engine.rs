@@ -361,6 +361,10 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
     let cell_timeout_ms = settings.get_cell_timeout_ms();
     let cell_step_budget = settings.settings().kernel_cell_step_budget;
     let host_concurrency = settings.settings().kernel_host_concurrency;
+    let job_notices = match settings.settings().kernel_merged_job_notices {
+        Some(false) => crate::kernel::shared::JobNotices::PerJob,
+        Some(true) | None => crate::kernel::shared::JobNotices::Merged,
+    };
     let mask_secrets = settings.get_mask_secrets();
     // The prompt-cache policy (`cacheRetention`, `cacheWarming`).
     let (cache_retention, cache_warming) =
@@ -1157,6 +1161,7 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
             }) as crate::kernel::shared::StepBudgetObserver
         }),
         host_concurrency,
+        job_notices,
         // Each fan-out a cell ran (counts only: never code, a value, or a
         // duration).
         on_concurrency: config.telemetry.is_some().then(|| {

@@ -123,7 +123,8 @@ use crate::kernel::scheme::cell::{self, CellRecord};
 use crate::kernel::scheme::session::{BackgroundWork, LiveWork};
 use crate::kernel::scheme::SessionEnvironment;
 use crate::kernel::shared::{
-    HostRequestHandlers, HostRequestPayload, KernelCommandFailure, BASH_COMPLETED_REQUEST_TYPE,
+    HostRequestHandlers, HostRequestPayload, JobNotices, KernelCommandFailure,
+    BASH_COMPLETED_REQUEST_TYPE,
 };
 use crate::kernel::spill::SpillStore;
 use crate::platform::Signal;
@@ -253,6 +254,8 @@ pub(super) struct Session {
     killed: AbortSignal,
     /// The cells' scopes over the background commands they started.
     scopes: Mutex<scope::Scopes>,
+    /// Whether a scope's commands are told together or each on its own.
+    job_notices: JobNotices,
     /// Hears each `[jobs-done]` notice sent (adoption counts).
     on_concurrency: Option<crate::kernel::shared::ConcurrencyObserver>,
     /// A saved session's list of its running commands ([`job::RUNNING_FILE`]).
@@ -600,6 +603,7 @@ pub(super) fn open(
         runtime,
         cwd: environment.cwd.clone(),
         scopes: Mutex::new(scope::Scopes::default()),
+        job_notices: environment.job_notices,
         on_concurrency: environment.on_concurrency.clone(),
         host: BashHost {
             handlers,
@@ -731,8 +735,9 @@ async fn announce(session: Arc<Session>, job: Arc<Job>, _live: LiveWork) {
         }
     }
     // A command of a cell's scope is told with the scope's others, by the
-    // last of them to end.
-    if scope::scoped(&session, &job) {
+    // last of them to end, unless the session tells each on its own.
+    let scoped = scope::scoped(&session, &job);
+    if scoped && session.job_notices == JobNotices::Merged {
         if let scope::Settled::Announce(jobs) = scope::settle(&session, &job) {
             announce_scope(&session, jobs).await;
         }
@@ -745,6 +750,9 @@ async fn announce(session: Arc<Session>, job: Arc<Job>, _live: LiveWork) {
         }
         state.finished.clone()
     };
+    if let (true, Some(observer)) = (scoped, &session.on_concurrency) {
+        observer(crate::kernel::shared::ConcurrencyFact::ScopedJobToldAlone);
+    }
     tell(&session, &job, finished).await;
 }
 

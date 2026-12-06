@@ -21,3 +21,4 @@
 - New `rlm-query` kernel function: ask the session's model one stateless question over a piece of text from inside a cell (`(map rlm-query questions)` asks several at once); it is billed to the session and held to its spending limits.
 - `(job-cancel id)` on a background cell that is waiting on a web, MCP or model call stops it at once and reports it `interrupted`, instead of answering `running` and leaving the cell to end after the cancelling cell.
 - `rlm-spawn` now takes a list of tasks (`name`, `prompt`, optional `model`/`thinking`), starts them together and returns one table of their answers in order once they finish, without a notice per child.
+- New `kernelMergedJobNotices` setting: `false` brings back one `[bash-done]` notice per background command instead of one merged `[jobs-done]` notice for the commands a cell started.
