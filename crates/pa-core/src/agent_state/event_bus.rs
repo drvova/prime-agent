@@ -29,7 +29,8 @@ use anyhow::{anyhow, bail, ensure};
 use pa_log::{Log, Origin, Receipt, SourceKind, SourceRow, SourceSet, SubscriptionRow};
 use pa_types::event_log::TopicFilter;
 use pa_types::events::{
-    EventBusRequest, EventSourceKind, EventSourceRecord, EventSubscriptionRecord, WebhookRecord,
+    EventBusRequest, EventSourceKind, EventSourceRecord, EventSubscriptionRecord, EventWorker,
+    EventWorkerReach, WebhookRecord,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -45,6 +46,11 @@ const MAX_SCHEMA_BYTES: usize = 16 * 1024;
 const MAX_PAYLOAD_BYTES: usize = 8 * 1024;
 /// Longest subscription prompt and source description.
 const MAX_PROMPT_CHARS: usize = 4_000;
+/// Most hosts a web worker's `domains:` names.
+const MAX_WORKER_DOMAINS: usize = 32;
+/// Longest worker brief (a harness subagent spec's content, or the
+/// subscriber's own words).
+const MAX_WORKER_BRIEF_CHARS: usize = 16_000;
 /// Most sources one session owns, and most subscriptions one session holds.
 const MAX_SOURCES_PER_SESSION: usize = 32;
 const MAX_SUBSCRIPTIONS_PER_SESSION: usize = 64;
@@ -347,6 +353,10 @@ impl EventBusState {
                 prompt,
                 delivery_mode,
                 label,
+                worker,
+                notify,
+                reach,
+                domains,
             } => {
                 // A topic filter (any text holding `/`, which no source name does)
                 // subscribes to every event on the topics it matches.
@@ -375,7 +385,62 @@ impl EventBusState {
                     }
                 }
                 let prompt = prompt.trim().to_string();
-                ensure!(!prompt.is_empty(), "a subscription needs a prompt");
+                let domains_given = domains.len();
+                let reach_given = reach;
+                let worker = worker
+                    .map(|brief| {
+                        let brief = brief.trim().to_string();
+                        ensure!(!brief.is_empty(), "a worker needs a brief");
+                        ensure!(
+                            brief.chars().count() <= MAX_WORKER_BRIEF_CHARS,
+                            "a worker's brief is at most {MAX_WORKER_BRIEF_CHARS} characters"
+                        );
+                        let reach = reach.unwrap_or_default();
+                        ensure!(
+                            domains.is_empty() || reach == EventWorkerReach::Web,
+                            "domains: is for a worker with reach: 'web"
+                        );
+                        ensure!(
+                            domains.len() <= MAX_WORKER_DOMAINS,
+                            "a worker names at most {MAX_WORKER_DOMAINS} domains"
+                        );
+                        let domains = domains
+                            .into_iter()
+                            .map(|domain| {
+                                let domain = domain.trim().trim_matches('.').to_ascii_lowercase();
+                                ensure!(
+                                    !domain.is_empty()
+                                        && domain.len() <= 253
+                                        && domain.chars().all(|character| {
+                                            character.is_ascii_alphanumeric()
+                                                || matches!(character, '-' | '.')
+                                        }),
+                                    "{domain:?} is not a domain name"
+                                );
+                                Ok(domain)
+                            })
+                            .collect::<anyhow::Result<Vec<_>>>()?;
+                        Ok(EventWorker {
+                            brief,
+                            notify,
+                            reach,
+                            domains,
+                            dropped_count: 0,
+                        })
+                    })
+                    .transpose()?;
+                ensure!(
+                    worker.is_some() || (reach_given.is_none() && domains_given == 0),
+                    "reach: and domains: are for a subscription with a worker:"
+                );
+                ensure!(
+                    worker.is_some() || !notify,
+                    "notify: is for a subscription with a worker:"
+                );
+                ensure!(
+                    worker.is_some() || !prompt.is_empty(),
+                    "a subscription needs a prompt"
+                );
                 ensure!(
                     prompt.chars().count() <= MAX_PROMPT_CHARS,
                     "a subscription prompt is at most {MAX_PROMPT_CHARS} characters"
@@ -400,6 +465,7 @@ impl EventBusState {
                     cwd: requester.cwd.clone(),
                     created_at: now,
                     delivered_count: 0,
+                    worker,
                 };
                 self.subscriptions.push(record.clone());
                 serde_json::to_value(record)?
@@ -505,10 +571,16 @@ pub fn event_delivery_message(
         .label
         .as_deref()
         .map_or_default(|label| format!(" ({label})"));
+    // A worker subscription may give no prompt: its brief says what to do.
+    let prompt = if subscription.prompt.is_empty() {
+        String::new()
+    } else {
+        format!("\n\n{}", subscription.prompt)
+    };
     format!(
         "Event `{source}` {event_id}, published by {publisher}, for your subscription {}{label}.\
-         \n\n{}\n\nPayload:\n{payload}",
-        subscription.id, subscription.prompt
+         {prompt}\n\nPayload:\n{payload}",
+        subscription.id
     )
 }
 

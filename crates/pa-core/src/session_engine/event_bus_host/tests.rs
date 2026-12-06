@@ -98,6 +98,10 @@ async fn each_event_function_sends_its_typed_request() {
                     prompt: "check it".to_string(),
                     delivery_mode: EventDeliveryMode::Steer,
                     label: Some("prod".to_string()),
+                    worker: None,
+                    notify: false,
+                    reach: None,
+                    domains: Vec::new(),
                 },
                 EventBusRequest::Subscribe {
                     source: "deploy.finished".to_string(),
@@ -105,6 +109,10 @@ async fn each_event_function_sends_its_typed_request() {
                     prompt: "any".to_string(),
                     delivery_mode: EventDeliveryMode::FollowUp,
                     label: None,
+                    worker: None,
+                    notify: false,
+                    reach: None,
+                    domains: Vec::new(),
                 },
                 EventBusRequest::Unsubscribe {
                     subscription_id: "sub-1".to_string(),
@@ -128,4 +136,56 @@ async fn a_run_without_the_daemon_refuses_the_event_functions() {
         .err()
         .is_some_and(|error| error.contains("the event bus runs in the Prime Agent daemon"));
     assert!(refused, "{printed:?}");
+}
+
+/// `worker:`, `notify:`, `reach:` and `domains:` reach the bus on a subscription, with no prompt
+/// needed (a name no harness spec has is the brief itself), and the
+/// function refuses them anywhere else and an option it does not declare.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_worker_subscription_sends_its_brief_and_refuses_the_rest() {
+    let recording = Arc::new(Recording::default());
+    let mut handlers = HostRequestHandlers::new();
+    register_event_bus_host_handlers(&recording, &mut handlers);
+    let printed = run(
+        handlers,
+        &[
+            r#"(event-define "ci" kind: "subscription" worker: "Read the failing test." notify: #t reach: 'web domains: '("example.org"))"#,
+            r#"(event-define "ci" kind: "subscription" prompt: "check it" notify: #t)"#,
+            r#"(event-define "ci" worker: "Read it.")"#,
+            r#"(event-define "ci" kind: "subscription" workers: "Read it.")"#,
+        ],
+    )
+    .await;
+    let refused = |cell: &Result<String, String>, text: &str| {
+        cell.as_ref()
+            .err()
+            .is_some_and(|error| error.contains(text))
+    };
+    assert_eq!(
+        (
+            printed[0].is_ok(),
+            refused(&printed[1], "notify: is for a subscription with a worker:"),
+            refused(&printed[2], "are for a \"subscription\""),
+            refused(&printed[3], "workers:"),
+            recording.0.lock().unwrap().clone(),
+        ),
+        (
+            true,
+            true,
+            true,
+            true,
+            vec![EventBusRequest::Subscribe {
+                source: "ci".to_string(),
+                filter: Map::new(),
+                prompt: String::new(),
+                delivery_mode: EventDeliveryMode::FollowUp,
+                label: None,
+                worker: Some("Read the failing test.".to_string()),
+                notify: true,
+                reach: Some(pa_types::events::EventWorkerReach::Web),
+                domains: vec!["example.org".to_string()],
+            }],
+        ),
+        "{printed:?}"
+    );
 }

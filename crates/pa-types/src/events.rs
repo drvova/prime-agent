@@ -4,7 +4,8 @@
 //! An event source is a named service with a JSON schema for its payloads,
 //! owned by the session that defined it; only that session publishes it. A
 //! subscription names a source, an optional filter (payload keys whose values
-//! must be equal), and the prompt its session's turn starts from. Publishing
+//! must be equal), and the prompt its session's turn starts from (or, for a
+//! worker subscription, the read-only worker each event runs). Publishing
 //! validates the payload against the source's schema and delivers one turn to
 //! each matching subscription's session.
 
@@ -70,6 +71,19 @@ pub enum EventBusRequest {
         delivery_mode: EventDeliveryMode,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         label: Option<String>,
+        /// A worker subscription's brief: each event runs a read-only
+        /// subagent over it instead of a turn of the subscriber.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        worker: Option<String>,
+        /// A worker's answer also wakes the subscriber.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        notify: bool,
+        /// What a worker may reach; `None` is [`EventWorkerReach::Local`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reach: Option<EventWorkerReach>,
+        /// The hosts a web worker may read; empty, any.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        domains: Vec<String>,
     },
     /// Cancel one of the requester's subscriptions.
     Unsubscribe { subscription_id: String },
@@ -236,4 +250,41 @@ pub struct EventSubscriptionRecord {
     pub cwd: String,
     pub created_at: u64,
     pub delivered_count: u64,
+    /// A worker subscription's worker: each event runs it instead of a turn
+    /// of the session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker: Option<EventWorker>,
+}
+
+/// The read-only worker a subscription runs for each event.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EventWorker {
+    /// What it is told to do with each event: a harness subagent spec's
+    /// content, or the subscriber's own words.
+    pub brief: String,
+    /// Its answer also wakes the session (a failure always does).
+    #[serde(default)]
+    pub notify: bool,
+    /// What it may reach.
+    #[serde(default)]
+    pub reach: EventWorkerReach,
+    /// The hosts a web worker may read; empty, any.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub domains: Vec<String>,
+    /// Events dropped because the worker was busy and its queue full.
+    #[serde(default)]
+    pub dropped_count: u64,
+}
+
+/// What an event worker may reach: never both its session's data and a
+/// way out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EventWorkerReach {
+    /// Reads under the session's directory, its own context and todo list.
+    #[default]
+    Local,
+    /// Web searches, reads and crawls only: nothing of the session.
+    Web,
 }

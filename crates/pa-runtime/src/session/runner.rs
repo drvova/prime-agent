@@ -16,7 +16,8 @@ use crate::events::BusEvents;
 use crate::log_stores::LogTaskStore;
 use crate::routes::{Announced, TaskRequest, TaskSink};
 use crate::subagents::{
-    Subagents, INBOX_SUBSCRIPTION, NOTICE_SUBSCRIPTION, SUBSCRIPTION_PREFIX as SUBAGENT_PREFIX,
+    Subagents, WorkerAdmission, WorkerJob, INBOX_SUBSCRIPTION, NOTICE_SUBSCRIPTION,
+    SUBSCRIPTION_PREFIX as SUBAGENT_PREFIX,
 };
 use crate::subscriptions::MemorySessionTree;
 use crate::tasks::{LaneState, SteerOffer, Steered, TaskOutcome, TaskQueue, TaskRunner};
@@ -189,7 +190,10 @@ impl<B: SessionBuilder> TaskRunner for SessionRunner<B> {
 /// session took wakes it ([`Subagents::deliver_notice`]). A task's trust is
 /// the request's, and the event it runs for is the cause of what its turn
 /// publishes; an untrusted task's prompt is wrapped as
-/// `<untrusted-event source="<the event's source>">…</untrusted-event>`.
+/// `<untrusted-event source="<the event's source>">…</untrusted-event>`. A
+/// worker subscription's event queues no task: it runs the subscription's
+/// read-only worker ([`Subagents::run_event_worker`]), its message marked
+/// the same way when untrusted, and one its full lane drops is counted.
 /// A task queued for a session's input (`agent/<id>/input`) is announced on
 /// `agent/<id>/accepted` (an [`AgentAccepted`]: the task and how its lane
 /// admitted it), caused by the input, so the publish of the input carries it.
@@ -274,10 +278,30 @@ impl<B: SessionBuilder> TaskSink for RuntimeTaskSink<B> {
             // A kernel event subscription: the message its event delivers, or
             // nothing (the subscriber's own event, or a session this runtime
             // does not run).
-            let Some(message) = self.events.deliver(subscription, &request.event).await? else {
+            let Some(delivered) = self.events.deliver(subscription, &request.event).await? else {
                 return Ok(None);
             };
-            (message, request.priority, Vec::new())
+            // A worker subscription's event runs its read-only worker, not a
+            // task of the session.
+            if let Some(worker) = delivered.worker {
+                let message = match request.trust {
+                    Trust::Owner => delivered.message,
+                    Trust::Untrusted => marked_untrusted(&event.source, &delivered.message),
+                };
+                let admission = self.subagents.run_event_worker(WorkerJob {
+                    subscription: subscription.to_string(),
+                    session,
+                    worker,
+                    publisher: event.source.clone(),
+                    message,
+                    trust: request.trust,
+                });
+                if admission == WorkerAdmission::Dropped {
+                    self.events.count_worker_drop(subscription).await?;
+                }
+                return Ok(None);
+            }
+            (delivered.message, request.priority, Vec::new())
         } else if request.prompt.is_empty() {
             let input = serde_json::from_value::<AgentInput>(event.payload.clone())
                 .context("the event carries no input text")?;
@@ -297,16 +321,7 @@ impl<B: SessionBuilder> TaskSink for RuntimeTaskSink<B> {
             // An empty input carries no content: it wakes the session over
             // the rows already delivered to it.
             Trust::Untrusted if prompt.is_empty() => prompt,
-            Trust::Untrusted => {
-                let attribute = event
-                    .source
-                    .replace('&', "&amp;")
-                    .replace('"', "&quot;")
-                    .replace('<', "&lt;")
-                    .replace('>', "&gt;");
-                let body = prompt.replace("</untrusted-event", "&lt;/untrusted-event");
-                format!("<untrusted-event source=\"{attribute}\">{body}</untrusted-event>")
-            }
+            Trust::Untrusted => marked_untrusted(&event.source, &prompt),
         };
         let id = uuid::Uuid::now_v7().to_string();
         self.sessions.attach(
@@ -349,4 +364,17 @@ impl<B: SessionBuilder> TaskSink for RuntimeTaskSink<B> {
             payload: serde_json::to_value(accepted)?,
         }))
     }
+}
+
+/// `text` marked as outside content from `source`, as an untrusted task's
+/// prompt reaches the model: `<untrusted-event source="<source>">…</untrusted-event>`,
+/// which the text cannot close early.
+pub(crate) fn marked_untrusted(source: &str, text: &str) -> String {
+    let attribute = source
+        .replace('&', "&amp;")
+        .replace('"', "&quot;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    let body = text.replace("</untrusted-event", "&lt;/untrusted-event");
+    format!("<untrusted-event source=\"{attribute}\">{body}</untrusted-event>")
 }

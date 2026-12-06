@@ -26,3 +26,4 @@
 - `(job-list kind: "bash")` rows now say whether each command stops with the cell that started it (`scoped`).
 - `rlm-spawn` task lists take `worktree: #t` to start each child in a git worktree of its own, named after its task; each row of the table names its worktree.
 - `rlm-query` takes `model:` to ask another signed-in model (for example a cheaper one) instead of the session's own; it stays within `allowedModels` and the session's spending limits.
+- `event-define` subscriptions take `worker:` to run a read-only subagent per event instead of waking the session: `reach: 'local` (the default) reads project files, `reach: 'web` reads only the web (optionally limited by `domains:`). Its answer is recorded quietly, or wakes the session with `notify: #t`; a failure always wakes it. Runs only in the daemon.

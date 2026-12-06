@@ -62,6 +62,7 @@ mod messages;
 mod notices;
 #[cfg(test)]
 mod tests;
+mod workers;
 
 pub(crate) use controls::{ChildStop, ChildStopped};
 pub(crate) use family::{DaemonFamily, RootSessionRequest, RootSessions};
@@ -70,6 +71,7 @@ pub(crate) use messages::{
     late_sent_agent_message_sink, FamilyMessages, FamilyObserve, MessageSender,
 };
 pub(crate) use notices::kernel_notice_sink;
+pub(crate) use workers::{WorkerAdmission, WorkerJob};
 
 /// What names a child's `agent/<child>/done` subscription: this, then the
 /// child's session id.
@@ -119,6 +121,8 @@ pub(crate) struct Subagents {
     /// The runtime daemon's family features: its spawn ledger, and with it
     /// `agent_message.wait` and `agent_observe.*`; unset in a headless run.
     daemon: OnceLock<DaemonFamily>,
+    /// The worker subscriptions' lanes.
+    workers: workers::WorkerLanes,
 }
 
 /// What the runtime gives the subagents once its bus is up.
@@ -138,6 +142,7 @@ impl Subagents {
             attached: OnceLock::new(),
             answers: Mutex::new(HashMap::new()),
             daemon: OnceLock::new(),
+            workers: workers::WorkerLanes::default(),
         }
     }
 

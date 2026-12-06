@@ -45,7 +45,7 @@ pub(crate) use faults::{reap_orphans, Rebuild, SessionFaults, Supervision};
 use host::SessionHost;
 pub(crate) use host::{LiveEngine, Opening};
 pub(crate) use interaction::SessionInteraction;
-pub(crate) use runner::{RuntimeTaskSink, SessionRunner, SCHEDULE_PREFIX};
+pub(crate) use runner::{marked_untrusted, RuntimeTaskSink, SessionRunner, SCHEDULE_PREFIX};
 pub(crate) use stream::{QueueLane, RowAt, SessionStream};
 
 /// A session to open.

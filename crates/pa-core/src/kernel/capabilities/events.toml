@@ -11,3 +11,14 @@ properties = [
   "event_unsubscribe_count",
   "event_request_failed_count",
 ]
+
+[[telemetry]]
+event = "agent event workers"
+properties = [
+  "event_worker_local_run_count",
+  "event_worker_web_run_count",
+  "event_worker_failed_count",
+  "event_worker_refused_count",
+  "event_worker_dropped_count",
+  "event_worker_cost_refused_count",
+]
