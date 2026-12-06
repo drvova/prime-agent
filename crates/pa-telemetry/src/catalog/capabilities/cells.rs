@@ -131,5 +131,6 @@ pub(in crate::catalog) const AGENT_KERNEL_CONCURRENCY: EventRule = EventRule {
         ("cell_parked_count", required(count())),
         ("jobs_done_notice_count", required(count())),
         ("jobs_done_job_count", required(count())),
+        ("scoped_job_own_notice_count", required(count())),
     ],
 };

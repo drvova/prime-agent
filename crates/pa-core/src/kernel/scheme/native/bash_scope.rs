@@ -15,6 +15,9 @@
 //!   of a `[bash-done]` per command. A scope with one command left to
 //!   announce gets that command's own `[bash-done]`. Reading every command
 //!   of a sent `[jobs-done]` withdraws it (`bash.consumed` with `jobs`).
+//!   A session whose `kernelMergedJobNotices` setting is `false`
+//!   ([`crate::kernel::shared::JobNotices::PerJob`]) tells each of them on
+//!   its own as it ends instead; the scope still stops them with the cell.
 //!
 //! A detached command and a persistent shell outlive their cell, and each
 //! has its own `[bash-done]` as before.

@@ -77,6 +77,7 @@ const KNOWN_FIELDS: &[&str] = &[
     "pythonCellTimeoutMs",
     "kernelCellStepBudget",
     "kernelHostConcurrency",
+    "kernelMergedJobNotices",
     "cacheRetention",
     "cacheWarming",
     "loopGuard",

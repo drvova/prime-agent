@@ -106,6 +106,21 @@ pub enum ConcurrencyFact {
     /// One `[jobs-done]` notice told the session of `jobs` background
     /// commands one cell started, in place of a notice each.
     JobsDone { jobs: u64 },
+    /// A background command of a cell's scope got its own `[bash-done]`
+    /// notice because the session's job notices are [`JobNotices::PerJob`].
+    ScopedJobToldAlone,
+}
+
+/// How the session hears of the background commands one cell started
+/// (the `kernelMergedJobNotices` setting). Either way they stop with their
+/// cell.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum JobNotices {
+    /// One `[jobs-done]` notice once the last of them ended.
+    #[default]
+    Merged,
+    /// A `[bash-done]` notice for each as it ends.
+    PerJob,
 }
 
 /// Receives each [`ConcurrencyFact`] the kernel reports.

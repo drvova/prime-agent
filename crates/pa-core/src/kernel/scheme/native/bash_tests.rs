@@ -1633,6 +1633,69 @@ async fn a_cells_background_commands_are_announced_together(shell) {
 }
 
 on_each_shell! {
+/// With per-job notices (`kernelMergedJobNotices: false`), each background
+/// command of a cell is told on its own as it ends, not with its scope's
+/// others: two that end while a third still runs are announced before it.
+async fn per_job_notices_tell_a_cells_commands_one_by_one(shell) {
+    let dir = tempfile::tempdir().unwrap();
+    let gate = pipe_in(dir.path(), "gate");
+    let (handlers, mut received) = recording(&[("bash.completed", json!({}))]);
+    let (facts, heard) = std::sync::mpsc::channel();
+    let (_provisioner, kernel) = kernel_with(SchemeKernelOptions {
+        shell,
+        host_handlers: handlers,
+        cwd: dir.path().to_path_buf(),
+        job_notices: crate::kernel::shared::JobNotices::PerJob,
+        on_concurrency: Some(std::sync::Arc::new(move |fact| {
+            let _ = facts.send(fact);
+        })),
+        ..SchemeKernelOptions::default()
+    })
+    .await;
+    let pids = numbers(
+        &value(
+            kernel.as_ref(),
+            "(define one (bash \"read -r line < gate; echo one\" background: #t))
+             (define two (bash \"echo two\" background: #t))
+             (define three (bash \"echo three; exit 3\" background: #t))
+             (map (lambda (job) (cdr (assq 'pid job))) (list one two three))",
+        )
+        .await,
+    );
+    let mut before_gate = vec![next(&mut received).await, next(&mut received).await];
+    before_gate.sort_by_key(|(_, data)| data["pid"].as_u64());
+    write(&gate, "go\n").await;
+    let last = next(&mut received).await;
+    let told = |pid: u32, command: &str, exit_code: i32, output: &str| {
+        (
+            "bash.completed".to_string(),
+            json!({ "pid": pid, "command": command, "exitCode": exit_code, "output": output, "outputTruncated": false }),
+        )
+    };
+    let mut expected_before = vec![
+        told(pids[1], "echo two", 0, "two"),
+        told(pids[2], "echo three; exit 3", 3, "three"),
+    ];
+    expected_before.sort_by_key(|(_, data)| data["pid"].as_u64());
+    assert_eq!(
+        (
+            before_gate,
+            last,
+            heard
+                .try_iter()
+                .filter(|fact| *fact == crate::kernel::shared::ConcurrencyFact::ScopedJobToldAlone)
+                .count(),
+        ),
+        (
+            expected_before,
+            told(pids[0], "read -r line < gate; echo one", 0, "one"),
+            3,
+        )
+    );
+}
+}
+
+on_each_shell! {
 /// Stopping a cell kills the background commands it started, unannounced; a
 /// `detach: #t` command outlives it.
 async fn a_stopped_cell_takes_its_background_commands_and_leaves_a_detached_one(shell) {
