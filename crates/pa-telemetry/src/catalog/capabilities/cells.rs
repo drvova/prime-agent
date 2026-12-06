@@ -128,6 +128,7 @@ pub(in crate::catalog) const AGENT_KERNEL_CONCURRENCY: EventRule = EventRule {
         ("fan_out_overlapped_count", required(count())),
         ("fan_out_failed_count", required(count())),
         ("fan_out_automatic_count", required(count())),
+        ("fan_out_stopped_task_count", required(count())),
         ("cell_parked_count", required(count())),
         ("jobs_done_notice_count", required(count())),
         ("jobs_done_job_count", required(count())),

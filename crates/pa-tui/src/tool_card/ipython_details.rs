@@ -26,9 +26,63 @@ pub(crate) struct IpythonDetails {
     /// The cell's MCP calls that answered with plain text, in order (`mcpTexts`): rendered as
     /// Markdown under the cell.
     pub(crate) mcp_texts: Vec<McpText>,
+    /// The fan-outs the cell ran (`par-map`, `par`, a `map` the kernel overlapped), in order
+    /// (`fanOuts`): a row each, and a row per task when the card is expanded.
+    pub(crate) fan_outs: Vec<FanOut>,
     /// The newest output of the command a running cell is waiting for
     /// (`runningCommand.output`), empty while it has printed nothing.
     pub(crate) running_command: Option<String>,
+}
+
+/// One fan-out a cell ran: what ran it (`par-map`, `par`, `map`), how many tasks it had, and
+/// the first of them (the kernel keeps 64) in order.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+pub(crate) struct FanOut {
+    pub(crate) kind: String,
+    pub(crate) count: u64,
+    pub(crate) tasks: Vec<FanOutTask>,
+}
+
+/// One task of a fan-out: `ok`, `error`, or `stopped` (a failure before it stopped it), and
+/// its time.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct FanOutTask {
+    pub(crate) status: String,
+    pub(crate) duration_ms: u64,
+}
+
+/// A fan-out's card row: `3 tasks · 2 ok, 1 error · longest 1.2s` (the statuses that
+/// occurred, in the order ok, error, stopped; the longest only once a task took time).
+pub(crate) fn fan_out_summary(fan_out: &FanOut) -> String {
+    let tasks = format!(
+        "{} task{}",
+        fan_out.count,
+        if fan_out.count == 1 { "" } else { "s" }
+    );
+    let statuses: Vec<String> = ["ok", "error", "stopped"]
+        .iter()
+        .filter_map(|status| {
+            let count = fan_out
+                .tasks
+                .iter()
+                .filter(|task| task.status == *status)
+                .count();
+            (count > 0).then(|| format!("{count} {status}"))
+        })
+        .collect();
+    let longest = fan_out
+        .tasks
+        .iter()
+        .map(|task| task.duration_ms)
+        .max()
+        .filter(|longest| *longest > 0)
+        .map(|longest| format!(" \u{b7} longest {}", format_duration(longest as f64)));
+    format!(
+        "{tasks} \u{b7} {}{}",
+        statuses.join(", "),
+        longest.unwrap_or_default()
+    )
 }
 
 /// One MCP tool call that answered with plain text (not JSON).
@@ -264,6 +318,7 @@ impl IpythonDetails {
             todo_list: None,
             questions: Vec::new(),
             mcp_texts: Vec::new(),
+            fan_outs: Vec::new(),
             running_command: None,
         };
         let Some(record) = details.as_object() else {
@@ -329,6 +384,15 @@ impl IpythonDetails {
                     questions
                         .iter()
                         .filter_map(|question| serde_json::from_value(question.clone()).ok())
+                        .collect()
+                }),
+            fan_outs: record
+                .get("fanOuts")
+                .and_then(Value::as_array)
+                .map_or_default(|fan_outs| {
+                    fan_outs
+                        .iter()
+                        .filter_map(|fan_out| serde_json::from_value(fan_out.clone()).ok())
                         .collect()
                 }),
             mcp_texts: record

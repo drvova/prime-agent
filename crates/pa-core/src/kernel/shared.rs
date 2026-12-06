@@ -99,6 +99,8 @@ pub enum ConcurrencyFact {
         overlapped: u64,
         failed: bool,
         automatic: bool,
+        /// Tasks a failure before them stopped.
+        stopped: u64,
     },
     /// A cell in the background parked off the engine to wait on the host,
     /// letting the session's other cells run.

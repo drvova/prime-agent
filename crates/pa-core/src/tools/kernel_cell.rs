@@ -81,6 +81,10 @@ pub struct ExecuteResult {
     /// (`mcpTexts` on the tool-result details, which the card renders as Markdown; the model
     /// reads the call's value, never this).
     pub mcp_texts: Vec<serde_json::Value>,
+    /// The fan-outs the cell ran (`par-map`, `par`, a `map` the kernel
+    /// overlapped), `{kind, count, tasks: [{status, durationMs}]}` each, in
+    /// order (`fanOuts` on the tool-result details, a row each on the card).
+    pub fan_outs: Vec<serde_json::Value>,
     /// The todo list the cell's last `todo.set`/`todo.update` left (`todoList` on the
     /// tool-result details).
     pub todo_list: Option<serde_json::Value>,
@@ -456,6 +460,9 @@ files and commands are unchanged]"
     }
     if !r.mcp_texts.is_empty() {
         details["mcpTexts"] = json!(r.mcp_texts);
+    }
+    if !r.fan_outs.is_empty() {
+        details["fanOuts"] = json!(r.fan_outs);
     }
     if !r.file_reads.is_empty() {
         details["fileReads"] = json!(r.file_reads);

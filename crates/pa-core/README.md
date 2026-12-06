@@ -275,7 +275,10 @@ and the first task in order that fails withdraws the requests of those after it.
 `for-each` of a read-only host function the kernel binds (`web-search`, `web-read`, `web-crawl`,
 `output-read`, `rlm-query`) over two or more items runs as a fan-out on its own (`chez/prelude/lists.ss`
 `%overlapped?`); any other function, a `lambda` around one included, runs item by item. Each
-fan-out is counted into `agent kernel concurrency` (`fan_out_automatic_count` for the kernel's). Non-goals: running Scheme computation in parallel (one
+fan-out is counted into `agent kernel concurrency` (`fan_out_automatic_count` for the kernel's,
+`fan_out_stopped_task_count` for the tasks a failure stopped) and shown on the cell's result card
+(`fanOuts` on the tool-result details: its kind, its task count and each task's status, `ok`,
+`error` or `stopped`, and time; the card lists at most 16 fan-outs and 64 tasks of each). Non-goals: running Scheme computation in parallel (one
 engine per session; the tasks overlap only their waits), and overlapping the kernel's own
 natives (`bash`, `fs-*`), which run on the cell's thread.
 

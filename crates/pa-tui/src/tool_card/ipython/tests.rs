@@ -1128,3 +1128,58 @@ fn an_mcp_text_result_folds_to_its_header_and_opens_as_markdown() {
         )
     );
 }
+
+/// Each fan-out a cell ran is a row on its card, collapsed too: its tasks' statuses and the
+/// longest one's time; expanded, a row per task follows, and the tasks the kernel did not
+/// list are counted.
+#[test]
+fn fan_outs_render_a_row_each_and_their_tasks_when_expanded() {
+    let task = |status: &str, ms: u64| json!({ "status": status, "durationMs": ms });
+    let card = cell_card(
+        "(par-map web-read urls)",
+        json!({ "status": "ok", "durationMs": 40, "fanOuts": [
+            { "kind": "par-map", "count": 3, "tasks": [task("ok", 1200), task("error", 30), task("stopped", 0)] },
+            { "kind": "map", "count": 70, "tasks": [task("ok", 5)] },
+        ] }),
+        false,
+        false,
+    );
+    let rows = |detail: Detail| -> Vec<String> {
+        render(
+            &card,
+            0,
+            detail,
+            detail,
+            crate::tool_card::BlockLevels::at(detail),
+            &theme(),
+            100,
+            true,
+        )
+        .iter()
+        .map(text_of)
+        .filter(|row| {
+            row.starts_with(" \u{21c9}")
+                || row.starts_with("   #")
+                || row.starts_with("   \u{2026}")
+        })
+        .collect()
+    };
+    assert_eq!(
+        (rows(Detail::Overview), rows(Detail::All)),
+        (
+            vec![
+                " \u{21c9} par-map \u{b7} 3 tasks \u{b7} 1 ok, 1 error, 1 stopped \u{b7} longest 1.2s".to_string(),
+                " \u{21c9} map \u{b7} 70 tasks \u{b7} 1 ok \u{b7} longest 5ms".to_string(),
+            ],
+            vec![
+                " \u{21c9} par-map \u{b7} 3 tasks \u{b7} 1 ok, 1 error, 1 stopped \u{b7} longest 1.2s".to_string(),
+                "   #1 ok 1.2s".to_string(),
+                "   #2 error 30ms".to_string(),
+                "   #3 stopped 0ms".to_string(),
+                " \u{21c9} map \u{b7} 70 tasks \u{b7} 1 ok \u{b7} longest 5ms".to_string(),
+                "   #1 ok 5ms".to_string(),
+                "   \u{2026} 69 more".to_string(),
+            ],
+        )
+    );
+}

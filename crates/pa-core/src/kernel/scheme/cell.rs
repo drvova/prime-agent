@@ -145,6 +145,10 @@ pub(super) const CELL_API: &str = r##"
 /// model, as every result does.
 const MAX_MCP_TEXTS: usize = 8;
 
+/// The most fan-outs one result card lists; a cell that runs more in a loop
+/// shows its first ones.
+const MAX_FAN_OUTS: usize = 16;
+
 thread_local! {
     /// The cell this thread is running.
     static CURRENT: RefCell<Option<CellHandle>> = const { RefCell::new(None) };
@@ -188,6 +192,9 @@ pub(crate) enum CellRecord {
     /// One command the cell waited for that failed: its output is where the
     /// cell's error context looks for source locations.
     CommandFailure(KernelCommandFailure),
+    /// One fan-out (`par-map`, `par`, or a `map` the kernel overlapped):
+    /// `{kind, count, tasks: [{status, durationMs}]}` (`scheduler`).
+    FanOut(Value),
 }
 
 /// A running cell, shared by the kernel and the host functions it calls.
@@ -397,7 +404,8 @@ impl CellHandle {
                     | CellRecord::FileRead { .. }
                     | CellRecord::BashCommand { .. }
                     | CellRecord::BashWait { .. }
-                    | CellRecord::CommandFailure(_),
+                    | CellRecord::CommandFailure(_)
+                    | CellRecord::FanOut(_),
                     _,
                 ) => {}
             }
@@ -461,6 +469,8 @@ impl CellHandle {
             CellRecord::BashWait { completed: true } => shown.bash_waits.completed += 1,
             CellRecord::BashWait { completed: false } => shown.bash_waits.yielded += 1,
             CellRecord::CommandFailure(failure) => state.command_failures.push(failure),
+            CellRecord::FanOut(_) if shown.fan_outs.len() >= MAX_FAN_OUTS => {}
+            CellRecord::FanOut(fan_out) => shown.fan_outs.push(fan_out),
         }
     }
 

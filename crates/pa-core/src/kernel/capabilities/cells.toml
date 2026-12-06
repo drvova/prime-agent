@@ -47,6 +47,7 @@ properties = [
   "fan_out_overlapped_count",
   "fan_out_failed_count",
   "fan_out_automatic_count",
+  "fan_out_stopped_task_count",
   "cell_parked_count",
   "jobs_done_notice_count",
   "jobs_done_job_count",

@@ -43,6 +43,10 @@
     (mutable running %fan-running %fan-running-set!)
     ;; Each task's outcome, #f until it ends: (ok . value) or (error . condition).
     (immutable outcomes %fan-outcomes)
+    ;; When each task started and ended (`%now-nanoseconds`), #f before, for the cell's
+    ;; result card.
+    (immutable started %fan-started)
+    (immutable ended %fan-ended)
     ;; Each task's output and error ports, written out in task order.
     (immutable ports %fan-ports)
     (mutable written %fan-written %fan-written-set!)
@@ -114,6 +118,7 @@
 ;; their requests are withdrawn and they never run again.
 (define (%fan-ended! fan index outcome)
   (vector-set! (%fan-outcomes fan) index outcome)
+  (vector-set! (%fan-ended fan) index (%now-nanoseconds))
   (when (and (eq? (car outcome) 'error) (not (%fan-settle? fan)) (%fan-live? fan index))
     (%fan-failed-set! fan index)
     (let-values ([(stopped kept)
@@ -130,6 +135,7 @@
 ;; condition it raised kept as its outcome.
 (define (%fan-task fan index thunk)
   (lambda ()
+    (vector-set! (%fan-started fan) index (%now-nanoseconds))
     (let* ([ports (vector-ref (%fan-ports fan) index)]
            [outcome (guard (condition [#t (cons 'error condition)])
                       (parameterize ([current-output-port (car ports)]
@@ -163,15 +169,36 @@
          (loop)]
         [else (void)]))))
 
-;; Run `thunks` as the tasks of one fan-out (`automatic?` when the kernel chose it: a `map` of
-;; a read-only host function) and return their outcomes in order, each
+;; Each task of `fan` as the cell's result card shows it: #(status milliseconds), the status
+;; "ok", "error", or "stopped" for a task a failure before it stopped (its time until then)
+;; and one that never ran (no time).
+(define (%fan-card fan)
+  (let ([now (%now-nanoseconds)])
+    (let loop ([at (- (vector-length (%fan-outcomes fan)) 1)] [tasks '()])
+      (if (< at 0)
+          tasks
+          (let ([outcome (vector-ref (%fan-outcomes fan) at)]
+                [started (vector-ref (%fan-started fan) at)])
+            (loop (- at 1)
+                  (cons (vector (if outcome (symbol->string (car outcome)) "stopped")
+                                (if started
+                                    (div (- (or (vector-ref (%fan-ended fan) at) now) started)
+                                         1000000)
+                                    0))
+                        tasks)))))))
+
+;; Run `thunks` as the tasks of one fan-out named `kind` on the cell's result card ("par-map",
+;; "par", or "map" when the kernel chose it: a `map` of a read-only host function) and return
+;; their outcomes in order, each
 ;; (ok . value) or (error . condition). Without `settle?`, the first task in order that fails
 ;; stops every task after it, and its condition is raised once the tasks before it end.
 ;; Requests still in flight when the fan-out is left another way (a continuation that
 ;; escapes it) are withdrawn; a cell that parks keeps them (chez/kernel.ss `%cell-parking`).
-(define (%fan-run thunks settle? automatic?)
+(define (%fan-run thunks settle? kind)
   (let* ([count (length thunks)]
          [fan (%make-fan '() '() '() #f #f
+                         (make-vector count #f)
+                         (make-vector count #f)
                          (make-vector count #f)
                          (let ([ports (make-vector count #f)])
                            (do ([at 0 (+ at 1)]) ((= at count) ports)
@@ -196,7 +223,7 @@
             (%fan-parked-set! fan '())
             (%host-withdraw (map car parked))))))
     (%fan-write! fan output errors #f)
-    (%fan-out-note count (%fan-overlapped fan) (if (%fan-failed fan) 1 0) (if automatic? 1 0))
+    (%fan-out-note count (%fan-overlapped fan) (if (%fan-failed fan) 1 0) kind (%fan-card fan))
     (let ([failed (%fan-failed fan)])
       (when failed
         (raise (cdr (vector-ref (%fan-outcomes fan) failed)))))
@@ -219,7 +246,8 @@
     (error 'par-map "the function must be a procedure" function))
   (unless (list? items)
     (error 'par-map "the items must be a list" items))
-  (let ([outcomes (%fan-run (map (lambda (item) (lambda () (function item))) items) settle #f)])
+  (let ([outcomes (%fan-run (map (lambda (item) (lambda () (function item))) items) settle
+                            "par-map")])
     (map (if settle %fan-settled cdr) outcomes)))
 
 ;; Each of `thunks` (procedures of no arguments) called as the tasks of one fan-out, as
@@ -231,11 +259,11 @@
       (unless (procedure? thunk)
         (error 'par "each task must be a procedure of no arguments" thunk)))
     thunks)
-  (map cdr (%fan-run thunks #f #f)))
+  (map cdr (%fan-run thunks #f "par")))
 
 ;; A `map` or `for-each` of a read-only host function over two or more items
 ;; (chez/prelude/lists.ss `%overlapped?`, scheduler/read_only.scm): one fan-out, its first
 ;; failure in order raised as the plain loop raises it.
 (set! %overlap-map
   (lambda (function items)
-    (map cdr (%fan-run (map (lambda (item) (lambda () (function item))) items) #f #t))))
+    (map cdr (%fan-run (map (lambda (item) (lambda () (function item))) items) #f "map"))))
