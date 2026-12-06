@@ -79,4 +79,5 @@ pub const CAPABILITY_EVENTS_AFTER_SESSION_END: &[&EventRule] = &[
     &cells::AGENT_KERNEL_STEP_BUDGET,
     &cells::AGENT_KERNEL_CONCURRENCY,
     &decision::AGENT_REPL_QUERY,
+    &core::AGENT_RLM_TASK_LISTS,
 ];

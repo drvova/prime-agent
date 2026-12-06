@@ -48,7 +48,7 @@ A subagent is a persistent session one level deeper, up to a depth limit; the ro
 
 {{calls:subagents}}
 
-`rlm-spawn` returns a handle `{rlm_child_id, name, session_dir, model, queued_ms}` once the child boots; `name:` is required. Results never arrive as its return value: they arrive as agent messages, in files, or through `job-status` and `job-wait`.
+`rlm-spawn` returns a handle `{rlm_child_id, name, session_dir, model, queued_ms}` once the child boots; `name:` is required. Results never arrive as its return value: they arrive as agent messages, in files, or through `job-status` and `job-wait`. Given a list of tasks instead (`(rlm-spawn (list '((name . "a") (prompt . "...")) ...))`), it starts them all at once and returns one table of their answers in task order once they settle.
 
 a2a communication:
 
