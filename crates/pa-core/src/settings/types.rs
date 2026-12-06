@@ -22,13 +22,6 @@ pub enum TurnEndNotification {
     Notification,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum UpdateChannel {
-    Stable,
-    Nightly,
-}
-
 /// Thinking levels in wire form ("off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max").
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -490,7 +483,6 @@ pub struct Settings {
     pub default_provider: Option<String>,
     pub default_model: Option<String>,
     pub subagent_default_model: Option<String>,
-    pub update_channel: Option<UpdateChannel>,
     pub recent_models: Option<Vec<String>>,
     /// The `/model` picker's favorites (`provider/id` keys, in the order they were added).
     pub favorite_models: Option<Vec<String>>,

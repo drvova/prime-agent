@@ -1,4 +1,4 @@
-//! The release manifest fetch: the channel manifest at the download base URL,
+//! The release manifest fetch: `latest.json` at the download base URL,
 //! validated with the same rules so a malformed manifest can never stage a wrong binary.
 
 use std::fmt::Write as _;
@@ -9,7 +9,7 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 use super::install::{current_platform_alias, KNOWN_PLATFORMS};
-use super::version::{normalize_release_version, UpdateChannel};
+use super::version::normalize_release_version;
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct ReleaseArtifact {
@@ -57,7 +57,7 @@ pub fn update_user_agent(version: &str) -> String {
     )
 }
 
-/// Fetch and validate the channel's latest release.
+/// Fetch and validate the latest release (`latest.json` at the download base).
 /// `PI_SKIP_VERSION_CHECK`/`PI_OFFLINE` short-circuit to `None`; a missing or
 /// malformed manifest is `None`, never an error - `Planning` decides skip.
 ///
@@ -70,7 +70,6 @@ pub fn update_user_agent(version: &str) -> String {
 /// Panics if the HTTP client cannot be built.
 pub async fn latest_release(
     current_version: &str,
-    channel: Option<UpdateChannel>,
     base_url: &str,
     timeout: Duration,
 ) -> Result<Option<LatestRelease>> {
@@ -79,9 +78,7 @@ pub async fn latest_release(
     {
         return Ok(None);
     }
-    let manifest_path =
-        super::version::resolve_update_channel(current_version, channel).manifest_path();
-    let url = format!("{}/{manifest_path}", base_url.trim_end_matches('/'));
+    let url = format!("{}/latest.json", base_url.trim_end_matches('/'));
     let response = pa_ai::utils::tls::http_client_builder()
         .build()
         .expect("release client")
@@ -301,22 +298,17 @@ mod tests {
         })
         .to_string();
         let (base_url, head_rx) = fake_release_endpoint("200 OK", manifest).await;
-        let release = latest_release(
-            "1.2.2",
-            Some(UpdateChannel::Stable),
-            &base_url,
-            std::time::Duration::from_secs(5),
-        )
-        .await
-        .expect("the endpoint answered")
-        .expect("the manifest parses");
+        let release = latest_release("1.2.2", &base_url, std::time::Duration::from_secs(5))
+            .await
+            .expect("the endpoint answered")
+            .expect("the manifest parses");
         assert_eq!(release.version, "1.2.3");
         assert_eq!(release.artifacts.len(), 1);
         assert_eq!(release.artifacts[0].platform, "linux-x64");
         let head = head_rx.await.expect("the head was captured").to_lowercase();
         assert!(
             head.starts_with("get /latest.json http/1.1"),
-            "the fetch hits the stable manifest path: {head}"
+            "the fetch hits the release manifest path: {head}"
         );
         assert!(
             head.contains(&format!("user-agent: {}", update_user_agent("1.2.2"))),
@@ -327,7 +319,7 @@ mod tests {
     #[tokio::test]
     async fn an_endpoint_error_is_no_release_never_a_planning_failure() {
         let (base_url, _) = fake_release_endpoint("500 Internal Server Error", String::new()).await;
-        let release = latest_release("1.2.2", None, &base_url, std::time::Duration::from_secs(5))
+        let release = latest_release("1.2.2", &base_url, std::time::Duration::from_secs(5))
             .await
             .expect("the fetch resolves");
         assert!(release.is_none(), "a failed endpoint is nothing to install");

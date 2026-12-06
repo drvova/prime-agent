@@ -21,12 +21,9 @@ FALLBACK_VERSION = "0.9.8"
 FALLBACK_SHA256 = "d7b72785119efc28bfbca8ec4a7f47a1fcdcf47fcd8cebdb60bffaa79e3e1274"
 
 
-def assemble(repo_root: Path, out_dir: Path, version: str, channel: str,
-             fallback_tarball: Path) -> dict:
+def assemble(repo_root: Path, out_dir: Path, version: str, fallback_tarball: Path) -> dict:
     if not re.fullmatch(r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?", version):
         raise ValueError(f"Invalid release version: {version}")
-    if channel not in ("stable", "beta"):
-        raise ValueError(f"Invalid release channel: {channel}")
     fallback_bytes = fallback_tarball.read_bytes()
     if hashlib.sha256(fallback_bytes).hexdigest() != FALLBACK_SHA256:
         raise ValueError("TypeScript fallback does not match the pinned published v0.9.8 archive")
@@ -39,7 +36,6 @@ def assemble(repo_root: Path, out_dir: Path, version: str, channel: str,
         "description": "Prime Agent Rust migration launcher",
         "bin": {"prime-agent": "dist/bundle/cli.js"},
         "engines": {"node": ">=18"}, "os": ["darwin", "linux"],
-        "primeAgentReleaseChannel": channel,
         "primeAgentRustBridge": True,
         "primeAgentTypeScriptFallback": {"directory": "legacy/prime-agent",
                                         "version": FALLBACK_VERSION, "sha256": FALLBACK_SHA256},
@@ -98,9 +94,7 @@ if __name__ == "__main__":
     parser.add_argument("--repo-root", type=Path, required=True)
     parser.add_argument("--out-dir", type=Path, required=True)
     parser.add_argument("--version", required=True)
-    parser.add_argument("--channel", choices=("stable", "beta"), default="stable")
     parser.add_argument("--fallback-tarball", type=Path, required=True,
                         help="checksum-pinned published TypeScript v0.9.8 npm archive")
     args = parser.parse_args()
-    print(json.dumps(assemble(args.repo_root, args.out_dir, args.version, args.channel,
-                              args.fallback_tarball)))
+    print(json.dumps(assemble(args.repo_root, args.out_dir, args.version, args.fallback_tarball)))

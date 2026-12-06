@@ -1,10 +1,3 @@
-#![cfg_attr(
-    unix,
-    expect(
-        clippy::too_many_lines,
-        reason = "`the_channel_manifest_carries_the_windows_row_on_both_channels` checks both in one pass"
-    )
-)]
 // Unix only: these run the release workflows' shell steps, which run on Linux runners,
 // through `bash`; on Windows that name is the WSL launcher, not a bash.
 #![cfg(unix)]
@@ -331,41 +324,6 @@ fn write_artifact_with(dir: &Path, target: &str, omitted_members: &[&str]) -> se
     row
 }
 
-/// One build-job artifact in `dir`, pinned to `version` (the consume route
-/// restamps the continuous artifacts to the beta tag's version, so a
-/// fixture tree must be able to carry any tag-shaped version).
-fn write_artifact_version(dir: &Path, target: &str, version: &str) -> serde_json::Value {
-    fs::create_dir_all(dir).expect("create the artifact directory");
-    // The archive name the channel contract requires: the PLATFORM ALIAS,
-    // never the target triple (the update reader drops a triple-named row).
-    let archive_name = format!("prime-agent-{version}-{}.tar.gz", platform_alias(target));
-    write_fixture_tarball(&dir.join(&archive_name), binary_name(target), version, &[]);
-    let sha256 = sha256_file(&dir.join(&archive_name));
-    fs::write(
-        dir.join("SHA256SUMS"),
-        format!("{sha256}  {archive_name}\n"),
-    )
-    .expect("write the checksum line");
-    let row = serde_json::json!({
-        "version": format!("v{version}"),
-        "platform": platform_alias(target),
-        "target": target,
-        "file": archive_name,
-        "sha256": sha256,
-        "executableSha256": "0".repeat(64),
-    });
-    fs::write(
-        dir.join("manifest.json"),
-        serde_json::to_string_pretty(&serde_json::json!({
-            "version": format!("v{version}"),
-            "binaries": [row],
-        }))
-        .expect("serialize the fixture manifest"),
-    )
-    .expect("write the fixture manifest");
-    row
-}
-
 /// The merged manifest the merge step must produce for `rows`, with the
 /// merge script's own ordering (binaries sorted by `file`).
 fn expected_merged_manifest(rows: &[serde_json::Value]) -> serde_json::Value {
@@ -487,14 +445,12 @@ fn windows_build_job_contract() {
             })),
         "the Windows build compiles the MSVC target (the split-debug step is linux-only)"
     );
-    // promote's needs list and route gate must include build-windows (it
-    // builds on both routes): the YAML schema of this test reads jobs'
-    // steps; needs/if are asserted through the raw text (the Workflow
-    // struct does not model them).
+    // promote's needs list must include build-windows: the YAML schema of
+    // this test reads jobs' steps; needs are asserted through the raw text
+    // (the Workflow struct does not model them).
     assert!(
-        text.contains("needs: [build-gnu, build-darwin, build-windows, reuse-continuous]")
-            && text.contains("needs.build-windows.result == 'success'"),
-        "promote must wait for the Windows build on both routes"
+        text.contains("needs: [build-gnu, build-darwin, build-windows]"),
+        "promote must wait for the Windows build"
     );
     let promote = workflow
         .jobs
@@ -505,10 +461,7 @@ fn windows_build_job_contract() {
     let emit = promote
         .steps
         .iter()
-        .find(|step| {
-            step.name.as_deref()
-                == Some("Emit the channel manifest (latest.json stable / beta.json nightly)")
-        })
+        .find(|step| step.name.as_deref() == Some("Emit the channel manifest (latest.json)"))
         .expect("the channel-manifest emission step exists")
         .run
         .as_deref()
@@ -530,8 +483,9 @@ fn windows_build_job_contract() {
         .as_deref()
         .expect("the publish runs a script");
     assert!(
-        publish.contains("render_installer_ps1") && publish.contains("install.ps1"),
-        "the publish must render + serve the PowerShell installer pair"
+        publish.contains("\"verification-source/install.ps1\" > /tmp/install.ps1")
+            && publish.contains(r#"aws s3 cp /tmp/install.ps1 "s3://${R2_BUCKET}/install.ps1""#),
+        "the publish must render + serve the PowerShell installer"
     );
 }
 
@@ -850,10 +804,9 @@ fn zero_artifacts_fail_loudly_instead_of_verifying_nothing() {
     );
 }
 
-/// Production installer updates require a stable release on both platforms;
-/// beta releases publish only the explicitly selected beta installer pair.
+/// Every release renders and publishes both production installers.
 #[test]
-fn production_installers_are_published_only_by_stable_releases() {
+fn every_release_publishes_both_installers() {
     let text = fs::read_to_string(repo_root().join(".github/workflows/release.yml"))
         .expect("read release.yml");
     let workflow: Workflow = serde_yaml::from_str(&text).expect("release.yml parses as YAML");
@@ -871,72 +824,32 @@ fn production_installers_are_published_only_by_stable_releases() {
         .run
         .as_deref()
         .expect("the publish runs a script");
-    // The route halves are delimited by their channel markers; each marker
-    // names its block exactly once in the publish script.
-    let beta_marker = "# THE BETA CHANNEL";
-    let stable_marker = "# THE STABLE CHANNEL";
-    let beta_start = publish
-        .find(beta_marker)
-        .expect("the publish names the beta channel block");
-    let stable_start = publish
-        .find(stable_marker)
-        .expect("the publish names the stable channel block");
-    let beta_block = &publish[beta_start..stable_start];
-    let stable_block = &publish[stable_start..];
     assert!(
-        beta_block.contains("render_installer beta")
-            && beta_block.contains("aws s3 cp /tmp/install-beta.ps1")
-            && beta_block.contains("aws s3 cp /tmp/install-beta.sh"),
-        "the beta route keeps its own installer pair"
-    );
-    assert!(
-        !beta_block.contains("aws s3 cp /tmp/install-stable.sh")
-            && !beta_block.contains("aws s3 cp /tmp/install-stable.ps1"),
-        "beta releases must preserve both production installers"
-    );
-    assert!(
-        stable_block
-            .contains(r#"aws s3 cp /tmp/install-stable.ps1 "s3://${R2_BUCKET}/install.ps1""#)
-            && stable_block
-                .contains(r#"aws s3 cp /tmp/install-stable.sh "s3://${R2_BUCKET}/install.sh""#),
-        "stable releases publish both production installers"
+        publish.contains(r#"aws s3 cp /tmp/install.ps1 "s3://${R2_BUCKET}/install.ps1""#)
+            && publish.contains(r#"aws s3 cp /tmp/install.sh "s3://${R2_BUCKET}/install.sh""#),
+        "a release publishes both production installers"
     );
 }
 
 /// The channel-manifest emission, executed against a real merged fixture
 /// tree (the python-in-workflow step): the win32-x64 row the build-windows
-/// job contributed rides `binaries_v2` on BOTH channels, while the v1
-/// `binaries` list keeps the TS-parity four (the platforms the TS
-/// installer served). The live stable channel stays TS-only until the
-/// first Rust stable cut re-publishes latest.json; this pins the
-/// emission's half of that contract — when that cut lands, the stable
-/// manifest carries the Windows row under `binaries_v2`.
+/// job contributed rides `binaries_v2`, while the v1 `binaries` list keeps
+/// the TS-parity four (the platforms the TS installer served).
 #[test]
-fn the_channel_manifest_carries_the_windows_row_on_both_channels() {
+fn the_channel_manifest_carries_the_windows_row() {
     let Some(_python3) = python3_binary((3, 12)) else {
         return;
     };
     let steps = promote_steps();
-    let emit = &steps[step_position(
-        &steps,
-        "Emit the channel manifest (latest.json stable / beta.json nightly)",
-    )];
+    let emit = &steps[step_position(&steps, "Emit the channel manifest (latest.json)")];
 
-    // The beta cut (the consume route's restamped shape: the artifacts
-    // carry the beta tag's version): beta.json carries the Windows row.
-    let beta_tag = "v0.9.9-beta.7";
+    let stable_tag = format!("v{VERSION}");
     let cwd = tempfile::tempdir().expect("scratch dir");
     let incoming = cwd.path().join("incoming");
     fs::create_dir_all(&incoming).expect("create incoming");
     let rows: Vec<serde_json::Value> = TARGETS
         .iter()
-        .map(|target| {
-            write_artifact_version(
-                &incoming.join(format!("artifacts-{target}")),
-                target,
-                beta_tag.trim_start_matches('v'),
-            )
-        })
+        .map(|target| write_artifact(&incoming.join(format!("artifacts-{target}")), target))
         .collect();
     let (.., merged) = run_promote_gates(cwd.path(), &steps);
     let mut expected: Vec<serde_json::Value> = rows.clone();
@@ -947,23 +860,29 @@ fn the_channel_manifest_carries_the_windows_row_on_both_channels() {
         "the merged manifest must carry all five targets' binaries"
     );
     let stdout = assert_success(
-        &run_step_with_env(cwd.path(), emit, &[("RELEASE_VERSION", beta_tag)]),
+        &run_step_with_env(
+            cwd.path(),
+            emit,
+            &[("RELEASE_VERSION", stable_tag.as_str())],
+        ),
         "emit the channel manifest",
     );
     assert!(
-        stdout.contains("channel manifest beta.json: v0.9.9-beta.7, 5 artifacts"),
+        stdout.contains(&format!(
+            "channel manifest latest.json: {stable_tag}, 5 artifacts"
+        )),
         "the emission must report all five artifacts\n{stdout}"
     );
     let document: serde_json::Value = serde_json::from_str(
-        &fs::read_to_string(cwd.path().join("release-out/beta.json"))
-            .expect("read the emitted beta.json"),
+        &fs::read_to_string(cwd.path().join("release-out/latest.json"))
+            .expect("read the emitted latest.json"),
     )
-    .expect("parse the emitted beta.json");
-    assert_eq!(document["version"], "v0.9.9-beta.7");
+    .expect("parse the emitted latest.json");
+    assert_eq!(document["version"], stable_tag.as_str());
     assert_eq!(document["package"], "prime-agent");
     assert_eq!(
         document["tarball"],
-        "releases/v0.9.9-beta.7/prime-agent-0.9.9-beta.7.tgz"
+        format!("releases/v{VERSION}/prime-agent-{VERSION}.tgz")
     );
     let v2 = document["binaries_v2"]
         .as_array()
@@ -972,9 +891,10 @@ fn the_channel_manifest_carries_the_windows_row_on_both_channels() {
     let win_row = v2
         .iter()
         .find(|row| row["platform"] == "win32-x64")
-        .expect("the beta manifest carries the win32-x64 row");
+        .expect("the manifest carries the win32-x64 row");
     assert_eq!(
-        win_row["file"], "prime-agent-0.9.9-beta.7-win32-x64.tar.gz",
+        win_row["file"],
+        format!("prime-agent-{VERSION}-win32-x64.tar.gz"),
         "the Windows row must use the channel naming contract"
     );
     let windows_row = rows
@@ -995,66 +915,6 @@ fn the_channel_manifest_carries_the_windows_row_on_both_channels() {
         v1.iter().all(|row| row["platform"] != "win32-x64"),
         "the v1 binaries list never carries the Windows row"
     );
-
-    // The stable cut (the build route's shape: the artifacts carry the
-    // stable tag's version): latest.json carries the Windows row too.
-    let stable_tag = format!("v{VERSION}");
-    let cwd = tempfile::tempdir().expect("scratch dir");
-    let incoming = cwd.path().join("incoming");
-    fs::create_dir_all(&incoming).expect("create incoming");
-    let rows: Vec<serde_json::Value> = TARGETS
-        .iter()
-        .map(|target| {
-            write_artifact_version(
-                &incoming.join(format!("artifacts-{target}")),
-                target,
-                VERSION,
-            )
-        })
-        .collect();
-    let (.., merged) = run_promote_gates(cwd.path(), &steps);
-    let mut expected: Vec<serde_json::Value> = rows;
-    expected.sort_by(|a, b| a["file"].as_str().cmp(&b["file"].as_str()));
-    assert_eq!(
-        merged["binaries"],
-        serde_json::json!(expected),
-        "the merged manifest must carry all five targets' binaries"
-    );
-    assert_success(
-        &run_step_with_env(
-            cwd.path(),
-            emit,
-            &[("RELEASE_VERSION", stable_tag.as_str())],
-        ),
-        "emit the channel manifest",
-    );
-    let document: serde_json::Value = serde_json::from_str(
-        &fs::read_to_string(cwd.path().join("release-out/latest.json"))
-            .expect("read the emitted latest.json"),
-    )
-    .expect("parse the emitted latest.json");
-    assert_eq!(document["version"], stable_tag.as_str());
-    assert_eq!(document["package"], "prime-agent");
-    assert_eq!(
-        document["tarball"],
-        format!("releases/v{VERSION}/prime-agent-{VERSION}.tgz")
-    );
-    assert!(
-        document["binaries_v2"]
-            .as_array()
-            .expect("binaries_v2 rows")
-            .iter()
-            .any(|row| row["platform"] == "win32-x64"),
-        "the stable manifest carries the win32-x64 row in binaries_v2"
-    );
-    assert!(
-        document["binaries"]
-            .as_array()
-            .expect("v1 binaries rows")
-            .iter()
-            .all(|row| row["platform"] != "win32-x64"),
-        "the v1 binaries list keeps the TS-parity platforms on stable too"
-    );
 }
 
 /// A tree that dropped the windows artifact (a skipped build-windows leg, a
@@ -1068,10 +928,7 @@ fn the_channel_manifest_refuses_a_release_missing_the_windows_row() {
         return;
     };
     let steps = promote_steps();
-    let emit = &steps[step_position(
-        &steps,
-        "Emit the channel manifest (latest.json stable / beta.json nightly)",
-    )];
+    let emit = &steps[step_position(&steps, "Emit the channel manifest (latest.json)")];
     let cwd = tempfile::tempdir().expect("scratch dir");
     let incoming = cwd.path().join("incoming");
     fs::create_dir_all(&incoming).expect("create incoming");

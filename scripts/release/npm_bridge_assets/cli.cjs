@@ -294,7 +294,6 @@ async function main() {
       const result = await run("sh", [path.join(packageRoot, "install-rust.sh")], {
         // Never remove the npm package while its updater/restart coordinator is running.
         env: { ...nativeEnvironment, PRIME_AGENT_VERSION: metadata.version,
-          PRIME_AGENT_RELEASE_CHANNEL: metadata.primeAgentReleaseChannel,
           PRIME_AGENT_RUST_PREFIX: prefix, PRIME_AGENT_PRESERVE_NPM_BRIDGE: "1",
           PRIME_AGENT_NPM_BRIDGE_ENTRYPOINT: path.join(packageRoot, "dist", "bundle", "cli.js"),
           PRIME_AGENT_USE_LEGACY_DAEMON_SOCKET: "1",

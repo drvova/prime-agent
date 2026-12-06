@@ -4,9 +4,8 @@
 #
 #   irm https://app.primeintellect.ai/prime-agent/install.ps1 | iex
 #
-# The release pipeline's publish step renders this file to <base>/install.ps1
-# (the stable channel) and <base>/install-beta.ps1 (the beta channel), the
-# build's download base + channel stamped in.
+# The release pipeline's publish step renders this file to <base>/install.ps1,
+# the build's download base stamped in.
 #
 # The Git Bash route is the same channel through install-rust.sh (the sh
 # one-liner `curl -fsSL .../install.sh | sh` under Git Bash/MSYS2/Cygwin);
@@ -14,17 +13,17 @@
 # layout — $PREFIX\share\prime-agent\ (the payload) and $PREFIX\bin\
 # (the launcher pair) — so either route can update the other's install.
 #
-# THE CHANNEL (install-rust.sh parity): the channel pointer (<base>/stable
-# or <base>/beta) gives the version, the channel manifest (<base>/latest.json
-# or <base>/beta.json) gives this platform's artifact row, and the versioned
+# THE CHANNEL (install-rust.sh parity): the channel pointer (<base>/stable)
+# gives the version, the channel manifest (<base>/latest.json) gives this
+# platform's artifact row, and the versioned
 # release prefix serves the tarball plus its SHA256SUMS; the checksum is
 # verified before anything is published. Every file this installer reads
 # comes from the download base. CI may fetch this script from a GitHub ref
 # to verify changes before they reach the production installer endpoint.
 #
-# CHANNEL SELECTION: the production installer uses stable. A missing
-# platform artifact is a release error, not permission to switch channels.
-# Beta remains available through an explicit channel selection.
+# ONE CHANNEL: the installer reads the stable channel; a missing platform
+# artifact is a release error. An earlier release's
+# PRIME_AGENT_RELEASE_CHANNEL is ignored.
 #
 # NO TYPESCRIPT TAKEOVER STEPS: the TypeScript product never shipped a
 # Windows build, so there is no TS daemon, native install, or npm package
@@ -34,7 +33,6 @@
 #
 # Configuration (environment, install-rust.sh's own knobs):
 #   PRIME_AGENT_DOWNLOAD_BASE_URL  the R2-backed download base
-#   PRIME_AGENT_RELEASE_CHANNEL    stable | beta
 #   PRIME_AGENT_VERSION            pin an exact version
 #   PRIME_AGENT_RUST_PREFIX        install prefix (default: $HOME\.local)
 #
@@ -56,12 +54,11 @@ try {
 $ErrorActionPreference = 'Stop'
 
 # The publish-rendered defaults: the release pipeline copies this file to
-# <base>/install.ps1 with $DownloadBaseUrlDefault set to the R2 public base
-# and $ReleaseChannelDefault set to the channel; the repo-file default is
+# <base>/install.ps1 with $DownloadBaseUrlDefault set to the R2 public base;
+# the repo-file default is
 # the same bucket-root base install-rust.sh carries, so the raw repo copy
 # installs out of the box too.
 $DownloadBaseUrlDefault = 'https://pub-728493de92a943e2a9b2d17b4719f318.r2.dev'
-$ReleaseChannelDefault = 'stable'
 # THE DISTRIBUTION KNOBS (install-rust.sh's RELEASE_ASSETS_URL_DEFAULT /
 # PREFIX_DEFAULT / VARIANT_NAME / COMMAND_NAME, rendered by
 # scripts/release/fork_release.py for a side-by-side distribution build; the
@@ -195,8 +192,7 @@ function Save-Release {
 
 # --- the knobs ----------------------------------------------------------------
 $baseUrl = if ($env:PRIME_AGENT_DOWNLOAD_BASE_URL) { $env:PRIME_AGENT_DOWNLOAD_BASE_URL } else { $DownloadBaseUrlDefault }
-$channelRequested = $env:PRIME_AGENT_RELEASE_CHANNEL
-$channel = if ($channelRequested) { $channelRequested } else { $ReleaseChannelDefault }
+$channel = 'stable'
 $versionPin = $env:PRIME_AGENT_VERSION
 $prefix = if ($env:PRIME_AGENT_RUST_PREFIX) { $env:PRIME_AGENT_RUST_PREFIX } elseif ($PrefixDefault) { Join-Path $HOME $PrefixDefault } else { Join-Path $HOME '.local' }
 if ($VariantName -notmatch '^[a-z0-9-]*$') { Fail "invalid VariantName: $VariantName" }
@@ -227,15 +223,14 @@ $releaseAssetsUrl = $releaseAssetsUrl.TrimEnd('/')
 if ($releaseAssetsUrl -notmatch '^https://' -and -not $allowHttp) {
     Fail "the release assets URL must be an https URL: $releaseAssetsUrl"
 }
-if (@('stable', 'beta') -notcontains $channel) { Fail "unknown release channel: $channel (stable or beta)" }
 # The prefix does not need to exist (a fresh Windows profile has no
 # $HOME\.local; the share/bin creation below makes it), but it must name
 # a directory path, not an existing FILE.
 if (Test-Path $prefix -PathType Leaf) { Fail "the install prefix names an existing file: $prefix" }
 
-# The channel files: the pointer (<base>/stable or <base>/beta) names the
-# version, the channel manifest (<base>/latest.json or <base>/beta.json)
-# the rows; the version resolution below reads the pair per channel.
+# The channel files: the pointer (<base>/stable) names the version, the
+# channel manifest (<base>/latest.json) the rows; the version resolution
+# below reads the pair.
 
 # The platform this script serves: the channel manifest's win32-x64 row
 # (the TS NATIVE_PLATFORMS spelling pa-core::update::install reads) — a
@@ -267,11 +262,10 @@ function ExpectedFileName($version, $platform) {
 # PAIR, retrying once on a version mismatch (the publish writes the
 # manifest first and the pointer second: a read between the two writes sees
 # the old pointer with the new manifest — a transient window, not a broken
-# channel — install-rust.sh's consistency retry). Both explicitly selected
-# channels use the same pair reader and retry discipline.
+# channel — install-rust.sh's consistency retry).
 function Read-ChannelPair($channelName) {
     $pairPointer = $channelName
-    $pairManifestName = if ($channelName -eq 'beta') { 'beta.json' } else { 'latest.json' }
+    $pairManifestName = 'latest.json'
     $attempt = 0
     # The same quiet discipline as the download block: these reads are web
     # cmdlets too (their progress records flash the console); pinned here,
@@ -336,7 +330,7 @@ if ($versionPin) {
     $manifest = $pair.Manifest
     $row = Find-PlatformRow $manifest $version
     if (-not $row) {
-        Fail "no artifact row for platform $platform in the $channel manifest; the installer will not switch release channels automatically"
+        Fail "no artifact row for platform $platform in the $channel manifest"
     }
     if ($row.sha256 -notmatch '^[0-9a-f]{64}$') { Fail "the channel manifest's sha256 for $(ExpectedFileName $version $platform) is malformed" }
     Write-Host "installing prime-agent $version from the $channel channel ($platform)"

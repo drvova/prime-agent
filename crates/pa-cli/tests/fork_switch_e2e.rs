@@ -730,16 +730,15 @@ fn python_regex_match(pattern: &str, tag: &str) -> bool {
 fn fork_tags_never_match_the_official_release_filters() {
     let official = workflow_tags("release.yml");
     let fork = workflow_tags("fork-release.yml");
-    for tag in ["v0.10.3", "v0.10.4-beta.12"] {
-        assert!(
-            matches_any(&official, tag),
-            "{tag} is an official release tag"
-        );
-        assert!(
-            !matches_any(&fork, tag),
-            "{tag} must not cut a fork release"
-        );
-    }
+    let tag = "v0.10.3";
+    assert!(
+        matches_any(&official, tag),
+        "{tag} is an official release tag"
+    );
+    assert!(
+        !matches_any(&fork, tag),
+        "{tag} must not cut a fork release"
+    );
     for tag in ["v0.10.3-drvova.1", "v1.20.300-drvova.12"] {
         assert!(matches_any(&fork, tag), "{tag} cuts a fork release");
         assert!(

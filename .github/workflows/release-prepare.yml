@@ -78,7 +78,7 @@ jobs:
         run: |
           set -euo pipefail
           [[ "${INPUT_VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
-            echo "::error::version '${INPUT_VERSION}' must be plain x.y.z (nightly -beta.N versions are cut by the nightly cron, never dispatched)"
+            echo "::error::version '${INPUT_VERSION}' must be plain x.y.z"
             exit 1
           }
       - name: The release bot token (a GitHub App installation, never a user PAT)

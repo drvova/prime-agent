@@ -1,5 +1,8 @@
-# Windows installer channel-selection regression: missing stable artifacts
-# must fail, explicit beta must work, and the production default stays stable.
+# Windows installer channel regression: the installer reads the stable
+# channel only - a missing stable artifact fails, a leftover
+# PRIME_AGENT_RELEASE_CHANNEL=beta from an earlier release is ignored (the
+# beta files an earlier release published are never read), and a published
+# stable artifact installs.
 # Uses a local HTTP fixture with a stub payload; the Windows runtime battery
 # separately verifies the real executable and production one-liner.
 
@@ -16,7 +19,7 @@ $stableVersion = '9.9.9'
 $betaVersion = '9.9.9-beta.1'
 $platform = 'win32-x64'
 
-# The stub artifact the beta release prefix serves: a tarball whose payload
+# The stub artifact the old beta release prefix serves: a tarball whose payload
 # is a placeholder exe (the install only checks the payload exists).
 $payload = Join-Path $scratch 'payload'
 New-Item -ItemType Directory -Path $payload | Out-Null
@@ -27,7 +30,8 @@ $artifact = Join-Path $scratch $artifactFile
 if ($LASTEXITCODE -ne 0) { throw 'the stub artifact build failed (tar)' }
 $artifactSha = (Get-FileHash -LiteralPath $artifact -Algorithm SHA256).Hash.ToLower()
 
-# Start with a missing stable artifact and an available beta artifact.
+# Start with a missing stable artifact and the beta files an earlier
+# release published, its artifact available.
 $channel = Join-Path $scratch 'channel'
 $releaseDir = Join-Path $channel "releases\v$betaVersion"
 New-Item -ItemType Directory -Path $releaseDir -Force | Out-Null
@@ -39,7 +43,7 @@ Set-Content -LiteralPath (Join-Path $channel 'beta') -Value $betaVersion -NoNewl
 $betaRow = '{"platform": "' + $platform + '", "file": "' + $artifactFile + '", "sha256": "' + $artifactSha + '"}'
 Set-Content -LiteralPath (Join-Path $channel 'beta.json') -Value ('{"version": "v' + $betaVersion + '", "binaries": [' + $betaRow + '], "binaries_v2": [' + $betaRow + ']}')
 
-# One install run under a given channel knob, with the transcript captured.
+# One install run, a leftover channel knob set or not, with the transcript captured.
 # It dials the channel server's $baseUrl, which the try block below learns
 # from the server itself.
 function Invoke-Installer {
@@ -64,7 +68,7 @@ $server = Start-Process -FilePath $py -ArgumentList '-u','-m','http.server','0',
 # below. Its other writes all land under the scratch prefix.
 try {
     # The port the server itself announced, then readiness is it answering
-    # a request for this test's own channel (beta.json): bounded deadlines,
+    # a request for the channel manifest (latest.json): bounded deadlines,
     # and a dead child fails fast instead of hanging the installer.
     $deadline = (Get-Date).AddSeconds(30)
     $port = $null
@@ -81,36 +85,26 @@ try {
         if ($server.HasExited) { throw "the local channel server exited early (port $port)" }
         if ((Get-Date) -gt $deadline) { throw "the local channel server did not answer on $baseUrl within 30s" }
         try {
-            $probe = Invoke-WebRequest -Uri "$baseUrl/beta.json" -TimeoutSec 2
+            $probe = Invoke-WebRequest -Uri "$baseUrl/latest.json" -TimeoutSec 2
             if ($probe.StatusCode -eq 200) { $ready = $true }
         } catch {
             Start-Sleep -Milliseconds 100
         }
     }
 
-    foreach ($selection in @('default', 'stable')) {
+    foreach ($selection in @('default', 'beta')) {
         $prefix = Join-Path $scratch "prefix-missing-$selection"
         $knob = if ($selection -eq 'default') { $null } else { $selection }
         $run = Invoke-Installer -ChannelKnob $knob -Prefix $prefix
         $transcript = $run.Lines -join [Environment]::NewLine
         if ($run.Exit -eq 0 -or $transcript -notmatch [regex]::Escape('no artifact row for platform win32-x64 in the stable manifest')) {
             $run.Lines | Write-Host
-            throw "$selection must refuse the missing stable artifact"
+            throw "$selection must read the stable channel and refuse its missing artifact"
         }
         if (Test-Path (Join-Path $prefix 'share\prime-agent\prime-agent.exe')) {
             throw "$selection unexpectedly published a payload"
         }
     }
-
-    # Explicit beta succeeds independently of the incomplete stable release.
-    $prefixBeta = Join-Path $scratch 'prefix-beta'
-    $runBeta = Invoke-Installer -ChannelKnob 'beta' -Prefix $prefixBeta
-    if ($runBeta.Exit -ne 0) {
-        $runBeta.Lines | Write-Host
-        throw 'the explicit beta install failed'
-    }
-    $marker = Get-Content -LiteralPath (Join-Path $prefixBeta 'share\prime-agent\.prime-agent-install') -Raw
-    if ($marker -ne "install-rust.sh channel beta`nversion $betaVersion") { throw "unexpected beta marker: $marker" }
 
     # Publish stable and verify the production default selects its artifact.
     $stableFile = "prime-agent-$stableVersion-$platform.tar.gz"
@@ -128,11 +122,9 @@ try {
     }
     $marker = Get-Content -LiteralPath (Join-Path $prefixStable 'share\prime-agent\.prime-agent-install') -Raw
     if ($marker -ne "install-rust.sh channel stable`nversion $stableVersion") { throw "unexpected stable marker: $marker" }
-    foreach ($prefix in @($prefixBeta, $prefixStable)) {
-        if (-not (Test-Path (Join-Path $prefix 'share\prime-agent\prime-agent.exe') -PathType Leaf)) { throw "missing payload in $prefix" }
-    }
+    if (-not (Test-Path (Join-Path $prefixStable 'share\prime-agent\prime-agent.exe') -PathType Leaf)) { throw "missing payload in $prefixStable" }
 
-    Write-Host "WIN_CHANNEL_SELECTION default=$stableVersion explicit-beta=$betaVersion; missing stable artifacts refused"
+    Write-Host "WIN_CHANNEL_SELECTION default=$stableVersion; missing stable artifacts refused, a leftover beta knob ignored"
 } finally {
     Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue
     # The User PATH: strip ONLY the entries this test added - the ones

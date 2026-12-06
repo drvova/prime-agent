@@ -158,15 +158,11 @@ fn install_ps1_carries_the_windows_contract() {
         text.contains("PROCESSOR_ARCHITECTURE") && text.contains("build only"),
         "the ps1 refuses non-x86_64 machines loudly"
     );
-    // The publish render's stamp lines (release.yml's render_installer_ps1
-    // sed + grep targets): both must exist verbatim at line starts.
+    // The publish render's stamp line (release.yml's install.ps1 render
+    // sed + grep target) must exist verbatim at a line start.
     assert!(
         text.contains("$DownloadBaseUrlDefault = '"),
         "the base-URL default line the publish stamps must exist"
-    );
-    assert!(
-        text.contains("$ReleaseChannelDefault = '"),
-        "the channel-default line the publish stamps must exist"
     );
     // The same layout as install-rust.sh (share\prime-agent + bin):
     // the two routes must interoperate on one install.

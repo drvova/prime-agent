@@ -1,8 +1,8 @@
 //! The installer-takeover update funnel: `prime-agent update` and the TUI's
-//! `/update` download the update channel's installer and run it — the
-//! official domain endpoint for stable, the download base's
-//! `install-beta.sh` for nightly; never a GitHub raw or workflow URL. The
-//! script is the single source of truth for the whole move — it resolves
+//! `/update` download the release installer and run it — the official
+//! domain's install endpoint (or a distribution build's own); never a
+//! GitHub raw or workflow URL. The script is the single source of truth
+//! for the whole move — it resolves
 //! and downloads the latest build, uninstalls the TypeScript version,
 //! publishes the payload, and never touches `~/.prime/agent` (the sessions
 //! and configuration the products share). The command's contract is "fetch
@@ -25,23 +25,17 @@ pub const ENV_PREFIX: &str = "PRIME_AGENT_RUST_PREFIX";
 /// `PRIME_AGENT_RUST_INSTALLER_URL`: the installer script URL override —
 /// tests serve their own script, a pinned install can point elsewhere.
 pub const ENV_INSTALLER_URL: &str = "PRIME_AGENT_RUST_INSTALLER_URL";
-/// The installer's release-channel knob (`stable` | `beta`): the funnel
-/// passes the requested channel, else the installed one.
-pub const ENV_RELEASE_CHANNEL: &str = "PRIME_AGENT_RELEASE_CHANNEL";
-/// The installer's download-base knob (the bucket holding the channel
-/// manifests and release archives).
+/// The installer's download-base knob (the bucket holding the release
+/// manifest and release archives).
 pub const ENV_DOWNLOAD_BASE_URL: &str = "PRIME_AGENT_DOWNLOAD_BASE_URL";
-/// `install-rust.sh`'s `DOWNLOAD_BASE_URL_DEFAULT`: where the channel
-/// manifests (`latest.json`, `beta.json`) are published.
+/// `install-rust.sh`'s `DOWNLOAD_BASE_URL_DEFAULT`: where the release
+/// manifest (`latest.json`) is published.
 pub const DEFAULT_DOWNLOAD_BASE_URL: &str = "https://pub-728493de92a943e2a9b2d17b4719f318.r2.dev";
 
-/// The official domain's install endpoint — the stable channel's installer
+/// The official domain's install endpoint — the release installer's
 /// source; never a GitHub raw or workflow URL (the override env var stays
 /// for tests and pinned installs).
 pub const OFFICIAL_INSTALLER_URL: &str = "https://app.primeintellect.ai/prime-agent/install.sh";
-/// The nightly installer's file under the download base (the domain only
-/// forwards `install.sh`, so nightly updates fetch it from the base).
-pub const BETA_INSTALLER_FILE: &str = "install-beta.sh";
 
 /// Where this build's updates come from: the official release channel, or
 /// a distribution build's own releases. A distribution build is stamped at
@@ -158,7 +152,7 @@ pub const BUILD_DISTRIBUTION: Distribution = DistributionStamp {
 .resolve();
 
 impl Distribution {
-    /// The stable installer script URL.
+    /// The installer script URL.
     #[must_use]
     pub const fn installer_url(self) -> &'static str {
         match self {
@@ -167,7 +161,7 @@ impl Distribution {
         }
     }
 
-    /// The default download base (the channel pointer and manifests).
+    /// The default download base (the channel pointer and `latest.json`).
     #[must_use]
     pub const fn download_base_url(self) -> &'static str {
         match self {
@@ -216,29 +210,21 @@ const SCRIPT_FETCH_TIMEOUT: Duration = Duration::from_secs(30);
 /// probe uses; a hung launcher must not hang the report).
 const LAUNCHER_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// The installer script URL for an installer channel (`stable` | `beta`):
-/// `<download base>/install-beta.sh` for beta, the build distribution's
-/// stable installer otherwise (the official domain's install endpoint for
-/// the official build). `PRIME_AGENT_RUST_INSTALLER_URL` overrides
-/// both — tests serve their own script, a pinned install can point
-/// elsewhere.
+/// The installer script URL: the build distribution's installer (the
+/// official domain's install endpoint for the official build).
+/// `PRIME_AGENT_RUST_INSTALLER_URL` overrides it — tests serve their own
+/// script, a pinned install can point elsewhere.
 #[must_use]
-pub fn installer_script_url(channel: Option<&str>) -> String {
+pub fn installer_script_url() -> String {
     if let Ok(url) = pa_types::session_scope::var(ENV_INSTALLER_URL) {
         if !url.trim().is_empty() {
             return url;
         }
     }
-    match channel {
-        Some("beta") => format!(
-            "{}/{BETA_INSTALLER_FILE}",
-            download_base_url().trim_end_matches('/')
-        ),
-        _ => BUILD_DISTRIBUTION.installer_url().to_string(),
-    }
+    BUILD_DISTRIBUTION.installer_url().to_string()
 }
 
-/// The download base `--check` reads the channel manifest from: the
+/// The download base `--check` reads the release manifest from: the
 /// installer's own knob, else its default.
 #[must_use]
 pub fn download_base_url() -> String {
@@ -340,20 +326,15 @@ pub struct UpdateFailure {
 }
 
 /// Run the takeover update with the environment's knobs (the install
-/// prefix and the channel's script URL): the composition root's entry.
-/// `channel` is the requested release channel (`stable` | `beta`); `None`
-/// keeps the installed one.
+/// prefix and the script URL): the composition root's entry.
 ///
 /// # Errors
 /// Returns the failure message for every non-installing outcome (see
 /// [`run_installer_from`]).
 pub async fn run_installer(
-    channel: Option<&'static str>,
     output: InstallerOutput,
 ) -> std::result::Result<Installed, UpdateFailure> {
-    let prefix = install_prefix();
-    let channel = channel.or_else(|| installed_channel(&prefix));
-    run_installer_from(&installer_script_url(channel), &prefix, channel, output).await
+    run_installer_from(&installer_script_url(), &install_prefix(), output).await
 }
 
 /// Run the takeover update from one explicit script URL and install
@@ -371,7 +352,6 @@ pub async fn run_installer(
 pub async fn run_installer_from(
     url: &str,
     prefix: &Path,
-    channel: Option<&'static str>,
     output: InstallerOutput,
 ) -> std::result::Result<Installed, UpdateFailure> {
     current_target().map_err(|error| UpdateFailure {
@@ -380,7 +360,7 @@ pub async fn run_installer_from(
     let (script, handle) = fetch_script(url).await.map_err(|error| UpdateFailure {
         message: format!("could not download the installer from {url}: {error:#}"),
     })?;
-    let result = execute_script(&handle, &[], prefix, channel, output).await;
+    let result = execute_script(&handle, &[], prefix, output).await;
     let _ = std::fs::remove_file(&script);
     result?;
     let version = launcher_version(prefix).await;
@@ -457,7 +437,7 @@ pub async fn run_bundled_installer(
         let shell = trusted_shell().inspect_err(|_| {
             let _ = std::fs::remove_file(&script);
         })?;
-        let mut command = installer_child(&shell, prefix, None);
+        let mut command = installer_child(&shell, prefix);
         command
             .arg("-s")
             .arg("--")
@@ -489,7 +469,7 @@ pub async fn run_bundled_installer(
         })?;
         return Ok(Installed { version: None });
     }
-    let result = execute_script(&handle, args, prefix, None, InstallerOutput::Inherit).await;
+    let result = execute_script(&handle, args, prefix, InstallerOutput::Inherit).await;
     let _ = std::fs::remove_file(&script);
     result?;
     Ok(Installed {
@@ -509,7 +489,7 @@ fn installer_prefix_of(exe: &Path) -> Option<PathBuf> {
         && payload.file_name()? == "prime-agent"
         && share.file_name()? == "share";
     let prefix = share.parent()?;
-    (owned && installed_channel(prefix).is_some()).then(|| prefix.to_path_buf())
+    (owned && installer_marked(prefix)).then(|| prefix.to_path_buf())
 }
 
 /// The install prefix of the running binary when the installer owns it
@@ -566,7 +546,7 @@ async fn local_mode_preflight(
     args: &[&std::ffi::OsStr],
 ) -> std::result::Result<(), UpdateFailure> {
     let shell = trusted_shell()?;
-    let mut command = installer_child(&shell, prefix, None);
+    let mut command = installer_child(&shell, prefix);
     command
         .arg("-s")
         .arg("--")
@@ -617,7 +597,7 @@ fn normalize_marker_bytes(bytes: &[u8]) -> std::borrow::Cow<'_, [u8]> {
 
 /// The installed payload's version, read from the install marker's
 /// "version <v>" line — through the same encoding normalization as
-/// [`installed_channel`]: a ps1-written marker can be UTF-16 or
+/// [`installer_marked`]: a ps1-written marker can be UTF-16 or
 /// BOM-prefixed, and the version line of an encoded marker must read too.
 fn installed_version(prefix: &Path) -> Option<String> {
     let bytes = std::fs::read(prefix.join("share/prime-agent/.prime-agent-install")).ok()?;
@@ -627,13 +607,12 @@ fn installed_version(prefix: &Path) -> Option<String> {
     (!version.is_empty()).then(|| version.to_string())
 }
 
-/// The installed payload's channel, read from the install marker (the
-/// installer's own `.prime-agent-install` under the prefix's share dir;
-/// its first line is "channel <name>"). `None` when the marker is absent
-/// (a pre-marker install or a foreign tree) or carries no known channel —
-/// the update then rides the fetched script's own default.
-#[must_use]
-pub fn installed_channel(prefix: &Path) -> Option<&'static str> {
+/// Whether the prefix carries the installer's own install marker (its
+/// `.prime-agent-install` under the prefix's share dir, whose first line is
+/// "install-rust.sh channel <name>"). `false` when the marker is absent (a
+/// pre-marker install or a foreign tree) or names no channel an installer
+/// wrote: `stable`, or `beta` from an install of an earlier release.
+fn installer_marked(prefix: &Path) -> bool {
     // The marker read mirrors install-rust.sh's marker_text: install.ps1's
     // Set-Content follows $PSDefaultParameterValues['*:Encoding'], so a
     // ps1-published live marker can be UTF-16 (NUL-interleaved, and its
@@ -641,23 +620,19 @@ pub fn installed_channel(prefix: &Path) -> Option<&'static str> {
     // Flattening the NULs and stripping a leading BOM keeps the exact
     // prefix check working for this script's own ASCII writes and for the
     // ps1-written ones alike (a plain marker passes through untouched).
-    let bytes = std::fs::read(prefix.join("share/prime-agent/.prime-agent-install")).ok()?;
+    let Ok(bytes) = std::fs::read(prefix.join("share/prime-agent/.prime-agent-install")) else {
+        return false;
+    };
     let bytes = normalize_marker_bytes(&bytes);
     let marker = String::from_utf8_lossy(&bytes);
     // The marker's first line must be the installer's OWN write shape —
     // "install-rust.sh channel <name>" — the exact prefix is the ownership
-    // proof, so a foreign marker never steers the update onto a channel.
-    let channel = marker
+    // proof, so a foreign marker never claims the tree.
+    marker
         .lines()
-        .next()?
-        .trim()
-        .strip_prefix("install-rust.sh channel ")?
-        .trim();
-    match channel {
-        "stable" => Some("stable"),
-        "beta" => Some("beta"),
-        _ => None,
-    }
+        .next()
+        .and_then(|line| line.trim().strip_prefix("install-rust.sh channel "))
+        .is_some_and(|channel| matches!(channel.trim(), "stable" | "beta"))
 }
 
 /// Fetch the installer script into a per-run temp file (the small-file
@@ -776,11 +751,7 @@ fn trusted_shell() -> std::result::Result<std::path::PathBuf, UpdateFailure> {
 /// the install prefix riding the child's environment as the installer's
 /// own knob, so the script publishes exactly where the probe looks —
 /// every other `PRIME_AGENT_RUST_*` knob passes through untouched.
-fn installer_child(
-    shell: &Path,
-    prefix: &Path,
-    channel: Option<&'static str>,
-) -> tokio::process::Command {
+fn installer_child(shell: &Path, prefix: &Path) -> tokio::process::Command {
     let mut command = pa_types::session_scope::tokio_command(shell);
     command.env(ENV_PREFIX, prefix);
     // The check knobs are the PRE-FLIGHT's alone: a user shell carrying
@@ -789,12 +760,6 @@ fn installer_child(
     // its own back after this).
     command.env_remove("PRIME_AGENT_ROLLBACK_CHECK");
     command.env_remove("PRIME_AGENT_ARCHIVE_CHECK");
-    // The requested channel wins; otherwise the update stays on the channel
-    // the install marker records (the fetched script's own default is the
-    // stable render, so a beta install would silently switch channels).
-    if let Some(channel) = channel.or_else(|| installed_channel(prefix)) {
-        command.env(ENV_RELEASE_CHANNEL, channel);
-    }
     command
 }
 
@@ -814,7 +779,6 @@ async fn execute_script(
     script: &std::fs::File,
     args: &[&std::ffi::OsStr],
     prefix: &Path,
-    channel: Option<&'static str>,
     output: InstallerOutput,
 ) -> std::result::Result<(), UpdateFailure> {
     #[cfg(windows)]
@@ -824,7 +788,7 @@ async fn execute_script(
     let stdin = std::process::Stdio::from(script.try_clone().map_err(|error| UpdateFailure {
         message: format!("could not run the installer: {error}"),
     })?);
-    let mut command = installer_child(&shell, prefix, channel);
+    let mut command = installer_child(&shell, prefix);
     command.arg("-s").arg("--").args(args).stdin(stdin);
     match output {
         InstallerOutput::Inherit => {
@@ -978,61 +942,47 @@ mod tests {
     /// gate working instead of sending a ps1-updated machine down the
     /// managed path.
     #[test]
-    fn installed_channel_reads_the_ps1_encoded_marker() {
+    fn installer_marked_reads_the_ps1_encoded_marker() {
         let dir = tempfile::TempDir::new().unwrap();
         let prefix = dir.path().join("prefix");
         let payload = prefix.join("share/prime-agent");
         std::fs::create_dir_all(&payload).unwrap();
-        let cases: [(&str, Vec<u8>, &str); 4] = [
-            (
-                "utf-16le",
-                {
-                    let text: Vec<u16> = "install-rust.sh channel beta\nversion 1\n"
-                        .encode_utf16()
-                        .collect();
-                    let mut bytes = vec![0xFF, 0xFE];
-                    for unit in &text {
-                        bytes.extend_from_slice(&unit.to_le_bytes());
-                    }
-                    bytes
-                },
-                "beta",
-            ),
-            (
-                "utf-8-bom",
-                {
-                    let mut bytes = vec![0xEF, 0xBB, 0xBF];
-                    bytes.extend_from_slice(b"install-rust.sh channel stable\nversion 1\n");
-                    bytes
-                },
-                "stable",
-            ),
-            (
-                "utf-16be",
-                {
-                    let text: Vec<u16> = "install-rust.sh channel stable\nversion 1\n"
-                        .encode_utf16()
-                        .collect();
-                    let mut bytes = vec![0xFE, 0xFF];
-                    for unit in &text {
-                        bytes.extend_from_slice(&unit.to_be_bytes());
-                    }
-                    bytes
-                },
-                "stable",
-            ),
+        let cases: [(&str, Vec<u8>); 4] = [
+            ("utf-16le", {
+                let text: Vec<u16> = "install-rust.sh channel beta\nversion 1\n"
+                    .encode_utf16()
+                    .collect();
+                let mut bytes = vec![0xFF, 0xFE];
+                for unit in &text {
+                    bytes.extend_from_slice(&unit.to_le_bytes());
+                }
+                bytes
+            }),
+            ("utf-8-bom", {
+                let mut bytes = vec![0xEF, 0xBB, 0xBF];
+                bytes.extend_from_slice(b"install-rust.sh channel stable\nversion 1\n");
+                bytes
+            }),
+            ("utf-16be", {
+                let text: Vec<u16> = "install-rust.sh channel stable\nversion 1\n"
+                    .encode_utf16()
+                    .collect();
+                let mut bytes = vec![0xFE, 0xFF];
+                for unit in &text {
+                    bytes.extend_from_slice(&unit.to_be_bytes());
+                }
+                bytes
+            }),
             (
                 "ascii",
                 b"install-rust.sh channel stable\nversion 1\n".to_vec(),
-                "stable",
             ),
         ];
-        for (name, bytes, expected) in cases {
+        for (name, bytes) in cases {
             std::fs::write(payload.join(".prime-agent-install"), &bytes).unwrap();
-            assert_eq!(
-                installed_channel(&prefix),
-                Some(expected),
-                "{name}: the ps1-era encoding reads back as its ASCII channel"
+            assert!(
+                installer_marked(&prefix),
+                "{name}: the ps1-era encoding reads back as its ASCII marker"
             );
             assert_eq!(
                 installed_version(&prefix).as_deref(),
@@ -1042,15 +992,14 @@ mod tests {
         }
     }
 
-    /// The installed-marker channel read: a beta install's update must
-    /// stay on beta (the marker the installer writes at publish carries
-    /// the channel), a stable or pre-marker install rides the script's
-    /// own default, and a foreign marker is never treated as a channel.
+    /// The installer's marker proves ownership: the marker it writes at
+    /// publish (`stable`, or `beta` from an install of an earlier release),
+    /// never a missing or foreign one.
     #[test]
-    fn installed_channel_reads_the_publish_marker() {
+    fn installer_marked_reads_the_publish_marker() {
         let dir = tempfile::TempDir::new().unwrap();
         let prefix = dir.path().join("prefix");
-        assert_eq!(installed_channel(&prefix), None);
+        assert!(!installer_marked(&prefix));
         let share = prefix.join("share/prime-agent");
         std::fs::create_dir_all(&share).unwrap();
         std::fs::write(
@@ -1058,23 +1007,23 @@ mod tests {
             "install-rust.sh channel beta\nversion 0.10.0\n",
         )
         .unwrap();
-        assert_eq!(installed_channel(&prefix), Some("beta"));
+        assert!(installer_marked(&prefix));
         std::fs::write(
             share.join(".prime-agent-install"),
             "install-rust.sh channel stable\nversion 0.10.0\n",
         )
         .unwrap();
-        assert_eq!(installed_channel(&prefix), Some("stable"));
+        assert!(installer_marked(&prefix));
         std::fs::write(share.join(".prime-agent-install"), "nightly\n").unwrap();
-        assert_eq!(installed_channel(&prefix), None);
+        assert!(!installer_marked(&prefix));
         std::fs::write(
             share.join(".prime-agent-install"),
             "other installer channel beta\n",
         )
         .unwrap();
-        assert_eq!(installed_channel(&prefix), None);
+        assert!(!installer_marked(&prefix));
         std::fs::write(share.join(".prime-agent-install"), "channel beta\n").unwrap();
-        assert_eq!(installed_channel(&prefix), None);
+        assert!(!installer_marked(&prefix));
     }
 
     /// Only the payload binary of a marked installer tree is
@@ -1241,7 +1190,6 @@ if ( : <>/dev/tty ) 2>/dev/null || [ -t 0 ]; then echo "the captured installer r
 mkdir -p "${PRIME_AGENT_RUST_PREFIX}/bin"
 printf '#!/bin/sh\necho "9.9.9-continuous.0123456789abcdef"\n' > "${PRIME_AGENT_RUST_PREFIX}/bin/prime-agent"
 chmod 0755 "${PRIME_AGENT_RUST_PREFIX}/bin/prime-agent"
-printf '%s' "${PRIME_AGENT_RELEASE_CHANNEL:-}" > "${PRIME_AGENT_RUST_PREFIX}/channel"
 echo "installed: 9.9.9-continuous.0123456789abcdef"
 "#;
 
@@ -1264,51 +1212,24 @@ echo "installed: 9.9.8-continuous.fedcba9876543210"
         (root, preserve, prefix)
     }
 
-    /// The funnel URL follows the channel: stable fetches the official
-    /// domain's install endpoint, nightly (beta) fetches `install-beta.sh`
-    /// from the download base (the domain forwards only `install.sh`), and
-    /// the override pins both.
+    /// The funnel fetches the build distribution's installer (the official
+    /// domain's install endpoint here), and the override pins it.
     #[test]
-    fn the_installer_url_follows_the_channel() {
-        // The knobs are SAVED and RESTORED around the probe: the env is
+    fn the_installer_url_is_the_distributions_unless_pinned() {
+        // The knob is SAVED and RESTORED around the probe: the env is
         // process-global, so a pinned value in the surrounding
         // environment must survive it.
         let prior_override = pa_types::session_scope::var(ENV_INSTALLER_URL).ok();
-        let prior_base = pa_types::session_scope::var(ENV_DOWNLOAD_BASE_URL).ok();
         std::env::remove_var(ENV_INSTALLER_URL);
-        std::env::remove_var(ENV_DOWNLOAD_BASE_URL);
         assert_eq!(
-            installer_script_url(Some("stable")),
+            installer_script_url(),
             "https://app.primeintellect.ai/prime-agent/install.sh"
         );
-        assert_eq!(installer_script_url(None), OFFICIAL_INSTALLER_URL);
-        assert_eq!(
-            installer_script_url(Some("beta")),
-            "https://pub-728493de92a943e2a9b2d17b4719f318.r2.dev/install-beta.sh"
-        );
-        std::env::set_var(ENV_DOWNLOAD_BASE_URL, "https://mirror.example/");
-        assert_eq!(
-            installer_script_url(Some("beta")),
-            "https://mirror.example/install-beta.sh"
-        );
-        assert_eq!(installer_script_url(Some("stable")), OFFICIAL_INSTALLER_URL);
         std::env::set_var(ENV_INSTALLER_URL, "http://127.0.0.1:9/pinned.sh");
-        assert_eq!(
-            installer_script_url(Some("beta")),
-            "http://127.0.0.1:9/pinned.sh"
-        );
-        assert_eq!(
-            installer_script_url(Some("stable")),
-            "http://127.0.0.1:9/pinned.sh"
-        );
-        for (name, prior) in [
-            (ENV_INSTALLER_URL, prior_override),
-            (ENV_DOWNLOAD_BASE_URL, prior_base),
-        ] {
-            match prior {
-                Some(value) => std::env::set_var(name, value),
-                None => std::env::remove_var(name),
-            }
+        assert_eq!(installer_script_url(), "http://127.0.0.1:9/pinned.sh");
+        match prior_override {
+            Some(value) => std::env::set_var(ENV_INSTALLER_URL, value),
+            None => std::env::remove_var(ENV_INSTALLER_URL),
         }
     }
 
@@ -1415,50 +1336,14 @@ echo "installed: 9.9.8-continuous.fedcba9876543210"
         );
     }
 
-    /// The requested channel (an explicit flag or the saved setting) wins
-    /// over the install marker; without one the marker's channel rides.
-    #[tokio::test]
-    #[cfg(unix)]
-    async fn the_requested_channel_wins_over_the_install_marker() {
-        let (root, _preserve, prefix) = sandbox();
-        let share = prefix.join("share/prime-agent");
-        std::fs::create_dir_all(&share).unwrap();
-        std::fs::write(
-            share.join(".prime-agent-install"),
-            "install-rust.sh channel beta\nversion 0.10.0\n",
-        )
-        .unwrap();
-        let url = serve(MOCK_INSTALLER);
-        run_installer_from(&url, &prefix, Some("stable"), InstallerOutput::Capture)
-            .await
-            .expect("the funnel installs");
-        assert_eq!(
-            std::fs::read_to_string(prefix.join("channel")).unwrap(),
-            "stable"
-        );
-        let url = serve(MOCK_INSTALLER);
-        run_installer_from(&url, &prefix, None, InstallerOutput::Capture)
-            .await
-            .expect("the funnel installs");
-        assert_eq!(
-            std::fs::read_to_string(prefix.join("channel")).unwrap(),
-            "beta"
-        );
-        drop(root);
-    }
-
     #[tokio::test]
     #[cfg(unix)]
     async fn the_funnel_runs_the_downloaded_installer_and_preserves_the_session_store() {
         let (root, preserve, prefix) = sandbox();
-        let installed = run_installer_from(
-            &serve(MOCK_INSTALLER),
-            &prefix,
-            None,
-            InstallerOutput::Capture,
-        )
-        .await
-        .expect("the funnel installs the mock build");
+        let installed =
+            run_installer_from(&serve(MOCK_INSTALLER), &prefix, InstallerOutput::Capture)
+                .await
+                .expect("the funnel installs the mock build");
         assert_eq!(
             installed.version.as_deref(),
             Some("9.9.9-continuous.0123456789abcdef"),
@@ -1476,14 +1361,10 @@ echo "installed: 9.9.8-continuous.fedcba9876543210"
     #[cfg(unix)]
     async fn the_probe_still_reads_a_pre_takeover_launchers_version() {
         let (root, _preserve, prefix) = sandbox();
-        let installed = run_installer_from(
-            &serve(LEGACY_INSTALLER),
-            &prefix,
-            None,
-            InstallerOutput::Capture,
-        )
-        .await
-        .expect("the funnel installs the legacy-named build");
+        let installed =
+            run_installer_from(&serve(LEGACY_INSTALLER), &prefix, InstallerOutput::Capture)
+                .await
+                .expect("the funnel installs the legacy-named build");
         assert_eq!(
             installed.version.as_deref(),
             Some("9.9.8-continuous.fedcba9876543210"),
@@ -1505,7 +1386,6 @@ echo "installed: 9.9.8-continuous.fedcba9876543210"
         let failure = run_installer_from(
             &serve("#!/bin/sh\necho 'install-rust.sh: the artifact download failed' >&2\nexit 3\n"),
             &prefix,
-            None,
             InstallerOutput::Capture,
         )
         .await
@@ -1528,7 +1408,6 @@ echo "installed: 9.9.8-continuous.fedcba9876543210"
         let failure = run_installer_from(
             "http://127.0.0.1:9/install-rust.sh",
             &prefix,
-            None,
             InstallerOutput::Capture,
         )
         .await

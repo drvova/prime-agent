@@ -264,6 +264,23 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
             );
         });
     }
+    // `updateChannel` chose between the stable and nightly update channels in
+    // earlier releases; updates follow each release whatever it says. A
+    // settings file that still names it loads (the key is kept as an unknown
+    // one), and the process's log says once that it is ignored.
+    if settings
+        .global_raw()
+        .is_some_and(|document| document.get("updateChannel").is_some())
+    {
+        static UPDATE_CHANNEL_IGNORED: std::sync::Once = std::sync::Once::new();
+        UPDATE_CHANNEL_IGNORED.call_once(|| {
+            eprintln!(
+                "the global setting \"updateChannel\" is ignored: the nightly update channel \
+                 is gone and updates follow each release (remove the setting to silence this \
+                 notice)"
+            );
+        });
+    }
     // `providerLimits` caps each provider's requests in flight across the process; every
     // session's start applies the global settings as they read now.
     pa_ai::admission::set_provider_limits(
