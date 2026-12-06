@@ -137,7 +137,7 @@ fn a_handler_runs_in_the_scope_of_its_submitter() {
     )));
     let ticket = requests.submit("scope.id", "{}");
     assert_eq!(
-        requests.await_any(&[ticket]),
+        requests.await_for(None, &[ticket], super::Waiting::OnEngine),
         Ok(json!({"value": "scoped-session", "ticket": ticket}).to_string())
     );
 }

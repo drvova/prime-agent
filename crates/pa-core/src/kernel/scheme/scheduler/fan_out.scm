@@ -15,10 +15,19 @@
   (let* ([payload (value->jsexpr-string payload)]
          [reply (if %current-fan
                     (%fan-request %current-fan type payload)
-                    (%json-decode (%host-await-any (list (%host-submit type payload)))))])
+                    (%json-decode (%await-any (list (%host-submit type payload)))))])
     (cond
       [(assq 'error reply) => (lambda (refusal) (%raise (cdr refusal)))]
       [else (cdr (assq 'value reply))])))
+
+;; Wait for one of `tickets` and return its reply's JSON. A cell in the background parks
+;; instead (`P<id>`, src/kernel/scheme/cell/parking.rs): it leaves the engine and goes on here
+;; with the reply once it has one.
+(define (%await-any tickets)
+  (let ([reply (%host-await-any tickets)])
+    (if (char=? (string-ref reply 0) #\P)
+        (%cell-park (substring reply 1 (string-length reply)))
+        reply)))
 
 ;; A fan-out's scheduler. Its queues hold entries in the order they are served.
 (define-record-type (%fan %make-fan %fan?)
@@ -144,7 +153,7 @@
            (%fan-write! fan output errors #t))
          (loop)]
         [(pair? (%fan-parked fan))
-         (let* ([reply (%json-decode (%host-await-any (map car (%fan-parked fan))))]
+         (let* ([reply (%json-decode (%await-any (map car (%fan-parked fan))))]
                 [entry (assv (exact (cdr (assq 'ticket reply))) (%fan-parked fan))])
            (%fan-parked-set! fan (remq entry (%fan-parked fan)))
            (%fan-in-flight-set! fan (- (%fan-in-flight fan) 1))
@@ -159,7 +168,7 @@
 ;; (ok . value) or (error . condition). Without `settle?`, the first task in order that fails
 ;; stops every task after it, and its condition is raised once the tasks before it end.
 ;; Requests still in flight when the fan-out is left another way (a continuation that
-;; escapes it) are withdrawn.
+;; escapes it) are withdrawn; a cell that parks keeps them (chez/kernel.ss `%cell-parking`).
 (define (%fan-run thunks settle? automatic?)
   (let* ([count (length thunks)]
          [fan (%make-fan '() '() '() #f #f
@@ -182,7 +191,8 @@
           (%fan-drive! fan output errors)))
       (lambda ()
         (let ([parked (%fan-parked fan)])
-          (unless (null? parked)
+          ;; A cell that parks in the background leaves the fan-out to go on in it later.
+          (unless (or %cell-parking (null? parked))
             (%fan-parked-set! fan '())
             (%host-withdraw (map car parked))))))
     (%fan-write! fan output errors #f)

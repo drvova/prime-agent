@@ -100,6 +100,9 @@ pub enum ConcurrencyFact {
         failed: bool,
         automatic: bool,
     },
+    /// A cell in the background parked off the engine to wait on the host,
+    /// letting the session's other cells run.
+    Parked,
 }
 
 /// Receives each [`ConcurrencyFact`] the kernel reports.

@@ -16,3 +16,4 @@
 - Kernel cells can now run several waiting calls at once: `(par-map web-read urls)` and `(par thunk ...)` overlap their web, MCP and model calls (at most `kernelHostConcurrency`, default 8, at a time) and return results and printed output in order.
 - The nightly update channel is gone: `/nightly`, `prime-agent update --nightly|--stable` and the `updateChannel` setting are removed; updates follow each release, and an `updateChannel` setting still in a settings file is ignored.
 - In kernel cells, `(map web-read urls)` (and `map`/`for-each` of `web-search`, `web-crawl` or `output-read`) now runs the calls at once, keeping results in order.
+- A kernel cell that moved to the background no longer blocks your next cells while it waits on a web, MCP or model call: it waits off the engine and goes on when the reply arrives (`job-status` shows `parked`).

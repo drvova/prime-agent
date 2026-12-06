@@ -237,7 +237,11 @@ window (`kernel::cell_window`, the opaque `CellWindow` policy carried by
 `IpythonKernelProvisionerOptions::cell_window`) is about 1.5x the recency-weighted P90 of the
 project's cell times, in 10 s..600 s, cold 60 s; its state lives in
 `<agent dir>/cell-windows/<project hash>.json`, loaded and saved off every cell path. Adoption
-counts (including each window's source) ride the `agent repl background cells` event.
+counts (including each window's source) ride the `agent repl background cells` event. A background cell
+that waits on a host request is parked off the engine (`kernel::scheme::cell::parking`: its Scheme
+continuation kept, its thread waiting for the reply without the engine) so the session's next cells
+run; it goes on with the reply, seeing what they defined, and each park counts `cell_parked_count`
+on `agent kernel concurrency`. A computing background cell keeps the engine.
 
 Cell step budget (`kernel::scheme::limits`, `pa_chez::StepBudget`): every model cell, in the
 foreground or the background, runs within its session's step budget, the timer ticks of Scheme

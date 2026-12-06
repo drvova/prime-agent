@@ -522,8 +522,26 @@ impl KernelEngine for ChezEngine {
     }
 
     fn run_cell(&mut self, code: &str) -> Result<Option<String>, String> {
+        self.stretch(code, "%kernel-cell-run")
+    }
+
+    fn resume_cell(&mut self, cell: &str, reply: Option<&str>) -> Result<Option<String>, String> {
+        let payload = match reply {
+            Some(reply) => format!("{cell}\n{reply}"),
+            None => cell.to_string(),
+        };
+        self.stretch(&payload, "%kernel-cell-resume")
+    }
+}
+
+impl ChezEngine {
+    /// One stretch of a cell on the engine, `source` given to the cell
+    /// protocol's procedure `runner` within the cells' step budget: its
+    /// value, or its error; what reached the sandbox's own ports goes to the
+    /// session's sink.
+    fn stretch(&mut self, source: &str, runner: &str) -> Result<Option<String>, String> {
         let steps = self.steps.clone();
-        let ran = self.run(code, "%kernel-cell-run", Dialect::Cell, &steps)?;
+        let ran = self.run(source, runner, Dialect::Cell, &steps)?;
         // What reached the sandbox's own ports instead of the cell's.
         if let Some(sink) = &self.sink {
             for (stream, text) in [

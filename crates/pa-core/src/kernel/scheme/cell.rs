@@ -25,17 +25,20 @@
 //!
 //! # Long cells
 //!
-//! A session has one engine, and it runs one cell at a time. In a session
-//! with a cell yield window (daemon-backed; see
+//! A session has one engine, and it runs one stretch of a cell at a time. In
+//! a session with a cell yield window (daemon-backed; see
 //! [`crate::kernel::cell_window`]), a cell still running when its window ends
-//! is not stopped: the call returns with the cell's id, the cell keeps the
-//! engine, and its end is announced by a `cell.completed` host request (the
-//! `[cell-done]` notice). Until then every other cell waits for the engine
-//! for its own window and is then refused without having run, except the
-//! control forms on a background cell, `(job-status id)`, `(job-wait id
-//! [seconds])`, `(job-cancel id)` and `(job-list kind: "cell")`, which the
-//! kernel answers itself when one of them is the whole cell. Without a window, the model's
-//! `timeout` interrupts the cell instead.
+//! is not stopped: the call returns with the cell's id, the cell goes on in
+//! the background, and its end is announced by a `cell.completed` host
+//! request (the `[cell-done]` notice). While a background cell waits on a
+//! host request it is parked off the engine (`parking`) and other cells run;
+//! a background cell that computes, or waits in a native, keeps the engine,
+//! and every other cell waits for it for its own window and is then refused
+//! without having run, except the control forms on a background cell,
+//! `(job-status id)`, `(job-wait id [seconds])`, `(job-cancel id)` and
+//! `(job-list kind: "cell")`, which the kernel answers itself when one of
+//! them is the whole cell. Without a window, the model's `timeout`
+//! interrupts the cell instead.
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -51,16 +54,17 @@ use super::engine::{Arity, Interrupter, KernelEngine, Reply, Shape, Stream};
 use super::{SessionEngine, SessionEnvironment};
 use crate::kernel::call_policy::{CallKind, NativeFamily};
 use crate::kernel::shared::{
-    parse_sent_agent_message, BackgroundCellFact, CellWaitFact, HostRequestHandlers,
-    HostRequestPayload, KernelBashCommands, KernelCommandFailure, KernelDiffDisplay,
-    KernelSentAgentMessage, LateSentAgentMessageCallback, StepBudgetFact, DEFAULT_MAX_OUTPUT_CHARS,
-    MAX_ATTACHMENT_DATA_CHARS,
+    parse_sent_agent_message, BackgroundCellFact, CellWaitFact, ConcurrencyFact,
+    HostRequestHandlers, HostRequestPayload, KernelBashCommands, KernelCommandFailure,
+    KernelDiffDisplay, KernelSentAgentMessage, LateSentAgentMessageCallback, StepBudgetFact,
+    DEFAULT_MAX_OUTPUT_CHARS, MAX_ATTACHMENT_DATA_CHARS,
 };
 use crate::tools::kernel_cell::{
     ExecuteResult, ExecuteStatus, KernelAttachment, KernelErrorInfo, KernelExecuteOptions,
     COMMAND_ENDED_STREAM, COMMAND_STREAM,
 };
 use crate::tools::tool_definition::AbortSignal;
+use parking::{Parking, Stretch};
 
 /// Bytes of a cell's output kept for its result: enough for the result's
 /// character cap whatever the characters are.
@@ -204,6 +208,8 @@ struct Cell {
     hold: Mutex<Hold>,
     /// Told when a wait starts or ends.
     hold_changed: tokio::sync::Notify,
+    /// Where the cell stands with the engine (`parking`).
+    parking: Parking,
 }
 
 /// A cell's waits inside its turn: for the user's answer (`ask`) or for a
@@ -317,6 +323,18 @@ impl CellHandle {
             (Some(_), None) => None,
             (Some(since), Some(bound)) => Some(window_end + bound.saturating_duration_since(since)),
         }
+    }
+
+    /// Resolves once the cell's call has returned and it runs in the
+    /// background (at once if it has): a wait on the engine then parks.
+    pub(super) async fn moved_to_background(&self) {
+        self.0.parking.moved().await;
+    }
+
+    /// The cell parks on `tickets`: it leaves the engine and its thread
+    /// waits for one of their replies.
+    pub(super) fn park(&self, tickets: Vec<u64>) {
+        self.0.parking.park(tickets);
     }
 
     /// The settings of the session the cell belongs to.
@@ -864,10 +882,24 @@ impl Cells {
         }
     }
 
+    /// Stop the background cells: one parked off the engine has nothing to
+    /// interrupt, and its wait ends with its signal.
+    fn stop_parked(&self) {
+        for background in self
+            .background
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+        {
+            background.cell.0.signal.cancel();
+        }
+    }
+
     /// The session's kernel is going away: stop what it runs and announce
     /// nothing more.
     pub(super) fn kill(&self) {
         self.killed.store(true, Ordering::SeqCst);
+        self.stop_parked();
         let running = self
             .running
             .lock()
@@ -890,6 +922,7 @@ impl Cells {
     /// was already reported as stuck.
     pub(super) fn end(self: &Arc<Self>) -> bool {
         self.killed.store(true, Ordering::SeqCst);
+        self.stop_parked();
         let running = self
             .running
             .lock()
@@ -1077,6 +1110,7 @@ impl Cells {
                             json!({
                                 "cell": background.cell.id(),
                                 "status": status,
+                                "parked": background.cell.0.parking.is_off_engine(),
                                 "duration-ms": duration_ms,
                             })
                         })
@@ -1136,6 +1170,7 @@ impl Cells {
         Ok(json!({
             "cell": id,
             "status": status,
+            "parked": background.cell.0.parking.is_off_engine(),
             "text": text,
             "output": output,
             "duration-ms": duration_ms,
@@ -1382,76 +1417,125 @@ pub(super) async fn execute(
         stuck: AtomicBool::new(false),
         hold: Mutex::new(Hold::default()),
         hold_changed: tokio::sync::Notify::new(),
+        parking: Parking::default(),
     }));
-    let running = Arc::clone(&session);
     let run = cell.clone();
-    // The cell's value as text, or its error.
+    let session = Arc::clone(&session);
+    // The cell's value as text, or its error. The thread holds the engine for
+    // each stretch the cell runs, and lets it go while the cell waits parked
+    // in the background (`parking`).
     let mut thread = tokio::task::spawn_blocking(move || -> Result<Option<String>, String> {
-        // Held to the end: the next cell gets the engine when this one is done.
-        let _turn = turn;
+        // Held to the cell's end, but for its parks: the next cell gets the
+        // engine when this one is done with it.
+        let mut turn = Some(turn);
         let scope = pa_types::session_scope::current();
-        let session = Arc::clone(&running);
-        let on_cell_thread = move |engine: &mut dyn KernelEngine| {
-            let _scope = pa_types::session_scope::enter(scope);
-            let _runtime = running.cells.runtime.enter();
-            let cells = &running.cells;
-            *running.cell.lock().unwrap_or_else(PoisonError::into_inner) = run.signal();
-            *cells.running.lock().unwrap_or_else(PoisonError::into_inner) = Some(run.clone());
-            CURRENT.with(|current| *current.borrow_mut() = Some(run.clone()));
-            // Only a cell without a window is stopped at its limit: a command it
-            // waits for hands over before that.
-            running.jobs.cell_started(
-                limit
-                    .filter(|_| window.is_none())
-                    .map(|limit| started + limit),
-                tool_call_id.clone(),
-            );
-            // A cell that names a skill's function uses the skill.
-            running.skills.note_cell(&code);
-            // A server listed or opened since the last cell has its namespace,
-            // and the cell says so when no cell has yet.
-            if let Some(notice) = running.mcp_namespaces.apply(engine) {
-                cells.print_notice(&notice);
-            }
-            let outcome = if run.0.signal.is_cancelled() {
-                Err("the cell was stopped before it started".to_string())
-            } else if code.len() > super::limits::SOURCE_BYTES {
-                Err(format!(
-                    "the cell is {} bytes of code and the kernel compiles at most {} in one cell: \
+        let mut stretch = Stretch::Start(code);
+        loop {
+            let job = {
+                let (running, run, scope, stretch, tool_call_id) = (
+                    Arc::clone(&session),
+                    run.clone(),
+                    scope.clone(),
+                    stretch.clone(),
+                    tool_call_id.clone(),
+                );
+                move |engine: &mut dyn KernelEngine| {
+                    let _scope = pa_types::session_scope::enter(scope);
+                    let _runtime = running.cells.runtime.enter();
+                    let cells = &running.cells;
+                    *running.cell.lock().unwrap_or_else(PoisonError::into_inner) = run.signal();
+                    *cells.running.lock().unwrap_or_else(PoisonError::into_inner) =
+                        Some(run.clone());
+                    CURRENT.with(|current| *current.borrow_mut() = Some(run.clone()));
+                    // Only a cell without a window is stopped at its limit: a
+                    // command it waits for hands over before that.
+                    running.jobs.cell_started(
+                        limit
+                            .filter(|_| window.is_none())
+                            .map(|limit| started + limit),
+                        tool_call_id,
+                    );
+                    // A server listed or opened since the last cell has its
+                    // namespace, and the cell says so when no cell has yet.
+                    if let Some(notice) = running.mcp_namespaces.apply(engine) {
+                        cells.print_notice(&notice);
+                    }
+                    let outcome = match &stretch {
+                        Stretch::Start(_) if run.0.signal.is_cancelled() => {
+                            Err("the cell was stopped before it started".to_string())
+                        }
+                        Stretch::Start(code) if code.len() > super::limits::SOURCE_BYTES => {
+                            Err(format!(
+                                "the cell is {} bytes of code and the kernel compiles at most {} in one cell: \
                  run it as several cells, or keep its data in a file and read it",
-                    code.len(),
-                    super::limits::SOURCE_BYTES
-                ))
-            } else if let Some(refusal) = super::limits::source_refusal(&code) {
-                Err(refusal)
-            } else {
-                let ran = engine.run_cell(&code);
-                if let (true, Some(observer)) =
-                    (cells.steps.is_exhausted(), &cells.session.on_step_budget)
-                {
-                    observer(StepBudgetFact::Exhausted);
+                                code.len(),
+                                super::limits::SOURCE_BYTES
+                            ))
+                        }
+                        Stretch::Start(code) => {
+                            if let Some(refusal) = super::limits::source_refusal(code) {
+                                Err(refusal)
+                            } else {
+                                // A cell that names a skill's function uses the skill.
+                                running.skills.note_cell(code);
+                                engine.run_cell(code)
+                            }
+                        }
+                        Stretch::Resume(reply) => engine.resume_cell(run.id(), Some(reply)),
+                        Stretch::Drop => engine
+                            .resume_cell(run.id(), None)
+                            .and(Err("the cell was stopped".to_string())),
+                    };
+                    if let (true, Some(observer)) =
+                        (cells.steps.is_exhausted(), &cells.session.on_step_budget)
+                    {
+                        observer(StepBudgetFact::Exhausted);
+                    }
+                    // A server this cell opened, changed or retired: the cell
+                    // ends by naming the functions the next cell can call.
+                    if let Some(notice) = running.mcp_namespaces.notice() {
+                        cells.print_notice(&notice);
+                    }
+                    CURRENT.with(|current| current.borrow_mut().take());
+                    running.jobs.cell_finished();
+                    // Under the lock an interrupt takes: one that came for
+                    // this cell is cleared here, and none can arrive for it
+                    // afterwards.
+                    let mut on_engine =
+                        cells.running.lock().unwrap_or_else(PoisonError::into_inner);
+                    *on_engine = None;
+                    cells.interrupter.resume();
+                    drop(on_engine);
+                    // A cell that reloaded the session's resources gets its
+                    // skills' changed sources evaluated before the next cell.
+                    running.skills.load_if_reloaded(engine);
+                    outcome
                 }
-                ran
             };
-            // A server this cell opened, changed or retired: the cell ends by
-            // naming the functions the next cell can call.
-            if let Some(notice) = running.mcp_namespaces.notice() {
-                cells.print_notice(&notice);
+            let outcome = session.kernel.run(job).unwrap_or_else(Err);
+            let Some(tickets) = run.0.parking.take_parked() else {
+                return outcome;
+            };
+            // Parked: the engine is free while the cell waits for its reply.
+            run.0.parking.set_off_engine(true);
+            if let Some(observer) = &session.cells.session.on_concurrency {
+                observer(ConcurrencyFact::Parked);
             }
-            CURRENT.with(|current| current.borrow_mut().take());
-            running.jobs.cell_finished();
-            // Under the lock an interrupt takes: one that came for this cell is
-            // cleared here, and none can arrive for it afterwards.
-            let mut on_engine = cells.running.lock().unwrap_or_else(PoisonError::into_inner);
-            *on_engine = None;
-            cells.interrupter.resume();
-            drop(on_engine);
-            // A cell that reloaded the session's resources gets its skills'
-            // changed sources evaluated before the next cell.
-            running.skills.load_if_reloaded(engine);
-            outcome
-        };
-        session.kernel.run(on_cell_thread).unwrap_or_else(Err)
+            drop(turn.take());
+            // Every ticket ends with the cell's signal, so the wait ends with
+            // a stop too.
+            let reply = session.requests.await_for(
+                Some(&run),
+                &tickets,
+                super::host_requests::Waiting::OffEngine,
+            );
+            turn = Some(Arc::clone(&session.turn).blocking_lock_owned());
+            run.0.parking.set_off_engine(false);
+            stretch = match reply {
+                Ok(reply) if !run.0.signal.is_cancelled() => Stretch::Resume(reply),
+                Ok(_) | Err(_) => Stretch::Drop,
+            };
+        }
     });
 
     let report = |piece: Piece| {
@@ -1616,6 +1700,8 @@ pub(super) async fn execute(
             (thread.await, Some(stop))
         }
         Waited::Outlived => {
+            // From here a wait on the host parks the cell off the engine.
+            cell.0.parking.move_to_background();
             let shown = take_shown(on_late_sent_agent_message);
             let background = Arc::new(BackgroundCell {
                 cell: cell.clone(),
@@ -1834,5 +1920,6 @@ pub(super) async fn execute(
     Ok(result)
 }
 
+mod parking;
 #[cfg(test)]
 mod tests;

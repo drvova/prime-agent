@@ -67,12 +67,60 @@
 ;; The running fan-out's scheduler (src/kernel/scheme/scheduler/fan_out.scm), #f outside one.
 (define %current-fan #f)
 
+;; Cells parked in the background (src/kernel/scheme/cell/parking.rs), by id as a symbol: each
+;; one's continuation, which goes on with the reply its wait gets.
+(define %parked-cells (make-eq-hashtable))
+
+;; Where the cell on the engine leaves to when it parks, and whether it is leaving so: the
+;; extents it leaves are entered again when it goes on (a fan-out keeps its requests in flight).
+(define %park-exit #f)
+(define %cell-parking #f)
+
+;; Park the running cell `id` (a string): it leaves the engine here, and its wait returns the
+;; reply it is resumed with (`%kernel-cell-resume`).
+(define (%cell-park id)
+  (call/cc (lambda (continuation)
+             (set! %cell-parking #t)
+             (%park-exit (cons id continuation)))))
+
+;; Run `run`, a cell or a parked cell going on, as the engine's stretch: its cell protocol reply,
+;; or "P" once the cell parked, its continuation kept. A parked cell that goes on and ends gives
+;; its reply through the stretch that resumed it (pa-chez's `cell-exit`).
+(define (%cell-stretch run)
+  (let ([left (call/cc (lambda (exit) (set! %park-exit exit) (run)))])
+    (set! %cell-parking #f)
+    (if (pair? left)
+        (begin
+          (hashtable-set! %parked-cells (%chez-string->symbol (car left)) (cdr left))
+          (string->utf8 "P"))
+        left)))
+
 ;; A cell of the kernel: the cell protocol in the cells' environment (core.ss `%cells-run`) on
 ;; the cell's ports, outside any fan-out: a cell stopped inside one leaves without unwinding.
 (define (%kernel-cell-run source kernel?)
   (set! %current-fan #f)
   (parameterize ([current-output-port %cell-output] [current-error-port %cell-errors])
-    (%cells-run source kernel?)))
+    (%cell-stretch (lambda () (%cells-run source kernel?)))))
+
+;; A parked cell's next stretch: `payload` is its id, a line break and its wait's reply, which it
+;; goes on with; its id alone drops it (it was stopped while parked). Its continuation re-enters
+;; its own fan-out, if it parked in one.
+(define (%kernel-cell-resume payload kernel?)
+  (let* ([length (string-length payload)]
+         [at (let find ([at 0])
+               (cond
+                 [(fx= at length) #f]
+                 [(char=? (%chez-string-ref payload at) #\newline) at]
+                 [else (find (fx+ at 1))]))]
+         [id (%chez-string->symbol (if at (%chez-substring payload 0 at) payload))]
+         [continuation (hashtable-ref %parked-cells id #f)])
+    (hashtable-delete! %parked-cells id)
+    (set! %current-fan #f)
+    (if (and at continuation)
+        (let ([reply (%chez-substring payload (fx+ at 1) length)])
+          (parameterize ([current-output-port %cell-output] [current-error-port %cell-errors])
+            (%cell-stretch (lambda () (continuation reply)))))
+        (string->utf8 "N"))))
 
 ;; The names the session's cells have defined, one per line, as a bytevector (the cell
 ;; protocol's reply form).

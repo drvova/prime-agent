@@ -246,4 +246,14 @@ pub(super) trait KernelEngine {
     ///
     /// The cell raised, or was stopped: the error as the engine shows it.
     fn run_cell(&mut self, code: &str) -> Result<Option<String>, String>;
+
+    /// The next stretch of the cell `cell` that parked in the background
+    /// (`super::cell` `parking`): it goes on with `reply`, its wait's reply,
+    /// as [`Self::run_cell`] runs a cell, until it ends or parks again; with
+    /// no reply its continuation is dropped and nothing runs.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::run_cell`].
+    fn resume_cell(&mut self, cell: &str, reply: Option<&str>) -> Result<Option<String>, String>;
 }

@@ -392,14 +392,15 @@ async fn an_abort_ends_a_waiting_host_request_and_withdraws_its_question() {
     );
 }
 
-/// A cell that outlives its window keeps the engine: the call returns with
-/// its id, another cell is refused, the control forms are answered without
-/// the engine, and its end is announced once and withdrawn when read. The
-/// call shows what the cell printed before its window ended and the notice
-/// and status what it printed after, nothing lost or repeated: a slow
-/// machine may end the window before the cell printed anything.
+/// A cell that outlives its window goes on in the background: the call
+/// returns with its id, and while the cell waits on the host it is parked
+/// off the engine, so another cell runs (`parking`) and its status says it
+/// is parked; its end is announced once and withdrawn when read. The call
+/// shows what the cell printed before its window ended and the notice and
+/// status what it printed after, nothing lost or repeated: a slow machine
+/// may end the window before the cell printed anything.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_cell_that_outlives_its_window_goes_on_in_the_background_and_holds_the_engine() {
+async fn a_cell_that_outlives_its_window_lets_the_engine_go_while_it_waits() {
     let dir = tempfile::tempdir().unwrap();
     let release = Arc::new(tokio::sync::Notify::new());
     let (completed, mut completions) = reporting();
@@ -434,13 +435,10 @@ async fn a_cell_that_outlives_its_window_goes_on_in_the_background_and_holds_the
     assert_eq!(
         (
             (long.status, long.result, printed_after.is_some()),
-            refused.error.map(|error| (
-                error.ename,
-                error.evalue.contains(&format!("cell {id} still holds it"))
-            )),
-            running
-                .result
-                .is_some_and(|state| state.contains("\"running\"")),
+            (refused.status, refused.result),
+            running.result.is_some_and(|state| {
+                state.contains("(status . \"running\")") && state.contains("(parked . #t)")
+            }),
             completion,
             after.result,
             read.result,
@@ -449,7 +447,7 @@ async fn a_cell_that_outlives_its_window_goes_on_in_the_background_and_holds_the
         ),
         (
             (ExecuteStatus::Ok, None, true),
-            Some(("KernelBusy".to_string(), true)),
+            (ExecuteStatus::Ok, Some("3".to_string())),
             true,
             Some(json!({
                 "type": "cell.completed",
@@ -466,6 +464,78 @@ async fn a_cell_that_outlives_its_window_goes_on_in_the_background_and_holds_the
             )),
             Some(json!({"type": "cell.consumed", "cell": id})),
             vec!["backgrounded", "ended ok"],
+        )
+    );
+}
+
+/// A parked cell is a continuation of the session's one environment: what
+/// a later cell defines while it waits is what it calls when it goes on.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_parked_cell_sees_what_later_cells_defined_while_it_waited() {
+    let dir = tempfile::tempdir().unwrap();
+    let release = Arc::new(tokio::sync::Notify::new());
+    let (completed, mut completions) = reporting();
+    let mut handlers = HostRequestHandlers::new();
+    handlers.register("gate.wait", held(&release));
+    handlers.register("cell.completed", completed);
+    let (kernel, _facts) = windowed_kernel(handlers, dir.path(), 100).await;
+    run_to_its_end(kernel.as_ref(), "(define (helper) 'defined-first)").await;
+    let long = run(
+        kernel.as_ref(),
+        r#"(test-host-request "gate.wait" '()) (helper)"#,
+    )
+    .await;
+    let redefined = run_to_its_end(
+        kernel.as_ref(),
+        "(define (helper) 'defined-while-it-waited)",
+    )
+    .await;
+    release.notify_one();
+    let completion = completions.recv().await;
+    assert_eq!(
+        (
+            long.backgrounded_cell.is_some(),
+            redefined.status,
+            completion.map(|completion| completion["text"].clone()),
+        ),
+        (
+            true,
+            ExecuteStatus::Ok,
+            Some(json!("defined-while-it-waited"))
+        )
+    );
+}
+
+/// A background cell parked inside a fan-out keeps its requests in flight
+/// while other cells run, and goes on in the fan-out when they answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cell_parked_inside_a_fan_out_goes_on_in_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let release = Arc::new(tokio::sync::Notify::new());
+    let (completed, mut completions) = reporting();
+    let mut handlers = HostRequestHandlers::new();
+    handlers.register("gate.wait", held(&release));
+    handlers.register("cell.completed", completed);
+    let (kernel, _facts) = windowed_kernel(handlers, dir.path(), 100).await;
+    let long = run(
+        kernel.as_ref(),
+        r#"(par-map (lambda (i) (display i) (test-host-request "gate.wait" '()) i) '(1 2))"#,
+    )
+    .await;
+    let meanwhile = run_to_its_end(kernel.as_ref(), "(+ 1 2)").await;
+    release.notify_one();
+    release.notify_one();
+    let completion = completions.recv().await;
+    assert_eq!(
+        (
+            long.backgrounded_cell.is_some(),
+            meanwhile.result,
+            completion.map(|completion| (completion["status"].clone(), completion["text"].clone())),
+        ),
+        (
+            true,
+            Some("3".to_string()),
+            Some((json!("ok"), json!("(1 2)")))
         )
     );
 }

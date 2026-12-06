@@ -47,6 +47,7 @@ properties = [
   "fan_out_overlapped_count",
   "fan_out_failed_count",
   "fan_out_automatic_count",
+  "cell_parked_count",
 ]
 
 [[telemetry]]
