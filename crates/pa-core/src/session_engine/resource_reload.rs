@@ -53,6 +53,8 @@ pub(crate) struct PromptInputs {
     pub(crate) project_card: Option<String>,
     /// What the user's `web.crawl` settings changed when the session started.
     pub(crate) web_crawl_identity: Vec<&'static str>,
+    /// `todoEager` as the session started.
+    pub(crate) todo_eager: crate::settings::TodoEagerSetting,
 }
 
 /// The session's current resources.
@@ -296,6 +298,7 @@ impl ResourceReload {
                 project_card: prompt.project_card.clone(),
                 host: Some(crate::prompts::HostAccess::current()),
                 web_crawl_identity: prompt.web_crawl_identity.clone(),
+                todo_eager: prompt.todo_eager,
                 append_system_prompt: Some(resources.append_system_prompt.join("\n\n")),
                 ..Default::default()
             },

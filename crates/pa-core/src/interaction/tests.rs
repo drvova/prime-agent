@@ -71,6 +71,7 @@ fn item(id: &str, text: &str, status: TodoStatus, note: Option<&str>) -> TodoIte
         text: text.to_string(),
         status,
         note: note.map(str::to_string),
+        phase: None,
     }
 }
 
@@ -133,7 +134,7 @@ async fn todo_round_trips_and_survives_a_session_reload() {
     call(
         &handlers,
         "todo.update",
-        json!({"id": "1", "status": "done", "note": "skimmed"}),
+        json!({"changes": [{"id": "1", "status": "done", "note": "skimmed"}]}),
     )
     .await;
     let expected = TodoList {
@@ -160,21 +161,93 @@ async fn todo_round_trips_and_survives_a_session_reload() {
     assert_eq!(fresh.todos(), expected);
 }
 
-#[tokio::test]
-async fn todo_update_names_the_known_ids_when_one_is_missing() {
+/// A todo handler's error for `data`, after `todo.set` set `items`.
+async fn todo_error(items: Value, request_type: &str, data: Value) -> String {
     let dir = tempfile::TempDir::new().unwrap();
     let hub = InteractionHub::headless();
     let (handlers, _session) = handlers_for(&hub, SessionManager::in_memory(dir.path()));
-    call(&handlers, "todo.set", json!({"items": [{"text": "a"}]})).await;
-    let handler = handlers.get("todo.update").unwrap().clone();
-    let error = handler(HostRequestPayload {
-        data: json!({"id": "9", "status": "done"}),
-    })
-    .await
-    .unwrap_err();
+    call(&handlers, "todo.set", json!({ "items": items })).await;
+    let before = hub.todos();
+    let handler = handlers.get(request_type).unwrap().clone();
+    let error = handler(HostRequestPayload { data }).await.unwrap_err();
+    assert_eq!(hub.todos(), before, "a refused change changes nothing");
+    error.to_string()
+}
+
+/// A batch with a change that does not apply changes nothing (its earlier changes included),
+/// and the error quotes the open tasks the change could have meant.
+#[tokio::test]
+async fn a_todo_batch_with_a_bad_change_changes_nothing_and_names_the_open_tasks() {
     assert_eq!(
-        error.to_string(),
-        "no todo with id \"9\"; the list holds: 1"
+        todo_error(
+            json!([{"text": "a", "status": "done"}, {"text": "b"}, {"text": "c"}]),
+            "todo.update",
+            json!({"changes": [{"id": "2", "status": "done"}, {"task": "d", "status": "done"}]}),
+        )
+        .await,
+        "no todo \"d\"; open tasks: 2 \"b\", 3 \"c\"; nothing was changed"
+    );
+}
+
+/// A phase entry stands for its items, each in that phase; a change names its item by id or by
+/// exact text; starting an item sets the active one back to pending; and a set keeps the first
+/// of several active items.
+#[tokio::test]
+async fn todo_phases_text_addressing_and_one_active_item() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let hub = InteractionHub::headless();
+    let (handlers, _session) = handlers_for(&hub, SessionManager::in_memory(dir.path()));
+    call(
+        &handlers,
+        "todo.set",
+        json!({"items": [
+            {"phase": "Investigate", "items": ["read the parser", {"text": "bisect", "status": "in_progress"}]},
+            {"phase": "Fix", "items": [{"text": "fix it", "status": "in_progress"}]},
+            "report",
+        ]}),
+    )
+    .await;
+    let phased = |id: &str, text: &str, status, phase: Option<&str>| TodoItem {
+        phase: phase.map(str::to_string),
+        ..item(id, text, status, None)
+    };
+    assert_eq!(
+        hub.todos().items,
+        vec![
+            phased(
+                "1",
+                "read the parser",
+                TodoStatus::Pending,
+                Some("Investigate")
+            ),
+            phased("2", "bisect", TodoStatus::InProgress, Some("Investigate")),
+            phased("3", "fix it", TodoStatus::Pending, Some("Fix")),
+            phased("4", "report", TodoStatus::Pending, None),
+        ]
+    );
+    call(
+        &handlers,
+        "todo.update",
+        json!({"changes": [
+            {"task": "bisect", "status": "dropped"},
+            {"task": "fix it", "status": "in_progress"},
+            {"id": "1", "status": "done"},
+            {"task": "report", "status": "in_progress"},
+        ]}),
+    )
+    .await;
+    assert_eq!(
+        hub.todos()
+            .items
+            .iter()
+            .map(|item| item.status)
+            .collect::<Vec<_>>(),
+        vec![
+            TodoStatus::Done,
+            TodoStatus::Dropped,
+            TodoStatus::Pending,
+            TodoStatus::InProgress,
+        ]
     );
 }
 

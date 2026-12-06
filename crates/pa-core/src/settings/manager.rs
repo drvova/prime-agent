@@ -11,7 +11,8 @@ use super::merge::{deep_merge, migrate};
 use super::storage::{SettingsScope, SettingsStorage};
 use super::types::{
     CacheRetentionSetting, CacheWarmingSetting, CostLimitsSettings, LoopGuardSensitivity,
-    McpPromptDocsSetting, QueueModeSetting, Settings, ThinkingLevelSetting, TransportSetting,
+    McpPromptDocsSetting, QueueModeSetting, Settings, ThinkingLevelSetting, TodoEagerSetting,
+    TransportSetting,
 };
 
 pub const RECENT_MODELS_LIMIT: usize = 20;
@@ -837,6 +838,22 @@ impl SettingsManager {
     #[must_use]
     pub fn get_nested_context_files(&self) -> bool {
         self.merged.nested_context_files.unwrap_or(true)
+    }
+
+    /// The most turn-end todo reminders one prompt gets: `todoRemindersMax` (unset means 3), or
+    /// 0 when `todoReminders` is off.
+    #[must_use]
+    pub fn get_todo_reminders_max(&self) -> u32 {
+        if self.merged.todo_reminders == Some(false) {
+            return 0;
+        }
+        self.merged.todo_reminders_max.unwrap_or(3)
+    }
+
+    /// `todoEager`: unset means `default` (see [`TodoEagerSetting`]).
+    #[must_use]
+    pub fn get_todo_eager(&self) -> TodoEagerSetting {
+        self.merged.todo_eager.unwrap_or_default()
     }
 
     /// `cacheRetention`: unset means `short`, the provider's default

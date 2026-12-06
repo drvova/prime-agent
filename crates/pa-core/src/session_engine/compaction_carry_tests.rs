@@ -1,3 +1,5 @@
+use pa_types::todo::TodoStatus;
+
 use super::*;
 
 fn user(text: &str) -> AgentMessage {
@@ -69,6 +71,7 @@ fn todo(id: &str, text: &str, status: TodoStatus) -> TodoItem {
         text: text.to_string(),
         status,
         note: None,
+        phase: None,
     }
 }
 

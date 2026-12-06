@@ -2,9 +2,39 @@ use std::sync::Arc;
 
 use pa_types::todo::{TodoItem, TodoList, TodoStatus};
 
+use pa_agent::types::{AssistantContent, TextContent, Usage};
+use serde_json::json;
+
 use super::*;
 use crate::interaction::{InteractionEvent, InteractionSurface};
 use crate::kernel::CallRefused;
+use crate::session::manager::SessionManager;
+use crate::session_engine::cost_limits::CostMeterSeed;
+use crate::settings::SettingsManager;
+
+/// The settings the unit tests run on: three turn-end reminders, no eager list.
+const SETTINGS: TodoSettings = TodoSettings {
+    turn_end_max: 3,
+    eager: TodoEagerSetting::Default,
+};
+
+fn settings_with(value: &Value) -> SettingsManager {
+    SettingsManager::in_memory(&serde_json::from_value(value.clone()).unwrap())
+}
+
+/// A session's spending gate under `settings`.
+fn gate(settings: &SettingsManager) -> CostGate {
+    let dir = tempfile::tempdir().unwrap();
+    CostMeterSeed::of(
+        &SessionManager::in_memory(dir.path()),
+        settings,
+        std::path::Path::new("/nonexistent"),
+    )
+    .gate(
+        InteractionHub::headless(),
+        Arc::new(SessionCounters::default()),
+    )
+}
 
 fn list(statuses: &[TodoStatus]) -> TodoList {
     TodoList {
@@ -16,6 +46,7 @@ fn list(statuses: &[TodoStatus]) -> TodoList {
                 text: format!("step {}", at + 1),
                 status: *status,
                 note: None,
+                phase: (at > 0).then(|| "Fix".to_string()),
             })
             .collect(),
     }
@@ -23,8 +54,12 @@ fn list(statuses: &[TodoStatus]) -> TodoList {
 
 /// The reminders a run told, by the cell (1-based) that left each, for the lists its cells left.
 fn told(cells: &[TodoList]) -> Vec<(usize, Reminder)> {
+    told_under(TodoEagerSetting::Default, cells)
+}
+
+fn told_under(eager: TodoEagerSetting, cells: &[TodoList]) -> Vec<(usize, Reminder)> {
     let mut stretch = Stretch::default();
-    stretch.run_started(TodoList::default());
+    stretch.run_started(TodoList::default(), eager);
     cells
         .iter()
         .enumerate()
@@ -43,6 +78,15 @@ fn a_run_without_a_list_is_told_once_at_its_fourth_cell() {
     assert_eq!(
         told(&vec![TodoList::default(); 10]),
         vec![(4, Reminder::NoList)]
+    );
+}
+
+/// Under `todoEager: always` a run without a list is told after its first cell.
+#[test]
+fn an_eager_run_without_a_list_is_told_after_its_first_cell() {
+    assert_eq!(
+        told_under(TodoEagerSetting::Always, &vec![TodoList::default(); 3]),
+        vec![(1, Reminder::NoList)]
     );
 }
 
@@ -96,6 +140,16 @@ impl CallPolicy for Untrusted {
 fn only_a_watched_root_sessions_trusted_turn_is_told() {
     let counters = || Arc::new(SessionCounters::default());
     let watched = InteractionHub::with_surface(Arc::new(Watched));
+    let for_session = |depth, hub: &Arc<InteractionHub>, policy, counters| {
+        TodoReminder::for_session(
+            depth,
+            hub,
+            policy,
+            counters,
+            SETTINGS,
+            gate(&settings_with(&json!({}))),
+        )
+    };
     let reminded = |reminder: Option<Arc<TodoReminder>>| {
         reminder.map(|reminder| {
             (0..6)
@@ -105,18 +159,18 @@ fn only_a_watched_root_sessions_trusted_turn_is_told() {
     };
     assert_eq!(
         [
-            reminded(TodoReminder::for_session(0, &watched, None, counters())),
-            reminded(TodoReminder::for_session(1, &watched, None, counters())),
-            reminded(TodoReminder::for_session(
+            reminded(for_session(0, &watched, None, counters())),
+            reminded(for_session(1, &watched, None, counters())),
+            reminded(for_session(
                 0,
                 &InteractionHub::headless(),
                 None,
                 counters()
             )),
-            reminded(TodoReminder::for_session(
+            reminded(for_session(
                 0,
                 &watched,
-                Some(Arc::new(Untrusted)),
+                Some(Arc::new(Untrusted) as Arc<dyn CallPolicy>),
                 counters()
             )),
         ],
@@ -227,4 +281,169 @@ async fn the_reminder_follows_the_fourth_cell_hidden_and_once() {
         )
     );
     assert_eq!(tail(&requests[4])[0]["role"], "toolResult");
+}
+
+/// A reply that ended its turn with `text`, as the loop's natural turn end sees it.
+fn reply(text: &str, stop_reason: StopReason) -> AssistantMessage {
+    AssistantMessage {
+        content: vec![AssistantContent::Text(TextContent {
+            text: text.to_string(),
+            text_signature: None,
+        })],
+        api: String::new(),
+        provider: String::new(),
+        model: String::new(),
+        response_model: None,
+        response_id: None,
+        diagnostics: None,
+        usage: Usage::zero(),
+        stop_reason,
+        stop_reason_raw: None,
+        error_message: None,
+        timestamp: 0,
+    }
+}
+
+/// A watched root session's reminder over a hub holding `list`, on `settings` and `cost`.
+fn watched_reminder(list: &TodoList, settings: TodoSettings, cost: CostGate) -> Arc<TodoReminder> {
+    let hub = InteractionHub::with_surface(Arc::new(Watched));
+    hub.set_todos_for_test(list.clone());
+    TodoReminder::for_session(
+        0,
+        &hub,
+        None,
+        Arc::new(SessionCounters::default()),
+        settings,
+        cost,
+    )
+    .unwrap()
+}
+
+/// The text of a reminder row, if `row` is one.
+fn reminder_text(row: Option<AgentMessage>) -> Option<String> {
+    let AgentMessage::Custom(custom) = row? else {
+        return None;
+    };
+    let content = &custom.payload["content"];
+    content
+        .as_str()
+        .or_else(|| content[0]["text"].as_str())
+        .map(str::to_string)
+}
+
+fn ended(reminder: &TodoReminder, text: &str, wake: TurnEndWake) -> Option<String> {
+    reminder_text(reminder.turn_ended(&TurnEndFacts {
+        message: &reply(text, StopReason::Stop),
+        wake,
+        budget_spent: false,
+    }))
+}
+
+/// A turn that ends with open items gets a row listing them by phase, the run's continuation;
+/// once a cell ran after it the next turn end is reminded again, up to the prompt's maximum.
+#[test]
+fn a_turn_ending_with_open_items_is_reminded_up_to_the_maximum() {
+    let list = list(&[
+        TodoStatus::Done,
+        TodoStatus::InProgress,
+        TodoStatus::Pending,
+    ]);
+    let reminder = watched_reminder(&list, SETTINGS, gate(&settings_with(&json!({}))));
+    let mut told = Vec::new();
+    for _ in 0..4 {
+        told.push(ended(&reminder, "Fixed the parser.", TurnEndWake::Idle));
+        reminder.cell_finished(&list);
+    }
+    assert_eq!(
+        told[0].as_deref(),
+        Some(
+            "[todo-reminder]\n\nYou stopped with 2 open todo items:\nFix\n  - 2 step 2\n  - 3 step 3\n\nContinue with them, or mark each `done` (or `dropped`, when it is no longer needed) with `merge: #t`. If you need the user, ask them. (Reminder 1/3)"
+        )
+    );
+    assert_eq!(
+        told.iter().map(Option::is_some).collect::<Vec<_>>(),
+        vec![true, true, true, false]
+    );
+}
+
+/// A turn end is left alone while the last reminder waits for a cell, when the reply asks the
+/// user something, when something will wake the session, after an interrupted turn, and when a
+/// budget is spent.
+#[test]
+fn a_turn_end_is_left_alone_when_the_run_should_stop() {
+    let list = list(&[TodoStatus::InProgress]);
+    let reminder = || watched_reminder(&list, SETTINGS, gate(&settings_with(&json!({}))));
+    let waiting = reminder();
+    assert!(ended(&waiting, "Done.", TurnEndWake::Idle).is_some());
+    let facts = |message, wake, budget_spent| {
+        reminder()
+            .turn_ended(&TurnEndFacts {
+                message,
+                wake,
+                budget_spent,
+            })
+            .is_some()
+    };
+    let natural = reply("Fixed it.", StopReason::Stop);
+    assert_eq!(
+        [
+            ended(&waiting, "Done.", TurnEndWake::Idle).is_some(),
+            ended(
+                &reminder(),
+                "Should I also update the docs?",
+                TurnEndWake::Idle
+            )
+            .is_some(),
+            ended(&reminder(), "Fixed it.", TurnEndWake::Pending).is_some(),
+            facts(&reply("", StopReason::Aborted), TurnEndWake::Idle, false),
+            facts(&natural, TurnEndWake::Idle, true),
+            facts(&natural, TurnEndWake::Idle, false),
+        ],
+        [false, false, false, false, false, true]
+    );
+}
+
+/// The reply's closing text decides whether it waits for the user: a closing question, a
+/// request for a reply, or a recommendation after a question; a report does not.
+#[test]
+fn a_reply_that_asks_the_user_is_told_apart_from_a_report() {
+    let cases = [
+        ("Fixed the parser and ran the suite.", false),
+        ("Which store should I use?", true),
+        ("I fixed it. Want me to push it as well?", true),
+        ("Please confirm the migration before I run it.", true),
+        (
+            "The two options are above. Let me know which you prefer.",
+            true,
+        ),
+        ("Which should I use?\n\nI'd recommend Postgres.", true),
+        ("What changed: the lexer.\n\nAll tests pass.", false),
+        ("- **Next:** pick a name?", true),
+        ("Picked up the fix from main.", false),
+    ];
+    assert_eq!(cases.map(|(text, _)| (text, asks_the_user(text))), cases);
+}
+
+/// `todoReminders: false` switches the turn-end reminder off, and `todoRemindersMax` sets the
+/// prompt's maximum.
+#[test]
+fn the_settings_switch_the_turn_end_reminder_off_or_cap_it() {
+    assert_eq!(
+        [
+            settings_with(&json!({})).get_todo_reminders_max(),
+            settings_with(&json!({ "todoReminders": false, "todoRemindersMax": 5 }))
+                .get_todo_reminders_max(),
+            settings_with(&json!({ "todoRemindersMax": 1 })).get_todo_reminders_max(),
+        ],
+        [3, 0, 1]
+    );
+    let off = watched_reminder(
+        &list(&[TodoStatus::Pending]),
+        TodoSettings {
+            turn_end_max: 0,
+            ..SETTINGS
+        },
+        gate(&settings_with(&json!({}))),
+    );
+    assert_eq!(ended(&off, "Done.", TurnEndWake::Idle), None);
 }

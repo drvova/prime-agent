@@ -101,8 +101,10 @@ fn start(dir: &Path) -> Pane {
     std::fs::create_dir_all(&project).expect("project dir");
     std::fs::write(
         agent.join("settings.json"),
+        // The first turn ends with open items: the turn-end reminder, which would run the next
+        // scripted cell in the same run, is not what this verifier drives.
         json!({ "onboardingCompleted": true, "onboardingShown": true,
-                "telemetry": { "noticeShown": true } })
+                "telemetry": { "noticeShown": true }, "todoReminders": false })
         .to_string(),
     )
     .expect("settings");

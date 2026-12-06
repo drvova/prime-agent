@@ -103,6 +103,12 @@ impl InteractionHub {
         lock(&self.todos).clone()
     }
 
+    /// Hold `list` as the current list, as a kernel request would leave it.
+    #[cfg(test)]
+    pub(crate) fn set_todos_for_test(&self, list: TodoList) {
+        *lock(&self.todos) = list;
+    }
+
     /// Whether the hub's events reach a surface a user watches: `false` for a headless hub
     /// (print, RPC, a turn driver's run), whose todo list no one sees.
     pub(crate) fn has_surface(&self) -> bool {

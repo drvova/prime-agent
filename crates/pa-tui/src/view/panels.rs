@@ -26,6 +26,7 @@ impl AgentView {
             &toggle_key,
             &self.theme,
             width,
+            self.terminal_rows(),
         )
     }
 

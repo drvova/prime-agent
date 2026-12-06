@@ -113,6 +113,7 @@ async fn a_skill_written_mid_session_is_usable_after_reload() {
                 mcp_functions: Vec::new(),
                 project_card: None,
                 web_crawl_identity: Vec::new(),
+                todo_eager: crate::settings::TodoEagerSetting::Default,
             },
         },
         Vec::new(),

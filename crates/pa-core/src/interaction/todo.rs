@@ -1,10 +1,15 @@
 //! The `todo.get` / `todo.set` / `todo.update` host requests: validation, the persisted snapshot
 //! row, and the change announcement.
 //!
-//! Payloads (camelCase, the kernel's `rlm.todo` client):
-//! - `todo.set {items: [{text, id?, status?, note?}]}` replaces the list (an empty list clears
-//!   it); a missing id becomes the next free number, a missing status `pending`.
-//! - `todo.update {id, status?, text?, note?}` patches one item; `note: ""` clears its note.
+//! Payloads (camelCase, the kernel's `todo`):
+//! - `todo.set {items: [{text, id?, status?, note?, phase?} | {phase, items: [...]}]}` replaces
+//!   the list (an empty list clears it); a phase entry stands for its items (strings or items),
+//!   each in that phase. A missing id becomes the next free number, a missing status `pending`.
+//! - `todo.update {changes: [{id | task, status?, text?, note?}]}` patches the items each change
+//!   names, by id or by exact text, all or none; `note: ""` clears a note.
+//!
+//! One task is active at a time: a set keeps the first `in_progress` item, and a change that
+//! starts an item sets any other active one back to `pending`.
 //!
 //! Every request replies with the whole list (`{items: [...]}`).
 
@@ -23,8 +28,11 @@ use crate::session::manager::SessionManager;
 /// The most items one list holds: a plan, not a backlog.
 const MAX_ITEMS: usize = 100;
 
-/// The longest item text or note, in characters.
+/// The longest item text, note or phase name, in characters.
 const MAX_TEXT_CHARS: usize = 500;
+
+/// The most open tasks a missing item's error quotes.
+const QUOTED_OPEN_TASKS: usize = 5;
 
 /// The todo list a `session_todo_list` custom entry persisted, if `entry` is one.
 pub(crate) fn persisted_todo_list(entry: &FileEntry) -> Option<TodoList> {
@@ -90,15 +98,33 @@ async fn commit(
 }
 
 fn parse_list(data: &Value) -> anyhow::Result<TodoList> {
-    let items = data
+    let entries = data
         .get("items")
         .and_then(Value::as_array)
         .ok_or_else(|| anyhow!("todo.set requires an items list"))?;
+    // A phase entry (`{phase, items}`) stands for its items, each in that phase.
+    let mut items: Vec<(&Value, Option<String>)> = Vec::new();
+    for entry in entries {
+        match entry.get("items") {
+            None | Some(Value::Null) => items.push((entry, None)),
+            Some(Value::Array(phase_items)) => {
+                let phase = entry
+                    .get("phase")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| anyhow!("a todo phase needs a 'phase name beside its 'items"))?;
+                let phase = checked_text(phase, "phase")?;
+                for item in phase_items {
+                    items.push((item, Some(phase.clone())));
+                }
+            }
+            Some(_) => bail!("a todo phase's 'items is a list of items"),
+        }
+    }
     if items.len() > MAX_ITEMS {
         bail!("a todo list holds at most {MAX_ITEMS} items");
     }
     let mut seen = HashSet::new();
-    for item in items {
+    for (item, _) in &items {
         if let Some(id) = item.get("id").and_then(Value::as_str) {
             if !seen.insert(id.to_string()) {
                 bail!("duplicate todo id \"{id}\"");
@@ -107,7 +133,7 @@ fn parse_list(data: &Value) -> anyhow::Result<TodoList> {
     }
     let mut next_id = 1usize;
     let mut parsed = Vec::with_capacity(items.len());
-    for item in items {
+    for (item, group_phase) in items {
         let id = match item.get("id") {
             None | Some(Value::Null) => loop {
                 let candidate = next_id.to_string();
@@ -119,10 +145,23 @@ fn parse_list(data: &Value) -> anyhow::Result<TodoList> {
             Some(Value::String(id)) if !id.trim().is_empty() => id.clone(),
             Some(_) => bail!("a todo id must be a non-empty string"),
         };
-        let text = item
-            .get("text")
-            .and_then(Value::as_str)
-            .ok_or_else(|| anyhow!("todo \"{id}\" needs text"))?;
+        let text = match item {
+            Value::String(text) => text.as_str(),
+            _ => item
+                .get("text")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("todo \"{id}\" needs text"))?,
+        };
+        let phase = match (group_phase, item.get("phase")) {
+            (Some(phase), _) => Some(phase),
+            (None, None | Some(Value::Null)) => None,
+            (None, Some(phase)) => Some(checked_text(
+                phase
+                    .as_str()
+                    .ok_or_else(|| anyhow!("todo phase must be a string"))?,
+                "phase",
+            )?),
+        };
         parsed.push(TodoItem {
             text: checked_text(text, "text")?,
             status: match item.get("status") {
@@ -133,49 +172,119 @@ fn parse_list(data: &Value) -> anyhow::Result<TodoList> {
                 None | Some(Value::Null) => None,
                 Some(value) => parse_note(value)?,
             },
+            phase,
             id,
         });
+    }
+    // One task is active at a time: the first `in_progress` item keeps it.
+    let mut active = false;
+    for item in &mut parsed {
+        if item.status == TodoStatus::InProgress {
+            if active {
+                item.status = TodoStatus::Pending;
+            }
+            active = true;
+        }
     }
     Ok(TodoList { items: parsed })
 }
 
+/// Apply every change of a `todo.update` batch to `current`, or none: the first change that does
+/// not apply fails the batch and the list stays as it was.
 fn patched(current: &TodoList, data: &Value) -> anyhow::Result<TodoList> {
-    let id = data
-        .get("id")
-        .and_then(Value::as_str)
-        .ok_or_else(|| anyhow!("todo.update requires an id"))?;
+    let changes = data
+        .get("changes")
+        .and_then(Value::as_array)
+        .filter(|changes| !changes.is_empty())
+        .ok_or_else(|| anyhow!("todo.update requires a non-empty changes list"))?;
     let mut list = current.clone();
-    let Some(item) = list.items.iter_mut().find(|item| item.id == id) else {
-        let known: Vec<&str> = current.items.iter().map(|item| item.id.as_str()).collect();
-        bail!(
-            "no todo with id \"{id}\"; the list holds: {}",
-            if known.is_empty() {
-                "nothing (call todo.set first)".to_string()
-            } else {
-                known.join(", ")
+    for change in changes {
+        let at = match (
+            change.get("id").and_then(Value::as_str),
+            change.get("task").and_then(Value::as_str),
+        ) {
+            (Some(_), Some(_)) => {
+                bail!("a todo change names its item by 'id or by 'task, not both")
             }
-        );
-    };
-    if let Some(value) = data.get("status").filter(|value| !value.is_null()) {
-        item.status = parse_status(value)?;
-    }
-    if let Some(text) = data.get("text").filter(|value| !value.is_null()) {
-        let text = text
-            .as_str()
-            .ok_or_else(|| anyhow!("todo text must be a string"))?;
-        item.text = checked_text(text, "text")?;
-    }
-    if let Some(value) = data.get("note").filter(|value| !value.is_null()) {
-        item.note = parse_note(value)?;
+            (None, None) => bail!("a todo change names the item it changes by 'id or 'task"),
+            (Some(id), None) => list
+                .items
+                .iter()
+                .position(|item| item.id == id)
+                .ok_or_else(|| missing(current, &format!("no todo with id \"{id}\"")))?,
+            (None, Some(task)) => {
+                let mut matching = list
+                    .items
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, item)| item.text == task.trim());
+                let at = matching
+                    .next()
+                    .map(|(at, _)| at)
+                    .ok_or_else(|| missing(current, &format!("no todo \"{task}\"")))?;
+                if matching.next().is_some() {
+                    bail!("more than one todo reads \"{task}\"; name it by 'id");
+                }
+                at
+            }
+        };
+        if let Some(value) = change.get("status").filter(|value| !value.is_null()) {
+            let status = parse_status(value)?;
+            // Starting a task sets any other active one back to pending.
+            if status == TodoStatus::InProgress {
+                for item in &mut list.items {
+                    if item.status == TodoStatus::InProgress {
+                        item.status = TodoStatus::Pending;
+                    }
+                }
+            }
+            list.items[at].status = status;
+        }
+        if let Some(text) = change.get("text").filter(|value| !value.is_null()) {
+            let text = text
+                .as_str()
+                .ok_or_else(|| anyhow!("todo text must be a string"))?;
+            list.items[at].text = checked_text(text, "text")?;
+        }
+        if let Some(value) = change.get("note").filter(|value| !value.is_null()) {
+            list.items[at].note = parse_note(value)?;
+        }
     }
     Ok(list)
+}
+
+/// The error for a change whose item is not on the list: `what`, then the open tasks of `list` as
+/// it stood before the batch (the first [`QUOTED_OPEN_TASKS`], by id and text).
+fn missing(list: &TodoList, what: &str) -> anyhow::Error {
+    if list.items.is_empty() {
+        return anyhow!("{what}; the list is empty (set one first)");
+    }
+    let open: Vec<&TodoItem> = list.open_items().collect();
+    if open.is_empty() {
+        return anyhow!("{what}; the list has no open tasks");
+    }
+    let quoted: Vec<String> = open
+        .iter()
+        .take(QUOTED_OPEN_TASKS)
+        .map(|item| format!("{} \"{}\"", item.id, item.text))
+        .collect();
+    let more = open.len().saturating_sub(QUOTED_OPEN_TASKS);
+    let rest = if more > 0 {
+        format!(" (+{more} more)")
+    } else {
+        String::new()
+    };
+    anyhow!(
+        "{what}; open tasks: {}{rest}; nothing was changed",
+        quoted.join(", ")
+    )
 }
 
 fn parse_status(value: &Value) -> anyhow::Result<TodoStatus> {
     value
         .as_str()
         .and_then(TodoStatus::from_slug)
-        .ok_or_else(|| anyhow!("todo status must be one of pending, in_progress, done"))
+        .ok_or_else(|| anyhow!("todo status must be one of pending, in_progress, done, dropped"))
 }
 
 /// A note: an empty string clears it.

@@ -36,11 +36,14 @@
 
 ;; The session todo list, {items}: without `items` the current list (empty
 ;; when none was set); with them the list is created or replaced and the
-;; whole list returned. Each item is its text, or a hash with 'text and
-;; optional 'id, 'status ("pending", "in_progress", "done") and 'note. An
-;; empty list clears it. With merge: #t the list is kept and each item (one
-;; hash or a list of them) changes the item its 'id names: its 'status,
-;; 'text, or 'note ("" clears the note).
+;; whole list returned. Each item is its text, or an alist with 'text and
+;; optional 'id, 'status ("pending", "in_progress", "done", "dropped"),
+;; 'note and 'phase; a phase is an alist with 'phase (its name) and 'items
+;; (its items). An empty list clears it. One item is in progress at a
+;; time. With merge: #t the list is kept and each change (one alist or a
+;; list of them) changes the item its 'id or its exact 'task text names:
+;; its 'status, 'text, or 'note ("" clears the note). A batch with a
+;; change that does not apply changes nothing.
 (define/kw (todo [items #f] merge: [merge #f])
   (cond
     [(and merge (not items)) (error 'todo "merge: needs at least one item to change")]
@@ -49,21 +52,22 @@
      (let ([changes (if (%object? items) (list items) items)])
        (when (null? changes)
          (error 'todo "merge: needs at least one item to change"))
-       (fold-left (lambda (latest change)
-                (unless (and (%object? change) (%field-entry change 'id))
-                  (error 'todo "with merge: each item is a hash or alist with the 'id it changes"))
-                (let ([fields (%field-remove change 'id)])
-                  (when (null? (%object-fields fields))
-                    (error 'todo "a merge: item changes at least one of 'status, 'text, 'note"))
-                  (for-each (lambda (key)
-                              (unless (member key (list 'status 'text 'note))
-                                (error 'todo (string-append "a merge: item takes 'id, 'status, 'text and 'note, not '"
-                                                      (symbol->string key)))))
-                            (map (lambda (field) (if (string? (car field)) (string->symbol (car field)) (car field)))
-                                 (%object-fields fields)))
-                  (%todo-changed (%host-call "todo.update" (%field-set fields 'id (%field change 'id))))))
-              #f
-              changes))]
+       (for-each
+        (lambda (change)
+          (unless (and (%object? change)
+                       (or (%field-entry change 'id) (%field-entry change 'task)))
+            (error 'todo "with merge: each change is an alist with the 'id or 'task of the item it changes"))
+          (let ([fields (%field-remove (%field-remove change 'id) 'task)])
+            (when (null? (%object-fields fields))
+              (error 'todo "a merge: change sets at least one of 'status, 'text, 'note"))
+            (for-each (lambda (key)
+                        (unless (member key (list 'status 'text 'note))
+                          (error 'todo (string-append "a merge: change takes 'id or 'task, then 'status, 'text and 'note, not '"
+                                                (symbol->string key)))))
+                      (map (lambda (field) (if (string? (car field)) (string->symbol (car field)) (car field)))
+                           (%object-fields fields)))))
+        changes)
+       (%todo-changed (%host-call "todo.update" (%hash 'changes changes))))]
     [else
      (%todo-changed
       (%host-call "todo.set"

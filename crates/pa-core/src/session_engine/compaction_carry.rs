@@ -10,7 +10,7 @@
 use std::fmt::Write as _;
 
 use pa_types::session::AgentMessage;
-use pa_types::todo::{TodoItem, TodoList, TodoStatus};
+use pa_types::todo::{TodoItem, TodoList};
 
 #[cfg(test)]
 #[path = "compaction_carry_tests.rs"]
@@ -250,7 +250,7 @@ impl CarriedState {
         let open_todos = live.todos.map_or_default(|list| {
             list.items
                 .into_iter()
-                .filter(|item| item.status != TodoStatus::Done)
+                .filter(|item| item.status.is_open())
                 .take(MAX_OPEN_TODOS)
                 .collect()
         });
@@ -297,9 +297,13 @@ impl CarriedState {
             text,
             status,
             note,
+            phase,
         } in &self.open_todos
         {
-            let _ = write!(out, "todo {id} [{}]: {text}", status.slug());
+            let _ = match phase {
+                Some(phase) => write!(out, "todo {id} [{}, {phase}]: {text}", status.slug()),
+                None => write!(out, "todo {id} [{}]: {text}", status.slug()),
+            };
             if let Some(note) = note {
                 let _ = write!(out, " ({note})");
             }

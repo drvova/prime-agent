@@ -4,13 +4,15 @@
 //! TS ruling: the continuation rides the natural-turn-end hook, churning
 //! INSIDE the one prompt wait. A stop never writes a row or stream frame
 //! (the headless exit contract reports it); a threshold compaction queues
-//! the continuation as a `followUp` admission. The goal arm runs first.
+//! the continuation as a `followUp` admission. The goal arm runs first, then the autonomous arm,
+//! then the todo turn-end reminder.
 
 use std::sync::Arc;
 
 use pa_agent::agent::Agent;
 use pa_agent::types::AgentMessage;
 use pa_core::session_engine::engine::SessionEngine;
+use pa_core::session_engine::TurnEndWake;
 use pa_types::ai::Model;
 
 use crate::turn::autonomous::HeadlessAutonomous;
@@ -106,10 +108,21 @@ pub fn wire_continuation_hook(
                     if unsettled_rlm_work && autonomous.hold_rlm_continuation().await {
                         return Ok(Vec::new());
                     }
-                    match autonomous.follow_up_text(&context.message).await {
-                        Some(text) => Ok(vec![autonomous_continuation_row(&text)]),
-                        None => Ok(Vec::new()),
+                    if let Some(text) = autonomous.follow_up_text(&context.message).await {
+                        return Ok(vec![autonomous_continuation_row(&text)]);
                     }
+                    // Last, a root turn that ended with open todo items is reminded of them
+                    // and goes on, unless something will wake the session anyway.
+                    let wake = if unsettled_rlm_work {
+                        TurnEndWake::Pending
+                    } else {
+                        TurnEndWake::Idle
+                    };
+                    Ok(engine
+                        .todo_turn_end_reminder(&context.message, wake)
+                        .await
+                        .into_iter()
+                        .collect())
                 }
             }
         }) as pa_agent::BoxFut<'static, anyhow::Result<Vec<AgentMessage>>>

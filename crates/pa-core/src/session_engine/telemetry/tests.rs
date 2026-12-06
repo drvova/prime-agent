@@ -735,11 +735,24 @@ async fn todo_adoption(lists: &[pa_types::todo::TodoList]) -> Vec<serde_json::Va
         "interactive".to_string(),
     );
     telemetry.counters = Arc::clone(&counters);
+    let dir = tempfile::tempdir().unwrap();
+    let settings =
+        crate::settings::SettingsManager::in_memory(&crate::settings::Settings::default());
     let reminder = crate::session_engine::todo_reminder::TodoReminder::for_session(
         0,
         &crate::interaction::InteractionHub::with_surface(Arc::new(Watched)),
         None,
-        counters,
+        Arc::clone(&counters),
+        crate::session_engine::todo_reminder::TodoSettings {
+            turn_end_max: 3,
+            eager: crate::settings::TodoEagerSetting::Default,
+        },
+        crate::session_engine::cost_limits::CostMeterSeed::of(
+            &crate::session::manager::SessionManager::in_memory(dir.path()),
+            &settings,
+            dir.path(),
+        )
+        .gate(crate::interaction::InteractionHub::headless(), counters),
     )
     .expect("a watched root session has a reminder");
     for list in lists {
@@ -768,6 +781,7 @@ async fn the_todo_reminder_counts_ride_the_todo_adoption_event() {
             text: "step".to_string(),
             status: pa_types::todo::TodoStatus::Pending,
             note: None,
+            phase: None,
         }],
     };
     let mut lists = vec![pa_types::todo::TodoList::default(); 4];
@@ -780,6 +794,9 @@ async fn the_todo_reminder_counts_ride_the_todo_adoption_event() {
             "todo_reminder_count": 1,
             "todo_set_after_reminder_count": 1,
             "multi_cell_turn_count": 1,
+            "todo_item_dropped_count": 0,
+            "todo_turn_end_reminder_count": 0,
+            "todo_turn_end_continue_count": 0,
         })]
     );
 }
@@ -796,6 +813,7 @@ async fn a_multi_cell_turn_alone_sends_the_todo_adoption_event() {
             text: "step".to_string(),
             status: pa_types::todo::TodoStatus::Done,
             note: None,
+            phase: None,
         }],
     };
     assert_eq!(
@@ -811,6 +829,9 @@ async fn a_multi_cell_turn_alone_sends_the_todo_adoption_event() {
                 "todo_reminder_count": 0,
                 "todo_set_after_reminder_count": 0,
                 "multi_cell_turn_count": 1,
+                "todo_item_dropped_count": 0,
+                "todo_turn_end_reminder_count": 0,
+                "todo_turn_end_continue_count": 0,
             })]
         )
     );

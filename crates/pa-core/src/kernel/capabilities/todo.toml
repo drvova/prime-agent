@@ -6,4 +6,7 @@ properties = [
   "todo_reminder_count",
   "todo_set_after_reminder_count",
   "multi_cell_turn_count",
+  "todo_item_dropped_count",
+  "todo_turn_end_reminder_count",
+  "todo_turn_end_continue_count",
 ]

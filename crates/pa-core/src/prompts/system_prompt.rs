@@ -114,6 +114,8 @@ pub struct BuildSystemPromptOptions<'a> {
     /// presents to sites (robots.txt, user agent, proxies, ...), in words:
     /// the environment section's `Web crawls:` line. Empty states nothing.
     pub web_crawl_identity: Vec<&'static str>,
+    /// `todoEager`: how strongly a root session is asked to set a todo list first.
+    pub todo_eager: crate::settings::TodoEagerSetting,
 }
 
 /// Where a session's commands run: the user's own computer, on this
@@ -417,6 +419,19 @@ fn session_role_section(options: &BuildSystemPromptOptions, has_kernel: bool) ->
             "This session has no Scheme kernel (`eval` tool): the programmatic tools described above are unavailable here."
                 .to_string(),
         );
+    }
+    if has_kernel && depth == 0 {
+        match options.todo_eager {
+            crate::settings::TodoEagerSetting::Default => {}
+            crate::settings::TodoEagerSetting::Preferred => lines.push(
+                "Consider setting a todo list in your first cell, in phases (`(todo (list '((phase . \"Investigate\") (items \"...\")) ...))`), covering the whole request from investigation to verification, with short, specific item texts."
+                    .to_string(),
+            ),
+            crate::settings::TodoEagerSetting::Always => lines.push(
+                "Set a todo list in your first cell, together with the first work, in phases (`(todo (list '((phase . \"Investigate\") (items \"...\")) ...))`), covering the whole request from investigation to verification, with short, specific item texts."
+                    .to_string(),
+            ),
+        }
     }
     if options.allow_recursion == Some(false) {
         lines.push("Subagent spawning is disabled in this session.".to_string());
