@@ -24,3 +24,4 @@
 - New `kernelMergedJobNotices` setting: `false` brings back one `[bash-done]` notice per background command instead of one merged `[jobs-done]` notice for the commands a cell started.
 - A kernel cell's result card now lists each `par-map`/`par` fan-out it ran, with each task's status (ok, error, stopped) and time.
 - `(job-list kind: "bash")` rows now say whether each command stops with the cell that started it (`scoped`).
+- `rlm-spawn` task lists take `worktree: #t` to start each child in a git worktree of its own, named after its task; each row of the table names its worktree.

@@ -30,7 +30,8 @@
 ;; list of tasks instead of one prompt (each an alist with name and prompt,
 ;; and optional model and thinking; 1 to 6 of them), it spawns them together
 ;; and returns one table once all have settled or timeout-ms: (default
-;; 1800000) has passed: a row per task in order (`%rlm-spawn-tasks`).
+;; 1800000) has passed: a row per task in order (`%rlm-spawn-tasks`); worktree: #t
+;; starts each of those children in a worktree of its own, named after its task.
 (define/kw (rlm-spawn prompt
                    name: [name #f]
                    model: [model #f]
@@ -40,12 +41,14 @@
                    root: [root #f]
                    approaches: [approaches #f]
                    check: [check #f]
-                   timeout-ms: [timeout-ms #f])
+                   timeout-ms: [timeout-ms #f]
+                   worktree: [worktree #f])
   (cond
     [(and (pair? prompt) (list? prompt))
      (when (or name model thinking cwd check-brief root approaches check)
-       (error 'rlm-spawn "a task list names each task's child and model itself, so it takes only timeout-ms:"))
-     (%rlm-spawn-tasks prompt (or timeout-ms 1800000))]
+       (error 'rlm-spawn "a task list names each task's child and model itself, so it takes only timeout-ms: and worktree:"))
+     (%rlm-spawn-tasks prompt (or timeout-ms 1800000) worktree)]
+    [worktree (error 'rlm-spawn "worktree: goes with a task list")]
     [(and approaches (or name model thinking cwd root))
      (error 'rlm-spawn "approaches: names each child and gives it its own worktree, so it takes no name:, model:, thinking:, cwd: or root:")]
     [approaches (%hypotheses-run prompt approaches check (or timeout-ms 1800000) check-brief)]
@@ -81,26 +84,66 @@
                                                            " must be a string"))])))])
     (list (text 'name #t) (text 'prompt #t) (text 'model #f) (text 'thinking #f))))
 
+;; Task `task`'s worktree (named after it) when `worktree?`, as `par-map settle: #t` gives
+;; an outcome: ((ok . #t) (value . worktree)), ((ok . #t) (value . #f)) without one, or
+;; ((ok . #f) (error . "text")) when it could not be made (the task is then refused).
+(define (%task-checkout task worktree?)
+  (guard (raised [#t (list (cons 'ok #f) (cons 'error (%condition-text raised)))])
+    (list (cons 'ok #t)
+          (cons 'value
+                (and worktree?
+                     ;; `worktree-create` (host_api/worktree.scm, loaded after this file).
+                     (%kernel-reply
+                       (%worktree-call "worktree-create"
+                                       (value->jsexpr-string
+                                         (%hash 'name (car task) 'base "HEAD"
+                                                'carry_changes #t)))))))))
+
 ;; Spawn `tasks` together and return their table once every child has settled or
 ;; `timeout-ms` has passed: per task, in order, {name, status, answer, error,
-;; rlm_child_id}, `status` "done", "error", "cancelled", "running" (still at the timeout), or
-;; "refused" (its spawn was refused: `error` says why). The parent's cell collects the
-;; children itself, so none of them sends it a settle notice.
-(define (%rlm-spawn-tasks tasks timeout-ms)
+;; rlm_child_id, worktree}, `status` "done", "error", "cancelled", "running" (still at the
+;; timeout), or "refused" (its spawn, or its worktree, was refused: `error` says why). With
+;; `worktree?` each child starts in a worktree of its own (`worktree` on its row, #f without
+;; one; a refused task's worktree is removed). The parent's cell collects the children
+;; itself, so none of them sends it a settle notice.
+(define (%rlm-spawn-tasks tasks timeout-ms worktree?)
   (unless (<= 1 (length tasks) %spawn-tasks-max)
     (error 'rlm-spawn (string-append "a task list holds 1 to "
                                      (number->string %spawn-tasks-max) " tasks")))
   (let* ([tasks (map %spawn-task tasks)]
+         ;; One after another: a worktree is a write of the repository.
+         [checkouts (map (lambda (task) (%task-checkout task worktree?)) tasks)]
          [spawned
-          (par-map
-            (lambda (task)
-              (%host-call "rlm.run"
-                          (%hash 'prompt (cadr task)
-                                 'kwargs (%options (%hash 'name (car task) 'fanOut #t)
-                                                   'model (caddr task)
-                                                   'thinking (cadddr task)))))
-            tasks
-            settle: #t)]
+          (map (lambda (checkout outcome) (if (%field checkout 'ok) outcome checkout))
+               checkouts
+               (par-map
+                 (lambda (task)
+                   (let ([checkout (car task)] [task (cdr task)])
+                     (and (%field checkout 'ok)
+                          (%host-call "rlm.run"
+                                      (%hash 'prompt (cadr task)
+                                             'kwargs (%options
+                                                       (%hash 'name (car task) 'fanOut #t)
+                                                       'model (caddr task)
+                                                       'thinking (cadddr task)
+                                                       'cwd (let ([wt (%field checkout 'value)])
+                                                              (and wt (%field wt 'path)))))))))
+                 (map cons checkouts tasks)
+                 settle: #t))]
+         [worktrees
+          (map (lambda (checkout outcome)
+                 (let ([wt (and (%field checkout 'ok) (%field checkout 'value))])
+                   (cond
+                     [(not wt) #f]
+                     [(%field outcome 'ok) wt]
+                     ;; Its spawn was refused: `job-cancel` on the worktree.
+                     [else (%kernel-reply
+                             (%worktree-call "worktree-remove"
+                                             (value->jsexpr-string
+                                               (%hash 'target (%field wt 'name) 'force #t))))
+                           #f])))
+               checkouts
+               spawned)]
          [ids (filter string?
                       (map (lambda (outcome)
                              (and (%field outcome 'ok)
@@ -113,7 +156,7 @@
                                               'timeout_ms (%integer "rlm-spawn" "timeout-ms:"
                                                                     timeout-ms)))
                            'results))])
-    (map (lambda (task outcome)
+    (map (lambda (task outcome wt)
            (if (%field outcome 'ok)
                (let* ([id (%field (%field outcome 'value) 'rlm_child_id)]
                       [row (find (lambda (row) (equal? (%field row 'rlm_child_id) id)) rows)])
@@ -121,14 +164,17 @@
                        (cons 'status (if row (%field row 'status) "running"))
                        (cons 'answer (and row (%field row 'answer_text #f)))
                        (cons 'error (and row (%field row 'error #f)))
-                       (cons 'rlm_child_id id)))
+                       (cons 'rlm_child_id id)
+                       (cons 'worktree wt)))
                (list (cons 'name (car task))
                      (cons 'status "refused")
                      (cons 'answer #f)
                      (cons 'error (%field outcome 'error))
-                     (cons 'rlm_child_id #f))))
+                     (cons 'rlm_child_id #f)
+                     (cons 'worktree #f))))
          tasks
-         spawned)))
+         spawned
+         worktrees)))
 
 ;; End the turn once this cell's batch settles. Raises where the host cannot.
 (define (end-turn)

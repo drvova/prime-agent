@@ -49,12 +49,14 @@ pub(in crate::catalog) const AGENT_RLM_COLLECT_WAITS: EventRule = EventRule {
 
 /// Children spawned from an `rlm-spawn` task list (v2), emitted at session end beside `agent
 /// session ended` only when a cell spawned one: each child its parent's cell collects into one
-/// table instead of a settle notice. Counts only: never a name, a prompt, or an answer.
+/// table instead of a settle notice, and those of them started in a worktree of their own
+/// (`worktree: #t`). Counts only: never a name, a prompt, or an answer.
 pub(in crate::catalog) const AGENT_RLM_TASK_LISTS: EventRule = EventRule {
     name: "agent rlm task lists",
     since: 2,
     properties: &[
         ("session_id", required(uuid())),
         ("rlm_task_list_child_count", required(count())),
+        ("rlm_task_list_worktree_child_count", required(count())),
     ],
 };

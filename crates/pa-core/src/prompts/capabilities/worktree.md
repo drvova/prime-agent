@@ -5,7 +5,7 @@ Give a subagent its own checkout so its edits stay out of yours: `(define wt (wo
 - `(worktree-create name base: carry-changes:)`: a new checkout of `base:` (a commit, default `"HEAD"`) named `name` (1 to 64 letters, digits, `.`, `_` or `-`). Unless `carry-changes: #f`, your uncommitted changes (staged, unstaged, untracked) are copied into it
 - `(worktree-merge target strategy: dry-run:)`: bring the worktree's changes home: `{status, files, conflicts, branch, ok}`. `strategy: "patch"` (the default) applies them to your checkout only when a `git apply` check passes; on a conflict nothing is applied and `conflicts` lists the paths (resolve them yourself, never by retrying). `"branch"` commits them to `prime-agent/worktree/<name>` instead. `dry-run: #t` only checks. `status` is `"applied"`, `"clean"` (a dry run that would apply), `"conflicts"`, `"empty"`, or `"branch"`
 
-To try several approaches to one task at once, each child in its own worktree, ranked by an acceptance check, use `rlm-spawn` with `approaches:` (`(api-help "subagents")`).
+To try several approaches to one task at once, each child in its own worktree, ranked by an acceptance check, use `rlm-spawn` with `approaches:`; for several independent tasks each in its own checkout, give `rlm-spawn` a task list with `worktree: #t` (`(api-help "subagents")`).
 
 Checkpoints snapshot the workspace before a risky multi-file change, so it can be undone. They live in prime-agent's own shadow store (the one `/undo` uses), never in the project's git history, and belong to this session. They need the prime-agent daemon; headless runs raise.
 
