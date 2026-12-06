@@ -1565,25 +1565,41 @@ pub(super) async fn execute(
                 &tickets,
                 super::host_requests::Waiting::OffEngine,
             );
-            match reply {
+            // The turn again for the next stretch, unless the cell is stopped
+            // first: a stop that comes while it waits for the turn (from a
+            // cell that holds it) ends the cell there.
+            let resumed = match reply {
                 Ok(reply) if !run.0.signal.is_cancelled() => {
-                    turn = Some(Arc::clone(&session.turn).blocking_lock_owned());
-                    run.0.parking.set_off_engine(false);
-                    stretch = Stretch::Resume(reply);
+                    let stopped = run.signal();
+                    session
+                        .cells
+                        .runtime
+                        .block_on(async {
+                            tokio::select! {
+                                biased;
+                                () = stopped.cancelled() => None,
+                                taken = Arc::clone(&session.turn).lock_owned() => Some(taken),
+                            }
+                        })
+                        .map(|taken| (taken, reply))
                 }
-                Ok(_) | Err(_) => {
-                    // Stopped while parked: the cell ends now. Its continuation
-                    // is dropped once the engine is free, so the end waits on
-                    // no turn the cell that stopped it may hold.
-                    let session = Arc::clone(&session);
-                    let job = job_for(Stretch::Drop);
-                    session.cells.runtime.clone().spawn_blocking(move || {
-                        let _turn = Arc::clone(&session.turn).blocking_lock_owned();
-                        let _ = session.kernel.run(job);
-                    });
-                    return Err("the cell was stopped".to_string());
-                }
-            }
+                Ok(_) | Err(_) => None,
+            };
+            let Some((taken, reply)) = resumed else {
+                // Stopped while parked: the cell ends now. Its continuation is
+                // dropped once the engine is free, so the end waits on no turn
+                // the cell that stopped it may hold.
+                let session = Arc::clone(&session);
+                let job = job_for(Stretch::Drop);
+                session.cells.runtime.clone().spawn_blocking(move || {
+                    let _turn = Arc::clone(&session.turn).blocking_lock_owned();
+                    let _ = session.kernel.run(job);
+                });
+                return Err("the cell was stopped".to_string());
+            };
+            turn = Some(taken);
+            run.0.parking.set_off_engine(false);
+            stretch = Stretch::Resume(reply);
         }
     });
 
