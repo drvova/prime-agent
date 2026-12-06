@@ -32,6 +32,15 @@
 //!   (each ticket's task watches the cell's signal), and the next cell
 //!   starts outside any fan-out (`chez/kernel.ss` `%kernel-cell-run`).
 //! - Steps: time parked takes none, as time in any host function.
+//!
+//! A `map` or `for-each` of one of the kernel's read-only host functions
+//! (`web-search`, `web-read`, `web-crawl`, `output-read`, as the kernel
+//! binds them) over two or more items runs as a fan-out on its own
+//! (`chez/prelude/lists.ss` `%overlapped?`, registered by `scheduler/read_only.scm`): the calls only read, so running
+//! them together changes nothing a plain loop would show but its time, and
+//! its first failure in order is the one raised. Any other function, a
+//! `lambda` that calls one of them included, runs item by item as before:
+//! a write or a command is never reordered.
 
 use std::sync::Arc;
 
@@ -41,6 +50,10 @@ use crate::kernel::shared::ConcurrencyFact;
 
 /// The Scheme side: the host bridge, the scheduler, `par-map` and `par`.
 pub(super) const SCHEME: &str = include_str!("scheduler/fan_out.scm");
+
+/// The kernel's read-only host functions, registered once their sources
+/// are loaded: a `map` of one of them overlaps its calls.
+pub(super) const READ_ONLY: &str = include_str!("scheduler/read_only.scm");
 
 /// The primitive that reports each fan-out a cell ran (adoption counts).
 pub(super) const NOTE: &str = "%fan-out-note";
@@ -57,7 +70,7 @@ pub(super) fn define(engine: &mut dyn engine::KernelEngine, session: &SessionEnv
     let observer = session.on_concurrency.clone();
     engine.define_primitive(
         NOTE,
-        Arity::Exactly(3),
+        Arity::Exactly(4),
         Arc::new(move |arguments| {
             if let Some(observer) = &observer {
                 let count = |at: usize| {
@@ -71,6 +84,7 @@ pub(super) fn define(engine: &mut dyn engine::KernelEngine, session: &SessionEnv
                     tasks: count(0),
                     overlapped: count(1),
                     failed: count(2) > 0,
+                    automatic: count(3) > 0,
                 });
             }
             Ok(Reply::Void)

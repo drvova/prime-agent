@@ -112,8 +112,9 @@ pub(in crate::catalog) const AGENT_KERNEL_STEP_BUDGET: EventRule = EventRule {
 
 /// The kernel's fan-outs (v2), emitted at session end beside `agent session ended` (which sits
 /// near the backend's 128-key cap) only when a cell ran one: fan-outs run (`par-map`, `par`), the
-/// tasks they ran, their host requests sent while another of the same fan-out was in flight, and
-/// the fan-outs a task's error stopped. Counts only: never code, a value, a request, or a
+/// tasks they ran, their host requests sent while another of the same fan-out was in flight, the
+/// fan-outs a task's error stopped, and the fan-outs the kernel ran on its own (a `map` or
+/// `for-each` of a read-only host function). Counts only: never code, a value, a request, or a
 /// duration.
 pub(in crate::catalog) const AGENT_KERNEL_CONCURRENCY: EventRule = EventRule {
     name: "agent kernel concurrency",
@@ -124,5 +125,6 @@ pub(in crate::catalog) const AGENT_KERNEL_CONCURRENCY: EventRule = EventRule {
         ("fan_out_task_count", required(count())),
         ("fan_out_overlapped_count", required(count())),
         ("fan_out_failed_count", required(count())),
+        ("fan_out_automatic_count", required(count())),
     ],
 };

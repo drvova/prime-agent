@@ -258,8 +258,11 @@ their tasks on the cell's thread under a cooperative scheduler in the kernel's S
 task that sends a host request parks under its ticket and the next task runs, so the requests of
 several tasks are in flight together, at most the `kernelHostConcurrency` setting (default 8;
 `1` sends them one after another); results and what each task prints come back in task order,
-and the first task in order that fails withdraws the requests of those after it. Each fan-out is
-counted into `agent kernel concurrency`. Non-goals: running Scheme computation in parallel (one
+and the first task in order that fails withdraws the requests of those after it. A `map` or
+`for-each` of a read-only host function the kernel binds (`web-search`, `web-read`, `web-crawl`,
+`output-read`) over two or more items runs as a fan-out on its own (`chez/prelude/lists.ss`
+`%overlapped?`); any other function, a `lambda` around one included, runs item by item. Each
+fan-out is counted into `agent kernel concurrency` (`fan_out_automatic_count` for the kernel's). Non-goals: running Scheme computation in parallel (one
 engine per session; the tasks overlap only their waits), and overlapping the kernel's own
 natives (`bash`, `fs-*`), which run on the cell's thread.
 

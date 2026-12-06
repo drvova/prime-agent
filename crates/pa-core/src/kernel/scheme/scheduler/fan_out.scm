@@ -154,12 +154,13 @@
          (loop)]
         [else (void)]))))
 
-;; Run `thunks` as the tasks of one fan-out and return their outcomes in order, each
+;; Run `thunks` as the tasks of one fan-out (`automatic?` when the kernel chose it: a `map` of
+;; a read-only host function) and return their outcomes in order, each
 ;; (ok . value) or (error . condition). Without `settle?`, the first task in order that fails
 ;; stops every task after it, and its condition is raised once the tasks before it end.
 ;; Requests still in flight when the fan-out is left another way (a continuation that
 ;; escapes it) are withdrawn.
-(define (%fan-run thunks settle?)
+(define (%fan-run thunks settle? automatic?)
   (let* ([count (length thunks)]
          [fan (%make-fan '() '() '() #f #f
                          (make-vector count #f)
@@ -185,7 +186,7 @@
             (%fan-parked-set! fan '())
             (%host-withdraw (map car parked))))))
     (%fan-write! fan output errors #f)
-    (%fan-out-note count (%fan-overlapped fan) (if (%fan-failed fan) 1 0))
+    (%fan-out-note count (%fan-overlapped fan) (if (%fan-failed fan) 1 0) (if automatic? 1 0))
     (let ([failed (%fan-failed fan)])
       (when failed
         (raise (cdr (vector-ref (%fan-outcomes fan) failed)))))
@@ -208,7 +209,7 @@
     (error 'par-map "the function must be a procedure" function))
   (unless (list? items)
     (error 'par-map "the items must be a list" items))
-  (let ([outcomes (%fan-run (map (lambda (item) (lambda () (function item))) items) settle)])
+  (let ([outcomes (%fan-run (map (lambda (item) (lambda () (function item))) items) settle #f)])
     (map (if settle %fan-settled cdr) outcomes)))
 
 ;; Each of `thunks` (procedures of no arguments) called as the tasks of one fan-out, as
@@ -220,4 +221,11 @@
       (unless (procedure? thunk)
         (error 'par "each task must be a procedure of no arguments" thunk)))
     thunks)
-  (map cdr (%fan-run thunks #f)))
+  (map cdr (%fan-run thunks #f #f)))
+
+;; A `map` or `for-each` of a read-only host function over two or more items
+;; (chez/prelude/lists.ss `%overlapped?`, scheduler/read_only.scm): one fan-out, its first
+;; failure in order raised as the plain loop raises it.
+(set! %overlap-map
+  (lambda (function items)
+    (map cdr (%fan-run (map (lambda (item) (lambda () (function item))) items) #f #t))))

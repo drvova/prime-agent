@@ -30,6 +30,22 @@
                   (%raise-generic who "lists ~s and ~s differ in length" (car lists) lst)))
               (cdr lists))))
 
+;; The kernel's read-only host functions (`web-read`, `web-search`, ...) as the kernel binds them,
+;; registered once they are loaded (src/kernel/scheme/scheduler/read_only.scm), and the fan-out
+;; a `map` or `for-each` of one of them over a list of two or more items runs as
+;; (`%overlap-map`, #f until the scheduler loads): their waits overlap and their results keep
+;; the list's order. Every other call runs in order; a cell's own definition of one of the
+;; names is another procedure, so it never counts.
+(define %read-only-functions '())
+(define %overlap-map #f)
+(define (%overlapped? function lists)
+  (and %overlap-map
+       (memq function %read-only-functions)
+       (null? (cdr lists))
+       (list? (car lists))
+       (pair? (car lists))
+       (pair? (cdr (car lists)))))
+
 (define (map function list1 . more-lists)
   (define (some? function list)
     (and (pair? list) (or (function (car list)) (some? function (cdr list)))))
@@ -45,11 +61,21 @@
           (map-many func (%chez-cons value accum) rest))))
   (unless (procedure? function) (%raise-type 'map "~s is not a procedure" function))
   (for-each (lambda (lst) (%check-list 'map lst)) (%chez-cons list1 more-lists))
-  (if (null? more-lists)
-      (map1 function '() list1)
+  (cond
+    [(%overlapped? function (%chez-cons list1 more-lists)) (%overlap-map function list1)]
+    [(null? more-lists)
+      (map1 function '() list1)]
+    [else
       (let ([lists (%chez-cons list1 more-lists)])
         (%same-lengths 'map lists)
-        (if (some? null? lists) '() (map-many function '() lists)))))
+        (if (some? null? lists) '() (map-many function '() lists)))]))
+
+;; Chez's `for-each`, but over a read-only host function as `map` overlaps it (its value, as
+;; Chez's, the last call's).
+(define (for-each function list1 . more-lists)
+  (if (%overlapped? function (%chez-cons list1 more-lists))
+      (car (last-pair (%overlap-map function list1)))
+      (%chez-apply %chez-for-each function list1 more-lists)))
 
 (define (assoc obj lst)
   (cond [(null? lst) #f] [(equal? (car (car lst)) obj) (car lst)] [else (assoc obj (cdr lst))]))

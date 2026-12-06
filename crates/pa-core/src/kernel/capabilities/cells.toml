@@ -46,6 +46,7 @@ properties = [
   "fan_out_task_count",
   "fan_out_overlapped_count",
   "fan_out_failed_count",
+  "fan_out_automatic_count",
 ]
 
 [[telemetry]]
