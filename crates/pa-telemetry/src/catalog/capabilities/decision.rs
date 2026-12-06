@@ -28,5 +28,6 @@ pub(in crate::catalog) const AGENT_REPL_QUERY: EventRule = EventRule {
         ("session_id", required(uuid())),
         ("query_count", required(count())),
         ("query_failed_count", required(count())),
+        ("query_model_count", required(count())),
     ],
 };

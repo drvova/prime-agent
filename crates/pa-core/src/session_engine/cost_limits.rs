@@ -140,6 +140,7 @@ impl CostMeterSeed {
 
 /// A session's meter, which its model requests go through: the agent loop's and the kernel's
 /// sub-model calls (`rlm.query`) count toward the same caps.
+#[derive(Clone)]
 pub(crate) struct CostGate(Arc<CostMeter>);
 
 impl CostGate {

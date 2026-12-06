@@ -1644,6 +1644,13 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
     );
     let agent_stream_fn = cost_gate.wrap(agent_stream_fn);
     let query_stream_fn = cost_gate.wrap(std::sync::Arc::clone(&side_question_stream_fn));
+    // `rlm-query model:` sends through the same meter.
+    let query_route = super::query::model_route(
+        cost_gate.clone(),
+        config.agent_dir.clone(),
+        cwd.clone(),
+        std::sync::Arc::clone(&wiring.session),
+    );
     // A subdirectory's AGENTS.md joins the conversation after the first cell that works there.
     let nested_context = nested_context_files.then(|| {
         std::sync::Arc::new(super::nested_context::NestedContext::new(
@@ -1832,11 +1839,14 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
             }
         })
     }));
-    query_host.bind(super::query::Querier::new(
-        Arc::downgrade(&agent),
-        query_stream_fn,
-        wiring.rlm_usage.store(),
-    ));
+    query_host.bind(
+        super::query::Querier::new(
+            Arc::downgrade(&agent),
+            query_stream_fn,
+            wiring.rlm_usage.store(),
+        )
+        .with_route(query_route),
+    );
     decision_host.bind(super::decision::Decider::new(
         Arc::downgrade(&agent),
         std::sync::Arc::clone(&side_question_stream_fn),

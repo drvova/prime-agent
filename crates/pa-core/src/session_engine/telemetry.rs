@@ -941,6 +941,7 @@ impl SessionCounters {
             match fact {
                 QueryFact::Answered => "query_count",
                 QueryFact::Failed => "query_failed_count",
+                QueryFact::OtherModel => "query_model_count",
             },
             1,
         );
