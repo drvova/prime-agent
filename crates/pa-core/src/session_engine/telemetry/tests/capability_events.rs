@@ -292,6 +292,7 @@ fn drive(counters: &SessionCounters) {
             automatic: false,
         },
         ConcurrencyFact::Parked,
+        ConcurrencyFact::JobsDone { jobs: 3 },
     ] {
         counters.note_concurrency(fact);
     }
@@ -828,7 +829,7 @@ const EXPECTED: &[(&str, &str)] = &[
     ),
     (
         "agent kernel concurrency",
-        r#"{"fan_out_count":2,"fan_out_task_count":7,"fan_out_overlapped_count":2,"fan_out_failed_count":1,"fan_out_automatic_count":1,"cell_parked_count":1}"#,
+        r#"{"fan_out_count":2,"fan_out_task_count":7,"fan_out_overlapped_count":2,"fan_out_failed_count":1,"fan_out_automatic_count":1,"cell_parked_count":1,"jobs_done_notice_count":1,"jobs_done_job_count":3}"#,
     ),
     (
         "agent kernel waits",

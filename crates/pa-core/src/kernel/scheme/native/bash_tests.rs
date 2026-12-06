@@ -1066,14 +1066,14 @@ async fn a_backgrounded_cell_keeps_the_command_it_waits_for(shell) {
 
 on_each_shell! {
 /// Cancelling a background cell kills the command it waits for, with what
-/// that command started, and leaves the jobs it started in the background.
-async fn cancelling_a_background_cell_kills_its_command_and_keeps_its_jobs(shell) {
+/// that command started, and leaves the jobs it detached in the background.
+async fn cancelling_a_background_cell_kills_its_command_and_keeps_its_detached_jobs(shell) {
     let dir = tempfile::tempdir().unwrap();
     let started = pipe_in(dir.path(), "started");
     let (_provisioner, kernel) = windowed_kernel_in(shell, dir.path()).await;
     let moved = run_within(
         kernel.as_ref(),
-        "(define kept (bash \"sleep 300\" background: #t))
+        "(define kept (bash \"sleep 300\" background: #t detach: #t))
          (bash \"sh -c 'sleep 300' & echo $$ $! > waited.pids; echo up > started; wait\")",
         None,
     )
@@ -1575,4 +1575,120 @@ async fn each_quiet_notice_is_counted_with_its_jobs_step_and_admission() {
             },
         ]
     );
+}
+
+on_each_shell! {
+/// The background commands one cell started are announced together: one
+/// `[jobs-done]` request once the last of them ended, in the order they
+/// started, and reading every one of them withdraws it.
+async fn a_cells_background_commands_are_announced_together(shell) {
+    let dir = tempfile::tempdir().unwrap();
+    let gate = pipe_in(dir.path(), "gate");
+    let (handlers, mut received) =
+        recording(&[("bash.completed", json!({})), ("bash.consumed", json!({}))]);
+    let (_provisioner, kernel) = kernel_in(shell, handlers, dir.path()).await;
+    let pids = numbers(
+        &value(
+            kernel.as_ref(),
+            "(define one (bash \"read -r line < gate; echo one\" background: #t))
+             (define two (bash \"echo two\" background: #t))
+             (define three (bash \"echo three; exit 3\" background: #t))
+             (map (lambda (job) (cdr (assq 'pid job))) (list one two three))",
+        )
+        .await,
+    );
+    write(&gate, "go\n").await;
+    let announced = next(&mut received).await;
+    value(kernel.as_ref(), "(for-each job-wait (list one two three))").await;
+    let withdrawn = next(&mut received).await;
+    let job = |pid: u32, command: &str| json!({ "pid": pid, "command": command });
+    let commands = [
+        "read -r line < gate; echo one",
+        "echo two",
+        "echo three; exit 3",
+    ];
+    assert_eq!(
+        (announced, withdrawn, received.try_recv().ok()),
+        (
+            (
+                "bash.completed".to_string(),
+                json!({ "jobs": [
+                    { "pid": pids[0], "command": commands[0], "exitCode": 0, "output": "one", "outputTruncated": false },
+                    { "pid": pids[1], "command": commands[1], "exitCode": 0, "output": "two", "outputTruncated": false },
+                    { "pid": pids[2], "command": commands[2], "exitCode": 3, "output": "three", "outputTruncated": false },
+                ]})
+            ),
+            (
+                "bash.consumed".to_string(),
+                json!({ "jobs": [
+                    job(pids[0], commands[0]),
+                    job(pids[1], commands[1]),
+                    job(pids[2], commands[2]),
+                ]})
+            ),
+            None,
+        )
+    );
+}
+}
+
+on_each_shell! {
+/// Stopping a cell kills the background commands it started, unannounced; a
+/// `detach: #t` command outlives it.
+async fn a_stopped_cell_takes_its_background_commands_and_leaves_a_detached_one(shell) {
+    let dir = tempfile::tempdir().unwrap();
+    let waiting = pipe_in(dir.path(), "waiting");
+    let (handlers, mut received) =
+        recording(&[("bash.completed", json!({})), ("bash.consumed", json!({}))]);
+    let (_provisioner, kernel) = kernel_in(shell, handlers, dir.path()).await;
+    let signal = crate::tools::tool_definition::AbortSignal::new();
+    let stopped = kernel.execute(
+        "(define first (bash \"/bin/sleep 300\" background: #t))
+         (define second (bash \"/bin/sleep 300\" background: #t))
+         (define kept (bash \"/bin/sleep 300\" background: #t detach: #t))
+         (bash \"echo up > waiting\")
+         (job-wait first 600)",
+        KernelExecuteOptions {
+            signal: Some(signal.clone()),
+            timeout_ms: None,
+            on_stream: None,
+            on_late_sent_agent_message: None,
+            tool_call_id: None,
+        },
+    );
+    let stop = async {
+        read(&waiting).await;
+        signal.cancel();
+    };
+    let (stopped, ()) = tokio::join!(stopped, stop);
+    let pids = numbers(
+        &value(
+            kernel.as_ref(),
+            "(map (lambda (job) (cdr (assq 'pid job))) (list first second kept))",
+        )
+        .await,
+    );
+    let ended = (exited(pids[0]).await, exited(pids[1]).await);
+    let kept_running = value(kernel.as_ref(), "(cdr (assq 'running (job-status kept)))").await;
+    value(kernel.as_ref(), "(job-cancel kept signal: \"kill\")").await;
+    let kept_announced = next(&mut received).await;
+    assert_eq!(
+        (
+            stopped.unwrap().status,
+            ended,
+            kept_running.as_str(),
+            kept_announced.0.as_str(),
+            kept_announced.1["pid"].clone(),
+            received.try_recv().ok(),
+        ),
+        (
+            crate::tools::kernel_cell::ExecuteStatus::Aborted,
+            (true, true),
+            "#t",
+            "bash.completed",
+            json!(pids[2]),
+            None,
+        )
+    );
+}
 }

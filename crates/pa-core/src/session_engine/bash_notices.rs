@@ -74,6 +74,20 @@ impl KernelNotice {
         }
     }
 
+    /// The `[jobs-done]` notice for the background commands one cell
+    /// started, once all of them ended.
+    #[must_use]
+    pub fn jobs_completion(jobs: &[messages::FinishedJob<'_>]) -> Self {
+        Self {
+            row: messages::create_async_jobs_completion_message(
+                jobs,
+                crate::autonomous::now_millis(),
+            ),
+            preview_label: ASYNC_BASH_COMPLETION_PREVIEW_LABEL,
+            delivery: NoticeDelivery::Steer,
+        }
+    }
+
     /// The `[bash-lost]` notice for one command that was still running when
     /// its kernel ended: it was killed, and no result will come. `call` is
     /// the model's tool call that was waiting for it, if one was.
@@ -208,6 +222,9 @@ pub enum BackgroundJobConsumed {
     Bash { pid: u32, command: String },
     /// A backgrounded Python cell, by its cell id.
     Cell { cell: String },
+    /// The background commands of one `[jobs-done]` notice, by pid and
+    /// command, every one of them read.
+    Jobs { jobs: Vec<(u32, String)> },
 }
 
 impl BackgroundJobConsumed {
@@ -224,6 +241,20 @@ impl BackgroundJobConsumed {
             Self::Cell { cell } => {
                 custom_type == Some(ASYNC_CELL_COMPLETION_CUSTOM_TYPE)
                     && details.get("cell").and_then(Value::as_str) == Some(cell.as_str())
+            }
+            Self::Jobs { jobs } => {
+                custom_type == Some(ASYNC_BASH_COMPLETION_CUSTOM_TYPE)
+                    && details
+                        .get("jobs")
+                        .and_then(Value::as_array)
+                        .is_some_and(|listed| {
+                            listed.len() == jobs.len()
+                                && listed.iter().zip(jobs).all(|(row, (pid, command))| {
+                                    row.get("pid").and_then(Value::as_u64) == Some(u64::from(*pid))
+                                        && row.get("command").and_then(Value::as_str)
+                                            == Some(command.as_str())
+                                })
+                        })
             }
         }
     }
@@ -329,6 +360,39 @@ pub fn register_kernel_notice_host_handlers(
 /// kernel's bounded output tail (a string and its `outputTruncated` flag).
 /// A command lost with its kernel (`lost` true) has neither of the last two.
 fn validate_completion(data: &Value) -> anyhow::Result<KernelNotice> {
+    // One cell's background commands, all ended: one `[jobs-done]` notice.
+    if let Some(jobs) = data.get("jobs") {
+        let jobs = jobs
+            .as_array()
+            .filter(|jobs| jobs.len() >= 2)
+            .ok_or_else(|| anyhow::anyhow!("bash.completed jobs must list two or more jobs"))?;
+        let finished = jobs
+            .iter()
+            .map(|entry| {
+                let (pid, command) = bash_job(entry)?;
+                let exit_code = entry
+                    .get("exitCode")
+                    .and_then(Value::as_i64)
+                    .ok_or_else(|| anyhow::anyhow!("bash.completed exitCode must be an integer"))?;
+                Ok((
+                    pid,
+                    command,
+                    exit_code,
+                    output_tail("bash.completed", entry)?,
+                ))
+            })
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        let finished: Vec<messages::FinishedJob<'_>> = finished
+            .iter()
+            .map(|(pid, command, exit_code, output)| messages::FinishedJob {
+                pid: *pid,
+                command,
+                exit_code: *exit_code,
+                output: *output,
+            })
+            .collect();
+        return Ok(KernelNotice::jobs_completion(&finished));
+    }
     let (pid, command) = bash_job(data)?;
     if data.get("lost") == Some(&Value::Bool(true)) {
         let call = match data.get("toolCallId") {
@@ -440,6 +504,15 @@ fn cell_id(data: &Value) -> anyhow::Result<String> {
 /// TS `createAsyncBashConsumedHostHandler` validation: a positive integer pid and a
 /// non-empty command (pids are reused across handles, so the command disambiguates).
 fn validate_consumed(data: &Value) -> anyhow::Result<BackgroundJobConsumed> {
+    if let Some(jobs) = data.get("jobs") {
+        let jobs = jobs
+            .as_array()
+            .ok_or_else(|| anyhow::anyhow!("bash.consumed jobs must be a list of jobs"))?
+            .iter()
+            .map(bash_job)
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        return Ok(BackgroundJobConsumed::Jobs { jobs });
+    }
     let (pid, command) = bash_job(data)?;
     Ok(BackgroundJobConsumed::Bash { pid, command })
 }
@@ -775,6 +848,49 @@ mod tests {
                     "lost": true,
                 })),
                 NoticeDelivery::Steer,
+            )
+        );
+    }
+
+    /// One cell's background commands are one `[jobs-done]` row, and its
+    /// withdrawal names exactly the commands the row lists.
+    #[test]
+    fn a_cells_commands_are_one_jobs_done_row_its_withdrawal_matches() {
+        let entry = |pid: u64, command: &str, exit_code: i64, output: &str| {
+            serde_json::json!({
+                "pid": pid, "command": command, "exitCode": exit_code,
+                "output": output, "outputTruncated": false,
+            })
+        };
+        let notice = validate_completion(&serde_json::json!({
+            "jobs": [entry(11, "make a", 0, "built a"), entry(12, "make b", 2, "")],
+        }))
+        .expect("two finished jobs");
+        let details = notice.row.details.clone().unwrap_or_default();
+        let withdrawal = |jobs: Value| {
+            validate_consumed(&serde_json::json!({ "jobs": jobs }))
+                .expect("a jobs withdrawal")
+                .matches_row(Some(notice.row.custom_type.as_str()), &details)
+        };
+        assert_eq!(
+            (
+                notice.row.content.text(),
+                notice.delivery,
+                withdrawal(serde_json::json!([
+                    {"pid": 11, "command": "make a"}, {"pid": 12, "command": "make b"}
+                ])),
+                withdrawal(serde_json::json!([{"pid": 11, "command": "make a"}])),
+            ),
+            (
+                "[jobs-done count:2 failed:1]\n\n\
+                 pid:11 exit:0 \"make a\"\n\
+                 pid:12 exit:2 \"make b\"\n\n\
+                 ## pid:11\n\nOutput:\n```\nbuilt a\n```\n\n\
+                 ## pid:12\n\nOutput: (none)"
+                    .to_string(),
+                NoticeDelivery::Steer,
+                true,
+                false,
             )
         );
     }
