@@ -34,7 +34,7 @@
 # Cargo.toml (unchanged - the fork stamps its version at packaging time:
 # assemble_artifacts.py writes X.Y.Z-drvova.N into the archive's
 # package.json, which `prime-agent --version` reports). release.yml's tag
-# filters (vX.Y.Z and vX.Y.Z-beta*) never match it, and this filter never
+# filter (vX.Y.Z) never matches it, and this filter never
 # matches an official tag (crates/pa-cli/tests/fork_switch_e2e.rs pins both).
 #
 # THE DISTRIBUTION STAMP: the PRIME_AGENT_DIST_* variables below compile

@@ -251,9 +251,9 @@ jobs:
         run: |
           pwsh -NoProfile -File scripts/release/test_windows_install.ps1 2>&1 | Tee-Object -FilePath win-install-e2e.log
           exit $LASTEXITCODE
-      # Production defaults stay on stable, including when its artifact is
-      # missing. Explicit beta installs remain supported independently.
-      - name: windows installer channel selection (stable default, explicit beta)
+      # The installer reads the stable channel only, including when its
+      # artifact is missing; a leftover beta knob is ignored.
+      - name: windows installer channel (stable only)
         id: channel_fallback
         continue-on-error: true
         shell: pwsh

@@ -43,7 +43,7 @@ Archive naming: `prime-agent-<version>-<platform-alias>.tar.gz` (TS
 `prime-agent-0.1.0-linux-x64.tar.gz`) — the name the update flow's channel
 manifest requires: `pa-core::update::release` keeps a row only when its `file`
 is exactly `prime-agent-<version>-<platform>.tar.gz`, and the promoted
-latest.json/beta.json reference these assets verbatim. The target triple stays
+latest.json references these assets verbatim. The target triple stays
 in the manifest entry's `target` field (provenance, SBOM keying).
 """
 

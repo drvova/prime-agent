@@ -98,7 +98,6 @@ try {
     $prefixA = Join-Path $scratch 'prefix-a'
     New-Item -ItemType Directory -Path $prefixA | Out-Null
     $env:PRIME_AGENT_DOWNLOAD_BASE_URL = $base
-    $env:PRIME_AGENT_RELEASE_CHANNEL = 'stable'
     $env:PRIME_AGENT_RUST_PREFIX = $prefixA
     $env:PRIME_AGENT_ALLOW_HTTP = '1'
     $ps1Lines = @(& pwsh -File (Join-Path $repo 'install.ps1') 2>&1 | ForEach-Object { "$_" })
@@ -125,7 +124,6 @@ try {
     $bash = 'C:\Program Files\Git\bin\bash.exe'
     if (-not (Test-Path $bash)) { throw "Git Bash is required for the sh route: $bash" }
     $env:PRIME_AGENT_DOWNLOAD_BASE_URL = $base
-    $env:PRIME_AGENT_RELEASE_CHANNEL = 'stable'
     $env:PRIME_AGENT_RUST_PREFIX = $prefixB
     $env:PRIME_AGENT_ALLOW_HTTP = '1'
     & $bash (Join-Path $repo 'install-rust.sh')

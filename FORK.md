@@ -212,8 +212,7 @@ launcher and its pins.
 The fork's help and update messages say `prime`. Some messages from deeper
 subcommands still say `prime-agent`; read them as `prime` on a fork build.
 
-The fork publishes only the **stable** channel. `prime update --nightly`
-fails on a fork build, because the fork has no `install-beta.sh`.
+There is one update channel: `prime update` installs each fork release.
 
 ## Cutting a fork release
 

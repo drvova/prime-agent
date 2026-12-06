@@ -26,9 +26,8 @@ one prime-agent-catalog commit the run resolved. Offline runs use
 `bundle_catalog.py generate --fixture`.
 
 `--version` must be a BARE semver (no prerelease/continuous suffix). The
-homebrew-core candidate pins a stable release, the betas publish the
-nightly channel, and the release workflow gates this step to stable tags,
-so anything but `x.y.z` hard-fails.
+homebrew-core candidate pins a stable release, so anything but `x.y.z`
+hard-fails.
 
 Also written into --out-dir:
   SHA256SUMS    the one-row checksum for the source tarball
@@ -79,10 +78,9 @@ from assemble_artifacts import (
 )
 
 # A BARE stable semver only. assemble_artifacts.VERSION_RE accepts the
-# prerelease/continuous suffixes the binary packer stamps (beta tags,
-# continuous builds); the source tarball pins a stable release, so any
-# suffix hard-fails here (the release workflow gates the assemble step to
-# stable tags; this validation keeps the script itself honest).
+# prerelease/continuous suffixes the binary packer stamps (continuous
+# builds); the source tarball pins a stable release, so any suffix
+# hard-fails here (this validation keeps the script itself honest).
 BARE_VERSION_RE = re.compile(r"^\d+\.\d+\.\d+$")
 
 # The tagged tree must build the formula's install set: the workspace
@@ -127,8 +125,7 @@ def export_tree(repo_root: Path, staging: Path) -> None:
     """Extract the git tree at HEAD into `staging` (`git archive`).
 
     The archive is the COMMITTED tree, so a dirty worktree never leaks
-    into the tarball. Extraction is member-by-member (the
-    restamp_continuous.unpack_archive discipline: plain files and
+    into the tarball. Extraction is member-by-member (plain files and
     directories only, every member inside `staging`) because a git tree
     with a link or a submodule would need link-aware packing this
     assembler deliberately does not implement — fail loudly instead.

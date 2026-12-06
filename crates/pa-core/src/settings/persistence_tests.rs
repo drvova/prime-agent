@@ -376,3 +376,24 @@ fn settings_layer_global_then_the_profile_then_the_project() {
         serde_json::to_value(expected).unwrap()
     );
 }
+
+#[test]
+fn a_retired_update_channel_setting_loads_and_is_kept() {
+    for channel in [json!("nightly"), json!("stable"), json!(5)] {
+        let (storage, mut manager) =
+            fixture(&json!({"theme": "light", "updateChannel": channel}).to_string());
+        assert!(
+            manager.errors().is_empty(),
+            "{channel}: {:?}",
+            manager.errors()
+        );
+        assert_eq!(manager.get_theme(), Some("light"));
+        // Any value reads back, so a session's start can say once that it is ignored.
+        assert_eq!(manager.global_raw().unwrap()["updateChannel"], channel);
+        manager.set_theme("dark".into()).unwrap();
+        assert_eq!(
+            document(storage.as_ref()),
+            json!({"theme": "dark", "updateChannel": channel})
+        );
+    }
+}

@@ -89,7 +89,6 @@ else { console.log(JSON.stringify(process.argv.slice(2))); process.exitCode = Nu
         (self.repo / "install-rust.sh").write_text('''#!/bin/sh
 set -eu
 test "$PRIME_AGENT_VERSION" = "${EXPECT_VERSION:-1.0.0}"
-test "$PRIME_AGENT_RELEASE_CHANNEL" = "stable"
 test "$PRIME_AGENT_PRESERVE_NPM_BRIDGE" = "1"
 test -f "$PRIME_AGENT_NPM_BRIDGE_ENTRYPOINT"
 echo install >> "$INSTALL_LOG"
@@ -104,7 +103,7 @@ mkdir -p "$PRIME_AGENT_RUST_PREFIX/share/.prime-agent-npm-bridge"
 touch "$PRIME_AGENT_RUST_PREFIX/share/.prime-agent-npm-bridge/legacy-daemon-socket"
 ''')
         self.out = self.root / "out"
-        self.metadata = assemble(self.repo, self.out, "1.0.0", "stable", self.fallback_tarball)
+        self.metadata = assemble(self.repo, self.out, "1.0.0", self.fallback_tarball)
         self.env = {**os.environ, "PRIME_AGENT_RUST_PREFIX": str(self.prefix),
                     "INSTALL_LOG": str(self.installs), "FIXTURE_NATIVE": str(self.fixture),
                     "npm_config_cache": str(self.root / "npm-cache")}
@@ -206,7 +205,7 @@ touch "$PRIME_AGENT_RUST_PREFIX/share/.prime-agent-npm-bridge/legacy-daemon-sock
 
     def test_explicit_update_after_fallback_fetches_new_bridge_and_installer(self):
         self.assertEqual(self.launch("--version", FAIL_INSTALL="1").stdout.strip(), "0.9.8")
-        future = assemble(self.repo, self.root / "future", "1.1.0", "stable", self.fallback_tarball)
+        future = assemble(self.repo, self.root / "future", "1.1.0", self.fallback_tarball)
         result = self.launch("--offline", "--daemon-socket", str(self.root / "socket"), "update",
                              FUTURE_BRIDGE_TARBALL=str(self.root / "future" / future["tarball"]),
                              EXPECT_VERSION="1.1.0")
@@ -218,7 +217,7 @@ touch "$PRIME_AGENT_RUST_PREFIX/share/.prime-agent-npm-bridge/legacy-daemon-sock
 
     def test_new_bridge_that_still_cannot_install_rust_is_not_reported_as_success(self):
         self.assertEqual(self.launch("--version", FAIL_INSTALL="1").stdout.strip(), "0.9.8")
-        future = assemble(self.repo, self.root / "future", "1.1.0", "stable", self.fallback_tarball)
+        future = assemble(self.repo, self.root / "future", "1.1.0", self.fallback_tarball)
         result = self.launch("update", FUTURE_BRIDGE_TARBALL=str(self.root / "future" / future["tarball"]),
                              EXPECT_VERSION="1.1.0", FAIL_INSTALL="1")
         self.assertNotEqual(result.returncode, 0, result.stderr)
@@ -477,7 +476,7 @@ else console.log(JSON.stringify(process.argv.slice(2)));
         status = self.root / "agent/update-restarts/status.json"
         installer = self.repo / "install-rust.sh"
         installer.write_text(installer.read_text() + '\ntest -s "$TEST_RESTART_STATUS"\n')
-        assemble(self.repo, self.out, "1.0.0", "stable", self.fallback_tarball)
+        assemble(self.repo, self.out, "1.0.0", self.fallback_tarball)
         # Replace the installed fixture, preserving the real npm entrypoint.
         shutil.copy2(installer, self.entrypoint.parents[2] / "install-rust.sh")
         args = ["update", "--internal-update-restart-coordinator", "--internal-update-restart-status",
@@ -490,7 +489,7 @@ else console.log(JSON.stringify(process.argv.slice(2)));
         self.assertEqual(json.loads(result.stdout), args)
 
     def test_archive_is_deterministic_and_has_no_lifecycle_scripts(self):
-        other = assemble(self.repo, self.root / "other", "1.0.0", "stable", self.fallback_tarball)
+        other = assemble(self.repo, self.root / "other", "1.0.0", self.fallback_tarball)
         self.assertEqual(other, self.metadata)
         with tarfile.open(self.out / self.metadata["tarball"]) as archive:
             package = json.load(archive.extractfile("package/package.json"))

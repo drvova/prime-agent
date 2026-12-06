@@ -14,9 +14,9 @@
 # changed.
 #
 # SOURCE: the R2-backed release channel (this repo file is the source the
-# release workflow uploads to the bucket as install.sh / install-beta.sh;
-# the channel pointers and manifests it reads - latest.json / beta.json,
-# the tarballs, SHA256SUMS - all come from the same download base). The
+# release workflow uploads to the bucket as install.sh; the channel
+# pointer and manifest it reads - stable / latest.json, the tarballs,
+# SHA256SUMS - all come from the same download base). The
 # workflow-artifact bootstrap channel is retired; the user path never
 # touches GitHub.
 #
@@ -119,7 +119,6 @@
 #                                  the official domain, the same base the
 #                                  release pipeline renders into the
 #                                  published copy of this script)
-#   PRIME_AGENT_RELEASE_CHANNEL   stable | beta (default: stable)
 #   PRIME_AGENT_VERSION           pin an exact version instead of reading
 #                                  the channel pointer
 #   PRIME_AGENT_RUST_PREFIX       install prefix (default: ~/.local; the
@@ -129,8 +128,8 @@
 #                                  for its own Python (default: ~/.local/bin)
 #
 # THE CHANNEL (the R2 form, the TS install.sh parity): the script reads
-# the channel pointer (<base>/stable or <base>/beta) for the version,
-# reads the channel manifest (<base>/latest.json or <base>/beta.json) for
+# the channel pointer (<base>/stable) for the version,
+# reads the channel manifest (<base>/latest.json) for
 # this platform's artifact row, fetches the tarball + SHA256SUMS from
 # <base>/releases/v<version>/, and verifies the checksum before
 # extraction. NO GITHUB SURFACE anywhere in the user path: no gh, no
@@ -160,11 +159,9 @@ set -eu
 
 # The publish-rendered defaults: the release pipeline copies this script
 # to <base>/install.sh with DOWNLOAD_BASE_URL_DEFAULT set to
-# vars.R2_PUBLIC_BASE_URL, and to <base>/install-beta.sh with the channel
-# default set to beta — the repo-file default IS the official domain, so
-# the raw repo copy installs out of the box too.
+# vars.R2_PUBLIC_BASE_URL — the repo-file default IS the official domain,
+# so the raw repo copy installs out of the box too.
 DOWNLOAD_BASE_URL_DEFAULT="https://pub-728493de92a943e2a9b2d17b4719f318.r2.dev"
-RELEASE_CHANNEL_DEFAULT="stable"
 # THE DISTRIBUTION KNOBS (rendered by scripts/release/fork_release.py for a
 # side-by-side distribution build; the official copy leaves all four
 # empty, so its asset URLs, prefix, launcher, and daemon socket are exactly
@@ -192,7 +189,11 @@ PREFIX_DEFAULT=""
 VARIANT_NAME=""
 COMMAND_NAME=""
 BASE_URL="${PRIME_AGENT_DOWNLOAD_BASE_URL:-$DOWNLOAD_BASE_URL_DEFAULT}"
-CHANNEL="${PRIME_AGENT_RELEASE_CHANNEL:-$RELEASE_CHANNEL_DEFAULT}"
+# The one release channel: its pointer (<base>/stable) and manifest
+# (<base>/latest.json). An earlier release's PRIME_AGENT_RELEASE_CHANNEL
+# is ignored.
+CHANNEL="stable"
+CHANNEL_MANIFEST="latest.json"
 PREFIX="${PRIME_AGENT_RUST_PREFIX:-${PREFIX_DEFAULT:-$HOME/.local}}"
 case "$VARIANT_NAME" in
   "") DAEMON_SOCKET_DIR_NAME="prime-agent-rust" ;;
@@ -259,7 +260,6 @@ Output:
 Environment:
   PRIME_AGENT_DOWNLOAD_BASE_URL  the R2-backed download base (the official
                                  domain by default)
-  PRIME_AGENT_RELEASE_CHANNEL    stable | beta (stable by default)
   PRIME_AGENT_RELEASE_ASSETS_URL where the versioned assets live
                                  (<url>/v<version>/<file>; default
                                  <download base>/releases)
@@ -895,11 +895,6 @@ say "platform: ${CHANNEL_PLATFORM}"
 # artifact row, and the versioned release prefix serves the tarball +
 # SHA256SUMS. No gh, no GITHUB_TOKEN, no workflow-artifact API — the
 # download base is the R2-backed domain and everything comes from it.
-case "$CHANNEL" in
-  stable) CHANNEL_MANIFEST="latest.json" ;;
-  beta) CHANNEL_MANIFEST="beta.json" ;;
-  *) die "unknown release channel: ${CHANNEL} (stable or beta)" ;;
-esac
 # THE HTTPS RULE: a plaintext download base would let a network attacker
 # swap the payload the checksum then "verifies" into place. The one escape
 # hatch is the explicitly-named knob for a local channel or e2e run

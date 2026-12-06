@@ -42,12 +42,6 @@ struct Concurrency {
 
 #[derive(serde::Deserialize)]
 struct Job {
-    #[serde(default)]
-    needs: Option<serde::de::IgnoredAny>,
-    #[serde(default)]
-    r#if: Option<String>,
-    #[serde(default)]
-    concurrency: Option<Concurrency>,
     steps: Vec<Step>,
 }
 
@@ -55,13 +49,9 @@ struct Job {
 struct Step {
     name: Option<String>,
     #[serde(default)]
-    r#if: Option<String>,
-    #[serde(default)]
     run: Option<String>,
     #[serde(default)]
     with: Option<With>,
-    #[serde(default)]
-    env: Option<BTreeMap<String, String>>,
 }
 
 #[derive(serde::Deserialize)]
@@ -184,27 +174,19 @@ fn channel_step_run(workflow: &Workflow) -> &str {
         .jobs
         .get("promote")
         .expect("the promote job exists");
-    step(
-        promote,
-        "Emit the channel manifest (latest.json stable / beta.json nightly)",
-    )
-    .run
-    .as_deref()
-    .expect("the channel-manifest step runs a script")
+    step(promote, "Emit the channel manifest (latest.json)")
+        .run
+        .as_deref()
+        .expect("the channel-manifest step runs a script")
 }
 
 #[test]
 fn the_workflow_wires_the_channel_manifest_producer() {
     let (text, workflow) = load_workflow();
-    // The tag trigger accepts the stable pattern and the -beta* (nightly)
-    // pattern the read side resolves (resolve_update_channel parity).
+    // The tag trigger accepts the plain release pattern.
     assert!(
         text.contains("- \"v[0-9]+.[0-9]+.[0-9]+\""),
-        "the stable tag trigger is missing"
-    );
-    assert!(
-        text.contains("- \"v[0-9]+.[0-9]+.[0-9]+-beta*\""),
-        "the nightly (-beta*) tag trigger is missing"
+        "the release tag trigger is missing"
     );
     // The tag-check job refuses prereleases the reader would never install.
     let tag_check = workflow
@@ -217,8 +199,8 @@ fn the_workflow_wires_the_channel_manifest_producer() {
         .as_deref()
         .expect("the tag check runs a script");
     assert!(
-        run.contains("-beta*"),
-        "the tag check does not gate the channel a prerelease publishes"
+        run.contains("carries a prerelease"),
+        "the tag check does not refuse a prerelease tag"
     );
     // The promote job emits the channel manifest between the manifest merge and the release attach
     // (the manifest must exist before attach, after the merged rows exist).
@@ -227,10 +209,7 @@ fn the_workflow_wires_the_channel_manifest_producer() {
         .get("promote")
         .expect("the promote job exists");
     let merge = step_position(promote, "Merge per-target manifests + SHA256SUMS");
-    let emit = step_position(
-        promote,
-        "Emit the channel manifest (latest.json stable / beta.json nightly)",
-    );
+    let emit = step_position(promote, "Emit the channel manifest (latest.json)");
     let attach = step_position(promote, "Attach to GitHub release");
     assert!(merge < emit && emit < attach);
     let emit_run = channel_step_run(&workflow);
@@ -242,8 +221,7 @@ fn the_workflow_wires_the_channel_manifest_producer() {
         emit_run.contains("RELEASE_VERSION"),
         "the emission decides the channel from the tag"
     );
-    // The attach list must carry the channel manifest with a glob that matches whichever name the
-    // tag published (exactly one of latest.json/beta.json exists per release).
+    // The attach list must carry the channel manifest (latest.json) through a json glob.
     let attach_step = step(promote, "Attach to GitHub release");
     let files = attach_step
         .with
@@ -255,13 +233,6 @@ fn the_workflow_wires_the_channel_manifest_producer() {
     assert!(
         files.contains("release-out/*.json"),
         "the attach list must carry the channel manifest via a json glob"
-    );
-    // Only stable tags attach individual GitHub releases. Beta assets use the
-    // rolling nightly release and versioned R2 archive instead.
-    assert_eq!(
-        attach_step.r#if.as_deref(),
-        Some("${{ !contains(github.ref_name, '-') }}"),
-        "individual GitHub releases are stable-only"
     );
     let prerelease = attach_step
         .with
@@ -287,97 +258,6 @@ fn the_workflow_wires_the_channel_manifest_producer() {
 }
 
 #[test]
-fn the_rolling_nightly_refresh_is_a_serialized_job() {
-    let (_, workflow) = load_workflow();
-    let refresh = workflow
-        .jobs
-        .get("nightly-refresh")
-        .expect("the nightly-refresh job exists");
-    assert_eq!(
-        refresh.r#if.as_deref(),
-        Some(
-            "${{ !cancelled() && needs.promote.result == 'success' \
-&& contains(github.ref_name, '-') }}",
-        ),
-        "the refresh gate is the explicit result form (the promote precedent): \
-         an `if` without a status function is auto-prefixed with success(), and \
-         the default needs gate skips every job downstream of a skipped job in \
-         the dependency chain - on a -beta* tag the two stable-route build jobs \
-         are skipped, and as promote's needs they are the refresh's transitive \
-         needs, so the bare form skipped the refresh on every green beta \
-         promote while the payload uploaded inside the same promote"
-    );
-    // The refresh is the workflow's only shared mutable state, so it alone serializes (a queued
-    // refresh superseded by a newer tag is harmless: the newest beta's refresh wins; no per-tag
-    // promotion is ever canceled).
-    assert_eq!(
-        refresh
-            .concurrency
-            .as_ref()
-            .and_then(|concurrency| concurrency.group.as_deref()),
-        Some("rolling-nightly-refresh"),
-        "the refresh serializes in its own group"
-    );
-    assert!(refresh.needs.is_some(), "the refresh needs the promote job");
-    // The refresh step's gh calls are repo-relative (gh release view /
-    // download / upload / create) and this job never checks out: gh resolves
-    // the repo from the git remote or GH_REPO - never from GITHUB_REPOSITORY
-    // - so the GH_REPO row is load-bearing. Probe-pinned: with the gate
-    // fixed but GH_REPO absent, the job's first gh call fails with
-    // "failed to run git: not a git repository".
-    let refresh_step = step(refresh, "Refresh the rolling nightly release");
-    let refresh_env = refresh_step
-        .env
-        .as_ref()
-        .expect("the refresh step declares env");
-    assert_eq!(
-        refresh_env.get("GH_REPO").map(String::as_str),
-        Some("${{ github.repository }}"),
-        "the refresh step pins the repo for gh (no checkout, no git remote)"
-    );
-    assert!(
-        refresh_env.contains_key("GH_TOKEN"),
-        "the refresh step carries the workflow token"
-    );
-    let run = refresh_step
-        .run
-        .as_deref()
-        .expect("the refresh step runs a script");
-    assert!(run.contains("gh release upload nightly"), "{run}");
-    assert!(run.contains("release-out/*.json"), "{run}");
-    assert!(run.contains("--clobber"), "{run}");
-    assert!(run.contains("--prerelease"), "{run}");
-    assert!(run.contains("release-out/prime-agent-*.tar.gz"), "{run}");
-    // The newest-wins guard: re-runs of an older tag must never clobber a newer rolling beta.json;
-    // gh release download's destination flag is --dir (Bugbot: --output-dir was discarded and never
-    // wrote the guard file). The guard FAILS CLOSED: a release carrying an unreadable beta.json is
-    // never clobbered (Bugbot: a discarded download failure fell through to --clobber), and a
-    // witnessless release clobbers only when its own tarball asset names carry no newer version -
-    // an empty release (no versioned assets at all) heals unconditionally.
-    assert!(run.contains("sort -V"), "{run}");
-    assert!(run.contains("skipping the refresh"), "{run}");
-    assert!(run.contains(r#"--dir "$guard""#), "{run}");
-    assert!(!run.contains("--output-dir"), "{run}");
-    assert!(run.contains("--json assets"), "{run}");
-    assert!(run.contains("refusing to clobber"), "{run}");
-    assert!(run.contains("attempt $attempt failed; retrying"), "{run}");
-    // The promote job hands the refresh its payload as an artifact.
-    let promote = workflow
-        .jobs
-        .get("promote")
-        .expect("the promote job exists");
-    let payload = step(
-        promote,
-        "Upload the nightly refresh payload (the rolling release step consumes it)",
-    );
-    assert_eq!(
-        payload.r#if.as_deref(),
-        Some("contains(github.ref_name, '-')"),
-        "only -beta* tags upload the refresh payload"
-    );
-}
-
-#[test]
 fn the_producer_emits_a_stable_manifest_the_reader_accepts() {
     let (_, workflow) = load_workflow();
     let emit_run = channel_step_run(&workflow);
@@ -394,10 +274,6 @@ fn the_producer_emits_a_stable_manifest_the_reader_accepts() {
     assert!(
         out.join("latest.json").is_file(),
         "stable tag -> latest.json"
-    );
-    assert!(
-        !out.join("beta.json").exists(),
-        "stable tag publishes no beta.json"
     );
     let (bytes, json) = read_channel_manifest(&out, "latest.json");
     assert_eq!(json["version"], "v1.2.3");
@@ -425,7 +301,7 @@ fn the_producer_emits_a_stable_manifest_the_reader_accepts() {
 }
 
 #[test]
-fn the_producer_emits_a_nightly_manifest_the_reader_accepts() {
+fn the_producer_refuses_a_prerelease_tag() {
     let (_, workflow) = load_workflow();
     let emit_run = channel_step_run(&workflow);
     let fixture = tempfile::tempdir().expect("fixture dir");
@@ -433,22 +309,15 @@ fn the_producer_emits_a_nightly_manifest_the_reader_accepts() {
 
     let result = run_step(emit_run, fixture.path(), "v1.2.3-beta.1");
     assert!(
-        result.status.success(),
-        "the emission step failed: {}",
+        !result.status.success(),
+        "a prerelease tag must not publish the channel manifest"
+    );
+    assert!(
+        String::from_utf8_lossy(&result.stderr).contains("only vX.Y.Z releases publish"),
+        "{}",
         String::from_utf8_lossy(&result.stderr)
     );
-
-    assert!(out.join("beta.json").is_file(), "beta tag -> beta.json");
-    assert!(
-        !out.join("latest.json").exists(),
-        "beta tag publishes no latest.json"
-    );
-    let (bytes, json) = read_channel_manifest(&out, "beta.json");
-    assert_eq!(json["version"], "v1.2.3-beta.1");
-
-    let release = parse_channel_manifest(&bytes).expect("the reader accepts the manifest");
-    assert_eq!(release.version, "1.2.3-beta.1");
-    assert_reader_artifacts_are_truthful(&release, &out);
+    assert!(!out.join("latest.json").exists());
 }
 
 #[test]

@@ -29,7 +29,8 @@ independent download verification.
 
 The 49 versioned Rust `0.9.9-beta.*` releases are distinct from TS migration
 fixtures and require Rust-to-Rust update coverage. Their exact published tags
-are recorded in the inventory. The `nightly` release is a rolling Rust asset host.
+are recorded in the inventory. The `nightly` release was a rolling Rust asset host;
+this release publishes no nightly channel and no longer refreshes it.
 Historical rolling TS beta assets are overwritten on GitHub; this inventory
 cannot establish an exhaustive list of every beta ever distributed through the
 bucket. Do not equate an absent GitHub beta tag with an unpublished build.
@@ -76,7 +77,8 @@ assets remain the authoritative end-to-end test inputs.
   `707cdc796f035f01c08647c026a1f1a5aaeafbb3b4158a22e741b367a8d10f03`.
 
 All stable clients read `latest.json` under `PRIME_AGENT_DOWNLOAD_BASE_URL`, or
-the default release bucket. Beta clients read `beta.json`. The parser accepts
+the default release bucket. Beta clients of earlier releases read `beta.json`;
+this release reads only `latest.json`. The parser accepts
 `version`, `package` (or `packageName`), and `tarball`; relative tarball URLs
 resolve against the release bucket. Keep the npm tarball in the manifest even
 when native artifacts are present.

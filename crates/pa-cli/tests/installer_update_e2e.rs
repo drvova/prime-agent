@@ -27,15 +27,10 @@ echo "installed: 9.9.9-continuous.0123456789abcdef"
 const FAILING_INSTALLER: &str =
     "#!/bin/sh\necho 'install-rust.sh: the artifact download failed' >&2\nexit 3\n";
 
-/// Serve `body` over one plain HTTP request; return the URL the funnel
-/// fetches.
+/// Serve `body` at `/install-rust.sh` over one plain HTTP request (any
+/// other path answers 404); return the URL the funnel fetches.
 fn serve(body: &'static str) -> String {
-    format!("{}/install-rust.sh", serve_at("/install-rust.sh", body))
-}
-
-/// Serve `body` at `path` over one plain HTTP request (any other path
-/// answers 404); return the server's base URL.
-fn serve_at(path: &'static str, body: &'static str) -> String {
+    const PATH: &str = "/install-rust.sh";
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
     let address = listener.local_addr().expect("local address");
     std::thread::spawn(move || {
@@ -56,7 +51,7 @@ fn serve_at(path: &'static str, body: &'static str) -> String {
                 .nth(1)
                 .unwrap_or_default()
                 .to_string();
-            let (status, body) = if requested == path {
+            let (status, body) = if requested == PATH {
                 ("200 OK", body)
             } else {
                 ("404 Not Found", "")
@@ -70,7 +65,7 @@ fn serve_at(path: &'static str, body: &'static str) -> String {
             let _ = stream.flush();
         }
     });
-    format!("http://{address}")
+    format!("http://{address}{PATH}")
 }
 
 /// One sandbox: a HOME with the session store the update must preserve,
@@ -172,43 +167,6 @@ fn update_runs_the_downloaded_installer_and_preserves_the_session_store() {
     assert_eq!(
         String::from_utf8_lossy(&version.stdout).trim(),
         "9.9.9-continuous.0123456789abcdef"
-    );
-    sandbox.assert_session_preserved();
-}
-
-/// A nightly install's `prime-agent update` fetches `install-beta.sh` from
-/// the download base (no installer override): the domain only forwards
-/// the stable `install.sh`, so nightly updates go to the bucket directly.
-#[test]
-fn a_nightly_update_fetches_install_beta_from_the_download_base() {
-    let sandbox = Sandbox::new();
-    let share = sandbox.prefix.join("share/prime-agent");
-    std::fs::create_dir_all(&share).expect("share dir");
-    std::fs::write(
-        share.join(".prime-agent-install"),
-        "install-rust.sh channel beta\nversion 0.9.9-beta.11\n",
-    )
-    .expect("install marker");
-    let base = serve_at("/install-beta.sh", MOCK_INSTALLER);
-    let output = prime_agent(&["update"], &sandbox)
-        .env("PRIME_AGENT_DOWNLOAD_BASE_URL", &base)
-        .output()
-        .expect("run the prime-agent binary");
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        output.status.success(),
-        "the nightly update succeeds:\nstdout:\n{stdout}\nstderr:\n{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert!(
-        stdout.contains(&format!(
-            "fetching the installer from {base}/install-beta.sh"
-        )),
-        "the banner names the nightly installer:\n{stdout}"
-    );
-    assert!(
-        stdout.contains("updated to 9.9.9-continuous.0123456789abcdef"),
-        "the nightly installer ran:\n{stdout}"
     );
     sandbox.assert_session_preserved();
 }
@@ -624,19 +582,22 @@ fn update_rollback_without_a_kept_version_changes_nothing() {
     assert!(stderr.contains("nothing to roll back"), "{stderr}");
     assert_eq!(live_version(&sandbox), "9.9.9");
 
-    // A channel flag has nothing to switch in a local operation: refused
-    // before any prompt or install.
+    // The retired channel flag is an unknown option: refused before any
+    // install.
     let mut command = Command::new(&binary);
     command.args(["update", "--rollback", "--nightly"]);
     installer_env(&mut command, &sandbox);
     let output = command.output().expect("run the installed build");
     assert_eq!(output.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("do not apply to --rollback"), "{stderr}");
+    assert!(
+        stderr.contains("Unknown option for update: --nightly"),
+        "{stderr}"
+    );
     assert_eq!(live_version(&sandbox), "9.9.9");
 
-    // The CLI's --force is the nightly-switch confirmation skip; the
-    // local operations refuse it instead of silently dropping it.
+    // The CLI's --force is the managed update's reinstall; the local
+    // operations refuse it instead of silently dropping it.
     let mut command = Command::new(&binary);
     command.args(["update", "--rollback", "--force"]);
     installer_env(&mut command, &sandbox);
