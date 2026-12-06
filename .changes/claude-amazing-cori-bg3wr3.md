@@ -23,3 +23,4 @@
 - `rlm-spawn` now takes a list of tasks (`name`, `prompt`, optional `model`/`thinking`), starts them together and returns one table of their answers in order once they finish, without a notice per child.
 - New `kernelMergedJobNotices` setting: `false` brings back one `[bash-done]` notice per background command instead of one merged `[jobs-done]` notice for the commands a cell started.
 - A kernel cell's result card now lists each `par-map`/`par` fan-out it ran, with each task's status (ok, error, stopped) and time.
+- `(job-list kind: "bash")` rows now say whether each command stops with the cell that started it (`scoped`).

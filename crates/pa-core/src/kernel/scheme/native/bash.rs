@@ -1322,6 +1322,9 @@ pub(super) fn call(
             }
             Ok(jobs
                 .map(|job| {
+                    // Before the job's state: a scope's settling locks the
+                    // scopes, then its jobs' states.
+                    let scoped = scope::scoped(session, job);
                     let state = lock(&job.state);
                     let duration = state
                         .finished
@@ -1342,6 +1345,7 @@ pub(super) fn call(
                         },
                         "exit-code": state.finished.as_ref().map(|finished| finished.exit_code),
                         "persistent": job.lasting.is_some(),
+                        "scoped": scoped,
                     })
                 })
                 .collect())
