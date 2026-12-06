@@ -32,8 +32,12 @@ struct Fixture {
     _dir: tempfile::TempDir,
 }
 
-/// A session whose queries run on the scripted provider, behind `gate` when one is given.
-fn fixture(gate: impl FnOnce(&SessionManager, StreamFn) -> StreamFn) -> Fixture {
+/// A session whose queries run on the scripted provider, behind `gate` when one is given, and
+/// whose `model:` queries go through `route`.
+fn fixture(
+    gate: impl FnOnce(&SessionManager, StreamFn) -> StreamFn,
+    route: Option<ModelRoute>,
+) -> Fixture {
     let provider = Arc::new(ScriptedProvider::new(test_model()));
     let agent = Arc::new(Agent::new(AgentOptions {
         session_id: Some("session-1".to_string()),
@@ -56,11 +60,15 @@ fn fixture(gate: impl FnOnce(&SessionManager, StreamFn) -> StreamFn) -> Fixture 
         let facts = Arc::clone(&facts);
         Arc::new(move |fact| facts.lock().unwrap().push(fact)) as QueryObserver
     })));
-    host.bind(Querier::new(
+    let querier = Querier::new(
         Arc::downgrade(&agent),
         stream_fn,
         Arc::new(SessionUsageStore(session)),
-    ));
+    );
+    host.bind(match route {
+        Some(route) => querier.with_route(route),
+        None => querier,
+    });
     Fixture {
         provider,
         host,
@@ -74,7 +82,7 @@ fn fixture(gate: impl FnOnce(&SessionManager, StreamFn) -> StreamFn) -> Fixture 
 /// conversation) whose text answer comes back.
 #[tokio::test]
 async fn a_query_is_one_standalone_request_and_answers_its_text() {
-    let fixture = fixture(|_, stream_fn| stream_fn);
+    let fixture = fixture(|_, stream_fn| stream_fn, None);
     fixture.provider.push_text_turn("three");
     let answer = fixture
         .host
@@ -122,14 +130,17 @@ async fn a_capped_session_refuses_the_query_before_it_is_sent() {
     let settings = SettingsManager::in_memory(
         &serde_json::from_value(json!({ "costLimits": { "perSession": 1.0 } })).unwrap(),
     );
-    let fixture = fixture(|manager, stream_fn| {
-        CostMeterSeed::of(manager, &settings, std::path::Path::new("/nonexistent"))
-            .gate(
-                InteractionHub::headless(),
-                Arc::new(SessionCounters::default()),
-            )
-            .wrap(stream_fn)
-    });
+    let fixture = fixture(
+        |manager, stream_fn| {
+            CostMeterSeed::of(manager, &settings, std::path::Path::new("/nonexistent"))
+                .gate(
+                    InteractionHub::headless(),
+                    Arc::new(SessionCounters::default()),
+                )
+                .wrap(stream_fn)
+        },
+        None,
+    );
     let mut steps = text_turn_steps(&test_model(), "spent");
     for step in &mut steps {
         if let ScriptStep::Event(event) = step {
@@ -179,11 +190,52 @@ fn a_request_is_bounded_before_any_call() {
             refused(json!({"prompt": "  "})),
             refused(json!({"prompt": "q", "context": 3})),
             refused(json!({"prompt": "q", "maxTokens": 0})),
+            refused(json!({"prompt": "q", "model": "gpt"})),
         ],
         [
             "rlm.query: the prompt must be a non-empty string".to_string(),
             "rlm.query: context must be a string, got 3".to_string(),
             "rlm.query: max-tokens: is a whole number from 1 to 32000".to_string(),
+            "rlm.query: model: is a \"provider/model\" selector as (session-info \"models\") lists them, got \"gpt\"".to_string(),
         ]
+    );
+}
+
+/// `model:` asks the model the session's route resolves, not the session's own: the route
+/// hears the selector, only that model's provider is called, and its answer comes back.
+#[tokio::test]
+async fn a_query_with_model_asks_the_model_its_route_resolves() {
+    let other = Arc::new(ScriptedProvider::new(test_model()));
+    other.push_text_turn("from the other model");
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let route: ModelRoute = {
+        let (other, asked) = (Arc::clone(&other), Arc::clone(&asked));
+        Arc::new(move |selector| {
+            asked.lock().unwrap().push(selector);
+            let stream = other.stream_fn();
+            Box::pin(async move { Ok((test_model(), stream)) })
+        })
+    };
+    let fixture = fixture(|_, stream_fn| stream_fn, Some(route));
+    let answer = fixture
+        .host
+        .answer(&json!({ "prompt": "Short?", "model": "other/small" }))
+        .await
+        .map_err(|error| format!("{error:#}"));
+    assert_eq!(
+        (
+            answer,
+            asked.lock().unwrap().clone(),
+            fixture.provider.calls().len(),
+            other.calls().len(),
+            fixture.facts.lock().unwrap().clone()
+        ),
+        (
+            Ok(json!({"text": "from the other model"})),
+            vec!["other/small".to_string()],
+            0,
+            1,
+            vec![QueryFact::OtherModel, QueryFact::Answered]
+        )
     );
 }

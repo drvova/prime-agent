@@ -11,7 +11,12 @@
 //! session's query is refused before it is sent, and the refusal is the cell's error) and the
 //! provider's admission, which bounds a provider's concurrent requests. Each call is billed as a
 //! `model_usage` row (source `query`).
+//!
+//! `model:` (a `"provider/model"` selector) asks another signed-in model instead
+//! ([`ModelRoute`]): the settings' `allowedModels` admit it, its request auth resolves through
+//! the session's credential pin, and it goes through the same cost gate.
 
+use std::path::PathBuf;
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
@@ -21,9 +26,12 @@ use pa_agent::stream::{LlmContext, StreamFn, StreamRequestOptions};
 use pa_agent::types::{AssistantContent, Message, StopReason, UserContent, UserMessage};
 use serde_json::{json, Value};
 
+use super::cost_limits::CostGate;
 use super::model_usage::ModelUsage;
+use super::provider_adapter::{json_round_trip, switchable_stream_fn, ProviderTarget};
 use super::rlm_usage::RlmChildUsageStore;
 use crate::kernel::shared::{host_handler, HostRequestHandlers};
+use crate::session::manager::SessionManager;
 
 /// The host request the kernel's `rlm-query` sends.
 pub(crate) const QUERY_REQUEST_TYPE: &str = "rlm.query";
@@ -49,7 +57,21 @@ pub(crate) enum QueryFact {
     Answered,
     /// The call failed (refused by a spending cap, a provider error, a timeout).
     Failed,
+    /// The call named a model of its own (`model:`), heard beside its outcome.
+    OtherModel,
 }
+
+/// Resolves a query's `model:` selector to the model it asks and the cost-gated stream that
+/// sends to it, or why it cannot (not signed in, outside `allowedModels`, no request auth).
+pub(crate) type ModelRoute = Arc<
+    dyn Fn(
+            String,
+        ) -> futures::future::BoxFuture<
+            'static,
+            anyhow::Result<(pa_agent::types::Model, StreamFn)>,
+        > + Send
+        + Sync,
+>;
 
 /// Hears each query's outcome (session telemetry).
 pub(crate) type QueryObserver = Arc<dyn Fn(QueryFact) + Send + Sync>;
@@ -60,6 +82,8 @@ struct QueryRequest {
     prompt: String,
     context: Option<String>,
     max_tokens: u64,
+    /// `model:`: another model's selector; `None` asks the session's.
+    model: Option<String>,
 }
 
 /// The session's querier: its agent (weakly, as the decider), the cost-gated provider function,
@@ -69,6 +93,8 @@ pub(crate) struct Querier {
     stream_fn: StreamFn,
     usage_store: Arc<dyn RlmChildUsageStore>,
     timeout: Duration,
+    /// Where a `model:` query goes; `None` refuses one.
+    route: Option<ModelRoute>,
 }
 
 impl Querier {
@@ -83,6 +109,16 @@ impl Querier {
             stream_fn,
             usage_store,
             timeout: QUERY_TIMEOUT,
+            route: None,
+        }
+    }
+
+    /// The querier sending a `model:` query through `route`.
+    #[must_use]
+    pub(crate) fn with_route(self, route: ModelRoute) -> Self {
+        Self {
+            route: Some(route),
+            ..self
         }
     }
 
@@ -115,8 +151,20 @@ impl Querier {
             transport: Some(pa_agent::types::Transport::Sse),
             ..StreamRequestOptions::default()
         };
+        let (model, stream_fn) = match &request.model {
+            None => (state.model, Arc::clone(&self.stream_fn)),
+            Some(selector) => {
+                let route = self
+                    .route
+                    .as_ref()
+                    .ok_or_else(|| anyhow!("rlm.query: model: is not available in this session"))?;
+                route(selector.clone())
+                    .await
+                    .map_err(|error| anyhow!("rlm.query: {error:#}"))?
+            }
+        };
         let call = async {
-            let mut stream = (self.stream_fn)(state.model, context, options).await?;
+            let mut stream = stream_fn(model, context, options).await?;
             while stream.next_event().await.is_some() {}
             stream.result().await
         };
@@ -179,6 +227,9 @@ impl QueryHost {
     /// Answer one `rlm.query` request: `{text}`.
     async fn answer(&self, data: &Value) -> anyhow::Result<Value> {
         let request = parse_request(data)?;
+        if let (Some(_), Some(observer)) = (&request.model, &self.observer) {
+            observer(QueryFact::OtherModel);
+        }
         let querier = self
             .querier
             .get()
@@ -204,6 +255,74 @@ pub(crate) fn register_query_handler(handlers: &mut HostRequestHandlers, host: &
             async move { host.answer(&payload.data).await }
         }),
     );
+}
+
+/// The session's [`ModelRoute`]: a `"provider/model"` selector the settings' `allowedModels`
+/// admit (read from `cwd` and `agent_dir`), found among the signed-in models, its request auth
+/// resolved through `session`'s credential pin, and sent behind `gate`.
+pub(crate) fn model_route(
+    gate: CostGate,
+    agent_dir: PathBuf,
+    cwd: PathBuf,
+    session: Arc<tokio::sync::Mutex<SessionManager>>,
+) -> ModelRoute {
+    Arc::new(move |selector: String| {
+        let (gate, agent_dir, cwd, session) = (
+            gate.clone(),
+            agent_dir.clone(),
+            cwd.clone(),
+            Arc::clone(&session),
+        );
+        Box::pin(async move {
+            let pin = session
+                .lock()
+                .await
+                .get_header()
+                .and_then(pa_types::session::SessionHeader::credential_pin);
+            let target = tokio::task::spawn_blocking(move || {
+                crate::models::assert_model_allowed(
+                    &crate::models::load_model_allowlist(&cwd, &agent_dir),
+                    &selector,
+                )?;
+                let mut registry = crate::models::ModelRegistry::create(
+                    crate::auth::AuthStorage::create(&agent_dir),
+                    agent_dir.join("models.json"),
+                );
+                registry.set_credential_pin(&agent_dir, pin);
+                let model = registry
+                    .get_available()
+                    .into_iter()
+                    .find(|model| format!("{}/{}", model.provider, model.id) == selector)
+                    .cloned()
+                    .with_context(|| {
+                        format!("no signed-in model is {selector}; (session-info \"models\") lists them")
+                    })?;
+                let resolved = registry.get_api_key_and_headers(&model, model.headers.as_ref());
+                anyhow::ensure!(
+                    resolved.ok,
+                    "{}",
+                    resolved
+                        .error
+                        .unwrap_or_else(|| format!("no request auth resolves for {selector}"))
+                );
+                Ok(ProviderTarget {
+                    api_key: resolved.api_key,
+                    model,
+                    service_tier: None,
+                    headers: resolved.headers,
+                    admission_credential: resolved.admission_credential,
+                })
+            })
+            .await
+            .context("the request auth's thread panicked")??;
+            let model = json_round_trip::<_, pa_agent::types::Model>(&target.model)
+                .context("the model's wire shape did not convert")?;
+            let stream = gate.wrap(switchable_stream_fn(Arc::new(std::sync::RwLock::new(
+                Some(target),
+            ))));
+            Ok((model, stream))
+        }) as futures::future::BoxFuture<'static, _>
+    })
 }
 
 fn parse_request(data: &Value) -> anyhow::Result<QueryRequest> {
@@ -240,10 +359,20 @@ fn parse_request(data: &Value) -> anyhow::Result<QueryRequest> {
                 format!("rlm.query: max-tokens: is a whole number from 1 to {MAX_TOKENS_MAX}")
             })?,
     };
+    let model = match data.get("model") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(model)) if model.contains('/') && !model.trim().is_empty() => {
+            Some(model.trim().to_string())
+        }
+        Some(other) => bail!(
+            "rlm.query: model: is a \"provider/model\" selector as (session-info \"models\") lists them, got {other}"
+        ),
+    };
     Ok(QueryRequest {
         prompt: prompt.to_string(),
         context,
         max_tokens,
+        model,
     })
 }
 

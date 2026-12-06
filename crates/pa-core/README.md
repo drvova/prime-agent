@@ -227,14 +227,16 @@ admission. The host only counts each finished run (`hypotheses.record`, the `age
 hypotheses` event). Non-goals: merging the winner (the model calls `worktree.merge`), and any
 task, approach, or diff in telemetry.
 
-Sub-model queries (`session_engine::query`): `(rlm-query prompt context: max-tokens:)` is one
+Sub-model queries (`session_engine::query`): `(rlm-query prompt context: max-tokens: model:)` is one
 stateless request to the session's own model (a fixed instruction, the context, the prompt; no
 tools, no conversation) whose text answer returns to the cell, the RLM paper's sub-LM call. It
 goes through the session's cost gate (`CostGate`, the same meter as the agent loop: a capped
 session's query is refused before anything is sent) and the provider's admission, is billed as a
 `model_usage` row (source `query`), and is counted into `agent repl query`. It is one of the
-read-only host functions, so a `map` of it overlaps. Non-goals: another model than the session's,
-tools, or any conversation state.
+read-only host functions, so a `map` of it overlaps. `model:` (a `"provider/model"` selector)
+asks another signed-in model instead (`query::model_route`): the settings' `allowedModels` admit
+it, its request auth resolves through the session's credential pin, and it goes behind the same
+cost gate (`query_model_count`). Non-goals: tools, or any conversation state.
 
 Background cells (`kernel::manager`, `kernel::cell_window`, `tools::ipython`,
 `session_engine::bash_notices`): a `python_repl` cell runs for at most its yield window inside

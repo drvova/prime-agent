@@ -303,6 +303,7 @@ fn drive(counters: &SessionCounters) {
         crate::session_engine::query::QueryFact::Answered,
         crate::session_engine::query::QueryFact::Answered,
         crate::session_engine::query::QueryFact::Failed,
+        crate::session_engine::query::QueryFact::OtherModel,
     ] {
         counters.note_query(fact);
     }
@@ -845,7 +846,7 @@ const EXPECTED: &[(&str, &str)] = &[
     ),
     (
         "agent repl query",
-        r#"{"query_count":2,"query_failed_count":1}"#,
+        r#"{"query_count":2,"query_failed_count":1,"query_model_count":1}"#,
     ),
     (
         "agent kernel concurrency",
