@@ -153,6 +153,7 @@ mod tests {
             )),
             on_late_sent_agent_message: None,
             secret_masking: None,
+            large_reads: None,
         });
         let updates = Arc::new(std::sync::Mutex::new(Vec::new()));
         let seen = Arc::clone(&updates);
@@ -210,6 +211,7 @@ mod tests {
             })),
             on_late_sent_agent_message: None,
             secret_masking: None,
+            large_reads: None,
         });
         let result = (tool.execute)(
             "call-1",

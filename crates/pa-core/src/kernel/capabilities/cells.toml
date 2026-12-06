@@ -68,3 +68,12 @@ properties = [
   "secret_masked_jwt_count",
   "secret_masked_env_count",
 ]
+
+[[telemetry]]
+event = "agent auto delegations"
+properties = [
+  "auto_delegation_summary_count",
+  "auto_delegation_below_threshold_count",
+  "auto_delegation_failed_count",
+  "auto_delegation_cost_refused_count",
+]

@@ -967,6 +967,20 @@ impl SessionCounters {
         );
     }
 
+    /// One `autoDelegateLargeReads` decision (counts only: never a result or a summary).
+    pub(crate) fn note_auto_delegation(&self, fact: crate::tools::kernel_cell::DelegationFact) {
+        use crate::tools::kernel_cell::DelegationFact;
+        self.note_capability(
+            match fact {
+                DelegationFact::Summarized => "auto_delegation_summary_count",
+                DelegationFact::BelowThreshold => "auto_delegation_below_threshold_count",
+                DelegationFact::Failed => "auto_delegation_failed_count",
+                DelegationFact::CostRefused => "auto_delegation_cost_refused_count",
+            },
+            1,
+        );
+    }
+
     /// One `rlm.query` call (counts only: never a prompt, a context, or an answer).
     pub(crate) fn note_query(&self, fact: super::query::QueryFact) {
         use super::query::QueryFact;

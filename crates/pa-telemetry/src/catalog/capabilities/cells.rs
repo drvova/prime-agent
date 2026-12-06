@@ -135,3 +135,20 @@ pub(in crate::catalog) const AGENT_KERNEL_CONCURRENCY: EventRule = EventRule {
         ("scoped_job_own_notice_count", required(count())),
     ],
 };
+
+/// `autoDelegateLargeReads` for one session (v2), emitted at session end beside `agent session
+/// ended` only when the setting is on and a cell ended: results a read-only reader summarized,
+/// results at or under the threshold that reached the model whole, and readers that failed or a
+/// spending cap refused (their result reached the model whole). Counts only: never a result, a
+/// summary, or a size.
+pub(in crate::catalog) const AGENT_AUTO_DELEGATIONS: EventRule = EventRule {
+    name: "agent auto delegations",
+    since: 2,
+    properties: &[
+        ("session_id", required(uuid())),
+        ("auto_delegation_summary_count", required(count())),
+        ("auto_delegation_below_threshold_count", required(count())),
+        ("auto_delegation_failed_count", required(count())),
+        ("auto_delegation_cost_refused_count", required(count())),
+    ],
+};

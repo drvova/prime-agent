@@ -172,6 +172,7 @@ async fn golden_cell_result_group_matches_ts() {
             provisioner: provisioner.clone(),
             on_late_sent_agent_message: None,
             secret_masking: None,
+            large_reads: None,
         };
         let result = execute_kernel_cell(
             &options,
@@ -254,6 +255,7 @@ async fn cell_details_carry_the_cell_edit_diffs() {
         }),
         on_late_sent_agent_message: None,
         secret_masking: None,
+        large_reads: None,
     };
     let result = execute_kernel_cell(&options, "call-1", "edit()", None, None, None, None)
         .await
@@ -299,6 +301,7 @@ async fn every_cell_result_names_the_r6rs_dialect() {
         }),
         on_late_sent_agent_message: None,
         secret_masking: None,
+        large_reads: None,
     };
     let mut details = Vec::new();
     for _ in 0..count {
