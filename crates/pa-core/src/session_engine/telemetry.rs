@@ -956,6 +956,10 @@ impl SessionCounters {
                 }
             }
             ConcurrencyFact::Parked => self.note_capability("cell_parked_count", 1),
+            ConcurrencyFact::JobsDone { jobs } => {
+                self.note_capability("jobs_done_notice_count", 1);
+                self.note_capability("jobs_done_job_count", jobs);
+            }
         }
     }
 

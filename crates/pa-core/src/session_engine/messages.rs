@@ -312,6 +312,63 @@ pub fn create_async_bash_completion_message(
     }
 }
 
+/// One finished command of a `[jobs-done]` notice.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FinishedJob<'a> {
+    pub pid: u32,
+    pub command: &'a str,
+    pub exit_code: i64,
+    pub output: BackgroundOutputTail<'a>,
+}
+
+/// The one notice for the background commands a cell started, once all of
+/// them ended: the `[jobs-done count:N failed:F]` header, one table line per
+/// command in the order they started (`pid`, exit code, the JSON-encoded
+/// command), then each command's output tail under its pid. It rides the
+/// `[bash-done]` row type, so it queues, wakes and renders as a completion
+/// does; its details list the jobs as `{pid, command, exitCode}`.
+#[must_use]
+pub fn create_async_jobs_completion_message(
+    jobs: &[FinishedJob<'_>],
+    timestamp: u64,
+) -> pa_types::session::CustomMessage {
+    let failed = jobs.iter().filter(|job| job.exit_code != 0).count();
+    let mut content = format!("[jobs-done count:{} failed:{failed}]\n", jobs.len());
+    for job in jobs {
+        let encoded_command = serde_json::to_string(job.command).unwrap_or_default();
+        let _ = write!(
+            content,
+            "\npid:{} exit:{} {encoded_command}",
+            job.pid, job.exit_code
+        );
+    }
+    for job in jobs {
+        let _ = write!(content, "\n\n## pid:{}", job.pid);
+        push_output_tail(
+            &mut content,
+            job.output,
+            "`(job-status job)` with the job's id",
+        );
+    }
+    pa_types::session::CustomMessage {
+        custom_type: ASYNC_BASH_COMPLETION_CUSTOM_TYPE.to_string(),
+        content: UserContent::Text(content),
+        display: true,
+        details: Some(serde_json::json!({
+            "jobs": jobs
+                .iter()
+                .map(|job| serde_json::json!({
+                    "pid": job.pid,
+                    "command": job.command,
+                    "exitCode": job.exit_code,
+                }))
+                .collect::<Vec<_>>(),
+        })),
+        timestamp,
+        rest: serde_json::Map::default(),
+    }
+}
+
 /// The notice for a detached command that was still running when its kernel
 /// ended: the `[bash-lost pid:N]` header, the JSON-encoded command, and what
 /// became of it. It rides the `[bash-done]` row type, so it queues, wakes

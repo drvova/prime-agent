@@ -103,6 +103,9 @@ pub enum ConcurrencyFact {
     /// A cell in the background parked off the engine to wait on the host,
     /// letting the session's other cells run.
     Parked,
+    /// One `[jobs-done]` notice told the session of `jobs` background
+    /// commands one cell started, in place of a notice each.
+    JobsDone { jobs: u64 },
 }
 
 /// Receives each [`ConcurrencyFact`] the kernel reports.

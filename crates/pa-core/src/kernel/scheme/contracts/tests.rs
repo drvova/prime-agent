@@ -258,7 +258,7 @@ async fn a_call_its_function_does_not_declare_is_refused_before_the_function_run
         ),
         (
             r#"(bash "true" timout-ms: 5000)"#,
-            "bash: unknown option timout-ms:. Did you mean timeout-ms:? bash accepts timeout-ms: wait-ms: background: persistent: elevated: allow-destructive:",
+            "bash: unknown option timout-ms:. Did you mean timeout-ms:? bash accepts timeout-ms: wait-ms: background: persistent: detach: elevated: allow-destructive:",
             CallRefusal::UnknownOption,
         ),
         (
@@ -293,7 +293,7 @@ async fn a_call_its_function_does_not_declare_is_refused_before_the_function_run
         ),
         (
             r#"(bash "true" '() 5000)"#,
-            "bash: expected 1 argument before any options, got 3: (bash command timeout-ms: wait-ms: background: persistent: elevated: allow-destructive:)",
+            "bash: expected 1 argument before any options, got 3: (bash command timeout-ms: wait-ms: background: persistent: detach: elevated: allow-destructive:)",
             CallRefusal::Arity,
         ),
     ];

@@ -59,8 +59,11 @@
 //! it never reaches the cell's result or the model.
 //!
 //! A command the call waits for is owned by its cell while the wait lasts:
-//! a cell that is aborted or times out kills it. A background job, a
-//! snapshot's job, and a persistent shell are not: they outlive their cell.
+//! a cell that is aborted or times out kills it. A background job and a
+//! snapshot's job belong to their cell's scope (`bash_scope.rs`): stopping
+//! the cell kills them, and their ends are announced together, one
+//! `[jobs-done]` for the cell. A `detach: #t` job and a persistent shell
+//! outlive their cell and are announced one by one.
 //! Over the session's job limit (`PRIME_AGENT_BASH_MAX_JOBS`) a background
 //! command is held `queued` until a slot frees; waiting for it from the cell
 //! that started it starts it at once. Killing the kernel, or dropping it,
@@ -93,6 +96,8 @@ mod job;
 mod persistent;
 #[path = "bash_quiet.rs"]
 mod quiet;
+#[path = "bash_scope.rs"]
+mod scope;
 #[path = "bash_summary.rs"]
 mod summary;
 #[cfg(test)]
@@ -143,13 +148,13 @@ pub(super) const SCHEME: &str = r#"
 (define/kw (bash command
               timeout-ms: [timeout-ms (void)] wait-ms: [wait-ms (void)]
               background: [background (void)] persistent: [persistent (void)]
-              elevated: [elevated (void)]
+              detach: [detach (void)] elevated: [elevated (void)]
               allow-destructive: [allow-destructive (void)])
   (%bash-settled
    (%native "bash"
             (%hash-insert (%tool-options 'timeout-ms timeout-ms 'wait-ms wait-ms
                                          'background background 'persistent persistent
-                                         'elevated elevated
+                                         'detach detach 'elevated elevated
                                          'allow-destructive allow-destructive)
                          'command command))))
 "#;
@@ -246,6 +251,10 @@ pub(super) struct Session {
     background: BackgroundWork,
     /// Cancelled when the kernel is killed.
     killed: AbortSignal,
+    /// The cells' scopes over the background commands they started.
+    scopes: Mutex<scope::Scopes>,
+    /// Hears each `[jobs-done]` notice sent (adoption counts).
+    on_concurrency: Option<crate::kernel::shared::ConcurrencyObserver>,
     /// A saved session's list of its running commands ([`job::RUNNING_FILE`]).
     running_list: Option<PathBuf>,
     /// The session's elevated helper, once its first elevated command
@@ -516,14 +525,21 @@ impl Session {
             }
             std::mem::replace(&mut state.notice, Notice::Waived) == Notice::Sent
         };
-        if let (true, Some(handler)) = (withdraw, self.host.handlers.get("bash.consumed")) {
+        // A `[jobs-done]` notice is withdrawn once every command it named
+        // was read; a `[bash-done]` once its own was.
+        let withdrawal = match (withdraw, scope::read(self, job)) {
+            (false, _) => None,
+            (true, scope::Read::Named(withdrawal)) => withdrawal,
+            (true, scope::Read::Own) => {
+                Some(json!({ "pid": job.pid, "command": capped(&job.command) }))
+            }
+        };
+        if let (Some(data), Some(handler)) = (withdrawal, self.host.handlers.get("bash.consumed")) {
             // The reply never matters: a withdrawal the host refuses leaves a
             // notice for a result the model has by now read.
             let _ = self.runtime.block_on(tokio::time::timeout(
                 HANDLE_WAIT,
-                handler(HostRequestPayload {
-                    data: json!({ "pid": job.pid, "command": capped(&job.command) }),
-                }),
+                handler(HostRequestPayload { data }),
             ));
         }
     }
@@ -583,6 +599,8 @@ pub(super) fn open(
     let session = Arc::new(Session {
         runtime,
         cwd: environment.cwd.clone(),
+        scopes: Mutex::new(scope::Scopes::default()),
+        on_concurrency: environment.on_concurrency.clone(),
         host: BashHost {
             handlers,
             spill: environment
@@ -712,6 +730,14 @@ async fn announce(session: Arc<Session>, job: Arc<Job>, _live: LiveWork) {
             return;
         }
     }
+    // A command of a cell's scope is told with the scope's others, by the
+    // last of them to end.
+    if scope::scoped(&session, &job) {
+        if let scope::Settled::Announce(jobs) = scope::settle(&session, &job) {
+            announce_scope(&session, jobs).await;
+        }
+        return;
+    }
     let finished = {
         let state = lock(&job.state);
         if state.notice != Notice::Due {
@@ -719,6 +745,62 @@ async fn announce(session: Arc<Session>, job: Arc<Job>, _live: LiveWork) {
         }
         state.finished.clone()
     };
+    tell(&session, &job, finished).await;
+}
+
+/// Tell the session about `jobs`, a scope's ended commands that are due,
+/// in their start order: the one's own `[bash-done]`, or one `[jobs-done]`.
+async fn announce_scope(session: &Arc<Session>, jobs: Vec<Arc<Job>>) {
+    let [job] = jobs.as_slice() else {
+        let (Some(handler), false) = (
+            session.host.handlers.get(BASH_COMPLETED_REQUEST_TYPE),
+            lock(&session.table).closed,
+        ) else {
+            return;
+        };
+        let entries: Vec<Value> = jobs
+            .iter()
+            .filter_map(|job| {
+                let finished = lock(&job.state).finished.clone()?;
+                let (tail, cut) = output_tail(&finished.output);
+                Some(json!({
+                    "pid": job.pid,
+                    "command": capped(&job.command),
+                    "exitCode": finished.exit_code,
+                    "output": tail,
+                    "outputTruncated": cut,
+                }))
+            })
+            .collect();
+        let count = entries.len() as u64;
+        if handler(HostRequestPayload {
+            data: json!({ "jobs": entries }),
+        })
+        .await
+        .is_err()
+        {
+            // A refused notice loses nothing: the results stay on the jobs.
+            return;
+        }
+        if let Some(observer) = &session.on_concurrency {
+            observer(crate::kernel::shared::ConcurrencyFact::JobsDone { jobs: count });
+        }
+        // A result read while the notice was on its way: withdrawn now.
+        if let (Some(data), Some(handler)) = (
+            scope::sent(session, &jobs),
+            session.host.handlers.get("bash.consumed"),
+        ) {
+            let _ = handler(HostRequestPayload { data }).await;
+        }
+        return;
+    };
+    let finished = lock(&job.state).finished.clone();
+    tell(session, job, finished).await;
+}
+
+/// Tell the session about `job`, which ended (`finished`) unread after its
+/// cell: the `[bash-done]` notice.
+async fn tell(session: &Arc<Session>, job: &Arc<Job>, finished: Option<Finished>) {
     // A killed kernel's session hears nothing more of its jobs.
     let (Some(finished), Some(handler), false) = (
         finished,
@@ -975,6 +1057,7 @@ pub(super) fn call(
             "wait-ms",
             "background",
             "persistent",
+            "detach",
             "elevated",
             "allow-destructive",
         ],
@@ -1008,8 +1091,12 @@ pub(super) fn call(
                 Some(Value::Bool(set)) => Ok(*set),
                 Some(_) => Err(anyhow!("{name} must be #t or #f")),
             };
-            let (background, persistent, elevated) =
-                (flag("background")?, flag("persistent")?, flag("elevated")?);
+            let (background, persistent, elevated, detach) = (
+                flag("background")?,
+                flag("persistent")?,
+                flag("elevated")?,
+                flag("detach")?,
+            );
             let guard = if flag("allow-destructive")? {
                 git_guard::Guard::Overridden
             } else {
@@ -1122,6 +1209,11 @@ pub(super) fn call(
                 command: script.to_string(),
                 elevated,
             });
+            // A command the cell does not wait to its end belongs to the
+            // cell's scope: stopped with it, announced with its others.
+            if let (false, false, Some(cell)) = (persistent, detach, cell::current()) {
+                scope::join(session, &job, cell.signal());
+            }
             // Counted before the call returns: the cell can end right after it.
             let live = session.background.enter();
             session
