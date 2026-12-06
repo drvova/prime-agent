@@ -870,6 +870,9 @@ fn build(engine: &mut dyn engine::KernelEngine, inputs: BuildInputs) -> anyhow::
     mcp::register(engine, mcp, Arc::clone(&cell), refusals, admission)?;
     rizin::register(engine, rizin, Arc::clone(&cell), admission)?;
     jobs::load(engine)?;
+    engine
+        .load(scheduler::READ_ONLY)
+        .map_err(|error| anyhow!("the read-only host functions failed to register: {error}"))?;
     skills.start(engine);
     engine
         .load(SESSION_INFO)

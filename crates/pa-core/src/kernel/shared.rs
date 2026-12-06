@@ -91,11 +91,14 @@ pub type CellWaitObserver = Arc<dyn Fn(CellWaitFact) + Send + Sync>;
 pub enum ConcurrencyFact {
     /// A cell ran a fan-out (`par-map`, `par`) of `tasks` tasks, of whose
     /// host requests `overlapped` were sent while another was in flight;
-    /// `failed` when a task's error stopped the tasks after it.
+    /// `failed` when a task's error stopped the tasks after it;
+    /// `automatic` when the kernel ran it for a `map` or `for-each` of a
+    /// read-only host function.
     FanOut {
         tasks: u64,
         overlapped: u64,
         failed: bool,
+        automatic: bool,
     },
 }
 

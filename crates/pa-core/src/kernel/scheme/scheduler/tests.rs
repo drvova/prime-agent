@@ -431,7 +431,120 @@ async fn each_fan_out_is_reported_with_its_counts() {
         vec![ConcurrencyFact::FanOut {
             tasks: 3,
             overlapped: 2,
-            failed: false
+            failed: false,
+            automatic: false
         }]
+    );
+}
+
+/// `web.read` answering whether `marker` exists, once `count` reads are in
+/// flight together (a read that waits alone for the others answers after
+/// `ALONE` instead), counting the most in flight at once.
+fn reads(count: usize, marker: std::path::PathBuf, most: Arc<AtomicUsize>) -> HostRequestHandlers {
+    /// How long a read waits for the others before it answers alone.
+    const ALONE: Duration = Duration::from_millis(300);
+    let in_flight = Arc::new(AtomicUsize::new(0));
+    let met = Arc::new(tokio::sync::Notify::new());
+    let mut handlers = HostRequestHandlers::new();
+    handlers.register(
+        "web.read",
+        host_handler(move |_payload: HostRequestPayload| {
+            let (in_flight, most, met, marker) = (
+                Arc::clone(&in_flight),
+                Arc::clone(&most),
+                Arc::clone(&met),
+                marker.clone(),
+            );
+            async move {
+                let now = in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+                most.fetch_max(now, Ordering::SeqCst);
+                if now == count {
+                    met.notify_waiters();
+                } else {
+                    let _ = tokio::time::timeout(ALONE, met.notified()).await;
+                }
+                in_flight.fetch_sub(1, Ordering::SeqCst);
+                Ok(json!(marker.exists()))
+            }
+        }),
+    );
+    handlers
+}
+
+async fn kernel_in(
+    dir: &std::path::Path,
+    handlers: HostRequestHandlers,
+) -> Box<dyn KernelExecutor> {
+    SchemeKernelProvisioner::with_options(SchemeKernelOptions {
+        host_handlers: handlers,
+        cwd: dir.to_path_buf(),
+        host_request_seam: true,
+        ..SchemeKernelOptions::default()
+    })
+    .ensure(None, None)
+    .await
+    .unwrap()
+}
+
+/// A `map` of a read-only host function overlaps its calls on its own, and
+/// a write between two such maps is a barrier: the reads before it ran
+/// before it, the reads after it see it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_map_of_web_read_overlaps_its_reads_and_a_write_is_a_barrier() {
+    let dir = tempfile::tempdir().unwrap();
+    let most = Arc::new(AtomicUsize::new(0));
+    let kernel = kernel_in(
+        dir.path(),
+        reads(3, dir.path().join("written.txt"), Arc::clone(&most)),
+    )
+    .await;
+    let result = run(
+        kernel.as_ref(),
+        r#"(define before (map web-read '("https://a.test" "https://b.test" "https://c.test")))
+           (fs-write "written.txt" "now")
+           (list before (map web-read '("https://a.test" "https://b.test" "https://c.test")))"#,
+    )
+    .await;
+    assert_eq!(
+        (answer(result), most.load(Ordering::SeqCst)),
+        (
+            (
+                ExecuteStatus::Ok,
+                String::new(),
+                Some("((#f #f #f) (#t #t #t))".to_string()),
+                None
+            ),
+            3
+        )
+    );
+}
+
+/// A `lambda` that calls a read-only host function is not one: its `map`
+/// runs item by item, as the lambda could write.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_map_of_a_lambda_runs_item_by_item() {
+    let dir = tempfile::tempdir().unwrap();
+    let most = Arc::new(AtomicUsize::new(0));
+    let kernel = kernel_in(
+        dir.path(),
+        reads(2, dir.path().join("never.txt"), Arc::clone(&most)),
+    )
+    .await;
+    let result = run(
+        kernel.as_ref(),
+        r#"(map (lambda (url) (web-read url)) '("https://a.test" "https://b.test"))"#,
+    )
+    .await;
+    assert_eq!(
+        (answer(result), most.load(Ordering::SeqCst)),
+        (
+            (
+                ExecuteStatus::Ok,
+                String::new(),
+                Some("(#f #f)".to_string()),
+                None
+            ),
+            1
+        )
     );
 }
