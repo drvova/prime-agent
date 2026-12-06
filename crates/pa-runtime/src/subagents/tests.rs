@@ -1082,3 +1082,100 @@ async fn a_task_list_spawns_its_children_and_returns_their_table_in_order() {
         )
     );
 }
+
+/// `rlm-spawn` given a task list and `worktree: #t` starts each child in a
+/// worktree of its own named after its task: each child's write lands in
+/// its own checkout, each row names its worktree, and a task whose
+/// worktree cannot be made (its name is taken) is refused on its row.
+#[tokio::test]
+async fn a_task_list_with_worktree_starts_each_child_in_its_own_checkout() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let agent_dir = dir.path().join("agent");
+    std::fs::create_dir_all(&agent_dir).unwrap();
+    std::fs::write(
+        agent_dir.join("settings.json"),
+        json!({ "compaction": { "enabled": false } }).to_string(),
+    )
+    .unwrap();
+    let cwd = dir.path().join("work");
+    std::fs::create_dir_all(&cwd).unwrap();
+    std::fs::write(cwd.join("README"), "project\n").unwrap();
+    // A throwaway repository of the test's own, with an identity of its own.
+    for args in [
+        &["init", "-q"][..],
+        &["add", "README"][..],
+        &[
+            "-c",
+            "user.name=Task List Test",
+            "-c",
+            "user.email=task-list@test.invalid",
+            "commit",
+            "-q",
+            "-m",
+            "init",
+        ][..],
+    ] {
+        let status = pa_types::session_scope::std_command("git")
+            .args(args)
+            .current_dir(&cwd)
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
+    }
+    let child = |name: &str| {
+        json!([
+            eval_cell(&format!("(fs-write \"marker\" \"made by {name}\")")),
+            { "text": format!("{name} answered") },
+        ])
+    };
+    let mut bed = bed_in(
+        dir,
+        json!({
+            "responses": [
+                eval_cell(
+                    r#"(define table
+  (rlm-spawn (list '((name . "first") (prompt . "one"))
+                   '((name . "second") (prompt . "two"))
+                   '((name . "first") (prompt . "again")))
+             worktree: #t))
+(define (checkout row) (cdr (assq 'worktree row)))
+(list (map (lambda (row)
+             (list (cdr (assq 'name row))
+                   (cdr (assq 'status row))
+                   (and (checkout row) (cdr (assq 'name (checkout row))))))
+           table)
+      (map (lambda (row)
+             (and (checkout row)
+                  (cdr (assq 'output
+                             (bash (string-append "cat " (cdr (assq 'path (checkout row))) "/marker"))))))
+           table)
+      (map (lambda (wt) (cdr (assq 'name wt))) (job-list kind: "worktree")))"#,
+                ),
+                { "text": "TABLED" },
+            ],
+            "children": { "first": child("first"), "second": child("second") },
+        }),
+        SessionSpec {
+            cwd,
+            ..SessionSpec::default()
+        },
+    )
+    .await;
+    bed.input("fan out").await;
+    let (stream, done) = bed.until_done().await;
+    let tables: Vec<Value> = stream
+        .iter()
+        .filter(|payload| payload["type"] == "tool_execution_end")
+        .map(|payload| payload["result"]["details"]["result"].clone())
+        .collect();
+    bed.close().await;
+    assert_eq!(
+        (done.outcome, tables),
+        (
+            TaskState::Done,
+            vec![json!(
+                "(((\"first\" \"done\" \"first\") (\"second\" \"done\" \"second\") (\"first\" \"refused\" #f)) (\"made by first\" \"made by second\" #f) (\"first\" \"second\"))"
+            )],
+        )
+    );
+}

@@ -12,4 +12,4 @@ properties = ["rlm_collect_waiting_on_you_count"]
 
 [[telemetry]]
 event = "agent rlm task lists"
-properties = ["rlm_task_list_child_count"]
+properties = ["rlm_task_list_child_count", "rlm_task_list_worktree_child_count"]

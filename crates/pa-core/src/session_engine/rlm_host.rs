@@ -707,10 +707,15 @@ fn register_run(handlers: &mut HostRequestHandlers, bridge: &Arc<RlmHostBridge>)
                     None => None,
                 };
                 let from_task_list = request.settle_notice == SettleNotice::Withheld;
+                // A task list's child gets a directory only from `worktree: #t`.
+                let in_worktree = from_task_list && request.cwd.is_some();
                 let handle = bridge.host.spawn(request).await?;
                 // A child of an `rlm-spawn` task list (counts only).
                 if let (true, Some(counters)) = (from_task_list, bridge.telemetry.get()) {
                     counters.note_capability("rlm_task_list_child_count", 1);
+                    if in_worktree {
+                        counters.note_capability("rlm_task_list_worktree_child_count", 1);
+                    }
                 }
                 // TS `_findLastAssistantMessage` at spawn: the spawning
                 // assistant row (persisted at `message_end` before tool
