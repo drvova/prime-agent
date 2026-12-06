@@ -956,8 +956,10 @@ impl SessionCounters {
                 overlapped,
                 failed,
                 automatic,
+                stopped,
             } => {
                 self.note_capability("fan_out_count", 1);
+                self.note_capability("fan_out_stopped_task_count", stopped);
                 self.note_capability("fan_out_task_count", tasks);
                 self.note_capability("fan_out_overlapped_count", overlapped);
                 if failed {

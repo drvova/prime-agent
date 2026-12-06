@@ -44,6 +44,9 @@
 
 use std::sync::Arc;
 
+use serde_json::{json, Value};
+
+use super::cell::{self, CellRecord};
 use super::engine::{self, Arity, Reply};
 use super::SessionEnvironment;
 use crate::kernel::shared::ConcurrencyFact;
@@ -65,32 +68,73 @@ pub(super) const CONCURRENCY: &str = "%host-concurrency";
 /// none.
 pub(crate) const DEFAULT_HOST_CONCURRENCY: u32 = 8;
 
-/// Bind the scheduler's session value and its report in `engine`.
+/// Bind the scheduler's session value and its report in `engine`: each
+/// fan-out a cell ran is counted (adoption counts) and shown on the cell's
+/// result card, with each task's status and time.
 pub(super) fn define(engine: &mut dyn engine::KernelEngine, session: &SessionEnvironment) {
     let observer = session.on_concurrency.clone();
     engine.define_primitive(
         NOTE,
-        Arity::Exactly(4),
+        Arity::Exactly(5),
         Arc::new(move |arguments| {
+            let count = |at: usize| {
+                arguments
+                    .data(at)
+                    .ok()
+                    .and_then(Value::as_f64)
+                    .map_or(0, |count| count as u64)
+            };
+            let kind = arguments.text(3).unwrap_or_default();
+            let tasks: Vec<(&str, u64)> = arguments
+                .data(4)
+                .ok()
+                .and_then(Value::as_array)
+                .map_or_default(|tasks| {
+                    tasks
+                        .iter()
+                        .filter_map(|task| {
+                            Some((task.get(0)?.as_str()?, task.get(1)?.as_f64()? as u64))
+                        })
+                        .collect()
+                });
             if let Some(observer) = &observer {
-                let count = |at: usize| {
-                    arguments
-                        .data(at)
-                        .ok()
-                        .and_then(serde_json::Value::as_f64)
-                        .map_or(0, |count| count as u64)
-                };
                 observer(ConcurrencyFact::FanOut {
                     tasks: count(0),
                     overlapped: count(1),
                     failed: count(2) > 0,
-                    automatic: count(3) > 0,
+                    automatic: kind == "map",
+                    stopped: tasks
+                        .iter()
+                        .filter(|(status, _)| *status == "stopped")
+                        .count() as u64,
                 });
+            }
+            if let Some(cell) = cell::current() {
+                cell.record(CellRecord::FanOut(card(kind, &tasks)));
             }
             Ok(Reply::Void)
         }),
     );
     engine.define_text(CONCURRENCY, Some(&session.host_concurrency.to_string()));
+}
+
+/// The most tasks of one fan-out its card row lists; `count` says how many
+/// it had.
+const CARD_TASKS: usize = 64;
+
+/// One fan-out as the cell's result card shows it (`fanOuts` on the
+/// tool-result details): `{kind, count, tasks: [{status, durationMs}]}`,
+/// the tasks in order, the first [`CARD_TASKS`] of them.
+fn card(kind: &str, tasks: &[(&str, u64)]) -> Value {
+    json!({
+        "kind": kind,
+        "count": tasks.len(),
+        "tasks": tasks
+            .iter()
+            .take(CARD_TASKS)
+            .map(|(status, duration_ms)| json!({ "status": status, "durationMs": duration_ms }))
+            .collect::<Vec<_>>(),
+    })
 }
 
 #[cfg(test)]

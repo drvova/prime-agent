@@ -16,9 +16,9 @@ use output::render_output;
 use serde_json::Value;
 
 use super::ipython_details::{
-    format_duration, is_agent_message_receipt, is_edit_confirmation, parse_sent_agent_message,
-    read_background_shell, transcript_reads_summary, BackgroundShell, BashCommands, IpythonDetails,
-    IpythonError,
+    fan_out_summary, format_duration, is_agent_message_receipt, is_edit_confirmation,
+    parse_sent_agent_message, read_background_shell, transcript_reads_summary, BackgroundShell,
+    BashCommands, IpythonDetails, IpythonError,
 };
 use super::layout::RowOutput;
 use super::scheme_value::{BashOutcome, PrintedHash};
@@ -269,6 +269,7 @@ fn layout(
     render_transcript_reads(lines, &details, expanded, theme, width);
     render_todo_list(lines, &details, theme, width);
     render_questions(lines, &details, theme, width);
+    render_fan_outs(lines, &details, expanded, theme, width);
     render_mcp_texts(
         lines,
         &details.mcp_texts,
@@ -934,6 +935,68 @@ fn render_todo_list(lines: &mut RowOutput, details: &IpythonDetails, theme: &The
         ];
         truncate_line(&row, width, "\u{2026}")
     });
+}
+
+/// One row per fan-out the cell ran (`par-map`, `par`, a `map` the kernel overlapped), shown
+/// collapsed too: its tasks' statuses and the longest one's time. Expanded, a row per task
+/// follows, its number, status and time.
+fn render_fan_outs(
+    lines: &mut RowOutput,
+    details: &IpythonDetails,
+    expanded: bool,
+    theme: &Theme,
+    width: usize,
+) {
+    for fan_out in &details.fan_outs {
+        let summary = fan_out_summary(fan_out);
+        lines.push(|| {
+            let row: Line = vec![
+                Span::raw(" "),
+                Span::styled(
+                    format!("\u{21c9} {}", fan_out.kind),
+                    theme.fg_style(ThemeColor::Muted),
+                ),
+                Span::styled(" \u{b7} ".to_string(), theme.fg_style(ThemeColor::Dim)),
+                Span::styled(summary, theme.fg_style(ThemeColor::Dim)),
+            ];
+            truncate_line(&row, width, "\u{2026}")
+        });
+        if !expanded {
+            continue;
+        }
+        for (index, task) in fan_out.tasks.iter().enumerate() {
+            let color = match task.status.as_str() {
+                "ok" => ThemeColor::Success,
+                "error" => ThemeColor::Error,
+                _ => ThemeColor::Dim,
+            };
+            lines.push(|| {
+                let row: Line = vec![
+                    Span::raw(OUTPUT_INDENT),
+                    Span::styled(format!("#{} ", index + 1), theme.fg_style(ThemeColor::Dim)),
+                    Span::styled(task.status.clone(), theme.fg_style(color)),
+                    Span::styled(
+                        format!(" {}", format_duration(task.duration_ms as f64)),
+                        theme.fg_style(ThemeColor::Dim),
+                    ),
+                ];
+                truncate_line(&row, width, "\u{2026}")
+            });
+        }
+        let unlisted = fan_out.count.saturating_sub(fan_out.tasks.len() as u64);
+        if unlisted > 0 {
+            lines.push(|| {
+                let row: Line = vec![
+                    Span::raw(OUTPUT_INDENT),
+                    Span::styled(
+                        format!("\u{2026} {unlisted} more"),
+                        theme.fg_style(ThemeColor::Dim),
+                    ),
+                ];
+                truncate_line(&row, width, "\u{2026}")
+            });
+        }
+    }
 }
 
 /// One row per settled `ask(...)`, shown collapsed too: the transcript's record of the

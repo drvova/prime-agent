@@ -432,8 +432,70 @@ async fn each_fan_out_is_reported_with_its_counts() {
             tasks: 3,
             overlapped: 2,
             failed: false,
-            automatic: false
+            automatic: false,
+            stopped: 0,
         }]
+    );
+}
+
+/// The cell's result card lists each fan-out it ran, with each task's
+/// status and time: a task that waited on the host took at least its wait,
+/// the failing one is `error`, and one its failure stopped before it ran is
+/// `stopped`, with no time.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_result_card_lists_each_fan_out_with_its_tasks() {
+    const WAIT_MS: u64 = 50;
+    let mut handlers = HostRequestHandlers::new();
+    handlers.register(
+        "gate.slow",
+        host_handler(|_payload: HostRequestPayload| async {
+            tokio::time::sleep(Duration::from_millis(WAIT_MS)).await;
+            Ok(json!(1))
+        }),
+    );
+    let kernel = kernel(handlers, None, None).await;
+    let result = run(
+        kernel.as_ref(),
+        r#"(guard (e [#t 'caught])
+             (par-map (lambda (i)
+                        (if (= i 1) (error 'task "boom") (test-host-request "gate.slow" '())))
+                      '(0 1 2)))
+           (par (lambda () 1))"#,
+    )
+    .await;
+    let waited = result.fan_outs[0]["tasks"][0]["durationMs"]
+        .as_u64()
+        .is_some_and(|ms| ms >= WAIT_MS);
+    let shape: Vec<Value> = result
+        .fan_outs
+        .iter()
+        .map(|fan_out| {
+            json!({
+                "kind": fan_out["kind"],
+                "count": fan_out["count"],
+                "statuses": fan_out["tasks"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|task| task["status"].clone())
+                    .collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    assert_eq!(
+        (
+            shape,
+            waited,
+            result.fan_outs[0]["tasks"][2]["durationMs"].clone()
+        ),
+        (
+            vec![
+                json!({ "kind": "par-map", "count": 3, "statuses": ["ok", "error", "stopped"] }),
+                json!({ "kind": "par", "count": 1, "statuses": ["ok"] }),
+            ],
+            true,
+            json!(0),
+        )
     );
 }
 
