@@ -89,9 +89,9 @@ async fn a_released_kernel_starts_clean_and_reports_the_definitions_it_lost() {
     );
 }
 
-/// A cell that outlived its call is live background work, and holds the
-/// engine, until its completion notice has been handed over; then the
-/// settle callback fires.
+/// A cell that outlived its call is live background work until its
+/// completion notice has been handed over, though it lets the engine go
+/// while it waits on the host (it parks); then the settle callback fires.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_background_cell_is_live_work_until_its_notice_is_handed_over() {
     let dir = tempfile::tempdir().unwrap();
@@ -136,11 +136,23 @@ async fn a_background_cell_is_live_work_until_its_notice_is_handed_over() {
     });
     let idle = provisioner.background_job_count();
     let long = run(&provisioner, r#"(test-host-request "gate.wait" '())"#).await;
+    // Once parked on its wait the cell no longer holds the engine, so the
+    // session's names read again.
+    let parked = tokio::time::timeout(PATIENCE, async {
+        loop {
+            if let Some(names) = provisioner.defined_names() {
+                break names;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .ok();
     let while_running = (
         long.backgrounded_cell.is_some(),
         provisioner.background_job_count(),
         provisioner.has_background_work(),
-        provisioner.defined_names(),
+        parked,
     );
     release.notify_one();
     let notices_at_settle = tokio::time::timeout(PATIENCE, settlements.recv())
@@ -153,7 +165,7 @@ async fn a_background_cell_is_live_work_until_its_notice_is_handed_over() {
             notices_at_settle,
             provisioner.background_job_count()
         ),
-        (0, (true, 1, true, None), Some(1), 0)
+        (0, (true, 1, true, Some(Vec::new())), Some(1), 0)
     );
 }
 
