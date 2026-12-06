@@ -1633,6 +1633,32 @@ async fn a_cells_background_commands_are_announced_together(shell) {
 }
 
 on_each_shell! {
+/// `job-list` says which commands belong to their cell's scope: a waited
+/// and a background command do, a `detach: #t` one does not.
+async fn job_list_says_which_commands_their_cell_holds(shell) {
+    let dir = tempfile::tempdir().unwrap();
+    let (_provisioner, kernel) = kernel_in(shell, HostRequestHandlers::new(), dir.path()).await;
+    value(
+        kernel.as_ref(),
+        "(bash \"echo waited\")
+         (define bg (bash \"echo background\" background: #t))
+         (define kept (bash \"echo detached\" background: #t detach: #t))
+         (for-each job-wait (list bg kept))",
+    )
+    .await;
+    assert_eq!(
+        value(
+            kernel.as_ref(),
+            "(map (lambda (row) (list (cdr (assq 'command row)) (cdr (assq 'scoped row))))
+                  (job-list kind: \"bash\"))",
+        )
+        .await,
+        r#"(("echo waited" #t) ("echo background" #t) ("echo detached" #f))"#
+    );
+}
+}
+
+on_each_shell! {
 /// With per-job notices (`kernelMergedJobNotices: false`), each background
 /// command of a cell is told on its own as it ends, not with its scope's
 /// others: two that end while a third still runs are announced before it.
