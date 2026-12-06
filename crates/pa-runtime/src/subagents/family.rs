@@ -58,6 +58,9 @@ pub(crate) struct SpawnRecord {
     pub(crate) prompt: String,
     pub(crate) model: String,
     pub(crate) created_at: u64,
+    /// What a read-only or worktree worker reaches, kept on its edge; `None`
+    /// for a child of full reach.
+    pub(crate) reach: Option<serde_json::Value>,
 }
 
 /// One `rlm.create_session` a depth-0 session's kernel asked for, with what
@@ -185,13 +188,16 @@ impl DaemonFamily {
     /// failed).
     pub(crate) async fn spawned(&self, spawn: SpawnRecord) -> anyhow::Result<()> {
         self.on_ledger(move |ledger| {
-            ledger.append_spawn(&RlmSpawnInput {
-                child_id: spawn.child_id.clone(),
-                parent: spawn.parent_file,
-                child: spawn.child_file.clone(),
-                depth: spawn.depth,
-                name: spawn.name.clone(),
-            })?;
+            ledger.append_spawn_with_reach(
+                &RlmSpawnInput {
+                    child_id: spawn.child_id.clone(),
+                    parent: spawn.parent_file,
+                    child: spawn.child_file.clone(),
+                    depth: spawn.depth,
+                    name: spawn.name.clone(),
+                },
+                spawn.reach.as_ref(),
+            )?;
             let display = RlmSubagentDisplayEntry {
                 type_tag: "rlm_subagent".to_string(),
                 child_id: spawn.child_id,

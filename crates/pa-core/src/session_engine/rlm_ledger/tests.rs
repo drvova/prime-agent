@@ -1533,6 +1533,7 @@ fn artifact_misses_stay_cached_until_a_directory_changes() {
         deleted: None,
         deleted_usage: None,
         deleted_usage_by_model: None,
+        reach: None,
     }];
     assert_eq!(ledger.live_edges().unwrap(), expected);
     assert_eq!(ledger.live_edges().unwrap(), expected);

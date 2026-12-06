@@ -893,7 +893,9 @@ limit, or how many events an `Intake` or the sessions' outbox buffers.
   todo/question hub, `None` elsewhere),
   `SessionSpec` (`transcript`: the file a daemon session opens; `ephemeral`: a session kept in
   memory only), `SubagentSpec` (`reach`: `SubagentReach`, `ReadOnly(WorkerReach)` for a read-only worker,
-  `Local`, `Web { domains }` or `Worktree { shell: WorktreeShell }`),
+  `Local`, `Web { domains }` or `Worktree { shell: WorktreeShell }`; a worker's reach is kept in
+  its spawn record, so a child the ledger reopens keeps it, and one whose record cannot be read
+  reopens as `Local`, never in full),
   `BuiltSession` (`queue_modes`: `QueueModes`), `DriverEvents`, `SettleAfter`, `Settled`, `Finished`;
   `TaskQueue::session_idle`.
 - `acp::daemon::{run_daemon_attached_acp_mode, DaemonAcpOptions}` (pa-cli dispatches

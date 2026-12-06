@@ -267,6 +267,11 @@ pub(crate) async fn spawn_child(
     }
     let control = tree.control()?;
     let session_id = uuid::Uuid::now_v7().to_string();
+    // What the ledger keeps of a worker's reach, so a reopen restores it.
+    let recorded_reach = match &reach {
+        SubagentReach::Full => None,
+        SubagentReach::ReadOnly(worker) => Some(serde_json::to_value(worker)?),
+    };
     let spec = {
         let adopted = lock(&node.adopted);
         SessionSpec {
@@ -363,6 +368,7 @@ pub(crate) async fn spawn_child(
                         prompt: request.prompt.clone(),
                         model: model.unwrap_or_default(),
                         created_at: now_ms(),
+                        reach: recorded_reach.clone(),
                     })
                     .await
                     .map_err(|error| format!("{error:#}")),
@@ -600,7 +606,14 @@ impl Subagents {
                     model: None,
                     thinking: None,
                     spawned_by_request_id: None,
-                    reach: crate::SubagentReach::Full,
+                    // A worker keeps its reach; a record that cannot be read
+                    // reopens as the narrowest, never in full.
+                    reach: edge.reach.as_ref().map_or(SubagentReach::Full, |reach| {
+                        SubagentReach::ReadOnly(
+                            serde_json::from_value(reach.clone())
+                                .unwrap_or(crate::WorkerReach::Local),
+                        )
+                    }),
                 }),
                 transcript: Some(child_file),
                 options: crate::SessionOptions::default(),
