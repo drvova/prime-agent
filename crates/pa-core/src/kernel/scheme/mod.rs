@@ -387,6 +387,8 @@ struct SessionEngine {
     kernel: chez::kernel::ChezKernel,
     /// The running cell's stop signal, for host functions that block.
     cell: native::CellSignal,
+    /// The host requests in flight, which a parked cell's thread waits on.
+    requests: Arc<host_requests::HostRequests>,
     /// Held by the cell on the engine, from its start to its end: the engine
     /// runs one cell at a time.
     turn: Arc<tokio::sync::Mutex<()>>,
@@ -755,6 +757,7 @@ struct BuildInputs {
 struct Built {
     mcp_namespaces: Arc<mcp::Namespaces>,
     cell: native::CellSignal,
+    requests: Arc<host_requests::HostRequests>,
     cells: Arc<cell::Cells>,
     jobs: native::BashJobs,
     skills: skills::SkillLoader,
@@ -765,6 +768,7 @@ impl Built {
         Arc::new(SessionEngine {
             kernel,
             cell: self.cell,
+            requests: self.requests,
             turn: Arc::new(tokio::sync::Mutex::new(())),
             cells: self.cells,
             jobs: self.jobs,
@@ -799,7 +803,7 @@ fn build(engine: &mut dyn engine::KernelEngine, inputs: BuildInputs) -> anyhow::
         engine.interrupter(),
         engine.step_budget(),
     );
-    host_requests::define(engine, handlers, environment.admission.clone(), runtime);
+    let requests = host_requests::define(engine, handlers, environment.admission.clone(), runtime);
     #[cfg(debug_assertions)]
     if blocking_seam {
         engine.define_primitive(
@@ -880,6 +884,7 @@ fn build(engine: &mut dyn engine::KernelEngine, inputs: BuildInputs) -> anyhow::
     Ok(Built {
         mcp_namespaces,
         cell,
+        requests,
         cells,
         jobs,
         skills,

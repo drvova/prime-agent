@@ -955,6 +955,7 @@ impl SessionCounters {
                     self.note_capability("fan_out_automatic_count", 1);
                 }
             }
+            ConcurrencyFact::Parked => self.note_capability("cell_parked_count", 1),
         }
     }
 

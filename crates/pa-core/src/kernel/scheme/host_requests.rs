@@ -18,6 +18,12 @@
 //!   (the tasks of a fan-out after the first that failed): each request is
 //!   stopped as a stopped cell stops it, and its reply is never read.
 //!
+//! A cell in the background (its call returned) does not wait on the engine:
+//! `%host-await-any` answers it `P<cell id>` instead, with its tickets left in
+//! flight, and the cell parks off the engine (`super::cell` `parking`); its
+//! thread waits for the reply ([`HostRequests::await_for`] off the engine)
+//! and the cell goes on with it.
+//!
 //! `%host-request` (`super::scheduler`) is a submit and an await of that one
 //! ticket, so a cell sees what it saw when the request ran on its own
 //! thread; inside a fan-out (`par-map`, `par`) the scheduler parks the task
@@ -62,13 +68,14 @@ const WITHDRAW_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// Define [`SUBMIT`] and [`AWAIT_ANY`] in `engine`: requests answered by the
 /// session's `handlers` (`rlm.end_turn` by the kernel itself, asking
-/// `admission`), run on `runtime`.
+/// `admission`), run on `runtime`. Returns the table, which a parked
+/// cell's thread waits on off the engine.
 pub(super) fn define(
     engine: &mut dyn engine::KernelEngine,
     handlers: HostRequestHandlers,
     admission: Admission,
     runtime: tokio::runtime::Handle,
-) {
+) -> Arc<HostRequests> {
     let requests = Arc::new(HostRequests {
         handlers,
         admission,
@@ -91,17 +98,21 @@ pub(super) fn define(
         Arity::Exactly(1),
         Arc::new(move |arguments| {
             let tickets = tickets(AWAIT_ANY, arguments.data(0)?)?;
-            awaiting.await_any(&tickets).map(Reply::Text)
+            awaiting
+                .await_for(cell::current().as_ref(), &tickets, Waiting::OnEngine)
+                .map(Reply::Text)
         }),
     );
+    let withdrawing = Arc::clone(&requests);
     engine.define_primitive(
         WITHDRAW,
         Arity::Exactly(1),
         Arc::new(move |arguments| {
             let tickets = tickets(WITHDRAW, arguments.data(0)?)?;
-            requests.withdraw(&tickets).map(|()| Reply::Void)
+            withdrawing.withdraw(&tickets).map(|()| Reply::Void)
         }),
     );
+    requests
 }
 
 /// The tickets a primitive was given, a list of exact integers (a whole
@@ -125,8 +136,17 @@ fn tickets(primitive: &str, given: &Value) -> Result<Vec<u64>, String> {
         .ok_or_else(|| format!("{primitive}: the tickets must be a list of tickets"))
 }
 
+/// Where a wait for a reply runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Waiting {
+    /// On the engine, in a cell's Scheme: a cell in the background parks.
+    OnEngine,
+    /// On a parked cell's thread, off the engine: it waits.
+    OffEngine,
+}
+
 /// One session kernel's host requests, by ticket.
-struct HostRequests {
+pub(super) struct HostRequests {
     handlers: HostRequestHandlers,
     admission: Admission,
     runtime: tokio::runtime::Handle,
@@ -277,13 +297,21 @@ impl HostRequests {
         ticket
     }
 
-    /// Wait until one of `tickets` has its reply, and return it with its
-    /// ticket. The others stay in flight.
-    fn await_any(&self, tickets: &[u64]) -> Result<String, String> {
+    /// Wait until one of `tickets`, `cell`'s own, has its reply, and return
+    /// it with its ticket; the others stay in flight. A cell `waiting` on the
+    /// engine that is (or moves) in the background parks instead
+    /// (`super::cell` `parking`): the tickets stay in flight, the cell is told
+    /// which it waits on, and the reply is the park, `P<cell id>`.
+    pub(super) fn await_for(
+        &self,
+        cell: Option<&CellHandle>,
+        tickets: &[u64],
+        waiting: Waiting,
+    ) -> Result<String, String> {
         if tickets.is_empty() {
             return Err(format!("{AWAIT_ANY}: no ticket to wait for"));
         }
-        let cell = cell::current().map(|cell| cell.id().to_string());
+        let owner = cell.map(|cell| cell.id().to_string());
         let mut taken: Vec<(u64, Ticket)> = {
             let mut in_flight = self
                 .in_flight
@@ -294,7 +322,7 @@ impl HostRequests {
                     None => return Err(format!("{AWAIT_ANY}: no request has ticket {ticket}")),
                     // Its task watches another cell's signal, which would not
                     // end this cell's wait.
-                    Some(other) if other.cell != cell => {
+                    Some(other) if other.cell != owner => {
                         return Err(format!(
                             "{AWAIT_ANY}: ticket {ticket} belongs to another cell"
                         ));
@@ -318,14 +346,36 @@ impl HostRequests {
             self.put_back(taken);
             return Ok(with_ticket(ticket, reply));
         }
+        let parking = match (waiting, cell) {
+            (Waiting::OnEngine, Some(cell)) => Some(cell),
+            (Waiting::OnEngine | Waiting::OffEngine, None) | (Waiting::OffEngine, Some(_)) => None,
+        };
         let running = taken
             .iter_mut()
             .filter_map(|(_, entry)| match &mut entry.reply {
                 Pending::Running(task) => Some(&mut task.handle),
                 Pending::Answered(_) => None,
             });
-        // Every task ends with its cell's signal: see the module docs.
-        let (reply, at, _) = self.runtime.block_on(futures::future::select_all(running));
+        // Every task ends with its cell's signal: see the module docs. A reply
+        // that is ready wins over a park.
+        let answered = self.runtime.block_on(async {
+            tokio::select! {
+                biased;
+                (reply, at, _) = futures::future::select_all(running) => Some((reply, at)),
+                () = async {
+                    match parking {
+                        Some(cell) => cell.moved_to_background().await,
+                        None => std::future::pending().await,
+                    }
+                } => None,
+            }
+        });
+        let Some((reply, at)) = answered else {
+            self.put_back(taken);
+            let cell = parking.expect("only a cell on the engine parks");
+            cell.park(tickets.to_vec());
+            return Ok(format!("P{}", cell.id()));
+        };
         let (ticket, finished) = taken.swap_remove(at);
         self.put_back(taken);
         let reply = match reply {
