@@ -272,3 +272,51 @@ fn a_web_workers_reads_stay_on_its_domains() {
         ]
     );
 }
+
+/// A worktree worker is admitted the local set and the file writes under
+/// its worktree, and `bash` only when its event was trusted; never the web.
+/// A write outside it is refused naming the worktree worker.
+#[test]
+fn a_worktree_worker_is_admitted_only_its_pinned_set() {
+    use pa_core::kernel::{CallKind, CallPolicy as _, NativeFamily};
+
+    let dir = tempfile::tempdir().expect("temp dir");
+    let worker =
+        |shell| super::TrustGate::read_only_worker(dir.path(), WorkerReach::Worktree { shell });
+    let (allowed, refused) = (
+        worker(crate::session::WorktreeShell::Allowed),
+        worker(crate::session::WorktreeShell::Refused),
+    );
+    let local = super::TrustGate::read_only_worker(dir.path(), WorkerReach::Local);
+    let (mut writes, _) = admitted_by(&local, dir.path());
+    writes.extend(["fs.edit", "fs.write"]);
+    writes.sort_unstable();
+    let outside = serde_json::json!({ "path": "/etc/hosts" });
+    assert_eq!(
+        (
+            admitted_by(&allowed, dir.path()),
+            admitted_by(&refused, dir.path()),
+            allowed
+                .admit(CallKind::HostRequest {
+                    kind: "fs.write",
+                    payload: &outside,
+                })
+                .map_err(|refused| refused.to_string()),
+        ),
+        (
+            (
+                writes.clone(),
+                vec![
+                    NativeFamily::Bash,
+                    NativeFamily::FileRead,
+                    NativeFamily::FileWrite
+                ],
+            ),
+            (
+                writes,
+                vec![NativeFamily::FileRead, NativeFamily::FileWrite]
+            ),
+            Err("refused for a worktree worker: fs.write".to_string()),
+        )
+    );
+}

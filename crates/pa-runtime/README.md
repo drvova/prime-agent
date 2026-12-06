@@ -205,6 +205,9 @@ SQLite implementations over `pa-log`.
   nothing more; `WorkerReach::Web` only the `web.*` reads (`CallClass::Web`: `web.search`,
   `web.read`, `web.crawl`) of an `http(s)` URL on its `domains` and the kernel's reports, no file,
   context or history read. Every other call is refused: "refused for a read-only worker: <call>".
+  `WorkerReach::Worktree { shell }` works in a worktree of its own: the local set there, the file
+  writes under it (`CallClass::WorkspaceWrite`: `fs.write`, `fs.edit`), and `bash` only with
+  `WorktreeShell::Allowed` (a trusted event's); refused: "refused for a worktree worker: <call>".
   The table's guard fails while pa-core registers a request it does not list (the scan is
   pa-core's `tests/common/host_requests.rs`), and another pins each reach's admit set.
 - **Kernel events** (`events.rs`, `BusEvents`): every session's `event.*` host requests
@@ -226,7 +229,11 @@ SQLite implementations over `pa-log`.
   read-only subagent of the subscriber (`SubagentReach::ReadOnly`, the subscription's
   `reach`: local, or web on its `domains`, in an empty directory of its own) over the brief
   and the event's message (marked when untrusted), one at a time per subscription with at most
-  10 events queued (one more is dropped and counted in the record's `worker.droppedCount`);
+  10 events queued (one more is dropped and counted in the record's `worker.droppedCount`); a
+  worktree worker (`reach: 'worktree`) runs in a fresh worktree of the subscriber's
+  (`pa_core::worktree_host::SessionWorktrees`), its row naming the worktree and its patch's size,
+  nothing merged, and at most 5 of a subscription's worker worktrees stay unmerged (an event past
+  them is dropped and counted);
   the worker is deleted once it settles or after 30 minutes, and its answer is recorded quietly
   in the subscriber (saved and joined to its context, or steered into a running turn; a web
   worker's marked as outside content, `worker:<subscription>`), or, with
@@ -886,7 +893,7 @@ limit, or how many events an `Intake` or the sessions' outbox buffers.
   todo/question hub, `None` elsewhere),
   `SessionSpec` (`transcript`: the file a daemon session opens; `ephemeral`: a session kept in
   memory only), `SubagentSpec` (`reach`: `SubagentReach`, `ReadOnly(WorkerReach)` for a read-only worker,
-  `Local` or `Web { domains }`),
+  `Local`, `Web { domains }` or `Worktree { shell: WorktreeShell }`),
   `BuiltSession` (`queue_modes`: `QueueModes`), `DriverEvents`, `SettleAfter`, `Settled`, `Finished`;
   `TaskQueue::session_idle`.
 - `acp::daemon::{run_daemon_attached_acp_mode, DaemonAcpOptions}` (pa-cli dispatches

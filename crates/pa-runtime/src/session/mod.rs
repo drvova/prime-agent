@@ -397,6 +397,21 @@ pub enum WorkerReach {
         /// The hosts it may read; empty, any.
         domains: Vec<String>,
     },
+    /// Reads and writes under its directory, a worktree of its own, and
+    /// its own context and todo list; `bash` there when `shell` allows. No
+    /// web, MCP or spawning. Its refusals name a worktree worker.
+    Worktree {
+        /// Whether it runs commands.
+        shell: WorktreeShell,
+    },
+}
+
+/// Whether a worktree worker runs commands: only one a trusted event
+/// started does, since a shell can reach past its worktree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorktreeShell {
+    Allowed,
+    Refused,
 }
 
 /// A session's built engine, with the model and request auth its turns run on

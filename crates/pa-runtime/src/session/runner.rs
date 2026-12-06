@@ -295,6 +295,7 @@ impl<B: SessionBuilder> TaskSink for RuntimeTaskSink<B> {
                     publisher: event.source.clone(),
                     message,
                     trust: request.trust,
+                    events: Arc::clone(&self.events),
                 });
                 if admission == WorkerAdmission::Dropped {
                     self.events.count_worker_drop(subscription).await?;

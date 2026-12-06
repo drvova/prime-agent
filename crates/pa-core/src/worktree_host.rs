@@ -95,6 +95,67 @@ impl WorktreeLedger {
     }
 }
 
+/// A session's worktrees as its embedder reaches them outside the session's
+/// kernel (the runtime's worktree workers): the same checkouts and records,
+/// under the same session key, so the session's own `job-list kind:
+/// "worktree"`, `worktree-merge` and `job-cancel` see each one.
+pub struct SessionWorktrees(crate::kernel::scheme::Worktrees);
+
+impl SessionWorktrees {
+    /// The worktrees of the repository at `cwd` that the session whose
+    /// artifacts are in `artifact_dir` keeps under `agent_dir`.
+    #[must_use]
+    pub fn new(
+        cwd: &std::path::Path,
+        agent_dir: &std::path::Path,
+        artifact_dir: &std::path::Path,
+    ) -> Self {
+        Self(crate::kernel::scheme::Worktrees::of_session(
+            cwd,
+            agent_dir,
+            artifact_dir,
+        ))
+    }
+
+    /// Checks `HEAD` and the uncommitted changes out into a new worktree
+    /// `name`, as `worktree-create` does; its checkout's path.
+    ///
+    /// # Errors
+    ///
+    /// No repository, a name taken or invalid, or git failed.
+    pub async fn create(&self, name: &str) -> anyhow::Result<PathBuf> {
+        let stop = crate::tools::tool_definition::AbortSignal::new();
+        Ok(self.0.create(&stop, name, "HEAD", true).await?.path)
+    }
+
+    /// The names of the worktrees still on disk.
+    ///
+    /// # Errors
+    ///
+    /// No repository, or a record could not be read.
+    pub async fn names(&self) -> anyhow::Result<Vec<String>> {
+        let stop = crate::tools::tool_definition::AbortSignal::new();
+        Ok(self
+            .0
+            .list(&stop)
+            .await?
+            .into_iter()
+            .filter(|tree| tree.exists)
+            .map(|tree| tree.name)
+            .collect())
+    }
+
+    /// The worktree `name`'s changes since it was made, as a patch.
+    ///
+    /// # Errors
+    ///
+    /// No such worktree, or git failed.
+    pub async fn diff(&self, name: &str) -> anyhow::Result<String> {
+        let stop = crate::tools::tool_definition::AbortSignal::new();
+        self.0.diff(&stop, &json!(name)).await
+    }
+}
+
 /// Register `worktree.record` over `ledger`, reporting each operation to `observer`.
 pub(crate) fn register_worktree_host_handler(
     handlers: &mut HostRequestHandlers,

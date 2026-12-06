@@ -17,6 +17,8 @@ event = "agent event workers"
 properties = [
   "event_worker_local_run_count",
   "event_worker_web_run_count",
+  "event_worker_worktree_run_count",
+  "event_worker_patch_count",
   "event_worker_failed_count",
   "event_worker_refused_count",
   "event_worker_dropped_count",

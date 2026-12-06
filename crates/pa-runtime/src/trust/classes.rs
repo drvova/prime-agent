@@ -1,14 +1,13 @@
-//! What each call a cell can make reaches, for the trust gate: every host
-//! request pa-core registers and every family of side-effecting natives,
-//! each with exactly one class. The gate admits an untrusted turn's call,
+//! What each host request a cell can make reaches, for the trust gate:
+//! every host request pa-core registers, with exactly one class (the gate
+//! admits each family of side-effecting natives by an exhaustive match of
+//! its own). The gate admits an untrusted turn's call,
 //! and a read-only worker's, by its class alone; a request not listed here
 //! (one an embedder registers, or one pa-core gained since) is
 //! [`CallClass::Privileged`]. The guards in `tests.rs` fail while pa-core
 //! registers a request this table does not list, or the table lists one it
 //! no longer registers, and pin what each reach of a read-only worker is
 //! admitted.
-
-use pa_core::kernel::NativeFamily;
 
 /// What a call reaches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -17,6 +16,9 @@ pub(crate) enum CallClass {
     /// when every path its payload names resolves under the session's
     /// working directory.
     WorkspaceRead,
+    /// Writes files: refused for an untrusted turn and a read-only worker;
+    /// admitted for a worktree worker when the path is under its worktree.
+    WorkspaceWrite,
     /// The session's own paged-out context, its todo list, and the end of
     /// its own turn.
     OwnSession,
@@ -77,13 +79,13 @@ pub(crate) const HOST_REQUESTS: &[(&str, CallClass)] = &[
     ("event.remove_source", CallClass::Privileged),
     ("event.subscribe", CallClass::Privileged),
     ("event.unsubscribe", CallClass::Privileged),
-    ("fs.edit", CallClass::Privileged),
+    ("fs.edit", CallClass::WorkspaceWrite),
     ("fs.find", CallClass::WorkspaceRead),
     ("fs.glob", CallClass::WorkspaceRead),
     ("fs.grep", CallClass::WorkspaceRead),
     ("fs.read", CallClass::WorkspaceRead),
     ("fs.symbol", CallClass::Privileged),
-    ("fs.write", CallClass::Privileged),
+    ("fs.write", CallClass::WorkspaceWrite),
     ("git_guard.fact", CallClass::KernelReport),
     ("goal.complete", CallClass::Privileged),
     ("goal.create", CallClass::Privileged),
@@ -149,23 +151,3 @@ pub(crate) const HOST_REQUESTS: &[(&str, CallClass)] = &[
     ("web.search", CallClass::Web),
     ("worktree.record", CallClass::Privileged),
 ];
-
-/// The class of each family of side-effecting natives. The file readers
-/// are admitted here because each sends its `fs.*` request, which the gate
-/// checks with its paths.
-pub(crate) fn native_class(family: NativeFamily) -> CallClass {
-    match family {
-        NativeFamily::FileRead => CallClass::WorkspaceRead,
-        NativeFamily::Bash
-        | NativeFamily::SymbolIndex
-        | NativeFamily::FileWrite
-        | NativeFamily::Worktree
-        | NativeFamily::Hypotheses
-        | NativeFamily::Harness
-        | NativeFamily::Rizin
-        | NativeFamily::Mcp
-        // A raised or removed step budget would let the turn compute without
-        // the bound that is there for it.
-        | NativeFamily::CellBudget => CallClass::Privileged,
-    }
-}

@@ -306,6 +306,12 @@ impl<B: SessionBuilder> Runtime<B> {
         self.sessions.events().keep_sources();
     }
 
+    /// The kernel's event bus, for tests that read its records.
+    #[cfg(test)]
+    pub(crate) fn kernel_events(&self) -> &Arc<BusEvents> {
+        self.sessions.events()
+    }
+
     /// Tells `observer` of each `POST` a webhook source publishes (the
     /// runtime daemon's adoption count); it must not block. Once.
     pub(crate) fn observe_webhook_deliveries(&self, observer: WebhookObserver) {

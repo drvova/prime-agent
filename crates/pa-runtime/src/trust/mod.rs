@@ -24,22 +24,29 @@
 //! domains (any, when it names none), and the kernel's reports, and no file,
 //! context or history read. Every other call is refused with "refused for a
 //! read-only worker: <call>".
+//!
+//! A worktree worker ([`WorkerReach::Worktree`]) works in a worktree of its
+//! own, its session's directory: it is admitted the local set there and the
+//! file writes under it (`fs.write`, `fs.edit`, an `'old`/`'new` edit asked
+//! as its `fs.edit`), and `bash` only when the event that started it was
+//! trusted ([`WorktreeShell::Allowed`]); no web, MCP, spawning or anything
+//! else. A refusal reads "refused for a worktree worker: <call>".
 
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use pa_core::kernel::{CallKind, CallPolicy, CallRefused, RefusedFor};
+use pa_core::kernel::{CallKind, CallPolicy, CallRefused, NativeFamily, RefusedFor};
 use pa_types::event_log::{Cause, Trust};
 use serde_json::Value;
 
 use crate::lock;
-use crate::session::WorkerReach;
+use crate::session::{WorkerReach, WorktreeShell};
 
 mod classes;
 #[cfg(test)]
 mod tests;
 
-use classes::{native_class, CallClass, HOST_REQUESTS};
+use classes::{CallClass, HOST_REQUESTS};
 
 /// The trust of the task a session runs now, and the event that caused it:
 /// set by its host as a task starts, cleared as it ends, and read by the
@@ -173,18 +180,34 @@ fn normalized(path: &Path) -> PathBuf {
     folded
 }
 
+/// What a gate that is not an owner's admits.
+#[derive(Clone, Copy)]
+enum Limit<'a> {
+    /// An untrusted task's set, which a local worker has too.
+    Local,
+    /// A web worker's: the web reads on these domains (none: any).
+    Web(&'a [String]),
+    /// A worktree worker's: reads and writes under its worktree, and its
+    /// shell when the event that started it was trusted.
+    Worktree(WorktreeShell),
+}
+
 impl CallPolicy for TrustGate {
     fn admit(&self, call: CallKind<'_>) -> Result<(), CallRefused> {
-        // A web worker's domains; `None` for every gate that reads no web.
-        let (refused_for, web) = match &self.trust {
+        let (refused_for, limit) = match &self.trust {
             GateTrust::Task(task) => match task.current() {
                 Trust::Owner => return Ok(()),
-                Trust::Untrusted => (RefusedFor::UntrustedTurn, None),
+                Trust::Untrusted => (RefusedFor::UntrustedTurn, Limit::Local),
             },
-            GateTrust::Untrusted => (RefusedFor::UntrustedTurn, None),
-            GateTrust::ReadOnlyWorker(WorkerReach::Local) => (RefusedFor::ReadOnlyWorker, None),
+            GateTrust::Untrusted => (RefusedFor::UntrustedTurn, Limit::Local),
+            GateTrust::ReadOnlyWorker(WorkerReach::Local) => {
+                (RefusedFor::ReadOnlyWorker, Limit::Local)
+            }
             GateTrust::ReadOnlyWorker(WorkerReach::Web { domains }) => {
-                (RefusedFor::ReadOnlyWorker, Some(domains.as_slice()))
+                (RefusedFor::ReadOnlyWorker, Limit::Web(domains))
+            }
+            GateTrust::ReadOnlyWorker(WorkerReach::Worktree { shell }) => {
+                (RefusedFor::WorktreeWorker, Limit::Worktree(*shell))
             }
         };
         let (name, admitted) = match call {
@@ -193,25 +216,19 @@ impl CallPolicy for TrustGate {
                     .iter()
                     .find(|(listed, _)| *listed == kind)
                     .map_or(CallClass::Privileged, |(_, class)| *class);
-                let admitted = match (class, web) {
+                // A path resolves against the session's directory, never the
+                // payload's own `cwd`, which must be under it too; one that
+                // exists is followed through its links.
+                let under_cwd = |path: &str| self.dir.under(path).is_some();
+                let named = |key: &str| payload.get(key).and_then(Value::as_str);
+                let admitted = match (class, limit) {
+                    (CallClass::KernelReport, _)
+                    | (CallClass::OwnSession, Limit::Local | Limit::Worktree(_)) => true,
                     // A web worker reads the web, and nothing of the session.
-                    (CallClass::Web, Some(domains)) => payload
-                        .get("url")
-                        .and_then(Value::as_str)
-                        .is_none_or(|url| web_host_admitted(url, domains)),
-                    (CallClass::KernelReport, _) | (CallClass::OwnSession, None) => true,
-                    (
-                        CallClass::WorkspaceRead | CallClass::OwnSession | CallClass::Privileged,
-                        Some(_),
-                    )
-                    | (CallClass::Web | CallClass::Privileged, None) => false,
-                    (CallClass::WorkspaceRead, None) => {
-                        // A path resolves against the session's directory,
-                        // never the payload's own `cwd`, which must be
-                        // under it too; one that exists is followed through
-                        // its links.
-                        let under_cwd = |path: &str| self.dir.under(path).is_some();
-                        let named = |key: &str| payload.get(key).and_then(Value::as_str);
+                    (CallClass::Web, Limit::Web(domains)) => {
+                        named("url").is_none_or(|url| web_host_admitted(url, domains))
+                    }
+                    (CallClass::WorkspaceRead, Limit::Local | Limit::Worktree(_)) => {
                         let target = if kind == "fs.read" { "path" } else { "root" };
                         // A glob's pattern is joined to its root: it may not
                         // climb out of it or start anywhere else.
@@ -224,22 +241,40 @@ impl CallPolicy for TrustGate {
                             && named("cwd").is_none_or(under_cwd)
                             && pattern_stays
                     }
+                    // A worktree worker writes only in its worktree.
+                    (CallClass::WorkspaceWrite, Limit::Worktree(_)) => {
+                        named("path").is_some_and(under_cwd)
+                    }
+                    (CallClass::OwnSession | CallClass::WorkspaceRead, Limit::Web(_))
+                    | (CallClass::WorkspaceWrite, Limit::Local | Limit::Web(_))
+                    | (CallClass::Web, Limit::Local | Limit::Worktree(_))
+                    | (CallClass::Privileged, _) => false,
                 };
                 (kind, admitted)
             }
             CallKind::Native { family, name } => {
-                let admitted = match (native_class(family), web) {
-                    // The file reader's own `fs.*` request is checked with
-                    // its paths; a web worker reads no file.
-                    (
-                        CallClass::WorkspaceRead | CallClass::OwnSession | CallClass::KernelReport,
-                        None,
-                    ) => true,
-                    (
-                        CallClass::WorkspaceRead | CallClass::OwnSession | CallClass::KernelReport,
-                        Some(_),
+                // The file tools' own `fs.*` requests are checked with their
+                // paths.
+                let admitted = match (family, limit) {
+                    (NativeFamily::FileRead, Limit::Local | Limit::Worktree(_))
+                    | (NativeFamily::FileWrite, Limit::Worktree(_))
+                    | (NativeFamily::Bash, Limit::Worktree(WorktreeShell::Allowed)) => true,
+                    (NativeFamily::FileRead, Limit::Web(_))
+                    | (NativeFamily::FileWrite, Limit::Local | Limit::Web(_))
+                    | (
+                        NativeFamily::Bash,
+                        Limit::Local | Limit::Web(_) | Limit::Worktree(WorktreeShell::Refused),
                     )
-                    | (CallClass::Web | CallClass::Privileged, _) => false,
+                    | (
+                        NativeFamily::SymbolIndex
+                        | NativeFamily::Worktree
+                        | NativeFamily::Hypotheses
+                        | NativeFamily::Harness
+                        | NativeFamily::Rizin
+                        | NativeFamily::Mcp
+                        | NativeFamily::CellBudget,
+                        _,
+                    ) => false,
                 };
                 (name, admitted)
             }

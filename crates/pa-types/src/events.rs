@@ -278,7 +278,7 @@ pub struct EventWorker {
 }
 
 /// What an event worker may reach: never both its session's data and a
-/// way out.
+/// way out, and writes only in a worktree of its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EventWorkerReach {
@@ -287,4 +287,7 @@ pub enum EventWorkerReach {
     Local,
     /// Web searches, reads and crawls only: nothing of the session.
     Web,
+    /// Writes in a fresh worktree of its own (and runs `bash` there for a
+    /// trusted event): no web, MCP or spawning.
+    Worktree,
 }

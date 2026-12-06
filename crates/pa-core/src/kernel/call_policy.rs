@@ -16,7 +16,8 @@
 //!
 //! A refusal is the call's ordinary error, naming what refused it: "refused
 //! for an untrusted turn: <call>", or "refused for a read-only worker:
-//! <call>" in a session that runs as one. A kernel without a policy asks
+//! <call>" or "refused for a worktree worker: <call>" in a session that runs
+//! as one. A kernel without a policy asks
 //! nothing and behaves as before.
 
 use std::sync::Arc;
@@ -112,6 +113,8 @@ pub enum RefusedFor {
     UntrustedTurn,
     /// The session is a read-only worker, whatever task it runs.
     ReadOnlyWorker,
+    /// The session is a worktree worker, whatever task it runs.
+    WorktreeWorker,
 }
 
 impl std::fmt::Display for CallRefused {
@@ -119,6 +122,7 @@ impl std::fmt::Display for CallRefused {
         let refused_for = match self.refused_for {
             RefusedFor::UntrustedTurn => "an untrusted turn",
             RefusedFor::ReadOnlyWorker => "a read-only worker",
+            RefusedFor::WorktreeWorker => "a worktree worker",
         };
         write!(formatter, "refused for {refused_for}: {}", self.call)
     }

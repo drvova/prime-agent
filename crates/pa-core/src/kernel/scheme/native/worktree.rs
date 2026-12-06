@@ -32,12 +32,12 @@ use crate::tools::tool_definition::AbortSignal;
 /// One worktree: its checkout `path`, the parent `repo`, the `base` commit
 /// it was made from, and whether the checkout still `exists`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub(super) struct Tree {
-    pub(super) name: String,
-    pub(super) path: PathBuf,
+pub(crate) struct Tree {
+    pub(crate) name: String,
+    pub(crate) path: PathBuf,
     pub(super) repo: PathBuf,
     pub(super) base: String,
-    pub(super) exists: bool,
+    pub(crate) exists: bool,
 }
 
 /// A worktree's record on disk, as both kernels write it.
@@ -86,7 +86,7 @@ pub(super) fn patch_files(patch: &str) -> Vec<String> {
 }
 
 /// A session's worktrees of the repository its working directory is in.
-pub(super) struct Worktrees {
+pub(crate) struct Worktrees {
     handlers: HostRequestHandlers,
     cwd: PathBuf,
     agent_dir: Option<PathBuf>,
@@ -96,6 +96,22 @@ pub(super) struct Worktrees {
 }
 
 impl Worktrees {
+    /// A session's worktrees as an embedder reaches them outside its kernel:
+    /// those of the repository at `cwd`, kept under `agent_dir` and the key
+    /// of the session whose artifacts are in `artifact_dir`, as its kernel
+    /// keeps them. Nothing is reported to a ledger.
+    pub(crate) fn of_session(cwd: &Path, agent_dir: &Path, artifact_dir: &Path) -> Self {
+        Worktrees {
+            handlers: HostRequestHandlers::new(),
+            cwd: cwd.to_path_buf(),
+            agent_dir: Some(agent_dir.to_path_buf()),
+            session_key: artifact_dir.file_name().map_or_else(
+                || "no-session".to_string(),
+                |id| id.to_string_lossy().into_owned(),
+            ),
+        }
+    }
+
     pub(super) fn new(
         handlers: HostRequestHandlers,
         session: &crate::kernel::scheme::SessionEnvironment,
@@ -287,7 +303,7 @@ impl Worktrees {
     /// Check `base` out into a new worktree `name`; `carry_changes` copies
     /// the parent's uncommitted changes (staged, unstaged, and untracked
     /// files) into it.
-    pub(super) async fn create(
+    pub(crate) async fn create(
         &self,
         stop: &AbortSignal,
         name: &str,
@@ -413,7 +429,7 @@ impl Worktrees {
     }
 
     /// This session's worktrees of the current repository, by name.
-    async fn list(&self, stop: &AbortSignal) -> anyhow::Result<Vec<Tree>> {
+    pub(crate) async fn list(&self, stop: &AbortSignal) -> anyhow::Result<Vec<Tree>> {
         let root = self.root(&self.repo(stop).await?)?;
         if !root.is_dir() {
             return Ok(Vec::new());
@@ -463,7 +479,7 @@ impl Worktrees {
     }
 
     /// The worktree's changes since it was made, as a patch.
-    pub(super) async fn diff(&self, stop: &AbortSignal, target: &Value) -> anyhow::Result<String> {
+    pub(crate) async fn diff(&self, stop: &AbortSignal, target: &Value) -> anyhow::Result<String> {
         let (tree, record, _) = self.resolve(stop, target).await?;
         let (patch, _) = Self::delta(stop, &tree, &record.baseline).await?;
         self.record("diff", "ok", None).await;

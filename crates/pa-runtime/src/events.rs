@@ -291,6 +291,20 @@ impl BusEvents {
     }
 }
 
+#[cfg(test)]
+impl BusEvents {
+    /// The events the worker subscription `id` dropped; 0 for any other.
+    pub(crate) fn worker_drops(&self, id: &str) -> u64 {
+        lock(&self.kept)
+            .state
+            .subscriptions
+            .iter()
+            .find(|record| record.id == id)
+            .and_then(|record| record.worker.as_ref())
+            .map_or(0, |worker| worker.dropped_count)
+    }
+}
+
 /// What an event delivers to a subscription: its message, and the worker
 /// that runs over it instead of a turn when the subscription has one.
 pub(crate) struct Delivered {
