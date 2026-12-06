@@ -1,0 +1,251 @@
+//! `rlm.query(prompt, *, context=None)`: one stateless sub-model call by the session's own
+//! model, asked from inside a running cell (the RLM paper's sub-LM call over a variable). The
+//! model writes a loop over chunks of a large text and asks a question of each, without spawning
+//! a session per chunk: `(par-map (lambda (chunk) (rlm-query "..." context: chunk)) chunks)`, or a
+//! plain `map` of `rlm-query`, runs them together (`kernel::scheme::scheduler`).
+//!
+//! A query is one standalone request: a fixed instruction, the caller's `context` and its
+//! `prompt`; no tools and no conversation, so it neither grows the transcript nor touches the
+//! main loop's cached prefix. Only its answer re-enters the cell. It runs on the session's model
+//! at the session's thinking level, through the session's cost gate (`costLimits`: a capped
+//! session's query is refused before it is sent, and the refusal is the cell's error) and the
+//! provider's admission, which bounds a provider's concurrent requests. Each call is billed as a
+//! `model_usage` row (source `query`).
+
+use std::sync::{Arc, OnceLock, Weak};
+use std::time::Duration;
+
+use anyhow::{anyhow, bail, Context as _};
+use pa_agent::agent::Agent;
+use pa_agent::stream::{LlmContext, StreamFn, StreamRequestOptions};
+use pa_agent::types::{AssistantContent, Message, StopReason, UserContent, UserMessage};
+use serde_json::{json, Value};
+
+use super::model_usage::ModelUsage;
+use super::rlm_usage::RlmChildUsageStore;
+use crate::kernel::shared::{host_handler, HostRequestHandlers};
+
+/// The host request the kernel's `rlm-query` sends.
+pub(crate) const QUERY_REQUEST_TYPE: &str = "rlm.query";
+/// Wall-clock cap of one query; past it the cell gets the timeout as its error.
+pub(crate) const QUERY_TIMEOUT: Duration = Duration::from_secs(300);
+/// The `model_usage` source of a query.
+const QUERY_USAGE_SOURCE: &str = "query";
+/// The longest prompt and context a query takes, in characters.
+const PROMPT_CHARS_MAX: usize = 20_000;
+const CONTEXT_CHARS_MAX: usize = 400_000;
+/// The most output tokens a query may ask for, and its default.
+const MAX_TOKENS_MAX: u64 = 32_000;
+const MAX_TOKENS_DEFAULT: u64 = 4_000;
+
+const QUERY_INSTRUCTION: &str = "You answer one question for a program an agent is running. \
+The question may come with context to read. Answer from the context and the question alone, \
+directly and completely, with no preamble.";
+
+/// What one `rlm.query` call came to, for telemetry (counts only).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum QueryFact {
+    /// The model answered.
+    Answered,
+    /// The call failed (refused by a spending cap, a provider error, a timeout).
+    Failed,
+}
+
+/// Hears each query's outcome (session telemetry).
+pub(crate) type QueryObserver = Arc<dyn Fn(QueryFact) + Send + Sync>;
+
+/// One parsed `rlm.query` request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct QueryRequest {
+    prompt: String,
+    context: Option<String>,
+    max_tokens: u64,
+}
+
+/// The session's querier: its agent (weakly, as the decider), the cost-gated provider function,
+/// and where the call's usage is billed.
+pub(crate) struct Querier {
+    agent: Weak<Agent>,
+    stream_fn: StreamFn,
+    usage_store: Arc<dyn RlmChildUsageStore>,
+    timeout: Duration,
+}
+
+impl Querier {
+    #[must_use]
+    pub(crate) fn new(
+        agent: Weak<Agent>,
+        stream_fn: StreamFn,
+        usage_store: Arc<dyn RlmChildUsageStore>,
+    ) -> Self {
+        Self {
+            agent,
+            stream_fn,
+            usage_store,
+            timeout: QUERY_TIMEOUT,
+        }
+    }
+
+    /// One provider call answering `request`; its usage is billed to the session whatever the
+    /// answer.
+    #[tracing::instrument(name = "rlm_query", skip_all)]
+    async fn query(&self, request: &QueryRequest) -> anyhow::Result<String> {
+        let agent = self
+            .agent
+            .upgrade()
+            .ok_or_else(|| anyhow!("rlm.query: the session is closed"))?;
+        let state = agent.state().await;
+        let prompt = match request.context.as_deref() {
+            Some(context) => format!("Context:\n{context}\n\nQuestion: {}", request.prompt),
+            None => request.prompt.clone(),
+        };
+        let context = LlmContext {
+            system_prompt: Some(QUERY_INSTRUCTION.to_string()),
+            messages: vec![Message::User(UserMessage {
+                content: UserContent::Text(prompt),
+                timestamp: pa_agent::now_ms(),
+            })],
+            tools: Vec::new(),
+        };
+        let options = StreamRequestOptions {
+            max_tokens: Some(request.max_tokens),
+            reasoning: state.thinking_level,
+            session_id: agent.session_id().map(str::to_string),
+            // Like the decider: never the session's socket or its continuation.
+            transport: Some(pa_agent::types::Transport::Sse),
+            ..StreamRequestOptions::default()
+        };
+        let call = async {
+            let mut stream = (self.stream_fn)(state.model, context, options).await?;
+            while stream.next_event().await.is_some() {}
+            stream.result().await
+        };
+        let reply = tokio::time::timeout(self.timeout, call)
+            .await
+            .map_err(|_| {
+                anyhow!(
+                    "rlm.query: the model did not answer within {:?}",
+                    self.timeout
+                )
+            })?
+            .map_err(|error| anyhow!("rlm.query: {error:#}"))?;
+        let usage = serde_json::to_value(&reply.usage)
+            .and_then(serde_json::from_value::<pa_types::ai::Usage>)
+            .ok()
+            .and_then(|usage| {
+                ModelUsage::new(QUERY_USAGE_SOURCE, &reply.provider, &reply.model, usage)
+            });
+        if let Some(usage) = usage {
+            let session_id = agent.session_id().unwrap_or_default().to_string();
+            if let Err(error) = self.usage_store.append_model_usage(session_id, usage).await {
+                tracing::warn!("rlm.query usage row not persisted: {error}");
+            }
+        }
+        if reply.stop_reason == StopReason::Error {
+            bail!("rlm.query: {}", reply.error_message.unwrap_or_default());
+        }
+        Ok(reply
+            .content
+            .iter()
+            .filter_map(|block| match block {
+                AssistantContent::Text(text) => Some(text.text.as_str()),
+                AssistantContent::Thinking(_) | AssistantContent::ToolCall(_) => None,
+            })
+            .collect())
+    }
+}
+
+/// The `rlm.query` host side of one session: the late-bound querier (the handler registers
+/// before the agent exists) and the telemetry observer.
+#[derive(Default)]
+pub(crate) struct QueryHost {
+    querier: OnceLock<Querier>,
+    observer: Option<QueryObserver>,
+}
+
+impl QueryHost {
+    pub(crate) fn new(observer: Option<QueryObserver>) -> Self {
+        Self {
+            observer,
+            ..Self::default()
+        }
+    }
+
+    /// Bind the session's querier (the engine, once its agent exists). A second bind is ignored.
+    pub(crate) fn bind(&self, querier: Querier) {
+        let _ = self.querier.set(querier);
+    }
+
+    /// Answer one `rlm.query` request: `{text}`.
+    async fn answer(&self, data: &Value) -> anyhow::Result<Value> {
+        let request = parse_request(data)?;
+        let querier = self
+            .querier
+            .get()
+            .ok_or_else(|| anyhow!("rlm.query is not available in this session yet"))?;
+        let answered = querier.query(&request).await;
+        if let Some(observer) = &self.observer {
+            observer(match &answered {
+                Ok(_) => QueryFact::Answered,
+                Err(_) => QueryFact::Failed,
+            });
+        }
+        Ok(json!({ "text": answered? }))
+    }
+}
+
+/// Register `rlm.query` over `host`.
+pub(crate) fn register_query_handler(handlers: &mut HostRequestHandlers, host: &Arc<QueryHost>) {
+    let host = Arc::clone(host);
+    handlers.register(
+        QUERY_REQUEST_TYPE,
+        host_handler(move |payload| {
+            let host = Arc::clone(&host);
+            async move { host.answer(&payload.data).await }
+        }),
+    );
+}
+
+fn parse_request(data: &Value) -> anyhow::Result<QueryRequest> {
+    let prompt = data
+        .get("prompt")
+        .and_then(Value::as_str)
+        .filter(|prompt| !prompt.trim().is_empty())
+        .context("rlm.query: the prompt must be a non-empty string")?;
+    let count = prompt.chars().count();
+    if count > PROMPT_CHARS_MAX {
+        bail!(
+            "rlm.query: the prompt is at most {PROMPT_CHARS_MAX} characters (got {count}); pass the text as context:"
+        );
+    }
+    let context = match data.get("context") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(context)) => {
+            let count = context.chars().count();
+            if count > CONTEXT_CHARS_MAX {
+                bail!(
+                    "rlm.query: context is at most {CONTEXT_CHARS_MAX} characters (got {count}); split it and query each part"
+                );
+            }
+            Some(context.clone())
+        }
+        Some(other) => bail!("rlm.query: context must be a string, got {other}"),
+    };
+    let max_tokens = match data.get("maxTokens") {
+        None | Some(Value::Null) => MAX_TOKENS_DEFAULT,
+        Some(value) => value
+            .as_u64()
+            .filter(|tokens| (1..=MAX_TOKENS_MAX).contains(tokens))
+            .with_context(|| {
+                format!("rlm.query: max-tokens: is a whole number from 1 to {MAX_TOKENS_MAX}")
+            })?,
+    };
+    Ok(QueryRequest {
+        prompt: prompt.to_string(),
+        context,
+        max_tokens,
+    })
+}
+
+#[cfg(test)]
+mod tests;

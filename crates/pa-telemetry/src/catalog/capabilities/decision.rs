@@ -1,4 +1,4 @@
-//! The `decision` capability.
+//! The `decision` capability: `rlm-decide` and `rlm-query`.
 
 use super::super::{count, required, uuid, EventRule};
 
@@ -14,5 +14,19 @@ pub(in crate::catalog) const AGENT_REPL_DECIDE: EventRule = EventRule {
         ("decide_count", required(count())),
         ("decide_limited_count", required(count())),
         ("decide_failed_count", required(count())),
+    ],
+};
+
+/// Kernel `rlm.query(...)` adoption for one session (v2), emitted at session end beside `agent
+/// session ended` only when the session asked a query: queries answered and queries that failed
+/// (a spending cap's refusal, a provider error, a timeout). Counts only: never a prompt, a
+/// context, or an answer.
+pub(in crate::catalog) const AGENT_REPL_QUERY: EventRule = EventRule {
+    name: "agent repl query",
+    since: 2,
+    properties: &[
+        ("session_id", required(uuid())),
+        ("query_count", required(count())),
+        ("query_failed_count", required(count())),
     ],
 };

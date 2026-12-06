@@ -297,6 +297,13 @@ fn drive(counters: &SessionCounters) {
         counters.note_concurrency(fact);
     }
     for fact in [
+        crate::session_engine::query::QueryFact::Answered,
+        crate::session_engine::query::QueryFact::Answered,
+        crate::session_engine::query::QueryFact::Failed,
+    ] {
+        counters.note_query(fact);
+    }
+    for fact in [
         EventRequestFact::SourceDefined {
             kind: EventSourceKind::Bus,
         },
@@ -826,6 +833,10 @@ const EXPECTED: &[(&str, &str)] = &[
     (
         "agent kernel call refusals",
         r#"{"call_refused_unknown_option_count":3,"call_refused_repeated_option_count":1,"call_refused_option_without_value_count":2,"call_refused_arity_count":4,"call_refused_tool_argument_count":2}"#,
+    ),
+    (
+        "agent repl query",
+        r#"{"query_count":2,"query_failed_count":1}"#,
     ),
     (
         "agent kernel concurrency",

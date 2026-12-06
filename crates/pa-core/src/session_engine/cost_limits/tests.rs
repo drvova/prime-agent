@@ -176,11 +176,12 @@ async fn a_subagent_is_held_to_its_roots_cap() {
     let provider = Arc::new(ScriptedProvider::new(model()));
     provider.push_turn(billed_turn("child", 1.5));
     let gate = |session: &SessionManager| {
-        CostMeterSeed::of(session, &settings, tmp.path()).gate(
-            InteractionHub::headless(),
-            Arc::new(SessionCounters::default()),
-            provider.stream_fn(),
-        )
+        CostMeterSeed::of(session, &settings, tmp.path())
+            .gate(
+                InteractionHub::headless(),
+                Arc::new(SessionCounters::default()),
+            )
+            .wrap(provider.stream_fn())
     };
     let root_stream = gate(&root);
     let child_stream = gate(&child);
@@ -221,5 +222,65 @@ fn create_session_stays_within_its_stack_budget() {
     assert!(
         size <= BUDGET,
         "create_session's future is {size} bytes, over its {BUDGET}"
+    );
+}
+
+/// A cell's sub-model query (`rlm-query`) goes through the session's meter: once the turn's
+/// reply spent past `perSession`, the query is refused before anything is sent, and the refusal
+/// is the cell's error.
+#[tokio::test]
+async fn a_cells_query_is_held_to_the_sessions_cap() {
+    let provider = Arc::new(ScriptedProvider::new(model()));
+    let mut steps = pa_agent::scripted::tool_call_turn_steps(
+        &model(),
+        None,
+        vec![(
+            "call-1",
+            pa_types::ai::KERNEL_TOOL_NAME,
+            serde_json::json!({ "code": "(guard (e [#t (to-string e)]) (rlm-query \"anything?\"))" }),
+        )],
+    );
+    for step in &mut steps {
+        if let ScriptStep::Event(event) = step {
+            if let AssistantMessageEvent::Done { message, .. } = &mut **event {
+                message.usage.cost.total = 1.5;
+            }
+        }
+    }
+    provider.push_turn(ScriptedTurn::Events(steps));
+    // What an unmetered query would be answered with.
+    provider.push_text_turn("an answer past the cap");
+    let tmp = tempfile::tempdir().unwrap();
+    let cwd = tmp.path().join("project");
+    let agent_dir = tmp.path().join("agent");
+    std::fs::create_dir_all(&cwd).unwrap();
+    std::fs::create_dir_all(&agent_dir).unwrap();
+    std::fs::write(
+        agent_dir.join("settings.json"),
+        serde_json::json!({ "costLimits": { "perSession": 1.0 } }).to_string(),
+    )
+    .unwrap();
+    let engine = create_session(SessionEngineConfig {
+        cwd,
+        agent_dir,
+        model: Some(model()),
+        stream_fn: Some(provider.stream_fn()),
+        daemonless: true,
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    let _ = engine.prompt("go", PromptOptions::default()).await;
+    engine.session.agent().wait_for_idle().await;
+    let messages = serde_json::to_string(&engine.session.agent().state().await.messages).unwrap();
+    assert_eq!(
+        (
+            provider.calls().len(),
+            messages.contains(
+                "rlm.query: Spending limit reached: $1.50 of $1.00 per session (costLimits.perSession)"
+            ),
+            messages.contains("an answer past the cap"),
+        ),
+        (1, true, false)
     );
 }

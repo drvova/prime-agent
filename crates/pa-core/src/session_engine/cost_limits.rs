@@ -105,15 +105,13 @@ impl CostMeterSeed {
         })
     }
 
-    /// `inner` behind the session's meter: each request is admitted against the caps first and
-    /// each reply's cost is counted. Warnings go to `notices`; `counters` counts them and the
-    /// refusals.
+    /// The session's meter: warnings go to `notices`; `counters` counts them and the refusals.
+    /// Every model request of the session goes through it ([`CostGate::wrap`]).
     pub(crate) fn gate(
         self: Box<Self>,
         notices: Arc<InteractionHub>,
         counters: Arc<SessionCounters>,
-        inner: StreamFn,
-    ) -> StreamFn {
+    ) -> CostGate {
         let Self {
             transcript,
             parent,
@@ -136,6 +134,19 @@ impl CostMeterSeed {
             meters.retain(|_, meter| meter.strong_count() > 0);
             meters.insert(transcript, Arc::downgrade(&meter));
         }
+        CostGate(meter)
+    }
+}
+
+/// A session's meter, which its model requests go through: the agent loop's and the kernel's
+/// sub-model calls (`rlm.query`) count toward the same caps.
+pub(crate) struct CostGate(Arc<CostMeter>);
+
+impl CostGate {
+    /// `inner` behind the meter: each request is admitted against the caps first and each
+    /// reply's cost is counted.
+    pub(crate) fn wrap(&self, inner: StreamFn) -> StreamFn {
+        let meter = Arc::clone(&self.0);
         Arc::new(move |model, context, options| {
             let meter = Arc::clone(&meter);
             let inner = Arc::clone(&inner);

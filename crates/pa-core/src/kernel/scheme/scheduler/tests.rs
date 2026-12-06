@@ -548,3 +548,34 @@ async fn a_map_of_a_lambda_runs_item_by_item() {
         )
     );
 }
+
+/// `rlm-query` is one of the read-only host functions: a `map` of it asks
+/// its questions together.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_map_of_rlm_query_asks_its_questions_together() {
+    let barrier = Arc::new(tokio::sync::Barrier::new(3));
+    let mut handlers = HostRequestHandlers::new();
+    handlers.register(
+        "rlm.query",
+        host_handler(move |payload: HostRequestPayload| {
+            let barrier = Arc::clone(&barrier);
+            async move {
+                tokio::time::timeout(PATIENCE, barrier.wait())
+                    .await
+                    .map_err(|_| anyhow::anyhow!("the queries were not in flight together"))?;
+                Ok(json!({ "text": format!("answer to {}", payload.data["prompt"].as_str().unwrap_or_default()) }))
+            }
+        }),
+    );
+    let kernel = kernel(handlers, None, None).await;
+    let result = run(kernel.as_ref(), r#"(map rlm-query '("a" "b" "c"))"#).await;
+    assert_eq!(
+        answer(result),
+        (
+            ExecuteStatus::Ok,
+            String::new(),
+            Some(r#"("answer to a" "answer to b" "answer to c")"#.to_string()),
+            None
+        )
+    );
+}

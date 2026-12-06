@@ -67,6 +67,19 @@
       (displayln (%field reply 'row)))
     (list-ref options (%field reply 'index))))
 
+;; One stateless question to the session's own model: it sees `prompt` and
+;; context: (a text to read, up to 400,000 characters), never the
+;; conversation, and its answer comes back as a string. max-tokens: bounds the
+;; answer (default 4000). Billed to the session and held to its spending caps.
+;; A `map` of it over a list (or `par-map`) asks the questions together.
+(define/kw (rlm-query prompt context: [context #f] max-tokens: [max-tokens #f])
+  (%field (%host-call "rlm.query"
+                      (%options (%hash 'prompt prompt)
+                                'context context
+                                'maxTokens (and max-tokens
+                                                (%integer "rlm-query" "max-tokens:" max-tokens))))
+          'text))
+
 ;; One transcript read: this session's, a family member's (`agent`), or a
 ;; past session's of this project (`session`: a search hit or its id).
 (define (%transcript who start limit role agent session)

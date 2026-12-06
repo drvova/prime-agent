@@ -18,3 +18,4 @@
 - In kernel cells, `(map web-read urls)` (and `map`/`for-each` of `web-search`, `web-crawl` or `output-read`) now runs the calls at once, keeping results in order.
 - A kernel cell that moved to the background no longer blocks your next cells while it waits on a web, MCP or model call: it waits off the engine and goes on when the reply arrives (`job-status` shows `parked`).
 - A cell's background `bash` commands now stop with the cell and report together in one `[jobs-done]` notice once all of them finish; `detach: #t` keeps a command running past its cell with its own notice.
+- New `rlm-query` kernel function: ask the session's model one stateless question over a piece of text from inside a cell (`(map rlm-query questions)` asks several at once); it is billed to the session and held to its spending limits.
