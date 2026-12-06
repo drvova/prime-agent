@@ -51,6 +51,7 @@ pub mod messages;
 pub mod model_usage;
 pub mod provider_adapter;
 pub mod provider_retry;
+mod query;
 pub mod refine;
 mod refine_prefix;
 mod refinement_gate;

@@ -934,6 +934,18 @@ impl SessionCounters {
         }
     }
 
+    /// One `rlm.query` call (counts only: never a prompt, a context, or an answer).
+    pub(crate) fn note_query(&self, fact: super::query::QueryFact) {
+        use super::query::QueryFact;
+        self.note_capability(
+            match fact {
+                QueryFact::Answered => "query_count",
+                QueryFact::Failed => "query_failed_count",
+            },
+            1,
+        );
+    }
+
     /// One fact about the kernel's concurrent work (counts only: never code, a value, or a
     /// duration).
     pub(crate) fn note_concurrency(&self, fact: crate::kernel::shared::ConcurrencyFact) {

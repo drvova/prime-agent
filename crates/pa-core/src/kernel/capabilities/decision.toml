@@ -1,3 +1,7 @@
 [[telemetry]]
 event = "agent repl decide"
 properties = ["decide_count", "decide_limited_count", "decide_failed_count"]
+
+[[telemetry]]
+event = "agent repl query"
+properties = ["query_count", "query_failed_count"]

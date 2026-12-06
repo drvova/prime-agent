@@ -708,6 +708,16 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
         }),
     ));
     super::decision::register_decide_handler(&mut handlers, &decision_host);
+    // `rlm.query`: one stateless sub-model call mid-cell, held to the session's spending caps;
+    // the querier binds once the agent exists. Telemetry counts answers and failures.
+    let query_host = std::sync::Arc::new(super::query::QueryHost::new(
+        config.telemetry.is_some().then(|| {
+            let counters = std::sync::Arc::clone(&session_counters);
+            std::sync::Arc::new(move |fact| counters.note_query(fact))
+                as super::query::QueryObserver
+        }),
+    ));
+    super::query::register_query_handler(&mut handlers, &query_host);
     // `image.describe`: `attach-image ask:` and the text-only session's image description, one
     // standalone call billed to the session; the asker binds once the agent exists.
     let image_ask_host = std::sync::Arc::new(super::image_ask::ImageAskHost::default());
@@ -1621,12 +1631,14 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
         },
         agent_stream_fn,
     );
-    // Outermost: `costLimits` refuses a request before anything of it is sent.
-    let agent_stream_fn = cost_meter.gate(
+    // Outermost: `costLimits` refuses a request before anything of it is sent. The kernel's
+    // sub-model calls (`rlm.query`) go through the same meter.
+    let cost_gate = cost_meter.gate(
         std::sync::Arc::clone(&wiring.interaction),
         std::sync::Arc::clone(&session_counters),
-        agent_stream_fn,
     );
+    let agent_stream_fn = cost_gate.wrap(agent_stream_fn);
+    let query_stream_fn = cost_gate.wrap(std::sync::Arc::clone(&side_question_stream_fn));
     // A subdirectory's AGENTS.md joins the conversation after the first cell that works there.
     let nested_context = nested_context_files.then(|| {
         std::sync::Arc::new(super::nested_context::NestedContext::new(
@@ -1815,6 +1827,11 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
             }
         })
     }));
+    query_host.bind(super::query::Querier::new(
+        Arc::downgrade(&agent),
+        query_stream_fn,
+        wiring.rlm_usage.store(),
+    ));
     decision_host.bind(super::decision::Decider::new(
         Arc::downgrade(&agent),
         std::sync::Arc::clone(&side_question_stream_fn),

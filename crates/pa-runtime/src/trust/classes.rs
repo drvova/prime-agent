@@ -108,6 +108,7 @@ pub(crate) const HOST_REQUESTS: &[(&str, CallClass)] = &[
     ("rlm.find_models", CallClass::Privileged),
     ("rlm.list_subagents", CallClass::Privileged),
     ("rlm.progress.note", CallClass::Privileged),
+    ("rlm.query", CallClass::Privileged),
     ("rlm.reload", CallClass::Privileged),
     ("rlm.rename", CallClass::Privileged),
     ("rlm.run", CallClass::Privileged),

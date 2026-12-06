@@ -1052,7 +1052,32 @@ impl Cells {
             ("status" | "wait", [Value::String(id), ..]) => {
                 self.control(&Control::Status(id.clone()))
             }
-            ("cancel", [Value::String(id)]) => self.control(&Control::Cancel(id.clone())),
+            ("cancel", [Value::String(id)]) => {
+                let answer = self.control(&Control::Cancel(id.clone()))?;
+                if answer["status"] != json!("running") || answer["parked"] != json!(true) {
+                    return Ok(answer);
+                }
+                // A parked cell ends off the engine, so this cell can wait for
+                // its end as a whole-cell `job-cancel` does.
+                let ended = self
+                    .background
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .iter()
+                    .find(|background| background.cell.id() == id)
+                    .map(|background| background.ended.subscribe());
+                if let Some(mut ended) = ended {
+                    let stopped = cell.signal();
+                    self.runtime.block_on(async {
+                        tokio::select! {
+                            _ = ended.wait_for(Option::is_some) => {}
+                            () = tokio::time::sleep(CANCEL_WAIT) => {}
+                            () = stopped.cancelled() => {}
+                        }
+                    });
+                }
+                self.control(&Control::Status(id.clone()))
+            }
             ("list", []) => self.control(&Control::List),
             ("step-budget", rest @ ([] | [_])) => {
                 if let [steps] = rest {
@@ -1430,37 +1455,35 @@ pub(super) async fn execute(
         let mut turn = Some(turn);
         let scope = pa_types::session_scope::current();
         let mut stretch = Stretch::Start(code);
-        loop {
-            let job = {
-                let (running, run, scope, stretch, tool_call_id) = (
-                    Arc::clone(&session),
-                    run.clone(),
-                    scope.clone(),
-                    stretch.clone(),
-                    tool_call_id.clone(),
+        // The engine's work for one stretch of the cell.
+        let job_for = |stretch: Stretch| {
+            let (running, run, scope, tool_call_id) = (
+                Arc::clone(&session),
+                run.clone(),
+                scope.clone(),
+                tool_call_id.clone(),
+            );
+            move |engine: &mut dyn KernelEngine| {
+                let _scope = pa_types::session_scope::enter(scope);
+                let _runtime = running.cells.runtime.enter();
+                let cells = &running.cells;
+                *running.cell.lock().unwrap_or_else(PoisonError::into_inner) = run.signal();
+                *cells.running.lock().unwrap_or_else(PoisonError::into_inner) = Some(run.clone());
+                CURRENT.with(|current| *current.borrow_mut() = Some(run.clone()));
+                // Only a cell without a window is stopped at its limit: a
+                // command it waits for hands over before that.
+                running.jobs.cell_started(
+                    limit
+                        .filter(|_| window.is_none())
+                        .map(|limit| started + limit),
+                    tool_call_id,
                 );
-                move |engine: &mut dyn KernelEngine| {
-                    let _scope = pa_types::session_scope::enter(scope);
-                    let _runtime = running.cells.runtime.enter();
-                    let cells = &running.cells;
-                    *running.cell.lock().unwrap_or_else(PoisonError::into_inner) = run.signal();
-                    *cells.running.lock().unwrap_or_else(PoisonError::into_inner) =
-                        Some(run.clone());
-                    CURRENT.with(|current| *current.borrow_mut() = Some(run.clone()));
-                    // Only a cell without a window is stopped at its limit: a
-                    // command it waits for hands over before that.
-                    running.jobs.cell_started(
-                        limit
-                            .filter(|_| window.is_none())
-                            .map(|limit| started + limit),
-                        tool_call_id,
-                    );
-                    // A server listed or opened since the last cell has its
-                    // namespace, and the cell says so when no cell has yet.
-                    if let Some(notice) = running.mcp_namespaces.apply(engine) {
-                        cells.print_notice(&notice);
-                    }
-                    let outcome = match &stretch {
+                // A server listed or opened since the last cell has its
+                // namespace, and the cell says so when no cell has yet.
+                if let Some(notice) = running.mcp_namespaces.apply(engine) {
+                    cells.print_notice(&notice);
+                }
+                let outcome = match &stretch {
                         Stretch::Start(_) if run.0.signal.is_cancelled() => {
                             Err("the cell was stopped before it started".to_string())
                         }
@@ -1486,33 +1509,36 @@ pub(super) async fn execute(
                             .resume_cell(run.id(), None)
                             .and(Err("the cell was stopped".to_string())),
                     };
-                    if let (true, Some(observer)) =
-                        (cells.steps.is_exhausted(), &cells.session.on_step_budget)
-                    {
-                        observer(StepBudgetFact::Exhausted);
-                    }
-                    // A server this cell opened, changed or retired: the cell
-                    // ends by naming the functions the next cell can call.
-                    if let Some(notice) = running.mcp_namespaces.notice() {
-                        cells.print_notice(&notice);
-                    }
-                    CURRENT.with(|current| current.borrow_mut().take());
-                    running.jobs.cell_finished();
-                    // Under the lock an interrupt takes: one that came for
-                    // this cell is cleared here, and none can arrive for it
-                    // afterwards.
-                    let mut on_engine =
-                        cells.running.lock().unwrap_or_else(PoisonError::into_inner);
-                    *on_engine = None;
-                    cells.interrupter.resume();
-                    drop(on_engine);
-                    // A cell that reloaded the session's resources gets its
-                    // skills' changed sources evaluated before the next cell.
-                    running.skills.load_if_reloaded(engine);
-                    outcome
+                if let (true, Some(observer)) =
+                    (cells.steps.is_exhausted(), &cells.session.on_step_budget)
+                {
+                    observer(StepBudgetFact::Exhausted);
                 }
-            };
-            let outcome = session.kernel.run(job).unwrap_or_else(Err);
+                // A server this cell opened, changed or retired: the cell
+                // ends by naming the functions the next cell can call.
+                if let Some(notice) = running.mcp_namespaces.notice() {
+                    cells.print_notice(&notice);
+                }
+                CURRENT.with(|current| current.borrow_mut().take());
+                running.jobs.cell_finished();
+                // Under the lock an interrupt takes: one that came for
+                // this cell is cleared here, and none can arrive for it
+                // afterwards.
+                let mut on_engine = cells.running.lock().unwrap_or_else(PoisonError::into_inner);
+                *on_engine = None;
+                cells.interrupter.resume();
+                drop(on_engine);
+                // A cell that reloaded the session's resources gets its
+                // skills' changed sources evaluated before the next cell.
+                running.skills.load_if_reloaded(engine);
+                outcome
+            }
+        };
+        loop {
+            let outcome = session
+                .kernel
+                .run(job_for(stretch.clone()))
+                .unwrap_or_else(Err);
             let Some(tickets) = run.0.parking.take_parked() else {
                 return outcome;
             };
@@ -1529,12 +1555,25 @@ pub(super) async fn execute(
                 &tickets,
                 super::host_requests::Waiting::OffEngine,
             );
-            turn = Some(Arc::clone(&session.turn).blocking_lock_owned());
-            run.0.parking.set_off_engine(false);
-            stretch = match reply {
-                Ok(reply) if !run.0.signal.is_cancelled() => Stretch::Resume(reply),
-                Ok(_) | Err(_) => Stretch::Drop,
-            };
+            match reply {
+                Ok(reply) if !run.0.signal.is_cancelled() => {
+                    turn = Some(Arc::clone(&session.turn).blocking_lock_owned());
+                    run.0.parking.set_off_engine(false);
+                    stretch = Stretch::Resume(reply);
+                }
+                Ok(_) | Err(_) => {
+                    // Stopped while parked: the cell ends now. Its continuation
+                    // is dropped once the engine is free, so the end waits on
+                    // no turn the cell that stopped it may hold.
+                    let session = Arc::clone(&session);
+                    let job = job_for(Stretch::Drop);
+                    session.cells.runtime.clone().spawn_blocking(move || {
+                        let _turn = Arc::clone(&session.turn).blocking_lock_owned();
+                        let _ = session.kernel.run(job);
+                    });
+                    return Err("the cell was stopped".to_string());
+                }
+            }
         }
     });
 

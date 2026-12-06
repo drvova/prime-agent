@@ -227,6 +227,15 @@ admission. The host only counts each finished run (`hypotheses.record`, the `age
 hypotheses` event). Non-goals: merging the winner (the model calls `worktree.merge`), and any
 task, approach, or diff in telemetry.
 
+Sub-model queries (`session_engine::query`): `(rlm-query prompt context: max-tokens:)` is one
+stateless request to the session's own model (a fixed instruction, the context, the prompt; no
+tools, no conversation) whose text answer returns to the cell, the RLM paper's sub-LM call. It
+goes through the session's cost gate (`CostGate`, the same meter as the agent loop: a capped
+session's query is refused before anything is sent) and the provider's admission, is billed as a
+`model_usage` row (source `query`), and is counted into `agent repl query`. It is one of the
+read-only host functions, so a `map` of it overlaps. Non-goals: another model than the session's,
+tools, or any conversation state.
+
 Background cells (`kernel::manager`, `kernel::cell_window`, `tools::ipython`,
 `session_engine::bash_notices`): a `python_repl` cell runs for at most its yield window inside
 the call (the model's `timeout`, else a `pythonCellTimeoutMs` the user set, else a window learned
@@ -264,7 +273,7 @@ several tasks are in flight together, at most the `kernelHostConcurrency` settin
 `1` sends them one after another); results and what each task prints come back in task order,
 and the first task in order that fails withdraws the requests of those after it. A `map` or
 `for-each` of a read-only host function the kernel binds (`web-search`, `web-read`, `web-crawl`,
-`output-read`) over two or more items runs as a fan-out on its own (`chez/prelude/lists.ss`
+`output-read`, `rlm-query`) over two or more items runs as a fan-out on its own (`chez/prelude/lists.ss`
 `%overlapped?`); any other function, a `lambda` around one included, runs item by item. Each
 fan-out is counted into `agent kernel concurrency` (`fan_out_automatic_count` for the kernel's). Non-goals: running Scheme computation in parallel (one
 engine per session; the tasks overlap only their waits), and overlapping the kernel's own

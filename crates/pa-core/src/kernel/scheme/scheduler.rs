@@ -34,7 +34,7 @@
 //! - Steps: time parked takes none, as time in any host function.
 //!
 //! A `map` or `for-each` of one of the kernel's read-only host functions
-//! (`web-search`, `web-read`, `web-crawl`, `output-read`, as the kernel
+//! (`web-search`, `web-read`, `web-crawl`, `output-read`, `rlm-query`, as the kernel
 //! binds them) over two or more items runs as a fan-out on its own
 //! (`chez/prelude/lists.ss` `%overlapped?`, registered by `scheduler/read_only.scm`): the calls only read, so running
 //! them together changes nothing a plain loop would show but its time, and
