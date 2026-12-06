@@ -882,11 +882,13 @@ impl<B: SessionBuilder> Lifetime<B> {
                 queued_input_suspended: false,
             };
             // The interrupted task's trust is not known here, so a read is
-            // run again only where an untrusted task's would be admitted.
+            // run again only where an untrusted task's would be admitted (a
+            // read-only worker's own gate admits just that).
+            let rerun_gate = self.spec.gate(|| TrustGate::untrusted(&self.spec.cwd));
             let rerun = ReadOnlyRerun::new(
                 self.spec.cwd.clone(),
                 runtime.handle().clone(),
-                Arc::new(TrustGate::untrusted(&self.spec.cwd)),
+                Arc::new(rerun_gate),
             );
             keep_fault(&self.spec, &rebuild, &recovered, Some(&rerun));
             recovered
@@ -1172,7 +1174,9 @@ impl<B: SessionBuilder> Lifetime<B> {
         // once its engine is built.
         let kernel_checkpoints = Arc::new(KernelCheckpoints::default());
         let built = session_scope::catching_panics(AssertUnwindSafe(|| {
-            let gate = TrustGate::new(self.control.trust.clone(), &self.spec.cwd);
+            let gate = self
+                .spec
+                .gate(|| TrustGate::new(self.control.trust.clone(), &self.spec.cwd));
             let mut host_handlers = pa_core::kernel::HostRequestHandlers::new();
             register_event_bus_host_handlers(
                 &Arc::new(SessionEvents {

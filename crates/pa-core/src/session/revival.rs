@@ -604,6 +604,7 @@ mod tests {
                 {
                     Err(CallRefused {
                         call: kind.to_string(),
+                        refused_for: crate::kernel::RefusedFor::UntrustedTurn,
                     })
                 }
                 CallKind::HostRequest { .. } | CallKind::Native { .. } => Ok(()),

@@ -28,7 +28,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::confinement_tests::{ESCAPES, PLUMBING, READER_FORMS};
-use crate::kernel::call_policy::{CallKind, CallPolicy, CallRefused};
+use crate::kernel::call_policy::{CallKind, CallPolicy, CallRefused, RefusedFor};
 use crate::kernel::scheme::limits::{SOURCE_BYTES, SOURCE_DEPTH};
 use crate::kernel::scheme::{SchemeKernelOptions, SchemeKernelProvisioner};
 use crate::tools::kernel_cell::{
@@ -906,6 +906,7 @@ impl CallPolicy for RefuseEverything {
         };
         Err(CallRefused {
             call: call.to_string(),
+            refused_for: RefusedFor::UntrustedTurn,
         })
     }
 }

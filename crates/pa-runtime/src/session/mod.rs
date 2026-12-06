@@ -32,6 +32,7 @@ use crate::bus::Published;
 use crate::events::BusEvents;
 use crate::lock;
 use crate::subagents::Subagents;
+use crate::trust::TrustGate;
 
 mod checkpoints;
 mod faults;
@@ -80,6 +81,19 @@ pub struct SessionSpec {
     /// keep nothing of it or of the subagents it spawns: no event, task or
     /// state of theirs is written to the agent's database.
     pub ephemeral: bool,
+}
+
+impl SessionSpec {
+    /// The trust gate of the session's kernel, by what it may reach: a
+    /// subagent's own, every other session's in full (`full`).
+    pub(crate) fn gate(&self, full: impl FnOnce() -> TrustGate) -> TrustGate {
+        match self.subagent.as_ref().map(|subagent| &subagent.reach) {
+            None | Some(SubagentReach::Full) => full(),
+            Some(SubagentReach::ReadOnly(reach)) => {
+                TrustGate::read_only_worker(&self.cwd, reach.clone())
+            }
+        }
+    }
 }
 
 /// A client's choices for one session's build, over the embedder's own
@@ -353,6 +367,36 @@ pub struct SubagentSpec {
     pub thinking: Option<String>,
     /// The host request that spawned it.
     pub spawned_by_request_id: Option<String>,
+    /// What its kernel may reach.
+    pub reach: SubagentReach,
+}
+
+/// What a subagent's kernel may reach.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum SubagentReach {
+    /// What its tasks' trust admits, as every session's (`rlm-spawn`).
+    #[default]
+    Full,
+    /// A read-only worker's, whatever task it runs: one of its two reaches,
+    /// and every other call refused with "refused for a read-only worker:
+    /// <call>".
+    ReadOnly(WorkerReach),
+}
+
+/// The one reach of a read-only worker: it never has both, so it never
+/// holds private data together with a way out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorkerReach {
+    /// What an untrusted task is admitted: reads under its directory, its
+    /// own context and todo list, the end of its turn. No web.
+    Local,
+    /// `web.search`, `web.read` and `web.crawl` only (an `http` or `https`
+    /// URL, on one of `domains` or their subdomains when any are given):
+    /// no file, context or history read.
+    Web {
+        /// The hosts it may read; empty, any.
+        domains: Vec<String>,
+    },
 }
 
 /// A session's built engine, with the model and request auth its turns run on

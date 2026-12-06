@@ -85,6 +85,7 @@ impl CallPolicy for Untrusted {
                 CallKind::HostRequest { kind, .. } => kind.to_string(),
                 CallKind::Native { name, .. } => name.to_string(),
             },
+            refused_for: crate::kernel::RefusedFor::UntrustedTurn,
         })
     }
 }

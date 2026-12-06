@@ -2,7 +2,7 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::json;
 
-use super::{CallKind, CallPolicy, CallRefused, NativeFamily};
+use super::{CallKind, CallPolicy, CallRefused, NativeFamily, RefusedFor};
 use crate::kernel::scheme::{SchemeKernelOptions, SchemeKernelProvisioner};
 use crate::kernel::shared::{host_handler, HostRequestHandlers};
 use crate::tools::kernel_cell::{KernelExecuteOptions, KernelProvisioner};
@@ -24,6 +24,7 @@ impl CallPolicy for RefusesBashAndEcho {
         if refused {
             Err(CallRefused {
                 call: name.to_string(),
+                refused_for: RefusedFor::UntrustedTurn,
             })
         } else {
             Ok(())
@@ -111,6 +112,7 @@ impl CallPolicy for RefusesCellBudget {
                 name,
             } => Err(CallRefused {
                 call: name.to_string(),
+                refused_for: RefusedFor::UntrustedTurn,
             }),
             CallKind::HostRequest { .. } | CallKind::Native { .. } => Ok(()),
         }

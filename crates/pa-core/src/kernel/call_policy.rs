@@ -14,8 +14,10 @@
 //! check is in the native itself, so it holds whatever calls it (a macro
 //! body included).
 //!
-//! A refusal is the call's ordinary error: "refused for an untrusted turn:
-//! <call>". A kernel without a policy asks nothing and behaves as before.
+//! A refusal is the call's ordinary error, naming what refused it: "refused
+//! for an untrusted turn: <call>", or "refused for a read-only worker:
+//! <call>" in a session that runs as one. A kernel without a policy asks
+//! nothing and behaves as before.
 
 use std::sync::Arc;
 
@@ -99,11 +101,26 @@ impl NativeFamily {
 pub struct CallRefused {
     /// The refused call: a host request's kind or a native's name.
     pub call: String,
+    /// What the call was refused for: the refusal's text names it.
+    pub refused_for: RefusedFor,
+}
+
+/// What a refused call was refused for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefusedFor {
+    /// The task the session runs carries outside content.
+    UntrustedTurn,
+    /// The session is a read-only worker, whatever task it runs.
+    ReadOnlyWorker,
 }
 
 impl std::fmt::Display for CallRefused {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(formatter, "refused for an untrusted turn: {}", self.call)
+        let refused_for = match self.refused_for {
+            RefusedFor::UntrustedTurn => "an untrusted turn",
+            RefusedFor::ReadOnlyWorker => "a read-only worker",
+        };
+        write!(formatter, "refused for {refused_for}: {}", self.call)
     }
 }
 

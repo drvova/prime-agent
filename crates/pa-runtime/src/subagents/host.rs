@@ -24,7 +24,7 @@ use super::{
     child_is_unsettled, deliver_row, dispose_child, lock, now_ms, tool_use_count, wake, Child,
     ChildState, Delivery, Node, Subagents, SUBSCRIPTION_PREFIX,
 };
-use crate::session::{SessionSpec, SubagentSpec};
+use crate::session::{SessionSpec, SubagentReach, SubagentSpec};
 
 /// One session's children: each spawn opens a runtime session, and the
 /// roster, collect, delete and rename read and change them.
@@ -35,190 +35,12 @@ impl RlmSubagentHost for SessionSubagents {
         Some(Arc::clone(&self.0.delegation))
     }
 
-    /// Admits one child: the depth gate, name uniqueness, the child's
-    /// session (opened in the runtime and built by its builder, which
-    /// resolves the child's model), its `done` subscription, the task row
-    /// and the empty input that runs it. Returns at admission; the task
-    /// runs as the child's.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "the admission reads linearly, gate by gate, as the inline host's did"
-    )]
     fn spawn(&self, request: RlmSpawnRequest) -> RlmHostFuture<RlmSpawnHandle> {
-        let node = Arc::clone(&self.0);
-        Box::pin(async move {
-            let max_depth = node.delegation.max_depth();
-            if node.depth >= max_depth {
-                return Err(rlm_depth_limit_error(node.depth, max_depth));
-            }
-            let tree = node
-                .tree
-                .upgrade()
-                .ok_or_else(|| anyhow::anyhow!("the runtime is not running"))?;
-            let cwd = resolve_child_cwd(&node.cwd(), request.cwd.as_deref(), "rlm.spawn")?;
-            let child_id = format!("sub-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
-            let name = request.name.clone().unwrap_or_else(|| {
-                pa_core::kernel::rlm_runtime::create_default_rlm_subagent_session_name(
-                    &request.prompt,
-                    &child_id,
-                )
-            });
-            // Host requests run as detached tasks: same-parent spawns
-            // serialize on the node's spawn gate so the name check and the
-            // push are atomic.
-            let spawn_gate = node.spawn_gate.lock().await;
-            if node.is_disposed() {
-                anyhow::bail!("Cannot spawn from a disposed inline session");
-            }
-            for child in node.children.lock().await.iter() {
-                if child.node.session_name().as_deref() == Some(name.as_str()) {
-                    return Err(spawn_name_unavailable_error(&name, node.depth + 1));
-                }
-            }
-            let control = tree.control()?;
-            let session_id = uuid::Uuid::now_v7().to_string();
-            let spec = {
-                let adopted = lock(&node.adopted);
-                SessionSpec {
-                    id: Some(session_id.clone()),
-                    name: Some(name.clone()),
-                    cwd,
-                    env: node.env.clone(),
-                    subagent: Some(SubagentSpec {
-                        parent: node.session_id.clone(),
-                        parent_session_file: adopted.session_file.clone(),
-                        parent_model: adopted.model_selector.clone(),
-                        parent_thinking: adopted.thinking,
-                        child_id: child_id.clone(),
-                        depth: node.depth + 1,
-                        model: request.model.clone(),
-                        thinking: request.thinking.clone(),
-                        spawned_by_request_id: request.spawned_by_request_id.clone(),
-                    }),
-                    transcript: None,
-                    options: crate::SessionOptions::default(),
-                    ephemeral: false,
-                }
-            };
-            let child_node = Arc::new(Node::new(
-                &tree,
-                session_id.clone(),
-                &spec,
-                node.depth + 1,
-                DepthBound::Fixed(max_depth),
-                Some(Arc::downgrade(&node)),
-            ));
-            lock(&tree.nodes).insert(session_id.clone(), Arc::clone(&child_node));
-            let mut built = child_node.built.subscribe();
-            let waited = std::time::Instant::now();
-            let opened = control.open(spec);
-            // The child's engine builds on its own thread; its builder's
-            // error is the spawn's.
-            let outcome = match opened {
-                Ok(_) => match built.wait_for(Option::is_some).await {
-                    Ok(outcome) => outcome.clone().unwrap_or(Ok(())),
-                    Err(_) => Err("the subagent's session ended before it was built".to_string()),
-                },
-                Err(error) => Err(format!("{error:#}")),
-            };
-            let queued_ms = u64::try_from(waited.elapsed().as_millis()).unwrap_or(u64::MAX);
-            let child = Arc::new(Child {
-                rlm_child_id: child_id.clone(),
-                label: rlm_child_label(&request.prompt),
-                queued_ms,
-                node: Arc::clone(&child_node),
-                state: tokio::sync::Mutex::new(ChildState {
-                    status: "running",
-                    settled: false,
-                    answer_text: None,
-                    error: None,
-                    started_at_ms: now_ms(),
-                    replied_since_task: false,
-                    notice_withheld: request.settle_notice
-                        == pa_core::session_engine::rlm_host::SettleNotice::Withheld,
-                }),
-                published: std::sync::Mutex::new(None),
-                reopened: std::sync::atomic::AtomicBool::new(false),
-            });
-            // Teardown can run while the engine is being built. Checked
-            // while the roster is held so disposal either takes this child
-            // or admission rejects it; no child lands after the teardown.
-            let mut children = node.children.lock().await;
-            let admitted = outcome.and_then(|()| {
-                if node.is_disposed() {
-                    Err("Cannot spawn from a disposed inline session".to_string())
-                } else {
-                    Ok(())
-                }
-            });
-            // The runtime daemon records the edge before the child is given
-            // its task; one it cannot record is refused.
-            let recorded = match (&admitted, tree.daemon()) {
-                (Ok(()), Some(family)) => {
-                    let parent_file = lock(&node.adopted).session_file.clone();
-                    let (child_file, model) = {
-                        let adopted = lock(&child_node.adopted);
-                        (adopted.session_file.clone(), adopted.model_selector.clone())
-                    };
-                    match (parent_file, child_file) {
-                        (Some(parent_file), Some(child_file)) => family
-                            .spawned(SpawnRecord {
-                                child_id: child_id.clone(),
-                                parent_file,
-                                child_file,
-                                child_dir: child_node.session_dir(),
-                                depth: node.depth + 1,
-                                name: name.clone(),
-                                prompt: request.prompt.clone(),
-                                model: model.unwrap_or_default(),
-                                created_at: now_ms(),
-                            })
-                            .await
-                            .map_err(|error| format!("{error:#}")),
-                        (None, _) | (_, None) => Ok(()),
-                    }
-                }
-                (Ok(()), None) | (Err(_), _) => Ok(()),
-            };
-            if let Err(error) = admitted.and(recorded) {
-                drop(children);
-                dispose_child(&child).await;
-                anyhow::bail!(error);
-            }
-            children.push(Arc::clone(&child));
-            drop(children);
-            drop(spawn_gate);
-            child.publish_update().await;
-            tree.tree
-                .insert(session_id.clone(), node.session_id.clone());
-            subscribe_done(&tree, &session_id, &node.session_id)?;
-            // The task rides the parent's `agent_message` row (TS
-            // `spawnMessage`), delivered through the one steer path; the
-            // empty input runs it.
-            let kickoff_content = format!("[task from parent]\n\n{}", request.prompt);
-            let kickoff_row = create_agent_session_message_row(&AgentSessionMessageRowPayload {
-                id: &format!("spawn:{child_id}"),
-                prompt: &kickoff_content,
-                message: &request.prompt,
-                from: &node.endpoint(),
-                from_relationship: Some(AgentFamilyRelationship::Parent),
-                target: None,
-                timestamp: now_ms(),
-            });
-            deliver_row(&child_node, kickoff_row, Delivery::Steer)?;
-            wake(&child_node, node.trust.current(), /*priority*/ None)?;
-            let selector = lock(&child_node.adopted)
-                .model_selector
-                .clone()
-                .unwrap_or_default();
-            Ok(RlmSpawnHandle {
-                rlm_child_id: child_id,
-                name,
-                session_dir: child_node.session_dir(),
-                model: selector,
-                queued_ms,
-            })
-        })
+        Box::pin(spawn_child(
+            Arc::clone(&self.0),
+            request,
+            SubagentReach::Full,
+        ))
     }
 
     /// A sibling root, created by the runtime daemon's handlers; a headless
@@ -399,6 +221,194 @@ impl RlmSubagentHost for SessionSubagents {
             Ok(name)
         })
     }
+}
+
+/// Admits one child of `node` that reaches `reach`: the depth gate, name
+/// uniqueness, the child's session (opened in the runtime and built by its
+/// builder, which resolves the child's model), its `done` subscription, the
+/// task row and the empty input that runs it. Returns at admission; the task
+/// runs as the child's.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the admission reads linearly, gate by gate, as the inline host's did"
+)]
+pub(crate) async fn spawn_child(
+    node: Arc<Node>,
+    request: RlmSpawnRequest,
+    reach: SubagentReach,
+) -> anyhow::Result<RlmSpawnHandle> {
+    let max_depth = node.delegation.max_depth();
+    if node.depth >= max_depth {
+        return Err(rlm_depth_limit_error(node.depth, max_depth));
+    }
+    let tree = node
+        .tree
+        .upgrade()
+        .ok_or_else(|| anyhow::anyhow!("the runtime is not running"))?;
+    let cwd = resolve_child_cwd(&node.cwd(), request.cwd.as_deref(), "rlm.spawn")?;
+    let child_id = format!("sub-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+    let name = request.name.clone().unwrap_or_else(|| {
+        pa_core::kernel::rlm_runtime::create_default_rlm_subagent_session_name(
+            &request.prompt,
+            &child_id,
+        )
+    });
+    // Host requests run as detached tasks: same-parent spawns
+    // serialize on the node's spawn gate so the name check and the
+    // push are atomic.
+    let spawn_gate = node.spawn_gate.lock().await;
+    if node.is_disposed() {
+        anyhow::bail!("Cannot spawn from a disposed inline session");
+    }
+    for child in node.children.lock().await.iter() {
+        if child.node.session_name().as_deref() == Some(name.as_str()) {
+            return Err(spawn_name_unavailable_error(&name, node.depth + 1));
+        }
+    }
+    let control = tree.control()?;
+    let session_id = uuid::Uuid::now_v7().to_string();
+    let spec = {
+        let adopted = lock(&node.adopted);
+        SessionSpec {
+            id: Some(session_id.clone()),
+            name: Some(name.clone()),
+            cwd,
+            env: node.env.clone(),
+            subagent: Some(SubagentSpec {
+                parent: node.session_id.clone(),
+                parent_session_file: adopted.session_file.clone(),
+                parent_model: adopted.model_selector.clone(),
+                parent_thinking: adopted.thinking,
+                child_id: child_id.clone(),
+                depth: node.depth + 1,
+                model: request.model.clone(),
+                thinking: request.thinking.clone(),
+                spawned_by_request_id: request.spawned_by_request_id.clone(),
+                reach,
+            }),
+            transcript: None,
+            options: crate::SessionOptions::default(),
+            ephemeral: false,
+        }
+    };
+    let child_node = Arc::new(Node::new(
+        &tree,
+        session_id.clone(),
+        &spec,
+        node.depth + 1,
+        DepthBound::Fixed(max_depth),
+        Some(Arc::downgrade(&node)),
+    ));
+    lock(&tree.nodes).insert(session_id.clone(), Arc::clone(&child_node));
+    let mut built = child_node.built.subscribe();
+    let waited = std::time::Instant::now();
+    let opened = control.open(spec);
+    // The child's engine builds on its own thread; its builder's
+    // error is the spawn's.
+    let outcome = match opened {
+        Ok(_) => match built.wait_for(Option::is_some).await {
+            Ok(outcome) => outcome.clone().unwrap_or(Ok(())),
+            Err(_) => Err("the subagent's session ended before it was built".to_string()),
+        },
+        Err(error) => Err(format!("{error:#}")),
+    };
+    let queued_ms = u64::try_from(waited.elapsed().as_millis()).unwrap_or(u64::MAX);
+    let child = Arc::new(Child {
+        rlm_child_id: child_id.clone(),
+        label: rlm_child_label(&request.prompt),
+        queued_ms,
+        node: Arc::clone(&child_node),
+        state: tokio::sync::Mutex::new(ChildState {
+            status: "running",
+            settled: false,
+            answer_text: None,
+            error: None,
+            started_at_ms: now_ms(),
+            replied_since_task: false,
+            notice_withheld: request.settle_notice
+                == pa_core::session_engine::rlm_host::SettleNotice::Withheld,
+        }),
+        published: std::sync::Mutex::new(None),
+        reopened: std::sync::atomic::AtomicBool::new(false),
+    });
+    // Teardown can run while the engine is being built. Checked
+    // while the roster is held so disposal either takes this child
+    // or admission rejects it; no child lands after the teardown.
+    let mut children = node.children.lock().await;
+    let admitted = outcome.and_then(|()| {
+        if node.is_disposed() {
+            Err("Cannot spawn from a disposed inline session".to_string())
+        } else {
+            Ok(())
+        }
+    });
+    // The runtime daemon records the edge before the child is given
+    // its task; one it cannot record is refused.
+    let recorded = match (&admitted, tree.daemon()) {
+        (Ok(()), Some(family)) => {
+            let parent_file = lock(&node.adopted).session_file.clone();
+            let (child_file, model) = {
+                let adopted = lock(&child_node.adopted);
+                (adopted.session_file.clone(), adopted.model_selector.clone())
+            };
+            match (parent_file, child_file) {
+                (Some(parent_file), Some(child_file)) => family
+                    .spawned(SpawnRecord {
+                        child_id: child_id.clone(),
+                        parent_file,
+                        child_file,
+                        child_dir: child_node.session_dir(),
+                        depth: node.depth + 1,
+                        name: name.clone(),
+                        prompt: request.prompt.clone(),
+                        model: model.unwrap_or_default(),
+                        created_at: now_ms(),
+                    })
+                    .await
+                    .map_err(|error| format!("{error:#}")),
+                (None, _) | (_, None) => Ok(()),
+            }
+        }
+        (Ok(()), None) | (Err(_), _) => Ok(()),
+    };
+    if let Err(error) = admitted.and(recorded) {
+        drop(children);
+        dispose_child(&child).await;
+        anyhow::bail!(error);
+    }
+    children.push(Arc::clone(&child));
+    drop(children);
+    drop(spawn_gate);
+    child.publish_update().await;
+    tree.tree
+        .insert(session_id.clone(), node.session_id.clone());
+    subscribe_done(&tree, &session_id, &node.session_id)?;
+    // The task rides the parent's `agent_message` row (TS
+    // `spawnMessage`), delivered through the one steer path; the
+    // empty input runs it.
+    let kickoff_content = format!("[task from parent]\n\n{}", request.prompt);
+    let kickoff_row = create_agent_session_message_row(&AgentSessionMessageRowPayload {
+        id: &format!("spawn:{child_id}"),
+        prompt: &kickoff_content,
+        message: &request.prompt,
+        from: &node.endpoint(),
+        from_relationship: Some(AgentFamilyRelationship::Parent),
+        target: None,
+        timestamp: now_ms(),
+    });
+    deliver_row(&child_node, kickoff_row, Delivery::Steer)?;
+    wake(&child_node, node.trust.current(), /*priority*/ None)?;
+    let selector = lock(&child_node.adopted)
+        .model_selector
+        .clone()
+        .unwrap_or_default();
+    Ok(RlmSpawnHandle {
+        rlm_child_id: child_id,
+        name,
+        session_dir: child_node.session_dir(),
+        model: selector,
+        queued_ms,
+    })
 }
 
 impl Subagents {
@@ -590,6 +600,7 @@ impl Subagents {
                     model: None,
                     thinking: None,
                     spawned_by_request_id: None,
+                    reach: crate::SubagentReach::Full,
                 }),
                 transcript: Some(child_file),
                 options: crate::SessionOptions::default(),
