@@ -235,6 +235,40 @@ async fn the_first_failure_in_order_stops_the_items_after_it_and_is_raised() {
     );
 }
 
+/// A failure that withdraws every request in flight hands the freed slots
+/// to the items before it still waiting for one, so they run to their end.
+/// With one request in flight at a time: item 1's reply lets item 2's
+/// request out while item 0 waits for a slot for its second; item 1 then
+/// fails and withdraws item 2's, and item 0 must still send and finish.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failure_hands_the_slots_it_frees_to_the_items_before_it() {
+    let mut handlers = HostRequestHandlers::new();
+    handlers.register(
+        "gate.echo",
+        host_handler(
+            |payload: HostRequestPayload| async move { Ok(payload.data["index"].clone()) },
+        ),
+    );
+    let kernel = kernel(handlers, Some(1), None).await;
+    let result = run(
+        kernel.as_ref(),
+        r#"(define (echo i) (test-host-request "gate.echo" (list (cons 'index i))))
+           (par (lambda () (echo 0) (echo 0) (display "done") 0)
+                (lambda () (echo 1) (car 1))
+                (lambda () (echo 2) 2))"#,
+    )
+    .await;
+    assert_eq!(
+        answer(result),
+        (
+            ExecuteStatus::Error,
+            "done".to_string(),
+            None,
+            Some("Exception in car: 1 is not a pair".to_string())
+        )
+    );
+}
+
 /// `settle: #t` runs every item and returns each one's outcome.
 #[tokio::test(flavor = "multi_thread")]
 async fn settle_returns_each_items_outcome() {

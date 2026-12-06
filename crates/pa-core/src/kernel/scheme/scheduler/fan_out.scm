@@ -69,6 +69,15 @@
     (%fan-in-flight-set! fan (+ 1 (%fan-in-flight fan)))
     (%fan-parked-set! fan (cons (cons ticket (cons index continuation)) (%fan-parked fan)))))
 
+;; Hand each free slot to the first task waiting for one.
+(define (%fan-fill! fan)
+  (let ([waiting (%fan-waiting fan)])
+    (when (and (pair? waiting) (< (%fan-in-flight fan) (%fan-limit fan)))
+      (%fan-waiting-set! fan (cdr waiting))
+      (let ([next (car waiting)])
+        (%fan-send! fan (car next) (cadr next) (caddr next) (cdddr next)))
+      (%fan-fill! fan))))
+
 ;; The request `type` of the running task: it parks until the reply, which it returns.
 (define (%fan-request fan type payload)
   (call/cc
@@ -104,7 +113,9 @@
       (unless (null? stopped)
         (%fan-in-flight-set! fan (- (%fan-in-flight fan) (length stopped)))
         (%host-withdraw (map car stopped))))
-    (%fan-waiting-set! fan (filter (lambda (entry) (<= (car entry) index)) (%fan-waiting fan)))))
+    (%fan-waiting-set! fan (filter (lambda (entry) (<= (car entry) index)) (%fan-waiting fan)))
+    ;; The withdrawn requests' slots go to the tasks before it still waiting for one.
+    (%fan-fill! fan)))
 
 ;; The step that starts task `index`: `thunk` on the task's own ports, its value or the
 ;; condition it raised kept as its outcome.
@@ -137,12 +148,7 @@
                 [entry (assv (exact (cdr (assq 'ticket reply))) (%fan-parked fan))])
            (%fan-parked-set! fan (remq entry (%fan-parked fan)))
            (%fan-in-flight-set! fan (- (%fan-in-flight fan) 1))
-           ;; The freed slot goes to the first task waiting for one.
-           (let ([waiting (%fan-waiting fan)])
-             (when (pair? waiting)
-               (%fan-waiting-set! fan (cdr waiting))
-               (let ([next (car waiting)])
-                 (%fan-send! fan (car next) (cadr next) (caddr next) (cdddr next)))))
+           (%fan-fill! fan)
            (let ([continuation (cddr entry)])
              (%fan-ready! fan (cadr entry) (lambda () (continuation reply)))))
          (loop)]
