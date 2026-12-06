@@ -11,9 +11,9 @@
 //! A model that can stop making progress fails: `loom` reports the
 //! deadlock, or a thread that would have to run forever for the others.
 //!
-//! The spare-pool and ticket models are checked over every schedule with at
-//! most [`PREEMPTIONS`] preemptions, which keeps each to seconds; the others
-//! over every schedule.
+//! The spare-pool, ticket and parked-cell models are checked over every
+//! schedule with at most [`PREEMPTIONS`] preemptions, which keeps each to
+//! seconds; the others over every schedule.
 
 use loom::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use loom::sync::{Arc, Condvar, Mutex};
@@ -345,6 +345,154 @@ fn a_ticket_answered_or_stopped_resumes_its_cell_once() {
             }
             task.join().unwrap();
             outside.join().unwrap();
+        });
+    }
+}
+
+/// What a parked cell's wait off the engine shares with the host and the
+/// cell's stop (`cell::execute`'s park loop, `HostRequests::await_for` with
+/// `Waiting::OffEngine`, `Cells::stop_parked`).
+#[derive(Default)]
+struct ParkedWait {
+    answer: Option<u8>,
+    stopped: bool,
+}
+
+/// The session's turn (`Session::turn`), and the cell's stop as the parked
+/// cell's wait for the turn sees it (the `select!` on its signal).
+#[derive(Default)]
+struct Turn {
+    held: bool,
+    stopped: bool,
+}
+
+/// Take the turn, waiting while another cell holds it.
+fn take(turn: &(Mutex<Turn>, Condvar)) {
+    let mut state = turn.0.lock().unwrap();
+    while state.held {
+        state = turn.1.wait(state).unwrap();
+    }
+    state.held = true;
+}
+
+/// Let the turn go.
+fn give(turn: &(Mutex<Turn>, Condvar)) {
+    turn.0.lock().unwrap().held = false;
+    turn.1.notify_all();
+}
+
+/// A background cell parks on a host request: it marks itself off the
+/// engine and lets the session's turn go, while another cell takes the
+/// turn, the host answers (or never does) and the cell is stopped (or not)
+/// by a cell that runs `job-cancel`, holds the turn and waits for the end.
+/// The cell resumes with the reply only when the host answered and it was
+/// not stopped before it had the turn again; otherwise it ends without the
+/// turn and drops its continuation once it gets the turn. No two cells are
+/// on the engine at once, and one that holds the turn while the cell has
+/// not ended finds it parked (`parked` in `job-status`).
+#[test]
+fn a_parked_cell_is_resumed_once_or_dropped_when_stopped() {
+    for (host_answers, stops) in [(true, false), (true, true), (false, true)] {
+        let mut schedules = loom::model::Builder::new();
+        schedules.preemption_bound = Some(PREEMPTIONS);
+        schedules.check(move || {
+            let turn = Arc::new((Mutex::new(Turn::default()), Condvar::new()));
+            let wait = Arc::new((Mutex::new(ParkedWait::default()), Condvar::new()));
+            let off_engine = Arc::new(AtomicBool::new(false));
+            let ended = Arc::new((Mutex::new(false), Condvar::new()));
+            let on_engine = Arc::new(AtomicUsize::new(0));
+            // The cell's first stretch holds the turn until it parks.
+            take(&turn);
+            // Another cell: it takes the turn while the parked cell has not
+            // ended and finds it parked. With `stops` it runs `job-cancel`:
+            // it stops the parked cell and waits for its end holding the turn.
+            let neighbour = {
+                let (turn, wait, off_engine, ended, on_engine) = (
+                    Arc::clone(&turn),
+                    Arc::clone(&wait),
+                    Arc::clone(&off_engine),
+                    Arc::clone(&ended),
+                    Arc::clone(&on_engine),
+                );
+                thread::spawn(move || {
+                    take(&turn);
+                    assert_eq!(on_engine.fetch_add(1, Ordering::SeqCst), 0);
+                    assert!(*ended.0.lock().unwrap() || off_engine.load(Ordering::SeqCst));
+                    if stops {
+                        // `AbortSignal::cancel`: it ends the ticket's wait and
+                        // the parked cell's wait for the turn.
+                        wait.0.lock().unwrap().stopped = true;
+                        wait.1.notify_all();
+                        turn.0.lock().unwrap().stopped = true;
+                        turn.1.notify_all();
+                        let mut done = ended.0.lock().unwrap();
+                        while !*done {
+                            done = ended.1.wait(done).unwrap();
+                        }
+                    }
+                    on_engine.fetch_sub(1, Ordering::SeqCst);
+                    give(&turn);
+                })
+            };
+            let host = {
+                let wait = Arc::clone(&wait);
+                thread::spawn(move || {
+                    if host_answers {
+                        wait.0.lock().unwrap().answer = Some(7);
+                        wait.1.notify_all();
+                    }
+                })
+            };
+            // Parked: off the engine, then the turn goes.
+            off_engine.store(true, Ordering::SeqCst);
+            give(&turn);
+            let reply = {
+                let mut state = wait.0.lock().unwrap();
+                while state.answer.is_none() && !state.stopped {
+                    state = wait.1.wait(state).unwrap();
+                }
+                state.answer.filter(|_| !state.stopped)
+            };
+            // The turn again, unless a stop comes first.
+            let resumed = reply.filter(|_| {
+                let mut state = turn.0.lock().unwrap();
+                while state.held && !state.stopped {
+                    state = turn.1.wait(state).unwrap();
+                }
+                let taken = !state.stopped;
+                state.held |= taken;
+                taken
+            });
+            let end = || {
+                *ended.0.lock().unwrap() = true;
+                ended.1.notify_all();
+            };
+            if resumed.is_some() {
+                // The cell's next stretch.
+                off_engine.store(false, Ordering::SeqCst);
+                assert_eq!(on_engine.fetch_add(1, Ordering::SeqCst), 0);
+                end();
+                on_engine.fetch_sub(1, Ordering::SeqCst);
+                give(&turn);
+            } else {
+                // Stopped: the end first, then the continuation dropped on
+                // the engine once the turn is free.
+                end();
+                take(&turn);
+                assert_eq!(on_engine.fetch_add(1, Ordering::SeqCst), 0);
+                on_engine.fetch_sub(1, Ordering::SeqCst);
+                give(&turn);
+            }
+            neighbour.join().unwrap();
+            host.join().unwrap();
+            match (host_answers, stops) {
+                (true, false) => assert_eq!(resumed, Some(7)),
+                (false, true) => assert_eq!(resumed, None),
+                // Resumed with the answer or dropped, by whichever of the
+                // stop and the cell's taking the turn came first.
+                (true, true) => assert!(matches!(resumed, None | Some(7))),
+                (false, false) => unreachable!("a wait no one ends is not modelled"),
+            }
         });
     }
 }
