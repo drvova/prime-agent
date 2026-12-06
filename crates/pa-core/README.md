@@ -253,6 +253,16 @@ the whole process, not per thread).
 Non-goals: a hard time limit (Nodecode keeps none), stopping a cell from the host for time, and
 a user setting for the learner.
 
+Fan-outs (`kernel::scheme::scheduler`, `kernel::scheme::host_requests`): `par-map` and `par` run
+their tasks on the cell's thread under a cooperative scheduler in the kernel's Scheme plumbing. A
+task that sends a host request parks under its ticket and the next task runs, so the requests of
+several tasks are in flight together, at most the `kernelHostConcurrency` setting (default 8;
+`1` sends them one after another); results and what each task prints come back in task order,
+and the first task in order that fails withdraws the requests of those after it. Each fan-out is
+counted into `agent kernel concurrency`. Non-goals: running Scheme computation in parallel (one
+engine per session; the tasks overlap only their waits), and overlapping the kernel's own
+natives (`bash`, `fs-*`), which run on the cell's thread.
+
 Project card (`project_card`): a compact card (build/test/check commands from Cargo, npm, Python,
 and Go manifests, the Makefile, and CI `run:` steps; the largest top-level directories; the
 build/test commands this project's cells ran, counted) joins the system prompt's dynamic tail as

@@ -343,6 +343,7 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
     // yield window the user set (`0` disables; unset, it is learned).
     let cell_timeout_ms = settings.get_cell_timeout_ms();
     let cell_step_budget = settings.settings().kernel_cell_step_budget;
+    let host_concurrency = settings.settings().kernel_host_concurrency;
     let mask_secrets = settings.get_mask_secrets();
     // The prompt-cache policy (`cacheRetention`, `cacheWarming`).
     let (cache_retention, cache_warming) =
@@ -1127,6 +1128,14 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
                     1,
                 );
             }) as crate::kernel::shared::StepBudgetObserver
+        }),
+        host_concurrency,
+        // Each fan-out a cell ran (counts only: never code, a value, or a
+        // duration).
+        on_concurrency: config.telemetry.is_some().then(|| {
+            let counters = std::sync::Arc::clone(&session_counters);
+            std::sync::Arc::new(move |fact| counters.note_concurrency(fact))
+                as crate::kernel::shared::ConcurrencyObserver
         }),
         // The skills' Scheme source loads at kernel start and after each
         // reload; a skill that fails to load is named on the next turn.

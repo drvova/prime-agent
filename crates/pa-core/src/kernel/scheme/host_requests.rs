@@ -14,9 +14,14 @@
 //!   reply and returns it as JSON: `{"ticket": n, "value": ...}` or
 //!   `{"ticket": n, "error": "..."}`. The other tickets stay in flight.
 //!
-//! `%host-request` (`super::HOST_BRIDGE`) is a submit and an await of that
-//! one ticket, so a cell sees what it saw when the request ran on its own
-//! thread.
+//! - `(%host-withdraw tickets)` takes back tickets the cell will not await
+//!   (the tasks of a fan-out after the first that failed): each request is
+//!   stopped as a stopped cell stops it, and its reply is never read.
+//!
+//! `%host-request` (`super::scheduler`) is a submit and an await of that one
+//! ticket, so a cell sees what it saw when the request ran on its own
+//! thread; inside a fan-out (`par-map`, `par`) the scheduler parks the task
+//! that sent it and awaits the tickets of every parked task at once.
 //!
 //! A cell stopped while its tickets are in flight: each ticket's task watches
 //! the signal of the cell that submitted it and drops the handler's future
@@ -35,18 +40,21 @@ use std::task::{Context, Poll};
 use anyhow::anyhow;
 use pa_types::session_scope::{self, SessionScope};
 use serde_json::{json, Value};
+use tokio_util::sync::CancellationToken;
 
 use super::cell::{self, CellHandle};
 use super::engine::{self, Arity, Reply};
 use crate::kernel::call_policy::{Admission, CallKind};
 use crate::kernel::shared::{HostRequestHandlers, HostRequestPayload, END_TURN_REQUEST_TYPE};
-use crate::tools::tool_definition::AbortSignal;
 
 /// The primitive that starts a host request.
 pub(super) const SUBMIT: &str = "%host-submit";
 
 /// The primitive that waits for one of a cell's host requests.
 pub(super) const AWAIT_ANY: &str = "%host-await-any";
+
+/// The primitive that takes back host requests a cell will not await.
+pub(super) const WITHDRAW: &str = "%host-withdraw";
 
 /// How long a stopped cell waits for the host to take back the question it
 /// had open.
@@ -77,23 +85,44 @@ pub(super) fn define(
             Ok(Reply::Data(json!(ticket), engine::Shape::Tool))
         }),
     );
+    let awaiting = Arc::clone(&requests);
     engine.define_primitive(
         AWAIT_ANY,
         Arity::Exactly(1),
         Arc::new(move |arguments| {
-            let tickets = arguments
-                .data(0)?
-                .as_array()
-                .and_then(|tickets| {
-                    tickets
-                        .iter()
-                        .map(Value::as_u64)
-                        .collect::<Option<Vec<_>>>()
-                })
-                .ok_or_else(|| format!("{AWAIT_ANY}: the tickets must be a list of tickets"))?;
-            requests.await_any(&tickets).map(Reply::Text)
+            let tickets = tickets(AWAIT_ANY, arguments.data(0)?)?;
+            awaiting.await_any(&tickets).map(Reply::Text)
         }),
     );
+    engine.define_primitive(
+        WITHDRAW,
+        Arity::Exactly(1),
+        Arc::new(move |arguments| {
+            let tickets = tickets(WITHDRAW, arguments.data(0)?)?;
+            requests.withdraw(&tickets).map(|()| Reply::Void)
+        }),
+    );
+}
+
+/// The tickets a primitive was given, a list of exact integers (a whole
+/// number the JSON bridge carried as a float is one too).
+fn tickets(primitive: &str, given: &Value) -> Result<Vec<u64>, String> {
+    given
+        .as_array()
+        .and_then(|tickets| {
+            tickets
+                .iter()
+                .map(|ticket| {
+                    ticket.as_u64().or_else(|| {
+                        ticket
+                            .as_f64()
+                            .filter(|whole| whole.fract() == 0.0 && *whole >= 0.0)
+                            .map(|whole| whole as u64)
+                    })
+                })
+                .collect::<Option<Vec<_>>>()
+        })
+        .ok_or_else(|| format!("{primitive}: the tickets must be a list of tickets"))
 }
 
 /// One session kernel's host requests, by ticket.
@@ -124,11 +153,26 @@ enum Pending {
 }
 
 /// A request's task on the session's runtime, aborted when dropped.
-struct Task(tokio::task::JoinHandle<Value>);
+struct Task {
+    handle: tokio::task::JoinHandle<Value>,
+    /// Stops the request as its cell's stop does (`HostRequests::withdraw`).
+    withdrawn: CancellationToken,
+    /// Left to end on its own when dropped.
+    detached: bool,
+}
+
+impl Task {
+    /// Drop the task without aborting it.
+    fn detach(mut self) {
+        self.detached = true;
+    }
+}
 
 impl Drop for Task {
     fn drop(&mut self) {
-        self.0.abort();
+        if !self.detached {
+            self.handle.abort();
+        }
     }
 }
 
@@ -186,6 +230,10 @@ impl HostRequests {
                 // Here, on the cell's thread with the cell waiting: the call
                 // policy is asked as the handler is called.
                 let request = handler(HostRequestPayload { data });
+                // Stopped with its cell, or alone when it is withdrawn.
+                let withdrawn = running
+                    .as_ref()
+                    .map_or_else(CancellationToken::new, |cell| cell.signal().child_token());
                 let answer = answer(
                     request,
                     Withdrawal {
@@ -193,27 +241,39 @@ impl HostRequests {
                         held,
                         cancel: self.handlers.get("question.cancel").cloned(),
                     },
-                    running.as_ref().map(CellHandle::signal),
+                    withdrawn.clone(),
                     request_type.to_string(),
                 );
-                Pending::Running(Task(self.runtime.spawn(InScope {
-                    scope: session_scope::current(),
-                    future: Some(Box::pin(answer)),
-                })))
+                Pending::Running(Task {
+                    handle: self.runtime.spawn(InScope {
+                        scope: session_scope::current(),
+                        future: Some(Box::pin(answer)),
+                    }),
+                    withdrawn,
+                    detached: false,
+                })
             }
         };
         let ticket = self.next.fetch_add(1, Ordering::Relaxed);
-        self.in_flight
+        let mut in_flight = self
+            .in_flight
             .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(
-                ticket,
-                Ticket {
-                    request_type: request_type.to_string(),
-                    cell: running.as_ref().map(|cell| cell.id().to_string()),
-                    reply,
-                },
-            );
+            .unwrap_or_else(PoisonError::into_inner);
+        // A cell that left without awaiting its tickets (stopped in a
+        // fan-out) left them here, each ended with that cell's signal.
+        let cell = running.as_ref().map(CellHandle::id);
+        in_flight.retain(|_, entry| {
+            entry.cell.as_deref() == cell
+                || matches!(&entry.reply, Pending::Running(task) if !task.handle.is_finished())
+        });
+        in_flight.insert(
+            ticket,
+            Ticket {
+                request_type: request_type.to_string(),
+                cell: running.as_ref().map(|cell| cell.id().to_string()),
+                reply,
+            },
+        );
         ticket
     }
 
@@ -261,7 +321,7 @@ impl HostRequests {
         let running = taken
             .iter_mut()
             .filter_map(|(_, entry)| match &mut entry.reply {
-                Pending::Running(task) => Some(&mut task.0),
+                Pending::Running(task) => Some(&mut task.handle),
                 Pending::Answered(_) => None,
             });
         // Every task ends with its cell's signal: see the module docs.
@@ -282,6 +342,40 @@ impl HostRequests {
             }),
         };
         Ok(with_ticket(ticket, reply))
+    }
+
+    /// Take back `tickets`, the running cell's own: each request is stopped
+    /// as its cell's stop would stop it (an open question is withdrawn from
+    /// the user) and ends on its own; no reply of it is read.
+    fn withdraw(&self, tickets: &[u64]) -> Result<(), String> {
+        let cell = cell::current().map(|cell| cell.id().to_string());
+        let mut in_flight = self
+            .in_flight
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(ticket) = tickets.iter().find(|ticket| {
+            in_flight
+                .get(ticket)
+                .is_some_and(|entry| entry.cell != cell)
+        }) {
+            return Err(format!(
+                "{WITHDRAW}: ticket {ticket} belongs to another cell"
+            ));
+        }
+        for ticket in tickets {
+            if let Some(Ticket {
+                reply: Pending::Running(task),
+                ..
+            }) = in_flight.remove(ticket)
+            {
+                // Stopped, then left to end on its own rather than aborted:
+                // the task takes the request back from the host (an open
+                // question from the user) before it ends.
+                task.withdrawn.cancel();
+                task.detach();
+            }
+        }
+        Ok(())
     }
 
     /// Return `tickets` to the table, still in flight.
@@ -314,20 +408,18 @@ struct Withdrawal {
 }
 
 /// A request's task: the handler's answer as `{"value"}` or `{"error"}`, or,
-/// once the submitting cell is `stopped`, the handler's future dropped (which
-/// withdraws the request) and an error saying so.
+/// once it is `stopped` (its cell stopped, or the ticket withdrawn), the
+/// handler's future dropped (which withdraws the request) and an error saying
+/// so.
 async fn answer(
     request: crate::kernel::shared::HostHandlerFuture,
     withdrawal: Withdrawal,
-    stopped: Option<AbortSignal>,
+    stopped: CancellationToken,
     request_type: String,
 ) -> Value {
-    let answered = match &stopped {
-        Some(stopped) => tokio::select! {
-            answer = request => Some(answer),
-            () = stopped.cancelled() => None,
-        },
-        None => Some(request.await),
+    let answered = tokio::select! {
+        answer = request => Some(answer),
+        () = stopped.cancelled() => None,
     };
     if let Some(cell) = &withdrawal.held {
         cell.release();

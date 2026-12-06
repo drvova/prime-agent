@@ -25,7 +25,9 @@ fn drive(counters: &SessionCounters) {
     use crate::kernel::error_context::EnrichmentFact;
     use crate::kernel::git_guard_runs::GitGuardOutcome;
     use crate::kernel::hypotheses::HypothesesRun;
-    use crate::kernel::shared::{BackgroundCellFact, CellWaitFact, ReferenceLookupFact};
+    use crate::kernel::shared::{
+        BackgroundCellFact, CellWaitFact, ConcurrencyFact, ReferenceLookupFact,
+    };
     use crate::kernel::shell_runs::ShellRun;
     use crate::kernel::spill::host::CtxRead;
     use crate::kernel::spill::{PreviewFact, SpillFact};
@@ -275,6 +277,20 @@ fn drive(counters: &SessionCounters) {
         CellWaitFact::TimedOut,
     ] {
         counters.note_cell_wait(fact);
+    }
+    for fact in [
+        ConcurrencyFact::FanOut {
+            tasks: 3,
+            overlapped: 2,
+            failed: false,
+        },
+        ConcurrencyFact::FanOut {
+            tasks: 4,
+            overlapped: 0,
+            failed: true,
+        },
+    ] {
+        counters.note_concurrency(fact);
     }
     for fact in [
         EventRequestFact::SourceDefined {
@@ -806,6 +822,10 @@ const EXPECTED: &[(&str, &str)] = &[
     (
         "agent kernel call refusals",
         r#"{"call_refused_unknown_option_count":3,"call_refused_repeated_option_count":1,"call_refused_option_without_value_count":2,"call_refused_arity_count":4,"call_refused_tool_argument_count":2}"#,
+    ),
+    (
+        "agent kernel concurrency",
+        r#"{"fan_out_count":2,"fan_out_task_count":7,"fan_out_overlapped_count":2,"fan_out_failed_count":1}"#,
     ),
     (
         "agent kernel waits",

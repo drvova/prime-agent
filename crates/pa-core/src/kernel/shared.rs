@@ -85,6 +85,23 @@ pub enum CellWaitFact {
 /// Receives each [`CellWaitFact`] the kernel reports.
 pub type CellWaitObserver = Arc<dyn Fn(CellWaitFact) + Send + Sync>;
 
+/// One fact about the kernel's concurrent work, for adoption counts (never
+/// code, a value, or a duration).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConcurrencyFact {
+    /// A cell ran a fan-out (`par-map`, `par`) of `tasks` tasks, of whose
+    /// host requests `overlapped` were sent while another was in flight;
+    /// `failed` when a task's error stopped the tasks after it.
+    FanOut {
+        tasks: u64,
+        overlapped: u64,
+        failed: bool,
+    },
+}
+
+/// Receives each [`ConcurrencyFact`] the kernel reports.
+pub type ConcurrencyObserver = Arc<dyn Fn(ConcurrencyFact) + Send + Sync>;
+
 /// One read of the kernel API reference from a cell, for adoption counts
 /// (never a topic, a query, or what was printed).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

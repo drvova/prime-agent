@@ -22,20 +22,25 @@
 //! `a_session_on_a_spare_compiles_no_kernel_source` fails for it.
 
 use super::engine::Step;
-use super::{api_help, cell, deprecated, host_api, host_requests, jobs, mcp, native, rizin};
+use super::{
+    api_help, cell, deprecated, host_api, host_requests, jobs, mcp, native, rizin, scheduler,
+};
 
 /// The kernel's layout, in the order of the session's build.
 pub(super) fn steps() -> Vec<Step> {
     let mut steps = vec![
         Step::Primitive(host_requests::SUBMIT),
         Step::Primitive(host_requests::AWAIT_ANY),
+        Step::Primitive(host_requests::WITHDRAW),
+        Step::Primitive(scheduler::NOTE),
+        Step::Text(scheduler::CONCURRENCY),
         Step::Text("%session-cwd"),
         Step::Text("%session-id"),
         Step::Text("%session-artifact-dir"),
         Step::Own("%contract-refusal"),
         Step::Primitive("%raise"),
         Step::Source(super::LANGUAGE),
-        Step::Source(super::HOST_BRIDGE),
+        Step::Source(scheduler::SCHEME),
         Step::Primitive("%deprecation-notice"),
         Step::Source(deprecated::SCHEME),
         Step::Own("%cell-write"),

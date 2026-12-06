@@ -1114,6 +1114,7 @@ mod tests {
             (
                 0,
                 vec![
+                    "text %host-concurrency".to_string(),
                     "text %session-cwd".to_string(),
                     "text %session-id".to_string(),
                     "text %session-artifact-dir".to_string(),

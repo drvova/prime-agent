@@ -365,8 +365,11 @@ async fn every_kernel_function_refuses_an_option_it_does_not_declare() {
         .collect();
     assert_eq!(
         (not_refused, variadic),
-        // Any number of image paths and of values to print.
-        (Vec::new(), vec!["attach-image", "displayln", "to-string"])
+        // Any number of image paths, of values to print, and of tasks.
+        (
+            Vec::new(),
+            vec!["attach-image", "displayln", "par", "to-string"]
+        )
     );
 }
 
