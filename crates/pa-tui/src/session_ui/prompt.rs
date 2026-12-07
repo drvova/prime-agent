@@ -186,6 +186,13 @@ impl SessionUi {
             view,
         );
         self.track_image_paste(pasted.source, "attached", format);
+        // A timed question's note image goes to the host now, for its drafts to name.
+        if let Some(prompt) = view.question.as_mut() {
+            let replies = prompt.take_image_replies();
+            if !replies.is_empty() {
+                self.deliver_question_replies(prompt.question.id.clone(), replies);
+            }
+        }
         if !self.model_supports_images(view) {
             // The attachment is never silently omitted: the routed note or the refusal
             // names the fix; host-blocked images surface the block.

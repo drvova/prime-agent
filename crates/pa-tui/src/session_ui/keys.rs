@@ -51,44 +51,52 @@ impl SessionUi {
                 self.todo_question_counts.question_declines += 1;
             }
             pa_types::question::QuestionReply::Interrupted { .. }
-            | pa_types::question::QuestionReply::Draft { .. } => {}
+            | pa_types::question::QuestionReply::Draft { .. }
+            | pa_types::question::QuestionReply::AttachNoteImage { .. }
+            | pa_types::question::QuestionReply::ReleaseNoteImage { .. } => {}
         }
-        self.deliver_question_reply(prompt.question.id, reply);
+        self.deliver_question_replies(prompt.question.id, vec![reply]);
         self.dirty = true;
     }
 
     /// The open question's current values, after a key changed or kept them on a timed
-    /// question: the host restarts its countdown and submits them on a timeout. The panel stays
-    /// open; the reply rides a spawned request, off the key path.
-    pub(crate) fn send_question_draft(&mut self, view: &AgentView) {
-        let Some(prompt) = view.question.as_ref().filter(|prompt| prompt.times_out()) else {
+    /// question: the host restarts its countdown and submits them on a timeout. The note images
+    /// attached or dropped since go first, so the draft's handles name images the host holds.
+    /// The panel stays open; the replies ride a spawned request, off the key path.
+    pub(crate) fn send_question_draft(&mut self, view: &mut AgentView) {
+        let Some(prompt) = view.question.as_mut().filter(|prompt| prompt.times_out()) else {
             return;
         };
-        self.deliver_question_reply(prompt.question.id.clone(), prompt.draft());
+        let mut replies = prompt.take_image_replies();
+        replies.push(prompt.draft());
+        self.deliver_question_replies(prompt.question.id.clone(), replies);
     }
 
-    /// Send `reply` for the question `question_id` on a spawned `answer_question` request; a
-    /// failure becomes a note.
-    fn deliver_question_reply(
+    /// Send `replies` for the question `question_id`, in order, on spawned `answer_question`
+    /// requests; a failure becomes a note and ends the rest.
+    pub(super) fn deliver_question_replies(
         &self,
         question_id: String,
-        reply: pa_types::question::QuestionReply,
+        replies: Vec<pa_types::question::QuestionReply>,
     ) {
         let client = self.client.clone();
         let active_session_id = self.active_session_id.clone();
         let notes = self.notes.clone();
         tokio::spawn(async move {
-            if let Err(error) = client
-                .request_ok(DaemonCommand::AnswerQuestion {
-                    id: None,
-                    active_session_id,
-                    question_id,
-                    reply,
-                    rest: Map::default(),
-                })
-                .await
-            {
-                let _ = notes.send(format!("the answer was not delivered: {error:#}"));
+            for reply in replies {
+                if let Err(error) = client
+                    .request_ok(DaemonCommand::AnswerQuestion {
+                        id: None,
+                        active_session_id: active_session_id.clone(),
+                        question_id: question_id.clone(),
+                        reply,
+                        rest: Map::default(),
+                    })
+                    .await
+                {
+                    let _ = notes.send(format!("the answer was not delivered: {error:#}"));
+                    return;
+                }
             }
         });
     }

@@ -131,7 +131,9 @@ Platform contracts (`platform`): the cross-crate transport, process-identity, so
   client capability), and the TUI (the todo tray and the answer prompt). An open question is
   a form: its first question's fields at the top level (a one-question ask keeps its old
   shape), the rest in `more`, a `context`; a reply carries `FormValues` (every answer and the
-  notes on options, a note's `NoteImage`s with it). `MAX_ATTACHED_IMAGE_BYTES`,
+  notes on options, a note's `NoteImage`s with it, or in a draft their `image_handles`: a timed
+  form's surface sends each image once as it is attached, `attach_note_image {handle, image}`,
+  and `release_note_image {handle}` lets one go). `MAX_ATTACHED_IMAGE_BYTES`,
   `image_size_text` and `image_too_large` are the one size limit and refusal an image the user
   attaches meets, in the TUI's composer, in its note editor and at the host. Validation and the
   wait live in pa-core.
