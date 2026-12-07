@@ -459,6 +459,129 @@ async fn a_spawn_at_the_depth_bound_is_refused() {
     assert_eq!(refused, Err(format!("{:#}", rlm_depth_limit_error(1, 1))));
 }
 
+/// A local read-only worker's kernel reads files under its directory and
+/// nothing else: its write, its command, its web read and its spawn are each
+/// refused naming the worker, as a read outside its directory is, though the
+/// task it runs is its owner's.
+#[tokio::test]
+async fn a_read_only_workers_kernel_only_reads_under_its_directory() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let outside = dir.path().join("outside.txt");
+    std::fs::write(&outside, "the outside secret\n").unwrap();
+    let mut bed = bed(json!({
+        "responses": [],
+        "children": { "worker": [
+            eval_cell("(fs-write \"made.txt\" \"written\")"),
+            eval_cell("(bash \"echo ran > ran.txt\")"),
+            eval_cell("(web-read \"https://example.invalid/\")"),
+            eval_cell("(rlm-spawn \"go deeper\" name: \"deeper\")"),
+            eval_cell("(cdr (assq 'text (fs-read \"inside.txt\")))"),
+            eval_cell(&format!("(fs-read {:?})", outside.to_string_lossy())),
+            { "text": "read" },
+        ] },
+    }))
+    .await;
+    std::fs::write(bed.cwd.join("inside.txt"), "the inside text\n").unwrap();
+    super::host::spawn_child(
+        bed.node(&bed.parent),
+        RlmSpawnRequest {
+            prompt: "read the files".to_string(),
+            name: Some("worker".to_string()),
+            model: None,
+            thinking: None,
+            cwd: None,
+            spawned_by_request_id: None,
+            settle_notice: pa_core::session_engine::rlm_host::SettleNotice::Withheld,
+        },
+        crate::SubagentReach::ReadOnly(crate::WorkerReach::Local),
+    )
+    .await
+    .unwrap();
+    let worker = bed.kids().await["worker"].session_id.clone();
+    until_done_of(&mut bed.listener, &worker).await;
+    let answers: Vec<String> = entries(&bed.cwd, &worker)
+        .iter()
+        .filter(|entry| entry["message"]["role"] == "toolResult")
+        .map(|entry| entry["message"]["content"].to_string())
+        .collect();
+    let refused = |call: &str| format!("refused for a read-only worker: {call}");
+    assert_eq!(
+        (
+            answers.len(),
+            answers[0].contains(&refused("fs-write")),
+            answers[1].contains(&refused("bash")),
+            answers[2].contains(&refused("web.read")),
+            answers[3].contains(&refused("rlm.run")),
+            answers[4].contains("the inside text"),
+            answers[5].contains(&refused("fs.read")),
+            answers[5].contains("the outside secret"),
+            bed.cwd.join("made.txt").exists() || bed.cwd.join("ran.txt").exists(),
+        ),
+        (6, true, true, true, true, true, true, false, false),
+        "{answers:#?}"
+    );
+    bed.runtime.shutdown().await;
+}
+
+/// A web read-only worker reads the web on its domains and nothing of the
+/// session: its file read, its context page and its history read are each
+/// refused naming the worker, as a page off its domains is.
+#[tokio::test]
+async fn a_web_workers_kernel_reads_no_file_and_only_its_domains() {
+    let mut bed = bed(json!({
+        "responses": [],
+        "children": { "worker": [
+            eval_cell("(fs-read \"inside.txt\")"),
+            eval_cell("(output-read \"out:0123456789\")"),
+            eval_cell("(history-read)"),
+            eval_cell("(web-read \"https://elsewhere.invalid/\")"),
+            eval_cell("(web-read \"https://docs.example.invalid/\")"),
+            { "text": "read" },
+        ] },
+    }))
+    .await;
+    std::fs::write(bed.cwd.join("inside.txt"), "the inside text\n").unwrap();
+    super::host::spawn_child(
+        bed.node(&bed.parent),
+        RlmSpawnRequest {
+            prompt: "read the web".to_string(),
+            name: Some("worker".to_string()),
+            model: None,
+            thinking: None,
+            cwd: None,
+            spawned_by_request_id: None,
+            settle_notice: pa_core::session_engine::rlm_host::SettleNotice::Withheld,
+        },
+        crate::SubagentReach::ReadOnly(crate::WorkerReach::Web {
+            domains: vec!["example.invalid".to_string()],
+        }),
+    )
+    .await
+    .unwrap();
+    let worker = bed.kids().await["worker"].session_id.clone();
+    until_done_of(&mut bed.listener, &worker).await;
+    let answers: Vec<String> = entries(&bed.cwd, &worker)
+        .iter()
+        .filter(|entry| entry["message"]["role"] == "toolResult")
+        .map(|entry| entry["message"]["content"].to_string())
+        .collect();
+    let refused = |call: &str| format!("refused for a read-only worker: {call}");
+    assert_eq!(
+        (
+            answers.len(),
+            answers[0].contains(&refused("fs-read")),
+            answers[0].contains("the inside text"),
+            answers[1].contains("refused for a read-only worker: ctx."),
+            answers[2].contains("refused for a read-only worker"),
+            answers[3].contains(&refused("web.read")),
+            answers[4].contains("refused for"),
+        ),
+        (5, true, false, true, true, true, false),
+        "{answers:#?}"
+    );
+    bed.runtime.shutdown().await;
+}
+
 /// A collect in the parent's cell returns the child's answer once the
 /// child settles.
 #[tokio::test]

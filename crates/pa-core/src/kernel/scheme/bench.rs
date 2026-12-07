@@ -16,7 +16,7 @@ use anyhow::{bail, Context as _};
 use serde::Serialize;
 
 use super::{SchemeKernelOptions, SchemeKernelProvisioner};
-use crate::kernel::call_policy::{CallKind, CallPolicy, CallRefused};
+use crate::kernel::call_policy::{CallKind, CallPolicy, CallRefused, RefusedFor};
 use crate::kernel::shared::HostRequestHandlers;
 use crate::tools::kernel_cell::{
     ExecuteStatus, KernelExecuteOptions, KernelExecutor, KernelProvisioner,
@@ -138,6 +138,7 @@ impl CallPolicy for RefuseEverything {
         };
         Err(CallRefused {
             call: call.to_string(),
+            refused_for: RefusedFor::UntrustedTurn,
         })
     }
 }

@@ -199,8 +199,14 @@ SQLite implementations over `pa-log`.
   harness store, rizin, MCP, every `web.*` request (a URL could carry out what the
   turn read), spawning, messaging, scheduling,
   settings, observing other sessions, questions) and any request the table does not list is
-  refused: "refused for an untrusted turn: <call>". The table's guard fails while pa-core
-  registers a request it does not list (the scan is pa-core's `tests/common/host_requests.rs`).
+  refused: "refused for an untrusted turn: <call>". A read-only worker (a subagent spawned with
+  `SubagentReach::ReadOnly`, `TrustGate::read_only_worker`) has one of two reaches whatever the
+  trust of the task it runs, never both: `WorkerReach::Local` is admitted that same set and
+  nothing more; `WorkerReach::Web` only the `web.*` reads (`CallClass::Web`: `web.search`,
+  `web.read`, `web.crawl`) of an `http(s)` URL on its `domains` and the kernel's reports, no file,
+  context or history read. Every other call is refused: "refused for a read-only worker: <call>".
+  The table's guard fails while pa-core registers a request it does not list (the scan is
+  pa-core's `tests/common/host_requests.rs`), and another pins each reach's admit set.
 - **Kernel events** (`events.rs`, `BusEvents`): every session's `event.*` host requests
   (pa-core's `EventBusController`, registered through `register_event_bus_host_handlers` into
   the handlers the builder gets) reach one bus per runtime, under pa-core's rules
@@ -869,7 +875,8 @@ limit, or how many events an `Intake` or the sessions' outbox buffers.
   `rlm_heartbeat.*` to, `None` elsewhere, and `interaction`, a runtime-daemon session's
   todo/question hub, `None` elsewhere),
   `SessionSpec` (`transcript`: the file a daemon session opens; `ephemeral`: a session kept in
-  memory only), `SubagentSpec`,
+  memory only), `SubagentSpec` (`reach`: `SubagentReach`, `ReadOnly(WorkerReach)` for a read-only worker,
+  `Local` or `Web { domains }`),
   `BuiltSession` (`queue_modes`: `QueueModes`), `DriverEvents`, `SettleAfter`, `Settled`, `Finished`;
   `TaskQueue::session_idle`.
 - `acp::daemon::{run_daemon_attached_acp_mode, DaemonAcpOptions}` (pa-cli dispatches

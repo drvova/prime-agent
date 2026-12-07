@@ -1,5 +1,5 @@
 //! The trust gate: what a session's kernel may do while it runs an untrusted
-//! task.
+//! task, and what a read-only worker may ever do.
 //!
 //! A task carries the trust of the event that queued it (`Trust::Untrusted`
 //! for anything carrying outside content, and everything such an event
@@ -13,15 +13,27 @@
 //! working directory or touching the session's own context and todo list, and for the kernel's reports about its own work; every
 //! other call, and any request the table does not list, is refused with
 //! "refused for an untrusted turn: <call>".
+//!
+//! A read-only worker (a subagent spawned with
+//! [`crate::SubagentReach::ReadOnly`]) has one of two reaches, whatever the
+//! trust of the task it runs (an owner's timer fire as much as a webhook's
+//! delivery), and never both, so it never holds private data together with
+//! a way out: a [`WorkerReach::Local`] worker is admitted the untrusted set
+//! and nothing more; a [`WorkerReach::Web`] worker only `web.search`,
+//! `web.read` and `web.crawl` of an `http` or `https` URL on one of its
+//! domains (any, when it names none), and the kernel's reports, and no file,
+//! context or history read. Every other call is refused with "refused for a
+//! read-only worker: <call>".
 
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use pa_core::kernel::{CallKind, CallPolicy, CallRefused};
+use pa_core::kernel::{CallKind, CallPolicy, CallRefused, RefusedFor};
 use pa_types::event_log::{Cause, Trust};
 use serde_json::Value;
 
 use crate::lock;
+use crate::session::WorkerReach;
 
 mod classes;
 #[cfg(test)]
@@ -76,6 +88,9 @@ enum GateTrust {
     Task(TaskTrust),
     /// Always untrusted, whatever runs: for work no task's trust covers.
     Untrusted,
+    /// A read-only worker's, whatever runs: its reach's set, refused as the
+    /// worker's.
+    ReadOnlyWorker(WorkerReach),
 }
 
 impl TrustGate {
@@ -94,6 +109,16 @@ impl TrustGate {
     pub(crate) fn untrusted(cwd: &Path) -> Self {
         TrustGate {
             trust: GateTrust::Untrusted,
+            dir: WorkingDir::new(cwd),
+        }
+    }
+
+    /// The gate of a read-only worker of `reach` working in `cwd`: whatever
+    /// task it runs, it is admitted only its reach's set, and a refusal names
+    /// the worker.
+    pub(crate) fn read_only_worker(cwd: &Path, reach: WorkerReach) -> Self {
+        TrustGate {
+            trust: GateTrust::ReadOnlyWorker(reach),
             dir: WorkingDir::new(cwd),
         }
     }
@@ -150,22 +175,37 @@ fn normalized(path: &Path) -> PathBuf {
 
 impl CallPolicy for TrustGate {
     fn admit(&self, call: CallKind<'_>) -> Result<(), CallRefused> {
-        let trust = match &self.trust {
-            GateTrust::Task(task) => task.current(),
-            GateTrust::Untrusted => Trust::Untrusted,
+        // A web worker's domains; `None` for every gate that reads no web.
+        let (refused_for, web) = match &self.trust {
+            GateTrust::Task(task) => match task.current() {
+                Trust::Owner => return Ok(()),
+                Trust::Untrusted => (RefusedFor::UntrustedTurn, None),
+            },
+            GateTrust::Untrusted => (RefusedFor::UntrustedTurn, None),
+            GateTrust::ReadOnlyWorker(WorkerReach::Local) => (RefusedFor::ReadOnlyWorker, None),
+            GateTrust::ReadOnlyWorker(WorkerReach::Web { domains }) => {
+                (RefusedFor::ReadOnlyWorker, Some(domains.as_slice()))
+            }
         };
-        match trust {
-            Trust::Owner => return Ok(()),
-            Trust::Untrusted => {}
-        }
         let (name, admitted) = match call {
             CallKind::HostRequest { kind, payload } => {
                 let class = HOST_REQUESTS
                     .iter()
                     .find(|(listed, _)| *listed == kind)
                     .map_or(CallClass::Privileged, |(_, class)| *class);
-                let admitted = match class {
-                    CallClass::WorkspaceRead => {
+                let admitted = match (class, web) {
+                    // A web worker reads the web, and nothing of the session.
+                    (CallClass::Web, Some(domains)) => payload
+                        .get("url")
+                        .and_then(Value::as_str)
+                        .is_none_or(|url| web_host_admitted(url, domains)),
+                    (CallClass::KernelReport, _) | (CallClass::OwnSession, None) => true,
+                    (
+                        CallClass::WorkspaceRead | CallClass::OwnSession | CallClass::Privileged,
+                        Some(_),
+                    )
+                    | (CallClass::Web | CallClass::Privileged, None) => false,
+                    (CallClass::WorkspaceRead, None) => {
                         // A path resolves against the session's directory,
                         // never the payload's own `cwd`, which must be
                         // under it too; one that exists is followed through
@@ -184,19 +224,22 @@ impl CallPolicy for TrustGate {
                             && named("cwd").is_none_or(under_cwd)
                             && pattern_stays
                     }
-                    CallClass::OwnSession | CallClass::KernelReport => true,
-                    CallClass::Privileged => false,
                 };
                 (kind, admitted)
             }
             CallKind::Native { family, name } => {
-                let admitted = match native_class(family) {
+                let admitted = match (native_class(family), web) {
                     // The file reader's own `fs.*` request is checked with
-                    // its paths.
-                    CallClass::WorkspaceRead | CallClass::OwnSession | CallClass::KernelReport => {
-                        true
-                    }
-                    CallClass::Privileged => false,
+                    // its paths; a web worker reads no file.
+                    (
+                        CallClass::WorkspaceRead | CallClass::OwnSession | CallClass::KernelReport,
+                        None,
+                    ) => true,
+                    (
+                        CallClass::WorkspaceRead | CallClass::OwnSession | CallClass::KernelReport,
+                        Some(_),
+                    )
+                    | (CallClass::Web | CallClass::Privileged, _) => false,
                 };
                 (name, admitted)
             }
@@ -206,7 +249,34 @@ impl CallPolicy for TrustGate {
         } else {
             Err(CallRefused {
                 call: name.to_string(),
+                refused_for,
             })
         }
     }
+}
+
+/// Whether a web worker limited to `domains` (none: any) may read `url`: an
+/// `http` or `https` URL whose host is one of them or under one.
+fn web_host_admitted(url: &str, domains: &[String]) -> bool {
+    let Some((scheme, rest)) = url.trim().split_once("://") else {
+        return false;
+    };
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+        return false;
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host_port = authority.rsplit('@').next().unwrap_or_default();
+    let host = if let Some(bracketed) = host_port.strip_prefix('[') {
+        bracketed.split(']').next().unwrap_or_default()
+    } else {
+        host_port.split(':').next().unwrap_or_default()
+    }
+    .trim_end_matches('.')
+    .to_ascii_lowercase();
+    !host.is_empty()
+        && (domains.is_empty()
+            || domains.iter().any(|domain| {
+                let domain = domain.trim().trim_matches('.').to_ascii_lowercase();
+                host == domain || host.ends_with(&format!(".{domain}"))
+            }))
 }

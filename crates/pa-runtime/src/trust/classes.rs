@@ -1,31 +1,40 @@
 //! What each call a cell can make reaches, for the trust gate: every host
 //! request pa-core registers and every family of side-effecting natives,
-//! each with exactly one class. The gate admits an untrusted turn's call by
-//! its class alone; a request not listed here (one an embedder registers,
-//! or one pa-core gained since) is [`CallClass::Privileged`]. The guard in
-//! `tests.rs` fails while pa-core registers a request this table does not
-//! list, or the table lists one it no longer registers.
+//! each with exactly one class. The gate admits an untrusted turn's call,
+//! and a read-only worker's, by its class alone; a request not listed here
+//! (one an embedder registers, or one pa-core gained since) is
+//! [`CallClass::Privileged`]. The guards in `tests.rs` fail while pa-core
+//! registers a request this table does not list, or the table lists one it
+//! no longer registers, and pin what each reach of a read-only worker is
+//! admitted.
 
 use pa_core::kernel::NativeFamily;
 
 /// What a call reaches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CallClass {
-    /// Reads files: admitted for an untrusted turn when every path its
-    /// payload names resolves under the session's working directory.
+    /// Reads files: admitted for an untrusted turn and a read-only worker
+    /// when every path its payload names resolves under the session's
+    /// working directory.
     WorkspaceRead,
     /// The session's own paged-out context, its todo list, and the end of
     /// its own turn.
     OwnSession,
+    /// Reads the web: a search, a page, a crawl. Refused for an untrusted
+    /// turn and a local read-only worker (a URL could carry out what they
+    /// read); admitted for a web read-only worker, which reads nothing
+    /// else, when its URL is `http` or `https` on one of its domains.
+    Web,
     /// A report the kernel sends about its own work: a count, a finished or
     /// quiet command's notice, a cell's completion. Admitted, so the work an
     /// owner's turn started still reports while an untrusted turn runs; what
     /// a cell could forge with one reaches only its own session.
     KernelReport,
     /// Acts for the user, or reaches past the session: runs commands, writes
-    /// files, reaches the web (a URL can carry what the turn read out),
+    /// files, drives or captures the web,
     /// spawns or messages agents, schedules, configures, observes other
-    /// sessions, asks the user. Refused for an untrusted turn.
+    /// sessions, asks the user. Refused for an untrusted turn and a
+    /// read-only worker.
     Privileged,
 }
 
@@ -134,10 +143,10 @@ pub(crate) const HOST_REQUESTS: &[(&str, CallClass)] = &[
     ("usage.session", CallClass::Privileged),
     ("web.automate", CallClass::Privileged),
     ("web.capture", CallClass::Privileged),
-    ("web.crawl", CallClass::Privileged),
+    ("web.crawl", CallClass::Web),
     ("web.extract", CallClass::Privileged),
-    ("web.read", CallClass::Privileged),
-    ("web.search", CallClass::Privileged),
+    ("web.read", CallClass::Web),
+    ("web.search", CallClass::Web),
     ("worktree.record", CallClass::Privileged),
 ];
 
