@@ -14,7 +14,35 @@ pub struct ProfileChoices {
     pub accounts: std::collections::BTreeMap<String, String>,
 }
 
+/// The tray values the last attach confirmed, kept beside the settings so the next launch's
+/// first frame draws them before the daemon answers (dimmed until its attach confirms them):
+/// the model, its thinking level and service tier, and the context pill's reading.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrepaintChrome {
+    pub model_id: Option<String>,
+    pub model_provider: Option<String>,
+    pub thinking_suffix: Option<String>,
+    pub service_tier: Option<String>,
+    pub context_tokens: Option<u64>,
+    pub context_window: Option<u64>,
+}
+
+/// The client-process settings seam. Getters return the stored value (or the documented default
+/// when the store has none); setters persist the global scope and report a refused save as the
+/// error. Implementations answer getters from local state: the interactive surface reads some of
+/// them before its first frame.
 pub trait ClientSettings: Send + Sync {
+    /// The tray values the last attach recorded ([`Self::record_prepaint_chrome`]), read for the
+    /// first frame: `None` when nothing was recorded or the record is unreadable. Answers from
+    /// memory; the first frame never waits on it.
+    fn prepaint_chrome(&self) -> Option<PrepaintChrome> {
+        None
+    }
+    /// Record the tray values an attach confirmed for the next launch's first frame. Called off
+    /// the paint path; a failed write is dropped (the next launch draws the plain chrome).
+    fn record_prepaint_chrome(&self, _chrome: &PrepaintChrome) {}
+
     /// The stored profiles' names, sorted.
     fn profiles(&self) -> Vec<String> {
         Vec::new()

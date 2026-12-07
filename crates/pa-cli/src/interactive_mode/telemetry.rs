@@ -323,6 +323,24 @@ impl pa_tui::interactive::InteractionTelemetry for CliInteractionTelemetry {
         })
     }
 
+    fn first_frames_before_attach(
+        &self,
+        frames: u64,
+        prepainted: bool,
+    ) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        // Standalone for the same reason; the open path spawned this and never awaits it.
+        Box::pin(async move {
+            let Some(client) = self.client() else {
+                return;
+            };
+            let mut properties = pa_telemetry::base_properties("interactive");
+            properties.set("frames", serde_json::Value::from(frames));
+            properties.set("prepainted", serde_json::Value::from(prepainted));
+            client.track("tui first frames", properties);
+            let _ = client.shutdown().await;
+        })
+    }
+
     fn keybinding_takeovers(
         &self,
         takeovers: u64,

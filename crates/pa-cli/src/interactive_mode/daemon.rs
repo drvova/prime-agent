@@ -19,6 +19,81 @@ const DAEMON_STARTUP_TIMEOUT_MS: u64 = 30_000;
 /// the timeout error are unchanged.
 const DAEMON_PROBE_INTERVAL_MS: u64 = 1;
 
+/// The launch's one-shot startup telemetry: tracked, and its flush handed off, once the daemon
+/// started behind the first frame answers.
+pub(super) struct StartupTelemetry {
+    pub(super) client: pa_telemetry::TelemetryClient,
+    pub(super) startup_kind: &'static str,
+    pub(super) startup_started: Instant,
+}
+
+/// A daemon start handed off behind the first frame ([`start_daemon_behind_first_frame`]).
+pub(super) struct DaemonStart {
+    /// The runtime daemon's socket (`daemon2.sock`), declared wire2.
+    pub(super) socket: std::path::PathBuf,
+    /// The startup telemetry's flush, once the start tracked it: the quick-exit join's handle.
+    pub(super) startup_flush: tokio::sync::oneshot::Receiver<tokio::task::JoinHandle<()>>,
+}
+
+/// Start the runtime daemon beside `daemon_socket` behind the first frame and return at once:
+/// [`ensure_runtime_daemon_running`] runs on its own task, and the UI's connects to the runtime
+/// daemon's socket wait for it ([`pa_tui::daemon_client::start_behind_first_frame`]), so the
+/// paint never does. `telemetry`'s `session_attach` stage, `startup` event and `ui_ready` stage
+/// are tracked once the daemon answers, and their flush handed off as before.
+pub(super) fn start_daemon_behind_first_frame(
+    daemon_socket: &Path,
+    spawn_cwd: &Path,
+    telemetry: Option<StartupTelemetry>,
+) -> DaemonStart {
+    let socket = pa_runtime::daemon::socket_path(daemon_socket);
+    pa_tui::daemon_client::use_transport(&socket, pa_tui::daemon_client::Transport::Wire2);
+    let (flush_tx, startup_flush) = tokio::sync::oneshot::channel();
+    let (daemon_socket, spawn_cwd) = (daemon_socket.to_path_buf(), spawn_cwd.to_path_buf());
+    let attach_started = Instant::now();
+    pa_tui::daemon_client::start_behind_first_frame(&socket, async move {
+        let started = ensure_runtime_daemon_running(&daemon_socket, &spawn_cwd).await;
+        if let (Ok(_), Some(telemetry)) = (&started, telemetry) {
+            let StartupTelemetry {
+                client,
+                startup_kind,
+                startup_started,
+            } = telemetry;
+            pa_telemetry::AgentStartupStage {
+                stage: "session_attach",
+                outcome: "completed",
+                duration_ms: Some(attach_started.elapsed().as_millis() as u64),
+                startup_kind: Some(startup_kind),
+                timing_scope: Some("system_work"),
+            }
+            .track(&client);
+            // `startup` (schema v1): process entry to a ready interactive session environment
+            // (daemon listening), through the one-shot client; the session's own telemetry
+            // rides the daemon worker.
+            let daemon_ready_ms = startup_started.elapsed().as_millis() as u64;
+            let mut properties = pa_telemetry::base_properties("interactive");
+            properties.set("duration_ms", serde_json::Value::from(daemon_ready_ms));
+            let mut phase_timings = pa_telemetry::Properties::new();
+            phase_timings.set("daemon_ready", serde_json::Value::from(daemon_ready_ms));
+            properties.set_map("phase_timings", &phase_timings);
+            client.track("startup", properties);
+            pa_telemetry::AgentStartupStage {
+                stage: "ui_ready",
+                outcome: "completed",
+                duration_ms: Some(daemon_ready_ms),
+                startup_kind: Some(startup_kind),
+                timing_scope: Some("system_work"),
+            }
+            .track(&client);
+            let _ = flush_tx.send(super::flush_startup_telemetry(client));
+        }
+        started.map(drop).map_err(|error| format!("{error:#}"))
+    });
+    DaemonStart {
+        socket,
+        startup_flush,
+    }
+}
+
 /// Ensure the runtime daemon is listening beside `daemon_socket` (its
 /// `daemon2.sock`), spawning this executable in `--mode daemon` on
 /// `daemon_socket` when it is not. Answers the runtime daemon's socket. An

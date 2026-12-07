@@ -19,6 +19,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
 
 mod errors;
+mod start;
 #[cfg(all(test, unix))]
 mod tests;
 mod wire2;
@@ -30,6 +31,7 @@ pub use errors::{
     is_daemon_rejection, is_daemon_timeout, is_daemon_unreachable, is_kernel_not_running,
     is_update_restarting_rejection, rejected_provider_unauthenticated, RequestRejected,
 };
+pub use start::start_behind_first_frame;
 
 pub const DEFAULT_REQUEST_TIMEOUT_MS: u64 = 30_000;
 /// Requests whose completion is bounded by the turn itself
@@ -400,6 +402,8 @@ impl DaemonClient {
     pub async fn connect(
         socket_path: &Path,
     ) -> Result<(Self, mpsc::UnboundedReceiver<DaemonClientEvent>)> {
+        // A daemon still starting behind the first frame is waited for here, by the attach.
+        start::started(socket_path).await?;
         match transport_for(socket_path) {
             Transport::OldWire => Self::connect_old_wire(socket_path).await,
             // Boxed: every future that awaits a connect would otherwise carry the handshake's.
@@ -607,6 +611,8 @@ impl DaemonClient {
     pub async fn connect_with_retry(
         socket_path: &Path,
     ) -> Result<(Self, mpsc::UnboundedReceiver<DaemonClientEvent>)> {
+        // A daemon start that failed is the answer: retrying its connect would only delay it.
+        start::started(socket_path).await?;
         let mut delay = CONNECT_RETRY_BACKOFF_MS;
         for attempt in 1..=CONNECT_ATTEMPTS {
             match DaemonClient::connect(socket_path).await {

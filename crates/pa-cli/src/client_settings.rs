@@ -7,16 +7,30 @@ use std::sync::Arc;
 
 use pa_tui::client_settings::ClientSettings;
 
+/// The file under the agent dir that keeps the last attach's tray values for the next launch's
+/// first frame (`ClientSettings::prepaint_chrome`).
+const PREPAINT_FILE: &str = "tui-prepaint.json";
+
 /// The seam handle the interactive run carries.
 #[derive(Clone)]
 pub struct CliClientSettings {
     cwd: PathBuf,
     agent_dir: PathBuf,
+    /// The prepaint record as the run's configuration load read it: the first frame reads this
+    /// copy, never the file. A missing or unreadable record is `None`.
+    prepaint: Option<pa_tui::client_settings::PrepaintChrome>,
 }
 
 impl CliClientSettings {
     pub fn new(cwd: PathBuf, agent_dir: PathBuf) -> Arc<Self> {
-        Arc::new(Self { cwd, agent_dir })
+        let prepaint = std::fs::read(agent_dir.join(PREPAINT_FILE))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+        Arc::new(Self {
+            cwd,
+            agent_dir,
+            prepaint,
+        })
     }
 
     fn manager(&self) -> pa_core::settings::SettingsManager {
@@ -70,6 +84,27 @@ macro_rules! str_setting {
 }
 
 impl ClientSettings for CliClientSettings {
+    fn prepaint_chrome(&self) -> Option<pa_tui::client_settings::PrepaintChrome> {
+        self.prepaint.clone()
+    }
+
+    fn record_prepaint_chrome(&self, chrome: &pa_tui::client_settings::PrepaintChrome) {
+        if self.prepaint.as_ref() == Some(chrome) {
+            return;
+        }
+        // Written beside and renamed over, so a reader never sees half a record; a cache, so no
+        // sync: a lost write draws the plain tray once.
+        let path = self.agent_dir.join(PREPAINT_FILE);
+        let partial = path.with_extension(format!("json.{}", std::process::id()));
+        let written = serde_json::to_vec(chrome)
+            .map_err(std::io::Error::other)
+            .and_then(|bytes| std::fs::write(&partial, bytes))
+            .and_then(|()| std::fs::rename(&partial, &path));
+        if written.is_err() {
+            let _ = std::fs::remove_file(&partial);
+        }
+    }
+
     fn profiles(&self) -> Vec<String> {
         pa_core::settings::list_profiles(&self.agent_dir)
     }
@@ -505,6 +540,30 @@ mod tests {
             std::fs::read_to_string(agent_dir.join("settings.json")).expect("settings file");
         let value: serde_json::Value = serde_json::from_str(&content).expect("parse");
         assert_eq!(value["webSearchProvider"], "eco");
+    }
+
+    /// The tray values an attach records are the next launch's prepaint, and a record the next
+    /// launch cannot read draws the plain tray (`None`) instead of failing it.
+    #[test]
+    fn the_prepaint_record_reaches_the_next_launch_and_a_corrupt_one_reads_as_none() {
+        let dir = tempfile::TempDir::new().expect("temp dir");
+        let agent_dir = dir.path().join("agent");
+        std::fs::create_dir_all(&agent_dir).expect("agent dir");
+        let chrome = pa_tui::client_settings::PrepaintChrome {
+            model_id: Some("claude-fable-5".to_string()),
+            model_provider: Some("anthropic".to_string()),
+            thinking_suffix: Some("high".to_string()),
+            service_tier: None,
+            context_tokens: Some(1_200),
+            context_window: Some(200_000),
+        };
+        CliClientSettings::new(dir.path().to_path_buf(), agent_dir.clone())
+            .record_prepaint_chrome(&chrome);
+        let recorded =
+            CliClientSettings::new(dir.path().to_path_buf(), agent_dir.clone()).prepaint_chrome();
+        std::fs::write(agent_dir.join(PREPAINT_FILE), "{not json").expect("corrupt record");
+        let corrupt = CliClientSettings::new(dir.path().to_path_buf(), agent_dir).prepaint_chrome();
+        assert_eq!((recorded, corrupt), (Some(chrome), None));
     }
 
     /// The `/model` picker's favorites and default survive a restart: a fresh seam over the same

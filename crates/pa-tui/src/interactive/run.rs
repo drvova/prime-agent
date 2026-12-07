@@ -216,11 +216,9 @@ async fn run_interactive_surface(
 ) -> Result<InteractiveOutcome> {
     // The TS theme emits raw ANSI color codes regardless of NO_COLOR; match that.
     crossterm::style::force_color_output(true);
-    // The first open attempt uses this connection (a fresh-pane connect failure must stay a
-    // pre-mount failure); a wait retry reconnects against the successor daemon.
-    let (client, events) = DaemonClient::connect_with_retry(&options.socket_path)
-        .await
-        .with_context(|| "the interactive UI could not attach to the daemon")?;
+    // No daemon connect before the first frame (AGENTS.md "Performance and the critical path"):
+    // the open task below connects behind it, so a daemon that is still starting, or that does
+    // not answer, never holds the paint.
     let (notes_tx, mut notes_rx) = mpsc::unbounded_channel::<String>();
     // The inline-image decode worker's completions: each one repaints the frame that waited.
     let (images_tx, mut images_rx) = mpsc::unbounded_channel::<()>();
@@ -297,6 +295,7 @@ async fn run_interactive_surface(
         view.detail = crate::chat::Detail::from_wire_name(&settings.chat_detail());
     }
     apply_startup_chrome(&mut view, &options);
+    let prepainted = view.chrome.predicted;
     let (ui_tx, mut ui_rx) = mpsc::unbounded_channel::<UiInput>();
     // Headless verification runs capture the OSC 52 clipboard channel instead of the plain pipes.
     let headless = matches!(ui, UiMode::Headless(_));
@@ -359,12 +358,16 @@ async fn run_interactive_surface(
                 &options.session,
                 SessionSelection::New | SessionSelection::NewChild { .. }
             ));
+    // The frames painted before the attach lands (`tui first frames`).
+    let mut opening_frames: u64 = 0;
     if opening_paints {
         if let Some(renderer) = renderer.is_terminal_mut() {
             crate::app::draw(renderer, &mut view)?;
+            opening_frames += 1;
         }
     } else if headless && reopening_from_cli {
         renderer.render_headless_pane(&mut view);
+        opening_frames += 1;
     }
     // The startup open (TS `runAgentsViewLoop` -> `openAgentsViewSession`,
     // TS #2391): an agents-view open that lands while the daemon prepares an
@@ -374,7 +377,7 @@ async fn run_interactive_surface(
     // own open) retries instead after a transport failure — the daemon died
     // under the open — while the restart owner brings it back, within the
     // restart owner's own pace and give-up; a refusal still ends it at once.
-    // The first attempt reuses the pre-mount connection; a retry reconnects
+    // The first attempt connects behind the first frame; a retry reconnects
     // fresh, and a new session's every attempt creates it under the one id
     // chosen here, so a retried create opens the session an earlier attempt
     // made (the dead daemon's, opened again from its transcript) instead of
@@ -389,7 +392,9 @@ async fn run_interactive_surface(
     // waited on the create, the attach, the dock folds, and every daemon
     // readiness behind them (the operator's input-latency report: first
     // frame 40-52ms, keystroke echo ~250ms later warm, ~0.6-1.6s cold).
-    let mut first_connection = Some((client, events));
+    // The first attempt connects with retries (a missed hello is a hiccup); a wait retry
+    // reconnects once against the successor daemon.
+    let mut first_attempt = true;
     let mut open_task = {
         let options = options.clone();
         let notes_tx = notes_tx.clone();
@@ -426,7 +431,7 @@ async fn run_interactive_surface(
                     // closure's captures may not escape into the returned
                     // future, so the synchronous body moves the pieces out
                     // instead.
-                    let first = first_connection.take();
+                    let first = std::mem::replace(&mut first_attempt, false);
                     let options = options.clone();
                     let new_session_id = new_session_id.clone();
                     let notes_tx = notes_tx.clone();
@@ -447,14 +452,13 @@ async fn run_interactive_surface(
                     let usage_tx = usage_tx.clone();
                     let context_tx = context_tx.clone();
                     async move {
-                        let (client, events) = match first {
-                            Some(first) => first,
-                            None => DaemonClient::connect(&options.socket_path)
-                                .await
-                                .with_context(|| {
-                                    "the interactive UI could not attach to the daemon"
-                                })?,
+                        let connected = if first {
+                            DaemonClient::connect_with_retry(&options.socket_path).await
+                        } else {
+                            DaemonClient::connect(&options.socket_path).await
                         };
+                        let (client, events) = connected
+                            .with_context(|| "the interactive UI could not attach to the daemon")?;
                         let session = SessionUi::open(
                             client,
                             &options,
@@ -650,6 +654,14 @@ async fn run_interactive_surface(
                         // A focus report is not typed input: it waits for the session without
                         // ending the echo.
                         focus @ UiInput::Focus(_) => pending.push_back(focus),
+                        // A timing marker with nothing queued ahead of it on a reopen, whose
+                        // loading frame is already captured, stamps now: the verifier's witness
+                        // of what painted while the open waits on the daemon.
+                        UiInput::Timestamp(sender)
+                            if reopening_from_cli && pending.is_empty() =>
+                        {
+                            let _ = sender.send((Instant::now(), renderer.headless_renders()));
+                        }
                         other => {
                             echoing = false;
                             pending.push_back(other);
@@ -666,6 +678,7 @@ async fn run_interactive_surface(
                     {
                         if let Some(renderer) = renderer.is_terminal_mut() {
                             crate::app::draw(renderer, &mut view)?;
+                            opening_frames += 1;
                         }
                         last_render_at = Some(now);
                         opening_dirty = false;
@@ -689,6 +702,7 @@ async fn run_interactive_surface(
                 render_deadline = None;
                 if let Some(renderer) = renderer.is_terminal_mut() {
                     crate::app::draw(renderer, &mut view)?;
+                    opening_frames += 1;
                 }
                 last_render_at = Some(Instant::now());
                 opening_dirty = false;
@@ -783,6 +797,19 @@ async fn run_interactive_surface(
     // open path does not block on a stats fetch.
     session.spawn_model_catalog_refresh();
     session.rebuild_view(&mut view, &crate::session_ui::RebuildKind::Rebind);
+    // The attach confirmed the tray: it is the next launch's prepaint, recorded off the paint
+    // path; a launch reports the frames it painted before the attach, fire-and-forget.
+    if let Some(settings) = options.client_settings.clone() {
+        let chrome = view.chrome.prepaint_record();
+        tokio::task::spawn_blocking(move || settings.record_prepaint_chrome(&chrome));
+    }
+    if let (SessionOpenRoute::Cli, Some(telemetry)) = (&route, options.telemetry.clone()) {
+        tokio::spawn(async move {
+            telemetry
+                .first_frames_before_attach(opening_frames, prepainted)
+                .await;
+        });
+    }
     // The cross-view layout handoff's adopt (view::handoff): a re-entry whose attach cursor exactly
     // matches the previous run's held handoff holds its visible-window packs for the first draw;
     // any chat mutation retires it. A cursor-less re-attach never adopts.

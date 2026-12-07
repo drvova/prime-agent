@@ -1,7 +1,6 @@
-//! Interactive mode wiring: resolve the daemon socket, ensure the selected daemon is
-//! listening (the runtime daemon on wire2, or the supervisor when it is selected), pick the
-//! session from the CLI session flags, and hand off to the pa-tui interactive loop; the
-//! session keeps running in the daemon after exit.
+//! Interactive mode wiring: resolve the daemon socket, start the runtime daemon (wire2) behind
+//! the UI's first frame, pick the session from the CLI session flags, and hand off to the pa-tui
+//! interactive loop; the session keeps running in the daemon after exit.
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -21,6 +20,7 @@ use pa_tui::interactive::{
 mod daemon;
 
 pub use daemon::{ensure_runtime_daemon_running, ensure_runtime_daemon_running_with};
+use daemon::{start_daemon_behind_first_frame, StartupTelemetry};
 
 mod onboarding;
 
@@ -66,7 +66,7 @@ pub fn run_interactive_mode(options: &RunOptions) -> Result<i32> {
             } else {
                 "cold"
             };
-        let mut startup_telemetry = (!options.config.telemetry_disabled).then(|| {
+        let startup_telemetry = (!options.config.telemetry_disabled).then(|| {
             let agent_dir = options.config.agent_dir.clone();
             let settings =
                 pa_core::settings::SettingsManager::create(&options.config.cwd, &agent_dir);
@@ -96,13 +96,20 @@ pub fn run_interactive_mode(options: &RunOptions) -> Result<i32> {
             }
             .track(client);
         }
-        let attach_started = std::time::Instant::now();
-        // The UI runs on the runtime daemon, on its own socket (`daemon2.sock`, wire2). A window
-        // that loses its daemon gets it started again the way this launch started it, when its
-        // restart owner does not bring it back.
-        let socket =
-            ensure_runtime_daemon_running(&tui_options.socket_path, &tui_options.cwd).await?;
-        pa_tui::daemon_client::use_transport(&socket, pa_tui::daemon_client::Transport::Wire2);
+        // The UI runs on the runtime daemon, on its own socket (`daemon2.sock`, wire2). Its start
+        // runs behind the first frame (AGENTS.md "Performance and the critical path"): the UI
+        // paints at once and its connect waits for the start ([`start_daemon_behind_first_frame`]).
+        // A window that loses its daemon gets it started again the way this launch started it,
+        // when its restart owner does not bring it back.
+        let daemon_start = start_daemon_behind_first_frame(
+            &tui_options.socket_path,
+            &tui_options.cwd,
+            startup_telemetry.map(|client| StartupTelemetry {
+                client,
+                startup_kind,
+                startup_started,
+            }),
+        );
         pa_tui::daemon_reconnect::install_daemon_launcher(std::sync::Arc::new(
             daemon::RuntimeDaemonLauncher {
                 daemon_socket: tui_options.socket_path.clone(),
@@ -110,42 +117,10 @@ pub fn run_interactive_mode(options: &RunOptions) -> Result<i32> {
             },
         ));
         let tui_options = InteractiveOptions {
-            socket_path: socket,
+            socket_path: daemon_start.socket,
             ..tui_options
         };
-        if let Some(client) = startup_telemetry.as_ref() {
-            pa_telemetry::AgentStartupStage {
-                stage: "session_attach",
-                outcome: "completed",
-                duration_ms: Some(attach_started.elapsed().as_millis() as u64),
-                startup_kind: Some(startup_kind),
-                timing_scope: Some("system_work"),
-            }
-            .track(client);
-        }
-        // `startup` (schema v1): process entry to a ready interactive
-        // session environment (daemon listening). Emitted through a
-        // one-shot client; the session's own telemetry rides the daemon
-        // worker. The flush handle rides to the end of the run — the
-        // quick-exit join below bounds delivery on a fast quit.
-        let startup_flush = startup_telemetry.take().map(|client| {
-            let daemon_ready_ms = startup_started.elapsed().as_millis() as u64;
-            let mut properties = pa_telemetry::base_properties("interactive");
-            properties.set("duration_ms", serde_json::Value::from(daemon_ready_ms));
-            let mut phase_timings = pa_telemetry::Properties::new();
-            phase_timings.set("daemon_ready", serde_json::Value::from(daemon_ready_ms));
-            properties.set_map("phase_timings", &phase_timings);
-            client.track("startup", properties);
-            pa_telemetry::AgentStartupStage {
-                stage: "ui_ready",
-                outcome: "completed",
-                duration_ms: Some(daemon_ready_ms),
-                startup_kind: Some(startup_kind),
-                timing_scope: Some("system_work"),
-            }
-            .track(&client);
-            flush_startup_telemetry(client)
-        });
+        let startup_flush = daemon_start.startup_flush;
         // `prime-agent agents` and bare `--resume` open the agents view
         // (TS `agentsViewRequested`); the view then opens sessions, and a
         // session exits back into the view until the user exits it. TS gates
@@ -204,13 +179,15 @@ pub fn run_interactive_mode(options: &RunOptions) -> Result<i32> {
         // `tui exit` and the agents-view exit report already join under
         // applies here: the drain delivers (typical ~150ms) or drops,
         // bounded — never cut mid-POST.
-        if let Some(flush) = startup_flush {
-            let _ = tokio::time::timeout(
-                Duration::from_millis(pa_tui::interactive::TELEMETRY_EXIT_TIMEOUT_MS),
-                flush,
-            )
-            .await;
-        }
+        let _ = tokio::time::timeout(
+            Duration::from_millis(pa_tui::interactive::TELEMETRY_EXIT_TIMEOUT_MS),
+            async {
+                if let Ok(flush) = startup_flush.await {
+                    let _ = flush.await;
+                }
+            },
+        )
+        .await;
         result
     })?;
     // tmux (verified on 3.2a) can drop the pane's final output when the process

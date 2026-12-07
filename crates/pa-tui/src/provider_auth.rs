@@ -1580,6 +1580,14 @@ mod tests {
             Box::pin(std::future::pending())
         }
 
+        fn first_frames_before_attach(
+            &self,
+            _frames: u64,
+            _prepainted: bool,
+        ) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+            Box::pin(std::future::ready(()))
+        }
+
         fn keybinding_takeovers(
             &self,
             takeovers: u64,

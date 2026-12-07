@@ -36,3 +36,4 @@
 - The source no longer carries macOS-only code paths: building Prime Agent for macOS is not supported.
 - Fixed a timed question form that ran out of time dropping the images you attached to its notes: they now come back with the answers it submits.
 - On a model that cannot read images, the images you attach to a note on a question's option now reach it as a text description (by the `imageModel` setting's model), as `attach-image` does, instead of as images it cannot read.
+- The interactive UI now draws its first frame before the daemon has started or answered, showing the last session's model, thinking level and context use dimmed until the session attaches; typing works at once and sends once it does.

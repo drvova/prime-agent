@@ -195,6 +195,14 @@ pub trait InteractionTelemetry: Send + Sync {
     /// spawns it and never waits.
     fn keybinding_takeovers(&self, takeovers: u64)
         -> Pin<Box<dyn Future<Output = ()> + Send + '_>>;
+    /// A launch's attach landed (event `tui first frames`): `frames` counts the frames painted
+    /// before it, `prepainted` whether the first one drew the last attach's tray values. Counts
+    /// only. Implementations return at once: the open path spawns it and never waits.
+    fn first_frames_before_attach(
+        &self,
+        frames: u64,
+        prepainted: bool,
+    ) -> Pin<Box<dyn Future<Output = ()> + Send + '_>>;
     /// A mouse selection was copied, the first time per kind in a run (event `tui mouse
     /// selection`): `kind` is `drag` / `word` (a double click) / `line` (a triple click). Never
     /// the copied text. Implementations return at once: the mouse path spawns it and never

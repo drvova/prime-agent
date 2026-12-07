@@ -1146,6 +1146,45 @@ async fn startup_flush_never_blocks_the_runtime_launch() {
     );
 }
 
+/// The daemon start runs behind the first frame: with a daemon that never comes up (the spawned
+/// executable exits without listening), the hand-off returns at once, the runtime socket is
+/// declared wire2, and only a connect to it waits on the start.
+#[cfg(unix)]
+#[test]
+fn the_daemon_start_never_blocks_the_first_frame() {
+    tokio::runtime::Runtime::new()
+        .expect("runtime")
+        .block_on(daemon_start_never_blocks_the_first_frame());
+}
+
+#[cfg(unix)]
+async fn daemon_start_never_blocks_the_first_frame() {
+    let dir = tempfile::TempDir::new().expect("temp dir");
+    let daemon_socket = dir.path().join("daemon.sock");
+    let handing_off = std::time::Instant::now();
+    let handed_off = start_daemon_behind_first_frame(&daemon_socket, dir.path(), None);
+    let hand_off = handing_off.elapsed();
+    let connect = tokio::time::timeout(
+        std::time::Duration::from_millis(300),
+        pa_tui::daemon_client::DaemonClient::connect(&handed_off.socket),
+    )
+    .await;
+    assert_eq!(
+        (
+            handed_off.socket.clone(),
+            pa_tui::daemon_client::transport_for(&handed_off.socket),
+            connect.is_err(),
+            hand_off < std::time::Duration::from_millis(250),
+        ),
+        (
+            pa_runtime::daemon::socket_path(&daemon_socket),
+            pa_tui::daemon_client::Transport::Wire2,
+            true,
+            true,
+        )
+    );
+}
+
 #[test]
 fn interactive_resume_restores_saved_cwd_and_project_settings_unless_overridden() {
     let dir = tempfile::tempdir().unwrap();
