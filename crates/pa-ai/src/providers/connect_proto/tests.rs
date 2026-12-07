@@ -398,3 +398,20 @@ async fn a_tool_call_streamed_over_frames_settles_whole() {
         )
     );
 }
+
+/// The adoption counts see a request and the error trailer that ended it. Other tests in this
+/// process send requests too, and only this one takes the counts, so each is at least one.
+#[tokio::test]
+async fn the_adoption_counts_see_requests_and_error_trailers() {
+    let mut response = unhex(RESPONSE_HEX.lines().next().unwrap());
+    response.extend(frame::encode(
+        FLAG_END_STREAM,
+        br#"{"error":{"code":"internal"}}"#,
+    ));
+    round_trip(response, descriptor_value()).await;
+    let stats = take_stats();
+    assert!(
+        stats.request_count >= 1 && stats.trailer_error_count >= 1,
+        "{stats:?}"
+    );
+}

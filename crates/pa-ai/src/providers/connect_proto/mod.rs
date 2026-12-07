@@ -11,6 +11,7 @@
 //! with that reason rather than settling an empty one.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::{json, Map, Value};
 
@@ -52,7 +53,39 @@ pub const API_CONNECT_PROTO: &str = "connect-proto";
 ///
 /// The first problem found, naming its key by path under `compat.connect`.
 pub fn validate_descriptor(descriptor: &Value) -> Result<(), String> {
-    descriptor::parse(descriptor).map(drop)
+    descriptor::parse(descriptor).map(drop).inspect_err(|_| {
+        DESCRIPTOR_ERRORS.fetch_add(1, Ordering::Relaxed);
+    })
+}
+
+/// Counts for the adoption telemetry: primitives only, never a service name, a header, or
+/// anything a request or reply carried.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ConnectStats {
+    /// Requests sent.
+    pub request_count: u64,
+    /// Streams an end-of-stream trailer ended with an error.
+    pub trailer_error_count: u64,
+    /// Reply frames that arrived compressed.
+    pub gzip_frame_count: u64,
+    /// Descriptors refused, at a models load or at a request.
+    pub descriptor_error_count: u64,
+}
+
+static REQUESTS: AtomicU64 = AtomicU64::new(0);
+static TRAILER_ERRORS: AtomicU64 = AtomicU64::new(0);
+static GZIP_FRAMES: AtomicU64 = AtomicU64::new(0);
+static DESCRIPTOR_ERRORS: AtomicU64 = AtomicU64::new(0);
+
+/// Take (and reset) the counts since the last take.
+#[must_use]
+pub fn take_stats() -> ConnectStats {
+    ConnectStats {
+        request_count: REQUESTS.swap(0, Ordering::Relaxed),
+        trailer_error_count: TRAILER_ERRORS.swap(0, Ordering::Relaxed),
+        gzip_frame_count: GZIP_FRAMES.swap(0, Ordering::Relaxed),
+        descriptor_error_count: DESCRIPTOR_ERRORS.swap(0, Ordering::Relaxed),
+    }
 }
 
 /// A request's options: the shared stream options and, from `stream_simple`, the reasoning level
@@ -232,7 +265,10 @@ async fn run_stream(
     writer: &AssistantMessageEventWriter,
 ) -> Result<(), ProviderError> {
     let descriptor = descriptor::from_compat(model.compat.as_ref().map(|compat| &compat.raw))
-        .map_err(ProviderError::Message)?;
+        .map_err(|error| {
+            DESCRIPTOR_ERRORS.fetch_add(1, Ordering::Relaxed);
+            ProviderError::Message(error)
+        })?;
     let reasoning = options
         .reasoning
         .filter(|level| *level != ModelThinkingLevel::Off);
@@ -289,6 +325,7 @@ async fn run_stream(
         descriptor.service,
         descriptor.method
     );
+    REQUESTS.fetch_add(1, Ordering::Relaxed);
     let mut response = send_bytes(
         RequestOptions {
             method: reqwest::Method::POST,
@@ -327,6 +364,7 @@ async fn run_stream(
             decoder.push(&chunk);
             while let Some(frame) = decoder.next_frame().map_err(ProviderError::Message)? {
                 if frame.is_compressed() {
+                    GZIP_FRAMES.fetch_add(1, Ordering::Relaxed);
                     return Err(ProviderError::Message(format!(
                         "Connect frame carries the compressed flag (0x{:02x}), and this transport reads only identity frames",
                         frame::FLAG_COMPRESSED
@@ -336,6 +374,7 @@ async fn run_stream(
                     if let Some(error) =
                         frame::trailer_error(&frame.payload).map_err(ProviderError::Message)?
                     {
+                        TRAILER_ERRORS.fetch_add(1, Ordering::Relaxed);
                         return Err(ProviderError::Message(format!(
                             "Connect stream error: {error}"
                         )));

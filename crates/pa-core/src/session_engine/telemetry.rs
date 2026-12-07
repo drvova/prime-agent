@@ -2081,6 +2081,25 @@ impl SessionTelemetry {
             self.client
                 .track("agent connection rewarm", rewarm_properties);
         }
+        // A process that never used a connect-proto model (nor refused its descriptor) sends no
+        // connect event (counts only: never a service, header or content).
+        let connect = pa_ai::connect_proto::take_stats();
+        if connect != pa_ai::connect_proto::ConnectStats::default() {
+            let mut connect_properties = self.session_properties();
+            for (key, value) in [
+                ("connect_request_count", connect.request_count),
+                ("connect_trailer_error_count", connect.trailer_error_count),
+                ("connect_gzip_frame_count", connect.gzip_frame_count),
+                (
+                    "connect_descriptor_error_count",
+                    connect.descriptor_error_count,
+                ),
+            ] {
+                connect_properties.set(key, Value::from(value));
+            }
+            self.client
+                .track("agent connect transport", connect_properties);
+        }
         // A session whose provider never armed a declared quota fallback sends no fallback
         // event (counts only: never a provider, model, or credential).
         let auth = crate::auth::resolver::AuthMetrics::current().since(

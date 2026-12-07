@@ -26,6 +26,7 @@ use crate::properties::Properties;
 pub const SCHEMA_VERSION: u64 = 2;
 
 mod capabilities;
+mod connect_transport;
 mod kernel_deprecated;
 mod reuse_listing;
 mod transcript_store;
@@ -2044,6 +2045,7 @@ pub fn catalog() -> Vec<&'static EventRule> {
         &AGENT_WEB_SEARCH_ENGINES,
         &AGENT_SESSION_BOOT_ADMISSION,
         &AGENT_CONNECTION_REWARM,
+        &connect_transport::AGENT_CONNECT_TRANSPORT,
         &AGENT_QUOTA_FALLBACK,
         &AGENT_ENDPOINT_DISCOVERY,
     ];
