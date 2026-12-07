@@ -250,6 +250,58 @@ mod tests {
 
     /// The host counts decisions per cell: one cell's decisions share an id,
     /// the next cell's get another.
+    /// A task list refuses a task named as an earlier one before spawning
+    /// any: only the first of the name is sent to the host, whatever order
+    /// the spawns would land in, and the later one's row is refused.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_task_list_refuses_a_later_task_of_an_earlier_name_before_spawning() {
+        let spawned = serde_json::to_value(RlmSpawnHandle {
+            rlm_child_id: "c1".to_string(),
+            name: "first".to_string(),
+            session_dir: "/sessions/c1".to_string(),
+            model: "p/m".to_string(),
+            queued_ms: 0,
+        })
+        .unwrap();
+        let (handlers, received) = answering(&[
+            ("rlm.run", spawned),
+            (
+                "rlm.collect",
+                json!({"results": [{"rlm_child_id": "c1", "status": "done", "settled": true, "answer_text": "ok"}]}),
+            ),
+        ]);
+        let kernel = kernel_over(handlers).await;
+        let returned = values(
+            kernel.as_ref(),
+            &[r#"(map (lambda (row) (list (cdr (assq 'name row)) (cdr (assq 'status row)) (cdr (assq 'error row))))
+                   (rlm-spawn (list '((name . "first") (prompt . "one"))
+                                    '((name . "second") (prompt . "two"))
+                                    '((name . "first") (prompt . "again")))))"#],
+        )
+        .await;
+        let spawned: Vec<Value> = received
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|payload| payload.pointer("/kwargs/name").cloned())
+            .collect();
+        assert_eq!(
+            (returned[0].clone(), spawned),
+            (
+                Ok(json!([
+                    ["first", "done", false],
+                    ["second", "done", false],
+                    [
+                        "first",
+                        "refused",
+                        "an earlier task of this list is named first"
+                    ],
+                ])),
+                vec![json!("first"), json!("second")],
+            )
+        );
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn decisions_return_the_chosen_option_and_are_counted_under_their_cell() {
         let (handlers, received) = answering(&[(

@@ -31,3 +31,4 @@
 - Event subscriptions take `reach: 'worktree` for a writer worker: each event gets its own git worktree to edit (and, for a timer or watch, to run commands in), and the session gets a row naming the worktree and its patch to review and merge; nothing is merged automatically, and at most 5 unmerged worker worktrees are kept per subscription.
 - A read-only or worktree event worker that a daemon restart reopens keeps its reach instead of coming back as a full-power subagent.
 - A `reach: 'web` event worker's prompt no longer includes your global `AGENTS.md`, skills list or harness memories: it sees only its brief and the event.
+- `rlm-spawn` with a task list now refuses a task named like an earlier task of the same list, in list order, before spawning anything, so which task runs is never decided by timing.

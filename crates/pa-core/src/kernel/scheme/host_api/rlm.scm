@@ -111,8 +111,24 @@
     (error 'rlm-spawn (string-append "a task list holds 1 to "
                                      (number->string %spawn-tasks-max) " tasks")))
   (let* ([tasks (map %spawn-task tasks)]
-         ;; One after another: a worktree is a write of the repository.
-         [checkouts (map (lambda (task) (%task-checkout task worktree?)) tasks)]
+         ;; One after another: a worktree is a write of the repository. A task
+         ;; named as an earlier one is refused here, in task order, before any
+         ;; child is spawned: the spawns run together, and which of two
+         ;; children of one name the host admitted first is not task order.
+         [checkouts
+          (let loop ([tasks tasks] [named '()] [checkouts '()])
+            (if (null? tasks)
+                (reverse checkouts)
+                (let ([name (caar tasks)])
+                  (loop (cdr tasks)
+                        (cons name named)
+                        (cons (if (member name named)
+                                  (list (cons 'ok #f)
+                                        (cons 'error
+                                              (string-append "an earlier task of this list is named "
+                                                             name)))
+                                  (%task-checkout (car tasks) worktree?))
+                              checkouts)))))]
          [spawned
           (map (lambda (checkout outcome) (if (%field checkout 'ok) outcome checkout))
                checkouts
