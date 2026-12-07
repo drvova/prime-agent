@@ -10,8 +10,11 @@
 //! error trailer, or a stream that ends with neither a done marker nor a trailer, fails the turn
 //! with that reason rather than settling an empty one.
 
+use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
+
+use rand::RngCore;
 
 use serde_json::{json, Map, Value};
 
@@ -35,15 +38,17 @@ use crate::utils_inner::stream_failure::{
     record_stream_failure, ConnectionErrorProfile, ProviderError, ProviderHttpError,
 };
 
+mod derived;
 mod descriptor;
 mod frame;
+mod generated;
 mod request;
 mod wire;
 
 #[cfg(test)]
 mod tests;
 
-use descriptor::{Compression, DeltaMode, Descriptor, ResponseSpec};
+use descriptor::{Compression, DeltaMode, Descriptor, ResponseSpec, Source};
 
 pub const API_CONNECT_PROTO: &str = "connect-proto";
 
@@ -70,12 +75,18 @@ pub struct ConnectStats {
     pub gzip_frame_count: u64,
     /// Descriptors refused, at a models load or at a request.
     pub descriptor_error_count: u64,
+    /// Requests whose body carried a generated value (`uuid`, `uuidPerItem`, `timestampMillis`).
+    pub generated_value_request_count: u64,
+    /// Requests with a dynamic header derived from the key, the clock or a random id.
+    pub derived_header_request_count: u64,
 }
 
 static REQUESTS: AtomicU64 = AtomicU64::new(0);
 static TRAILER_ERRORS: AtomicU64 = AtomicU64::new(0);
 static GZIP_FRAMES: AtomicU64 = AtomicU64::new(0);
 static DESCRIPTOR_ERRORS: AtomicU64 = AtomicU64::new(0);
+static GENERATED_VALUE_REQUESTS: AtomicU64 = AtomicU64::new(0);
+static DERIVED_HEADER_REQUESTS: AtomicU64 = AtomicU64::new(0);
 
 /// Take (and reset) the counts since the last take.
 #[must_use]
@@ -85,6 +96,8 @@ pub fn take_stats() -> ConnectStats {
         trailer_error_count: TRAILER_ERRORS.swap(0, Ordering::Relaxed),
         gzip_frame_count: GZIP_FRAMES.swap(0, Ordering::Relaxed),
         descriptor_error_count: DESCRIPTOR_ERRORS.swap(0, Ordering::Relaxed),
+        generated_value_request_count: GENERATED_VALUE_REQUESTS.swap(0, Ordering::Relaxed),
+        derived_header_request_count: DERIVED_HEADER_REQUESTS.swap(0, Ordering::Relaxed),
     }
 }
 
@@ -205,13 +218,16 @@ fn stream_connect(
 /// the Connect protocol version, the encodings it reads and the one its request is sent in), the
 /// descriptor's `headers`, the model's own headers, the
 /// caller's headers (models.json provider `headers`, then the model's), then the descriptor's
-/// `dynamicHeaders` with their placeholders filled. A dynamic header whose placeholder has no
-/// value on this request (no session id) is left out.
+/// `dynamicHeaders` with their placeholders filled ([`derived::fill_template`]) from the
+/// request's clock reading `now_ms` and random source `rng`. A dynamic header whose placeholder
+/// has no value on this request (no session id, no API key) is left out.
 pub(crate) fn request_headers(
     model: &Model,
     descriptor: &Descriptor,
     options: &StreamOptions,
     api_key: &str,
+    now_ms: u64,
+    rng: &mut dyn RngCore,
 ) -> Vec<(String, String)> {
     let mut headers: Vec<(String, String)> = Vec::new();
     let mut set = |name: &str, value: String| {
@@ -243,20 +259,16 @@ pub(crate) fn request_headers(
     for (name, value) in caller {
         set(name, value.clone());
     }
+    let values = derived::HeaderValues {
+        session_id: options.session_id.as_deref(),
+        client_version: env!("CARGO_PKG_VERSION"),
+        model_id: &model.id,
+        api_key: Some(api_key).filter(|key| !key.is_empty()),
+        now_ms,
+    };
+    let uuid = OnceCell::new();
     for (name, template) in &descriptor.dynamic_headers {
-        let mut value = template.clone();
-        for (placeholder, filled) in [
-            ("{{sessionId}}", options.session_id.as_deref()),
-            ("{{clientVersion}}", Some(env!("CARGO_PKG_VERSION"))),
-            ("{{modelId}}", Some(model.id.as_str())),
-        ] {
-            if value.contains(placeholder) {
-                match filled {
-                    Some(filled) => value = value.replace(placeholder, filled),
-                    None => value.clear(),
-                }
-            }
-        }
+        let value = derived::fill_template(template, &values, &uuid, rng);
         if !value.is_empty() {
             set(name, value);
         }
@@ -285,7 +297,7 @@ async fn run_stream(
         .reasoning
         .filter(|level| *level != ModelThinkingLevel::Off);
     if let Some(level) = reasoning {
-        if !descriptor.declares_reasoning() {
+        if !descriptor.reads(|source| source == Source::Reasoning) {
             return Err(ProviderError::Message(format!(
                 "Thinking level \"{}\" needs a reasoning control, and this model's compat.connect descriptor has none: add a request field with \"from\": \"reasoning\", or set the thinking level to off",
                 level.wire_name()
@@ -301,6 +313,9 @@ async fn run_stream(
         .ok_or_else(|| {
             ProviderError::Message(format!("No API key for provider: {}", model.provider))
         })?;
+    // One clock reading and one random source per request: every generated value comes from
+    // these.
+    let request_ms = now_ms();
     let message = request::encode(
         &descriptor.request,
         &request::RequestValues {
@@ -311,7 +326,9 @@ async fn run_stream(
             reasoning: reasoning.map(ModelThinkingLevel::wire_name),
             messages: &request::conversation(model, context),
             tools: context.tools.as_deref().unwrap_or_default(),
+            now_ms: request_ms,
         },
+        &mut rand::thread_rng(),
     )
     .map_err(ProviderError::Message)?;
     let body = match (descriptor.streaming, descriptor.compression) {
@@ -339,11 +356,25 @@ async fn run_stream(
         descriptor.method
     );
     REQUESTS.fetch_add(1, Ordering::Relaxed);
+    if descriptor.reads(Source::is_generated) {
+        GENERATED_VALUE_REQUESTS.fetch_add(1, Ordering::Relaxed);
+    }
+    if descriptor.derives_headers() {
+        DERIVED_HEADER_REQUESTS.fetch_add(1, Ordering::Relaxed);
+    }
+    let headers = request_headers(
+        model,
+        &descriptor,
+        &options.base,
+        &api_key,
+        request_ms,
+        &mut rand::thread_rng(),
+    );
     let mut response = send_bytes(
         RequestOptions {
             method: reqwest::Method::POST,
             url,
-            headers: request_headers(model, &descriptor, &options.base, &api_key),
+            headers,
             body: None,
             signal: options.base.signal.clone(),
             timeout_ms: options.base.timeout_ms,

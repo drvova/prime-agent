@@ -1,0 +1,71 @@
+{
+  "service": "sample.assist.v2.AssistService",
+  "method": "Converse",
+  "headers": {
+    "x-surface": "terminal"
+  },
+  "dynamicHeaders": {
+    "x-request-id": "{{uuid}}",
+    "x-trace": "{{uuid}}/{{clientVersion}}",
+    "x-session": "{{sessionId}}",
+    "x-key-digest": "{{sha256ApiKey}}",
+    "x-key-digest-plain": "{{sha256ApiKey:}}",
+    "x-key-digest-salted": "{{sha256ApiKey:machineId}}",
+    "x-sent-at": "{{timestampSeconds}}",
+    "x-scramble": "{{checksumScramble}}"
+  },
+  "request": {
+    "root": [
+      { "name": "conversationId", "field": 23, "type": "string", "from": "uuid" },
+      { "name": "requestId", "field": 24, "type": "string", "from": "uuid" },
+      {
+        "name": "messages", "field": 1, "type": "repeated message", "from": "messages",
+        "fields": [
+          { "name": "id", "field": 13, "type": "string", "from": "uuidPerItem" },
+          { "name": "role", "field": 2, "type": "varint", "from": "role",
+            "map": { "user": 1, "assistant": 2, "toolResult": 3 } },
+          { "name": "body", "field": 1, "type": "string", "from": "text" },
+          {
+            "name": "meta", "field": 7, "type": "message",
+            "fields": [
+              { "name": "messageId", "field": 1, "type": "string", "from": "uuidPerItem" },
+              { "name": "answers", "field": 2, "type": "string", "from": "toolCallId" }
+            ]
+          },
+          {
+            "name": "calls", "field": 5, "type": "repeated message", "from": "toolCalls",
+            "fields": [
+              { "name": "callUuid", "field": 4, "type": "string", "from": "uuidPerItem" },
+              { "name": "callId", "field": 1, "type": "string", "from": "id" },
+              { "name": "name", "field": 2, "type": "string", "from": "name" },
+              { "name": "arguments", "field": 3, "type": "json", "from": "arguments" }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "model", "field": 3, "type": "message",
+        "fields": [
+          { "name": "name", "field": 1, "type": "string", "from": "modelId" }
+        ]
+      },
+      { "name": "instructions", "field": 4, "type": "string", "from": "systemPrompt" },
+      {
+        "name": "tools", "field": 9, "type": "repeated message", "from": "tools",
+        "fields": [
+          { "name": "toolUuid", "field": 3, "type": "string", "from": "uuidPerItem" },
+          { "name": "name", "field": 1, "type": "string", "from": "name" },
+          { "name": "schema", "field": 2, "type": "string", "from": "parameters" }
+        ]
+      },
+      { "name": "sentAtMs", "field": 30, "type": "varint", "from": "timestampMillis" },
+      { "name": "sentAt", "field": 31, "type": "string", "from": "timestampMillis" }
+    ]
+  },
+  "response": {
+    "text": "2.1",
+    "usage": { "input": "5.1", "output": "5.2" },
+    "done": "9",
+    "deltaMode": "cumulative"
+  }
+}

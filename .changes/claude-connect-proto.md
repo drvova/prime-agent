@@ -1,2 +1,4 @@
 - New `connect-proto` model API: add a Connect-protocol/protobuf provider entirely from `models.json`, describing its service, headers, request fields and response paths under `compat.connect`.
 - `connect-proto` providers can use gzip: compressed Connect reply frames are decompressed, and `"compression": "gzip"` sends the request compressed.
+- A `connect-proto` descriptor can generate values in the request body: `uuid` (a fresh random id per field), `uuidPerItem` (one per message, tool call or tool) and `timestampMillis` (the request time, as text or a varint).
+- A `connect-proto` descriptor's `dynamicHeaders` can derive values: `{{sha256ApiKey}}` and `{{sha256ApiKey:<salt>}}` (a digest of the API key), `{{uuid}}`, `{{timestampSeconds}}` and `{{checksumScramble}}`.

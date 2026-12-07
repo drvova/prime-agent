@@ -2094,6 +2094,14 @@ impl SessionTelemetry {
                     "connect_descriptor_error_count",
                     connect.descriptor_error_count,
                 ),
+                (
+                    "connect_generated_value_request_count",
+                    connect.generated_value_request_count,
+                ),
+                (
+                    "connect_derived_header_request_count",
+                    connect.derived_header_request_count,
+                ),
             ] {
                 connect_properties.set(key, Value::from(value));
             }
