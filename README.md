@@ -643,8 +643,29 @@ The descriptor's keys:
   the provider's `headers`, the model's `headers`, then `dynamicHeaders`. A descriptor
   default never replaces a header you set on the provider or the model.
 - `dynamicHeaders`: headers whose values are filled per request from `{{sessionId}}`,
-  `{{clientVersion}}` (the Prime Agent version) and `{{modelId}}`. A header whose
-  placeholder has no value (a request with no session) is left out.
+  `{{clientVersion}}` (the Prime Agent version), `{{modelId}}`, and values the request
+  derives:
+  - `{{sha256ApiKey}}`: the lowercase hex SHA-256 of the API key;
+    `{{sha256ApiKey:<salt>}}` appends the salt (letters, digits, `_` and `-` only; an empty
+    salt is the plain digest) to the key before hashing;
+  - `{{uuid}}`: a random UUID, the same for every `{{uuid}}` of one request;
+  - `{{timestampSeconds}}`: the request's time in unix seconds, the same instant its body's
+    `timestampMillis` fields carry;
+  - `{{checksumScramble}}`: that instant in units of 1,000 seconds, its low six bytes
+    (big-endian) chained as `b[i] = ((b[i] ^ t) + i) & 0xff; t = b[i]` from `t = 165`, in
+    unpadded base64url.
+
+  A header whose placeholder has no value (a request with no session, or no API key for a
+  key digest) is left out rather than sent empty. Any other placeholder is a load error.
+
+  ```jsonc
+  "dynamicHeaders": {
+    "x-request-id": "{{uuid}}",
+    "x-key-digest": "{{sha256ApiKey}}",
+    "x-key-digest-salted": "{{sha256ApiKey:machineId}}",
+    "x-scramble": "{{checksumScramble}}"
+  }
+  ```
 - `request.root`: the request message's fields. Each field has a `name` (used in error
   messages), a protobuf field number `field`, a `type` (`string`, `bytes`, `bool`,
   `varint`, `json`, `message`, `repeated message`), and either a constant `value` or a

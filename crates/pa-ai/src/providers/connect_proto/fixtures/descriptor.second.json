@@ -4,6 +4,16 @@
   "headers": {
     "x-surface": "terminal"
   },
+  "dynamicHeaders": {
+    "x-request-id": "{{uuid}}",
+    "x-trace": "{{uuid}}/{{clientVersion}}",
+    "x-session": "{{sessionId}}",
+    "x-key-digest": "{{sha256ApiKey}}",
+    "x-key-digest-plain": "{{sha256ApiKey:}}",
+    "x-key-digest-salted": "{{sha256ApiKey:machineId}}",
+    "x-sent-at": "{{timestampSeconds}}",
+    "x-scramble": "{{checksumScramble}}"
+  },
   "request": {
     "root": [
       { "name": "conversationId", "field": 23, "type": "string", "from": "uuid" },
