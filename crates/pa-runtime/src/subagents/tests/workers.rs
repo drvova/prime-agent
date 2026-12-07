@@ -292,3 +292,191 @@ async fn a_headless_run_refuses_a_worker_subscription() {
     assert!(refused, "{stream:#?}");
     bed.runtime.shutdown().await;
 }
+
+/// A daemon bed whose parent works in a git repository of the test's own
+/// (with an identity of its own), as a worktree worker needs.
+async fn repo_bed(script: Value) -> Bed {
+    let dir = tempfile::TempDir::new().unwrap();
+    let agent_dir = dir.path().join("agent");
+    std::fs::create_dir_all(&agent_dir).unwrap();
+    std::fs::write(
+        agent_dir.join("settings.json"),
+        json!({ "compaction": { "enabled": false } }).to_string(),
+    )
+    .unwrap();
+    let cwd = dir.path().join("work");
+    std::fs::create_dir_all(&cwd).unwrap();
+    std::fs::write(cwd.join("README"), "project\n").unwrap();
+    std::fs::write(cwd.join(".gitignore"), "sessions/\n").unwrap();
+    for args in [
+        &["init", "-q"][..],
+        &["add", "README", ".gitignore"][..],
+        &[
+            "-c",
+            "user.name=Worker Test",
+            "-c",
+            "user.email=worker@test.invalid",
+            "commit",
+            "-q",
+            "-m",
+            "init",
+        ][..],
+    ] {
+        let status = pa_types::session_scope::std_command("git")
+            .args(args)
+            .current_dir(&cwd)
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
+    }
+    let bed = bed_in(
+        dir,
+        script,
+        SessionSpec {
+            cwd,
+            ..SessionSpec::default()
+        },
+    )
+    .await;
+    bed.runtime.keep_kernel_sources();
+    let agent_dir = bed.cwd.parent().expect("a work dir").join("agent");
+    bed.runtime.subagents().attach_daemon(DaemonFamily::new(
+        &agent_dir,
+        &bed.cwd.join("sessions"),
+        Arc::new(|_: &str| {}),
+    ));
+    bed
+}
+
+/// The worktree subscription the examples make.
+const WORKTREE_SUBSCRIPTION: &str =
+    "(event-define \"ci\" kind: \"subscription\" worker: \"Fix the build.\" reach: 'worktree)";
+
+/// A worktree worker a trusted event started writes in its own worktree and
+/// runs `bash` there, is refused a write and an `'old`/`'new` edit outside
+/// it, and leaves its patch unmerged; the row names the worktree and the
+/// patch's size.
+#[tokio::test]
+async fn a_trusted_worktree_worker_writes_and_runs_only_in_its_worktree() {
+    let mut bed = repo_bed(json!({
+        "responses": [eval_cell(DEFINE), eval_cell(WORKTREE_SUBSCRIPTION), { "text": "SUBSCRIBED" }],
+        "children": { "event-worker": [
+            eval_cell("(fs-write \"fix.txt\" \"fixed\\n\")"),
+            eval_cell("(fs-write \"../escape.txt\" \"out\\n\")"),
+            // The parent's checkout, five levels up from the worktree.
+            eval_cell("(fs-edit \"../../../../../work/README\" (list (cons 'old \"project\") (cons 'new \"changed\")))"),
+            eval_cell("(cdr (assq 'output (bash \"pwd\")))"),
+            { "text": "fixed the build" },
+        ] },
+    }))
+    .await;
+    bed.input("subscribe").await;
+    bed.until_done().await;
+    publish(&bed, "source/ci/received", "ci-sender", Trust::Owner).await;
+    until_rows(&bed, 1).await;
+    let (rows, _) = worker_rows(&bed);
+    let heard = bed.heard.lock().unwrap().clone();
+    let worktree = rows[0]
+        .split_once("worktree:")
+        .and_then(|(_, rest)| rest.split_once(']'))
+        .map_or_default(|(name, _)| name.to_string());
+    assert_eq!(
+        (
+            worktree.starts_with("worker-"),
+            heard[2].contains("refused for a worktree worker: fs.write"),
+            heard[3].contains("refused for a worktree worker: fs.edit"),
+            heard[4].contains(&format!("/{worktree}")),
+            rows[0].contains("fixed the build"),
+            rows[0].contains(&format!(
+                "Worktree {worktree}: 1 files changed, +1 -0 lines"
+            )),
+            // Nothing is merged, and the parent's checkout is untouched.
+            bed.cwd.join("fix.txt").exists(),
+            std::fs::read_to_string(bed.cwd.join("README")).unwrap(),
+        ),
+        (
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            false,
+            "project\n".to_string()
+        ),
+        "{rows:#?}"
+    );
+    bed.runtime.shutdown().await;
+}
+
+/// A worktree worker an untrusted event started writes in its worktree but
+/// runs no command.
+#[tokio::test]
+async fn an_untrusted_worktree_worker_runs_no_command() {
+    let mut bed = repo_bed(json!({
+        "responses": [eval_cell(DEFINE), eval_cell(WORKTREE_SUBSCRIPTION), { "text": "SUBSCRIBED" }],
+        "children": { "event-worker": [
+            eval_cell("(bash \"echo ran > ran.txt\")"),
+            { "text": "could not run it" },
+        ] },
+    }))
+    .await;
+    bed.input("subscribe").await;
+    bed.until_done().await;
+    publish(&bed, "source/ci/received", "ci-sender", Trust::Untrusted).await;
+    until_rows(&bed, 1).await;
+    let (rows, _) = worker_rows(&bed);
+    let heard = bed.heard.lock().unwrap().clone();
+    assert_eq!(
+        (
+            heard[1].contains("refused for a worktree worker: bash"),
+            rows[0].contains(
+                "<untrusted-event source=\"ci-sender\">could not run it</untrusted-event>"
+            ),
+            rows[0].contains(": 0 files changed"),
+        ),
+        (true, true, true),
+        "{rows:#?}"
+    );
+    bed.runtime.shutdown().await;
+}
+
+/// A worktree subscription's workers leave at most five worktrees
+/// unmerged: the sixth event is dropped and counted.
+#[tokio::test]
+async fn the_sixth_unmerged_worktree_is_dropped_and_counted() {
+    let mut bed = repo_bed(json!({
+        "responses": [eval_cell(DEFINE), eval_cell(WORKTREE_SUBSCRIPTION), { "text": "SUBSCRIBED" }],
+        "children": { "event-worker": [{ "text": "looked" }] },
+    }))
+    .await;
+    bed.input("subscribe").await;
+    bed.until_done().await;
+    for _ in 0..5 {
+        publish(&bed, "source/ci/received", "ci-sender", Trust::Owner).await;
+    }
+    until_rows(&bed, 5).await;
+    let (rows, _) = worker_rows(&bed);
+    let subscription = rows[0]
+        .split_once("subscription:")
+        .and_then(|(_, rest)| rest.split_once(' '))
+        .map_or_default(|(id, _)| id.to_string());
+    publish(&bed, "source/ci/received", "ci-sender", Trust::Owner).await;
+    let node = bed.node(&bed.parent);
+    let events = Arc::clone(bed.runtime.kernel_events());
+    tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            let notified = node.activity.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if events.worker_drops(&subscription) == 1 {
+                return;
+            }
+            notified.await;
+        }
+    })
+    .await
+    .expect("the sixth event is dropped");
+    assert_eq!(worker_rows(&bed).0.len(), 5);
+    bed.runtime.shutdown().await;
+}

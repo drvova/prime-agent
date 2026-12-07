@@ -477,6 +477,10 @@ pub enum EventWorkerFact {
     RanLocal,
     /// A web worker ran (whatever it came to).
     RanWeb,
+    /// A worktree worker ran (whatever it came to).
+    RanWorktree,
+    /// A worktree worker left a patch in its worktree.
+    PatchProduced,
     /// A worker that ran failed, was stopped, or timed out.
     Failed,
     /// A worker's spawn was refused (the depth bound, a closed session).
@@ -958,6 +962,8 @@ impl SessionCounters {
             match fact {
                 EventWorkerFact::RanLocal => "event_worker_local_run_count",
                 EventWorkerFact::RanWeb => "event_worker_web_run_count",
+                EventWorkerFact::RanWorktree => "event_worker_worktree_run_count",
+                EventWorkerFact::PatchProduced => "event_worker_patch_count",
                 EventWorkerFact::Failed => "event_worker_failed_count",
                 EventWorkerFact::Refused => "event_worker_refused_count",
                 EventWorkerFact::Dropped => "event_worker_dropped_count",

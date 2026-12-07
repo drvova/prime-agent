@@ -234,6 +234,9 @@ pub(super) struct Files {
     checks: EditChecks,
     /// The lines this kernel has seen of each file in its current state.
     seen: SeenLines,
+    /// The session's call policy: an `'old`/`'new` edit, which sends no
+    /// host request, is asked as its `fs.edit` with its path.
+    admission: crate::kernel::call_policy::Admission,
 }
 
 impl Files {
@@ -275,6 +278,7 @@ impl Files {
             runtime,
             handlers,
             seen: SeenLines::default(),
+            admission: admission.clone(),
         }
     }
 
@@ -461,6 +465,16 @@ impl Files {
         }) {
             bail!("an 'old/'new edit takes no '{unknown}'");
         }
+        // It writes without a host request: the policy is asked as for one,
+        // with the path it resolves to.
+        let resolved = options["path"]
+            .as_str()
+            .map(|path| resolve_to_cwd(path, &self.cwd.to_string_lossy()));
+        self.admission
+            .admit(crate::kernel::call_policy::CallKind::HostRequest {
+                kind: "fs.edit",
+                payload: &json!({ "path": resolved }),
+            })?;
         let mut wire = Map::new();
         wire.insert("path".to_string(), options["path"].clone());
         wire.insert("old-str".to_string(), edit["old"].clone());

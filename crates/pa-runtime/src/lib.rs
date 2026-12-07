@@ -74,6 +74,7 @@ pub use runtime::{Runtime, RuntimeOptions};
 pub use session::{
     BuiltSession, DriverEvents, Finished, QueueModes, SessionBuilder, SessionGoal, SessionOptions,
     SessionSeams, SessionSpec, SettleAfter, Settled, SubagentReach, SubagentSpec, WorkerReach,
+    WorktreeShell,
 };
 pub use sources::{SourceDefinition, SourceLifetime};
 pub use store::{EventStore, MemoryEventStore, MemoryStateStore, StateKey, StateStore, StateWrite};

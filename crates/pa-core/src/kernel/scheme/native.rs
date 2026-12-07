@@ -58,7 +58,7 @@ mod hypothesis;
 mod reuse;
 #[cfg(test)]
 mod tests;
-mod worktree;
+pub(super) mod worktree;
 
 pub use bash::run_elevation_helper;
 pub(super) use bash::BashJobs;

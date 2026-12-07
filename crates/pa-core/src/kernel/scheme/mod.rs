@@ -77,6 +77,7 @@ pub mod skills;
 
 pub use cell::StuckCellSink;
 pub use native::run_elevation_helper;
+pub(crate) use native::worktree::Worktrees;
 pub(crate) use native::FileReads;
 #[cfg(windows)]
 pub(crate) use native::JobObject;

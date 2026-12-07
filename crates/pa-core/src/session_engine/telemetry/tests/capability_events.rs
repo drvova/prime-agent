@@ -312,6 +312,8 @@ fn drive(counters: &SessionCounters) {
         EventWorkerFact::RanLocal,
         EventWorkerFact::RanLocal,
         EventWorkerFact::RanWeb,
+        EventWorkerFact::RanWorktree,
+        EventWorkerFact::PatchProduced,
         EventWorkerFact::Failed,
         EventWorkerFact::Refused,
         EventWorkerFact::Dropped,
@@ -876,7 +878,7 @@ const EXPECTED: &[(&str, &str)] = &[
     ),
     (
         "agent event workers",
-        r#"{"event_worker_local_run_count":2,"event_worker_web_run_count":1,"event_worker_failed_count":1,"event_worker_refused_count":1,"event_worker_dropped_count":2,"event_worker_cost_refused_count":1}"#,
+        r#"{"event_worker_local_run_count":2,"event_worker_web_run_count":1,"event_worker_worktree_run_count":1,"event_worker_patch_count":1,"event_worker_failed_count":1,"event_worker_refused_count":1,"event_worker_dropped_count":2,"event_worker_cost_refused_count":1}"#,
     ),
     (
         "agent kernel concurrency",

@@ -74,8 +74,9 @@
 ;; runs a read-only subagent on the brief instead, whose answer is
 ;; recorded in this session (notify: #t wakes it too), and prompt: is
 ;; optional; reach: 'local (the default: reads under this session's
-;; directory) or 'web (web reads only, on domains: when given); the
-;; subscription. remove: #t removes what `name` names instead, with
+;; directory), 'web (web reads only, on domains: when given) or 'worktree
+;; (writes in a fresh worktree of its own, bash there for a trusted event);
+;; the subscription. remove: #t removes what `name` names instead, with
 ;; no defining keyword: one of this session's sources and every
 ;; subscription to it ({removed, subscriptionsRemoved}), or with kind:
 ;; "schedule" its scheduled job (the cancelled job) or "heartbeat" its
@@ -104,8 +105,8 @@
     (%raise "event-define: filter:, label:, worker:, notify:, reach: and domains: are for a \"subscription\""))
   (when (and (or reach domains) (not worker))
     (%raise "event-define: reach: and domains: are for a subscription with a worker:"))
-  (when (and reach (not (member (if (symbol? reach) (symbol->string reach) reach) (list "local" "web"))))
-    (%raise "event-define: reach: is 'local or 'web"))
+  (when (and reach (not (member (if (symbol? reach) (symbol->string reach) reach) (list "local" "web" "worktree"))))
+    (%raise "event-define: reach: is 'local, 'web or 'worktree"))
   (when (and domains (not (and (list? domains) (for-all string? domains))))
     (%raise "event-define: domains: is a list of host names"))
   (when (and worker (not (string? worker)))

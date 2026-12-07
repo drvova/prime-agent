@@ -740,6 +740,8 @@ struct Adopted {
     /// runs, which children inherit.
     model_selector: Option<String>,
     thinking: Option<ModelThinkingLevel>,
+    /// The agent dir the engine was built over (where its worktrees live).
+    agent_dir: Option<PathBuf>,
 }
 
 impl Node {
@@ -791,6 +793,7 @@ impl Node {
                 session_dir: String::new(),
                 model_selector: None,
                 thinking: None,
+                agent_dir: None,
             }),
             session_name: Mutex::new(spec.name.clone()),
             spawn_gate: tokio::sync::Mutex::new(()),
@@ -876,6 +879,7 @@ impl Node {
             session_dir,
             model_selector: Some(format!("{}/{}", model.provider, model.id)),
             thinking: Some(pa_core::session_engine::provider_adapter::model_thinking_level(level)),
+            agent_dir: Some(agent_dir.to_path_buf()),
         };
     }
 
