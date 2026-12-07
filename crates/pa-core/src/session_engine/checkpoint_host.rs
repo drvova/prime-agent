@@ -12,7 +12,7 @@
 use std::sync::Arc;
 
 use anyhow::bail;
-use pa_types::question::{Question, QuestionKind, QuestionStatus};
+use pa_types::question::{Choice, Question, QuestionItem, QuestionKind, QuestionStatus};
 use serde_json::{json, Value};
 
 use crate::interaction::InteractionHub;
@@ -213,18 +213,24 @@ impl CheckpointHost {
                 }
                 let question = Question {
                     id: question_id,
-                    text: format!(
-                        "The agent wants to restore workspace checkpoint \"{}\", which rewrites \
-                         or removes {} path(s):\n{}",
-                        checkpoint.label,
-                        changes.len(),
-                        listed.join("\n")
-                    ),
-                    kind: QuestionKind::Single,
-                    choices: vec![RESTORE_CHOICE.to_string(), KEEP_CHOICE.to_string()],
-                    default: vec![KEEP_CHOICE.to_string()],
+                    first: QuestionItem {
+                        key: None,
+                        text: format!(
+                            "The agent wants to restore workspace checkpoint \"{}\", which \
+                             rewrites or removes {} path(s):\n{}",
+                            checkpoint.label,
+                            changes.len(),
+                            listed.join("\n")
+                        ),
+                        kind: QuestionKind::Single,
+                        choices: vec![Choice::plain(RESTORE_CHOICE), Choice::plain(KEEP_CHOICE)],
+                        default: vec![KEEP_CHOICE.to_string()],
+                        allow_other: false,
+                        cards: Vec::new(),
+                    },
+                    more: Vec::new(),
+                    context: None,
                     timeout_seconds: None,
-                    allow_other: false,
                     expires_at_ms: None,
                 };
                 let (status, answer) = self.interaction.ask(question).await?;
@@ -235,7 +241,8 @@ impl CheckpointHost {
                     QuestionStatus::Declined
                     | QuestionStatus::TimedOut
                     | QuestionStatus::NoUser
-                    | QuestionStatus::Cancelled => false,
+                    | QuestionStatus::Cancelled
+                    | QuestionStatus::Interrupted => false,
                 };
                 if !confirmed {
                     let status = match status {
@@ -243,7 +250,8 @@ impl CheckpointHost {
                         QuestionStatus::Answered
                         | QuestionStatus::Declined
                         | QuestionStatus::TimedOut
-                        | QuestionStatus::Cancelled => "declined",
+                        | QuestionStatus::Cancelled
+                        | QuestionStatus::Interrupted => "declined",
                     };
                     return Ok((
                         json!({ "status": status, "restored": 0 }),
@@ -412,7 +420,10 @@ mod tests {
     #[tokio::test]
     async fn restore_runs_only_after_the_user_confirms() {
         let confirm = QuestionReply::Answered {
-            answer: vec![RESTORE_CHOICE.to_string()],
+            values: pa_types::question::FormValues {
+                answer: vec![RESTORE_CHOICE.to_string()],
+                ..pa_types::question::FormValues::default()
+            },
         };
         let (handlers, store, user) = setup(true, Some(confirm));
         assert_eq!(
@@ -426,14 +437,20 @@ mod tests {
             *user.unwrap().asked.lock().unwrap(),
             vec![Question {
                 id: "q-1".to_string(),
-                text: "The agent wants to restore workspace checkpoint \"before refactor\", which \
-                       rewrites or removes 2 path(s):\n  main.rs\n  new/added.rs"
-                    .to_string(),
-                kind: QuestionKind::Single,
-                choices: vec![RESTORE_CHOICE.to_string(), KEEP_CHOICE.to_string()],
-                default: vec![KEEP_CHOICE.to_string()],
+                first: QuestionItem {
+                    key: None,
+                    text: "The agent wants to restore workspace checkpoint \"before refactor\", \
+                           which rewrites or removes 2 path(s):\n  main.rs\n  new/added.rs"
+                        .to_string(),
+                    kind: QuestionKind::Single,
+                    choices: vec![Choice::plain(RESTORE_CHOICE), Choice::plain(KEEP_CHOICE)],
+                    default: vec![KEEP_CHOICE.to_string()],
+                    allow_other: false,
+                    cards: Vec::new(),
+                },
+                more: Vec::new(),
+                context: None,
                 timeout_seconds: None,
-                allow_other: false,
                 expires_at_ms: None,
             }]
         );

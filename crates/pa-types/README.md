@@ -128,8 +128,10 @@ Platform contracts (`platform`): the cross-crate transport, process-identity, so
   the host (pa-core's `interaction` hub persists and serves them), the daemon wire (the
   `todo_update`/`question_open`/`question_closed` session events, the attach snapshot's
   `state.todos`/`state.pendingQuestion`, the `answer_question` command, the `user_questions`
-  client capability), and the TUI (the todo tray and the answer prompt). Validation and the
-  wait live in pa-core.
+  client capability), and the TUI (the todo tray and the answer prompt). An open question is
+  a form: its first question's fields at the top level (a one-question ask keeps its old
+  shape), the rest in `more`, a `context`; a reply carries `FormValues` (every answer and the
+  notes on options). Validation and the wait live in pa-core.
 
 
 ## Non-goals

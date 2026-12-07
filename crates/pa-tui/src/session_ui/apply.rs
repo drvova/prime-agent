@@ -814,7 +814,18 @@ impl SessionUi {
                 self.dirty = true;
             }
             TurnUpdate::QuestionOpen(question) => {
-                view.question = Some(crate::question_prompt::QuestionPrompt::new(question));
+                // The open question again (a draft restarted its countdown): only its deadline
+                // moves, the answers in progress stay.
+                match view
+                    .question
+                    .as_mut()
+                    .filter(|prompt| prompt.question.id == question.id)
+                {
+                    Some(prompt) => prompt.follow_deadline(question.expires_at_ms),
+                    None => {
+                        view.question = Some(crate::question_prompt::QuestionPrompt::new(question));
+                    }
+                }
                 // The turn is blocked on the user, not working: the loader says so.
                 if let Some(working) = view.working.as_mut() {
                     working.message = Some("Waiting for your answer".to_string());

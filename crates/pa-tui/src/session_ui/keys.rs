@@ -37,24 +37,46 @@ impl SessionUi {
             return;
         };
         match &reply {
-            pa_types::question::QuestionReply::Answered { answer } => {
+            pa_types::question::QuestionReply::Answered { values } => {
                 self.todo_question_counts.question_answers += 1;
-                if answer
-                    .iter()
-                    .any(|item| !prompt.question.choices.contains(item))
-                    && prompt.question.kind != pa_types::question::QuestionKind::Text
-                {
+                // A typed answer beside the choices, on any choice question of the form.
+                let typed = prompt.question.items().enumerate().any(|(index, item)| {
+                    item.allow_other && values.at(index).iter().any(|value| !item.has_choice(value))
+                });
+                if typed {
                     self.todo_question_counts.question_other_answers += 1;
                 }
             }
             pa_types::question::QuestionReply::Declined => {
                 self.todo_question_counts.question_declines += 1;
             }
+            pa_types::question::QuestionReply::Interrupted { .. }
+            | pa_types::question::QuestionReply::Draft { .. } => {}
         }
+        self.deliver_question_reply(prompt.question.id, reply);
+        self.dirty = true;
+    }
+
+    /// The open question's current values, after a key changed or kept them on a timed
+    /// question: the host restarts its countdown and submits them on a timeout. The panel stays
+    /// open; the reply rides a spawned request, off the key path.
+    pub(crate) fn send_question_draft(&mut self, view: &AgentView) {
+        let Some(prompt) = view.question.as_ref().filter(|prompt| prompt.times_out()) else {
+            return;
+        };
+        self.deliver_question_reply(prompt.question.id.clone(), prompt.draft());
+    }
+
+    /// Send `reply` for the question `question_id` on a spawned `answer_question` request; a
+    /// failure becomes a note.
+    fn deliver_question_reply(
+        &self,
+        question_id: String,
+        reply: pa_types::question::QuestionReply,
+    ) {
         let client = self.client.clone();
         let active_session_id = self.active_session_id.clone();
         let notes = self.notes.clone();
-        let question_id = prompt.question.id;
         tokio::spawn(async move {
             if let Err(error) = client
                 .request_ok(DaemonCommand::AnswerQuestion {
@@ -69,7 +91,6 @@ impl SessionUi {
                 let _ = notes.send(format!("the answer was not delivered: {error:#}"));
             }
         });
-        self.dirty = true;
     }
 
     /// The OSC 52 sequences the headless run captured (TS writes them to
@@ -697,9 +718,14 @@ impl SessionUi {
                 return Ok(());
             }
             Some(QuestionAction::Handled) => {
+                // Any key restarts a timed question's countdown, with the values as they stand.
+                self.send_question_draft(view);
                 self.dirty = true;
                 return Ok(());
             }
+            // The user started a message of their own: the form goes with the answers so far,
+            // and the key reaches the composer below.
+            Some(QuestionAction::Interrupt(reply)) => self.send_question_reply(view, reply),
             Some(QuestionAction::PassThrough) | None => {}
         }
         // The focused (expanded) dock owns these keys; every other key falls through after

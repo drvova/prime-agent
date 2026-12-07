@@ -97,11 +97,22 @@ pub(crate) struct McpText {
 }
 
 /// One settled `ask(...)` question the cell card records: what was asked, how it settled
-/// (`answered`, `declined`, `timed_out`, `no_user`, `cancelled`), and the answer.
+/// (`answered`, `declined`, `timed_out`, `no_user`, `cancelled`, `interrupted`), and the answer;
+/// a form of several questions lists each with its answer (`items`).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 pub(crate) struct AskedQuestion {
     pub(crate) text: String,
     pub(crate) status: String,
+    #[serde(default)]
+    pub(crate) answer: Vec<String>,
+    #[serde(default)]
+    pub(crate) items: Vec<AskedItem>,
+}
+
+/// One question of a settled form and its answer (empty when none was given).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+pub(crate) struct AskedItem {
+    pub(crate) text: String,
     #[serde(default)]
     pub(crate) answer: Vec<String>,
 }

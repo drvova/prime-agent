@@ -22,7 +22,7 @@ use pa_core::interaction::{InteractionEvent, InteractionHub, InteractionSurface}
 use pa_core::session::manager::SessionManager;
 use pa_core::session_engine::engine::{create_session, SessionEngine, SessionEngineConfig};
 use pa_core::session_engine::PromptOptions;
-use pa_types::question::{Question, QuestionKind, QuestionReply};
+use pa_types::question::{ChoiceNote, FormValues, Question, QuestionReply};
 use serde_json::json;
 
 fn scripted_model() -> pa_agent::types::Model {
@@ -137,7 +137,10 @@ async fn todo_and_ask_round_trip_through_a_real_kernel_and_survive_a_reload() {
             hub.answer(
                 &question.id,
                 QuestionReply::Answered {
-                    answer: vec!["postgres".to_string()],
+                    values: FormValues {
+                        answer: vec!["postgres".to_string()],
+                        ..FormValues::default()
+                    },
                 },
             )
             .expect("the answer fits");
@@ -177,19 +180,11 @@ async fn todo_and_ask_round_trip_through_a_real_kernel_and_survive_a_reload() {
         .await
         .expect("the answer task settles")
         .expect("the answer task");
+    // The kernel mints the id; the rest is what the cell asked.
     assert_eq!(
-        asked,
-        Question {
-            // The kernel mints the id; the rest is what the cell asked.
-            id: asked.id.clone(),
-            text: "Which database?".to_string(),
-            kind: QuestionKind::Single,
-            choices: vec!["sqlite".to_string(), "postgres".to_string()],
-            default: vec!["sqlite".to_string()],
-            timeout_seconds: None,
-            allow_other: true,
-            expires_at_ms: None,
-        }
+        serde_json::to_value(&asked).expect("the question's wire form"),
+        json!({ "id": asked.id, "text": "Which database?", "kind": "single",
+                "choices": ["sqlite", "postgres"], "default": ["sqlite"], "allowOther": true })
     );
     engine.dispose_kernel().await;
     drop(engine);
@@ -219,5 +214,105 @@ async fn todo_and_ask_round_trip_through_a_real_kernel_and_survive_a_reload() {
         output.trim(),
         "(1 done read the schema 3 tables)\n(2 in_progress migrate #f)\n(no_user yes #t)"
     );
+    engine.dispose_kernel().await;
+}
+
+/// A form through a real kernel: `question` and `choice` build it, the surface sees one open
+/// question carrying every question, and the cell reads each answer by its key in its own
+/// form (a string, `#t`/`#f`, a deck's calls) with the user's notes; headless, the
+/// recommendations come back as `no_user`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_form_of_questions_round_trips_through_a_real_kernel() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let agent_dir = dir.path().join("agent");
+    let cwd = dir.path().join("project");
+    std::fs::create_dir_all(&cwd).expect("project dir");
+    let (opened_tx, mut opened) = tokio::sync::mpsc::unbounded_channel();
+    let hub = InteractionHub::with_surface(Arc::new(AttachedUser { opened: opened_tx }));
+    let answering = tokio::spawn({
+        let hub = Arc::clone(&hub);
+        async move {
+            let question = opened.recv().await.expect("a question opens");
+            hub.answer(
+                &question.id,
+                QuestionReply::Answered {
+                    values: FormValues {
+                        answer: vec!["sqlite".to_string()],
+                        more: vec![
+                            vec!["no".to_string()],
+                            vec!["yes".to_string(), "skip".to_string()],
+                        ],
+                        notes: vec![ChoiceNote {
+                            item: 0,
+                            choice: "pg".to_string(),
+                            note: "later".to_string(),
+                        }],
+                    },
+                },
+            )
+            .expect("the answers fit");
+            question
+        }
+    });
+    let form = "(define form
+           (list (question 'db \"Which database?\"
+                           choices: (list (choice \"pg\" \"Postgres\" description: \"in compose\")
+                                          (choice \"sqlite\" \"SQLite\"))
+                           recommended: \"pg\")
+                 (question 'tests \"Run the slow suite?\" kind: 'yes-no recommended: #t)
+                 (question 'files \"Keep these files?\" kind: 'deck cards: (list \"a.rs\" \"b.rs\"))))
+         (define reply (ask form context: \"The cache needs a store.\"))
+         (displayln (cdr (assq 'status reply)))
+         (displayln (cdr (assq 'answers reply)))
+         (displayln (map (lambda (note) (map cdr note)) (cdr (assq 'notes reply))))";
+    let provider = Arc::new(ScriptedProvider::new(scripted_model()));
+    let engine = create_session(config(
+        cwd.clone(),
+        agent_dir.clone(),
+        SessionManager::in_memory(&cwd),
+        &provider,
+        Some(Arc::clone(&hub)),
+    ))
+    .await
+    .expect("create the session");
+    let output = run_cell(&engine, &provider, form).await;
+    assert_eq!(
+        output.trim(),
+        "answered\n((db . sqlite) (tests . #f) (files #t skip))\n((db pg later))"
+    );
+    let asked = tokio::time::timeout(Duration::from_secs(5), answering)
+        .await
+        .expect("the answer task settles")
+        .expect("the answer task");
+    let mut wire = serde_json::to_value(&asked).expect("the question's wire form");
+    wire["id"] = json!("<id>");
+    assert_eq!(
+        wire,
+        json!({ "id": "<id>", "key": "db", "text": "Which database?", "kind": "single",
+                "choices": [{ "value": "pg", "label": "Postgres", "description": "in compose" },
+                            { "value": "sqlite", "label": "SQLite" }],
+                "default": ["pg"], "allowOther": true,
+                "more": [{ "key": "tests", "text": "Run the slow suite?", "kind": "yes_no",
+                           "default": ["yes"] },
+                         { "key": "files", "text": "Keep these files?", "kind": "deck",
+                           "cards": ["a.rs", "b.rs"] }],
+                "context": "The cache needs a store." })
+    );
+    engine.dispose_kernel().await;
+    drop(engine);
+
+    // Nobody attached: the recommendations, at once.
+    let provider = Arc::new(ScriptedProvider::new(scripted_model()));
+    let engine = create_session(config(
+        cwd.clone(),
+        agent_dir,
+        SessionManager::in_memory(&cwd),
+        &provider,
+        None,
+    ))
+    .await
+    .expect("create the headless session");
+    let output = run_cell(&engine, &provider, form).await;
+    assert_eq!(output.trim(), "no_user\n((db . pg) (tests . #t))\n()");
     engine.dispose_kernel().await;
 }

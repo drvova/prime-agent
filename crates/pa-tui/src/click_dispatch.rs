@@ -84,11 +84,14 @@ impl SessionUi {
                     self.track_click("picker");
                     self.todo_question_counts.question_clicks += 1;
                     match prompt.click_row(row) {
-                        crate::question_prompt::QuestionAction::Reply(reply) => {
+                        crate::question_prompt::QuestionAction::Reply(reply)
+                        | crate::question_prompt::QuestionAction::Interrupt(reply) => {
                             self.send_question_reply(view, reply);
                         }
-                        crate::question_prompt::QuestionAction::Handled
-                        | crate::question_prompt::QuestionAction::PassThrough => {}
+                        crate::question_prompt::QuestionAction::Handled => {
+                            self.send_question_draft(view);
+                        }
+                        crate::question_prompt::QuestionAction::PassThrough => {}
                     }
                     self.dirty = true;
                 }

@@ -6,7 +6,7 @@ use super::CHROME_INDENT;
 use crate::keybindings::KeybindingsManager;
 use crate::theme::{ColorMode, Theme};
 use crate::Line;
-use pa_types::question::{Question, QuestionKind};
+use pa_types::question::{Choice, Question, QuestionItem, QuestionKind};
 use serde_json::json;
 
 /// Wide enough that no panel drops a hint: the rows below are each panel's whole footer.
@@ -32,12 +32,18 @@ fn footer(frame: &[Line]) -> String {
 fn question(kind: QuestionKind) -> Question {
     Question {
         id: "q".to_string(),
-        text: "Which store?".to_string(),
-        kind,
-        choices: vec!["sqlite".to_string(), "redis".to_string()],
-        default: Vec::new(),
+        first: QuestionItem {
+            key: None,
+            text: "Which store?".to_string(),
+            kind,
+            choices: vec![Choice::plain("sqlite"), Choice::plain("redis")],
+            default: Vec::new(),
+            allow_other: false,
+            cards: Vec::new(),
+        },
+        more: Vec::new(),
+        context: None,
         timeout_seconds: None,
-        allow_other: false,
         expires_at_ms: None,
     }
 }

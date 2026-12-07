@@ -9,4 +9,7 @@ properties = [
   "question_timed_out_count",
   "question_no_user_count",
   "question_cancelled_count",
+  "question_interrupted_count",
+  "question_item_count",
+  "question_note_count",
 ]

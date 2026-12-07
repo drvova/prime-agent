@@ -610,6 +610,7 @@ impl SessionCounters {
             QuestionStatus::TimedOut => "question_timed_out_count",
             QuestionStatus::NoUser => "question_no_user_count",
             QuestionStatus::Cancelled => "question_cancelled_count",
+            QuestionStatus::Interrupted => "question_interrupted_count",
         };
         self.with(|values| {
             values.capabilities.add("question_asked_count", 1);

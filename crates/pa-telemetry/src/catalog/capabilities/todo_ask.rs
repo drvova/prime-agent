@@ -11,7 +11,10 @@ use super::super::{count, required, uuid, EventRule};
 /// `todo_set_after_reminder_count` the reminders the model answered with a list change.
 /// `todo_turn_end_reminder_count` counts the turn-end reminders that continued a run with open
 /// items, `todo_turn_end_continue_count` those the model answered with another cell, and
-/// `todo_item_dropped_count` the items marked `dropped`. Counts only: never item text, a
+/// `todo_item_dropped_count` the items marked `dropped`. `question_item_count` counts the
+/// questions asked (a form's every question), `question_interrupted_count` the forms the user
+/// left for a message of their own, and `question_note_count` the notes they wrote on options.
+/// Counts only: never item text, a
 /// question, a choice, or an answer.
 pub(in crate::catalog) const AGENT_TODOS_AND_QUESTIONS: EventRule = EventRule {
     name: "agent todos and questions",
@@ -32,5 +35,8 @@ pub(in crate::catalog) const AGENT_TODOS_AND_QUESTIONS: EventRule = EventRule {
         ("question_timed_out_count", required(count())),
         ("question_no_user_count", required(count())),
         ("question_cancelled_count", required(count())),
+        ("question_interrupted_count", required(count())),
+        ("question_item_count", required(count())),
+        ("question_note_count", required(count())),
     ],
 };

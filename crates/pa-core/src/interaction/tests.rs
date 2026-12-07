@@ -1,7 +1,10 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use pa_types::question::{Question, QuestionKind, QuestionReply, QuestionStatus};
+use pa_types::question::{
+    Choice, ChoiceNote, FormValues, Question, QuestionItem, QuestionKind, QuestionReply,
+    QuestionStatus,
+};
 use pa_types::todo::{TodoItem, TodoList, TodoStatus};
 use serde_json::{json, Value};
 
@@ -78,15 +81,41 @@ fn item(id: &str, text: &str, status: TodoStatus, note: Option<&str>) -> TodoIte
 fn question(kind: QuestionKind, choices: &[&str], default: &[&str]) -> Value {
     json!({
         "id": "q1",
-        "text": "Which store?",
-        "kind": match kind {
-            QuestionKind::Text => "text",
-            QuestionKind::Single => "single",
-            QuestionKind::Multi => "multi",
-        },
-        "choices": choices,
-        "default": default,
+        "items": [{
+            "text": "Which store?",
+            "kind": match kind {
+                QuestionKind::Text => "text",
+                QuestionKind::Single => "single",
+                QuestionKind::Multi => "multi",
+                QuestionKind::YesNo => "yes_no",
+                QuestionKind::Deck => "deck",
+            },
+            "choices": choices,
+            "default": default,
+        }],
     })
+}
+
+/// A form of three: a choice with a label, a description and a recommendation, a yes/no
+/// recommending yes, and a deck of two cards, under a context.
+fn form() -> Value {
+    json!({
+        "id": "q1",
+        "context": "The cache needs a store.",
+        "items": [
+            {"key": "db", "text": "Which database?", "kind": "single", "default": ["pg"],
+             "choices": [{"value": "pg", "label": "Postgres", "description": "already in compose"}, "sqlite"]},
+            {"key": "tests", "text": "Run the slow suite?", "kind": "yes_no", "default": ["yes"]},
+            {"key": "files", "text": "Keep these files?", "kind": "deck", "cards": ["a.rs", "b.rs"]},
+        ],
+    })
+}
+
+fn values(answer: &[&str]) -> FormValues {
+    FormValues {
+        answer: answer.iter().map(ToString::to_string).collect(),
+        ..FormValues::default()
+    }
 }
 
 /// `todo.set` assigns ids and statuses, `todo.update` patches one item, `todo.get` reads the
@@ -294,12 +323,18 @@ async fn ask_returns_the_users_answer() {
     within(surface.opened.notified()).await;
     let open = Question {
         id: "q1".to_string(),
-        text: "Which store?".to_string(),
-        kind: QuestionKind::Multi,
-        choices: vec!["a".to_string(), "b".to_string(), "c".to_string()],
-        default: Vec::new(),
+        first: QuestionItem {
+            key: None,
+            text: "Which store?".to_string(),
+            kind: QuestionKind::Multi,
+            choices: vec![Choice::plain("a"), Choice::plain("b"), Choice::plain("c")],
+            default: Vec::new(),
+            allow_other: true,
+            cards: Vec::new(),
+        },
+        more: Vec::new(),
+        context: None,
         timeout_seconds: None,
-        allow_other: true,
         expires_at_ms: None,
     };
     assert_eq!(hub.open_question(), Some(open.clone()));
@@ -310,7 +345,7 @@ async fn ask_returns_the_users_answer() {
             .answer(
                 "q1",
                 QuestionReply::Answered {
-                    answer: refused.iter().map(ToString::to_string).collect(),
+                    values: values(&refused),
                 }
             )
             .is_err());
@@ -318,7 +353,7 @@ async fn ask_returns_the_users_answer() {
     hub.answer(
         "q1",
         QuestionReply::Answered {
-            answer: vec!["a".to_string(), "c".to_string(), "my own".to_string()],
+            values: values(&["a", "c", "my own"]),
         },
     )
     .unwrap();
@@ -406,6 +441,154 @@ async fn ask_settles_on_timeout_detach_and_cancel() {
         json!({"status": "cancelled", "answer": []})
     );
     assert_eq!(hub.open_question(), None);
+}
+
+/// A form of several questions opens as one: the first question's fields at the top, the rest
+/// in `more`, the context above them; options keep their labels and descriptions. The reply
+/// carries every answer and the user's notes on options.
+#[tokio::test]
+async fn a_form_asks_several_questions_and_returns_every_answer_and_note() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let surface = ScriptedSurface::attached();
+    let hub = InteractionHub::with_surface(surface.clone());
+    let (handlers, _session) = handlers_for(&hub, SessionManager::in_memory(dir.path()));
+    let asking = tokio::spawn({
+        let handlers = handlers.clone();
+        async move { call(&handlers, "question.ask", form()).await }
+    });
+    within(surface.opened.notified()).await;
+    let open = hub.open_question().unwrap();
+    assert_eq!(
+        (
+            open.context.as_deref(),
+            open.first.choices[0].clone(),
+            open.more
+                .iter()
+                .map(|item| (item.key.clone().unwrap(), item.kind))
+                .collect::<Vec<_>>(),
+        ),
+        (
+            Some("The cache needs a store."),
+            Choice {
+                value: "pg".to_string(),
+                label: Some("Postgres".to_string()),
+                description: Some("already in compose".to_string()),
+            },
+            vec![
+                ("tests".to_string(), QuestionKind::YesNo),
+                ("files".to_string(), QuestionKind::Deck),
+            ],
+        )
+    );
+    hub.answer(
+        "q1",
+        QuestionReply::Answered {
+            values: FormValues {
+                answer: vec!["sqlite".to_string()],
+                more: vec![
+                    vec!["no".to_string()],
+                    vec!["yes".to_string(), "skip".to_string()],
+                ],
+                notes: vec![ChoiceNote {
+                    item: 0,
+                    choice: "pg".to_string(),
+                    note: "only if we keep compose".to_string(),
+                }],
+            },
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        within(asking).await.unwrap(),
+        json!({
+            "status": "answered",
+            "answer": ["sqlite"],
+            "more": [["no"], ["yes", "skip"]],
+            "notes": [{"item": 0, "choice": "pg", "note": "only if we keep compose"}],
+        })
+    );
+}
+
+/// A form whose deadline passes submits the user's current values (the last draft), else every
+/// question's recommendation; each draft starts the countdown over.
+#[tokio::test(start_paused = true)]
+async fn a_timeout_submits_the_draft_else_the_recommendations() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let surface = ScriptedSurface::attached();
+    let hub = InteractionHub::with_surface(surface.clone());
+    let (handlers, _session) = handlers_for(&hub, SessionManager::in_memory(dir.path()));
+    let mut timed = form();
+    timed["timeoutSeconds"] = json!(30);
+    assert_eq!(
+        call(&handlers, "question.ask", timed.clone()).await,
+        json!({"status": "timed_out", "answer": ["pg"], "more": [["yes"], []]})
+    );
+
+    let asking = tokio::spawn({
+        let handlers = handlers.clone();
+        async move { call(&handlers, "question.ask", timed).await }
+    });
+    within(surface.opened.notified()).await;
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    hub.answer(
+        "q1",
+        QuestionReply::Draft {
+            values: FormValues {
+                answer: vec!["sqlite".to_string()],
+                more: vec![vec!["no".to_string()], Vec::new()],
+                notes: Vec::new(),
+            },
+        },
+    )
+    .unwrap();
+    // Twenty seconds after the draft the first deadline is past, the reset one is not.
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    assert_eq!(
+        hub.open_question().map(|open| open.id),
+        Some("q1".to_string())
+    );
+    // Paused time runs on to the reset deadline (a bounded wait would race it).
+    assert_eq!(
+        asking.await.unwrap(),
+        json!({"status": "timed_out", "answer": ["sqlite"], "more": [["no"], []]})
+    );
+}
+
+/// The user starting a message of their own settles the form as `interrupted` with the answers
+/// given so far; a question not reached yet has none.
+#[tokio::test]
+async fn an_interrupted_form_returns_the_answers_given_so_far() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let surface = ScriptedSurface::attached();
+    let hub = InteractionHub::with_surface(surface.clone());
+    let (handlers, _session) = handlers_for(&hub, SessionManager::in_memory(dir.path()));
+    let asking = tokio::spawn({
+        let handlers = handlers.clone();
+        async move { call(&handlers, "question.ask", form()).await }
+    });
+    within(surface.opened.notified()).await;
+    hub.answer(
+        "q1",
+        QuestionReply::Interrupted {
+            values: FormValues {
+                answer: vec!["pg".to_string()],
+                more: vec![Vec::new(), Vec::new()],
+                notes: Vec::new(),
+            },
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        within(asking).await.unwrap(),
+        json!({"status": "interrupted", "answer": ["pg"], "more": [[], []]})
+    );
+    assert_eq!(
+        surface.events.lock().unwrap().last(),
+        Some(&InteractionEvent::QuestionClosed {
+            question_id: "q1".to_string(),
+            status: QuestionStatus::Interrupted,
+        })
+    );
 }
 
 /// `notify.send` publishes the ping and answers at once whether a user was attached; a headless

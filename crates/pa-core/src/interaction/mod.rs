@@ -185,7 +185,8 @@ impl InteractionHub {
         &self,
         question: Question,
     ) -> anyhow::Result<(QuestionStatus, Vec<String>)> {
-        question::ask(self, question).await
+        let (status, values) = question::ask(self, question).await?;
+        Ok((status, values.answer))
     }
 
     pub(crate) fn counters(&self) -> Option<&Arc<SessionCounters>> {
