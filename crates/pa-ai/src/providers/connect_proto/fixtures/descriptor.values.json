@@ -1,0 +1,35 @@
+{
+  "service": "sample.values.v1.ValuesService",
+  "method": "Chat",
+  "dynamicHeaders": {
+    "x-sent-ms": "{{timestampMillis}}",
+    "x-sent-iso": "{{timestampIso8601}}",
+    "x-conversation": "{{sessionUuid}}"
+  },
+  "request": {
+    "root": [
+      { "name": "conversation", "field": 1, "type": "string", "from": "sessionUuid" },
+      { "name": "sentAtSeconds", "field": 2, "type": "varint", "from": "timestampSeconds" },
+      { "name": "sentAtText", "field": 3, "type": "string", "from": "timestampSeconds" },
+      { "name": "sentAtIso", "field": 4, "type": "string", "from": "timestampIso8601" },
+      { "name": "title", "field": 5, "type": "string",
+        "template": "{{modelId}} @ {{timestampIso8601}} for {{sessionUuid}} key {{sha256ApiKey:x}}" },
+      { "name": "system", "field": 6, "type": "string", "from": "systemPrompt",
+        "default": "You are helpful." },
+      { "name": "maxTokens", "field": 7, "type": "varint", "from": "maxTokens", "default": 1024 },
+      { "name": "client", "field": 8, "type": "string", "value": "prime-agent" },
+      { "name": "label", "field": 10, "type": "string", "template": "session {{sessionId}}",
+        "default": "no session" },
+      {
+        "name": "messages", "field": 9, "type": "repeated message", "from": "messages",
+        "fields": [
+          { "name": "role", "field": 1, "type": "varint", "from": "role",
+            "map": { "user": 1, "assistant": 2, "toolResult": 3 } },
+          { "name": "text", "field": 2, "type": "string", "template": "[{{role}}] {{text}}" },
+          { "name": "thinking", "field": 3, "type": "string", "from": "thinking", "default": "" }
+        ]
+      }
+    ]
+  },
+  "response": { "text": "1", "done": "2" }
+}

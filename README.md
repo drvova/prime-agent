@@ -636,9 +636,14 @@ The descriptor's keys:
 - `contentType` (default `application/connect+proto`, or `application/proto` for a unary
   call) and `compression` (`identity`, the default, or `gzip`): the encoding the request is
   sent in. Compressed reply frames are read as gzip whatever this says.
+- `auth`: where the API key goes. Without it, `authorization: Bearer <apiKey>`.
+  `{ "header": "x-api-key" }` sends the key alone in that header, and
+  `{ "header": "authorization", "scheme": "Token" }` sends `Token <apiKey>`.
+  `{ "none": true }` sends no key header (for a provider a signature alone authenticates);
+  the request then goes out even with no API key configured.
 - `headers`: sent on every request. The request's headers are layered, a later layer
-  replacing an earlier one of the same name: the transport's own (`authorization: Bearer
-  <apiKey>`, the content type, `connect-protocol-version: 1`, and on a streaming call
+  replacing an earlier one of the same name: the transport's own (the key as `auth` says, the
+  content type, `connect-protocol-version: 1`, and on a streaming call
   `connect-accept-encoding: gzip`, plus the request's own encoding header under `gzip`), the descriptor's `headers`,
   the provider's `headers`, the model's `headers`, then `dynamicHeaders`. A descriptor
   default never replaces a header you set on the provider or the model.
@@ -654,9 +659,20 @@ The descriptor's keys:
   - `{{checksumScramble}}`: that instant in units of 1,000 seconds, its low six bytes
     (big-endian) chained as `b[i] = ((b[i] ^ t) + i) & 0xff; t = b[i]` from `t = 165`, in
     unpadded base64url.
+  - `{{timestampMillis}}` and `{{timestampIso8601}}`: the same instant in unix milliseconds,
+    and as UTC ISO 8601 text with milliseconds (`2025-12-06T05:46:40.123Z`);
+  - `{{sessionUuid}}`: the session's stable conversation id (below).
+  - `{{sha256:<parts>}}` and `{{hmacSha256:<parts>}}`: a signature of the request as sent.
+    `<parts>` is a comma-separated list from `method`, `path` (the URL path), `query` (the URL
+    query, without `?`), `body` (the exact bytes of the HTTP body, a Connect envelope
+    included), `timestampSeconds`, `timestampMillis` and `sessionId`, joined with `\n` in the
+    order written. `sha256` is the plain digest; `hmacSha256` is keyed by the API key. The
+    value is lowercase hex, or standard base64 with a `:base64` suffix
+    (`{{hmacSha256:method,path,body:base64}}`). These headers are computed after the body is
+    encoded, so the signature covers the bytes the server receives.
 
   A header whose placeholder has no value (a request with no session, or no API key for a
-  key digest) is left out rather than sent empty. Any other placeholder is a load error.
+  key digest or an HMAC) is left out rather than sent empty. Any other placeholder is a load error.
 
   ```jsonc
   "dynamicHeaders": {
@@ -668,20 +684,34 @@ The descriptor's keys:
   ```
 - `request.root`: the request message's fields. Each field has a `name` (used in error
   messages), a protobuf field number `field`, a `type` (`string`, `bytes`, `bool`,
-  `varint`, `json`, `message`, `repeated message`), and either a constant `value` or a
-  source `from`. A `message` field nests `fields` read from the same item; a
+  `varint`, `json`, `fixed32`, `fixed64`, `sfixed32`, `sfixed64`, `sint32`, `sint64`,
+  `float`, `double`, `repeated <scalar>`, `map<key,value>`, `message`, `repeated message`),
+  and either a constant `value` or a source `from`. A `message` field nests `fields` read from the same item; a
   `repeated message` field writes one message per item of the list it names. A `json`
   field is written as a `google.protobuf.Struct`. A `varint` field read from a text source
   translates it through `map`. A field whose source has no value on an item (a user
   message has no `toolCallId`) is left out. The sources, by the item a field list reads:
   - the request: `modelId`, `systemPrompt`, `sessionId`, `maxTokens`, `reasoning` (the
-    thinking level's name, such as `high`, through a `map`), `uuid`, `timestampMillis`, and
-    the lists `messages` and `tools`;
+    thinking level's name, such as `high`, through a `map`), `uuid`, `timestampMillis`,
+    `timestampSeconds`, `timestampIso8601`, `sessionUuid`, and the lists `messages` and
+    `tools`;
   - a message: `role` (`user`, `assistant` or `toolResult`), `text`, `thinking`,
-    `toolCallId`, `toolName`, `isError`, `uuidPerItem`, and the list `toolCalls`;
+    `toolCallId`, `toolName`, `isError`, `uuidPerItem`, and the lists `toolCalls`,
+    `images` and `blocks`;
   - a tool call: `id`, `name`, `arguments` (a `json` field, or JSON text in a `string`
     field), `uuidPerItem`;
-  - a tool: `name`, `description`, `parameters`, `uuidPerItem`.
+  - a tool: `name`, `description`, `parameters`, `uuidPerItem`;
+  - an image (a message's `images`: a user turn's images and a tool result's, in order):
+    `mimeType`, `data` (the image's bytes in a `bytes` field, its base64 text in a `string`
+    field), `uuidPerItem`;
+  - a block (a message's `blocks`, its content in order): `kind` (`text`, `image`,
+    `toolCall`, `toolResult` or `thinking`, through a `map` into a `varint`), `text` (a text
+    block's, or a tool result's joined text), `thinking`, `mimeType` and `data` (an image
+    block's), `id` and `name` (a tool call's, or the call a tool result answers), `arguments`
+    (a tool call's), `isError` (a tool result's), `uuidPerItem`. A source a block's kind does
+    not have leaves the field out. A user turn's blocks are its text and images; an
+    assistant's its thinking, text and tool calls; a tool result's one `toolResult` block and
+    then its images.
 
   Three sources are generated by the request rather than read from the conversation, and
   always have a value: `uuid` is a random UUID (version 4, lowercase), drawn afresh for each
@@ -690,18 +720,62 @@ The descriptor's keys:
   request was built, in unix milliseconds, as decimal text in a `string` field or the number in
   a `varint` field. Every `timestampMillis` field of one request carries the same instant, and
   no generated id repeats. Reading one outside the scope listed is a load error naming the
-  source and the scope. For example, a conversation id and a per-message id:
+  source and the scope. `timestampSeconds` is the same instant in seconds (text or a number)
+  and `timestampIso8601` the same instant as UTC ISO 8601 text with milliseconds.
+  `sessionUuid` is a conversation id that stays the same across turns and restarts with
+  nothing stored: the first 16 bytes of `sha256("prime-agent.connect.session:" +
+  sessionId)`, with the UUID version 4 and variant bits set; a request with no session id
+  has none. For example, a conversation id and a per-message id:
 
   ```jsonc
   { "name": "conversationId", "field": 23, "type": "string", "from": "uuid" },
   { "name": "messages", "field": 1, "type": "repeated message", "from": "messages",
     "fields": [{ "name": "id", "field": 13, "type": "string", "from": "uuidPerItem" }] }
   ```
+
+  A field with `from` or `template` may give a `default`: the value written when its source
+  (or a template placeholder) has no value on an item, instead of leaving the field out. A
+  `string` field may take a `template` in place of `from` or `value`: its text with each
+  `{{placeholder}}` replaced, and nothing else (no operators, functions or conditions). A
+  placeholder names a source of the field's own item, a request source (from any depth), or
+  `{{clientVersion}}`, `{{sha256ApiKey}}`, `{{sha256ApiKey:<salt>}}` or
+  `{{checksumScramble}}` as headers define them; a number is written in decimal and a JSON
+  value as its text. A constant is a field's `value`.
+
+  ```jsonc
+  { "name": "title", "field": 5, "type": "string",
+    "template": "{{modelId}} @ {{timestampIso8601}} for {{sessionUuid}}" },
+  { "name": "system", "field": 6, "type": "string", "from": "systemPrompt",
+    "default": "You are helpful." }
+  ```
+
+  The scalar types write as protobuf does: `fixed32`/`fixed64` and `sfixed32`/`sfixed64` as
+  little-endian fixed-width values, `sint32`/`sint64` as zigzag varints, `float`/`double` as
+  IEEE 754, `bool` as 0 or 1. A number source (`maxTokens`, `timestampMillis`) fits any
+  numeric type; a constant must fit its type's range. A `repeated <scalar>` field takes a
+  constant list (`"value": [1, 300]`) or a source's one value as a one-item list; numbers and
+  bools are written packed, as proto3 does, unless the field says `"packed": false`. A
+  `map<key,value>` field (a string, bool or integer key; any scalar value) is written as one
+  entry message per pair, from a constant object or a JSON-object source such as a tool call's
+  `arguments`. Fields that share a `"oneof": "<group>"` write at most one of them: the first,
+  in declaration order, that has a value. A group member after one that always has a value (a
+  constant, a nested message, or a source every item has) could never be written and is a load
+  error, as is a repeated or map field in a group.
+
+  ```jsonc
+  { "name": "temperature", "field": 1, "type": "float", "value": 0.5 },
+  { "name": "stopIds", "field": 10, "type": "repeated varint", "value": [1, 300] },
+  { "name": "labels", "field": 13, "type": "map<string,string>", "value": { "team": "core" } },
+  { "name": "bySession", "field": 15, "type": "string", "from": "sessionId", "oneof": "target" },
+  { "name": "byModel", "field": 16, "type": "string", "from": "modelId", "oneof": "target" }
+  ```
 - `response`: where each reply message keeps what the turn reads, as field-number paths
   (`"1.2"` is field 2 inside field 1). `text` is required; `thinking`, `toolCalls` (the
   path of each tool call message and, inside it, its `id`, `name` and JSON-text
   `arguments`; fragments with the same id are joined), `usage.input`, `usage.output` and
-  `done` are optional. `deltaMode` says whether each reply carries the next piece of text
+  `done` are optional. A usage count is a path to a varint, or `{ "path": "2.1", "type":
+  "fixed32" }` naming its integer type (`varint`, `fixed32`, `fixed64`, `sfixed32`,
+  `sfixed64`, `sint32`, `sint64`), read packed or unpacked. `deltaMode` says whether each reply carries the next piece of text
   (`delta`, the default) or all of it so far (`cumulative`).
 
 A thinking level other than off needs a request field that reads `reasoning`; without one

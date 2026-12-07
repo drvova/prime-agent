@@ -1,7 +1,8 @@
 //! The protobuf wire format, as far as a descriptor-driven chat protocol needs it: fields are
-//! written as varints or length-delimited bytes (strings, bytes, nested messages); a `json`
-//! value is written as a `google.protobuf.Struct`. Reading walks a message by field-number path
-//! and skips the fixed-width wire types it never reads.
+//! written as varints (zigzag for `sint`), fixed-width little-endian values (`fixed`, `sfixed`,
+//! `float`, `double`) or length-delimited bytes (strings, bytes, nested messages, packed
+//! repeated scalars); a `json` value is written as a `google.protobuf.Struct`. Reading walks a
+//! message by field-number path; a typed number reads its own wire type, packed or not.
 
 use serde_json::{Map, Value};
 
@@ -37,6 +38,33 @@ fn put_tag(out: &mut Vec<u8>, field: u32, wire_type: u8) {
 pub(crate) fn put_varint_field(out: &mut Vec<u8>, field: u32, value: u64) {
     put_tag(out, field, WIRE_VARINT);
     put_varint(out, value);
+}
+
+pub(crate) fn put_fixed32_field(out: &mut Vec<u8>, field: u32, bytes: [u8; 4]) {
+    put_tag(out, field, WIRE_I32);
+    out.extend_from_slice(&bytes);
+}
+
+pub(crate) fn put_fixed64_field(out: &mut Vec<u8>, field: u32, bytes: [u8; 8]) {
+    put_tag(out, field, WIRE_I64);
+    out.extend_from_slice(&bytes);
+}
+
+/// Protobuf's zigzag mapping of a signed value (`sint32`, `sint64`): 0, -1, 1, -2 … to 0, 1, 2,
+/// 3 …
+pub(crate) fn zigzag(value: i64) -> u64 {
+    // Zigzag is defined on the two's-complement bits.
+    u64::from_ne_bytes(((value << 1) ^ (value >> 63)).to_ne_bytes())
+}
+
+/// The inverse of [`zigzag`].
+pub(crate) fn unzigzag(value: u64) -> i64 {
+    let half = i64::from_ne_bytes((value >> 1).to_ne_bytes());
+    if value & 1 == 0 {
+        half
+    } else {
+        !half
+    }
 }
 
 pub(crate) fn put_len_field(out: &mut Vec<u8>, field: u32, bytes: &[u8]) {
@@ -208,6 +236,85 @@ pub(crate) fn last_varint_at(message: &[u8], path: &[u32]) -> Result<Option<u64>
             WireValue::Varint(number) => Some(number),
             WireValue::I64(_) | WireValue::Len(_) | WireValue::I32(_) => None,
         }))
+}
+
+/// How a typed number is read off the wire.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NumberWire {
+    Varint,
+    Sint,
+    Fixed32,
+    Sfixed32,
+    Fixed64,
+    Sfixed64,
+}
+
+/// The last number at `path` read as `ty`: a value of the type's own wire type, or the last item
+/// of a packed run (a length-delimited value at the path), so a packed and an unpacked repeated
+/// field read alike. Values of another wire type are skipped.
+///
+/// # Errors
+///
+/// A malformed level, or a packed run that ends inside a value.
+pub(crate) fn last_number_at(
+    message: &[u8],
+    path: &[u32],
+    ty: NumberWire,
+) -> Result<Option<i128>, String> {
+    let mut last = None;
+    for value in find_all(message, path)? {
+        match (ty, value) {
+            (NumberWire::Varint, WireValue::Varint(number))
+            | (NumberWire::Fixed64, WireValue::I64(number)) => last = Some(i128::from(number)),
+            (NumberWire::Sint, WireValue::Varint(number)) => {
+                last = Some(i128::from(unzigzag(number)));
+            }
+            (NumberWire::Fixed32, WireValue::I32(number)) => last = Some(i128::from(number)),
+            (NumberWire::Sfixed32, WireValue::I32(number)) => {
+                last = Some(i128::from(i32::from_le_bytes(number.to_le_bytes())));
+            }
+            (NumberWire::Sfixed64, WireValue::I64(number)) => {
+                last = Some(i128::from(i64::from_le_bytes(number.to_le_bytes())));
+            }
+            (_, WireValue::Len(packed)) => {
+                let mut pos = 0;
+                while pos < packed.len() {
+                    last = Some(match ty {
+                        NumberWire::Varint => i128::from(get_varint(packed, &mut pos)?),
+                        NumberWire::Sint => i128::from(unzigzag(get_varint(packed, &mut pos)?)),
+                        NumberWire::Fixed32 | NumberWire::Sfixed32 => {
+                            let raw: [u8; 4] =
+                                take(packed, &mut pos, 4)?.try_into().expect("four bytes");
+                            if ty == NumberWire::Fixed32 {
+                                i128::from(u32::from_le_bytes(raw))
+                            } else {
+                                i128::from(i32::from_le_bytes(raw))
+                            }
+                        }
+                        NumberWire::Fixed64 | NumberWire::Sfixed64 => {
+                            let raw: [u8; 8] =
+                                take(packed, &mut pos, 8)?.try_into().expect("eight bytes");
+                            if ty == NumberWire::Fixed64 {
+                                i128::from(u64::from_le_bytes(raw))
+                            } else {
+                                i128::from(i64::from_le_bytes(raw))
+                            }
+                        }
+                    });
+                }
+            }
+            (
+                NumberWire::Varint
+                | NumberWire::Sint
+                | NumberWire::Fixed32
+                | NumberWire::Sfixed32
+                | NumberWire::Fixed64
+                | NumberWire::Sfixed64,
+                WireValue::Varint(_) | WireValue::I64(_) | WireValue::I32(_),
+            ) => {}
+        }
+    }
+    Ok(last)
 }
 
 /// A path as the descriptor writes it (`"1.2"`).
