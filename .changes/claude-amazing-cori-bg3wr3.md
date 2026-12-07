@@ -27,3 +27,4 @@
 - `rlm-spawn` task lists take `worktree: #t` to start each child in a git worktree of its own, named after its task; each row of the table names its worktree.
 - `rlm-query` takes `model:` to ask another signed-in model (for example a cheaper one) instead of the session's own; it stays within `allowedModels` and the session's spending limits.
 - `event-define` subscriptions take `worker:` to run a read-only subagent per event instead of waking the session: `reach: 'local` (the default) reads project files, `reach: 'web` reads only the web (optionally limited by `domains:`). Its answer is recorded quietly, or wakes the session with `notify: #t`; a failure always wakes it. Runs only in the daemon.
+- New `autoDelegateLargeReads` setting (off by default): a cell result longer than `autoDelegateLargeReadsTokens` (default 8,000) reaches the model as a summary written by a tool-less read of the session's model, with the `output-read` handle for the whole result.

@@ -542,6 +542,14 @@ pub struct Settings {
     /// notice as it ends, as before scopes. Either way they stop with their
     /// cell.
     pub kernel_merged_job_notices: Option<bool>,
+    /// Whether a kernel cell's result longer than `autoDelegateLargeReadsTokens`
+    /// reaches the model as a summary a read-only reader (one `rlm-query` on
+    /// the session's model, billed to it) wrote, with the handle that reads
+    /// the whole result. Unset or `false`, it does not.
+    pub auto_delegate_large_reads: Option<bool>,
+    /// The size, in estimated tokens, past which `autoDelegateLargeReads`
+    /// summarizes a cell's result. Unset, 8,000.
+    pub auto_delegate_large_reads_tokens: Option<u64>,
     pub autonomous: Option<AutonomousSettings>,
     /// Custom shell that runs every kernel `bash()` and user-bash command as
     /// `<shell> -c <command>`: an absolute path to an existing executable,

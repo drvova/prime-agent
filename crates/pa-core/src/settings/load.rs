@@ -78,6 +78,8 @@ const KNOWN_FIELDS: &[&str] = &[
     "kernelCellStepBudget",
     "kernelHostConcurrency",
     "kernelMergedJobNotices",
+    "autoDelegateLargeReads",
+    "autoDelegateLargeReadsTokens",
     "cacheRetention",
     "cacheWarming",
     "loopGuard",

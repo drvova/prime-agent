@@ -43,6 +43,7 @@ fn drive(counters: &SessionCounters) {
     use crate::session_engine::runtime::ScheduleFact;
     use crate::session_engine::session_search::SessionRecallFact;
     use crate::symbol_index::SymbolFact;
+    use crate::tools::kernel_cell::DelegationFact;
     use crate::tools::kernel_cell::{MaskCounts, SecretKind};
     use crate::web_read::{ReadKind, ReadOutcome};
     use crate::worktree_host::WorktreeFact;
@@ -318,6 +319,15 @@ fn drive(counters: &SessionCounters) {
         EventWorkerFact::CostRefused,
     ] {
         counters.note_event_worker(fact);
+    }
+    for fact in [
+        DelegationFact::Summarized,
+        DelegationFact::Summarized,
+        DelegationFact::BelowThreshold,
+        DelegationFact::Failed,
+        DelegationFact::CostRefused,
+    ] {
+        counters.note_auto_delegation(fact);
     }
     counters.note_capability("rlm_task_list_child_count", 3);
     counters.note_capability("rlm_task_list_worktree_child_count", 2);
@@ -859,6 +869,10 @@ const EXPECTED: &[(&str, &str)] = &[
     (
         "agent repl query",
         r#"{"query_count":2,"query_failed_count":1,"query_model_count":1}"#,
+    ),
+    (
+        "agent auto delegations",
+        r#"{"auto_delegation_summary_count":2,"auto_delegation_below_threshold_count":1,"auto_delegation_failed_count":1,"auto_delegation_cost_refused_count":1}"#,
     ),
     (
         "agent event workers",

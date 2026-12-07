@@ -81,4 +81,5 @@ pub const CAPABILITY_EVENTS_AFTER_SESSION_END: &[&EventRule] = &[
     &decision::AGENT_REPL_QUERY,
     &core::AGENT_RLM_TASK_LISTS,
     &events::AGENT_EVENT_WORKERS,
+    &cells::AGENT_AUTO_DELEGATIONS,
 ];

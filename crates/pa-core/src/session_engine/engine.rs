@@ -332,7 +332,9 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
         config.cron_store.clone(),
     );
 
-    let refinement_settings = settings.reopen();
+    // Boxed: it rides `create_session`'s future across its awaits, inside the
+    // stack budget `create_session_stays_within_its_stack_budget` holds it to.
+    let refinement_settings = Box::new(settings.reopen());
     let service_tier_preference = settings.get_default_service_tier();
     // Captured before `settings` moves into the resource loader: the
     // compaction budget and the auto-refine gates.
@@ -361,6 +363,17 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
     let cell_timeout_ms = settings.get_cell_timeout_ms();
     let cell_step_budget = settings.settings().kernel_cell_step_budget;
     let host_concurrency = settings.settings().kernel_host_concurrency;
+    // `autoDelegateLargeReads`: the threshold a cell result is summarized past, when it is on.
+    let large_reads_threshold = settings
+        .settings()
+        .auto_delegate_large_reads
+        .unwrap_or(false)
+        .then(|| {
+            settings
+                .settings()
+                .auto_delegate_large_reads_tokens
+                .unwrap_or(crate::tools::kernel_cell::AUTO_DELEGATE_LARGE_READS_TOKENS)
+        });
     let job_notices = match settings.settings().kernel_merged_job_notices {
         Some(false) => crate::kernel::shared::JobNotices::PerJob,
         Some(true) | None => crate::kernel::shared::JobNotices::Merged,
@@ -1257,6 +1270,15 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
                                 }),
                             )
                         }),
+                        // A large result is summarized by a read-only reader (one `rlm.query`
+                        // on the session's model, billed to it); a session without a spill
+                        // store has nowhere to keep the whole of it, so it is not.
+                        large_reads: crate::tools::kernel_cell::LargeReadDelegation::of_session(
+                            large_reads_threshold,
+                            spill_store.as_ref(),
+                            &query_host,
+                            config.telemetry.is_some().then_some(&session_counters),
+                        ),
                     },
                 ),
             ),
@@ -1436,7 +1458,7 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
     let (existing_messages, has_thinking_entry, has_service_tier_entry) = {
         let session = wiring.session.lock().await;
         let messages = super::compact_session::rebuilt_context_after_compaction(&session);
-        let messages = if super::refinement_gate::enabled(Some(&refinement_settings)) {
+        let messages = if super::refinement_gate::enabled(Some(&*refinement_settings)) {
             messages
         } else {
             super::refinement_gate::without_refinements(messages)
@@ -1864,7 +1886,7 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
         agent.clone(),
         wiring.session.clone(),
         resources.prompts.clone(),
-        super::refinement_gate::enabled(Some(&refinement_settings))
+        super::refinement_gate::enabled(Some(&*refinement_settings))
             .then_some(digest_context.clone()),
     )
     .await?;
@@ -1893,7 +1915,7 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
     session.set_usage_store(wiring.rlm_usage.store());
     // Keep the context descriptor even while disabled, so re-enabling can load it.
     session.harness_digest = Some(digest_context);
-    session.refinement_settings = Some(refinement_settings);
+    session.refinement_settings = Some(*refinement_settings);
     session.max_images_in_context = max_images_in_context;
     // A disabled startup has never delivered its filtered digest. Defer that
     // first delivery without re-arming digests already consumed in a live session.

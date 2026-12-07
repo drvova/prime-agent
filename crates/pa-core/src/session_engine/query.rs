@@ -46,6 +46,14 @@ const CONTEXT_CHARS_MAX: usize = 400_000;
 const MAX_TOKENS_MAX: u64 = 32_000;
 const MAX_TOKENS_DEFAULT: u64 = 4_000;
 
+/// What a large cell result's reader is asked, and the most it may write.
+const SUMMARY_PROMPT: &str =
+    "The context is the result of a code cell an agent ran, too large for \
+the agent to read whole. Summarize it for the agent: what it is, the facts, numbers, names, paths \
+and errors the agent most likely needs, and anything that looks wrong or unexpected. Quote exact \
+values; do not guess past the text.";
+const SUMMARY_MAX_TOKENS: u64 = 2_000;
+
 const QUERY_INSTRUCTION: &str = "You answer one question for a program an agent is running. \
 The question may come with context to read. Answer from the context and the question alone, \
 directly and completely, with no preamble.";
@@ -242,6 +250,27 @@ impl QueryHost {
             });
         }
         Ok(json!({ "text": answered? }))
+    }
+}
+
+impl QueryHost {
+    /// The summary of `text` a read-only reader writes for `autoDelegateLargeReads`: one query
+    /// on the session's model, with no tools, held to the session's spending caps like every
+    /// query; a text past the query's context bound is read up to it.
+    pub(crate) async fn summarize(&self, text: String) -> anyhow::Result<String> {
+        let querier = self
+            .querier
+            .get()
+            .ok_or_else(|| anyhow!("the reader is not available in this session yet"))?;
+        let context: String = text.chars().take(CONTEXT_CHARS_MAX).collect();
+        querier
+            .query(&QueryRequest {
+                prompt: SUMMARY_PROMPT.to_string(),
+                context: Some(context),
+                max_tokens: SUMMARY_MAX_TOKENS,
+                model: None,
+            })
+            .await
     }
 }
 

@@ -361,6 +361,15 @@ is the call's error, naming what it was refused for (`RefusedFor`): "refused for
 turn: <call>" or "refused for a read-only worker: <call>". `admit` answers at once and never
 blocks. No policy asks nothing.
 
+Large results (`tools::kernel_cell::LargeReadDelegation`, the `autoDelegateLargeReads` and
+`autoDelegateLargeReadsTokens` settings, off by default): a cell result longer than the threshold
+(estimated at 4 characters a token) is kept whole in the session's spill store and reaches the
+model as the summary one `rlm.query` on the session's model (`QueryHost::summarize`, no tools,
+held to the spending caps) wrote, under a note naming its `output-read` handle; a session without
+a spill store, a result below the threshold, a background cell and a failed reader leave it as
+it was. `agent auto delegations` counts the summaries, the results below the threshold, and the
+failed and capped readers.
+
 Call contracts (`kernel::scheme::contracts`): every kernel function refuses a call it does not
 declare before the function runs, naming what it accepts and the nearest accepted name: an unknown
 `keyword:` (the dialect's own binding only counts keywords, so it binds a misspelt one to

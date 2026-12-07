@@ -304,6 +304,127 @@ pub struct KernelToolOptions {
     /// Masks secret-like values in what each cell hands back to the model;
     /// `None` when the user turned it off (`"maskSecrets": false`).
     pub secret_masking: Option<SecretMasking>,
+    /// Summarizes a result over its threshold before the model reads it;
+    /// `None` unless the user turned it on (`"autoDelegateLargeReads": true`).
+    pub large_reads: Option<LargeReadDelegation>,
+}
+
+/// The default of `autoDelegateLargeReadsTokens`.
+pub const AUTO_DELEGATE_LARGE_READS_TOKENS: u64 = 8_000;
+/// The compaction estimator's chars-per-token heuristic, which the threshold is read in.
+const CHARS_PER_TOKEN: usize = 4;
+
+/// Writes the summary of one large result: the session's read-only reader.
+pub(crate) type Summarizer = Arc<
+    dyn Fn(String) -> Pin<Box<dyn Future<Output = anyhow::Result<String>> + Send>> + Send + Sync,
+>;
+
+/// What one large-result delegation came to (counts only).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DelegationFact {
+    /// A result over the threshold reached the model as its summary.
+    Summarized,
+    /// A result at or under the threshold reached the model whole.
+    BelowThreshold,
+    /// The reader failed; the model read the whole result.
+    Failed,
+    /// A spending cap refused the reader; the model read the whole result.
+    CostRefused,
+}
+
+/// Hears each large-result delegation (session telemetry).
+pub(crate) type DelegationObserver = Arc<dyn Fn(DelegationFact) + Send + Sync>;
+
+/// `autoDelegateLargeReads`: a cell's result over `threshold_tokens` is kept whole in the
+/// session's spill store and reaches the model as the summary the reader wrote, with a note
+/// naming the `output-read` handle that reads the whole of it. A reader that fails leaves the
+/// result as it was.
+pub struct LargeReadDelegation {
+    threshold_tokens: u64,
+    summarize: Summarizer,
+    store: crate::kernel::spill::SpillStore,
+    observer: Option<DelegationObserver>,
+}
+
+impl LargeReadDelegation {
+    pub(crate) fn new(
+        threshold_tokens: u64,
+        summarize: Summarizer,
+        store: crate::kernel::spill::SpillStore,
+        observer: Option<DelegationObserver>,
+    ) -> Self {
+        Self {
+            threshold_tokens,
+            summarize,
+            store,
+            observer,
+        }
+    }
+
+    /// A session's delegation: past `threshold` (`None`: the setting is off), summarized by
+    /// the session's `query` host and kept in its spill `store` (`None`: an unsaved session,
+    /// which is not delegated), counted into `counters` when the session keeps telemetry.
+    pub(crate) fn of_session(
+        threshold: Option<u64>,
+        store: Option<&crate::kernel::spill::SpillStore>,
+        query: &Arc<crate::session_engine::query::QueryHost>,
+        counters: Option<&Arc<crate::session_engine::telemetry::SessionCounters>>,
+    ) -> Option<Self> {
+        let (threshold, store) = threshold.zip(store.cloned())?;
+        let query = Arc::clone(query);
+        Some(Self::new(
+            threshold,
+            Arc::new(move |text| {
+                let query = Arc::clone(&query);
+                Box::pin(async move { query.summarize(text).await })
+            }),
+            store,
+            counters.map(|counters| {
+                let counters = Arc::clone(counters);
+                Arc::new(move |fact| counters.note_auto_delegation(fact)) as DelegationObserver
+            }),
+        ))
+    }
+
+    /// `text`, or, past the threshold, the reader's summary of it under a note naming its
+    /// handle.
+    async fn delegate(&self, text: String) -> String {
+        let chars = text.chars().count();
+        let tokens = u64::try_from(chars.div_ceil(CHARS_PER_TOKEN)).unwrap_or(u64::MAX);
+        let observe = |fact| {
+            if let Some(observer) = &self.observer {
+                observer(fact);
+            }
+        };
+        if tokens <= self.threshold_tokens {
+            observe(DelegationFact::BelowThreshold);
+            return text;
+        }
+        let handle = self
+            .store
+            .spill(crate::kernel::spill::SpillCopy::of_text(&text));
+        match (self.summarize)(text.clone()).await {
+            Ok(summary) => {
+                observe(DelegationFact::Summarized);
+                format!(
+                    "[auto-delegated: this result is {chars} characters (about {tokens} tokens), \
+over autoDelegateLargeReadsTokens ({}), so a read-only reader summarized it below. The whole \
+result is (output-read \"{}{}\").]\n\n{summary}",
+                    self.threshold_tokens,
+                    crate::kernel::spill::HANDLE_PREFIX,
+                    handle.id
+                )
+            }
+            Err(error) => {
+                observe(if format!("{error:#}").contains("costLimits.") {
+                    DelegationFact::CostRefused
+                } else {
+                    DelegationFact::Failed
+                });
+                text
+            }
+        }
+    }
 }
 
 /// The largest per-call `timeout` the model may pass, in seconds (Nodecode
@@ -410,6 +531,13 @@ pub async fn execute_kernel_cell(
             "{separator}[{total} secret-like {values} masked as [REDACTED:<kind>] in this result; \
 files and commands are unchanged]"
         );
+    }
+
+    // A large result of a cell that ended reaches the model as its reader's summary.
+    if let (Some(delegation), ExecuteStatus::Ok, None) =
+        (&options.large_reads, &r.status, &r.backgrounded_cell)
+    {
+        text = delegation.delegate(text).await;
     }
 
     let image_blocks = image_blocks_from_attachments(&r.attachments);
@@ -593,6 +721,61 @@ mod tests {
         );
     }
 
+    /// `autoDelegateLargeReads`: a result over the threshold reaches the model
+    /// as the reader's summary under a note naming the handle that reads the
+    /// whole of it; one at or under the threshold reaches it whole, and the
+    /// reader is asked only for the large one.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_large_result_reaches_the_model_as_its_readers_summary() {
+        let dir = tempfile::tempdir().unwrap();
+        let read = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let asked = Arc::clone(&read);
+        let options = KernelToolOptions {
+            provisioner: Arc::new(crate::kernel::scheme::SchemeKernelProvisioner::new(
+                crate::kernel::shared::HostRequestHandlers::new(),
+                "/",
+            )),
+            on_late_sent_agent_message: None,
+            secret_masking: None,
+            large_reads: Some(LargeReadDelegation::new(
+                /*threshold_tokens*/ 10,
+                Arc::new(move |text: String| {
+                    asked.lock().unwrap().push(text);
+                    Box::pin(async { Ok("THE SUMMARY".to_string()) })
+                }),
+                crate::kernel::spill::SpillStore::for_session_dir(dir.path()),
+                None,
+            )),
+        };
+        let shown = |code: &'static str| {
+            let options = &options;
+            async move {
+                execute_kernel_cell(options, "call-1", code, None, None, None, None)
+                    .await
+                    .unwrap()
+                    .content[0]
+                    .as_text()
+                    .map(str::to_string)
+            }
+        };
+        let large = shown("(display (make-string 100 #\\a))").await;
+        let small = shown("(display (make-string 40 #\\b))").await;
+        let whole = "a".repeat(100);
+        assert_eq!(
+            (large, small, read.lock().unwrap().clone()),
+            (
+                Some(format!(
+                    "[auto-delegated: this result is 100 characters (about 25 tokens), over \
+autoDelegateLargeReadsTokens (10), so a read-only reader summarized it below. The whole result is \
+(output-read \"out:{}\").]\n\nTHE SUMMARY",
+                    crate::kernel::spill::content_id(&whole)
+                )),
+                Some("b".repeat(40)),
+                vec![whole],
+            )
+        );
+    }
+
     /// What a cell printing an env line with a secret and a credential the
     /// session holds hands the model, and keeps in `details.stdout`.
     async fn printed_secrets(
@@ -605,6 +788,7 @@ mod tests {
             )),
             on_late_sent_agent_message: None,
             secret_masking: masking,
+            large_reads: None,
         };
         // Put together at run time: no token-shaped literal in the source.
         let code = format!(
@@ -689,6 +873,7 @@ result; files and commands are unchanged]"
             )),
             on_late_sent_agent_message: None,
             secret_masking: None,
+            large_reads: None,
         };
         let result = execute_kernel_cell(&options, "call-1", code, None, None, None, None)
             .await
