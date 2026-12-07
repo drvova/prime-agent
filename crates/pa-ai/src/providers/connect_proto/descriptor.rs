@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
+use super::derived::SALTED_KEY_DIGEST;
 use super::wire::MAX_FIELD_NUMBER;
 
 /// The key under a model's `compat` that holds the descriptor.
@@ -308,8 +309,27 @@ struct RawUsage {
     output: Option<String>,
 }
 
-/// The placeholders a `dynamicHeaders` value may use.
-pub(crate) const TEMPLATES: &[&str] = &["{{sessionId}}", "{{clientVersion}}", "{{modelId}}"];
+/// The placeholders a `dynamicHeaders` value may use, besides the salted key digest
+/// (`{{sha256ApiKey:<salt>}}`, [`SALTED_KEY_DIGEST`]).
+pub(crate) const TEMPLATES: &[&str] = &[
+    "{{sessionId}}",
+    "{{clientVersion}}",
+    "{{modelId}}",
+    "{{sha256ApiKey}}",
+    "{{uuid}}",
+    "{{timestampSeconds}}",
+    "{{checksumScramble}}",
+];
+
+/// The placeholders whose value the request derives (from its key, its clock or its random
+/// source) rather than reads, the salted key digest among them.
+const DERIVED_TEMPLATES: &[&str] = &[
+    "{{sha256ApiKey}}",
+    "{{uuid}}",
+    "{{timestampSeconds}}",
+    "{{checksumScramble}}",
+    SALTED_KEY_DIGEST,
+];
 
 fn shape<T: serde::de::DeserializeOwned>(value: &Value, at: &str) -> Result<T, String> {
     serde_json::from_value(value.clone()).map_err(|error| format!("{at}: {error}"))
@@ -375,9 +395,21 @@ pub(crate) fn parse(value: &Value) -> Result<Descriptor, String> {
                 .ok_or_else(|| {
                     format!("compat.connect.dynamicHeaders.{name}: unclosed \"{{{{\"")
                 })?;
-            if !TEMPLATES.contains(&placeholder) {
+            if let Some(salt) = placeholder
+                .strip_prefix(SALTED_KEY_DIGEST)
+                .and_then(|salt| salt.strip_suffix("}}"))
+            {
+                if !salt
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+                {
+                    return Err(format!(
+                        "compat.connect.dynamicHeaders.{name}: placeholder {placeholder} has a salt outside [A-Za-z0-9_-]"
+                    ));
+                }
+            } else if !TEMPLATES.contains(&placeholder) {
                 return Err(format!(
-                    "compat.connect.dynamicHeaders.{name}: unknown placeholder {placeholder} (expected one of {})",
+                    "compat.connect.dynamicHeaders.{name}: unknown placeholder {placeholder} (expected one of {}, {SALTED_KEY_DIGEST}<salt>}}}})",
                     TEMPLATES.join(", ")
                 ));
             }
@@ -623,6 +655,15 @@ fn response_spec(value: &Value) -> Result<ResponseSpec, String> {
 }
 
 impl Descriptor {
+    /// Whether any dynamic header derives its value from the key, the clock or a random id.
+    pub(crate) fn derives_headers(&self) -> bool {
+        self.dynamic_headers.iter().any(|(_, template)| {
+            DERIVED_TEMPLATES
+                .iter()
+                .any(|placeholder| template.contains(placeholder))
+        })
+    }
+
     /// Whether any request field, at any depth, reads a source `wanted` accepts.
     pub(crate) fn reads(&self, wanted: impl Fn(Source) -> bool + Copy) -> bool {
         fn walk(fields: &[FieldSpec], wanted: impl Fn(Source) -> bool + Copy) -> bool {

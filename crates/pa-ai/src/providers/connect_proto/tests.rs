@@ -5,6 +5,7 @@ use rand::SeedableRng;
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+use super::derived::scramble;
 use super::descriptor::{self, DeltaMode};
 use super::frame::{self, Frame, FrameDecoder, FLAG_COMPRESSED, FLAG_END_STREAM};
 use super::generated::uuid_v4;
@@ -311,7 +312,14 @@ fn header_layers_merge_in_order() {
         headers: Some(HashMap::from([("x-b".to_string(), "caller".to_string())])),
         ..Default::default()
     };
-    let headers = request_headers(&model, &descriptor, &options, "key");
+    let headers = request_headers(
+        &model,
+        &descriptor,
+        &options,
+        "key",
+        0,
+        &mut rand::thread_rng(),
+    );
     assert_eq!(
         headers,
         [
@@ -633,4 +641,86 @@ fn the_second_layout_encodes_its_generated_values_to_the_golden() {
         &mut StdRng::seed_from_u64(7),
     );
     assert_eq!(hex::encode(body), SECOND_REQUEST_GOLDEN_HEX.trim());
+}
+
+/// `{{checksumScramble}}` against vectors computed outside this code, by a one-off script written
+/// from the placeholder's definition alone.
+#[test]
+fn scramble_matches_independently_computed_vectors() {
+    assert_eq!(
+        [0, 1_700_000_000_000, 1_765_000_000_123, u64::MAX].map(scramble),
+        ["paaoq6-0", "paaotEjt", "paaotV_c", "tXSFKKFR"].map(String::from)
+    );
+}
+
+/// Golden header gate: the second layout's dynamic headers over a fixed clock and a seeded random
+/// source. Every `{{uuid}}` of the request is one id; the key digests are SHA-256 of the key with
+/// its salt appended (an empty salt is the plain digest); a request with no session id or no key
+/// leaves out the headers that need one.
+#[test]
+fn derived_headers_fill_from_the_key_the_clock_and_one_request_id() {
+    let descriptor = second_descriptor();
+    let model = model(
+        "http://unused",
+        &serde_json::from_str(SECOND_DESCRIPTOR).unwrap(),
+    );
+    let dynamic = |api_key: &str| {
+        let headers = request_headers(
+            &model,
+            &descriptor,
+            &StreamOptions::default(),
+            api_key,
+            1_765_000_000_123,
+            &mut StdRng::seed_from_u64(7),
+        );
+        headers
+            .into_iter()
+            .filter(|(name, _)| {
+                descriptor
+                    .dynamic_headers
+                    .iter()
+                    .any(|(dynamic, _)| dynamic == name)
+            })
+            .collect::<Vec<_>>()
+    };
+    let digest = |text: &str| hex::encode(<sha2::Sha256 as sha2::Digest>::digest(text));
+    let id = uuid_v4(&mut StdRng::seed_from_u64(7));
+    let version = env!("CARGO_PKG_VERSION");
+    assert_eq!(
+        dynamic("test-key"),
+        [
+            ("x-key-digest", digest("test-key")),
+            ("x-key-digest-plain", digest("test-key")),
+            ("x-key-digest-salted", digest("test-keymachineId")),
+            ("x-request-id", id.clone()),
+            ("x-scramble", "paaotV_c".to_string()),
+            ("x-sent-at", "1765000000".to_string()),
+            ("x-trace", format!("{id}/{version}")),
+        ]
+        .map(|(name, value)| (name.to_string(), value))
+    );
+    assert_ne!(digest("test-key"), digest("test-keymachineId"));
+    let without_key: Vec<String> = dynamic("").into_iter().map(|(name, _)| name).collect();
+    assert_eq!(
+        without_key,
+        ["x-request-id", "x-scramble", "x-sent-at", "x-trace"]
+    );
+}
+
+/// A salted key digest whose salt leaves `[A-Za-z0-9_-]` is refused naming the placeholder, and
+/// an unknown placeholder's error lists every one a header may use.
+#[test]
+fn derived_placeholders_are_checked_at_load() {
+    let refused = |template: &str| {
+        let mut value: Value = serde_json::from_str(SECOND_DESCRIPTOR).unwrap();
+        value["dynamicHeaders"]["x-key-digest"] = json!(template);
+        descriptor::parse(&value).unwrap_err()
+    };
+    assert_eq!(
+        [refused("{{sha256ApiKey:a.b}}"), refused("{{cheksumScramble}}")],
+        [
+            "compat.connect.dynamicHeaders.x-key-digest: placeholder {{sha256ApiKey:a.b}} has a salt outside [A-Za-z0-9_-]".to_string(),
+            "compat.connect.dynamicHeaders.x-key-digest: unknown placeholder {{cheksumScramble}} (expected one of {{sessionId}}, {{clientVersion}}, {{modelId}}, {{sha256ApiKey}}, {{uuid}}, {{timestampSeconds}}, {{checksumScramble}}, {{sha256ApiKey:<salt>}})".to_string(),
+        ]
+    );
 }
