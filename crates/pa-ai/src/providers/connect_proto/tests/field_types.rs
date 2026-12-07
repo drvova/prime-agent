@@ -37,6 +37,8 @@ fn the_typed_layout_encodes_to_the_independent_golden() {
                     messages: &messages,
                     tools: &[],
                     now_ms: 1_765_000_000_123,
+                    api_key: None,
+                    client_version: "0.0.0",
                 },
                 &mut rand::thread_rng(),
             )

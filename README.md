@@ -654,6 +654,9 @@ The descriptor's keys:
   - `{{checksumScramble}}`: that instant in units of 1,000 seconds, its low six bytes
     (big-endian) chained as `b[i] = ((b[i] ^ t) + i) & 0xff; t = b[i]` from `t = 165`, in
     unpadded base64url.
+  - `{{timestampMillis}}` and `{{timestampIso8601}}`: the same instant in unix milliseconds,
+    and as UTC ISO 8601 text with milliseconds (`2025-12-06T05:46:40.123Z`);
+  - `{{sessionUuid}}`: the session's stable conversation id (below).
 
   A header whose placeholder has no value (a request with no session, or no API key for a
   key digest) is left out rather than sent empty. Any other placeholder is a load error.
@@ -676,8 +679,9 @@ The descriptor's keys:
   translates it through `map`. A field whose source has no value on an item (a user
   message has no `toolCallId`) is left out. The sources, by the item a field list reads:
   - the request: `modelId`, `systemPrompt`, `sessionId`, `maxTokens`, `reasoning` (the
-    thinking level's name, such as `high`, through a `map`), `uuid`, `timestampMillis`, and
-    the lists `messages` and `tools`;
+    thinking level's name, such as `high`, through a `map`), `uuid`, `timestampMillis`,
+    `timestampSeconds`, `timestampIso8601`, `sessionUuid`, and the lists `messages` and
+    `tools`;
   - a message: `role` (`user`, `assistant` or `toolResult`), `text`, `thinking`,
     `toolCallId`, `toolName`, `isError`, `uuidPerItem`, and the list `toolCalls`;
   - a tool call: `id`, `name`, `arguments` (a `json` field, or JSON text in a `string`
@@ -691,12 +695,33 @@ The descriptor's keys:
   request was built, in unix milliseconds, as decimal text in a `string` field or the number in
   a `varint` field. Every `timestampMillis` field of one request carries the same instant, and
   no generated id repeats. Reading one outside the scope listed is a load error naming the
-  source and the scope. For example, a conversation id and a per-message id:
+  source and the scope. `timestampSeconds` is the same instant in seconds (text or a number)
+  and `timestampIso8601` the same instant as UTC ISO 8601 text with milliseconds.
+  `sessionUuid` is a conversation id that stays the same across turns and restarts with
+  nothing stored: the first 16 bytes of `sha256("prime-agent.connect.session:" +
+  sessionId)`, with the UUID version 4 and variant bits set; a request with no session id
+  has none. For example, a conversation id and a per-message id:
 
   ```jsonc
   { "name": "conversationId", "field": 23, "type": "string", "from": "uuid" },
   { "name": "messages", "field": 1, "type": "repeated message", "from": "messages",
     "fields": [{ "name": "id", "field": 13, "type": "string", "from": "uuidPerItem" }] }
+  ```
+
+  A field with `from` or `template` may give a `default`: the value written when its source
+  (or a template placeholder) has no value on an item, instead of leaving the field out. A
+  `string` field may take a `template` in place of `from` or `value`: its text with each
+  `{{placeholder}}` replaced, and nothing else (no operators, functions or conditions). A
+  placeholder names a source of the field's own item, a request source (from any depth), or
+  `{{clientVersion}}`, `{{sha256ApiKey}}`, `{{sha256ApiKey:<salt>}}` or
+  `{{checksumScramble}}` as headers define them; a number is written in decimal and a JSON
+  value as its text. A constant is a field's `value`.
+
+  ```jsonc
+  { "name": "title", "field": 5, "type": "string",
+    "template": "{{modelId}} @ {{timestampIso8601}} for {{sessionUuid}}" },
+  { "name": "system", "field": 6, "type": "string", "from": "systemPrompt",
+    "default": "You are helpful." }
   ```
 
   The scalar types write as protobuf does: `fixed32`/`fixed64` and `sfixed32`/`sfixed64` as

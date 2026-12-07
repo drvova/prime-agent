@@ -1,17 +1,21 @@
 //! The request message: the descriptor's field list ([`FieldSpec`]) filled from the
 //! conversation. Each field list is read against one item (the request, a message, a tool call,
 //! a tool), and a field whose source has no value on its item (a user message's `toolCallId`) is
-//! left out, as protobuf leaves out an unset field. A generated source (`uuid`, `uuidPerItem`,
-//! `timestampMillis`) always has a value: it comes from the request's one clock reading and its
-//! random source, both captured once per request by the caller.
+//! left out, as protobuf leaves out an unset field, unless the field has a `default`. A generated
+//! source (`uuid`, `uuidPerItem`, the clock formats) always has a value: it comes from the
+//! request's one clock reading and its random source, both captured once per request by the
+//! caller. A `template` field's text substitutes its placeholders and nothing else.
 
 use std::cell::OnceCell;
 
 use rand::RngCore;
 use serde_json::Value;
 
-use super::descriptor::{FieldKind, FieldSpec, ListSource, ScalarType, Source, ValueSource};
-use super::generated::uuid_v4;
+use super::derived;
+use super::descriptor::{
+    FieldKind, FieldSpec, ListSource, ScalarType, Source, TemplatePiece, ValueSource,
+};
+use super::generated::{iso8601, session_uuid, uuid_v4};
 use super::wire;
 use crate::providers::transform_messages::transform_messages_with_normalizer;
 use crate::types::{
@@ -28,9 +32,14 @@ pub(crate) struct RequestValues<'a> {
     pub reasoning: Option<&'static str>,
     pub messages: &'a [Message],
     pub tools: &'a [Tool],
-    /// The request's one clock reading, in unix milliseconds: every `timestampMillis` field
-    /// writes this instant.
+    /// The request's one clock reading, in unix milliseconds: every clock source writes this
+    /// instant.
     pub now_ms: u64,
+    /// The request's API key, for a template's key digest (`None`: such a template has no
+    /// value).
+    pub api_key: Option<&'a str>,
+    /// The client version a template's `{{clientVersion}}` writes.
+    pub client_version: &'a str,
 }
 
 /// The conversation as the transport sends it: unanswered tool calls answered, errored turns
@@ -47,17 +56,20 @@ enum Item<'a> {
     Tool(&'a Tool),
 }
 
-/// An item being encoded and its `uuidPerItem` id, drawn the first time one of its fields
-/// reads it and shared by the rest (a nested `message` field reads the same item).
+/// An item being encoded, the request it belongs to (a template reads request sources at any
+/// depth), and its `uuidPerItem` id, drawn the first time one of its fields reads it and shared
+/// by the rest (a nested `message` field reads the same item).
 struct Entry<'a> {
     item: Item<'a>,
+    request: &'a RequestValues<'a>,
     id: OnceCell<String>,
 }
 
 impl<'a> Entry<'a> {
-    fn new(item: Item<'a>) -> Self {
+    fn new(item: Item<'a>, request: &'a RequestValues<'a>) -> Self {
         Self {
             item,
+            request,
             id: OnceCell::new(),
         }
     }
@@ -264,6 +276,15 @@ fn resolve(source: Source, entry: &Entry<'_>, rng: &mut dyn RngCore) -> Option<R
         ),
         // Written as decimal text in a `string` field and as the number in a `varint` field.
         (Source::TimestampMillis, Item::Request(values)) => Some(Resolved::Number(values.now_ms)),
+        (Source::TimestampSeconds, Item::Request(values)) => {
+            Some(Resolved::Number(values.now_ms / 1000))
+        }
+        (Source::TimestampIso8601, Item::Request(values)) => {
+            Some(Resolved::Text(iso8601(values.now_ms)))
+        }
+        (Source::SessionUuid, Item::Request(values)) => {
+            session_uuid(values.session_id).map(Resolved::Text)
+        }
         // A source read on an item it does not describe (a user message's thinking) has no
         // value; the descriptor's scopes keep every other pairing out at load.
         (
@@ -286,7 +307,10 @@ fn resolve(source: Source, entry: &Entry<'_>, rng: &mut dyn RngCore) -> Option<R
             | Source::ToolParameters
             | Source::Uuid
             | Source::UuidPerItem
-            | Source::TimestampMillis,
+            | Source::TimestampMillis
+            | Source::TimestampSeconds
+            | Source::TimestampIso8601
+            | Source::SessionUuid,
             Item::Request(_) | Item::Message(_) | Item::ToolCall(_) | Item::Tool(_),
         ) => None,
     }
@@ -325,7 +349,12 @@ pub(crate) fn encode(
     rng: &mut dyn RngCore,
 ) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
-    encode_fields(fields, &Entry::new(Item::Request(values)), rng, &mut out)?;
+    encode_fields(
+        fields,
+        &Entry::new(Item::Request(values), values),
+        rng,
+        &mut out,
+    )?;
     Ok(out)
 }
 
@@ -430,7 +459,7 @@ fn encode_fields(
             FieldKind::Repeated { from, fields } => {
                 for child in list_items(*from, entry.item) {
                     let mut body = Vec::new();
-                    encode_fields(fields, &Entry::new(child), rng, &mut body)?;
+                    encode_fields(fields, &Entry::new(child, entry.request), rng, &mut body)?;
                     wire::put_len_field(out, spec.field, &body);
                 }
             }
@@ -451,6 +480,58 @@ fn misfit(spec: &FieldSpec) -> String {
     )
 }
 
+/// A body template's text: each placeholder's value as text (a number in decimal, a flag as
+/// `true`/`false`, JSON as its text); `None` when any placeholder has no value on this item.
+fn fill_template(
+    pieces: &[TemplatePiece],
+    entry: &Entry<'_>,
+    rng: &mut dyn RngCore,
+) -> Option<String> {
+    let mut out = String::new();
+    for piece in pieces {
+        let resolved = match piece {
+            TemplatePiece::Literal(text) => {
+                out.push_str(text);
+                continue;
+            }
+            TemplatePiece::Item(source) => resolve(*source, entry, rng)?,
+            TemplatePiece::Request(source) => resolve(
+                *source,
+                &Entry::new(Item::Request(entry.request), entry.request),
+                rng,
+            )?,
+            TemplatePiece::Header(placeholder) => {
+                let values = entry.request;
+                let filled = derived::fill_template(
+                    placeholder,
+                    &derived::HeaderValues {
+                        session_id: values.session_id,
+                        client_version: values.client_version,
+                        model_id: values.model_id,
+                        api_key: values.api_key,
+                        now_ms: values.now_ms,
+                    },
+                    &OnceCell::new(),
+                    rng,
+                );
+                if filled.is_empty() {
+                    return None;
+                }
+                Resolved::Text(filled)
+            }
+        };
+        match resolved {
+            Resolved::Text(text) => out.push_str(&text),
+            Resolved::Number(number) => out.push_str(&number.to_string()),
+            Resolved::Signed(number) => out.push_str(&number.to_string()),
+            Resolved::Float(number) => out.push_str(&number.to_string()),
+            Resolved::Flag(flag) => out.push_str(if flag { "true" } else { "false" }),
+            Resolved::Json(value) => out.push_str(&value.to_string()),
+        }
+    }
+    Some(out)
+}
+
 /// A field's value on its item: its constant, or its source's value (through its `map`);
 /// `None` when the source has none, and the field is left out.
 fn field_value(
@@ -461,9 +542,17 @@ fn field_value(
 ) -> Result<Option<Resolved>, String> {
     Ok(Some(match value {
         ValueSource::Constant(constant) => Resolved::constant(constant),
-        ValueSource::From { source, map } => {
+        ValueSource::Template { pieces, default } => match fill_template(pieces, entry, rng) {
+            Some(text) => Resolved::Text(text),
+            None => return Ok(default.as_ref().map(Resolved::constant)),
+        },
+        ValueSource::From {
+            source,
+            map,
+            default,
+        } => {
             let Some(resolved) = resolve(*source, entry, rng) else {
-                return Ok(None);
+                return Ok(default.as_ref().map(Resolved::constant));
             };
             match (map, resolved) {
                 (Some(map), Resolved::Text(text)) => {

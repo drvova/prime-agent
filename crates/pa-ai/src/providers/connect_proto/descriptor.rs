@@ -190,11 +190,30 @@ impl ScalarType {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum ValueSource {
     Constant(Value),
-    /// A request value; a text source written as a varint goes through `map`.
+    /// A request value; a text source written as a varint goes through `map`. `default` is
+    /// written when the source has no value on an item.
     From {
         source: Source,
         map: Option<BTreeMap<String, u64>>,
+        default: Option<Value>,
     },
+    /// A string field's text with its placeholders substituted; `default` is written when a
+    /// placeholder has no value on an item.
+    Template {
+        pieces: Vec<TemplatePiece>,
+        default: Option<Value>,
+    },
+}
+
+/// One piece of a body `template`: literal text, a source read on the field's own item, a
+/// request source read from any depth, or a placeholder only headers otherwise use (the client
+/// version, a key digest, the checksum scramble).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum TemplatePiece {
+    Literal(String),
+    Item(Source),
+    Request(Source),
+    Header(String),
 }
 
 /// The request values a field can carry, each readable in one scope. `Uuid`, `UuidPerItem` and
@@ -224,6 +243,12 @@ pub(crate) enum Source {
     UuidPerItem,
     /// The request's one clock reading, in unix milliseconds.
     TimestampMillis,
+    /// The same reading in unix seconds.
+    TimestampSeconds,
+    /// The same reading as UTC ISO 8601 text with milliseconds.
+    TimestampIso8601,
+    /// The session's stable UUID, derived from its id (none without one).
+    SessionUuid,
 }
 
 impl Source {
@@ -242,8 +267,11 @@ impl Source {
             | Source::ToolParameters
             | Source::Uuid
             | Source::UuidPerItem
-            | Source::TimestampMillis => true,
+            | Source::TimestampMillis
+            | Source::TimestampSeconds
+            | Source::TimestampIso8601 => true,
             Source::SystemPrompt
+            | Source::SessionUuid
             | Source::SessionId
             | Source::MaxTokens
             | Source::Reasoning
@@ -274,7 +302,10 @@ impl Source {
             | Source::CallArguments
             | Source::ToolDefName
             | Source::ToolDescription
-            | Source::ToolParameters => false,
+            | Source::ToolParameters
+            | Source::TimestampSeconds
+            | Source::TimestampIso8601
+            | Source::SessionUuid => false,
         }
     }
 }
@@ -322,6 +353,17 @@ impl Scope {
                     Source::TimestampMillis,
                     SourceValue::Timestamp,
                 ),
+                (
+                    "timestampSeconds",
+                    Source::TimestampSeconds,
+                    SourceValue::Timestamp,
+                ),
+                (
+                    "timestampIso8601",
+                    Source::TimestampIso8601,
+                    SourceValue::Text,
+                ),
+                ("sessionUuid", Source::SessionUuid, SourceValue::Text),
             ],
             Scope::Message => &[
                 ("role", Source::Role, SourceValue::Text),
@@ -437,6 +479,8 @@ struct RawField {
     fields: Option<Vec<Value>>,
     oneof: Option<String>,
     packed: Option<bool>,
+    default: Option<Value>,
+    template: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -484,6 +528,9 @@ pub(crate) const TEMPLATES: &[&str] = &[
     "{{uuid}}",
     "{{timestampSeconds}}",
     "{{checksumScramble}}",
+    "{{timestampMillis}}",
+    "{{timestampIso8601}}",
+    "{{sessionUuid}}",
 ];
 
 /// The placeholders whose value the request derives (from its key, its clock or its random
@@ -493,6 +540,9 @@ const DERIVED_TEMPLATES: &[&str] = &[
     "{{uuid}}",
     "{{timestampSeconds}}",
     "{{checksumScramble}}",
+    "{{timestampMillis}}",
+    "{{timestampIso8601}}",
+    "{{sessionUuid}}",
     SALTED_KEY_DIGEST,
 ];
 
@@ -659,6 +709,12 @@ fn field_spec(item: &Value, scope: Scope, at: &str) -> Result<FieldSpec, String>
                     "{at}.packed: only a repeated scalar field is packed"
                 ));
             }
+            if raw.default.is_some() || raw.template.is_some() {
+                return Err(format!(
+                    "{at}: a {} field takes \"fields\", not \"default\" or \"template\"",
+                    raw.ty
+                ));
+            }
             if raw.value.is_some() || raw.map.is_some() {
                 return Err(format!(
                     "{at}: a {} field takes \"fields\", not \"value\" or \"map\"",
@@ -769,10 +825,32 @@ enum Shape {
     Map(ScalarType),
 }
 
+impl Shape {
+    /// Whether a JSON constant is a value of this shape of `ty`: one value, a list of them, or
+    /// an object whose keys read as the map's key type.
+    fn fits(self, ty: ScalarType, value: &Value) -> bool {
+        match self {
+            Shape::One => ty.fits(value),
+            Shape::List => value
+                .as_array()
+                .is_some_and(|items| items.iter().all(|item| ty.fits(item))),
+            Shape::Map(key) => value.as_object().is_some_and(|pairs| {
+                pairs
+                    .iter()
+                    .all(|(name, item)| key.reads_key(name) && ty.fits(item))
+            }),
+        }
+    }
+}
+
 fn names<'a>(items: impl Iterator<Item = &'a str>) -> String {
     items.collect::<Vec<_>>().join(", ")
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one check per way a scalar gets its value: a template, a constant, or a source"
+)]
 fn scalar_value(
     raw: &RawField,
     ty: ScalarType,
@@ -783,6 +861,32 @@ fn scalar_value(
     if raw.fields.is_some() {
         return Err(format!("{at}.fields: only a message field has fields"));
     }
+    if let Some(default) = &raw.default {
+        if raw.from.is_none() && raw.template.is_none() {
+            return Err(format!(
+                "{at}.default: only a \"from\" or \"template\" field has a default"
+            ));
+        }
+        if !shape.fits(ty, default) {
+            return Err(format!("{at}.default: does not fit type \"{}\"", raw.ty));
+        }
+    }
+    if let Some(template) = &raw.template {
+        if raw.from.is_some() || raw.value.is_some() || raw.map.is_some() {
+            return Err(format!(
+                "{at}: a \"template\" field takes no \"from\", \"value\" or \"map\""
+            ));
+        }
+        if ty != ScalarType::String || shape != Shape::One {
+            return Err(format!(
+                "{at}.template: only a string field is filled from a template"
+            ));
+        }
+        return Ok(ValueSource::Template {
+            pieces: template_pieces(template, scope, &format!("{at}.template"))?,
+            default: raw.default.clone(),
+        });
+    }
     match (&raw.from, &raw.value) {
         (Some(_), Some(_)) => Err(format!("{at}: give \"from\" or \"value\", not both")),
         (None, None) => Err(format!("{at}: needs \"from\" or \"value\"")),
@@ -790,18 +894,7 @@ fn scalar_value(
             if raw.map.is_some() {
                 return Err(format!("{at}.map: only a \"from\" field maps its value"));
             }
-            let fits = match shape {
-                Shape::One => ty.fits(value),
-                Shape::List => value
-                    .as_array()
-                    .is_some_and(|items| items.iter().all(|item| ty.fits(item))),
-                Shape::Map(key) => value.as_object().is_some_and(|pairs| {
-                    pairs
-                        .iter()
-                        .all(|(name, item)| key.reads_key(name) && ty.fits(item))
-                }),
-            };
-            if !fits {
+            if !shape.fits(ty, value) {
                 return Err(format!("{at}.value: does not fit type \"{}\"", raw.ty));
             }
             Ok(ValueSource::Constant(value.clone()))
@@ -864,9 +957,67 @@ fn scalar_value(
             Ok(ValueSource::From {
                 source,
                 map: raw.map.clone(),
+                default: raw.default.clone(),
             })
         }
     }
+}
+
+/// Split a body template into its pieces. A placeholder names a source of the field's own item,
+/// then a request source, then one of the header-only placeholders (`{{clientVersion}}`, the key
+/// digests, `{{checksumScramble}}`); anything else is refused, listing what the field can use.
+fn template_pieces(template: &str, scope: Scope, at: &str) -> Result<Vec<TemplatePiece>, String> {
+    const HEADER_ONLY: &[&str] = &["clientVersion", "sha256ApiKey", "checksumScramble"];
+    let mut pieces = Vec::new();
+    let mut rest = template;
+    while let Some(start) = rest.find("{{") {
+        let end = rest[start..]
+            .find("}}")
+            .map(|end| start + end + 2)
+            .ok_or_else(|| format!("{at}: unclosed \"{{{{\""))?;
+        if start > 0 {
+            pieces.push(TemplatePiece::Literal(rest[..start].to_string()));
+        }
+        let placeholder = &rest[start..end];
+        let name = &placeholder[2..placeholder.len() - 2];
+        let find = |scope: Scope| {
+            scope
+                .sources()
+                .iter()
+                .find(|(known, _, _)| *known == name)
+                .map(|(_, source, _)| *source)
+        };
+        let piece = if let Some(source) = find(scope) {
+            TemplatePiece::Item(source)
+        } else if let Some(source) = find(Scope::Request) {
+            TemplatePiece::Request(source)
+        } else if HEADER_ONLY.contains(&name)
+            || name.strip_prefix("sha256ApiKey:").is_some_and(|salt| {
+                salt.bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+            })
+        {
+            TemplatePiece::Header(placeholder.to_string())
+        } else {
+            let mut known: Vec<&str> = scope.sources().iter().map(|(known, _, _)| *known).collect();
+            for (request, _, _) in Scope::Request.sources() {
+                if !known.contains(request) {
+                    known.push(request);
+                }
+            }
+            known.extend(HEADER_ONLY);
+            return Err(format!(
+                "{at}: unknown placeholder {placeholder} (expected one of: {}, sha256ApiKey:<salt>)",
+                known.join(", ")
+            ));
+        };
+        pieces.push(piece);
+        rest = &rest[end..];
+    }
+    if !rest.is_empty() {
+        pieces.push(TemplatePiece::Literal(rest.to_string()));
+    }
+    Ok(pieces)
 }
 
 fn path(text: &str, at: &str) -> Result<Vec<u32>, String> {
@@ -973,7 +1124,14 @@ impl FieldSpec {
     fn always_written(&self) -> bool {
         match &self.kind {
             FieldKind::Scalar {
-                value: ValueSource::Constant(_),
+                value:
+                    ValueSource::Constant(_)
+                    | ValueSource::From {
+                        default: Some(_), ..
+                    }
+                    | ValueSource::Template {
+                        default: Some(_), ..
+                    },
                 ..
             }
             | FieldKind::Message(_) => true,
@@ -981,6 +1139,16 @@ impl FieldSpec {
                 value: ValueSource::From { source, .. },
                 ..
             } => source.always_resolves(),
+            FieldKind::Scalar {
+                value: ValueSource::Template { pieces, .. },
+                ..
+            } => pieces.iter().all(|piece| match piece {
+                TemplatePiece::Literal(_) => true,
+                TemplatePiece::Item(source) | TemplatePiece::Request(source) => {
+                    source.always_resolves()
+                }
+                TemplatePiece::Header(_) => false,
+            }),
             FieldKind::Repeated { .. }
             | FieldKind::RepeatedScalar { .. }
             | FieldKind::Map { .. } => false,
@@ -1027,39 +1195,71 @@ impl Descriptor {
         })
     }
 
-    /// Whether any request field, at any depth, reads a source `wanted` accepts.
+    /// Whether any request field, at any depth, reads a source `wanted` accepts (in a template
+    /// too).
     pub(crate) fn reads(&self, wanted: impl Fn(Source) -> bool + Copy) -> bool {
         fn walk(fields: &[FieldSpec], wanted: impl Fn(Source) -> bool + Copy) -> bool {
             fields.iter().any(|spec| match &spec.kind {
-                FieldKind::Scalar {
-                    value: ValueSource::From { source, .. },
-                    ..
-                }
-                | FieldKind::RepeatedScalar {
-                    value: ValueSource::From { source, .. },
-                    ..
-                }
-                | FieldKind::Map {
-                    value: ValueSource::From { source, .. },
-                    ..
-                } => wanted(*source),
-                FieldKind::Scalar {
-                    value: ValueSource::Constant(_),
-                    ..
-                }
-                | FieldKind::RepeatedScalar {
-                    value: ValueSource::Constant(_),
-                    ..
-                }
-                | FieldKind::Map {
-                    value: ValueSource::Constant(_),
-                    ..
-                } => false,
+                FieldKind::Scalar { value, .. }
+                | FieldKind::RepeatedScalar { value, .. }
+                | FieldKind::Map { value, .. } => value.sources().any(wanted),
                 FieldKind::Message(fields) | FieldKind::Repeated { fields, .. } => {
                     walk(fields, wanted)
                 }
             })
         }
         walk(&self.request, wanted)
+    }
+
+    /// Whether any request field has a `default` or a `template`, or reads a clock format or the
+    /// session UUID, or a dynamic header uses one of those.
+    pub(crate) fn uses_body_values(&self) -> bool {
+        fn walk(fields: &[FieldSpec]) -> bool {
+            fields.iter().any(|spec| match &spec.kind {
+                FieldKind::Scalar { value, .. }
+                | FieldKind::RepeatedScalar { value, .. }
+                | FieldKind::Map { value, .. } => matches!(
+                    value,
+                    ValueSource::Template { .. }
+                        | ValueSource::From {
+                            default: Some(_),
+                            ..
+                        }
+                ),
+                FieldKind::Message(fields) | FieldKind::Repeated { fields, .. } => walk(fields),
+            })
+        }
+        walk(&self.request)
+            || self.reads(|source| {
+                matches!(
+                    source,
+                    Source::TimestampSeconds | Source::TimestampIso8601 | Source::SessionUuid
+                )
+            })
+            || self.dynamic_headers.iter().any(|(_, template)| {
+                [
+                    "{{timestampMillis}}",
+                    "{{timestampIso8601}}",
+                    "{{sessionUuid}}",
+                ]
+                .iter()
+                .any(|placeholder| template.contains(placeholder))
+            })
+    }
+}
+
+impl ValueSource {
+    /// The sources this value reads.
+    fn sources(&self) -> impl Iterator<Item = Source> + '_ {
+        let (from, pieces): (Option<Source>, &[TemplatePiece]) = match self {
+            ValueSource::Constant(_) => (None, &[]),
+            ValueSource::From { source, .. } => (Some(*source), &[]),
+            ValueSource::Template { pieces, .. } => (None, pieces),
+        };
+        from.into_iter()
+            .chain(pieces.iter().filter_map(|piece| match piece {
+                TemplatePiece::Item(source) | TemplatePiece::Request(source) => Some(*source),
+                TemplatePiece::Literal(_) | TemplatePiece::Header(_) => None,
+            }))
     }
 }

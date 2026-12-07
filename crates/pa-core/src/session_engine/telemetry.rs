@@ -2106,6 +2106,10 @@ impl SessionTelemetry {
                     "connect_field_type_request_count",
                     connect.field_type_request_count,
                 ),
+                (
+                    "connect_body_value_request_count",
+                    connect.body_value_request_count,
+                ),
             ] {
                 connect_properties.set(key, Value::from(value));
             }

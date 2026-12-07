@@ -81,6 +81,8 @@ pub struct ConnectStats {
     pub derived_header_request_count: u64,
     /// Requests whose descriptor uses a fixed, sfixed, sint, float or double field, a repeated scalar, a map, a `oneof`, or a typed usage count.
     pub field_type_request_count: u64,
+    /// Requests whose descriptor uses a `default`, a `template`, a clock format (`timestampSeconds`, `timestampIso8601`) or `sessionUuid`.
+    pub body_value_request_count: u64,
 }
 
 static REQUESTS: AtomicU64 = AtomicU64::new(0);
@@ -90,6 +92,8 @@ static DESCRIPTOR_ERRORS: AtomicU64 = AtomicU64::new(0);
 static GENERATED_VALUE_REQUESTS: AtomicU64 = AtomicU64::new(0);
 static DERIVED_HEADER_REQUESTS: AtomicU64 = AtomicU64::new(0);
 static FIELD_TYPE_REQUESTS: AtomicU64 = AtomicU64::new(0);
+
+static BODY_VALUE_REQUESTS: AtomicU64 = AtomicU64::new(0);
 
 /// Take (and reset) the counts since the last take.
 #[must_use]
@@ -102,6 +106,7 @@ pub fn take_stats() -> ConnectStats {
         generated_value_request_count: GENERATED_VALUE_REQUESTS.swap(0, Ordering::Relaxed),
         derived_header_request_count: DERIVED_HEADER_REQUESTS.swap(0, Ordering::Relaxed),
         field_type_request_count: FIELD_TYPE_REQUESTS.swap(0, Ordering::Relaxed),
+        body_value_request_count: BODY_VALUE_REQUESTS.swap(0, Ordering::Relaxed),
     }
 }
 
@@ -331,6 +336,8 @@ async fn run_stream(
             messages: &request::conversation(model, context),
             tools: context.tools.as_deref().unwrap_or_default(),
             now_ms: request_ms,
+            api_key: Some(api_key.as_str()),
+            client_version: env!("CARGO_PKG_VERSION"),
         },
         &mut rand::thread_rng(),
     )
@@ -368,6 +375,9 @@ async fn run_stream(
     }
     if descriptor.uses_field_types() {
         FIELD_TYPE_REQUESTS.fetch_add(1, Ordering::Relaxed);
+    }
+    if descriptor.uses_body_values() {
+        BODY_VALUE_REQUESTS.fetch_add(1, Ordering::Relaxed);
     }
     let headers = request_headers(
         model,

@@ -1,6 +1,6 @@
 //! `dynamicHeaders` values: each template's placeholders filled from one request's values, some
 //! read (the session id, the client version, the model id) and some derived (a digest of the API
-//! key, a random id, the request's clock reading in two forms). The placeholders are a closed
+//! key, a random id, the session's stable UUID, the request's clock reading in four forms). The placeholders are a closed
 //! set, checked at load by the descriptor.
 
 use std::cell::OnceCell;
@@ -10,7 +10,7 @@ use base64::Engine;
 use rand::RngCore;
 use sha2::{Digest, Sha256};
 
-use super::generated::uuid_v4;
+use super::generated::{iso8601, session_uuid, uuid_v4};
 
 /// The prefix of a salted key digest placeholder, `{{sha256ApiKey:<salt>}}`.
 pub(crate) const SALTED_KEY_DIGEST: &str = "{{sha256ApiKey:";
@@ -51,6 +51,9 @@ pub(crate) fn fill_template(
             "{{modelId}}" => Some(values.model_id.to_string()),
             "{{uuid}}" => Some(uuid.get_or_init(|| uuid_v4(rng)).clone()),
             "{{timestampSeconds}}" => Some((values.now_ms / 1000).to_string()),
+            "{{timestampMillis}}" => Some(values.now_ms.to_string()),
+            "{{timestampIso8601}}" => Some(iso8601(values.now_ms)),
+            "{{sessionUuid}}" => session_uuid(values.session_id),
             "{{checksumScramble}}" => Some(scramble(values.now_ms)),
             "{{sha256ApiKey}}" => values.api_key.map(|key| sha256_hex(key, "")),
             salted => salted
