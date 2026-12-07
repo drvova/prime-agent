@@ -10,7 +10,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 
 use super::derived::SALTED_KEY_DIGEST;
-use super::wire::MAX_FIELD_NUMBER;
+use super::wire::{NumberWire, MAX_FIELD_NUMBER};
 
 /// The key under a model's `compat` that holds the descriptor.
 pub(crate) const COMPAT_KEY: &str = "connect";
@@ -36,18 +36,35 @@ pub(crate) enum Compression {
     Gzip,
 }
 
-/// One request field: its label (for errors), number, and what it carries.
+/// One request field: its label (for errors), number, what it carries, and the `oneof` group it
+/// belongs to (at most one field of a group is written: the first, in declaration order, that
+/// has a value).
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct FieldSpec {
     pub name: String,
     pub field: u32,
     pub kind: FieldKind,
+    pub oneof: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum FieldKind {
-    /// A string, bytes, bool, varint or json field, from a source or a constant.
+    /// A scalar field, from a source or a constant.
     Scalar { ty: ScalarType, value: ValueSource },
+    /// A repeated scalar: from a constant list, or a source's one value as a one-item list.
+    /// Numeric and bool items are written packed unless `packed` is false.
+    RepeatedScalar {
+        ty: ScalarType,
+        packed: bool,
+        value: ValueSource,
+    },
+    /// A `map<key,value>`: one entry message (key = 1, value = 2) per pair of a constant object
+    /// or a JSON-object source, in its order.
+    Map {
+        key: ScalarType,
+        value_ty: ScalarType,
+        value: ValueSource,
+    },
     /// A nested message, in the same scope as its parent.
     Message(Vec<FieldSpec>),
     /// One nested message per item of a list.
@@ -64,6 +81,109 @@ pub(crate) enum ScalarType {
     Bool,
     Varint,
     Json,
+    Fixed32,
+    Fixed64,
+    Sfixed32,
+    Sfixed64,
+    Sint32,
+    Sint64,
+    Float,
+    Double,
+}
+
+/// Every scalar type by its descriptor name.
+const SCALAR_TYPES: &[(&str, ScalarType)] = &[
+    ("string", ScalarType::String),
+    ("bytes", ScalarType::Bytes),
+    ("bool", ScalarType::Bool),
+    ("varint", ScalarType::Varint),
+    ("json", ScalarType::Json),
+    ("fixed32", ScalarType::Fixed32),
+    ("fixed64", ScalarType::Fixed64),
+    ("sfixed32", ScalarType::Sfixed32),
+    ("sfixed64", ScalarType::Sfixed64),
+    ("sint32", ScalarType::Sint32),
+    ("sint64", ScalarType::Sint64),
+    ("float", ScalarType::Float),
+    ("double", ScalarType::Double),
+];
+
+impl ScalarType {
+    fn named(name: &str) -> Option<Self> {
+        SCALAR_TYPES
+            .iter()
+            .find(|(known, _)| *known == name)
+            .map(|(_, ty)| *ty)
+    }
+
+    /// A whole-number type, written from a number source.
+    fn is_integer(self) -> bool {
+        match self {
+            ScalarType::Varint
+            | ScalarType::Fixed32
+            | ScalarType::Fixed64
+            | ScalarType::Sfixed32
+            | ScalarType::Sfixed64
+            | ScalarType::Sint32
+            | ScalarType::Sint64 => true,
+            ScalarType::String
+            | ScalarType::Bytes
+            | ScalarType::Bool
+            | ScalarType::Json
+            | ScalarType::Float
+            | ScalarType::Double => false,
+        }
+    }
+
+    /// A type protobuf writes packed when repeated (every numeric type, and bool).
+    fn is_packable(self) -> bool {
+        self.is_integer()
+            || matches!(
+                self,
+                ScalarType::Bool | ScalarType::Float | ScalarType::Double
+            )
+    }
+
+    /// Whether a JSON constant is a value of this type.
+    fn fits(self, value: &Value) -> bool {
+        let signed = |range: std::ops::RangeInclusive<i64>| {
+            value.as_i64().is_some_and(|number| range.contains(&number))
+        };
+        match self {
+            ScalarType::String | ScalarType::Bytes => value.is_string(),
+            ScalarType::Bool => value.is_boolean(),
+            ScalarType::Varint | ScalarType::Fixed64 => value.is_u64(),
+            ScalarType::Json => value.is_object(),
+            ScalarType::Fixed32 => value
+                .as_u64()
+                .is_some_and(|number| u32::try_from(number).is_ok()),
+            ScalarType::Sfixed32 | ScalarType::Sint32 => {
+                signed(i64::from(i32::MIN)..=i64::from(i32::MAX))
+            }
+            ScalarType::Sfixed64 | ScalarType::Sint64 => value.is_i64(),
+            ScalarType::Float | ScalarType::Double => value.is_number(),
+        }
+    }
+
+    /// Whether a map key of this type can be written from a JSON object's key text.
+    fn reads_key(self, key: &str) -> bool {
+        match self {
+            ScalarType::String => true,
+            ScalarType::Bool => matches!(key, "true" | "false"),
+            ScalarType::Varint
+            | ScalarType::Fixed32
+            | ScalarType::Fixed64
+            | ScalarType::Sfixed32
+            | ScalarType::Sfixed64
+            | ScalarType::Sint32
+            | ScalarType::Sint64 => key
+                .parse::<i64>()
+                .map(Value::from)
+                .or_else(|_| key.parse::<u64>().map(Value::from))
+                .is_ok_and(|number| self.fits(&number)),
+            ScalarType::Bytes | ScalarType::Json | ScalarType::Float | ScalarType::Double => false,
+        }
+    }
 }
 
 /// Where a scalar's value comes from.
@@ -107,6 +227,33 @@ pub(crate) enum Source {
 }
 
 impl Source {
+    /// Whether every item this source is read on gives it a value, so a `oneof` field after one
+    /// that reads it could never be written.
+    fn always_resolves(self) -> bool {
+        match self {
+            Source::ModelId
+            | Source::Role
+            | Source::Text
+            | Source::CallId
+            | Source::CallName
+            | Source::CallArguments
+            | Source::ToolDefName
+            | Source::ToolDescription
+            | Source::ToolParameters
+            | Source::Uuid
+            | Source::UuidPerItem
+            | Source::TimestampMillis => true,
+            Source::SystemPrompt
+            | Source::SessionId
+            | Source::MaxTokens
+            | Source::Reasoning
+            | Source::Thinking
+            | Source::ToolCallId
+            | Source::ToolName
+            | Source::IsError => false,
+        }
+    }
+
     /// Whether the request generates this value rather than reading it from the conversation.
     pub(crate) fn is_generated(self) -> bool {
         match self {
@@ -227,10 +374,18 @@ pub(crate) struct ResponseSpec {
     pub text: Vec<u32>,
     pub thinking: Option<Vec<u32>>,
     pub tool_calls: Option<ToolCallSpec>,
-    pub usage_input: Option<Vec<u32>>,
-    pub usage_output: Option<Vec<u32>>,
+    pub usage_input: Option<NumberPath>,
+    pub usage_output: Option<NumberPath>,
     pub done: Option<Vec<u32>>,
     pub delta_mode: DeltaMode,
+}
+
+/// A number's path in a response message and its wire type: a plain path string reads varints
+/// (`wire: None`); the `{"path", "type"}` form reads its type, packed or unpacked.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct NumberPath {
+    pub path: Vec<u32>,
+    pub wire: Option<NumberWire>,
 }
 
 /// A tool call message's path and, inside it, its id, name and JSON-text arguments.
@@ -280,6 +435,8 @@ struct RawField {
     value: Option<Value>,
     map: Option<BTreeMap<String, u64>>,
     fields: Option<Vec<Value>>,
+    oneof: Option<String>,
+    packed: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -305,8 +462,16 @@ struct RawToolCalls {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawUsage {
-    input: Option<String>,
-    output: Option<String>,
+    input: Option<Value>,
+    output: Option<Value>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawNumberPath {
+    path: String,
+    #[serde(rename = "type")]
+    ty: String,
 }
 
 /// The placeholders a `dynamicHeaders` value may use, besides the salted key digest
@@ -446,11 +611,39 @@ fn field_list(items: &[Value], scope: Scope, at: &str) -> Result<Vec<FieldSpec>,
                 spec.field
             ));
         }
+        if let Some(group) = &spec.oneof {
+            if group.is_empty() {
+                return Err(format!("{at}.oneof: names no group"));
+            }
+            if matches!(
+                spec.kind,
+                FieldKind::Repeated { .. }
+                    | FieldKind::RepeatedScalar { .. }
+                    | FieldKind::Map { .. }
+            ) {
+                return Err(format!(
+                    "{at}.oneof: a repeated or map field cannot be in a oneof"
+                ));
+            }
+            if let Some(earlier) = out
+                .iter()
+                .find(|earlier| earlier.oneof.as_ref() == Some(group) && earlier.always_written())
+            {
+                return Err(format!(
+                    "{at}: oneof \"{group}\" could never set this field: \"{}\" before it always has a value",
+                    earlier.name
+                ));
+            }
+        }
         out.push(spec);
     }
     Ok(out)
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one dispatch over the descriptor's field types, each arm its own checks"
+)]
 fn field_spec(item: &Value, scope: Scope, at: &str) -> Result<FieldSpec, String> {
     let raw: RawField = shape(item, at)?;
     if !(1..=MAX_FIELD_NUMBER).contains(&raw.field) {
@@ -461,6 +654,11 @@ fn field_spec(item: &Value, scope: Scope, at: &str) -> Result<FieldSpec, String>
     }
     let kind = match raw.ty.as_str() {
         "message" | "repeated message" => {
+            if raw.packed.is_some() {
+                return Err(format!(
+                    "{at}.packed: only a repeated scalar field is packed"
+                ));
+            }
             if raw.value.is_some() || raw.map.is_some() {
                 return Err(format!(
                     "{at}: a {} field takes \"fields\", not \"value\" or \"map\"",
@@ -498,54 +696,115 @@ fn field_spec(item: &Value, scope: Scope, at: &str) -> Result<FieldSpec, String>
                 }
             }
         }
-        "string" => scalar_kind(&raw, ScalarType::String, scope, at)?,
-        "bytes" => scalar_kind(&raw, ScalarType::Bytes, scope, at)?,
-        "bool" => scalar_kind(&raw, ScalarType::Bool, scope, at)?,
-        "varint" => scalar_kind(&raw, ScalarType::Varint, scope, at)?,
-        "json" => scalar_kind(&raw, ScalarType::Json, scope, at)?,
         other => {
-            return Err(format!(
-                "{at}.type: unknown type \"{other}\" (expected one of: string, bytes, bool, varint, message, repeated message, json)"
-            ))
+            let unknown = || {
+                format!(
+                    "{at}.type: unknown type \"{other}\" (expected one of: string, bytes, bool, varint, message, repeated message, json, {}, repeated <scalar>, map<key,value>)",
+                    names(SCALAR_TYPES[5..].iter().map(|(name, _)| *name))
+                )
+            };
+            if raw.packed.is_some() && !other.starts_with("repeated ") {
+                return Err(format!(
+                    "{at}.packed: only a repeated scalar field is packed"
+                ));
+            }
+            if let Some(item) = other.strip_prefix("repeated ") {
+                let ty = ScalarType::named(item).ok_or_else(unknown)?;
+                if raw.packed == Some(true) && !ty.is_packable() {
+                    return Err(format!(
+                        "{at}.packed: a repeated {item} field cannot be packed (only numbers and bools are)"
+                    ));
+                }
+                let value = scalar_value(&raw, ty, scope, at, Shape::List)?;
+                FieldKind::RepeatedScalar {
+                    ty,
+                    packed: ty.is_packable() && raw.packed != Some(false),
+                    value,
+                }
+            } else if let Some(pair) = other
+                .strip_prefix("map<")
+                .and_then(|pair| pair.strip_suffix('>'))
+            {
+                let (key, value_ty) = pair
+                    .split_once(',')
+                    .map(|(key, value)| (key.trim(), value.trim()))
+                    .and_then(|(key, value)| {
+                        Some((ScalarType::named(key)?, ScalarType::named(value)?))
+                    })
+                    .ok_or_else(unknown)?;
+                if !(key.is_integer() || matches!(key, ScalarType::String | ScalarType::Bool)) {
+                    return Err(format!(
+                        "{at}.type: a map key is a string, bool or integer type, not \"{}\"",
+                        pair.split_once(',').map_or(pair, |(key, _)| key.trim())
+                    ));
+                }
+                let value = scalar_value(&raw, value_ty, scope, at, Shape::Map(key))?;
+                FieldKind::Map {
+                    key,
+                    value_ty,
+                    value,
+                }
+            } else {
+                let ty = ScalarType::named(other).ok_or_else(unknown)?;
+                FieldKind::Scalar {
+                    ty,
+                    value: scalar_value(&raw, ty, scope, at, Shape::One)?,
+                }
+            }
         }
     };
     Ok(FieldSpec {
         name: raw.name,
         field: raw.field,
         kind,
+        oneof: raw.oneof,
     })
+}
+
+/// How many values a scalar field writes: one, a list, or a map's pairs keyed by `key`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Shape {
+    One,
+    List,
+    Map(ScalarType),
 }
 
 fn names<'a>(items: impl Iterator<Item = &'a str>) -> String {
     items.collect::<Vec<_>>().join(", ")
 }
 
-fn scalar_kind(
+fn scalar_value(
     raw: &RawField,
     ty: ScalarType,
     scope: Scope,
     at: &str,
-) -> Result<FieldKind, String> {
+    shape: Shape,
+) -> Result<ValueSource, String> {
     if raw.fields.is_some() {
         return Err(format!("{at}.fields: only a message field has fields"));
     }
-    let value = match (&raw.from, &raw.value) {
-        (Some(_), Some(_)) => return Err(format!("{at}: give \"from\" or \"value\", not both")),
-        (None, None) => return Err(format!("{at}: needs \"from\" or \"value\"")),
+    match (&raw.from, &raw.value) {
+        (Some(_), Some(_)) => Err(format!("{at}: give \"from\" or \"value\", not both")),
+        (None, None) => Err(format!("{at}: needs \"from\" or \"value\"")),
         (None, Some(value)) => {
             if raw.map.is_some() {
                 return Err(format!("{at}.map: only a \"from\" field maps its value"));
             }
-            let fits = match ty {
-                ScalarType::String | ScalarType::Bytes => value.is_string(),
-                ScalarType::Bool => value.is_boolean(),
-                ScalarType::Varint => value.is_u64(),
-                ScalarType::Json => value.is_object(),
+            let fits = match shape {
+                Shape::One => ty.fits(value),
+                Shape::List => value
+                    .as_array()
+                    .is_some_and(|items| items.iter().all(|item| ty.fits(item))),
+                Shape::Map(key) => value.as_object().is_some_and(|pairs| {
+                    pairs
+                        .iter()
+                        .all(|(name, item)| key.reads_key(name) && ty.fits(item))
+                }),
             };
             if !fits {
                 return Err(format!("{at}.value: does not fit type \"{}\"", raw.ty));
             }
-            ValueSource::Constant(value.clone())
+            Ok(ValueSource::Constant(value.clone()))
         }
         (Some(from), None) => {
             let &(_, source, source_value) = scope
@@ -559,7 +818,9 @@ fn scalar_kind(
                         names(scope.sources().iter().map(|(name, _, _)| *name))
                     )
                 })?;
-            let mapped = ty == ScalarType::Varint && source_value == SourceValue::Text;
+            let mapped = ty == ScalarType::Varint
+                && !matches!(shape, Shape::Map(_))
+                && source_value == SourceValue::Text;
             if raw.map.is_some() != mapped {
                 return Err(if mapped {
                     format!("{at}: a varint field from the text source \"{from}\" needs \"map\"")
@@ -567,18 +828,32 @@ fn scalar_kind(
                     format!("{at}.map: only a varint field from a text source maps its value")
                 });
             }
-            let fits = match ty {
-                ScalarType::String => matches!(
-                    source_value,
-                    SourceValue::Text | SourceValue::Json | SourceValue::Timestamp
-                ),
-                ScalarType::Bytes => source_value == SourceValue::Text,
-                ScalarType::Bool => source_value == SourceValue::Flag,
-                ScalarType::Varint => matches!(
-                    source_value,
-                    SourceValue::Number | SourceValue::Text | SourceValue::Timestamp
-                ),
-                ScalarType::Json => source_value == SourceValue::Json,
+            let fits = match shape {
+                // A map reads a JSON object's pairs, each value checked as it is written.
+                Shape::Map(_) => source_value == SourceValue::Json,
+                Shape::One | Shape::List => match ty {
+                    ScalarType::String => matches!(
+                        source_value,
+                        SourceValue::Text | SourceValue::Json | SourceValue::Timestamp
+                    ),
+                    ScalarType::Bytes => source_value == SourceValue::Text,
+                    ScalarType::Bool => source_value == SourceValue::Flag,
+                    ScalarType::Varint => matches!(
+                        source_value,
+                        SourceValue::Number | SourceValue::Text | SourceValue::Timestamp
+                    ),
+                    ScalarType::Fixed32
+                    | ScalarType::Fixed64
+                    | ScalarType::Sfixed32
+                    | ScalarType::Sfixed64
+                    | ScalarType::Sint32
+                    | ScalarType::Sint64
+                    | ScalarType::Float
+                    | ScalarType::Double => {
+                        matches!(source_value, SourceValue::Number | SourceValue::Timestamp)
+                    }
+                    ScalarType::Json => source_value == SourceValue::Json,
+                },
             };
             if !fits {
                 return Err(format!(
@@ -586,13 +861,12 @@ fn scalar_kind(
                     raw.ty
                 ));
             }
-            ValueSource::From {
+            Ok(ValueSource::From {
                 source,
                 map: raw.map.clone(),
-            }
+            })
         }
-    };
-    Ok(FieldKind::Scalar { ty, value })
+    }
 }
 
 fn path(text: &str, at: &str) -> Result<Vec<u32>, String> {
@@ -611,6 +885,46 @@ fn path(text: &str, at: &str) -> Result<Vec<u32>, String> {
 
 fn optional_path(text: Option<&String>, at: &str) -> Result<Option<Vec<u32>>, String> {
     text.map(|text| path(text, at)).transpose()
+}
+
+/// A usage count's path: a path string (varints), or `{"path", "type"}` naming its integer type.
+fn number_path(value: Option<&Value>, at: &str) -> Result<Option<NumberPath>, String> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    if let Some(text) = value.as_str() {
+        return Ok(Some(NumberPath {
+            path: path(text, at)?,
+            wire: None,
+        }));
+    }
+    let raw: RawNumberPath = shape(value, at)?;
+    let wire = match ScalarType::named(&raw.ty) {
+        Some(ScalarType::Varint) => NumberWire::Varint,
+        Some(ScalarType::Sint32 | ScalarType::Sint64) => NumberWire::Sint,
+        Some(ScalarType::Fixed32) => NumberWire::Fixed32,
+        Some(ScalarType::Sfixed32) => NumberWire::Sfixed32,
+        Some(ScalarType::Fixed64) => NumberWire::Fixed64,
+        Some(ScalarType::Sfixed64) => NumberWire::Sfixed64,
+        Some(
+            ScalarType::String
+            | ScalarType::Bytes
+            | ScalarType::Bool
+            | ScalarType::Json
+            | ScalarType::Float
+            | ScalarType::Double,
+        )
+        | None => {
+            return Err(format!(
+                "{at}.type: a count is read as one of: varint, fixed32, fixed64, sfixed32, sfixed64, sint32, sint64 (not \"{}\")",
+                raw.ty
+            ))
+        }
+    };
+    Ok(Some(NumberPath {
+        path: path(&raw.path, &format!("{at}.path"))?,
+        wire: Some(wire),
+    }))
 }
 
 fn response_spec(value: &Value) -> Result<ResponseSpec, String> {
@@ -644,8 +958,8 @@ fn response_spec(value: &Value) -> Result<ResponseSpec, String> {
         text: path(&raw.text, "compat.connect.response.text")?,
         thinking: optional_path(raw.thinking.as_ref(), "compat.connect.response.thinking")?,
         tool_calls,
-        usage_input: optional_path(usage.input.as_ref(), "compat.connect.response.usage.input")?,
-        usage_output: optional_path(
+        usage_input: number_path(usage.input.as_ref(), "compat.connect.response.usage.input")?,
+        usage_output: number_path(
             usage.output.as_ref(),
             "compat.connect.response.usage.output",
         )?,
@@ -654,7 +968,56 @@ fn response_spec(value: &Value) -> Result<ResponseSpec, String> {
     })
 }
 
+impl FieldSpec {
+    /// Whether this field is written on every item it is read on.
+    fn always_written(&self) -> bool {
+        match &self.kind {
+            FieldKind::Scalar {
+                value: ValueSource::Constant(_),
+                ..
+            }
+            | FieldKind::Message(_) => true,
+            FieldKind::Scalar {
+                value: ValueSource::From { source, .. },
+                ..
+            } => source.always_resolves(),
+            FieldKind::Repeated { .. }
+            | FieldKind::RepeatedScalar { .. }
+            | FieldKind::Map { .. } => false,
+        }
+    }
+}
+
 impl Descriptor {
+    /// Whether any request field uses a field type past the first set (fixed, sfixed, sint,
+    /// float or double; a repeated scalar; a map; a `oneof`) or a usage count is read typed.
+    pub(crate) fn uses_field_types(&self) -> bool {
+        fn walk(fields: &[FieldSpec]) -> bool {
+            fields.iter().any(|spec| {
+                spec.oneof.is_some()
+                    || match &spec.kind {
+                        FieldKind::Scalar { ty, .. } => !matches!(
+                            ty,
+                            ScalarType::String
+                                | ScalarType::Bytes
+                                | ScalarType::Bool
+                                | ScalarType::Varint
+                                | ScalarType::Json
+                        ),
+                        FieldKind::RepeatedScalar { .. } | FieldKind::Map { .. } => true,
+                        FieldKind::Message(fields) | FieldKind::Repeated { fields, .. } => {
+                            walk(fields)
+                        }
+                    }
+            })
+        }
+        walk(&self.request)
+            || [&self.response.usage_input, &self.response.usage_output]
+                .into_iter()
+                .flatten()
+                .any(|usage| usage.wire.is_some())
+    }
+
     /// Whether any dynamic header derives its value from the key, the clock or a random id.
     pub(crate) fn derives_headers(&self) -> bool {
         self.dynamic_headers.iter().any(|(_, template)| {
@@ -671,8 +1034,24 @@ impl Descriptor {
                 FieldKind::Scalar {
                     value: ValueSource::From { source, .. },
                     ..
+                }
+                | FieldKind::RepeatedScalar {
+                    value: ValueSource::From { source, .. },
+                    ..
+                }
+                | FieldKind::Map {
+                    value: ValueSource::From { source, .. },
+                    ..
                 } => wanted(*source),
                 FieldKind::Scalar {
+                    value: ValueSource::Constant(_),
+                    ..
+                }
+                | FieldKind::RepeatedScalar {
+                    value: ValueSource::Constant(_),
+                    ..
+                }
+                | FieldKind::Map {
                     value: ValueSource::Constant(_),
                     ..
                 } => false,
