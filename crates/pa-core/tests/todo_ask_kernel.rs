@@ -267,6 +267,7 @@ async fn a_form_of_questions_round_trips_through_a_real_kernel() {
                                 mime_type: "image/png".to_string(),
                                 data: ONE_PIXEL_PNG.to_string(),
                             }],
+                            image_handles: Vec::new(),
                         }],
                     },
                 },

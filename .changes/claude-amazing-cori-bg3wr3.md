@@ -34,3 +34,4 @@
 - `rlm-spawn` with a task list now refuses a task named like an earlier task of the same list, in list order, before spawning anything, so which task runs is never decided by timing.
 - macOS builds are no longer published: releases ship for Linux (x64, arm64) and Windows (x64), the installer stops on a Mac, and an existing Mac install keeps its version.
 - The source no longer carries macOS-only code paths: building Prime Agent for macOS is not supported.
+- Fixed a timed question form that ran out of time dropping the images you attached to its notes: they now come back with the answers it submits.

@@ -494,6 +494,7 @@ async fn a_form_asks_several_questions_and_returns_every_answer_and_note() {
                     choice: "pg".to_string(),
                     note: "only if we keep compose".to_string(),
                     images: Vec::new(),
+                    image_handles: Vec::new(),
                 }],
             },
         },
@@ -533,6 +534,7 @@ async fn a_notes_images_are_named_by_handle_and_an_oversized_one_is_refused() {
         choice: choice.to_string(),
         note: String::new(),
         images,
+        image_handles: Vec::new(),
     };
     let reply = |notes| QuestionReply::Answered {
         values: FormValues {
@@ -634,6 +636,82 @@ async fn a_timeout_submits_the_draft_else_the_recommendations() {
     assert_eq!(
         asking.await.unwrap(),
         json!({"status": "timed_out", "answer": ["sqlite"], "more": [["no"], []]})
+    );
+}
+
+/// A timed form's draft names a note's images by the handles the surface attached them under:
+/// the hub checks each as it is attached (refusing an oversized one in the composer's words),
+/// lets a released one go, and a timeout submits the draft with the images its handles name.
+#[tokio::test(start_paused = true)]
+async fn a_timed_out_form_keeps_the_images_its_draft_names_by_handle() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let surface = ScriptedSurface::attached();
+    let hub = InteractionHub::with_surface(surface.clone());
+    let (handlers, _session) = handlers_for(&hub, SessionManager::in_memory(dir.path()));
+    let mut timed = form();
+    timed["timeoutSeconds"] = json!(30);
+    let asking = tokio::spawn({
+        let handlers = handlers.clone();
+        async move { call(&handlers, "question.ask", timed).await }
+    });
+    within(surface.opened.notified()).await;
+    let attach = |handle: &str, data: String| QuestionReply::AttachNoteImage {
+        handle: handle.to_string(),
+        image: NoteImage {
+            mime_type: "image/png".to_string(),
+            data,
+        },
+    };
+    hub.answer("q1", attach("n1", "cGc=".to_string())).unwrap();
+    hub.answer("q1", attach("n2", "c3E=".to_string())).unwrap();
+    // 21 MB of zeros, base64.
+    let refused = hub
+        .answer("q1", attach("n3", "A".repeat(21 * 1024 * 1024 / 3 * 4)))
+        .unwrap_err()
+        .to_string();
+    hub.answer(
+        "q1",
+        QuestionReply::ReleaseNoteImage {
+            handle: "n2".to_string(),
+        },
+    )
+    .unwrap();
+    hub.answer(
+        "q1",
+        QuestionReply::Draft {
+            values: FormValues {
+                answer: vec!["sqlite".to_string()],
+                more: vec![vec!["no".to_string()], Vec::new()],
+                notes: vec![ChoiceNote {
+                    item: 0,
+                    choice: "pg".to_string(),
+                    note: "see the sketch".to_string(),
+                    images: Vec::new(),
+                    image_handles: vec!["n1".to_string(), "n2".to_string()],
+                }],
+            },
+        },
+    )
+    .unwrap();
+    // Paused time runs on to the deadline.
+    let answered = asking.await.unwrap();
+    let taken = call(
+        &handlers,
+        "question.note_images",
+        json!({ "handles": ["image #1"] }),
+    )
+    .await;
+    assert_eq!(
+        (refused, answered, taken),
+        (
+            "Image too large: 21.0 MB (limit 20.0 MB).".to_string(),
+            json!({"status": "timed_out", "answer": ["sqlite"], "more": [["no"], []],
+                   "notes": [{"item": 0, "choice": "pg", "note": "see the sketch",
+                              "images": ["image #1"]}]}),
+            json!({ "images": [
+                {"handle": "image #1", "mimeType": "image/png", "data": "cGc="},
+            ] }),
+        )
     );
 }
 

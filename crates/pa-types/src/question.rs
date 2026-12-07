@@ -210,6 +210,11 @@ pub struct ChoiceNote {
     /// The images the user attached to the note, in order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<NoteImage>,
+    /// The note's images a draft names by the handles the surface attached them under
+    /// ([`QuestionReply::AttachNoteImage`]), never by their bytes: the host resolves them when a
+    /// timeout submits the draft, after `images`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub image_handles: Vec<String>,
 }
 
 /// One image a note carries: base64 data and its sniffed type, as the composer sends its images.
@@ -304,6 +309,12 @@ pub enum QuestionReply {
         #[serde(flatten)]
         values: FormValues,
     },
+    /// An image the user attached to a note of a timed form, sent once as it is attached: the
+    /// host holds it under `handle` (the surface's name for it, one per image of the form) until
+    /// the form settles, and the drafts name it by that handle. The question stays open.
+    AttachNoteImage { handle: String, image: NoteImage },
+    /// The user dropped the image held under `handle` from its note: the host lets it go.
+    ReleaseNoteImage { handle: String },
 }
 
 /// How a question settled.
