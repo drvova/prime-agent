@@ -37,13 +37,14 @@ use crate::utils_inner::stream_failure::{
 
 mod descriptor;
 mod frame;
+mod generated;
 mod request;
 mod wire;
 
 #[cfg(test)]
 mod tests;
 
-use descriptor::{Compression, DeltaMode, Descriptor, ResponseSpec};
+use descriptor::{Compression, DeltaMode, Descriptor, ResponseSpec, Source};
 
 pub const API_CONNECT_PROTO: &str = "connect-proto";
 
@@ -70,12 +71,15 @@ pub struct ConnectStats {
     pub gzip_frame_count: u64,
     /// Descriptors refused, at a models load or at a request.
     pub descriptor_error_count: u64,
+    /// Requests whose body carried a generated value (`uuid`, `uuidPerItem`, `timestampMillis`).
+    pub generated_value_request_count: u64,
 }
 
 static REQUESTS: AtomicU64 = AtomicU64::new(0);
 static TRAILER_ERRORS: AtomicU64 = AtomicU64::new(0);
 static GZIP_FRAMES: AtomicU64 = AtomicU64::new(0);
 static DESCRIPTOR_ERRORS: AtomicU64 = AtomicU64::new(0);
+static GENERATED_VALUE_REQUESTS: AtomicU64 = AtomicU64::new(0);
 
 /// Take (and reset) the counts since the last take.
 #[must_use]
@@ -85,6 +89,7 @@ pub fn take_stats() -> ConnectStats {
         trailer_error_count: TRAILER_ERRORS.swap(0, Ordering::Relaxed),
         gzip_frame_count: GZIP_FRAMES.swap(0, Ordering::Relaxed),
         descriptor_error_count: DESCRIPTOR_ERRORS.swap(0, Ordering::Relaxed),
+        generated_value_request_count: GENERATED_VALUE_REQUESTS.swap(0, Ordering::Relaxed),
     }
 }
 
@@ -285,7 +290,7 @@ async fn run_stream(
         .reasoning
         .filter(|level| *level != ModelThinkingLevel::Off);
     if let Some(level) = reasoning {
-        if !descriptor.declares_reasoning() {
+        if !descriptor.reads(|source| source == Source::Reasoning) {
             return Err(ProviderError::Message(format!(
                 "Thinking level \"{}\" needs a reasoning control, and this model's compat.connect descriptor has none: add a request field with \"from\": \"reasoning\", or set the thinking level to off",
                 level.wire_name()
@@ -301,6 +306,9 @@ async fn run_stream(
         .ok_or_else(|| {
             ProviderError::Message(format!("No API key for provider: {}", model.provider))
         })?;
+    // One clock reading and one random source per request: every generated value comes from
+    // these.
+    let request_ms = now_ms();
     let message = request::encode(
         &descriptor.request,
         &request::RequestValues {
@@ -311,7 +319,9 @@ async fn run_stream(
             reasoning: reasoning.map(ModelThinkingLevel::wire_name),
             messages: &request::conversation(model, context),
             tools: context.tools.as_deref().unwrap_or_default(),
+            now_ms: request_ms,
         },
+        &mut rand::thread_rng(),
     )
     .map_err(ProviderError::Message)?;
     let body = match (descriptor.streaming, descriptor.compression) {
@@ -339,6 +349,9 @@ async fn run_stream(
         descriptor.method
     );
     REQUESTS.fetch_add(1, Ordering::Relaxed);
+    if descriptor.reads(Source::is_generated) {
+        GENERATED_VALUE_REQUESTS.fetch_add(1, Ordering::Relaxed);
+    }
     let mut response = send_bytes(
         RequestOptions {
             method: reqwest::Method::POST,
