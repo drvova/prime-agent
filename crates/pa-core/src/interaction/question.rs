@@ -1,25 +1,33 @@
 //! The `question.ask` / `question.cancel` host requests: one open question per session, paired
 //! with the surface's reply.
 //!
-//! `question.ask {id, text, kind, choices?, default?, timeoutSeconds?}` replies
-//! `{status, answer}` once the question settles (a choice question also takes the user's own
-//! typed answer, `allowOther`; a timeout's deadline rides the open question as `expiresAtMs`):
-//! - no surface, or nobody attached who can answer: `no_user` at once, `answer` = the default;
-//! - the user replied: `answered` (the answer) or `declined` (`[]`);
-//! - `timeoutSeconds` elapsed: `timed_out`, `answer` = the default;
-//! - every capable client detached while it waited: `no_user`, `answer` = the default;
+//! `question.ask {id, items: [{key?, text, kind, choices?, default?, cards?}], context?,
+//! timeoutSeconds?}` opens one form: a kernel `ask` of one question sends one item without a
+//! key, a form of several sends each with its key. A choice is a string or `{value, label?,
+//! description?}`; a choice question also takes the user's own typed answer (`allowOther`). It
+//! replies `{status, answer, more, notes}` once the question settles (`answer` the first
+//! question's, `more` the others' in order, `notes` the user's notes on options):
+//! - no surface, or nobody attached who can answer: `no_user` at once, with the defaults;
+//! - the user replied: `answered` (their answers) or `declined` (none);
+//! - the user started a message of their own: `interrupted`, with the answers given so far;
+//! - `timeoutSeconds` elapsed: `timed_out`, with the user's current values, else the defaults
+//!   (each draft the surface sends records them and starts the countdown over);
+//! - every capable client detached while it waited: `no_user`, with the defaults;
 //! - `question.cancel {id}` (the kernel cell was interrupted) or the session closed: `cancelled`.
 //!
-//! The wait parks on a oneshot reply, the deadline, and the presence notification: no polling,
-//! no model calls while the user thinks.
+//! The wait parks on the reply channel, the deadline, and the presence notification: no
+//! polling, no model calls while the user thinks.
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{anyhow, bail};
-use pa_types::question::{Question, QuestionKind, QuestionReply, QuestionStatus};
+use pa_types::question::{
+    Choice, FormValues, Question, QuestionItem, QuestionKind, QuestionReply, QuestionStatus, NO,
+    SKIP, YES,
+};
 use serde_json::{json, Value};
-use tokio::sync::oneshot;
+use tokio::sync::mpsc;
 
 use super::{lock, InteractionEvent, InteractionHub};
 use crate::kernel::shared::{host_handler, HostRequestHandlers};
@@ -27,19 +35,31 @@ use crate::kernel::shared::{host_handler, HostRequestHandlers};
 /// The most choices one question offers.
 const MAX_CHOICES: usize = 20;
 
-/// The longest question text, in characters.
+/// The most questions one form holds.
+const MAX_ITEMS: usize = 20;
+
+/// The most cards one deck holds.
+const MAX_CARDS: usize = 50;
+
+/// The longest question, card, label or description text, in characters.
 const MAX_QUESTION_CHARS: usize = 2_000;
+
+/// The longest context text, in characters.
+const MAX_CONTEXT_CHARS: usize = 20_000;
+
+/// The longest note, in characters.
+const MAX_NOTE_CHARS: usize = 2_000;
 
 /// The longest timeout a question may set (one day).
 const MAX_TIMEOUT_SECONDS: u64 = 86_400;
 
-/// The open question and the channel its reply settles through.
+/// The open question and the channel its replies reach the waiting side through.
 pub(super) struct OpenQuestion {
     pub(super) question: Question,
-    settle: oneshot::Sender<Settled>,
+    replies: mpsc::UnboundedSender<Settled>,
 }
 
-/// How the waiting side learns the question settled.
+/// What reaches the waiting side.
 enum Settled {
     Reply(QuestionReply),
     Cancelled,
@@ -53,8 +73,11 @@ pub(super) fn register(hub: &Arc<InteractionHub>, handlers: &mut HostRequestHand
             let hub = Arc::clone(&ask_hub);
             async move {
                 let question = parse_question(&payload.data)?;
-                let (status, answer) = ask(&hub, question).await?;
-                Ok(json!({ "status": status.slug(), "answer": answer }))
+                let (status, values) = ask(&hub, question).await?;
+                // `{status, answer}`, with `more` and `notes` when a form has them.
+                let mut reply = serde_json::to_value(values)?;
+                reply["status"] = json!(status.slug());
+                Ok(reply)
             }
         }),
     );
@@ -76,28 +99,49 @@ pub(super) fn register(hub: &Arc<InteractionHub>, handlers: &mut HostRequestHand
     );
 }
 
+/// The form's defaults: every question's recommendation.
+fn defaults(question: &Question) -> FormValues {
+    FormValues {
+        answer: question.first.default.clone(),
+        more: question
+            .more
+            .iter()
+            .map(|item| item.default.clone())
+            .collect(),
+        notes: Vec::new(),
+    }
+}
+
+/// The deadline `seconds` from now, on the clock and as epoch milliseconds for the surfaces.
+fn deadline(seconds: u64) -> (tokio::time::Instant, u64) {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    (
+        tokio::time::Instant::now() + Duration::from_secs(seconds),
+        u64::try_from(now.as_millis()).unwrap_or(u64::MAX) + seconds * 1000,
+    )
+}
+
 /// Open `question`, wait for it to settle, and announce the close.
-#[tracing::instrument(skip_all, fields(kind = ?question.kind))]
+#[tracing::instrument(skip_all, fields(items = question.item_count()))]
 pub(super) async fn ask(
     hub: &InteractionHub,
     mut question: Question,
-) -> anyhow::Result<(QuestionStatus, Vec<String>)> {
+) -> anyhow::Result<(QuestionStatus, FormValues)> {
+    note(hub, &question, None);
     let Some(surface) = hub
         .surface
         .clone()
         .filter(|surface| surface.user_available())
     else {
-        note(hub, QuestionStatus::NoUser);
-        return Ok((QuestionStatus::NoUser, question.default));
+        note(hub, &question, Some(QuestionStatus::NoUser));
+        return Ok((QuestionStatus::NoUser, defaults(&question)));
     };
     // Every surface counts down to the host's deadline, a reattached one included.
-    question.expires_at_ms = question.timeout_seconds.map(|seconds| {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default();
-        u64::try_from(now.as_millis()).unwrap_or(u64::MAX) + seconds * 1000
-    });
-    let (sender, mut receiver) = oneshot::channel();
+    let mut due = question.timeout_seconds.map(deadline);
+    question.expires_at_ms = due.map(|(_, at_ms)| at_ms);
+    let (sender, mut replies) = mpsc::unbounded_channel();
     {
         let mut open = lock(&hub.question);
         if let Some(open) = open.as_ref() {
@@ -108,40 +152,59 @@ pub(super) async fn ask(
         }
         *open = Some(OpenQuestion {
             question: question.clone(),
-            settle: sender,
+            replies: sender,
         });
     }
     hub.publish(InteractionEvent::QuestionOpened(question.clone()));
-    let deadline = question
-        .timeout_seconds
-        .map(|seconds| tokio::time::Instant::now() + Duration::from_secs(seconds));
-    let (status, answer) = loop {
+    let mut draft: Option<FormValues> = None;
+    let (status, values) = loop {
         // Register for the presence notification before reading availability, so a detach
         // between the read and the wait still wakes this loop.
         let presence = hub.presence.notified();
         tokio::pin!(presence);
         presence.as_mut().enable();
         if !surface.user_available() {
-            break (QuestionStatus::NoUser, question.default.clone());
+            break (QuestionStatus::NoUser, defaults(&question));
         }
         tokio::select! {
-            settled = &mut receiver => break match settled.unwrap_or(Settled::Cancelled) {
-                Settled::Reply(QuestionReply::Answered { answer }) => {
-                    (QuestionStatus::Answered, answer)
+            settled = replies.recv() => match settled.unwrap_or(Settled::Cancelled) {
+                Settled::Reply(QuestionReply::Answered { values }) => {
+                    break (QuestionStatus::Answered, values);
                 }
-                Settled::Reply(QuestionReply::Declined) => (QuestionStatus::Declined, Vec::new()),
-                Settled::Cancelled => (QuestionStatus::Cancelled, Vec::new()),
+                Settled::Reply(QuestionReply::Declined) => {
+                    break (QuestionStatus::Declined, FormValues::default());
+                }
+                Settled::Reply(QuestionReply::Interrupted { values }) => {
+                    break (QuestionStatus::Interrupted, values);
+                }
+                Settled::Reply(QuestionReply::Draft { values }) => {
+                    // The user is at the form: the countdown starts over, and every surface
+                    // follows the new deadline.
+                    draft = Some(values);
+                    if let Some(seconds) = question.timeout_seconds {
+                        due = Some(deadline(seconds));
+                        question.expires_at_ms = due.map(|(_, at_ms)| at_ms);
+                        if let Some(open) = lock(&hub.question).as_mut() {
+                            open.question.expires_at_ms = question.expires_at_ms;
+                        }
+                        hub.publish(InteractionEvent::QuestionOpened(question.clone()));
+                    }
+                }
+                Settled::Cancelled => break (QuestionStatus::Cancelled, FormValues::default()),
             },
             // Without a timeout the branch is disabled: the question waits for the user.
-            () = tokio::time::sleep_until(deadline.unwrap_or_else(tokio::time::Instant::now)),
-                if deadline.is_some() => {
-                break (QuestionStatus::TimedOut, question.default.clone());
+            () = tokio::time::sleep_until(due.map_or_else(tokio::time::Instant::now, |(at, _)| at)),
+                if due.is_some() => {
+                break (
+                    QuestionStatus::TimedOut,
+                    draft.take().unwrap_or_else(|| defaults(&question)),
+                );
             }
             () = &mut presence => {}
         }
     };
-    // A timeout or a lost user leaves the question open: withdraw it (a reply settles it by
-    // taking it already).
+    // A timeout or a lost user leaves the question open: withdraw it (a final reply settles it
+    // by taking it already).
     {
         let mut open = lock(&hub.question);
         if open
@@ -152,11 +215,17 @@ pub(super) async fn ask(
         }
     }
     hub.publish(InteractionEvent::QuestionClosed {
-        question_id: question.id,
+        question_id: question.id.clone(),
         status,
     });
-    note(hub, status);
-    Ok((status, answer))
+    note(hub, &question, Some(status));
+    if let Some(counters) = hub.counters() {
+        counters.note_capability(
+            "question_note_count",
+            u64::try_from(values.notes.len()).unwrap_or(u64::MAX),
+        );
+    }
+    Ok((status, values))
 }
 
 pub(super) fn answer(
@@ -168,12 +237,28 @@ pub(super) fn answer(
     let Some(current) = open.as_ref().filter(|open| open.question.id == question_id) else {
         bail!("question \"{question_id}\" is not open");
     };
-    if let QuestionReply::Answered { answer } = &reply {
-        check_answer(&current.question, answer)?;
-    }
-    if let Some(current) = open.take() {
-        // The asking task may have just settled on its own; the reply then goes nowhere.
-        let _ = current.settle.send(Settled::Reply(reply));
+    let complete = match &reply {
+        QuestionReply::Answered { values } => {
+            check_values(&current.question, values, Completeness::Whole)?;
+            true
+        }
+        QuestionReply::Interrupted { values } => {
+            check_values(&current.question, values, Completeness::Partial)?;
+            true
+        }
+        QuestionReply::Draft { values } => {
+            check_values(&current.question, values, Completeness::Partial)?;
+            false
+        }
+        QuestionReply::Declined => true,
+    };
+    if complete {
+        if let Some(current) = open.take() {
+            // The asking task may have just settled on its own; the reply then goes nowhere.
+            let _ = current.replies.send(Settled::Reply(reply));
+        }
+    } else {
+        let _ = current.replies.send(Settled::Reply(reply));
     }
     Ok(())
 }
@@ -189,26 +274,72 @@ pub(super) fn cancel(hub: &InteractionHub, id: Option<&str>) {
         return;
     }
     if let Some(current) = open.take() {
-        let _ = current.settle.send(Settled::Cancelled);
+        let _ = current.replies.send(Settled::Cancelled);
     }
 }
 
-fn note(hub: &InteractionHub, status: QuestionStatus) {
+/// Count an ask as it opens (`status` `None`: its questions) and as it settles.
+fn note(hub: &InteractionHub, question: &Question, status: Option<QuestionStatus>) {
     if let Some(counters) = hub.counters() {
-        counters.note_question(status);
+        match status {
+            None => counters.note_capability(
+                "question_item_count",
+                u64::try_from(question.item_count()).unwrap_or(u64::MAX),
+            ),
+            Some(status) => counters.note_question(status),
+        }
     }
 }
 
-fn check_answer(question: &Question, answer: &[String]) -> anyhow::Result<()> {
+/// Whether every question must be answered (a submitted form) or some may be blank (the
+/// answers so far, a draft).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Completeness {
+    Whole,
+    Partial,
+}
+
+fn check_values(
+    question: &Question,
+    values: &FormValues,
+    completeness: Completeness,
+) -> anyhow::Result<()> {
+    if values.more.len() > question.more.len() {
+        bail!("the reply answers more questions than the form asks");
+    }
+    for (index, item) in question.items().enumerate() {
+        let answer = values.at(index);
+        if answer.is_empty() && completeness == Completeness::Partial {
+            continue;
+        }
+        check_answer(item, answer)?;
+    }
+    for note in &values.notes {
+        let item = question
+            .item(note.item)
+            .ok_or_else(|| anyhow!("a note names question {} the form does not ask", note.item))?;
+        if !item.has_choice(&note.choice) {
+            bail!(
+                "a note names \"{}\", which is not one of the choices",
+                note.choice
+            );
+        }
+        if note.note.trim().is_empty() || note.note.chars().count() > MAX_NOTE_CHARS {
+            bail!("a note is 1 to {MAX_NOTE_CHARS} characters");
+        }
+    }
+    Ok(())
+}
+
+fn check_answer(item: &QuestionItem, answer: &[String]) -> anyhow::Result<()> {
     // The user's own typed answer: at most one, never blank, where the question takes one.
     let typed: Vec<&String> = answer
         .iter()
-        .filter(|item| !question.choices.contains(item))
+        .filter(|value| !item.has_choice(value))
         .collect();
-    let typed_fits = question.allow_other
-        && typed.len() <= 1
-        && typed.iter().all(|item| !item.trim().is_empty());
-    match question.kind {
+    let typed_fits =
+        item.allow_other && typed.len() <= 1 && typed.iter().all(|value| !value.trim().is_empty());
+    match item.kind {
         QuestionKind::Text => {
             if answer.len() != 1 {
                 bail!("a text answer is exactly one string");
@@ -224,8 +355,146 @@ fn check_answer(question: &Question, answer: &[String]) -> anyhow::Result<()> {
                 bail!("\"{unknown}\" is not one of the choices");
             }
         }
+        QuestionKind::YesNo => {
+            if !matches!(answer, [value] if value == YES || value == NO) {
+                bail!("a yes/no answer is \"{YES}\" or \"{NO}\"");
+            }
+        }
+        QuestionKind::Deck => {
+            if answer.len() != item.cards.len()
+                || answer
+                    .iter()
+                    .any(|value| value != YES && value != NO && value != SKIP)
+            {
+                bail!("a deck answer is \"{YES}\", \"{NO}\" or \"{SKIP}\" for each card");
+            }
+        }
     }
     Ok(())
+}
+
+fn checked_text<'a>(value: Option<&'a Value>, what: &str, limit: usize) -> anyhow::Result<&'a str> {
+    let text = value
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .ok_or_else(|| anyhow!("ask requires a non-empty {what}"))?;
+    if text.chars().count() > limit {
+        bail!("a {what} is at most {limit} characters");
+    }
+    Ok(text)
+}
+
+fn strings(data: &Value, field: &str) -> anyhow::Result<Vec<String>> {
+    match data.get(field) {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Array(values)) => values
+            .iter()
+            .map(|value| {
+                value
+                    .as_str()
+                    .map(str::to_string)
+                    .ok_or_else(|| anyhow!("ask {field} must be strings"))
+            })
+            .collect(),
+        Some(_) => bail!("ask {field} must be a list of strings"),
+    }
+}
+
+fn parse_choice(value: &Value) -> anyhow::Result<Choice> {
+    let optional = |field: &str| -> anyhow::Result<Option<String>> {
+        match value.get(field) {
+            None | Some(Value::Null) => Ok(None),
+            some => checked_text(some, &format!("choice {field}"), MAX_QUESTION_CHARS)
+                .map(|text| Some(text.to_string())),
+        }
+    };
+    match value {
+        Value::String(choice) if !choice.trim().is_empty() => Ok(Choice::plain(choice.clone())),
+        Value::Object(_) => Ok(Choice {
+            value: checked_text(value.get("value"), "choice value", MAX_QUESTION_CHARS)?
+                .to_string(),
+            label: optional("label")?,
+            description: optional("description")?,
+        }),
+        _ => bail!("an ask choice is a non-empty string or a choice with a value"),
+    }
+}
+
+fn parse_item(data: &Value) -> anyhow::Result<QuestionItem> {
+    let key = match data.get("key") {
+        None | Some(Value::Null) => None,
+        some => Some(checked_text(some, "question key", 200)?.to_string()),
+    };
+    let text = checked_text(data.get("text"), "question", MAX_QUESTION_CHARS)?;
+    let kind = match data.get("kind").and_then(Value::as_str) {
+        Some("text") => QuestionKind::Text,
+        Some("single") => QuestionKind::Single,
+        Some("multi") => QuestionKind::Multi,
+        Some("yes_no") => QuestionKind::YesNo,
+        Some("deck") => QuestionKind::Deck,
+        _ => bail!("question kind must be text, single, multi, yes_no, or deck"),
+    };
+    let choices = match data.get("choices") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(values)) => values
+            .iter()
+            .map(parse_choice)
+            .collect::<anyhow::Result<Vec<_>>>()?,
+        Some(_) => bail!("ask choices must be a list"),
+    };
+    let cards = strings(data, "cards")?;
+    match kind {
+        QuestionKind::Single | QuestionKind::Multi if choices.len() < 2 => {
+            bail!("a choice question needs at least two choices")
+        }
+        QuestionKind::Text | QuestionKind::YesNo | QuestionKind::Deck if !choices.is_empty() => {
+            bail!("only a choice question has choices")
+        }
+        QuestionKind::Deck if cards.is_empty() || cards.len() > MAX_CARDS => {
+            bail!("a deck holds 1 to {MAX_CARDS} cards")
+        }
+        QuestionKind::Text | QuestionKind::Single | QuestionKind::Multi | QuestionKind::YesNo
+            if !cards.is_empty() =>
+        {
+            bail!("only a deck has cards")
+        }
+        QuestionKind::Text
+        | QuestionKind::Single
+        | QuestionKind::Multi
+        | QuestionKind::YesNo
+        | QuestionKind::Deck => {}
+    }
+    if choices.len() > MAX_CHOICES {
+        bail!("a question offers at most {MAX_CHOICES} choices");
+    }
+    if cards
+        .iter()
+        .any(|card| card.trim().is_empty() || card.chars().count() > MAX_QUESTION_CHARS)
+    {
+        bail!("a deck card is 1 to {MAX_QUESTION_CHARS} characters");
+    }
+    let mut unique: Vec<&str> = choices.iter().map(|choice| choice.value.as_str()).collect();
+    unique.sort_unstable();
+    unique.dedup();
+    if unique.len() != choices.len() {
+        bail!("ask choices must be distinct");
+    }
+    let item = QuestionItem {
+        key,
+        text: text.to_string(),
+        default: strings(data, "default")?,
+        // A choice question always offers the user's own answer beside the choices.
+        allow_other: matches!(kind, QuestionKind::Single | QuestionKind::Multi),
+        kind,
+        choices,
+        cards,
+    };
+    if !item.default.is_empty() {
+        check_answer(&item, &item.default)
+            .map_err(|error| anyhow!("ask default does not fit the question: {error}"))?;
+    }
+    Ok(item)
 }
 
 fn parse_question(data: &Value) -> anyhow::Result<Question> {
@@ -234,64 +503,40 @@ fn parse_question(data: &Value) -> anyhow::Result<Question> {
         .and_then(Value::as_str)
         .filter(|id| !id.is_empty())
         .ok_or_else(|| anyhow!("question.ask requires an id"))?;
-    let text = data
-        .get("text")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|text| !text.is_empty())
-        .ok_or_else(|| anyhow!("ask requires a non-empty question"))?;
-    if text.chars().count() > MAX_QUESTION_CHARS {
-        bail!("a question is at most {MAX_QUESTION_CHARS} characters");
+    let items = data
+        .get("items")
+        .and_then(Value::as_array)
+        .filter(|items| !items.is_empty())
+        .ok_or_else(|| anyhow!("ask requires at least one question"))?;
+    if items.len() > MAX_ITEMS {
+        bail!("an ask holds at most {MAX_ITEMS} questions");
     }
-    let kind = match data.get("kind").and_then(Value::as_str) {
-        Some("text") => QuestionKind::Text,
-        Some("single") => QuestionKind::Single,
-        Some("multi") => QuestionKind::Multi,
-        _ => bail!("question kind must be text, single, or multi"),
-    };
-    let strings = |field: &str| -> anyhow::Result<Vec<String>> {
-        match data.get(field) {
-            None | Some(Value::Null) => Ok(Vec::new()),
-            Some(Value::Array(values)) => values
-                .iter()
-                .map(|value| {
-                    value
-                        .as_str()
-                        .map(str::to_string)
-                        .ok_or_else(|| anyhow!("ask {field} must be strings"))
-                })
-                .collect(),
-            Some(_) => bail!("ask {field} must be a list of strings"),
+    let mut items = items
+        .iter()
+        .map(parse_item)
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    if items.len() > 1 {
+        let mut keys: Vec<&str> = Vec::new();
+        for item in &items {
+            let key = item
+                .key
+                .as_deref()
+                .ok_or_else(|| anyhow!("each question of a form has a key"))?;
+            if keys.contains(&key) {
+                bail!("a form's question keys must be distinct; \"{key}\" repeats");
+            }
+            keys.push(key);
         }
-    };
-    let choices = strings("choices")?;
-    match kind {
-        QuestionKind::Text if !choices.is_empty() => bail!("a free-text question has no choices"),
-        QuestionKind::Single | QuestionKind::Multi if choices.len() < 2 => {
-            bail!("a choice question needs at least two choices")
-        }
-        QuestionKind::Text | QuestionKind::Single | QuestionKind::Multi => {}
     }
-    if choices.len() > MAX_CHOICES {
-        bail!("a question offers at most {MAX_CHOICES} choices");
-    }
-    if choices.iter().any(|choice| choice.trim().is_empty()) {
-        bail!("ask choices must not be empty");
-    }
-    let mut unique = choices.clone();
-    unique.sort();
-    unique.dedup();
-    if unique.len() != choices.len() {
-        bail!("ask choices must be distinct");
-    }
-    let question = Question {
+    let first = items.remove(0);
+    Ok(Question {
         id: id.to_string(),
-        text: text.to_string(),
-        kind,
-        default: strings("default")?,
-        choices,
-        // A choice question always offers the user's own answer beside the choices.
-        allow_other: kind != QuestionKind::Text,
+        first,
+        more: items,
+        context: match data.get("context") {
+            None | Some(Value::Null) => None,
+            some => Some(checked_text(some, "context", MAX_CONTEXT_CHARS)?.to_string()),
+        },
         expires_at_ms: None,
         timeout_seconds: match data.get("timeoutSeconds") {
             None | Some(Value::Null) => None,
@@ -304,10 +549,5 @@ fn parse_question(data: &Value) -> anyhow::Result<Question> {
                     })?,
             ),
         },
-    };
-    if !question.default.is_empty() {
-        check_answer(&question, &question.default)
-            .map_err(|error| anyhow!("ask default does not fit the question: {error}"))?;
-    }
-    Ok(question)
+    })
 }

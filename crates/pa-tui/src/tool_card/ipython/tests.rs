@@ -692,6 +692,50 @@ fn a_todo_change_renders_one_row_on_the_cell_card() {
     }
 }
 
+/// A form's settled record lists each question with its answer when every one was answered,
+/// and leads with its outcome when the user left it early.
+#[test]
+fn a_settled_form_lists_each_question_with_its_answer() {
+    let form = |status: &str, second: &[&str]| {
+        json!({ "text": "Which database?", "status": status, "answer": ["pg"], "items": [
+            { "text": "Which database?", "answer": ["pg"] },
+            { "text": "Run the slow suite?", "answer": second },
+        ] })
+    };
+    let card = cell_card(
+        "(ask (list (question 'db \"Which database?\") (question 'tests \"Run the slow suite?\" kind: 'yes-no)))",
+        json!({ "status": "ok", "durationMs": 40, "questions": [
+            form("answered", &["yes"]),
+            form("interrupted", &[]),
+        ] }),
+        false,
+        false,
+    );
+    let rows: Vec<String> = render(
+        &card,
+        0,
+        Detail::Overview,
+        Detail::Overview,
+        crate::tool_card::BlockLevels::at(Detail::Overview),
+        &theme(),
+        48,
+        true,
+    )
+    .iter()
+    .map(text_of)
+    .collect();
+    assert_eq!(
+        rows[rows.len() - 5..],
+        [
+            " \u{2713} Which database? \u{2192} pg",
+            " \u{2713} Run the slow suite? \u{2192} yes",
+            " ? 2 questions \u{2192} interrupted",
+            " \u{2713} Which database? \u{2192} pg",
+            " \u{b7} Run the slow suite? \u{2192} no answer",
+        ]
+    );
+}
+
 /// A cell's settled questions record on its card, collapsed or not, one row each: the question
 /// and the answer, or how it settled without one; a long question gives way to the answer.
 #[test]

@@ -647,7 +647,13 @@ new list on the running cell (the `todo` display MIME; the cell keeps its last a
 result's `todoList` detail), so the transcript records each plan change; a settled `ask(...)`
 shows likewise (the `question` display MIME, every one kept as the `questions` detail). A choice
 question also takes the user's own typed answer (`allowOther`; a host confirmation never does),
-and a timed question carries its deadline (`expiresAtMs`) for the surfaces' countdown.
+and a timed question carries its deadline (`expiresAtMs`) for the surfaces' countdown. One open
+question is a form (`question.ask {items}`): the first question's fields stay at the top of the
+wire shape, the rest ride `more`, with a markdown `context`, options that carry a label and a
+description, yes/no questions and yes/no card decks; it settles with every answer and the user's
+notes on options, as `interrupted` with the answers so far when the user starts a message of
+their own, and a surface's `draft` reply records the current values and restarts the countdown,
+so a timeout submits them.
 The kernel's user ping, `agent-send to: 'user`, rides the same hub (`notify.send`: an
 `InteractionEvent::Notified` published fire-and-forget, `delivered` answered at once from the
 surface's presence). The `model.set_effort` switch (`session_engine::effort_switch`) is gated on

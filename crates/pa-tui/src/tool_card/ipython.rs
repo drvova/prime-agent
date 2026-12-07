@@ -1000,9 +1000,49 @@ fn render_fan_outs(
 }
 
 /// One row per settled `ask(...)`, shown collapsed too: the transcript's record of the
-/// question and how the user answered (the live panel is the composer's).
+/// question and how the user answered (the live panel is the composer's). A form of several
+/// questions is its outcome's row, unless every question was answered, then one
+/// `✓ question → answer` row per question.
 fn render_questions(lines: &mut RowOutput, details: &IpythonDetails, theme: &Theme, width: usize) {
     for asked in &details.questions {
+        if !asked.items.is_empty() {
+            if asked.status != "answered" {
+                let row: Line = vec![
+                    Span::raw(" "),
+                    Span::styled("? ".to_string(), theme.fg_style(ThemeColor::Accent)),
+                    Span::styled(
+                        format!("{} questions", asked.items.len()),
+                        theme.fg_style(ThemeColor::Text),
+                    ),
+                    Span::styled(" \u{2192} ".to_string(), theme.fg_style(ThemeColor::Dim)),
+                    Span::styled(
+                        asked.status.replace('_', " "),
+                        theme.fg_style(ThemeColor::Warning),
+                    ),
+                ];
+                lines.push(move || truncate_line(&row, width, "\u{2026}"));
+            }
+            for item in &asked.items {
+                let answered = !item.answer.is_empty();
+                let row: Line = vec![
+                    Span::raw(" "),
+                    if answered {
+                        Span::styled("\u{2713} ".to_string(), theme.fg_style(ThemeColor::Success))
+                    } else {
+                        Span::styled("\u{b7} ".to_string(), theme.fg_style(ThemeColor::Dim))
+                    },
+                    Span::styled(item.text.clone(), theme.fg_style(ThemeColor::Text)),
+                    Span::styled(" \u{2192} ".to_string(), theme.fg_style(ThemeColor::Dim)),
+                    if answered {
+                        Span::styled(item.answer.join(", "), theme.fg_style(ThemeColor::Success))
+                    } else {
+                        Span::styled("no answer".to_string(), theme.fg_style(ThemeColor::Dim))
+                    },
+                ];
+                lines.push(move || truncate_line(&row, width, "\u{2026}"));
+            }
+            continue;
+        }
         let answer = asked.answer.join(", ");
         let (outcome, color) = match asked.status.as_str() {
             "answered" => (answer, ThemeColor::Success),

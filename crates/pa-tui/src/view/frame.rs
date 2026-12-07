@@ -214,7 +214,7 @@ impl AgentView {
             // The choice rows are clickable: the recorded span starts under the question title.
             self.click.record_picker(PickerClickSurface {
                 dock_row: dock.len(),
-                chrome_rows: prompt.chrome_rows(width),
+                chrome_rows: prompt.chrome_rows(&self.theme, width),
                 items: (0, prompt.item_rows()),
                 kind: PickerKind::Question,
             });
