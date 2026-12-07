@@ -2119,6 +2119,10 @@ impl SessionTelemetry {
                     "connect_response_rule_request_count",
                     connect.response_rule_request_count,
                 ),
+                (
+                    "connect_protocol_request_count",
+                    connect.protocol_request_count,
+                ),
             ] {
                 connect_properties.set(key, Value::from(value));
             }

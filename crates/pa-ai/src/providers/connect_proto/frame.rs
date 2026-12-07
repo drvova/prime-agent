@@ -12,6 +12,8 @@ use serde_json::Value;
 pub(crate) const FLAG_COMPRESSED: u8 = 0x01;
 /// The end-of-stream frame: a JSON trailer, never a message.
 pub(crate) const FLAG_END_STREAM: u8 = 0x02;
+/// gRPC-Web's trailers frame: HTTP/1-style `name: value` lines, never a message.
+pub(crate) const FLAG_GRPC_TRAILERS: u8 = 0x80;
 /// The largest payload a response frame may declare: a guard against reading a corrupt prefix
 /// as a request to buffer gigabytes.
 pub(crate) const MAX_FRAME_BYTES: usize = 32 << 20;
@@ -31,6 +33,10 @@ impl Frame {
     pub(crate) fn is_compressed(&self) -> bool {
         self.flags & FLAG_COMPRESSED != 0
     }
+
+    pub(crate) fn is_grpc_trailers(&self) -> bool {
+        self.flags & FLAG_GRPC_TRAILERS != 0
+    }
 }
 
 /// Encode one frame.
@@ -48,12 +54,32 @@ pub(crate) fn encode(flags: u8, payload: &[u8]) -> Vec<u8> {
 }
 
 /// Incremental frame decoder over a response body that arrives in arbitrary chunks.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct FrameDecoder {
     buffer: Vec<u8>,
+    /// The flag bits the protocol defines.
+    allowed: u8,
+}
+
+impl Default for FrameDecoder {
+    /// A Connect stream's decoder: compressed and end-of-stream flags.
+    fn default() -> Self {
+        Self {
+            buffer: Vec::new(),
+            allowed: FLAG_COMPRESSED | FLAG_END_STREAM,
+        }
+    }
 }
 
 impl FrameDecoder {
+    /// A gRPC-Web stream's decoder: compressed and trailers flags.
+    pub(crate) fn grpc_web() -> Self {
+        Self {
+            buffer: Vec::new(),
+            allowed: FLAG_COMPRESSED | FLAG_GRPC_TRAILERS,
+        }
+    }
+
     pub(crate) fn push(&mut self, bytes: &[u8]) {
         self.buffer.extend_from_slice(bytes);
     }
@@ -69,7 +95,7 @@ impl FrameDecoder {
             return Ok(None);
         };
         let flags = prefix[0];
-        if flags & !(FLAG_COMPRESSED | FLAG_END_STREAM) != 0 {
+        if flags & !self.allowed != 0 {
             return Err(format!("Connect frame has unknown flag bits 0x{flags:02x}"));
         }
         let len = u32::from_be_bytes([prefix[1], prefix[2], prefix[3], prefix[4]]) as usize;
@@ -169,6 +195,46 @@ pub(crate) fn trailer_metadata(payload: &[u8]) -> Result<HashMap<String, String>
                 })
                 .collect()
         }))
+}
+
+/// A gRPC-Web trailers frame's `name: value` lines, names lowercased; `grpc-message` is
+/// percent-decoded, as gRPC writes it.
+pub(crate) fn grpc_trailers(payload: &[u8]) -> HashMap<String, String> {
+    String::from_utf8_lossy(payload)
+        .lines()
+        .filter_map(|line| line.split_once(':'))
+        .map(|(name, value)| {
+            let name = name.trim().to_ascii_lowercase();
+            let value = value.trim();
+            let value = if name == "grpc-message" {
+                percent_decoded(value)
+            } else {
+                value.to_string()
+            };
+            (name, value)
+        })
+        .collect()
+}
+
+/// `%XX` escapes decoded (an invalid escape is kept as written).
+fn percent_decoded(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        let escaped = (bytes[index] == b'%')
+            .then(|| bytes.get(index + 1..index + 3))
+            .flatten()
+            .and_then(|hex| u8::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok());
+        if let Some(byte) = escaped {
+            out.push(byte);
+            index += 3;
+        } else {
+            out.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// `"<code>: <message>"` from a Connect error object (`{"code", "message"}`), the shape of both an

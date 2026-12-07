@@ -25,6 +25,7 @@ const SECOND_REQUEST_GOLDEN_HEX: &str = include_str!("fixtures/request.second.go
 mod body_values;
 mod content_lists;
 mod field_types;
+mod protocols;
 mod response_rules;
 mod signing;
 
@@ -98,7 +99,8 @@ async fn stub(
                         name.eq_ignore_ascii_case("content-length")
                             .then(|| value.trim().parse::<usize>().unwrap())
                     })
-                    .expect("POST has a content length");
+                    // A GET has no body.
+                    .unwrap_or(0);
                 break (pos + 4, content_length);
             }
         };

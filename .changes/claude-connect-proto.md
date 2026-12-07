@@ -7,3 +7,4 @@
 - A `connect-proto` descriptor can sign requests with `{{sha256:<parts>}}` and `{{hmacSha256:<parts>}}` header placeholders over the method, path, query, exact body, clock and session id, and its `auth` block chooses the header and scheme the API key is sent in, or sends none.
 - A `connect-proto` descriptor can iterate a message's `images` (mime type and bytes or base64) and its ordered content `blocks` (text, image, tool call, tool result and thinking, each with its kind and fields).
 - A `connect-proto` descriptor's `response` can read an error (`errorMessage`, `errorCode`) and a mapped `stopReason` from a reply, join `text` from several paths, and read errors and usage from response headers and end-of-stream trailers.
+- A `connect-proto` descriptor can choose its wire `protocol`: `connect-stream` (the default), `connect-unary` (proto or JSON), `connect-get`, `grpc-web`, or `connect-bidi`, a full-duplex call that sends each tool result on the stream it keeps open.
