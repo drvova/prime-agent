@@ -148,14 +148,13 @@ impl SessionUi {
         self.dirty = true;
     }
 
-    /// Register a pasted image behind a new `[image #N]` editor marker and confirm it.
+    /// Register a pasted image behind a new `[image #N]` editor marker and confirm it; while a
+    /// question's note is being written, the image joins the note instead.
     pub(super) fn attach_pasted_image(
         &mut self,
         pasted: crate::clipboard_image::PastedImage,
         view: &mut AgentView,
     ) {
-        let marker_id = self.next_image_marker_id;
-        self.next_image_marker_id += 1;
         let format = match pasted.image.mime_type.as_str() {
             "image/png" => "png",
             "image/jpeg" => "jpeg",
@@ -163,12 +162,24 @@ impl SessionUi {
             "image/webp" => "webp",
             _ => "none",
         };
-        self.remember_pasted_image(marker_id, pasted.image, view);
-        view.editor
-            .insert_text_at_cursor(&format_image_marker(marker_id));
+        let (marker_id, target) =
+            if let Some(prompt) = view.question.as_mut().filter(|prompt| prompt.noting()) {
+                let number = prompt.attach_note_image(pa_types::question::NoteImage {
+                    mime_type: pasted.image.mime_type,
+                    data: pasted.image.data,
+                });
+                (number, " to the note")
+            } else {
+                let marker_id = self.next_image_marker_id;
+                self.next_image_marker_id += 1;
+                self.remember_pasted_image(marker_id, pasted.image, view);
+                view.editor
+                    .insert_text_at_cursor(&format_image_marker(marker_id));
+                (marker_id, "")
+            };
         self.toast(
             &format!(
-                "Attached image #{marker_id} ({}, {})",
+                "Attached image #{marker_id}{target} ({}, {})",
                 format.to_uppercase(),
                 crate::clipboard_image::format_image_size(pasted.bytes)
             ),

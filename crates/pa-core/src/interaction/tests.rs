@@ -2,7 +2,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use pa_types::question::{
-    Choice, ChoiceNote, FormValues, Question, QuestionItem, QuestionKind, QuestionReply,
+    Choice, ChoiceNote, FormValues, NoteImage, Question, QuestionItem, QuestionKind, QuestionReply,
     QuestionStatus,
 };
 use pa_types::todo::{TodoItem, TodoList, TodoStatus};
@@ -493,6 +493,7 @@ async fn a_form_asks_several_questions_and_returns_every_answer_and_note() {
                     item: 0,
                     choice: "pg".to_string(),
                     note: "only if we keep compose".to_string(),
+                    images: Vec::new(),
                 }],
             },
         },
@@ -506,6 +507,88 @@ async fn a_form_asks_several_questions_and_returns_every_answer_and_note() {
             "more": [["no"], ["yes", "skip"]],
             "notes": [{"item": 0, "choice": "pg", "note": "only if we keep compose"}],
         })
+    );
+}
+
+/// A note's images never reach the kernel's Scheme: the reply names them by handle, numbered
+/// across the form's notes, and `question.note_images` hands them over once. An image past the
+/// composer's limit is refused in the composer's words, and the question stays open.
+#[tokio::test]
+async fn a_notes_images_are_named_by_handle_and_an_oversized_one_is_refused() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let surface = ScriptedSurface::attached();
+    let hub = InteractionHub::with_surface(surface.clone());
+    let (handlers, _session) = handlers_for(&hub, SessionManager::in_memory(dir.path()));
+    let asking = tokio::spawn({
+        let handlers = handlers.clone();
+        async move { call(&handlers, "question.ask", form()).await }
+    });
+    within(surface.opened.notified()).await;
+    let image = |data: String| NoteImage {
+        mime_type: "image/png".to_string(),
+        data,
+    };
+    let note = |choice: &str, images: Vec<NoteImage>| ChoiceNote {
+        item: 0,
+        choice: choice.to_string(),
+        note: String::new(),
+        images,
+    };
+    let reply = |notes| QuestionReply::Answered {
+        values: FormValues {
+            answer: vec!["sqlite".to_string()],
+            more: vec![
+                vec!["no".to_string()],
+                vec!["yes".to_string(), "skip".to_string()],
+            ],
+            notes,
+        },
+    };
+    // 21 MB of zeros, base64.
+    let oversized = "A".repeat(21 * 1024 * 1024 / 3 * 4);
+    let refused = hub
+        .answer("q1", reply(vec![note("pg", vec![image(oversized)])]))
+        .unwrap_err()
+        .to_string();
+    hub.answer(
+        "q1",
+        reply(vec![
+            note("pg", vec![image("cGc=".to_string())]),
+            note(
+                "sqlite",
+                vec![image("c3E=".to_string()), image("bGl0ZQ==".to_string())],
+            ),
+        ]),
+    )
+    .unwrap();
+    let answered = within(asking).await.unwrap();
+    let taken = call(
+        &handlers,
+        "question.note_images",
+        json!({ "handles": ["image #3", "image #1"] }),
+    )
+    .await;
+    let handler = handlers.get("question.note_images").unwrap().clone();
+    let again = handler(HostRequestPayload {
+        data: json!({ "handles": ["image #1"] }),
+    })
+    .await
+    .unwrap_err()
+    .to_string();
+    assert_eq!(
+        (refused, answered["notes"].clone(), taken, again),
+        (
+            "Image too large: 21.0 MB (limit 20.0 MB).".to_string(),
+            json!([
+                {"item": 0, "choice": "pg", "note": "", "images": ["image #1"]},
+                {"item": 0, "choice": "sqlite", "note": "", "images": ["image #2", "image #3"]},
+            ]),
+            json!({ "images": [
+                {"handle": "image #3", "mimeType": "image/png", "data": "bGl0ZQ=="},
+                {"handle": "image #1", "mimeType": "image/png", "data": "cGc="},
+            ] }),
+            "no note image is kept as \"image #1\"".to_string(),
+        )
     );
 }
 

@@ -303,6 +303,11 @@ impl AgentView {
             return true;
         }
         if let Some(prompt) = self.question.as_mut() {
+            // The note editor takes a paste as the composer does (an image, an image path):
+            // the session UI routes it there.
+            if prompt.noting() {
+                return false;
+            }
             prompt.paste(text);
             return true;
         }

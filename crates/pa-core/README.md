@@ -655,7 +655,12 @@ wire shape, the rest ride `more`, with a markdown `context`, options that carry 
 description, yes/no questions and yes/no card decks; it settles with every answer and the user's
 notes on options, as `interrupted` with the answers so far when the user starts a message of
 their own, and a surface's `draft` reply records the current values and restarts the countdown,
-so a timeout submits them.
+so a timeout submits them. A note may carry images, each within the composer's size limit
+(`pa_types::question::MAX_ATTACHED_IMAGE_BYTES`, refused in its words): the hub keeps them and
+the reply names them by handle (`image #1`, across the form's notes), and the asking cell takes
+them with the internal `question.note_images` request and attaches them as `attach-image`
+attaches a file (`kernel::scheme::attach::prepare_note_images`), so they follow the cell's
+result. `question_note_image_count` counts the notes that carried images.
 The kernel's user ping, `agent-send to: 'user`, rides the same hub (`notify.send`: an
 `InteractionEvent::Notified` published fire-and-forget, `delivered` answered at once from the
 surface's presence). The `model.set_effort` switch (`session_engine::effort_switch`) is gated on

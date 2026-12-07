@@ -622,127 +622,176 @@ pub(super) fn prepare(
     if crop.is_some() && sources.len() != 1 {
         bail!("attach-image: crop: takes exactly one PDF page: pick it with pages:");
     }
-    let mut prepared = Vec::new();
-    for Source {
+    sources
+        .into_iter()
+        .map(|source| prepare_one(source, crop))
+        .collect()
+}
+
+/// Prepare the images a note on a question's option carries (`question.note_images`'s
+/// `{handle, mimeType, data}`), each named by its handle, as `attach-image` prepares a file:
+/// within the same 20 MB, decoded in full, fitted when past the limits.
+///
+/// # Errors
+///
+/// An image that is not base64, is too large, is not one of the four formats, or does not
+/// decode.
+pub(super) fn prepare_note_images(images: &[Value]) -> anyhow::Result<Vec<Prepared>> {
+    images
+        .iter()
+        .map(|image| {
+            let shown = image
+                .get("handle")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("a note image has no handle"))?
+                .to_string();
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(
+                    image
+                        .get("data")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default(),
+                )
+                .with_context(|| format!("{shown} is not base64 image data"))?;
+            if bytes.len() as u64 > MAX_SOURCE_BYTES {
+                bail!(
+                    "{shown} is {}MB; images must be under {}MB",
+                    bytes.len() / 1_000_000,
+                    MAX_SOURCE_BYTES / 1_000_000
+                );
+            }
+            prepare_one(
+                Source {
+                    shown,
+                    bytes,
+                    rendered_dpi: None,
+                },
+                None,
+            )
+        })
+        .collect()
+}
+
+/// Prepare one image as it is sent: checked by its signature, decoded in full, and attached as
+/// it is when within the limits, else fitted (`crop`'s region of it only, when given).
+fn prepare_one(
+    Source {
         shown,
         bytes,
         rendered_dpi,
-    } in sources
-    {
-        let format = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-            ImageFormat::Png
-        } else if bytes.starts_with(b"\xff\xd8\xff") {
-            ImageFormat::Jpeg
-        } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
-            ImageFormat::Gif
-        } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
-            ImageFormat::WebP
-        } else {
-            bail!(
-                "attach-image: {shown} is not a supported image (PNG, JPEG, GIF, WebP) or a PDF. Only \
+    }: Source,
+    crop: Option<Crop>,
+) -> anyhow::Result<Prepared> {
+    let format = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        ImageFormat::Png
+    } else if bytes.starts_with(b"\xff\xd8\xff") {
+        ImageFormat::Jpeg
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        ImageFormat::Gif
+    } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
+        ImageFormat::WebP
+    } else {
+        bail!(
+            "attach-image: {shown} is not a supported image (PNG, JPEG, GIF, WebP) or a PDF. Only \
 images and PDF pages can be loaded into context; read other files with (fs-read path) or (bash \
 command)."
-            );
-        };
-        let unreadable = || {
-            format!(
-                "attach-image: {shown} is not a readable supported image (PNG, JPEG, GIF, WebP)"
-            )
-        };
-        let (width, height) = ImageReader::with_format(Cursor::new(&bytes), format)
-            .into_dimensions()
-            .with_context(unreadable)?;
-        let pixels = u64::from(width) * u64::from(height);
-        if pixels > MAX_SOURCE_PIXELS {
-            bail!(
-                "attach-image: {shown} is {width}x{height} ({}MP); images must be at most {}MP. \
+        );
+    };
+    let unreadable = || {
+        format!("attach-image: {shown} is not a readable supported image (PNG, JPEG, GIF, WebP)")
+    };
+    let (width, height) = ImageReader::with_format(Cursor::new(&bytes), format)
+        .into_dimensions()
+        .with_context(unreadable)?;
+    let pixels = u64::from(width) * u64::from(height);
+    if pixels > MAX_SOURCE_PIXELS {
+        bail!(
+            "attach-image: {shown} is {width}x{height} ({}MP); images must be at most {}MP. \
 Resize it first.",
-                pixels / 1_000_000,
-                MAX_SOURCE_PIXELS / 1_000_000
-            );
-        }
-        let animated = match format {
-            ImageFormat::Gif => {
-                GifDecoder::new(Cursor::new(&bytes))
-                    .with_context(unreadable)?
-                    .into_frames()
-                    .take(2)
-                    .count()
-                    > 1
-            }
-            ImageFormat::Png => PngDecoder::new(Cursor::new(&bytes))
-                .and_then(|decoder| decoder.is_apng())
-                .with_context(unreadable)?,
-            ImageFormat::WebP => WebPDecoder::new(Cursor::new(&bytes))
-                .with_context(unreadable)?
-                .has_animation(),
-            // The signatures above admit only the four formats.
-            _ => false,
-        };
-        // Decoded in full: a file that only starts like an image is refused
-        // here, before anything is attached.
-        let mut decoder = ImageReader::with_format(Cursor::new(&bytes), format)
-            .into_decoder()
-            .with_context(unreadable)?;
-        let orientation = decoder.orientation().with_context(unreadable)?;
-        let mut image = DynamicImage::from_decoder(decoder).with_context(unreadable)?;
-        let within = width.max(height) <= MAX_EDGE
-            && width.min(height) >= MIN_EDGE
-            && bytes.len().div_ceil(3) * 4 <= MAX_DATA_CHARS;
-        let mut one = if crop.is_none() && within {
-            let (note, facts) = match rendered_dpi {
-                Some(dpi) => (
-                    Some(format!(
-                        "{shown}: rendered at {dpi} dpi as {width}x{height} PNG"
-                    )),
-                    vec![ImageFact::Png],
-                ),
-                None => (None, vec![ImageFact::Original]),
-            };
-            Prepared {
-                shown: shown.clone(),
-                attachment: KernelAttachment {
-                    mime_type: format.to_mime_type().to_string(),
-                    data: base64(&bytes),
-                },
-                note,
-                facts,
-            }
-        } else {
-            image.apply_orientation(orientation);
-            let original = image.dimensions();
-            if let Some(region) = crop {
-                let inside = u64::from(region.x) + u64::from(region.width) <= u64::from(original.0)
-                    && u64::from(region.y) + u64::from(region.height) <= u64::from(original.1);
-                if !inside {
-                    bail!(
-                        "attach-image: crop: (list {} {} {} {}) is not inside {shown}, which is \
-                         {}x{}: x + w must be at most {} and y + h at most {}",
-                        region.x,
-                        region.y,
-                        region.width,
-                        region.height,
-                        original.0,
-                        original.1,
-                        original.0,
-                        original.1
-                    );
-                }
-                image = image.crop_imm(region.x, region.y, region.width, region.height);
-            }
-            let label = match rendered_dpi {
-                Some(dpi) => format!("{shown} rendered at {dpi} dpi"),
-                None => shown.clone(),
-            };
-            encode_fitted(&label, &image, original, crop, animated)?
-        };
-        if rendered_dpi.is_some() {
-            one.shown = shown;
-            one.facts.push(ImageFact::PdfPage);
-        }
-        prepared.push(one);
+            pixels / 1_000_000,
+            MAX_SOURCE_PIXELS / 1_000_000
+        );
     }
-    Ok(prepared)
+    let animated = match format {
+        ImageFormat::Gif => {
+            GifDecoder::new(Cursor::new(&bytes))
+                .with_context(unreadable)?
+                .into_frames()
+                .take(2)
+                .count()
+                > 1
+        }
+        ImageFormat::Png => PngDecoder::new(Cursor::new(&bytes))
+            .and_then(|decoder| decoder.is_apng())
+            .with_context(unreadable)?,
+        ImageFormat::WebP => WebPDecoder::new(Cursor::new(&bytes))
+            .with_context(unreadable)?
+            .has_animation(),
+        // The signatures above admit only the four formats.
+        _ => false,
+    };
+    // Decoded in full: a file that only starts like an image is refused
+    // here, before anything is attached.
+    let mut decoder = ImageReader::with_format(Cursor::new(&bytes), format)
+        .into_decoder()
+        .with_context(unreadable)?;
+    let orientation = decoder.orientation().with_context(unreadable)?;
+    let mut image = DynamicImage::from_decoder(decoder).with_context(unreadable)?;
+    let within = width.max(height) <= MAX_EDGE
+        && width.min(height) >= MIN_EDGE
+        && bytes.len().div_ceil(3) * 4 <= MAX_DATA_CHARS;
+    let mut one = if crop.is_none() && within {
+        let (note, facts) = match rendered_dpi {
+            Some(dpi) => (
+                Some(format!(
+                    "{shown}: rendered at {dpi} dpi as {width}x{height} PNG"
+                )),
+                vec![ImageFact::Png],
+            ),
+            None => (None, vec![ImageFact::Original]),
+        };
+        Prepared {
+            shown: shown.clone(),
+            attachment: KernelAttachment {
+                mime_type: format.to_mime_type().to_string(),
+                data: base64(&bytes),
+            },
+            note,
+            facts,
+        }
+    } else {
+        image.apply_orientation(orientation);
+        let original = image.dimensions();
+        if let Some(region) = crop {
+            let inside = u64::from(region.x) + u64::from(region.width) <= u64::from(original.0)
+                && u64::from(region.y) + u64::from(region.height) <= u64::from(original.1);
+            if !inside {
+                bail!(
+                    "attach-image: crop: (list {} {} {} {}) is not inside {shown}, which is \
+                     {}x{}: x + w must be at most {} and y + h at most {}",
+                    region.x,
+                    region.y,
+                    region.width,
+                    region.height,
+                    original.0,
+                    original.1,
+                    original.0,
+                    original.1
+                );
+            }
+            image = image.crop_imm(region.x, region.y, region.width, region.height);
+        }
+        let label = match rendered_dpi {
+            Some(dpi) => format!("{shown} rendered at {dpi} dpi"),
+            None => shown.clone(),
+        };
+        encode_fitted(&label, &image, original, crop, animated)?
+    };
+    if rendered_dpi.is_some() {
+        one.shown = shown;
+        one.facts.push(ImageFact::PdfPage);
+    }
+    Ok(one)
 }
 
 /// Attach each of `prepared` to `cell`: a line naming what was loaded and how
