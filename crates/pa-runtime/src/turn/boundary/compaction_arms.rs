@@ -198,6 +198,49 @@ impl TurnBoundary {
         Ok(())
     }
 
+    /// The idle arm, before a prompt: a background summary that finished
+    /// while the session sat idle past its prompt cache's lifetime commits
+    /// now, with no model call, so the prompt writes the compacted context
+    /// rather than the whole uncached one
+    /// (`pa_core::session_engine::compaction_background`). Nothing is shown
+    /// when there is nothing to commit; a commit reports as a threshold
+    /// compaction.
+    pub(super) async fn idle_arm(
+        &mut self,
+        engine: &SessionEngine,
+        model: &Model,
+        api_key: Option<String>,
+    ) {
+        if !engine.session.idle_compaction_due() {
+            return;
+        }
+        let reason = CompactionOutcomeReason::Threshold;
+        match engine.session.compact_idle(model, api_key).await {
+            Ok(CompactOutcome::Ran(run)) => {
+                if let Some(telemetry) = engine.telemetry.as_ref() {
+                    telemetry.note_compaction(Some(run.duration_ms), run.strategy);
+                }
+                self.auto_refine_pending = Some(AutoRefineTrigger::Compaction);
+                self.emit_json(&compaction_start_event(reason.wire(), None));
+                self.emit_ipython_state_row(&run);
+                self.emit_json(&compaction_end_success_event(
+                    reason.wire(),
+                    &run,
+                    false,
+                    None,
+                ));
+            }
+            // No summary to commit, or one that no longer fits: the prompt goes on.
+            Ok(CompactOutcome::Skipped(_)) => {}
+            Err(error) => {
+                let (kind, message) = failure(&error, "Idle compaction failed");
+                self.emit_json(&compaction_start_event(reason.wire(), None));
+                self.end_unsuccessfully(engine, reason, kind, &message, None)
+                    .await;
+            }
+        }
+    }
+
     /// The shared Case-1 body: the compact-and-retry for a settled overflow error. On
     /// a retry the settled-turn arm re-issues the turn without a new user message.
     #[expect(

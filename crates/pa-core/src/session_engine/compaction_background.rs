@@ -17,6 +17,17 @@
 //! `dispose_kernel` and `abort_compaction`; its calls bill the session like
 //! a foreground summary (the committed row carries them, a discarded run
 //! records them as `compaction_discarded` usage).
+//!
+//! Idle compaction ([`AgentSession::idle_compaction_due`],
+//! [`AgentSession::compact_idle`]): the background summary is written at the
+//! turn boundary, while the turn's prompt cache is still warm, so its request
+//! reads the cached prefix. A session that then sits idle until that cache
+//! entry expires (`cache_warming::CacheHorizon`, which the warmer extends while
+//! it keeps the entry warm) would send its whole context uncached with the
+//! next prompt; before that prompt the prepared summary commits instead, with
+//! no model call, so the prompt writes the smaller compacted context. A summary
+//! still running, or one that no longer fits, is left alone: idle compaction
+//! never summarizes in the foreground.
 
 use std::sync::Arc;
 
@@ -38,6 +49,9 @@ pub enum BackgroundCompactionEvent {
     Used,
     /// The prepared summary was stale, failed, aborted or not wanted.
     Discarded,
+    /// A prepared summary committed before a prompt that found the session's
+    /// prompt cache expired (idle compaction).
+    Idle,
 }
 
 /// A summary prepared ahead of the threshold: the attempt it summarized (its
@@ -160,6 +174,47 @@ impl AgentSession {
         *slot = Some(BackgroundCompaction { controller, task });
         drop(slot);
         self.note_background_compaction(BackgroundCompactionEvent::Started);
+    }
+
+    /// Whether a prompt about to start should first commit the prepared
+    /// background summary: its run has finished and the session's prompt
+    /// cache entry has expired, so committing it gives up no cached prefix.
+    pub fn idle_compaction_due(&self) -> bool {
+        self.prompt_cache.has_expired()
+            && self
+                .background_compaction
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .as_ref()
+                .is_some_and(|run| run.task.is_finished())
+    }
+
+    /// Commit the summary prepared in the background, as the compaction that
+    /// comes due would ([`AgentSession::compact`] with no instructions), but
+    /// never summarize: with no summary to adopt (or one that no longer fits)
+    /// the outcome is a skip.
+    ///
+    /// # Errors
+    ///
+    /// As [`AgentSession::compact`].
+    pub async fn compact_idle(
+        &self,
+        model: &pa_types::ai::Model,
+        api_key: Option<String>,
+    ) -> anyhow::Result<CompactOutcome> {
+        let outcome = self
+            .compact_with(
+                None,
+                model,
+                api_key,
+                None,
+                super::compaction_arms::ForegroundSummary::Withheld,
+            )
+            .await?;
+        if let CompactOutcome::Ran(_) = &outcome {
+            self.note_background_compaction(BackgroundCompactionEvent::Idle);
+        }
+        Ok(outcome)
     }
 
     /// Abort a background compaction and throw its summary away; nothing

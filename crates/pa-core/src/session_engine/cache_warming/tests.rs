@@ -16,7 +16,7 @@ use tokio::time::Instant;
 use super::policy::{
     self, CachePrices, DueWarmer, StopReason as WarmStop, WarmPhase, WarmShape, WarmVerdict,
 };
-use super::{wrap_stream_fn, CacheWarmingConfig, PendingWorkProbe, SessionRole};
+use super::{wrap_stream_fn, CacheHorizon, CacheWarmingConfig, PendingWorkProbe, SessionRole};
 use crate::session_engine::telemetry::SessionCounters;
 use crate::settings::{CacheRetentionSetting, CacheWarmingSetting};
 
@@ -105,6 +105,7 @@ struct Harness {
     real_answer: Arc<Mutex<AssistantMessage>>,
     warm_calls: mpsc::UnboundedReceiver<Instant>,
     counters: Arc<SessionCounters>,
+    horizon: Arc<CacheHorizon>,
 }
 
 fn harness(
@@ -121,6 +122,7 @@ fn harness(
     let (warm_tx, warm_calls) = mpsc::unbounded_channel();
     let counters = Arc::new(SessionCounters::default());
     let probe: PendingWorkProbe = Arc::new(move || Box::pin(async move { pending_work }));
+    let horizon = Arc::<CacheHorizon>::default();
     let stream_fn = wrap_stream_fn(
         CacheWarmingConfig {
             mode,
@@ -130,6 +132,7 @@ fn harness(
             pending_work: probe,
             counters: Arc::clone(&counters),
             warm_stream_fn: warm_stream_fn(warm_tx),
+            horizon: Arc::clone(&horizon),
         },
         answering_stream_fn(Arc::clone(&real), Arc::clone(&real_answer)),
     );
@@ -139,6 +142,7 @@ fn harness(
         real_answer,
         warm_calls,
         counters,
+        horizon,
     }
 }
 
@@ -441,6 +445,41 @@ async fn a_running_tool_is_warmed_at_nine_tenths_of_the_ttl() {
     assert_eq!(properties["cache_savings_usd"], json!(0.0));
 }
 
+/// The cache horizon idle compaction reads: a settled round's entry expires
+/// with its marker's lifetime unless a refresh read it again since.
+#[tokio::test(start_paused = true)]
+async fn the_cache_horizon_expires_with_the_last_read_of_the_entry() {
+    let cold = harness(
+        CacheWarmingSetting::Off,
+        SessionRole::Root,
+        false,
+        answering_warm_fn,
+    );
+    real_round(&cold.stream_fn).await;
+    tokio::time::advance(Duration::from_secs(299)).await;
+    assert!(
+        !cold.horizon.has_expired(),
+        "warm for the marker's five minutes"
+    );
+    tokio::time::advance(Duration::from_secs(1)).await;
+    assert!(cold.horizon.has_expired(), "expired once they passed");
+
+    let mut warmed = harness(
+        CacheWarmingSetting::Active,
+        SessionRole::Root,
+        false,
+        answering_warm_fn,
+    );
+    real_round(&warmed.stream_fn).await;
+    warmed.warm_calls.recv().await.expect("a refresh at 270 s");
+    tokio::task::yield_now().await;
+    tokio::time::advance(Duration::from_secs(40)).await;
+    assert!(
+        !warmed.horizon.has_expired(),
+        "the refresh read the entry again: warm past the round's five minutes"
+    );
+}
+
 /// A settled root turn is not warmed under `active`; the same turn with a
 /// background job or a running child is, and so is a subagent waiting on
 /// its parent.
@@ -684,6 +723,7 @@ async fn a_session_and_two_subagents_write_the_static_layers_once() {
                     warm_stream_fn: Arc::new(|_, _, _| {
                         Box::pin(async { Err(anyhow::anyhow!("no refresh in this test")) })
                     }),
+                    horizon: Arc::default(),
                 },
                 crate::session_engine::provider_adapter::real_stream_fn(
                     Some("sk-ant-api-loopback".into()),

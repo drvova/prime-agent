@@ -16,6 +16,9 @@ pub const DEFAULT_KEEP_RECENT_TOKENS: u64 = 20_000;
 /// always fires (guards estimate drift on large windows).
 pub const COMPACT_THRESHOLD_RATIO: f64 = 0.95;
 pub const DEFAULT_THRESHOLD_PERCENT: f64 = COMPACT_THRESHOLD_RATIO * 100.0;
+/// The share of the compaction point past which the summary starts in the
+/// background when `compaction.backgroundPercent` is unset.
+pub const DEFAULT_BACKGROUND_PERCENT: f64 = 85.0;
 
 /// The smallest headroom kept under the combined input+output ceiling (the
 /// chars/4 estimate error); `reserve_tokens` raises it when larger.
@@ -54,6 +57,7 @@ pub struct CompactionSettings {
     pub strategy: CompactionStrategy,
     /// `compaction.backgroundPercent`: the percentage of the effective threshold past which
     /// the summary starts in the background ([`background_compaction_due`]); `None` is off.
+    /// The settings resolve an unset value to [`DEFAULT_BACKGROUND_PERCENT`].
     pub background_percent: Option<f64>,
 }
 

@@ -420,3 +420,93 @@ async fn a_stale_background_summary_is_discarded_for_a_foreground_one() {
         .starts_with("## Goal\nforeground summary"));
     summarizer.registration.unregister();
 }
+
+/// Wait until the released background summary has finished: idle compaction
+/// is due from then on (the cache horizon already expired).
+async fn wait_for_idle_compaction(engine: &AgentSession) {
+    let window = std::time::Duration::from_secs(3);
+    let ready = tokio::time::timeout(window, async {
+        while !engine.idle_compaction_due() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    assert!(ready.is_ok(), "the background summary never finished");
+}
+
+/// Idle compaction commits a finished background summary only once the
+/// prompt cache it would give up has expired, and never summarizes itself.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn idle_compaction_commits_a_prepared_summary_once_the_prompt_cache_expired() {
+    let (engine, _tmp) = held_engine(false, 3).await;
+    let mut summarizer = held_summarizer(1, Vec::new());
+    engine.start_background_compaction(&summarizer.model, None);
+    wait_for_held_summarizer(&mut summarizer).await;
+    release(&summarizer);
+    // The entry expired while the session sat idle: due once the run finished.
+    engine
+        .prompt_cache
+        .extend(tokio::time::Instant::now(), std::time::Duration::ZERO);
+    wait_for_idle_compaction(&engine).await;
+    // A round (or a warm refresh) read the cache just now: it is warm for five minutes.
+    engine.prompt_cache.extend(
+        tokio::time::Instant::now(),
+        std::time::Duration::from_mins(5),
+    );
+    assert!(
+        !engine.idle_compaction_due(),
+        "a warm prompt cache is never given up"
+    );
+    engine
+        .prompt_cache
+        .extend(tokio::time::Instant::now(), std::time::Duration::ZERO);
+    let outcome = engine
+        .compact_idle(&summarizer.model, None)
+        .await
+        .expect("the idle compaction ran");
+    let CompactOutcome::Ran(run) = outcome else {
+        panic!("the idle compaction was skipped: {outcome:?}");
+    };
+    assert!(run.result.summary.starts_with("## Goal\nsummarized goal"));
+    assert_eq!(
+        summarizer.registration.call_count(),
+        1,
+        "the idle compaction adopted the background summary"
+    );
+    assert!(!engine.idle_compaction_due(), "nothing is left to commit");
+    summarizer.registration.unregister();
+}
+
+/// A background summary whose prefix left the branch is discarded by idle
+/// compaction, which then skips rather than summarizing in the foreground.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn idle_compaction_skips_a_stale_summary_without_a_summary_call() {
+    let (engine, _tmp) = held_engine(false, 6).await;
+    let mut summarizer = held_summarizer(1, vec![follow_up("## Goal\nforeground summary")]);
+    engine.start_background_compaction(&summarizer.model, None);
+    wait_for_held_summarizer(&mut summarizer).await;
+    let entries = engine.entries().await;
+    engine
+        .rebuild_branch_context(entries[..entries.len() - 4].to_vec())
+        .await
+        .expect("the branch context rebuilt");
+    engine
+        .prompt_cache
+        .extend(tokio::time::Instant::now(), std::time::Duration::ZERO);
+    release(&summarizer);
+    wait_for_idle_compaction(&engine).await;
+    let outcome = engine
+        .compact_idle(&summarizer.model, None)
+        .await
+        .expect("the idle compaction returned");
+    assert!(
+        matches!(outcome, CompactOutcome::Skipped(_)),
+        "the stale summary was not committed: {outcome:?}"
+    );
+    assert_eq!(
+        summarizer.registration.call_count(),
+        1,
+        "no foreground summary was made"
+    );
+    summarizer.registration.unregister();
+}

@@ -32,6 +32,16 @@ impl Drop for CompactionAbortArm<'_> {
     }
 }
 
+/// Whether a compaction with no background summary to adopt makes its own
+/// summary call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ForegroundSummary {
+    /// It summarizes in the foreground (every compaction but the idle one).
+    Allowed,
+    /// It is skipped: idle compaction only commits a summary already made.
+    Withheld,
+}
+
 impl AgentSession {
     pub(crate) fn refinement_signal(&self) -> pa_agent::abort::AbortSignal {
         self.refinement_cancel
@@ -213,6 +223,26 @@ impl AgentSession {
         api_key: Option<String>,
         abort: Option<&pa_agent::abort::AbortSignal>,
     ) -> anyhow::Result<CompactOutcome> {
+        self.compact_with(
+            custom_instructions,
+            model,
+            api_key,
+            abort,
+            ForegroundSummary::Allowed,
+        )
+        .await
+    }
+
+    /// [`Self::compact`], with `foreground` saying whether a compaction with
+    /// no background summary to adopt summarizes itself or is skipped.
+    pub(super) async fn compact_with(
+        &self,
+        custom_instructions: Option<&str>,
+        model: &pa_types::ai::Model,
+        api_key: Option<String>,
+        abort: Option<&pa_agent::abort::AbortSignal>,
+        foreground: ForegroundSummary,
+    ) -> anyhow::Result<CompactOutcome> {
         // A run whose caller brings no signal runs under the session's own,
         // which `abort_compaction` aborts: the summarizer request in flight
         // is dropped and nothing commits. A caller that announced the run
@@ -264,7 +294,9 @@ impl AgentSession {
             // interleave with the replace: it would duplicate in the rebuilt
             // view or vanish under it while staying durable either way.
             let _flight = self.compaction_flight.lock().await;
-            let mut outcome = self.compaction_attempts(&options, started_at).await?;
+            let mut outcome = self
+                .compaction_attempts(&options, started_at, foreground)
+                .await?;
             if matches!(outcome, CompactOutcome::Skipped(_)) {
                 compaction_trace::trace("compact.skipped", &serde_json::Value::Null);
                 return Ok(outcome);
@@ -374,6 +406,7 @@ impl AgentSession {
         &self,
         options: &crate::session_engine::compact_session::CompactOptions<'_>,
         started_at: std::time::Instant,
+        foreground: ForegroundSummary,
     ) -> anyhow::Result<CompactOutcome> {
         /// The conflict-retry bound: a branch that keeps changing under
         /// the compaction fails instead of re-summarizing forever.
@@ -385,6 +418,12 @@ impl AgentSession {
             .await?
         {
             return Ok(outcome);
+        }
+        match foreground {
+            ForegroundSummary::Allowed => {}
+            ForegroundSummary::Withheld => {
+                return Ok(CompactOutcome::Skipped("no background summary to adopt"));
+            }
         }
         for _ in 0..MAX_COMPACTION_ATTEMPTS {
             let mut attempt = {

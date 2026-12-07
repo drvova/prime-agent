@@ -89,6 +89,15 @@ impl AgentSession {
         self.auxiliary_model = Some(context);
     }
 
+    /// Install the expiry the session's cache seam records
+    /// (`cache_warming::CacheHorizon`), which idle compaction reads.
+    pub(crate) fn set_prompt_cache_horizon(
+        &mut self,
+        horizon: std::sync::Arc<super::cache_warming::CacheHorizon>,
+    ) {
+        self.prompt_cache = horizon;
+    }
+
     /// Install the skill inventory `/skill:<name>` submissions expand
     /// against (TS reads the resource loader at expansion time; the Rust
     /// session snapshots the engine's loaded list here).

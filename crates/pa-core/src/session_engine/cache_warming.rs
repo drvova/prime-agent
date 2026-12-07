@@ -65,6 +65,32 @@ pub(crate) struct CacheWarmingConfig {
     /// timing and semantic-edge wrappers, so a refresh is neither a timed
     /// turn nor a ledger edge.
     pub warm_stream_fn: StreamFn,
+    /// Where each round and refresh records when the cache entry it read
+    /// expires; the session's idle compaction reads it.
+    pub horizon: Arc<CacheHorizon>,
+}
+
+/// When the session's prompt-cache entry expires: the start of the last
+/// request that read it (a real round or a warm refresh) plus the lifetime
+/// its cache markers asked for. Unknown until a round with cache markers
+/// settles. Idle compaction (`compaction_background`) commits a prepared
+/// summary only once this has passed, so it never throws away a warm cache.
+#[derive(Debug, Default)]
+pub(crate) struct CacheHorizon(Mutex<Option<Instant>>);
+
+impl CacheHorizon {
+    /// A request that started at `read_start` refreshed the entry for `ttl`.
+    pub(crate) fn extend(&self, read_start: Instant, ttl: Duration) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(read_start + ttl);
+    }
+
+    /// Whether the cache entry is known to have expired by now.
+    pub(crate) fn has_expired(&self) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some_and(|expiry| Instant::now() >= expiry)
+    }
 }
 
 struct Shared {
@@ -267,6 +293,9 @@ impl PendingRound {
                 .counters
                 .note_cache_savings(prices.request_savings(usage));
         }
+        if let Some(shape) = shape {
+            self.shared.config.horizon.extend(self.started, shape.ttl);
+        }
         let (Some(replay), Some(shape)) = (self.replay, shape) else {
             return;
         };
@@ -412,6 +441,7 @@ async fn run_warmer(shared: Arc<Shared>, round: SettledRound, cancel: Cancellati
                     .counters
                     .note_cache_warm_sent(message.usage.cost.total);
                 last_read_start = refresh_start;
+                config.horizon.extend(refresh_start, round.shape.ttl);
                 refreshes += 1;
             }
             // A refresh that fails is not retried: the next real round arms again.

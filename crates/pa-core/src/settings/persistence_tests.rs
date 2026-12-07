@@ -295,6 +295,29 @@ fn invalid_compaction_percentage_never_mutates_or_saves() {
 }
 
 #[test]
+fn background_compaction_is_on_at_85_percent_unless_turned_off() {
+    for (background, expected) in [
+        (None, Some(85.0)),
+        (Some(json!(70)), Some(70.0)),
+        (Some(json!(0)), None),
+        (Some(json!(101)), Some(85.0)),
+        (Some(json!("80")), Some(85.0)),
+    ] {
+        let mut compaction = json!({"enabled": true});
+        if let Some(value) = background.clone() {
+            compaction["backgroundPercent"] = value;
+        }
+        let settings = super::load::from_value_lenient(&json!({ "compaction": compaction }));
+        let manager = SettingsManager::in_memory(&settings);
+        assert_eq!(
+            manager.get_compaction_background_percent(),
+            expected,
+            "backgroundPercent {background:?}"
+        );
+    }
+}
+
+#[test]
 fn invalid_loaded_percentage_keeps_other_compaction_settings() {
     for invalid in [
         json!(null),

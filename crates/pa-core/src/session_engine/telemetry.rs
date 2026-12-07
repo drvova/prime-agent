@@ -1576,6 +1576,7 @@ struct BackgroundCompactionCounts {
     started: u64,
     used: u64,
     discarded: u64,
+    idle: u64,
 }
 
 impl SessionTelemetry {
@@ -1611,6 +1612,7 @@ impl SessionTelemetry {
                 super::compaction_background::BackgroundCompactionEvent::Discarded => {
                     counts.discarded += 1;
                 }
+                super::compaction_background::BackgroundCompactionEvent::Idle => counts.idle += 1,
             }
         }
     }
@@ -2631,6 +2633,10 @@ fn finalize_run_locked(client: &TelemetryClient, execution_mode: &str, state: &m
     properties.set(
         "background_compaction_discarded_count",
         Value::from(run.background_compactions.discarded),
+    );
+    properties.set(
+        "idle_compaction_count",
+        Value::from(run.background_compactions.idle),
     );
     properties.set("retry_count", Value::from(run.retry_count));
     properties.set("loop_guard_trip_count", Value::from(run.loop_guard.trips));
