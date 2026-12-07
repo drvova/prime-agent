@@ -19,6 +19,7 @@ fn target(dir: &Path, name: &str) -> Target {
 fn read_file(dir: &Path, name: &str) -> (Value, usize) {
     read(&ReadRequest {
         target: target(dir, name),
+        view: crate::fs_edit::ReadView::Lines,
         start: 1,
         end: None,
     })
@@ -85,6 +86,7 @@ fn read_tags_every_line_with_an_anchor() {
     );
     let (window, _) = read(&ReadRequest {
         target: target(dir.path(), "lib.rs"),
+        view: crate::fs_edit::ReadView::Lines,
         start: 2,
         end: Some(2),
     })
@@ -486,6 +488,7 @@ fn unicode_and_encodings_round_trip_and_binary_is_refused() {
     let refused = |name: &str| {
         read(&ReadRequest {
             target: target(dir.path(), name),
+            view: crate::fs_edit::ReadView::Lines,
             start: 1,
             end: None,
         })

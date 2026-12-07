@@ -16,6 +16,10 @@
 //! call ends with its cell: a stopped cell does not wait for a long search.
 //!
 //! Beyond what `native.rs` lists:
+//! - `(fs-read path outline: #t)` returns the file's definitions instead of
+//!   its text: `'path`, `'total-lines`, `'outline` (each an alist of `'name`,
+//!   `'kind`, `'start`, `'end`: the lines it spans), `'text`; read by the
+//!   symbol index's line patterns (`crate::symbol_index::outline`).
 //! - `(fs-read path start: end:)` in a session that keeps paged-out output
 //!   also returns `'related`: the file's likely next reads (its tests, the
 //!   workspace files it imports, the files calling what it defines), each a
@@ -130,7 +134,7 @@ const FIND: Accepted = &[
     ("max-results", "maxResults"),
 ];
 
-const READ: Accepted = &[("start", "start"), ("end", "end")];
+const READ: Accepted = &[("start", "start"), ("end", "end"), ("outline", "outline")];
 
 const EDIT: Accepted = &[
     ("edits", "edits"),
@@ -359,7 +363,9 @@ impl Files {
                 }
                 // The read rides the cell's result, as an edit's diff does:
                 // a compaction reads the session's latest files from them.
-                if let Some(kernel) = crate::kernel::scheme::cell::current() {
+                // An outline shows none of the file's lines.
+                let outlined = reply.get("outline").is_some();
+                if let (Some(kernel), false) = (crate::kernel::scheme::cell::current(), outlined) {
                     kernel.record(crate::kernel::scheme::cell::CellRecord::FileRead {
                         path: path.to_string_lossy().into_owned(),
                     });

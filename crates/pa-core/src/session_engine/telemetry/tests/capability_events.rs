@@ -180,6 +180,7 @@ fn drive(counters: &SessionCounters) {
         EditFact::Written { created: true },
         EditFact::Written { created: false },
         EditFact::Written { created: false },
+        EditFact::Outlined { definitions: 7 },
         EditFact::Failed {
             operation: FsEditOperation::Write,
         },
@@ -850,7 +851,7 @@ const EXPECTED: &[(&str, &str)] = &[
     ),
     (
         "agent fs edit",
-        r#"{"fs_read_count":2,"fs_read_line_count":123,"fs_read_failed_count":1,"fs_edit_count":1,"fs_edit_op_count":4,"fs_edit_rejected_count":1,"fs_edit_stale_anchor_count":2,"fs_edit_failed_count":2,"fs_write_count":3,"fs_write_created_count":1,"fs_write_failed_count":1}"#,
+        r#"{"fs_read_count":2,"fs_read_line_count":123,"fs_read_failed_count":1,"fs_edit_count":1,"fs_edit_op_count":4,"fs_edit_rejected_count":1,"fs_edit_stale_anchor_count":2,"fs_edit_failed_count":2,"fs_write_count":3,"fs_write_created_count":1,"fs_write_failed_count":1,"fs_outline_count":1,"fs_outline_definition_count":7}"#,
     ),
     (
         "agent fs rereads",

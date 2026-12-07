@@ -20,6 +20,7 @@
 //! re-checked first, so an edited file never answers from its old lines.
 
 mod host;
+mod outline;
 #[cfg(test)]
 mod tests;
 
@@ -35,6 +36,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 pub(crate) use host::{register_symbol_handler, SymbolFact, SymbolObserver};
+pub(crate) use outline::outline;
 
 /// Files indexed per project (the walk stops past it).
 const MAX_FILES: usize = 20_000;

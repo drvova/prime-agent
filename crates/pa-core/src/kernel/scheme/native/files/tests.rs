@@ -1191,3 +1191,50 @@ async fn fs_write_and_fs_edit_show_their_change_on_the_card_as_edit_does() {
         ]
     );
 }
+
+/// `outline: #t` answers a file's definitions and their spans instead of its
+/// text, through the session's `fs.read`, and counts as an outline read.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_outline_read_answers_the_definitions_instead_of_the_text() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("lib.rs"),
+        "fn one() {\n    1;\n}\n\nfn two() {}\n",
+    )
+    .unwrap();
+    let heard = Arc::new(Mutex::new(Vec::new()));
+    let mut handlers = HostRequestHandlers::new();
+    FsEditHost {
+        observer: Some({
+            let heard = Arc::clone(&heard);
+            Arc::new(move |fact| heard.lock().unwrap().push(fact))
+        }),
+        seen: None,
+        prefetch: None,
+    }
+    .register(&mut handlers);
+    let kernel = kernel_over(handlers, dir.path()).await;
+    let outlined = value(kernel.as_ref(), "(fs-read \"lib.rs\" outline: #t)").await;
+    let ranged = value(kernel.as_ref(), "(fs-read \"lib.rs\" outline: #t start: 2)").await;
+    assert_eq!(
+        (outlined, ranged.is_err(), heard.lock().unwrap().clone()),
+        (
+            Ok(json!({
+                "path": "lib.rs",
+                "total-lines": 5,
+                "outline": [
+                    {"name": "one", "kind": "fn", "start": 1, "end": 3},
+                    {"name": "two", "kind": "fn", "start": 5, "end": 5},
+                ],
+                "text": "lib.rs (outline: 2 definitions in 5 lines)\n1-3 fn one\n5-5 fn two",
+            })),
+            true,
+            vec![
+                EditFact::Outlined { definitions: 2 },
+                EditFact::Failed {
+                    operation: crate::fs_edit::FsEditOperation::Read
+                },
+            ],
+        )
+    );
+}

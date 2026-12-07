@@ -27,7 +27,8 @@ pub(in crate::catalog) const AGENT_FS_SEARCH: EventRule = EventRule {
 /// (v2), emitted at session end beside `agent session ended` (which sits near the backend's 128-key
 /// cap) only when the session used them: reads and lines shown, failed reads, patches applied and
 /// the edits in them, patches rejected for stale anchors and the stale anchors, failed edits, and
-/// whole-file writes (`fs.write`: all, those that created the file, and failed ones).
+/// whole-file writes (`fs.write`: all, those that created the file, and failed ones), and outline
+/// reads (`fs-read outline: #t`) with the definitions they listed.
 /// Counts only: never a path, an anchor, or file content.
 pub(in crate::catalog) const AGENT_FS_EDIT: EventRule = EventRule {
     name: "agent fs edit",
@@ -45,6 +46,8 @@ pub(in crate::catalog) const AGENT_FS_EDIT: EventRule = EventRule {
         ("fs_write_count", optional(count())),
         ("fs_write_created_count", optional(count())),
         ("fs_write_failed_count", optional(count())),
+        ("fs_outline_count", optional(count())),
+        ("fs_outline_definition_count", optional(count())),
     ],
 };
 

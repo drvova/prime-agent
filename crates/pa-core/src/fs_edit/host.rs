@@ -15,7 +15,10 @@ use serde_json::{json, Value};
 
 use super::seen::SeenFiles;
 use super::write::{parse_write, write};
-use super::{edit, parse_edit, parse_read, read, EditFact, FsEditOperation, Rewrite, REWRITE_KEY};
+use super::{
+    edit, outline_read, parse_edit, parse_read, read, EditFact, FsEditOperation, ReadView, Rewrite,
+    REWRITE_KEY,
+};
 use crate::kernel::shared::{host_handler, HostRequestHandlers};
 
 /// Observes each finished call (adoption telemetry); never sees a path or
@@ -51,9 +54,11 @@ impl FsEditHost {
 
     #[tracing::instrument(skip_all, fields(operation = ?operation))]
     async fn handle(&self, operation: FsEditOperation, data: Value) -> anyhow::Result<Value> {
+        // An outline shows no lines: nothing of it is seen, and it names no neighbours.
         let path = data
             .get("path")
             .and_then(Value::as_str)
+            .filter(|_| data.get("outline") != Some(&Value::Bool(true)))
             .map(std::path::PathBuf::from);
         let mut outcome = tokio::task::spawn_blocking(move || run(operation, &data))
             .await
@@ -123,8 +128,17 @@ fn run(
 ) -> anyhow::Result<(Value, EditFact, Option<Rewrite>)> {
     match operation {
         FsEditOperation::Read => {
-            let (reply, lines) = read(&parse_read(data)?)?;
-            Ok((reply, EditFact::Read { lines }, None))
+            let request = parse_read(data)?;
+            match request.view {
+                ReadView::Lines => {
+                    let (reply, lines) = read(&request)?;
+                    Ok((reply, EditFact::Read { lines }, None))
+                }
+                ReadView::Outline => {
+                    let (reply, definitions) = outline_read(&request)?;
+                    Ok((reply, EditFact::Outlined { definitions }, None))
+                }
+            }
         }
         FsEditOperation::Edit => edit(&parse_edit(data)?),
         FsEditOperation::Write => write(&parse_write(data)?),
