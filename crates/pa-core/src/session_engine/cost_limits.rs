@@ -163,6 +163,20 @@ impl CostGate {
     }
 }
 
+impl CostGate {
+    /// Whether spend has reached a cap of the family's root as the caps were last read: the next
+    /// request would be refused unless the user raised it (nothing is warned or counted).
+    pub(crate) fn spent_out(&self) -> bool {
+        let lineage = self.0.lineage();
+        let root = lineage.last().unwrap_or(&self.0);
+        let limits = *lock(&root.limits);
+        [Cap::PerSession, Cap::PerDay].into_iter().any(|cap| {
+            cap.limit(limits)
+                .is_some_and(|limit| root.spent(cap) >= limit)
+        })
+    }
+}
+
 /// One session's spend and the caps it answers to.
 struct CostMeter {
     /// The parent session's transcript (a subagent's header names it).
@@ -205,6 +219,14 @@ impl CostMeter {
         crate::usage_report::record_spend(&self.sessions_root, cost);
     }
 
+    /// This meter's spend against `cap`.
+    fn spent(&self, cap: Cap) -> f64 {
+        match cap {
+            Cap::PerSession => *lock(&self.spent),
+            Cap::PerDay => crate::usage_report::spent_today(&self.sessions_root),
+        }
+    }
+
     /// Whether the next request may start: the refusal's message once spend reached a cap of the
     /// family's root (after reading the caps again, in case the user raised one).
     fn admit(self: &Arc<Self>) -> Result<(), String> {
@@ -215,10 +237,7 @@ impl CostMeter {
             let Some(mut limit) = cap.limit(limits) else {
                 continue;
             };
-            let spent = match cap {
-                Cap::PerSession => *lock(&root.spent),
-                Cap::PerDay => crate::usage_report::spent_today(&root.sessions_root),
-            };
+            let spent = root.spent(cap);
             if spent >= limit {
                 limits = root.settings.reopen().get_cost_limits();
                 *lock(&root.limits) = limits;

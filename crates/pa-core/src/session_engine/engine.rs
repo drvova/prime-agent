@@ -172,6 +172,8 @@ pub struct SessionEngine {
     pub resource_reload: std::sync::Arc<super::resource_reload::ResourceReload>,
     /// The `/better` runner the TUI command, the session command, and the kernel share.
     pub better: std::sync::Arc<super::better::BetterHost>,
+    /// The todo reminder, where a user watches the list (a root session with a surface).
+    pub(crate) todo_reminder: Option<Arc<super::todo_reminder::TodoReminder>>,
 }
 
 /// Skill overrides for built-in integrations the user is not logged into,
@@ -1418,6 +1420,9 @@ pub async fn create_session_with(
             project_card: project_card_text.clone(),
             host: Some(crate::prompts::HostAccess::current()),
             web_crawl_identity: crawl_identity.clone(),
+            // Read from the settings the session keeps, not held apart across the build's awaits
+            // (see `create_session_stays_within_its_stack_budget`).
+            todo_eager: refinement_settings.get_todo_eager(),
             append_system_prompt: Some(resources.append_system_prompt.join("\n\n")),
             ..Default::default()
         },
@@ -1444,6 +1449,7 @@ pub async fn create_session_with(
                 mcp_functions,
                 project_card: project_card_text,
                 web_crawl_identity: crawl_identity,
+                todo_eager: refinement_settings.get_todo_eager(),
             },
         },
         resources.skills.clone(),
@@ -1720,6 +1726,11 @@ pub async fn create_session_with(
         &wiring.interaction,
         config.call_policy.clone(),
         std::sync::Arc::clone(&session_counters),
+        super::todo_reminder::TodoSettings {
+            turn_end_max: refinement_settings.get_todo_reminders_max(),
+            eager: refinement_settings.get_todo_eager(),
+        },
+        cost_gate.clone(),
     );
     let repeat_call_guard =
         (loop_guard_level != Some(pa_agent::types::LoopGuardLevel::Off)).then(|| {
@@ -2125,6 +2136,7 @@ pub async fn create_session_with(
         provisioner,
         resource_reload,
         better,
+        todo_reminder,
     })
 }
 

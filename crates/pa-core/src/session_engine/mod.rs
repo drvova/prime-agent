@@ -93,6 +93,7 @@ mod nested_context;
 mod prompt_retry;
 mod spend_line;
 mod todo_reminder;
+pub use todo_reminder::TurnEndWake;
 mod window_learning;
 mod wiring;
 

@@ -569,19 +569,20 @@ impl SessionCounters {
     }
 
     /// A kernel `todo.set`/`todo.update` committed `next` over `previous`: a set counts once,
-    /// and each item that became `done` counts once (text never uploads).
+    /// and each item that became `done` or `dropped` counts once (text never uploads).
     pub fn note_todo_change(&self, previous: &TodoList, next: &TodoList) {
-        let newly_done = next
-            .items
-            .iter()
-            .filter(|item| {
-                item.status == TodoStatus::Done
-                    && !previous
-                        .items
-                        .iter()
-                        .any(|old| old.id == item.id && old.status == TodoStatus::Done)
-            })
-            .count() as u64;
+        let newly = |status: TodoStatus| {
+            next.items
+                .iter()
+                .filter(|item| {
+                    item.status == status
+                        && !previous
+                            .items
+                            .iter()
+                            .any(|old| old.id == item.id && old.status == status)
+                })
+                .count() as u64
+        };
         let replaced = previous.items.len() != next.items.len()
             || previous
                 .items
@@ -592,7 +593,12 @@ impl SessionCounters {
             values
                 .capabilities
                 .add("todo_list_set_count", u64::from(replaced));
-            values.capabilities.add("todo_item_done_count", newly_done);
+            values
+                .capabilities
+                .add("todo_item_done_count", newly(TodoStatus::Done));
+            values
+                .capabilities
+                .add("todo_item_dropped_count", newly(TodoStatus::Dropped));
         });
     }
 

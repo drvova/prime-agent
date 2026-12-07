@@ -156,6 +156,14 @@ async fn questions_wait_for_an_answering_client_as_their_golden() {
 
     let workspace = bed.dir.path().join("runtime-project");
     std::fs::create_dir_all(&workspace).unwrap();
+    // The second turn ends with its todo item open: the turn-end reminder, which would continue
+    // the run past the script, is not what this flow compares.
+    std::fs::create_dir_all(bed.agent_dir()).unwrap();
+    std::fs::write(
+        bed.agent_dir().join("settings.json"),
+        json!({ "todoReminders": false }).to_string(),
+    )
+    .unwrap();
     let _daemon = bed.runtime_daemon_with(&json!({ "responses": responses() }), OFFLINE);
     let mut session = Attached::open(&bed, &workspace).await;
     let accepted = session.publish("first", None).await;
@@ -215,4 +223,59 @@ async fn questions_wait_for_an_answering_client_as_their_golden() {
     assert_eq!(old, expected);
     assert_eq!(runtime, expected);
     golden.check("flow", &runtime);
+}
+
+/// A turn that ends with an open todo item is reminded of it and the run goes on within the same
+/// task: the scripted cell after the reminder closes the item, and the run's last reply is the
+/// one after it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turn_ending_with_an_open_todo_item_continues_the_run() {
+    let bed = Bed::new();
+    let workspace = bed.dir.path().join("reminded-project");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let _daemon = bed.runtime_daemon_with(
+        &json!({ "responses": [
+            cell("Planning.", "(begin (todo (list \"ship\")) #t)"),
+            "planned",
+            cell(
+                "Shipping.",
+                "(begin (todo '(((task . \"ship\") (status . \"done\"))) merge: #t) #t)"
+            ),
+            "shipped",
+        ] }),
+        OFFLINE,
+    );
+    let mut session = Attached::open(&bed, &workspace).await;
+    let accepted = session.publish("ship it", None).await;
+    session.done(&accepted["task"]).await;
+    let id = session.id.clone();
+    let (mut reader, _) = Client::connect(&bed.runtime_socket()).await;
+    let answers = runtime_answers(
+        &mut reader,
+        &id,
+        vec![attach("late:1", &["attach_snapshot"])],
+    )
+    .await;
+    let state = &answers[0]["data"]["snapshot"]["state"];
+    let texts: Vec<String> = stream_events(&session)
+        .iter()
+        .filter(|event| event["type"] == "message_end" && event["message"]["role"] == "assistant")
+        .filter_map(|event| {
+            event["message"]["content"][0]["text"]
+                .as_str()
+                .map(str::to_string)
+        })
+        .collect();
+    assert_eq!(
+        (state["todos"].clone(), texts),
+        (
+            json!({ "items": [{ "id": "1", "text": "ship", "status": "done" }] }),
+            vec![
+                "Planning.".to_string(),
+                "planned".to_string(),
+                "Shipping.".to_string(),
+                "shipped".to_string(),
+            ],
+        )
+    );
 }

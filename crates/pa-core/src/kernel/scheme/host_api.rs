@@ -974,7 +974,7 @@ mod tests {
                     Err("Exception in rlm-spawn: name: is required and must be a string".to_string()),
                     Err("Exception in job-wait: seconds must be a non-negative number".to_string()),
                     Err("Exception in ask: multi: needs choices".to_string()),
-                    Err("Exception in todo: a merge: item changes at least one of 'status, 'text, 'note".to_string()),
+                    Err("Exception in todo: a merge: change sets at least one of 'status, 'text, 'note".to_string()),
                     Err("Exception in history-read: search: takes only limit:; drop start:, role:, agent:, session: and tool-call:".to_string()),
                     Err("Exception in output-read: grep: takes no start:, lines:, tail: or info:".to_string()),
                     Err("Exception in output-read: context: and max-matches: apply with grep: only".to_string()),

@@ -634,7 +634,14 @@ session is headless and `ask` settles as `no_user` at once. A root session with 
 also gets the todo reminder (`session_engine::todo_reminder`): a hidden `[todo-reminder]` row
 steered after the cell whose run reached 4 cells without an open list, or 6 cells without a
 change to one, once per stale stretch and never in a turn its call policy bars from asking the
-user. Adoption counts, the reminders and the multi-cell turns that are their denominator, ride
+user; and at a turn's natural end with open items, `SessionEngine::todo_turn_end_reminder`
+(called by the embedder's continuation hook with a `TurnEndWake`) returns a hidden row listing
+them that continues the run, at most `todoRemindersMax` (3) per prompt, skipped when the reply
+asks the user something, while something will wake the session, or once a budget is spent.
+`todoEager` (`settings::TodoEagerSetting`) asks a root session for a phased list in its first
+cell. A list's items may carry a `phase` and the `dropped` status; one item is in progress at a
+time, and a `todo.update` batch (`changes`, each by id or exact text) applies whole or not at
+all. Adoption counts, the reminders and the multi-cell turns that are their denominator, ride
 the `agent todos and questions` telemetry event. The kernel's `todo.set`/`todo.update` also show the
 new list on the running cell (the `todo` display MIME; the cell keeps its last as the tool
 result's `todoList` detail), so the transcript records each plan change; a settled `ask(...)`

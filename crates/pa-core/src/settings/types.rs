@@ -436,6 +436,19 @@ pub struct WebCrawlCredentials {
 /// lifetime (five minutes on Anthropic, writes at 1.25x input); `long` asks
 /// for the extended one (one hour, writes at 2x input). The
 /// `PI_CACHE_RETENTION` environment variable overrides it.
+/// `todoEager`: how strongly a root session is asked to set a todo list before its work.
+/// `default` leaves it to the usage rules (a list for work with 3+ steps); `preferred` asks for a
+/// phased list in the first cell; `always` requires one there, and a run whose first cell leaves
+/// no open list is reminded at once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TodoEagerSetting {
+    #[default]
+    Default,
+    Preferred,
+    Always,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum CacheRetentionSetting {
@@ -631,6 +644,13 @@ pub struct Settings {
     /// Append a directory's AGENTS.md (or CLAUDE.md) below the working directory to the
     /// conversation the first time a cell reads or edits a file under it (unset means on).
     pub nested_context_files: Option<bool>,
+    /// A root turn that ends with open todo items is reminded of them and continues (unset means
+    /// on).
+    pub todo_reminders: Option<bool>,
+    /// The most turn-end todo reminders one prompt gets (unset means 3).
+    pub todo_reminders_max: Option<u32>,
+    /// How strongly a root session is asked to set a todo list first (unset means `default`).
+    pub todo_eager: Option<TodoEagerSetting>,
     pub cache_retention: Option<CacheRetentionSetting>,
     pub cache_warming: Option<CacheWarmingSetting>,
     /// The stream loop guard (unset means on, at each model family's default sensitivity).

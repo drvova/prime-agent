@@ -31,7 +31,7 @@ pub use storage::{
 };
 pub use types::{
     AutoRefineSettings, AutonomousSettings, CacheRetentionSetting, CacheWarmingSetting,
-    CompactionSettings, QueueModeSetting, Settings, ThinkingLevelSetting, TransportSetting,
-    WebSearchProvider,
+    CompactionSettings, QueueModeSetting, Settings, ThinkingLevelSetting, TodoEagerSetting,
+    TransportSetting, WebSearchProvider,
 };
 pub(crate) use types::{WebCrawlAiSettings, WebCrawlSettings};
