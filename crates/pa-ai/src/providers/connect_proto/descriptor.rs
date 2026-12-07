@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
-use super::derived::SALTED_KEY_DIGEST;
+use super::derived::{check_signature, SALTED_KEY_DIGEST, SIGNATURES};
 use super::wire::{NumberWire, MAX_FIELD_NUMBER};
 
 /// The key under a model's `compat` that holds the descriptor.
@@ -25,8 +25,20 @@ pub(crate) struct Descriptor {
     pub compression: Compression,
     pub headers: Vec<(String, String)>,
     pub dynamic_headers: Vec<(String, String)>,
+    pub auth: Auth,
     pub request: Vec<FieldSpec>,
     pub response: ResponseSpec,
+}
+
+/// How the API key reaches the server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Auth {
+    /// `authorization: Bearer <key>` (no `auth` block).
+    Bearer,
+    /// The key in the named header, after `scheme` and a space when the scheme is not empty.
+    Header { name: String, scheme: String },
+    /// No auth header: a signature alone authenticates, and the key may be absent.
+    None,
 }
 
 /// The encoding of the request's frames.
@@ -456,8 +468,17 @@ struct RawDescriptor {
     compression: Option<String>,
     headers: Option<BTreeMap<String, String>>,
     dynamic_headers: Option<BTreeMap<String, String>>,
+    auth: Option<RawAuth>,
     request: Value,
     response: Value,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawAuth {
+    header: Option<String>,
+    scheme: Option<String>,
+    none: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -569,6 +590,10 @@ pub(crate) fn from_compat(compat: Option<&Map<String, Value>>) -> Result<Descrip
 /// # Errors
 ///
 /// The first problem found, naming its key by path.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the descriptor's top-level keys, checked in order, each naming its own key"
+)]
 pub(crate) fn parse(value: &Value) -> Result<Descriptor, String> {
     let raw: RawDescriptor = shape(value, "compat.connect")?;
     for (key, text) in [("service", &raw.service), ("method", &raw.method)] {
@@ -610,7 +635,10 @@ pub(crate) fn parse(value: &Value) -> Result<Descriptor, String> {
                 .ok_or_else(|| {
                     format!("compat.connect.dynamicHeaders.{name}: unclosed \"{{{{\"")
                 })?;
-            if let Some(salt) = placeholder
+            if let Some(checked) = check_signature(placeholder) {
+                checked
+                    .map_err(|error| format!("compat.connect.dynamicHeaders.{name}: {error}"))?;
+            } else if let Some(salt) = placeholder
                 .strip_prefix(SALTED_KEY_DIGEST)
                 .and_then(|salt| salt.strip_suffix("}}"))
             {
@@ -624,13 +652,44 @@ pub(crate) fn parse(value: &Value) -> Result<Descriptor, String> {
                 }
             } else if !TEMPLATES.contains(&placeholder) {
                 return Err(format!(
-                    "compat.connect.dynamicHeaders.{name}: unknown placeholder {placeholder} (expected one of {}, {SALTED_KEY_DIGEST}<salt>}}}})",
-                    TEMPLATES.join(", ")
+                    "compat.connect.dynamicHeaders.{name}: unknown placeholder {placeholder} (expected one of {}, {SALTED_KEY_DIGEST}<salt>}}}}, {}<parts>}}}}, {}<parts>}}}})",
+                    TEMPLATES.join(", "),
+                    SIGNATURES[0],
+                    SIGNATURES[1]
                 ));
             }
             rest = &rest[start + placeholder.len()..];
         }
     }
+    let auth = match raw.auth {
+        None => Auth::Bearer,
+        Some(RawAuth {
+            none: Some(true),
+            header: None,
+            scheme: None,
+        }) => Auth::None,
+        Some(RawAuth {
+            none: None | Some(false),
+            header: Some(name),
+            scheme,
+        }) => {
+            if http::HeaderName::from_bytes(name.as_bytes()).is_err() {
+                return Err(format!(
+                    "compat.connect.auth.header: \"{name}\" is not a valid header name"
+                ));
+            }
+            Auth::Header {
+                name,
+                scheme: scheme.unwrap_or_default(),
+            }
+        }
+        Some(_) => {
+            return Err(
+                "compat.connect.auth: give \"header\" (and an optional \"scheme\"), or \"none\": true alone"
+                    .to_string(),
+            )
+        }
+    };
     let request: RawRequest = shape(&raw.request, "compat.connect.request")?;
     if request.root.is_empty() {
         return Err("compat.connect.request.root: lists no fields".to_string());
@@ -645,6 +704,7 @@ pub(crate) fn parse(value: &Value) -> Result<Descriptor, String> {
         compression,
         headers: raw.headers.unwrap_or_default().into_iter().collect(),
         dynamic_headers,
+        auth,
         request,
         response,
     })
@@ -1184,6 +1244,16 @@ impl Descriptor {
                 .into_iter()
                 .flatten()
                 .any(|usage| usage.wire.is_some())
+    }
+
+    /// Whether the request is signed (a dynamic header with a `{{sha256:…}}` or
+    /// `{{hmacSha256:…}}` placeholder) or names its own auth.
+    pub(crate) fn signs_or_sets_auth(&self) -> bool {
+        self.auth != Auth::Bearer
+            || self
+                .dynamic_headers
+                .iter()
+                .any(|(_, template)| SIGNATURES.iter().any(|prefix| template.contains(prefix)))
     }
 
     /// Whether any dynamic header derives its value from the key, the clock or a random id.

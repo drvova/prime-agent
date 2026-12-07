@@ -92,6 +92,7 @@ fn header_clock_formats_and_session_uuid_fill() {
             },
             "test-key",
             NOW_MS,
+            &super::UNSIGNED,
             &mut rand::thread_rng(),
         )
         .into_iter()

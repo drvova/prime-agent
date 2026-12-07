@@ -24,6 +24,15 @@ const SECOND_REQUEST_GOLDEN_HEX: &str = include_str!("fixtures/request.second.go
 
 mod body_values;
 mod field_types;
+mod signing;
+
+/// A request no signature covers, for header tests that sign nothing.
+const UNSIGNED: derived::Signing<'static> = derived::Signing {
+    method: "POST",
+    path: "/",
+    query: "",
+    body: &[],
+};
 
 fn unhex(text: &str) -> Vec<u8> {
     let joined: String = text.split_whitespace().collect();
@@ -321,6 +330,7 @@ fn header_layers_merge_in_order() {
         &options,
         "key",
         0,
+        &UNSIGNED,
         &mut rand::thread_rng(),
     );
     assert_eq!(
@@ -676,6 +686,7 @@ fn derived_headers_fill_from_the_key_the_clock_and_one_request_id() {
             &StreamOptions::default(),
             api_key,
             1_765_000_000_123,
+            &UNSIGNED,
             &mut StdRng::seed_from_u64(7),
         );
         headers
@@ -725,7 +736,7 @@ fn derived_placeholders_are_checked_at_load() {
         [refused("{{sha256ApiKey:a.b}}"), refused("{{cheksumScramble}}")],
         [
             "compat.connect.dynamicHeaders.x-key-digest: placeholder {{sha256ApiKey:a.b}} has a salt outside [A-Za-z0-9_-]".to_string(),
-            "compat.connect.dynamicHeaders.x-key-digest: unknown placeholder {{cheksumScramble}} (expected one of {{sessionId}}, {{clientVersion}}, {{modelId}}, {{sha256ApiKey}}, {{uuid}}, {{timestampSeconds}}, {{checksumScramble}}, {{timestampMillis}}, {{timestampIso8601}}, {{sessionUuid}}, {{sha256ApiKey:<salt>}})".to_string(),
+            "compat.connect.dynamicHeaders.x-key-digest: unknown placeholder {{cheksumScramble}} (expected one of {{sessionId}}, {{clientVersion}}, {{modelId}}, {{sha256ApiKey}}, {{uuid}}, {{timestampSeconds}}, {{checksumScramble}}, {{timestampMillis}}, {{timestampIso8601}}, {{sessionUuid}}, {{sha256ApiKey:<salt>}}, {{sha256:<parts>}}, {{hmacSha256:<parts>}})".to_string(),
         ]
     );
 }

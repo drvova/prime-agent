@@ -1041,3 +1041,71 @@ async fn an_exhausted_fallback_fails_raw_after_one_fallback_attempt() {
         )
     );
 }
+
+/// A Connect reply: one text frame (`"one"` at field 1), then a clean end-of-stream trailer.
+fn connect_reply() -> Vec<u8> {
+    let mut body = vec![0, 0, 0, 0, 5, 0x0a, 3];
+    body.extend_from_slice(b"one");
+    body.extend_from_slice(&[2, 0, 0, 0, 2]);
+    body.extend_from_slice(b"{}");
+    let mut reply = format!(
+        "HTTP/1.1 200 OK\r\ncontent-type: application/connect+proto\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+        body.len()
+    )
+    .into_bytes();
+    reply.extend(body);
+    reply
+}
+
+/// Q&A: a `connect-proto` model takes the same token-exchange refresh as every other api. A
+/// Connect 401 forces exactly one exchange and one retry, which succeeds; the descriptor's
+/// `auth` block carries each exchanged token in its own header (the strategy's `Authorization`
+/// header rides along as a caller header).
+#[tokio::test]
+async fn a_connect_proto_model_refreshes_its_exchanged_token() {
+    let server = Server::start(
+        TokenMode::Immediate,
+        vec![
+            json_response(
+                401,
+                &json!({"code": "unauthenticated", "message": "token expired"}),
+            ),
+            connect_reply(),
+        ],
+    );
+    let dir = agent_dir(&server);
+    let models_path = dir.path().join("models.json");
+    let mut models: Value =
+        serde_json::from_str(&std::fs::read_to_string(&models_path).unwrap()).unwrap();
+    models["providers"][PROVIDER]["api"] = json!("connect-proto");
+    models["providers"][PROVIDER]["compat"] = json!({ "connect": {
+        "service": "acme.chat.v1.Chat",
+        "method": "Stream",
+        "auth": { "header": "x-api-key" },
+        "request": { "root": [
+            { "name": "model", "field": 1, "type": "string", "from": "modelId" }
+        ] },
+        "response": { "text": "1" }
+    } });
+    std::fs::write(&models_path, models.to_string()).unwrap();
+    let message = Session::new(dir.path()).turn().await;
+    assert_eq!(message.stop_reason, pa_agent::types::StopReason::Stop);
+    assert_eq!(server.requests("/token").len(), 2);
+    let requests = server.requests("/v1/acme.chat.v1.Chat/Stream");
+    let sent: Vec<(Option<&str>, Option<&str>)> = requests
+        .iter()
+        .map(|request| {
+            (
+                request.headers.get("x-api-key").map(String::as_str),
+                request.headers.get("authorization").map(String::as_str),
+            )
+        })
+        .collect();
+    assert_eq!(
+        sent,
+        vec![
+            (Some("short-1"), Some("Bearer short-1")),
+            (Some("short-2"), Some("Bearer short-2")),
+        ]
+    );
+}
