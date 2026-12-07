@@ -247,7 +247,8 @@ async fn the_recorded_reply_replays_through_the_stream_entry() {
 }
 
 /// An error trailer fails the turn with the trailer's message; a stream that stops with neither
-/// a done marker nor a trailer fails too, never settling as an empty turn.
+/// a done marker nor a trailer fails too, never settling as an empty turn; so does a compressed
+/// frame that is not gzip.
 #[tokio::test]
 async fn an_error_trailer_or_a_cut_stream_fails_the_turn() {
     let text_frame = unhex(RESPONSE_HEX.lines().next().unwrap());
@@ -257,7 +258,7 @@ async fn an_error_trailer_or_a_cut_stream_fails_the_turn() {
         br#"{"error":{"code":"resource_exhausted","message":"quota spent"}}"#,
     ));
     let mut compressed = text_frame.clone();
-    compressed.extend(frame::encode(FLAG_COMPRESSED, b"\x1f\x8b"));
+    compressed.extend(frame::encode(FLAG_COMPRESSED, b"not gzip"));
     let mut outcomes = Vec::new();
     for response in [errored, text_frame, compressed] {
         let (events, _, _) = round_trip(response, descriptor_value()).await;
@@ -280,7 +281,10 @@ async fn an_error_trailer_or_a_cut_stream_fails_the_turn() {
             ),
             (
                 StopReason::Error,
-                Some("Connect frame carries the compressed flag (0x01), and this transport reads only identity frames".to_string())
+                Some(
+                    "Connect frame's gzip payload does not decompress: unexpected end of file"
+                        .to_string()
+                )
             ),
         ]
     );
@@ -307,6 +311,7 @@ fn header_layers_merge_in_order() {
             ("authorization", "Bearer key"),
             ("content-type", "application/connect+proto"),
             ("connect-protocol-version", "1"),
+            ("connect-accept-encoding", "gzip"),
             ("X-A", "model"),
             ("x-b", "caller"),
             ("x-c", "example-model"),
@@ -413,5 +418,55 @@ async fn the_adoption_counts_see_requests_and_error_trailers() {
     assert!(
         stats.request_count >= 1 && stats.trailer_error_count >= 1,
         "{stats:?}"
+    );
+}
+
+/// A gzip descriptor sends its request frame compressed, and compressed reply frames (the
+/// trailer's too) read as the recorded identity reply does.
+#[tokio::test]
+async fn gzip_frames_compress_the_request_and_decompress_the_reply() {
+    let mut decoder = FrameDecoder::default();
+    decoder.push(&unhex(RESPONSE_HEX));
+    let mut response = Vec::new();
+    while let Some(recorded) = decoder.next_frame().unwrap() {
+        response.extend(frame::encode(
+            recorded.flags | FLAG_COMPRESSED,
+            &frame::gzip(&recorded.payload),
+        ));
+    }
+    let mut value = descriptor_value();
+    value["compression"] = json!("gzip");
+    let (events, head, body) = round_trip(response, value).await;
+    let mut sent = FrameDecoder::default();
+    sent.push(&body);
+    let sent = sent.next_frame().unwrap().expect("one request frame");
+    assert_eq!(
+        (
+            sent.flags,
+            hex::encode(frame::gunzip(&sent.payload).unwrap()),
+        ),
+        (FLAG_COMPRESSED, REQUEST_GOLDEN_HEX.trim()[10..].to_string(),)
+    );
+    assert!(
+        head.to_ascii_lowercase()
+            .contains("connect-content-encoding: gzip"),
+        "{head}"
+    );
+    let message = final_message(&events);
+    assert_eq!(
+        (
+            message.stop_reason,
+            message.content.clone(),
+            message.usage.total_tokens,
+        ),
+        (
+            StopReason::Stop,
+            vec![AssistantContent::Text(TextContent {
+                text: "Hello there.".into(),
+                text_signature: None,
+                rest: Map::default(),
+            })],
+            15,
+        )
     );
 }

@@ -43,7 +43,7 @@ mod wire;
 #[cfg(test)]
 mod tests;
 
-use descriptor::{DeltaMode, Descriptor, ResponseSpec};
+use descriptor::{Compression, DeltaMode, Descriptor, ResponseSpec};
 
 pub const API_CONNECT_PROTO: &str = "connect-proto";
 
@@ -202,7 +202,8 @@ fn stream_connect(
 
 /// The request's headers, later entries replacing earlier ones of the same name (compared
 /// case-insensitively): the transport's defaults (the bearer key, the descriptor's content type,
-/// the Connect protocol version), the descriptor's `headers`, the model's own headers, the
+/// the Connect protocol version, the encodings it reads and the one its request is sent in), the
+/// descriptor's `headers`, the model's own headers, the
 /// caller's headers (models.json provider `headers`, then the model's), then the descriptor's
 /// `dynamicHeaders` with their placeholders filled. A dynamic header whose placeholder has no
 /// value on this request (no session id) is left out.
@@ -220,6 +221,17 @@ pub(crate) fn request_headers(
     set("authorization", format!("Bearer {api_key}"));
     set("content-type", descriptor.content_type.clone());
     set("connect-protocol-version", "1".to_string());
+    match (descriptor.streaming, descriptor.compression) {
+        (true, Compression::Identity) => {
+            set("connect-accept-encoding", "gzip".to_string());
+        }
+        (true, Compression::Gzip) => {
+            set("connect-accept-encoding", "gzip".to_string());
+            set("connect-content-encoding", "gzip".to_string());
+        }
+        (false, Compression::Gzip) => set("content-encoding", "gzip".to_string()),
+        (false, Compression::Identity) => {}
+    }
     for (name, value) in &descriptor.headers {
         set(name, value.clone());
     }
@@ -302,10 +314,11 @@ async fn run_stream(
         },
     )
     .map_err(ProviderError::Message)?;
-    let body = if descriptor.streaming {
-        frame::encode(0, &message)
-    } else {
-        message
+    let body = match (descriptor.streaming, descriptor.compression) {
+        (true, Compression::Identity) => frame::encode(0, &message),
+        (true, Compression::Gzip) => frame::encode(frame::FLAG_COMPRESSED, &frame::gzip(&message)),
+        (false, Compression::Identity) => message,
+        (false, Compression::Gzip) => frame::gzip(&message),
     };
     if let Some(on_payload) = &options.base.on_payload {
         // The hook sees the request as the transport sends it; a JSON replacement has no
@@ -363,16 +376,25 @@ async fn run_stream(
         'body: while let Some(chunk) = response.next_bytes().await? {
             decoder.push(&chunk);
             while let Some(frame) = decoder.next_frame().map_err(ProviderError::Message)? {
-                if frame.is_compressed() {
+                let end_stream = frame.is_end_stream();
+                let payload = if frame.is_compressed() {
                     GZIP_FRAMES.fetch_add(1, Ordering::Relaxed);
-                    return Err(ProviderError::Message(format!(
-                        "Connect frame carries the compressed flag (0x{:02x}), and this transport reads only identity frames",
-                        frame::FLAG_COMPRESSED
-                    )));
-                }
-                if frame.is_end_stream() {
+                    if let Some(encoding) = response
+                        .headers
+                        .get("connect-content-encoding")
+                        .filter(|encoding| !encoding.eq_ignore_ascii_case("gzip"))
+                    {
+                        return Err(ProviderError::Message(format!(
+                            "Connect frame is compressed with \"{encoding}\", and this transport reads gzip"
+                        )));
+                    }
+                    frame::gunzip(&frame.payload).map_err(ProviderError::Message)?
+                } else {
+                    frame.payload
+                };
+                if end_stream {
                     if let Some(error) =
-                        frame::trailer_error(&frame.payload).map_err(ProviderError::Message)?
+                        frame::trailer_error(&payload).map_err(ProviderError::Message)?
                     {
                         TRAILER_ERRORS.fetch_add(1, Ordering::Relaxed);
                         return Err(ProviderError::Message(format!(
@@ -383,7 +405,7 @@ async fn run_stream(
                     break 'body;
                 }
                 state
-                    .handle(&frame.payload, spec, model, output, writer)
+                    .handle(&payload, spec, model, output, writer)
                     .map_err(ProviderError::Message)?;
             }
         }

@@ -32,6 +32,7 @@ pub(crate) struct Descriptor {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Compression {
     Identity,
+    Gzip,
 }
 
 /// One request field: its label (for errors), number, and what it carries.
@@ -309,9 +310,10 @@ pub(crate) fn parse(value: &Value) -> Result<Descriptor, String> {
     });
     let compression = match raw.compression.as_deref() {
         None | Some("identity") => Compression::Identity,
+        Some("gzip") => Compression::Gzip,
         Some(other) => {
             return Err(format!(
-            "compat.connect.compression: unsupported encoding \"{other}\" (expected \"identity\")"
+            "compat.connect.compression: unsupported encoding \"{other}\" (expected \"identity\" or \"gzip\")"
         ))
         }
     };

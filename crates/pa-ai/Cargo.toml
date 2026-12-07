@@ -34,6 +34,10 @@ reqwest = { version = "0.13", default-features = false, features = [
 # http2 there); the same version the graph resolves for reqwest/hyper.
 h2 = { version = "0.4", features = ["stream"] }
 bytes = "1"
+# Connect's per-frame gzip (frame flag 0x01): reqwest's `gzip` feature decodes only an HTTP
+# `content-encoding`, never a compressed frame inside the body. The same version and default
+# backend the graph already resolves for pa-core, pa-cli and pa-tui.
+flate2 = "1"
 regex = "1"
 rand = "0.8"
 base64 = "0.22"

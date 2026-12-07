@@ -634,10 +634,12 @@ The descriptor's keys:
 - `streaming` (default `true`): a server-streaming call, its request and replies sent as
   Connect frames; `false` makes a unary call with one bare message each way.
 - `contentType` (default `application/connect+proto`, or `application/proto` for a unary
-  call) and `compression` (`identity`).
+  call) and `compression` (`identity`, the default, or `gzip`): the encoding the request is
+  sent in. Compressed reply frames are read as gzip whatever this says.
 - `headers`: sent on every request. The request's headers are layered, a later layer
   replacing an earlier one of the same name: the transport's own (`authorization: Bearer
-  <apiKey>`, the content type, `connect-protocol-version: 1`), the descriptor's `headers`,
+  <apiKey>`, the content type, `connect-protocol-version: 1`, and on a streaming call
+  `connect-accept-encoding: gzip`, plus the request's own encoding header under `gzip`), the descriptor's `headers`,
   the provider's `headers`, the model's `headers`, then `dynamicHeaders`. A descriptor
   default never replaces a header you set on the provider or the model.
 - `dynamicHeaders`: headers whose values are filled per request from `{{sessionId}}`,

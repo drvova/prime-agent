@@ -3,6 +3,8 @@
 //! `0x01` marks a compressed payload; flag `0x02` marks the end-of-stream frame, whose payload is
 //! a JSON object carrying the call's error (if any) and its trailers.
 
+use std::io::{Read, Write};
+
 use serde_json::Value;
 
 /// The payload is compressed with the call's negotiated encoding.
@@ -87,6 +89,40 @@ impl FrameDecoder {
     pub(crate) fn pending(&self) -> usize {
         self.buffer.len()
     }
+}
+
+/// A payload gzip-compressed, as a compressed frame (or a unary body) carries it.
+///
+/// # Panics
+///
+/// Never: writing to an in-memory buffer cannot fail.
+pub(crate) fn gzip(payload: &[u8]) -> Vec<u8> {
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    encoder
+        .write_all(payload)
+        .expect("compressing into memory cannot fail");
+    encoder
+        .finish()
+        .expect("compressing into memory cannot fail")
+}
+
+/// A compressed frame's payload, decompressed.
+///
+/// # Errors
+///
+/// A payload that is not gzip, or one that decompresses past [`MAX_FRAME_BYTES`].
+pub(crate) fn gunzip(payload: &[u8]) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    flate2::read::GzDecoder::new(payload)
+        .take(MAX_FRAME_BYTES as u64 + 1)
+        .read_to_end(&mut out)
+        .map_err(|error| format!("Connect frame's gzip payload does not decompress: {error}"))?;
+    if out.len() > MAX_FRAME_BYTES {
+        return Err(format!(
+            "Connect frame's gzip payload decompresses past the {MAX_FRAME_BYTES}-byte limit"
+        ));
+    }
+    Ok(out)
 }
 
 /// The error an end-of-stream trailer reports, as `"<code>: <message>"`; `None` for a clean end.
