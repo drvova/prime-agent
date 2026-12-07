@@ -42,7 +42,8 @@ import re
 import sys
 
 # The platforms the update reader knows (pa-core::update::install
-# KNOWN_PLATFORMS; release.yml's channel-manifest step requires all five).
+# KNOWN_PLATFORMS). release.yml's channel-manifest step requires the three it
+# builds (linux-arm64, linux-x64, win32-x64); fork-release.yml names them.
 PLATFORMS = ("darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64", "win32-x64")
 # release.yml's v1 `binaries` list (pre-Windows readers).
 V1_PLATFORMS = {"darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64"}

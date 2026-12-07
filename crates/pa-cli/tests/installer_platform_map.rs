@@ -72,14 +72,12 @@ fn map_row(output: &Output) -> String {
     String::from_utf8_lossy(&output.stdout).trim().to_string()
 }
 
-/// The five published platforms resolve to their channel rows; the Windows
+/// The three published platforms resolve to their channel rows; the Windows
 /// uname family (Git Bash, MSYS2, Cygwin) lands on the MSVC build with the
 /// `.exe` binary name.
 #[test]
 fn the_uname_map_resolves_the_published_platforms() {
     let cases = [
-        ("Darwin", "arm64", "darwin-arm64|no|prime-agent"),
-        ("Darwin", "x86_64", "darwin-x64|no|prime-agent"),
         ("Linux", "x86_64", "linux-x64|no|prime-agent"),
         ("Linux", "aarch64", "linux-arm64|no|prime-agent"),
         (
@@ -106,6 +104,21 @@ fn the_uname_map_resolves_the_published_platforms() {
             String::from_utf8_lossy(&output.stderr)
         );
         assert_eq!(map_row(&output), expected, "the {os}:{arch} row");
+    }
+}
+
+/// A Mac stops with the plain statement that no macOS build is published,
+/// whatever its architecture.
+#[test]
+fn the_uname_map_refuses_macos() {
+    for arch in ["arm64", "x86_64"] {
+        let output = detect("Darwin", arch);
+        assert!(!output.status.success(), "Darwin:{arch} must refuse");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.starts_with("no macOS build is published"),
+            "the Darwin:{arch} refusal says no macOS build is published: {stderr}"
+        );
     }
 }
 

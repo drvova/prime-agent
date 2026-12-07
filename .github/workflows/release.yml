@@ -1,7 +1,7 @@
 # Release pipeline for Prime Agent (Rust).
 #
-# A vX.Y.Z tag BUILDS its own 5-target matrix (build-gnu, build-darwin,
-# build-windows), and the promote gate publishes it: the channel manifest
+# A vX.Y.Z tag BUILDS its own 3-target matrix (build-gnu, build-windows),
+# and the promote gate publishes it: the channel manifest
 # (latest.json), the stable pointer, the installers, and the GitHub
 # release. fork-release.yml runs the promote job's layout, hash-continuity,
 # and merge steps verbatim for the drvova build.
@@ -113,17 +113,12 @@ jobs:
         # Windows cannot ride this matrix: the job-level `container:` pins the
         # linux builds to the reviewed ubuntu:22.04 image (the digest-pinned
         # glibc baseline), and a Windows runner cannot host that container.
-        # The MSVC target builds in its own `build-windows` job below (the
-        # build-darwin pattern).
+        # The MSVC target builds in its own `build-windows` job below.
         include:
           - target: x86_64-unknown-linux-gnu
             runs-on: ubuntu-24.04
           - target: aarch64-unknown-linux-gnu
             runs-on: ubuntu-24.04-arm
-    env:
-      # AppleDouble resource forks must not leak into the archive; the
-      # assembler additionally enforces plain-file payloads.
-      COPYFILE_DISABLE: "1"
     steps:
       # The base image is minimal: the checkout/toolchain/cache actions and
       # the build need these (git before checkout so clones do not fall
@@ -183,10 +178,7 @@ jobs:
         # link; this step produces the SHIPPED binary (objcopy
         # --strip-debug, in place) and the split-debug decoder (gzipped
         # only-keep-debug) from the SAME linked image, so the decoder's
-        # addresses match the shipped binary exactly. macOS keeps line
-        # tables in the executable (dSYM extraction is a documented
-        # follow-up); the step is skipped on the darwin matrix.
-        if: matrix.target == 'x86_64-unknown-linux-gnu' || matrix.target == 'aarch64-unknown-linux-gnu'
+        # addresses match the shipped binary exactly.
         run: |
           set -euo pipefail
           python3 scripts/release/split_debug.py \
@@ -244,9 +236,6 @@ jobs:
             --out-dir "target/${{ matrix.target }}/dist"
           cat "target/${{ matrix.target }}/dist/manifest.json"
       - name: Verify fresh channel install and reinstall
-        # Host detection must match the packaged artifact. Intel macOS is
-        # cross-built; its existing Rosetta version probe remains separate.
-        if: matrix.target != 'x86_64-apple-darwin'
         run: |
           set -euo pipefail
           archives=(target/${{ matrix.target }}/dist/prime-agent-*.tar.gz)
@@ -254,9 +243,6 @@ jobs:
             --archive "${archives[0]}" --installer install-rust.sh \
             --report "target/${{ matrix.target }}/dist/channel-install.json"
       - name: Verify the shipped TypeScript update command
-        # The x64 Darwin artifact is cross-built on arm64. Its historical
-        # installer detects the host, so this gate runs on native hosts only.
-        if: matrix.target != 'x86_64-apple-darwin'
         run: |
           set -euo pipefail
           archives=(target/${{ matrix.target }}/dist/prime-agent-*.tar.gz)
@@ -306,135 +292,7 @@ jobs:
             target/${{ matrix.target }}/dist/channel-install.json
           if-no-files-found: error
 
-  build-darwin:
-    needs: [tag-check, catalog-ref]
-    name: build-${{ matrix.target }}
-    runs-on: ${{ matrix.runs-on }}
-    permissions:
-      contents: read
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - target: aarch64-apple-darwin
-            runs-on: macos-15
-          # The x86_64 leg cross-compiles on the Apple-silicon pool: rustc
-          # and the Xcode linker build either darwin arch from an M-series
-          # host, and the M-pool links this binary ~2.2x faster than the
-          # macos-15-intel pool with far tighter variance (484 s vs 1046 s
-          # same-commit link tail, 2026-09-30). The livecheck below runs
-          # the assembled x64 artifact under Rosetta 2 — the macos-15
-          # arm64 image installs it, and install-rust.sh ships the x64
-          # build to an Apple-Silicon Mac's Rosetta shell, so the gate
-          # still boots the binary on its delivery runtime.
-          - target: x86_64-apple-darwin
-            runs-on: macos-15
-    env:
-      # AppleDouble resource forks must not leak into the archive; the
-      # assembler additionally enforces plain-file payloads.
-      COPYFILE_DISABLE: "1"
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-        with:
-          persist-credentials: false
-      # The pinned SHA is the toolchain pin: this action version has no
-      # `toolchain` input, and its parse step hard-codes 1.100.0. Change the
-      # compiler by changing the SHA; a `toolchain:` input is ignored.
-      - uses: dtolnay/rust-toolchain@d5e4d57b030548f435d0befec15ff413a2c60eff
-        with:
-          targets: ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
-        with:
-          key: ${{ matrix.target }}
-      # pa-chez's build script builds Chez Scheme into this cache when the
-      # entry is missing (several minutes; the x86_64 leg's is a `--cross`
-      # build, its boot files made through a host build of boot/pb). Both
-      # macOS binaries link Chez, the kernel's engine. No baseline: the
-      # entry is the one ci.yml's chez-targets macOS legs save for the same
-      # target.
-      - name: Restore the Chez Scheme build (pa-chez)
-        id: chez
-        uses: ./.github/actions/restore-chez-build
-        with:
-          target: ${{ matrix.target }}
-      # Only the shipped binary links here: the job packages `prime-agent`
-      # alone, so any other workspace [[bin]] would be a second thin-LTO link
-      # with no consumer (~26% of the build step, measured).
-      - name: Build (release, locked)
-        run: cargo build --release --locked --target ${{ matrix.target }} -j 4 -p pa-cli --bin prime-agent
-      - name: Save the Chez Scheme build (pa-chez)
-        if: github.event_name == 'push' && steps.chez.outputs.cache-hit != 'true'
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: ${{ steps.chez.outputs.path }}
-          key: ${{ steps.chez.outputs.key }}
-      # The aarch64 leg livechecks natively; the x86_64 leg,
-      # cross-compiled on the Apple-silicon pool, livechecks under
-      # Rosetta 2 — the runtime install-rust.sh gives the x64 payload on
-      # an Apple-Silicon Mac.
-      - name: "Livecheck gate: --version prints the tag version"
-        run: |
-          set -euo pipefail
-          bin="target/${{ matrix.target }}/release/prime-agent"
-          out="$("${bin}" --version)"
-          [[ "${out}" == "${RELEASE_VERSION#v}" ]]             || { echo "binary reports '${out}', expected '${RELEASE_VERSION#v}'"; exit 1; }
-      # The live catalog from prime-agent-catalog (public; no token needed)
-      # at the commit the catalog-ref job resolved: a fresh install's first
-      # model list comes from this snapshot, identical across targets.
-      - name: Generate bundled catalog assets (live catalog)
-        env:
-          CATALOG_REF: ${{ needs.catalog-ref.outputs.sha }}
-        run: |
-          set -euo pipefail
-          python3 scripts/release/bundle_catalog.py generate --network \
-            --catalog-ref "${CATALOG_REF}" --out "target/${{ matrix.target }}/catalog-assets"
-      - name: Install cargo-about (renders the archive's third-party notices)
-        uses: ./.github/actions/install-cargo-about
-      - name: Assemble tarball + checksums + manifest
-        run: |
-          set -euo pipefail
-          python3 scripts/release/assemble_artifacts.py \
-            --repo-root . \
-            --version "${RELEASE_VERSION#v}" \
-            --target "${{ matrix.target }}" \
-            --binary "target/${{ matrix.target }}/release/prime-agent" \
-            --catalog-assets "target/${{ matrix.target }}/catalog-assets" \
-            --out-dir "target/${{ matrix.target }}/dist"
-          cat "target/${{ matrix.target }}/dist/manifest.json"
-      - name: Verify fresh channel install and reinstall
-        # Host detection must match the packaged artifact. Intel macOS is
-        # cross-built; its existing Rosetta version probe remains separate.
-        if: matrix.target != 'x86_64-apple-darwin'
-        run: |
-          set -euo pipefail
-          archives=(target/${{ matrix.target }}/dist/prime-agent-*.tar.gz)
-          python3 scripts/release/test_channel_install.py \
-            --archive "${archives[0]}" --installer install-rust.sh \
-            --report "target/${{ matrix.target }}/dist/channel-install.json"
-      - name: Verify the shipped TypeScript update command
-        # The x64 Darwin artifact is cross-built on arm64. Its historical
-        # installer detects the host, so this gate runs on native hosts only.
-        if: matrix.target != 'x86_64-apple-darwin'
-        run: |
-          set -euo pipefail
-          archives=(target/${{ matrix.target }}/dist/prime-agent-*.tar.gz)
-          python3 scripts/release/verify_legacy_release.py \
-            --candidate "${archives[0]}" \
-            --report "target/${{ matrix.target }}/dist/legacy-upgrade.json"
-      - name: Upload artifacts
-        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
-        with:
-          name: artifacts-${{ matrix.target }}
-          path: |
-            target/${{ matrix.target }}/dist/prime-agent-*
-            target/${{ matrix.target }}/dist/SHA256SUMS
-            target/${{ matrix.target }}/dist/manifest.json
-            target/${{ matrix.target }}/dist/legacy-upgrade.json
-            target/${{ matrix.target }}/dist/channel-install.json
-          if-no-files-found: error
-
-  # The Windows build: its own job (the build-darwin pattern), because the
+  # The Windows build: its own job, because the
   # GNU builds pin their glibc baseline inside the digest-reviewed ubuntu:22.04
   # container - a runner-level image a windows runner cannot host. The runner
   # label is pinned to windows-2022 (never the mutable windows-latest) for the
@@ -483,7 +341,7 @@ jobs:
         uses: ./.github/actions/restore-chez-build
         with:
           target: ${{ matrix.target }}
-      # Only the shipped binary links here (the build-gnu/build-darwin rule).
+      # Only the shipped binary links here (the build-gnu rule).
       # THE DYNAMIC VC RUNTIME, SHIPPED BESIDE THE BINARY: the binary links
       # the C runtime dynamically (`/MD`, the MSVC target's default, as dev
       # builds do), and the Visual C++ runtime DLLs it imports ride the
@@ -587,7 +445,7 @@ jobs:
     # default needs gate holds promote until every one succeeded. The
     # artifact completeness assertion inside the gate is the belt behind
     # it: an incomplete set fails the promotion loudly.
-    needs: [build-gnu, build-darwin, build-windows]
+    needs: [build-gnu, build-windows]
     name: promotion gate -> release attach
     runs-on: ubuntu-latest
     # The release publishes from the protected `release` environment (the
@@ -776,9 +634,7 @@ jobs:
           version = version[1:] if version.startswith("v") else version
           if version != bare:
               sys.exit(f"merged manifest version {merged['version']} != tag {tag}")
-          known = {
-              "darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64", "win32-x64",
-          }
+          known = {"linux-arm64", "linux-x64", "win32-x64"}
           # Hard invariant (Option C posture): the update channel NEVER
           # reference a split-debug decoder - it is a separate release
           # asset, and a row pointing at one would make every update
@@ -791,7 +647,7 @@ jobs:
                       f"channel manifest refuses to reference decoder asset {binary['file']} "
                       "(split-debug decoders are separate release assets, never channel payloads)"
                   )
-          v1_platforms = {"darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64"}
+          v1_platforms = {"linux-arm64", "linux-x64"}
           rows, seen = [], set()
           for binary in merged["binaries"]:
               platform, file_name, sha = binary["platform"], binary["file"], binary["sha256"]
@@ -857,7 +713,7 @@ jobs:
       # everything either installer reads is R2-backed).
       #
       # THE SECURITY MODEL, in one block for every future reader:
-      #   - SEPARATION: the build jobs (build-gnu/build-darwin) produce and
+      #   - SEPARATION: the build jobs (build-gnu/build-windows) produce and
       #     attest the artifacts and never reference the R2 secrets; this
       #     promote job is the only job that does. The R2 secrets are
       #     repo-level (neither environment holds any), so the environment
@@ -1024,8 +880,6 @@ jobs:
               --cache-control no-cache
             echo "stable channel advanced to ${RELEASE_VERSION} at ${INSTALL_BASE_URL}"
           fi
-      # [reserved] Apple notarization step goes here once certificates land:
-      # sign + notarize each darwin tarball's inner binary before attach.
       - name: Attest build provenance (SLSA)
         uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
         with:

@@ -117,16 +117,9 @@ fn python(script: &Path, args: &[&std::ffi::OsStr]) -> std::process::Output {
         .expect("run the release script")
 }
 
-/// The platforms a fixture release carries: the four v1 installer platforms, win32-x64 (known to
-/// the reader, v2-only), and a future musl platform the reader skips.
-const FIXTURE_PLATFORMS: &[&str] = &[
-    "darwin-arm64",
-    "darwin-x64",
-    "linux-arm64",
-    "linux-x64",
-    "win32-x64",
-    "linux-x64-musl",
-];
+/// The platforms a fixture release carries: the two Linux v1 installer platforms, win32-x64
+/// (known to the reader, v2-only), and a future musl platform the reader skips.
+const FIXTURE_PLATFORMS: &[&str] = &["linux-arm64", "linux-x64", "win32-x64", "linux-x64-musl"];
 
 /// Stage `release-out/` the way the promote job receives it: the merged
 /// manifest plus one real fixture archive per row.
@@ -285,18 +278,15 @@ fn the_producer_emits_a_stable_manifest_the_reader_accepts() {
         .collect();
     // The v1 list stays limited to the original installer platforms (TS
     // manifestV1Platforms parity): win32-x64 and the musl platform are v2-only.
-    assert_eq!(
-        v1,
-        ["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64"]
-    );
-    assert_eq!(json["binaries_v2"].as_array().expect("v2 list").len(), 6);
+    assert_eq!(v1, ["linux-arm64", "linux-x64"]);
+    assert_eq!(json["binaries_v2"].as_array().expect("v2 list").len(), 4);
 
     // The byte compatibility assertion: the real reader parses the
     // producer's bytes and keeps every row it can verify.
     let release = parse_channel_manifest(&bytes).expect("the reader accepts the manifest");
     assert_eq!(release.version, "1.2.3");
-    // The reader skips the unknown musl platform; the other five survive.
-    assert_eq!(release.artifacts.len(), 5);
+    // The reader skips the unknown musl platform; the other three survive.
+    assert_eq!(release.artifacts.len(), 3);
     assert_reader_artifacts_are_truthful(&release, &out);
 }
 
@@ -553,7 +543,7 @@ fn assembled_archives_carry_the_platform_alias_the_reader_demands() {
     assert_eq!(row["sha256"], sha256_hex(&archive_bytes));
 
     // The full chain: the promote emission over the assembled row (staged
-    // into a complete five-platform merged manifest — the completeness
+    // into a complete three-platform merged manifest — the completeness
     // gate refuses a manifest missing a known platform's row), then the
     // reader over the emitted manifest.
     let out = stage_merged_manifest(fixture.path(), "1.2.3", false);
@@ -588,8 +578,8 @@ fn assembled_archives_carry_the_platform_alias_the_reader_demands() {
     let release = parse_channel_manifest(&bytes).expect("the reader accepts the manifest");
     assert_eq!(release.version, "1.2.3");
     // The reader keeps every known platform's row; the assembled linux-x64
-    // row is one of the five.
-    assert_eq!(release.artifacts.len(), 5);
+    // row is one of the three.
+    assert_eq!(release.artifacts.len(), 3);
     let artifact: &ReleaseArtifact = release
         .artifacts
         .iter()

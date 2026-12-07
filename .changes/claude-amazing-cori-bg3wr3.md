@@ -32,3 +32,4 @@
 - A read-only or worktree event worker that a daemon restart reopens keeps its reach instead of coming back as a full-power subagent.
 - A `reach: 'web` event worker's prompt no longer includes your global `AGENTS.md`, skills list or harness memories: it sees only its brief and the event.
 - `rlm-spawn` with a task list now refuses a task named like an earlier task of the same list, in list order, before spawning anything, so which task runs is never decided by timing.
+- macOS builds are no longer published: releases ship for Linux (x64, arm64) and Windows (x64), the installer stops on a Mac, and an existing Mac install keeps its version.

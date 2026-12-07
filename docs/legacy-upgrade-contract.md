@@ -398,7 +398,9 @@ The same database keeps the stores that were files besides transcripts
 The old native distribution supports Darwin arm64/x64 and Linux arm64/x64,
 including `linux-arm64-musl`, `linux-x64-baseline`, `linux-x64-musl`, and
 `linux-x64-musl-baseline`. The Rust release matrix currently ships GNU Linux
-builds with a GLIBC 2.35 ceiling and no musl target. A GNU archive must never be
+builds with a GLIBC 2.35 ceiling and no musl target, plus Windows x64; it ships
+no Darwin build, so the channel manifest carries no row for an old Darwin
+installation. A GNU archive must never be
 renamed to a musl suffix: that would turn a controlled refusal into a broken
 installation. Supporting Alpine/musl requires real musl artifacts and runtime
 verification. Older glibc hosts likewise need a compatible build or a clear

@@ -564,13 +564,6 @@ jobs:
   #
   #   aarch64 Linux  - native on the arm runner the release builds it on; no
   #                    other job runs the kernel's tests on arm64 Linux.
-  #   aarch64 macOS  - native on the release's macos-15 (Apple silicon).
-  #   x86_64 macOS   - cross-built on macos-15 as the release builds it
-  #                    (`configure --cross`, the boot files made through a
-  #                    host build of boot/pb); the tests run under Rosetta 2,
-  #                    the runtime the release's x64 livecheck boots it on.
-  #                    The two macOS legs are the only place the kernel's
-  #                    tests run on macOS.
   #   x86_64 Windows - MSVC on the release's windows-2022 (build.bat), twice:
   #                    with the dynamic C runtime (`/MD`, what a dev build
   #                    and release.yml build-windows link), and with RUSTFLAGS
@@ -589,53 +582,32 @@ jobs:
   # NOT A REQUIRED CHECK: the job has its own name (branch protection
   # requires checks by name, and none names this one), it is not in
   # trust-audit's needs, and nothing else waits on it, so a red leg reports
-  # without blocking unrelated PRs or holding up the wave's required gates (a
-  # macOS leg's cold Chez build alone is several minutes, and the macOS pools
-  # rarely give this repository a runner). A release still builds and
-  # livechecks every target's binary (release.yml), so a macOS leg that never
-  # ran leaves the kernel's tests on macOS unrun, not the binary unbuilt.
+  # without blocking unrelated PRs or holding up the wave's required gates. A
+  # release still builds and livechecks every target's binary (release.yml).
   #
   # PR waves run it only when the changes job's selection includes pa-core
   # (a change to pa-chez selects pa-core as its reverse dependent; the full
   # selection is empty): a PR that cannot change either crate's tests skips
   # its runners. Push and merge-queue waves always run it.
-  #
-  # A push to main runs every leg but the macOS ones: a macOS leg the pools
-  # never give a runner is cancelled, and a cancelled job turns the whole `ci`
-  # run red, which holds back fork-release.yml's automatic release (it waits
-  # for a green `ci` on the push) although every gate passed. The macOS legs
-  # still run on each PR and merge-queue wave that selects pa-core, so a
-  # change reaches main only after them; the push re-runs the same tree.
   chez-targets:
     name: chez kernel (${{ matrix.target }}${{ matrix.crt-static && ', +crt-static' || '' }})
     needs: [trust, changes]
     if: needs.trust.result == 'success' && needs.trust.outputs.allowed == 'true' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && (needs.changes.outputs.crates == '' || contains(format(',{0},', needs.changes.outputs.crates), ',pa-core,'))
-    # Mapped here, not with `include`: an `include` entry that matches no combination (the macOS
-    # one on a push, whose matrix has no macOS leg) is added as a leg of its own, with no target.
-    runs-on: ${{ matrix.os == 'linux' && 'ubuntu-24.04-arm' || matrix.os == 'macos' && 'macos-15' || 'windows-2022' }}
+    runs-on: ${{ matrix.os == 'linux' && 'ubuntu-24.04-arm' || 'windows-2022' }}
     timeout-minutes: 90
     strategy:
       # Each target's result is its own signal.
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(github.event_name == 'push' && '["linux", "windows"]' || '["linux", "macos", "windows"]') }}
+        os: [linux, windows]
         target:
           - aarch64-unknown-linux-gnu
-          - aarch64-apple-darwin
-          - x86_64-apple-darwin
           - x86_64-pc-windows-msvc
         crt-static: [false, true]
         exclude:
-          - { os: linux, target: aarch64-apple-darwin }
-          - { os: linux, target: x86_64-apple-darwin }
           - { os: linux, target: x86_64-pc-windows-msvc }
           - { os: linux, crt-static: true }
-          - { os: macos, target: aarch64-unknown-linux-gnu }
-          - { os: macos, target: x86_64-pc-windows-msvc }
-          - { os: macos, crt-static: true }
           - { os: windows, target: aarch64-unknown-linux-gnu }
-          - { os: windows, target: aarch64-apple-darwin }
-          - { os: windows, target: x86_64-apple-darwin }
     defaults:
       run:
         shell: bash
@@ -669,9 +641,6 @@ jobs:
         with:
           target: ${{ matrix.target }}
           baseline: ${{ matrix.crt-static && 'crt-static' || '' }}
-      - name: Ensure Rosetta 2 (the x86_64 tests run under it)
-        if: matrix.target == 'x86_64-apple-darwin'
-        run: /usr/bin/arch -x86_64 /usr/bin/true || sudo softwareupdate --install-rosetta --agree-to-license
       - name: Test pa-chez
         run: cargo test --locked --target ${{ matrix.target }} -p pa-chez
       - name: Test the kernel (pa-core kernel::scheme)

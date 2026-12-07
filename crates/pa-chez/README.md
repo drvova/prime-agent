@@ -86,8 +86,8 @@ Targets and their build routes:
 | --- | --- | --- | --- | --- | --- |
 | `x86_64-unknown-linux-gnu` | `ta6le` | `configure` + `make` | verified | the test shards on ubuntu-24.04 (pa-chez's and pa-core's tests), and `chez-release-linux` in the release's Ubuntu 22.04 container | yes |
 | `aarch64-unknown-linux-gnu` | `tarm64le` | `configure` + `make` (native), `--cross CC= AR= RANLIB=` from the `cc` crate (cross) | verified (native) | `chez-targets` on ubuntu-24.04-arm, native; `chez-release-linux` in the release's Ubuntu 22.04 container | yes |
-| `aarch64-apple-darwin` | `tarm64osx` | `configure` + `make` (native), `--cross CFLAGS+=-arch arm64` (cross) | unverified | `chez-targets` on macos-15, native | yes |
-| `x86_64-apple-darwin` | `ta6osx` | `configure` + `make` (native), `--cross CFLAGS+=-arch x86_64` (cross) | unverified | `chez-targets` on macos-15 (arm64): cross-built, tests run under Rosetta 2 | yes |
+| `aarch64-apple-darwin` | `tarm64osx` | `configure` + `make` (native), `--cross CFLAGS+=-arch arm64` (cross) | unverified | not built: no CI job | no (macOS builds are not published) |
+| `x86_64-apple-darwin` | `ta6osx` | `configure` + `make` (native), `--cross CFLAGS+=-arch x86_64` (cross) | unverified | not built: no CI job | no (macOS builds are not published) |
 | `x86_64-pc-windows-gnu` | `ta6nt` | `configure --cross --toolprefix=x86_64-w64-mingw32-` + `make` | unverified | not built: `windows-cross` type-checks with `PA_CHEZ_CHECK_ONLY=1` | no (not a release target) |
 | `x86_64-pc-windows-msvc` | `ta6nt` | `build.bat ta6nt /exe /MD /only /as-is` (`/MT` under `+crt-static`) | verified | `chez-targets` on windows-2022, twice: `/MD` (the release's build), which links `prime-agent` and starts it with its VC runtime DLLs beside it in a container that has no VC runtime, and `+crt-static` `/MT` (fork-release.yml's build), which also links `prime-agent` | yes |
 
@@ -103,11 +103,8 @@ Linux in every wave. Verified means those jobs' legs for the target have passed 
 
 pa-core depends on this crate on every target, so every `prime-agent` binary links Chez and its
 kernel runs on it. The release builds each target with the restored Chez build cache
-(`.github/actions/restore-chez-build`), macOS on an arm64 runner, x86_64 as a `--cross` build,
-which makes its boot files through a host build of `boot/pb`. Both macOS routes are unverified:
-the `chez-targets` macOS legs, which rarely get a runner, are the only place the kernel's tests
-run on macOS, and their result is what a macOS release's kernel rests on. windows-gnu is only
-type-checked; a windows-gnu binary needs a Chez cross-build no job makes.
+(`.github/actions/restore-chez-build`). No job builds or tests the macOS routes, and no macOS
+binary is released, so both stay unverified. windows-gnu is only type-checked; a windows-gnu binary needs a Chez cross-build no job makes.
 
 On macOS the kernel is compiled for the binary's minimum release (`MACOSX_DEPLOYMENT_TARGET`, or
 rustc's default for the target), and on MSVC the shim is compiled with `SCHEME_STATIC`, as the

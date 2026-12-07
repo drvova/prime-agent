@@ -49,7 +49,7 @@ irm https://github.com/drvova/prime-agent/releases/latest/download/install.ps1 |
 
 The command is `prime`. For example, run `prime`, `prime --version` or `prime update`.
 
-It installs side by side with the official `prime-agent` and never touches it. It keeps its own sessions, settings and logins in `~/.prime/agent-fork`, so `prime --continue` and `/resume` show only its own chats, never the ones the official build or the TypeScript Prime Agent keep in `~/.prime/agent`. Its first run copies your configuration (settings, logins, MCP servers, custom models, keybindings, skills) from `~/.prime/agent` once. Its daemon then copies your chats in the background the first time it starts, and `/resume` lists them when it's done. That copy never moves or links anything, and never overwrites a file the fork already has. `prime import-sessions` runs the import again, and `--skip` turns it off. Releases are published for Linux x64/arm64 and Windows x64. macOS builds aren't published, because the release workflow no longer builds them. See [FORK.md](FORK.md) for `prime-switch` and the details.
+It installs side by side with the official `prime-agent` and never touches it. It keeps its own sessions, settings and logins in `~/.prime/agent-fork`, so `prime --continue` and `/resume` show only its own chats, never the ones the official build or the TypeScript Prime Agent keep in `~/.prime/agent`. Its first run copies your configuration (settings, logins, MCP servers, custom models, keybindings, skills) from `~/.prime/agent` once. Its daemon then copies your chats in the background the first time it starts, and `/resume` lists them when it's done. That copy never moves or links anything, and never overwrites a file the fork already has. `prime import-sessions` runs the import again, and `--skip` turns it off. Releases are published for Linux x64/arm64 and Windows x64. macOS builds aren't published. See [FORK.md](FORK.md) for `prime-switch` and the details.
 
 Prime Intellect's own CLI is also called `prime`. The installer never replaces it. If it's already in `~/.local/bin`, the installer puts the fork's `prime` in `~/.local/share/prime-agent-fork/bin` and tells you which `prime` comes first on PATH.
 
@@ -89,6 +89,8 @@ irm https://app.primeintellect.ai/prime-agent/install.ps1 | iex
 ```
 
 The Windows installer downloads the latest stable Windows x64 build and verifies its checksum before installation.
+
+Builds are published for Linux (x64 and arm64) and Windows (x64). macOS builds are no longer published: the installer stops on a Mac, and an existing Mac install keeps its version (`prime-agent update` reports that no build is published for its platform).
 
 ## Why Prime Agent
 

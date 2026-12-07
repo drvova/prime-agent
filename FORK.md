@@ -17,7 +17,7 @@ it. The two builds have different commands, so you can't mix them up:
 ## Install
 
 Install the fork build (Linux x64/arm64, Git Bash on Windows). macOS builds are
-not published, because the release workflow no longer builds them:
+not published:
 
 ```sh
 curl -fsSL https://github.com/drvova/prime-agent/releases/latest/download/install.sh | sh
@@ -250,7 +250,7 @@ official `release.yml` never matches these tags (see
    the publish job creates the tag there. Either way, the next automatic
    release counts on from the highest tag.
 3. `.github/workflows/fork-release.yml` builds linux x64/arm64 and Windows
-   x64 (no macOS: GitHub never assigned this repository a macOS runner). It packages them with the official release
+   x64, the targets `release.yml` builds. It packages them with the official release
    scripts, merges them with `release.yml`'s own promote steps, and publishes
    the GitHub Release (marked latest). Its notes list the merged PRs since
    the previous fork release. The release carries the tarballs,
