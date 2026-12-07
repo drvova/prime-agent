@@ -26,7 +26,7 @@ const STARTUP_WAIT: Duration = Duration::from_secs(20);
 pub(crate) const BROWSER_PATH_VAR: &str = "CHROME_PATH";
 
 /// What the error for a missing browser says to do.
-pub(crate) const NO_BROWSER: &str = "web-crawl render: #t needs Chrome or Chromium and none was found on PATH or in its usual install places; install one (Debian/Ubuntu: `sudo apt install chromium`, macOS: `brew install --cask chromium`, Windows: `winget install Google.Chrome`) or set CHROME_PATH to its executable";
+pub(crate) const NO_BROWSER: &str = "web-crawl render: #t needs Chrome or Chromium and none was found on PATH or in its usual install places; install one (Debian/Ubuntu: `sudo apt install chromium`, Windows: `winget install Google.Chrome`) or set CHROME_PATH to its executable";
 
 /// Program names a Chromium-family browser goes by on `PATH`.
 const NAMES: [&str; 7] = [
@@ -65,15 +65,6 @@ pub(crate) fn find() -> Option<PathBuf> {
 
 /// Where the platform's installers put a Chromium-family browser.
 fn install_places() -> Vec<PathBuf> {
-    #[cfg(target_os = "macos")]
-    return [
-        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-        "/Applications/Chromium.app/Contents/MacOS/Chromium",
-        "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
-    ]
-    .into_iter()
-    .map(PathBuf::from)
-    .collect();
     #[cfg(windows)]
     return ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"]
         .into_iter()
@@ -87,7 +78,7 @@ fn install_places() -> Vec<PathBuf> {
             ]
         })
         .collect();
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(unix)]
     return [
         "/usr/bin/chromium",
         "/usr/bin/chromium-browser",

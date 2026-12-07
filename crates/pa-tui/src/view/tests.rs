@@ -566,14 +566,7 @@ fn hint_rows_carry_the_platform_alt_label() {
         joined.contains("browse"),
         "the queue browse header renders: {joined}"
     );
-    if std::env::consts::OS == "macos" {
-        assert!(
-            joined.contains("Option+\u{2191}"),
-            "macOS hint row: {joined}"
-        );
-    } else {
-        assert!(joined.contains("Alt+\u{2191}"), "hint row: {joined}");
-    }
+    assert!(joined.contains("Alt+\u{2191}"), "hint row: {joined}");
 }
 
 #[test]

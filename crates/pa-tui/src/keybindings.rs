@@ -680,41 +680,9 @@ impl Default for KeybindingsManager {
     }
 }
 
-/// The platform flavor used to label modifier keys in hints (TS `formatKeyPart`'s `platform`
-/// parameter): macOS labels `alt` as `Option` and never relabels control as Cmd.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum LabelPlatform {
-    /// `process.platform === "darwin"`: `alt` renders as `Option`.
-    Macos,
-    /// Every other platform: `alt` renders as `Alt`.
-    Other,
-}
-
-impl LabelPlatform {
-    /// The platform the binary is running on.
-    fn host() -> Self {
-        if std::env::consts::OS == "macos" {
-            Self::Macos
-        } else {
-            Self::Other
-        }
-    }
-
-    fn is_macos(self) -> bool {
-        matches!(self, Self::Macos)
-    }
-}
-
-/// Format a key id for display in hints ("ctrl+o" -> "Ctrl+O", arrows to glyphs;
-/// `alt` renders as `Option` on macOS, `Alt` elsewhere).
+/// Format a key id for display in hints ("ctrl+o" -> "Ctrl+O", arrows to glyphs).
 #[must_use]
 pub fn format_key_text(key: &str) -> String {
-    format_key_text_on(key, LabelPlatform::host())
-}
-
-/// The platform-explicit form of [`format_key_text`] (TS `formatKeyText(key,
-/// platform)`), so the label choice is testable on every host.
-fn format_key_text_on(key: &str, platform: LabelPlatform) -> String {
     key.split('/')
         .map(|binding| {
             binding
@@ -727,12 +695,6 @@ fn format_key_text_on(key: &str, platform: LabelPlatform) -> String {
                     "right" => "\u{2192}".to_string(),
                     "pageUp" => "PageUp".to_string(),
                     "pageDown" => "PageDown".to_string(),
-                    // macOS labels the modifier after the keyboard row
-                    // (Option), like TS formatKeyPart's darwin branch.
-                    "alt" if platform.is_macos() => "Option".to_string(),
-                    // The macOS Cmd key — a prompt-editor-keybinds label
-                    // addition (TS never renders a super binding).
-                    "super" if platform.is_macos() => "Cmd".to_string(),
                     other => {
                         let mut c = other.chars();
                         match c.next() {

@@ -37,8 +37,6 @@ impl Elevation {
 pub enum ElevationRoute {
     /// Windows: an elevated program the user consents to through UAC.
     Uac,
-    /// macOS: `sudo`, or the system's password dialog through `osascript`.
-    MacosSudo,
     /// Linux and other Unix: `sudo`, or polkit's `pkexec` dialog.
     UnixSudo,
 }
@@ -48,10 +46,7 @@ impl ElevationRoute {
     #[cfg(windows)]
     pub const CURRENT: Self = ElevationRoute::Uac;
     /// This build's platform.
-    #[cfg(target_os = "macos")]
-    pub const CURRENT: Self = ElevationRoute::MacosSudo;
-    /// This build's platform.
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(unix)]
     pub const CURRENT: Self = ElevationRoute::UnixSudo;
 
     /// The account an elevated process acts as, as the user knows it.
@@ -59,7 +54,7 @@ impl ElevationRoute {
     pub fn elevated_account(self) -> &'static str {
         match self {
             ElevationRoute::Uac => "Administrator",
-            ElevationRoute::MacosSudo | ElevationRoute::UnixSudo => "root",
+            ElevationRoute::UnixSudo => "root",
         }
     }
 }

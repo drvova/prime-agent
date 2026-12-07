@@ -47,7 +47,7 @@ fn settled(result: ExecuteResult) -> (ExecuteStatus, Option<String>) {
 }
 
 /// The process `pid` names is gone within the wait.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "linux")]
 async fn exited(pid: &str) -> bool {
     use std::time::Duration;
     let pid = pid.trim().parse().unwrap();
@@ -95,7 +95,7 @@ async fn a_command_runs_in_the_session_cwd_and_a_failing_one_is_a_result() {
     );
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "linux")]
 /// A sleeping command ends with its own timeout, or with its cell's, well
 /// before it would on its own, and nothing it started survives. What it
 /// starts is the program `/bin/sleep`: a bare `sleep` is the built-in
@@ -156,7 +156,7 @@ async fn a_timeout_kills_the_command_and_everything_it_started() {
     );
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread")]
 async fn an_abort_kills_a_running_command_and_the_kernel_stays_usable() {
     use std::time::{Duration, Instant};

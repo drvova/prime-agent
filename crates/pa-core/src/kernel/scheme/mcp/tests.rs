@@ -107,7 +107,7 @@ async fn values(kernel: &dyn KernelExecutor, expressions: &[&str]) -> Vec<Result
 }
 
 /// The process `pid` names is gone within the wait.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "linux")]
 async fn exited(pid: &Value) -> bool {
     let pid = pid.as_str().unwrap().parse().unwrap();
     tokio::time::timeout(
@@ -735,7 +735,7 @@ async fn a_call_the_server_never_answers_times_out_and_the_server_stays_usable()
     );
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_cell_stopped_mid_call_returns_at_once_and_kill_reaps_the_server() {
     let fixture = StdioFixture::new();
@@ -797,7 +797,7 @@ async fn a_server_that_dies_while_starting_reports_its_redacted_stderr() {
     );
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_server_that_never_finishes_starting_is_killed_at_its_startup_timeout() {
     let fixture = StdioFixture::new();
@@ -824,7 +824,7 @@ async fn a_server_that_never_finishes_starting_is_killed_at_its_startup_timeout(
     );
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_login_reports_the_hosts_outcome_and_a_reload_reopens_the_server() {
     let fixture = StdioFixture::new();
@@ -1046,7 +1046,7 @@ async fn server_pid(kernel: &dyn KernelExecutor) -> Value {
         .unwrap()
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "linux")]
 /// Two sessions that resolve a stdio server alike share one server process: the second joins
 /// it (counted for adoption telemetry), killing the first's kernel leaves it serving the
 /// second, and killing the last reaps it.

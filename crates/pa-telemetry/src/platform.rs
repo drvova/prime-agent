@@ -21,7 +21,6 @@ pub const SCHEMA_REVISION: u64 = 3;
 /// The `cpu_baseline` values.
 const CPU_AVX2: &str = "avx2";
 const CPU_NO_AVX2: &str = "no_avx2";
-const CPU_AVX2_ASSUMED: &str = "avx2_assumed";
 const CPU_NOT_APPLICABLE: &str = "not_applicable";
 
 /// The platform-fidelity set (memoised: probes run at most once per process).
@@ -66,7 +65,6 @@ pub fn base_properties(execution_mode: &str) -> Properties {
 /// Rust and TS populations land in the same `os_family` buckets.
 fn os_family() -> &'static str {
     match std::env::consts::OS {
-        "macos" => "darwin",
         "windows" => "win32",
         other => other,
     }
@@ -129,7 +127,8 @@ fn detect_fidelity() -> PlatformFidelity {
         libc_version: detect_libc_version(),
         cpu_baseline: detect_cpu_baseline(),
         os_release: sanitize_version(&detect_os_release()),
-        os_product_version: sanitize_version(&detect_os_product_version()),
+        // The schema keeps the property; only a macOS build had a value.
+        os_product_version: UNKNOWN.into(),
     }
 }
 
@@ -202,10 +201,6 @@ fn detect_cpu_baseline() -> &'static str {
                 Some(_) => CPU_NO_AVX2,
                 None => UNKNOWN,
             }
-        } else if cfg!(target_os = "macos") {
-            // TS parity: every Intel Mac that runs a supported macOS has
-            // AVX2; the distinct value keeps the inference visible.
-            CPU_AVX2_ASSUMED
         } else {
             UNKNOWN
         }
@@ -214,7 +209,7 @@ fn detect_cpu_baseline() -> &'static str {
     }
 }
 
-/// The kernel release (TS `os.release()`: `uname -r` on Linux and macOS);
+/// The kernel release (TS `os.release()`: `uname -r` on Linux);
 /// `unknown` on Windows, where this build has no probe.
 fn detect_os_release() -> String {
     #[cfg(unix)]
@@ -226,28 +221,6 @@ fn detect_os_release() -> String {
     }
     #[cfg(not(unix))]
     {
-        UNKNOWN.into()
-    }
-}
-
-/// macOS product version from SystemVersion.plist; `unknown` elsewhere.
-fn detect_os_product_version() -> String {
-    if cfg!(target_os = "macos") {
-        let Some(plist) =
-            read_text_prefix("/System/Library/CoreServices/SystemVersion.plist", 4_096)
-        else {
-            return UNKNOWN.into();
-        };
-        plist
-            .split("<key>ProductVersion</key>")
-            .nth(1)
-            .and_then(|rest| {
-                let start = rest.find("<string>")? + "<string>".len();
-                let end = rest[start..].find("</string>")? + start;
-                Some(rest[start..end].to_string())
-            })
-            .unwrap_or_else(|| UNKNOWN.into())
-    } else {
         UNKNOWN.into()
     }
 }
@@ -340,8 +313,7 @@ mod tests {
     #[test]
     fn platform_names_use_the_ts_vocabulary() {
         let os = os_family();
-        assert!(["linux", "darwin", "win32", "freebsd", "android"].contains(&os) || !os.is_empty());
-        assert_ne!(os, "macos");
+        assert!(["linux", "win32", "freebsd", "android"].contains(&os) || !os.is_empty());
         assert_ne!(os, "windows");
         let arch = architecture();
         assert_ne!(arch, "x86_64");

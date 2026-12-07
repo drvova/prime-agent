@@ -1,6 +1,6 @@
 // Like custom_ca_native_roots.rs: the SSL_CERT_FILE loader is only a native
-// loader on non-Apple Unix, so the fixture never touches a real keystore.
-#![cfg(all(target_family = "unix", not(target_vendor = "apple")))]
+// loader on Unix, so the fixture never touches a real keystore.
+#![cfg(target_family = "unix")]
 
 mod common;
 

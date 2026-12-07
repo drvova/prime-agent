@@ -50,9 +50,6 @@ struct Plan {
     /// The arguments of upstream's build entry point: `configure`'s (Unix), or `build.bat`'s
     /// after the machine type (MSVC).
     args: Vec<String>,
-    /// Environment the build runs with beyond the build script's own (the macOS deployment
-    /// target).
-    env: Vec<(&'static str, String)>,
 }
 
 fn main() {
@@ -66,7 +63,6 @@ fn main() {
     println!("cargo:rerun-if-changed={}", vendor.display());
     println!("cargo:rerun-if-env-changed=PA_CHEZ_CACHE_DIR");
     println!("cargo:rerun-if-env-changed=PA_CHEZ_CHECK_ONLY");
-    println!("cargo:rerun-if-env-changed=MACOSX_DEPLOYMENT_TARGET");
 
     if env::var("PA_CHEZ_CHECK_ONLY").as_deref() == Ok("1") {
         stage_check_only(&stage);
@@ -125,8 +121,6 @@ fn plan_for(target: &str, host: &str) -> Plan {
     let (machine, toolchain) = match target {
         "x86_64-unknown-linux-gnu" => ("ta6le", Toolchain::Unix),
         "aarch64-unknown-linux-gnu" => ("tarm64le", Toolchain::Unix),
-        "x86_64-apple-darwin" => ("ta6osx", Toolchain::Unix),
-        "aarch64-apple-darwin" => ("tarm64osx", Toolchain::Unix),
         "x86_64-pc-windows-gnu" => ("ta6nt", Toolchain::Unix),
         "x86_64-pc-windows-msvc" => ("ta6nt", Toolchain::Msvc),
         "aarch64-pc-windows-msvc" => ("tarm64nt", Toolchain::Msvc),
@@ -135,30 +129,6 @@ fn plan_for(target: &str, host: &str) -> Plan {
              build.rs (or set PA_CHEZ_CHECK_ONLY=1 for a type-check-only lane)"
         ),
     };
-    let mut env = Vec::new();
-    if target.ends_with("-apple-darwin") {
-        // Compile the kernel for the macOS release the Rust binary declares, not the SDK's own:
-        // a newer one makes the linker warn and lets the kernel call APIs that release lacks.
-        // Unset, the release is rustc's default for the target (`MACOSX_DEPLOYMENT_TARGET=11.0`
-        // from `rustc --print deployment-target`).
-        let deployment = env::var("MACOSX_DEPLOYMENT_TARGET").unwrap_or_else(|_| {
-            let output = Command::new(env_var("RUSTC"))
-                .args(["--print", "deployment-target", "--target", target])
-                .output()
-                .expect("run rustc --print deployment-target");
-            assert!(
-                output.status.success(),
-                "rustc --print deployment-target failed"
-            );
-            let printed = String::from_utf8_lossy(&output.stdout);
-            printed
-                .trim()
-                .strip_prefix("MACOSX_DEPLOYMENT_TARGET=")
-                .unwrap_or_else(|| panic!("unexpected deployment target {printed:?}"))
-                .to_owned()
-        });
-        env.push(("MACOSX_DEPLOYMENT_TARGET", deployment));
-    }
     if let Toolchain::Msvc = toolchain {
         // `/exe` builds the kernel as a static library (`boot/<m>/csv<ver>.lib`, compiled with
         // `SCHEME_STATIC`), `/only` builds just that, the executable and the boot files, and
@@ -178,7 +148,6 @@ fn plan_for(target: &str, host: &str) -> Plan {
             machine,
             toolchain,
             args,
-            env,
         };
     }
     let mut args = vec![
@@ -197,12 +166,6 @@ fn plan_for(target: &str, host: &str) -> Plan {
     match target {
         "x86_64-pc-windows-gnu" => {
             args.push("--toolprefix=x86_64-w64-mingw32-".to_owned());
-        }
-        "x86_64-apple-darwin" if target != host => {
-            args.push("CFLAGS+=-arch x86_64".to_owned());
-        }
-        "aarch64-apple-darwin" if target != host => {
-            args.push("CFLAGS+=-arch arm64".to_owned());
         }
         // Rust links position-independent executables on Linux; the kernel must be PIC
         // whatever the C compiler's default is.
@@ -226,29 +189,17 @@ fn plan_for(target: &str, host: &str) -> Plan {
         machine,
         toolchain,
         args,
-        env,
     }
 }
 
 /// The cache entry name: version, target, and a digest of the vendored tree's manifest and the
-/// build's arguments and environment, so an entry never outlives the sources or flags it was
-/// built from.
+/// build's arguments, so an entry never outlives the sources or flags it was built from.
 fn cache_key(vendor: &Path, target: &str, plan: &Plan) -> String {
     let manifest =
         fs::read(vendor.join("MANIFEST.sha256")).expect("read vendor/chez-scheme/MANIFEST.sha256");
     // FNV-1a: a cache key, not an integrity check (the manifest test checks integrity).
     let mut digest: u64 = 0xcbf2_9ce4_8422_2325;
-    let flags = plan
-        .args
-        .iter()
-        .cloned()
-        .chain(
-            plan.env
-                .iter()
-                .map(|(name, value)| format!("{name}={value}")),
-        )
-        .collect::<Vec<_>>()
-        .join(" ");
+    let flags = plan.args.join(" ");
     for byte in manifest.iter().chain(flags.as_bytes()) {
         digest ^= u64::from(*byte);
         digest = digest.wrapping_mul(0x0100_0000_01b3);
@@ -270,7 +221,6 @@ fn build_chez(vendor: &Path, out_dir: &Path, plan: &Plan) -> PathBuf {
             run(Command::new("sh")
                 .arg("./configure")
                 .args(&plan.args)
-                .envs(plan.env.iter().cloned())
                 .current_dir(&src));
             // The build never sees cargo's jobserver: Zuo's client for one loses its implicit
             // token (once a job is handed the token of one that finished while a request is
@@ -286,7 +236,6 @@ fn build_chez(vendor: &Path, out_dir: &Path, plan: &Plan) -> PathBuf {
                     .env_remove("MAKEFLAGS")
                     .env_remove("MFLAGS")
                     .env("ZUO_JOBS", jobs)
-                    .envs(plan.env.iter().cloned())
                     .current_dir(&src),
             );
             (

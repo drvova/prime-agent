@@ -126,13 +126,11 @@ pub fn withhold_standard_handles_from_children() {
 }
 
 /// Raise the soft open-file limit to the hard limit and return the
-/// resulting soft limit (Node raises it the same way at startup). macOS
-/// refuses a soft limit above `kern.maxfilesperproc`, so the target is
-/// capped there.
+/// resulting soft limit (Node raises it the same way at startup).
 ///
 /// # Errors
 ///
-/// The OS error of a failed `getrlimit`, `sysctlbyname` or `setrlimit`.
+/// The OS error of a failed `getrlimit` or `setrlimit`.
 #[cfg(unix)]
 pub fn raise_open_file_limit() -> std::io::Result<Option<u64>> {
     let mut limit = libc::rlimit {
@@ -142,26 +140,7 @@ pub fn raise_open_file_limit() -> std::io::Result<Option<u64>> {
     if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit) } != 0 {
         return Err(std::io::Error::last_os_error());
     }
-    #[cfg(not(target_os = "macos"))]
     let target = limit.rlim_max;
-    #[cfg(target_os = "macos")]
-    let target = {
-        let mut per_process: libc::c_int = 0;
-        let mut size = std::mem::size_of::<libc::c_int>();
-        let read = unsafe {
-            libc::sysctlbyname(
-                c"kern.maxfilesperproc".as_ptr(),
-                (&raw mut per_process).cast(),
-                &raw mut size,
-                std::ptr::null_mut(),
-                0,
-            )
-        };
-        if read != 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        limit.rlim_max.min(per_process.unsigned_abs().into())
-    };
     if limit.rlim_cur < target {
         limit.rlim_cur = target;
         if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raw const limit) } != 0 {
@@ -425,8 +404,7 @@ pub fn wait_child(pid: u32) -> std::io::Result<ChildExit> {
 ))]
 pub fn open_pidfd(pid: u32) -> std::io::Result<i32> {
     // `SYS_pidfd_open`/`SYS_pidfd_send_signal` share their numbers across
-    // x86_64 and aarch64; pidfd is Linux-only (macOS libc has no
-    // `SYS_pidfd_*` constants to compile against).
+    // x86_64 and aarch64; pidfd is Linux-only.
     let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
     if fd < 0 {
         Err(std::io::Error::last_os_error())
@@ -513,8 +491,7 @@ pub fn close_pidfd(fd: i32) {
 }
 
 /// Resolve once the process behind `pid` has exited, parked on the kernel's
-/// exit notification (Linux pidfd readability, macOS kqueue
-/// `EVFILT_PROC`/`NOTE_EXIT`), with no timer. A pid that names no process
+/// exit notification (Linux pidfd readability), with no timer. A pid that names no process
 /// (already exited and reaped) resolves at once. The kernel handle pins
 /// the process instance, so a pid recycled after registration is never
 /// mistaken for it.
@@ -560,109 +537,13 @@ pub async fn wait_for_exit(pid: u32) -> std::io::Result<()> {
     }
 }
 
-/// macOS: kqueue `EVFILT_PROC`/`NOTE_EXIT` on a pollable kqueue.
-///
-/// # Errors
-///
-/// The OS error when the watch cannot register; the caller owns its
-/// fallback.
-#[cfg(target_os = "macos")]
-pub async fn wait_for_exit(pid: u32) -> std::io::Result<()> {
-    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-    use tokio::io::{unix::AsyncFd, Interest};
-
-    // SAFETY: `kqueue()` takes no arguments.
-    let kq = unsafe { libc::kqueue() };
-    if kq < 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    // SAFETY: a fresh descriptor this call owns (and closes on drop, on
-    // every path).
-    let kq = unsafe { OwnedFd::from_raw_fd(kq) };
-    // The block drops the `kevent` value (its `udata` raw pointer is
-    // `!Send`) before the first `.await`.
-    {
-        let change = libc::kevent {
-            ident: pid as libc::uintptr_t,
-            filter: libc::EVFILT_PROC,
-            flags: libc::EV_ADD,
-            fflags: libc::NOTE_EXIT,
-            data: 0,
-            udata: std::ptr::null_mut(),
-        };
-        // SAFETY: registers one change and reads no events; `change`
-        // outlives the call. With no event space, an attach failure comes
-        // back as -1/errno (kevent(2)), not an `EV_ERROR` event.
-        if unsafe {
-            libc::kevent(
-                kq.as_raw_fd(),
-                &raw const change,
-                1,
-                std::ptr::null_mut(),
-                0,
-                std::ptr::null(),
-            )
-        } < 0
-        {
-            // `ESRCH` means the pid names no attachable process (reaped,
-            // or already past its exit ref-drain - XNU runs the drain
-            // before the exit knote fires): the exit already happened.
-            // Every other errno (EMFILE, ENOMEM, ...) is a watch that
-            // could not register; the caller falls back.
-            let error = std::io::Error::last_os_error();
-            return match error.raw_os_error() {
-                Some(libc::ESRCH) => Ok(()),
-                _ => Err(error),
-            };
-        }
-    }
-    // SAFETY: the `AsyncFd` owns `kq`, so it stays open and unchanged until drop.
-    let kq = unsafe { AsyncFd::register_with_interest(kq, Interest::READABLE) }?;
-    // Only the exit knote is registered, so a drained event is the exit.
-    loop {
-        let mut ready = kq.readable().await?;
-        if let Ok(result) = ready.try_io(|kq| {
-            let zero = libc::timespec {
-                tv_sec: 0,
-                tv_nsec: 0,
-            };
-            let mut event = libc::kevent {
-                ident: 0,
-                filter: 0,
-                flags: 0,
-                fflags: 0,
-                data: 0,
-                udata: std::ptr::null_mut(),
-            };
-            // SAFETY: drains one event with a zero timeout; `event` and
-            // `zero` outlive the call.
-            match unsafe {
-                libc::kevent(
-                    kq.as_raw_fd(),
-                    std::ptr::null(),
-                    0,
-                    &raw mut event,
-                    1,
-                    &raw const zero,
-                )
-            } {
-                1 => Ok(()),
-                0 => Err(std::io::ErrorKind::WouldBlock.into()),
-                _ => Err(std::io::Error::last_os_error()),
-            }
-        }) {
-            return result;
-        }
-    }
-}
-
 /// No kernel exit watch on this platform: the caller takes its own
 /// liveness-poll fallback.
 ///
 /// # Errors
 ///
 /// Always `Unsupported`.
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(not(target_os = "linux"))]
 #[expect(
     clippy::unused_async,
     reason = "one awaitable signature across the kernel-watch arms; this arm has nothing to await"
@@ -786,9 +667,9 @@ mod windows_tests {
 
 /// The kernel-watch arms' shared exit contract: a pid that names no live
 /// process resolves at once, so a worker that died before its watch
-/// registered still reports an exit. Both kernel-watch platforms only
+/// registered still reports an exit. The kernel-watch platform only
 /// (the other targets take the caller's fallback by design).
-#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+#[cfg(all(test, target_os = "linux"))]
 mod exit_wait_tests {
     use super::*;
 

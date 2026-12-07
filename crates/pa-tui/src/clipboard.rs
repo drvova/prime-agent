@@ -386,7 +386,6 @@ fn copy_with_env(text: &str, sink: &mut OscSink, env: &Env) -> Result<CopyOutcom
         None
     } else {
         match std::env::consts::OS {
-            "macos" => pipe_to("pbcopy", &[], text).then_some("pbcopy"),
             "windows" => pipe_to("clip", &[], text).then_some("clip"),
             _ => copy_on_linux(text, env),
         }

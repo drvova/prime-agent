@@ -144,18 +144,15 @@ impl HostAccess {
         use pa_types::platform::{Elevation, ElevationRoute};
         let system = match self.route {
             ElevationRoute::Uac => "Windows",
-            ElevationRoute::MacosSudo => "macOS",
             ElevationRoute::UnixSudo => "Linux",
         };
         let rights = match (self.elevation, self.route) {
             (Elevation::Elevated, ElevationRoute::Uac) => HOST_ELEVATED_ADMINISTRATOR.to_string(),
-            (Elevation::Elevated, ElevationRoute::MacosSudo | ElevationRoute::UnixSudo) => {
-                HOST_ELEVATED_ROOT.to_string()
-            }
+            (Elevation::Elevated, ElevationRoute::UnixSudo) => HOST_ELEVATED_ROOT.to_string(),
             (Elevation::Standard, ElevationRoute::Uac) => {
                 format!("{HOST_STANDARD_UAC} {HOST_FALLBACK} {HOST_DETAILS}")
             }
-            (Elevation::Standard, ElevationRoute::MacosSudo | ElevationRoute::UnixSudo) => {
+            (Elevation::Standard, ElevationRoute::UnixSudo) => {
                 format!("{HOST_STANDARD_SUDO} {HOST_FALLBACK} {HOST_DETAILS}")
             }
         };

@@ -1,6 +1,6 @@
 //! The destructive-git guard through a session's kernel, on real
 //! repositories in temporary directories.
-#![cfg(any(target_os = "linux", target_os = "macos"))]
+#![cfg(target_os = "linux")]
 
 use std::path::Path;
 

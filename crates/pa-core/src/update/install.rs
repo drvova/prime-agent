@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 use anyhow::{anyhow, Context, Result};
 
 /// The release platforms the update flow knows; the manifest ignores
-/// unknown entries, so future platforms pass through unvalidated.
+/// unknown entries, so future platforms pass through unvalidated. The
+/// `darwin-*` names stay: earlier releases' manifests and install
+/// directories carry them.
 pub const KNOWN_PLATFORMS: &[&str] = &[
     "darwin-arm64",
     "darwin-x64",
@@ -20,14 +22,6 @@ pub const KNOWN_PLATFORMS: &[&str] = &[
 /// cannot be distinguished at runtime; the plain alias matches the download).
 #[must_use]
 pub fn current_platform_alias() -> &'static str {
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    {
-        "darwin-arm64"
-    }
-    #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
-    {
-        "darwin-x64"
-    }
     #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
     {
         "linux-arm64"

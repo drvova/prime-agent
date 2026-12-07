@@ -446,7 +446,7 @@ themselves (`pa-shell`).
 
 Elevated commands (`kernel::scheme::native::bash_elevated`): `(bash command elevated: #t)`
 runs one command with administrator or root rights once the user consents through the system's own
-prompt, as a job like any other (captured output, waits, kills), never queued. Linux and macOS: no
+prompt, as a job like any other (captured output, waits, kills), never queued. Linux: no
 lasting root process; each command goes through `sudo -A` with a graphical askpass program, `pkexec`,
 or `sudo -n`, and root's side holds a lifeline pipe that ends the command when it closes. Windows:
 the session's first elevated command starts `prime-agent --elevation-helper` through UAC
@@ -688,7 +688,7 @@ pa-types, pa-ai, pa-models, pa-agent, pa-shell, pa-telemetry, pa-log, pa-sources
 
 The Unix platform process API exposes `current_user_id()` for the daemon
 endpoint namespace to match the TypeScript `process.getuid()` contract on
-macOS as well as Linux. This reads the OS identity without filesystem or
+Linux. This reads the OS identity without filesystem or
 subprocess work.
 
 Automatic trace delivery (`agent_traces::ContinuousTraceUpload`) owns consent-gated

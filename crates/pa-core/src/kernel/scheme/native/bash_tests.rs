@@ -1,5 +1,5 @@
 //! `bash` and its jobs with real processes, through a session's kernel.
-#![cfg(any(target_os = "linux", target_os = "macos"))]
+#![cfg(target_os = "linux")]
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -1357,14 +1357,13 @@ fn a_command_gets_quiet_defaults_under_the_sessions_own_values(shell) {
         })
     };
     let hidden = ["LC_ALL", "LC_CTYPE", "LANG", "TQDM_DISABLE"];
-    let utf8 = if cfg!(target_os = "macos") { "UTF-8" } else { "C.UTF-8" };
     assert_eq!(
         (
             seen(&[], &hidden),
             seen(&[("TQDM_DISABLE", "0"), ("LANG", "fr_FR.UTF-8")], &hidden[..2]),
         ),
         (
-            format!("\"0 unset cat on 1 {utf8} unset\\n\""),
+            "\"0 unset cat on 1 C.UTF-8 unset\\n\"".to_string(),
             "\"0 unset cat on 0 unset fr_FR.UTF-8\\n\"".to_string(),
         )
     );
