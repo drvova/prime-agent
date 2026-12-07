@@ -555,6 +555,11 @@ pub struct Settings {
     /// notice as it ends, as before scopes. Either way they stop with their
     /// cell.
     pub kernel_merged_job_notices: Option<bool>,
+    /// Whether an `eval` cell starts as soon as its own tool-call block has
+    /// streamed, while the model still streams the rest of its message
+    /// (`pa_agent::agent_loop::ToolStart::AtBlockEnd`). Unset or `true`, it
+    /// does; `false` starts the message's calls once it has ended.
+    pub speculative_launch: Option<bool>,
     /// Whether a kernel cell's result longer than `autoDelegateLargeReadsTokens`
     /// reaches the model as a summary a read-only reader (one `rlm-query` on
     /// the session's model, billed to it) wrote, with the handle that reads

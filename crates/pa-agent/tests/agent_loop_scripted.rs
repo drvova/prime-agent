@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use pa_agent::abort::AbortSignal;
 use pa_agent::agent::{Agent, AgentOptions};
-use pa_agent::agent_loop::{run_agent_loop_continue, AgentEventSink, AgentLoopConfig};
-use pa_agent::scripted::ScriptedProvider;
+use pa_agent::agent_loop::{run_agent_loop_continue, AgentEventSink, AgentLoopConfig, ToolStart};
+use pa_agent::scripted::{ScriptStep, ScriptedProvider, ScriptedTurn};
 use pa_agent::stream::AssistantMessageEvent;
 use pa_agent::types::{
     AgentContext, AgentEvent, AgentMessage, AgentTool, AgentToolResult, AgentToolUpdateCallback,
@@ -753,4 +753,238 @@ fn scripted_event_shapes_round_trip_through_the_event_enum() {
         pa_agent::scripted::ScriptStep::Event(event)
             if matches!(**event, AssistantMessageEvent::Error { .. })
     )));
+}
+
+/// A tool that runs one at a time (as the kernel's `eval` does) and records when it started and
+/// whether it was stopped (aborted, or its run dropped); a run takes a second.
+struct OneAtATimeTool {
+    started_at: Mutex<Option<std::time::Instant>>,
+    stopped: tokio::sync::Notify,
+}
+
+impl OneAtATimeTool {
+    fn new() -> Arc<Self> {
+        Arc::new(OneAtATimeTool {
+            started_at: Mutex::new(None),
+            stopped: tokio::sync::Notify::new(),
+        })
+    }
+}
+
+impl AgentTool for OneAtATimeTool {
+    fn name(&self) -> &'static str {
+        "cell"
+    }
+
+    fn description(&self) -> &'static str {
+        "Runs one at a time."
+    }
+
+    fn parameters(&self) -> &serde_json::Value {
+        static SCHEMA: OnceLock<serde_json::Value> = OnceLock::new();
+        SCHEMA.get_or_init(|| serde_json::json!({ "type": "object", "properties": {} }))
+    }
+
+    fn execution_mode(&self) -> Option<ToolExecutionMode> {
+        Some(ToolExecutionMode::Sequential)
+    }
+
+    fn execute(
+        self: Arc<Self>,
+        _tool_call_id: String,
+        _params: serde_json::Value,
+        signal: AbortSignal,
+        _on_update: AgentToolUpdateCallback,
+    ) -> pa_agent::BoxFut<'static, anyhow::Result<AgentToolResult>> {
+        /// Tells the tool it was stopped when its run ends before its second (aborted or dropped).
+        struct Running(Arc<OneAtATimeTool>, bool);
+        impl Drop for Running {
+            fn drop(&mut self) {
+                if !self.1 {
+                    self.0.stopped.notify_one();
+                }
+            }
+        }
+        Box::pin(async move {
+            self.started_at
+                .lock()
+                .unwrap()
+                .get_or_insert_with(std::time::Instant::now);
+            let mut running = Running(Arc::clone(&self), false);
+            tokio::select! {
+                () = tokio::time::sleep(Duration::from_secs(1)) => {
+                    running.1 = true;
+                    Ok(AgentToolResult::text("ran"))
+                }
+                () = signal.aborted() => anyhow::bail!("stopped"),
+            }
+        })
+    }
+}
+
+/// An agent that starts a one-at-a-time call when its block ends, logging each event with when it
+/// was seen; `started` counts the calls started that way.
+async fn early_start_agent(
+    tool: Arc<OneAtATimeTool>,
+) -> (
+    Agent,
+    Arc<ScriptedProvider>,
+    Arc<Mutex<Vec<(&'static str, std::time::Instant)>>>,
+    Arc<AtomicUsize>,
+) {
+    let provider = Arc::new(ScriptedProvider::new(test_model()));
+    let started = Arc::new(AtomicUsize::new(0));
+    let agent = Agent::new(AgentOptions {
+        initial_state: pa_agent::agent::AgentInitialState {
+            tools: Some(vec![tool as Arc<dyn AgentTool>]),
+            ..Default::default()
+        },
+        stream_fn: Some(provider.stream_fn()),
+        tool_start: ToolStart::AtBlockEnd {
+            started: Some({
+                let started = Arc::clone(&started);
+                Arc::new(move || {
+                    started.fetch_add(1, Ordering::SeqCst);
+                })
+            }),
+        },
+        ..Default::default()
+    });
+    agent.set_model(test_model()).await;
+    let events: Arc<Mutex<Vec<(&'static str, std::time::Instant)>>> = Arc::default();
+    agent
+        .subscribe({
+            let events = Arc::clone(&events);
+            move |event, _signal| {
+                let events = Arc::clone(&events);
+                Box::pin(async move {
+                    events
+                        .lock()
+                        .unwrap()
+                        .push((event_type(&event), std::time::Instant::now()));
+                    Ok(())
+                })
+            }
+        })
+        .await;
+    (agent, provider, events, started)
+}
+
+/// A two-call message whose model keeps streaming for `tail_ms` after its second call's block
+/// ended, then ends `done`, or with an error when `failed`. The first call's block is whole once
+/// the second's starts; the second's never is before the message ends.
+fn call_then_stream(tail_ms: u64, failed: bool) -> ScriptedTurn {
+    let mut steps = pa_agent::scripted::tool_call_turn_steps(
+        &test_model(),
+        None,
+        vec![
+            ("call-1", "cell", serde_json::json!({})),
+            ("call-2", "cell", serde_json::json!({})),
+        ],
+    );
+    let last = steps.pop().expect("the terminal step");
+    steps.push(ScriptStep::SleepMs(tail_ms));
+    if failed {
+        let ScriptStep::Event(event) = last else {
+            panic!("a terminal event");
+        };
+        let AssistantMessageEvent::Done { mut message, .. } = *event else {
+            panic!("the done event");
+        };
+        message.stop_reason = StopReason::Error;
+        message.error_message = Some("the stream broke".to_string());
+        steps.push(ScriptStep::Event(Box::new(AssistantMessageEvent::Error {
+            reason: StopReason::Error,
+            error: message,
+        })));
+    } else {
+        steps.push(last);
+    }
+    ScriptedTurn::Events(steps)
+}
+
+/// A one-at-a-time call starts once its own block has streamed whole, while the model still
+/// streams the rest of the message, and its events still follow the message's end in the usual
+/// order; the message's last call, whose block may be cut off, waits for the message's end.
+#[tokio::test]
+async fn a_one_at_a_time_call_starts_when_its_block_ends() {
+    let tool = OneAtATimeTool::new();
+    let (agent, provider, events, started) = early_start_agent(Arc::clone(&tool)).await;
+    provider.push_turn(call_then_stream(300, false));
+    provider.push_text_turn("done");
+
+    agent.prompt("go").await.unwrap();
+    agent.wait_for_idle().await;
+
+    let log = events.lock().unwrap().clone();
+    let call_message_end = log
+        .iter()
+        .filter(|(kind, _)| *kind == "message_end")
+        .nth(1)
+        .map(|(_, at)| *at)
+        .expect("the call's message ended");
+    let started_at = tool.started_at.lock().unwrap().expect("the call ran");
+    let kinds: Vec<&str> = log.iter().map(|(kind, _)| *kind).collect();
+    let after_message: Vec<&str> = kinds
+        .iter()
+        .skip_while(|kind| **kind != "tool_execution_start")
+        .take(4)
+        .copied()
+        .collect();
+    assert_eq!(
+        (
+            started_at < call_message_end,
+            after_message,
+            kinds
+                .iter()
+                .position(|kind| *kind == "tool_execution_start")
+                > kinds
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, kind)| **kind == "message_end")
+                    .nth(1)
+                    .map(|(index, _)| index),
+            started.load(Ordering::SeqCst),
+        ),
+        (
+            true,
+            vec![
+                "tool_execution_start",
+                "tool_execution_end",
+                "message_start",
+                "message_end"
+            ],
+            true,
+            1,
+        )
+    );
+}
+
+/// A message that fails after a call started early stops that call, and the turn records no
+/// result for it and sends none of its events.
+#[tokio::test]
+async fn a_failed_message_stops_the_call_it_started() {
+    let tool = OneAtATimeTool::new();
+    let (agent, provider, events, _started) = early_start_agent(Arc::clone(&tool)).await;
+    provider.push_turn(call_then_stream(200, true));
+
+    agent.prompt("go").await.unwrap();
+    agent.wait_for_idle().await;
+
+    tokio::time::timeout(Duration::from_secs(5), tool.stopped.notified())
+        .await
+        .expect("the started call was stopped");
+    let state = agent.state().await;
+    let kinds: Vec<&str> = events.lock().unwrap().iter().map(|(k, _)| *k).collect();
+    assert_eq!(
+        (
+            tool.started_at.lock().unwrap().is_some(),
+            state
+                .messages
+                .iter()
+                .any(|message| matches!(message, AgentMessage::Standard(Message::ToolResult(_)))),
+            kinds.contains(&"tool_execution_start"),
+        ),
+        (true, false, false)
+    );
 }

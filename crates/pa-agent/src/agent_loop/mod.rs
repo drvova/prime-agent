@@ -116,6 +116,9 @@ pub struct AgentLoopConfig {
     pub tool_progress: crate::types::ToolProgressCadence,
     pub before_tool_call: Option<BeforeToolCallFn>,
     pub after_tool_call: Option<AfterToolCallFn>,
+    /// When a tool call may start: once its message ended (the default), or, for a tool that
+    /// runs one at a time, once its own block streamed ([`ToolStart::AtBlockEnd`]).
+    pub tool_start: ToolStart,
 }
 
 impl AgentLoopConfig {
@@ -144,6 +147,7 @@ impl AgentLoopConfig {
             tool_progress: crate::types::ToolProgressCadence::default(),
             before_tool_call: None,
             after_tool_call: None,
+            tool_start: ToolStart::AtMessageEnd,
         }
     }
 
@@ -172,10 +176,12 @@ impl AgentLoopConfig {
 }
 
 mod abort;
+mod early;
 mod entry;
 mod response;
 mod run;
 mod tool_call;
 mod tools;
 
+pub use early::ToolStart;
 pub use entry::{run_agent_loop, run_agent_loop_continue};

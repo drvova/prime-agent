@@ -9,14 +9,18 @@ use crate::stream::{LlmContext, StreamFn, StreamRequestOptions, ToolDefinition};
 use crate::types::{AgentContext, AgentEvent, AgentMessage, AssistantMessage};
 
 use super::abort::{create_aborted_assistant_message, race_with_abort};
+use super::early::EarlyStarts;
 use super::{AgentEventSink, AgentLoopConfig};
 
+/// Stream one assistant response into `context`; the blocks' ends and starts are told to `early`,
+/// which starts a call whose block streamed in whole ([`super::ToolStart::AtBlockEnd`]).
 pub(crate) async fn stream_assistant_response(
     context: &mut AgentContext,
     config: &AgentLoopConfig,
     signal: Option<&AbortSignal>,
     emit: &AgentEventSink,
     stream_fn: Option<&StreamFn>,
+    early: &mut EarlyStarts,
 ) -> anyhow::Result<AssistantMessage> {
     let mut partial_event: Option<Arc<crate::stream::AssistantMessageEvent>> = None;
     let mut added_partial = false;
@@ -56,6 +60,7 @@ pub(crate) async fn stream_assistant_response(
         stream_fn,
         &mut partial_event,
         &mut added_partial,
+        early,
     )
     .await;
 
@@ -72,6 +77,10 @@ pub(crate) async fn stream_assistant_response(
 
 /// Inner body of `streamAssistantResponse`.
 #[expect(clippy::too_many_lines, reason = "a direct port of the TS `try` block")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the outer function's state threaded by reference, as the TS closure captures it"
+)]
 async fn stream_assistant_response_inner(
     context: &mut AgentContext,
     config: &AgentLoopConfig,
@@ -80,6 +89,7 @@ async fn stream_assistant_response_inner(
     stream_fn: Option<&StreamFn>,
     partial_event: &mut Option<Arc<crate::stream::AssistantMessageEvent>>,
     added_partial: &mut bool,
+    early: &mut EarlyStarts,
 ) -> anyhow::Result<AssistantMessage> {
     crate::abort::throw_if_aborted_signal(signal)?;
 
@@ -191,9 +201,29 @@ async fn stream_assistant_response_inner(
                     *partial_event = Some(Arc::clone(&event));
                     emit(AgentEvent::MessageUpdate {
                         message: Arc::new(AgentMessage::from(partial.clone())),
-                        assistant_message_event: event,
+                        assistant_message_event: Arc::clone(&event),
                     })
                     .await?;
+                }
+                match event.as_ref() {
+                    crate::stream::AssistantMessageEvent::ToolCallEnd {
+                        tool_call,
+                        partial,
+                        ..
+                    } => early.block_ended(context, tool_call, partial, config, emit),
+                    crate::stream::AssistantMessageEvent::TextStart { .. }
+                    | crate::stream::AssistantMessageEvent::ThinkingStart { .. }
+                    | crate::stream::AssistantMessageEvent::ToolCallStart { .. } => {
+                        early.block_started(context, config, emit);
+                    }
+                    crate::stream::AssistantMessageEvent::Start { .. }
+                    | crate::stream::AssistantMessageEvent::TextDelta { .. }
+                    | crate::stream::AssistantMessageEvent::TextEnd { .. }
+                    | crate::stream::AssistantMessageEvent::ThinkingDelta { .. }
+                    | crate::stream::AssistantMessageEvent::ThinkingEnd { .. }
+                    | crate::stream::AssistantMessageEvent::ToolCallDelta { .. }
+                    | crate::stream::AssistantMessageEvent::Done { .. }
+                    | crate::stream::AssistantMessageEvent::Error { .. } => {}
                 }
             }
             ref event if event.terminal_message().is_some() => {

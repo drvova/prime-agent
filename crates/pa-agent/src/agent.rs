@@ -107,6 +107,8 @@ pub struct AgentOptions {
     /// Heartbeat cadence for in-flight tool calls; `None` keeps the 60s
     /// default tick.
     pub tool_progress: Option<ToolProgressCadence>,
+    /// When a tool call may start (see [`crate::agent_loop::ToolStart`]).
+    pub tool_start: crate::agent_loop::ToolStart,
 }
 
 struct MutableAgentState {
@@ -370,6 +372,7 @@ struct AgentInner {
     transport: Option<crate::types::Transport>,
     tool_execution: ToolExecutionMode,
     tool_progress: ToolProgressCadence,
+    tool_start: crate::agent_loop::ToolStart,
 }
 
 impl AgentInner {
@@ -598,6 +601,7 @@ impl AgentInner {
         config.tool_progress = self.tool_progress;
         config.before_tool_call.clone_from(&self.before_tool_call);
         config.after_tool_call.clone_from(&self.after_tool_call);
+        config.tool_start = self.tool_start.clone();
         config
     }
 
@@ -830,6 +834,7 @@ impl Agent {
                 .tool_execution
                 .unwrap_or(ToolExecutionMode::Parallel),
             tool_progress: options.tool_progress.unwrap_or_default(),
+            tool_start: options.tool_start,
         });
         Agent { inner }
     }

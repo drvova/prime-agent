@@ -409,6 +409,7 @@ pub async fn create_session_with(
                 .auto_delegate_large_reads_tokens
                 .unwrap_or(crate::tools::kernel_cell::AUTO_DELEGATE_LARGE_READS_TOKENS)
         });
+    let speculative_launch = settings.settings().speculative_launch;
     let job_notices = match settings.settings().kernel_merged_job_notices {
         Some(false) => crate::kernel::shared::JobNotices::PerJob,
         Some(true) | None => crate::kernel::shared::JobNotices::Merged,
@@ -1791,6 +1792,19 @@ pub async fn create_session_with(
         }),
         steering_mode: config.steering_mode,
         follow_up_mode: config.follow_up_mode,
+        // An `eval` cell starts once its own block has streamed (`speculativeLaunch`, on by
+        // default), each such start counted.
+        tool_start: match speculative_launch {
+            Some(false) => pa_agent::agent_loop::ToolStart::AtMessageEnd,
+            Some(true) | None => pa_agent::agent_loop::ToolStart::AtBlockEnd {
+                started: Some({
+                    let counters = std::sync::Arc::clone(&session_counters);
+                    std::sync::Arc::new(move || {
+                        counters.note_capability("cell_early_start_count", 1);
+                    })
+                }),
+            },
+        },
         ..Default::default()
     });
 

@@ -52,6 +52,7 @@ properties = [
   "jobs_done_notice_count",
   "jobs_done_job_count",
   "scoped_job_own_notice_count",
+  "cell_early_start_count",
 ]
 
 [[telemetry]]
