@@ -510,6 +510,7 @@ fn fill_template(
                         model_id: values.model_id,
                         api_key: values.api_key,
                         now_ms: values.now_ms,
+                        signing: None,
                     },
                     &OnceCell::new(),
                     rng,

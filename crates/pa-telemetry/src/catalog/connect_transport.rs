@@ -10,8 +10,9 @@ use super::{count, required, uuid, EventRule};
 /// dynamic header derived from the key, the clock or a random id, and requests whose descriptor
 /// uses a protobuf field type past the first set (fixed, sfixed, sint, float or double, a repeated
 /// scalar, a map, a `oneof`), and requests whose descriptor uses a body `default` or `template`, a
-/// clock format or the session UUID. Counts only: never a service or method name, a header, or
-/// anything a request or reply carried.
+/// clock format or the session UUID, and requests whose descriptor signs a header or names its own
+/// `auth`. Counts only: never a service or method name, a header, or anything a request or reply
+/// carried.
 pub(super) const AGENT_CONNECT_TRANSPORT: EventRule = EventRule {
     name: "agent connect transport",
     since: 2,
@@ -25,5 +26,6 @@ pub(super) const AGENT_CONNECT_TRANSPORT: EventRule = EventRule {
         ("connect_derived_header_request_count", required(count())),
         ("connect_field_type_request_count", required(count())),
         ("connect_body_value_request_count", required(count())),
+        ("connect_signed_request_count", required(count())),
     ],
 };

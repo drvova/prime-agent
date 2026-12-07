@@ -636,9 +636,14 @@ The descriptor's keys:
 - `contentType` (default `application/connect+proto`, or `application/proto` for a unary
   call) and `compression` (`identity`, the default, or `gzip`): the encoding the request is
   sent in. Compressed reply frames are read as gzip whatever this says.
+- `auth`: where the API key goes. Without it, `authorization: Bearer <apiKey>`.
+  `{ "header": "x-api-key" }` sends the key alone in that header, and
+  `{ "header": "authorization", "scheme": "Token" }` sends `Token <apiKey>`.
+  `{ "none": true }` sends no key header (for a provider a signature alone authenticates);
+  the request then goes out even with no API key configured.
 - `headers`: sent on every request. The request's headers are layered, a later layer
-  replacing an earlier one of the same name: the transport's own (`authorization: Bearer
-  <apiKey>`, the content type, `connect-protocol-version: 1`, and on a streaming call
+  replacing an earlier one of the same name: the transport's own (the key as `auth` says, the
+  content type, `connect-protocol-version: 1`, and on a streaming call
   `connect-accept-encoding: gzip`, plus the request's own encoding header under `gzip`), the descriptor's `headers`,
   the provider's `headers`, the model's `headers`, then `dynamicHeaders`. A descriptor
   default never replaces a header you set on the provider or the model.
@@ -657,9 +662,17 @@ The descriptor's keys:
   - `{{timestampMillis}}` and `{{timestampIso8601}}`: the same instant in unix milliseconds,
     and as UTC ISO 8601 text with milliseconds (`2025-12-06T05:46:40.123Z`);
   - `{{sessionUuid}}`: the session's stable conversation id (below).
+  - `{{sha256:<parts>}}` and `{{hmacSha256:<parts>}}`: a signature of the request as sent.
+    `<parts>` is a comma-separated list from `method`, `path` (the URL path), `query` (the URL
+    query, without `?`), `body` (the exact bytes of the HTTP body, a Connect envelope
+    included), `timestampSeconds`, `timestampMillis` and `sessionId`, joined with `\n` in the
+    order written. `sha256` is the plain digest; `hmacSha256` is keyed by the API key. The
+    value is lowercase hex, or standard base64 with a `:base64` suffix
+    (`{{hmacSha256:method,path,body:base64}}`). These headers are computed after the body is
+    encoded, so the signature covers the bytes the server receives.
 
   A header whose placeholder has no value (a request with no session, or no API key for a
-  key digest) is left out rather than sent empty. Any other placeholder is a load error.
+  key digest or an HMAC) is left out rather than sent empty. Any other placeholder is a load error.
 
   ```jsonc
   "dynamicHeaders": {

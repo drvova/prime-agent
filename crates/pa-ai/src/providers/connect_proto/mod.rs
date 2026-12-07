@@ -48,7 +48,7 @@ mod wire;
 #[cfg(test)]
 mod tests;
 
-use descriptor::{Compression, DeltaMode, Descriptor, NumberPath, ResponseSpec, Source};
+use descriptor::{Auth, Compression, DeltaMode, Descriptor, NumberPath, ResponseSpec, Source};
 
 pub const API_CONNECT_PROTO: &str = "connect-proto";
 
@@ -83,6 +83,8 @@ pub struct ConnectStats {
     pub field_type_request_count: u64,
     /// Requests whose descriptor uses a `default`, a `template`, a clock format (`timestampSeconds`, `timestampIso8601`) or `sessionUuid`.
     pub body_value_request_count: u64,
+    /// Requests whose descriptor signs a header (`{{sha256:…}}`, `{{hmacSha256:…}}`) or names its own `auth`.
+    pub signed_request_count: u64,
 }
 
 static REQUESTS: AtomicU64 = AtomicU64::new(0);
@@ -94,6 +96,8 @@ static DERIVED_HEADER_REQUESTS: AtomicU64 = AtomicU64::new(0);
 static FIELD_TYPE_REQUESTS: AtomicU64 = AtomicU64::new(0);
 
 static BODY_VALUE_REQUESTS: AtomicU64 = AtomicU64::new(0);
+
+static SIGNED_REQUESTS: AtomicU64 = AtomicU64::new(0);
 
 /// Take (and reset) the counts since the last take.
 #[must_use]
@@ -107,6 +111,7 @@ pub fn take_stats() -> ConnectStats {
         derived_header_request_count: DERIVED_HEADER_REQUESTS.swap(0, Ordering::Relaxed),
         field_type_request_count: FIELD_TYPE_REQUESTS.swap(0, Ordering::Relaxed),
         body_value_request_count: BODY_VALUE_REQUESTS.swap(0, Ordering::Relaxed),
+        signed_request_count: SIGNED_REQUESTS.swap(0, Ordering::Relaxed),
     }
 }
 
@@ -223,19 +228,22 @@ fn stream_connect(
 }
 
 /// The request's headers, later entries replacing earlier ones of the same name (compared
-/// case-insensitively): the transport's defaults (the bearer key, the descriptor's content type,
+/// case-insensitively): the transport's defaults (the key as the descriptor's `auth` says, a
+/// bearer `authorization` by default; the descriptor's content type,
 /// the Connect protocol version, the encodings it reads and the one its request is sent in), the
 /// descriptor's `headers`, the model's own headers, the
 /// caller's headers (models.json provider `headers`, then the model's), then the descriptor's
 /// `dynamicHeaders` with their placeholders filled ([`derived::fill_template`]) from the
-/// request's clock reading `now_ms` and random source `rng`. A dynamic header whose placeholder
-/// has no value on this request (no session id, no API key) is left out.
+/// request's clock reading `now_ms` and random source `rng`, and the signatures over `signing`
+/// (the request as sent: these headers are computed after its body). A dynamic header whose
+/// placeholder has no value on this request (no session id, no API key) is left out.
 pub(crate) fn request_headers(
     model: &Model,
     descriptor: &Descriptor,
     options: &StreamOptions,
     api_key: &str,
     now_ms: u64,
+    signing: &derived::Signing<'_>,
     rng: &mut dyn RngCore,
 ) -> Vec<(String, String)> {
     let mut headers: Vec<(String, String)> = Vec::new();
@@ -243,7 +251,12 @@ pub(crate) fn request_headers(
         headers.retain(|(existing, _)| !existing.eq_ignore_ascii_case(name));
         headers.push((name.to_string(), value));
     };
-    set("authorization", format!("Bearer {api_key}"));
+    match &descriptor.auth {
+        Auth::Bearer => set("authorization", format!("Bearer {api_key}")),
+        Auth::Header { name, scheme } if scheme.is_empty() => set(name, api_key.to_string()),
+        Auth::Header { name, scheme } => set(name, format!("{scheme} {api_key}")),
+        Auth::None => {}
+    }
     set("content-type", descriptor.content_type.clone());
     set("connect-protocol-version", "1".to_string());
     match (descriptor.streaming, descriptor.compression) {
@@ -274,6 +287,7 @@ pub(crate) fn request_headers(
         model_id: &model.id,
         api_key: Some(api_key).filter(|key| !key.is_empty()),
         now_ms,
+        signing: Some(signing),
     };
     let uuid = OnceCell::new();
     for (name, template) in &descriptor.dynamic_headers {
@@ -318,10 +332,18 @@ async fn run_stream(
         .api_key
         .clone()
         .filter(|key| !key.is_empty())
-        .or_else(|| get_env_api_key(&model.provider))
-        .ok_or_else(|| {
-            ProviderError::Message(format!("No API key for provider: {}", model.provider))
-        })?;
+        .or_else(|| get_env_api_key(&model.provider));
+    // A descriptor whose auth is `none` authenticates by its signature (or not at all).
+    let api_key = match (api_key, &descriptor.auth) {
+        (Some(key), _) => key,
+        (None, Auth::None) => String::new(),
+        (None, Auth::Bearer | Auth::Header { .. }) => {
+            return Err(ProviderError::Message(format!(
+                "No API key for provider: {}",
+                model.provider
+            )))
+        }
+    };
     // One clock reading and one random source per request: every generated value comes from
     // these.
     let request_ms = now_ms();
@@ -336,7 +358,7 @@ async fn run_stream(
             messages: &request::conversation(model, context),
             tools: context.tools.as_deref().unwrap_or_default(),
             now_ms: request_ms,
-            api_key: Some(api_key.as_str()),
+            api_key: Some(api_key.as_str()).filter(|key| !key.is_empty()),
             client_version: env!("CARGO_PKG_VERSION"),
         },
         &mut rand::thread_rng(),
@@ -379,12 +401,23 @@ async fn run_stream(
     if descriptor.uses_body_values() {
         BODY_VALUE_REQUESTS.fetch_add(1, Ordering::Relaxed);
     }
+    if descriptor.signs_or_sets_auth() {
+        SIGNED_REQUESTS.fetch_add(1, Ordering::Relaxed);
+    }
+    let parsed = url::Url::parse(&url)
+        .map_err(|error| ProviderError::Message(format!("Connect URL {url}: {error}")))?;
     let headers = request_headers(
         model,
         &descriptor,
         &options.base,
         &api_key,
         request_ms,
+        &derived::Signing {
+            method: "POST",
+            path: parsed.path(),
+            query: parsed.query().unwrap_or_default(),
+            body: &body,
+        },
         &mut rand::thread_rng(),
     );
     let mut response = send_bytes(
