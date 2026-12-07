@@ -10,6 +10,7 @@ pub mod cancellation;
 mod capabilities;
 pub mod cell_window;
 pub(crate) mod command_cache;
+pub(crate) mod condensed_outputs;
 pub(crate) mod edit_checks;
 pub(crate) mod edit_matches;
 pub(crate) mod elevation_runs;

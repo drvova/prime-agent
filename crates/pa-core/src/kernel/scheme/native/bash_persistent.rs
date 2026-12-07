@@ -409,6 +409,7 @@ async fn watch(
             truncated,
             duration: job.started.elapsed(),
             handle: None,
+            condensed: None,
         });
     });
     lock(&session.table).retire(&job);

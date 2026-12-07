@@ -409,6 +409,9 @@ fn drive(counters: &SessionCounters) {
     ] {
         counters.note_ctx_read(read);
     }
+    for _ in 0..2 {
+        counters.note_capability("condensed_output_count", 1);
+    }
     for (failed, failures, stored) in [(0, 0, false), (3, 2, true), (1, 1, false)] {
         counters.note_test_summary(TestRunFact {
             failed,
@@ -989,6 +992,7 @@ const EXPECTED: &[(&str, &str)] = &[
         "agent test summaries",
         r#"{"test_summary_count":3,"test_summary_failing_count":2,"test_summary_failed_test_count":4,"test_summary_failure_handle_count":3,"test_summary_stored_count":1}"#,
     ),
+    ("agent condensed outputs", r#"{"condensed_output_count":2}"#),
     (
         "agent todos and questions",
         r#"{"todo_list_set_count":1,"todo_item_done_count":2,"todo_reminder_count":0,"todo_set_after_reminder_count":0,"multi_cell_turn_count":0,"todo_item_dropped_count":0,"todo_turn_end_reminder_count":0,"todo_turn_end_continue_count":0,"todo_turn_end_reminder_headless_count":0,"todo_turn_end_continue_headless_count":0,"question_asked_count":6,"question_answered_count":2,"question_declined_count":1,"question_timed_out_count":1,"question_no_user_count":1,"question_cancelled_count":1,"question_interrupted_count":0,"question_item_count":0,"question_note_count":0,"question_note_image_count":0,"question_timed_out_note_image_count":0,"question_note_image_described_count":0}"#,

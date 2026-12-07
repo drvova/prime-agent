@@ -411,6 +411,9 @@ pub(super) struct Finished {
     /// The spill handle of the output (`out:<id>`), when it was large and the
     /// session keeps a store.
     pub(super) handle: Option<String>,
+    /// The command whose output `output` condensed (`super::condense`); the
+    /// whole output is then under `handle`.
+    pub(super) condensed: Option<&'static str>,
 }
 
 /// Where a job stands with its `[bash-done]` notice.
@@ -1129,6 +1132,7 @@ pub(super) fn settle(session: &Session, job: &Job, exit_code: i32, fenced: Optio
             truncated,
             duration: job.started.elapsed(),
             handle,
+            condensed: None,
         }
     };
     if let Some(hook) = lock(&job.on_finished).take() {

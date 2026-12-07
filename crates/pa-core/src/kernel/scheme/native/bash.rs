@@ -10,8 +10,10 @@
 //!   stderr together, in the order written), `'truncated`, `'timed-out`,
 //!   `'duration-ms`, `'cached`, `'job`, `'pid`, `'handle` (the output's
 //!   `out:<id>` spill handle when it is large and the session keeps a store,
-//!   for the `output-*` readers), and `'tests` (a test run's summary, also
-//!   printed). A failing command is a result, not an error.
+//!   for the `output-*` readers), `'tests` (a test run's summary, also
+//!   printed), and `'condensed` (the command whose long output `'output`
+//!   holds condensed, its whole output under `'handle`: `super::condense`).
+//!   A failing command is a result, not an error.
 //!
 //!   In a session that delivers `[bash-done]` notices the wait has a window
 //!   (10 s unless `PRIME_AGENT_BASH_WAIT_MS` says otherwise, at most 600 s,
@@ -84,6 +86,8 @@
 
 #[path = "bash_cache.rs"]
 mod cache;
+#[path = "bash_condense.rs"]
+mod condense;
 #[path = "bash_elevated.rs"]
 mod elevated;
 #[path = "bash_engine.rs"]
@@ -118,6 +122,7 @@ use serde_json::{json, Map, Value};
 use tokio::sync::watch;
 
 use self::job::{lock, FinishHook, Finished, Job, Notice, Table};
+use crate::kernel::condensed_outputs::CONDENSED_REQUEST_TYPE;
 use crate::kernel::orphan_journal::record_orphan_process_state;
 use crate::kernel::scheme::cell::{self, CellRecord};
 use crate::kernel::scheme::session::{BackgroundWork, LiveWork};
@@ -478,6 +483,7 @@ fn result(job: Option<&Job>, finished: &Finished, timed_out: bool, tests: Option
         "pid": job.map_or(0, |job| job.pid),
         "handle": finished.handle,
         "tests": tests,
+        "condensed": finished.condensed,
     })
 }
 
@@ -1037,6 +1043,46 @@ fn wait(
         );
         announced = tests.get("text").cloned();
         job.update(|state| state.tests = Some(tests));
+    }
+    // Not a test run: a command whose output is mostly progress returns it
+    // condensed, once the host keeps the whole output (and counts it); a
+    // session without a store keeps the output as it was.
+    let condensed = (announced.is_none() && finished.condensed.is_none())
+        .then(|| condense::condense(&job.command, &finished.output))
+        .flatten();
+    if let Some(condensed) = condensed {
+        let handle = session
+            .host
+            .handlers
+            .get(CONDENSED_REQUEST_TYPE)
+            .and_then(|handler| {
+                let stored = handler(HostRequestPayload {
+                    data: json!({ "output": finished.output }),
+                });
+                session
+                    .runtime
+                    .block_on(tokio::time::timeout(HANDLE_WAIT, stored))
+                    .ok()?
+                    .ok()
+            })
+            .and_then(|reply| {
+                reply
+                    .get("output")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            });
+        if let Some(handle) = handle {
+            job.update(|state| {
+                if let Some(finished) = state.finished.as_mut() {
+                    finished.output = format!(
+                        "[condensed {} output · whole output {handle}]\n{}",
+                        condensed.kind, condensed.text
+                    );
+                    finished.handle = Some(handle);
+                    finished.condensed = Some(condensed.kind);
+                }
+            });
+        }
     }
     let mut value = settled(job)?.ok_or_else(|| anyhow!("the command ended without a result"))?;
     if let Some(text) = announced {
