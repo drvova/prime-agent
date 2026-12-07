@@ -15,7 +15,8 @@ use super::super::{count, required, uuid, EventRule};
 /// subagent), each also in the total; `todo_item_dropped_count` counts the items marked
 /// `dropped`. `question_item_count` counts the
 /// questions asked (a form's every question), `question_interrupted_count` the forms the user
-/// left for a message of their own, and `question_note_count` the notes they wrote on options.
+/// left for a message of their own, `question_note_count` the notes they wrote on options, and
+/// `question_note_image_count` those notes that carry images.
 /// Counts only: never item text, a
 /// question, a choice, or an answer.
 pub(in crate::catalog) const AGENT_TODOS_AND_QUESTIONS: EventRule = EventRule {
@@ -42,5 +43,6 @@ pub(in crate::catalog) const AGENT_TODOS_AND_QUESTIONS: EventRule = EventRule {
         ("question_interrupted_count", required(count())),
         ("question_item_count", required(count())),
         ("question_note_count", required(count())),
+        ("question_note_image_count", required(count())),
     ],
 };

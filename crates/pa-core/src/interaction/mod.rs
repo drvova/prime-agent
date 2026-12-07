@@ -15,9 +15,10 @@ mod todo;
 #[cfg(test)]
 mod tests;
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use pa_types::question::{Question, QuestionReply, QuestionStatus};
+use pa_types::question::{NoteImage, Question, QuestionReply, QuestionStatus};
 use pa_types::todo::TodoList;
 
 use crate::kernel::shared::HostRequestHandlers;
@@ -70,6 +71,9 @@ pub struct InteractionHub {
     surface: Option<Arc<dyn InteractionSurface>>,
     todos: Mutex<TodoList>,
     question: Mutex<Option<question::OpenQuestion>>,
+    /// The last settled form's note images, by the handle its `ask` result names them with,
+    /// until the asking cell attaches them (`question.note_images`).
+    note_images: Mutex<BTreeMap<String, NoteImage>>,
     presence: tokio::sync::Notify,
     counters: OnceLock<Arc<SessionCounters>>,
 }
@@ -92,6 +96,7 @@ impl InteractionHub {
             surface,
             todos: Mutex::new(TodoList::default()),
             question: Mutex::new(None),
+            note_images: Mutex::new(BTreeMap::new()),
             presence: tokio::sync::Notify::new(),
             counters: OnceLock::new(),
         }

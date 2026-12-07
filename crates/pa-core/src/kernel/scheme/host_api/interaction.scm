@@ -55,7 +55,9 @@
 ;; list). default: is the answer on a timeout or when nobody can answer.
 ;; Or `question` is a list of `question`s, asked as one form: {status,
 ;; answers, notes}, `answers` an alist from each answered question's key to
-;; its answer, `notes` the user's notes on options. context: is markdown
+;; its answer, `notes` the user's notes on options; a note's 'images are the
+;; handles of the images the user attached to it, which this cell attaches
+;; to its result as attach-image does. context: is markdown
 ;; shown above the questions; timeout: is in seconds. status is
 ;; "answered", "declined", "timed_out", "no_user", "interrupted" (the user
 ;; started a message of their own: the answers so far), or "cancelled".
@@ -112,9 +114,13 @@
                                        answers
                                        (cons (cons (car keys) (%ask-read (car kinds) (car given))) answers)))))]
               [notes (map (lambda (note)
-                            (%object 'question (list-ref keys (%field note 'item))
-                                     'choice (%field note 'choice)
-                                     'note (%field note 'note)))
+                            (let ([images (listed (%field note 'images '()))])
+                              (unless (null? images)
+                                (%cell "note-images" images))
+                              (%options (%object 'question (list-ref keys (%field note 'item))
+                                                 'choice (%field note 'choice)
+                                                 'note (%field note 'note))
+                                        'images (and (pair? images) images))))
                           (listed (%field reply 'notes '())))])
          (%cell "question"
                 (%hash 'text (%field (car questions) 'text)

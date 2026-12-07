@@ -12,7 +12,9 @@
 //! Keys (every one resolves through the keybinding registry, except the literal digit row, `n`
 //! and the deck's arrows): Up/Down move; a digit picks its row (one choice: answers at once;
 //! several: toggles it); `app.question.toggle` (Space) toggles a multi-choice row; `n` writes a
-//! note on the selected option (Enter keeps it, Esc drops the edit); Enter answers the question
+//! note on the selected option (Enter keeps it, Esc drops the edit), which takes images as the
+//! composer does (a pasted image or image path, `app.clipboard.pasteImage`; the session UI
+//! loads them, [`QuestionPrompt::attach_note_image`]); Enter answers the question
 //! and moves to the next (on `Other…` it opens the text field, where Enter answers the typed
 //! text and Esc goes back to the choices), the last one sends the form; Esc goes back to the
 //! previous question, and on the first declines. On a deck, Right is yes, Left no, Up skips,
@@ -25,7 +27,8 @@
 use std::cell::RefCell;
 
 use pa_types::question::{
-    ChoiceNote, FormValues, Question, QuestionItem, QuestionKind, QuestionReply, NO, SKIP, YES,
+    ChoiceNote, FormValues, NoteImage, Question, QuestionItem, QuestionKind, QuestionReply, NO,
+    SKIP, YES,
 };
 
 use crate::keybindings::KeybindingsManager;
@@ -123,6 +126,8 @@ pub(crate) struct QuestionPrompt {
     items: Vec<ItemState>,
     entry: Entry,
     note: SearchInput,
+    /// The images of the note being written.
+    note_images: Vec<NoteImage>,
     notes: Vec<ChoiceNote>,
     /// The context's rendered rows and the width they were rendered at.
     context_rows: RefCell<Option<(usize, Vec<Line>)>>,
@@ -140,6 +145,7 @@ impl QuestionPrompt {
             items,
             entry,
             note: SearchInput::new(),
+            note_images: Vec::new(),
             notes: Vec::new(),
             context_rows: RefCell::new(None),
         }
@@ -175,6 +181,17 @@ impl QuestionPrompt {
             QuestionKind::YesNo => 2,
             QuestionKind::Text | QuestionKind::Deck => 0,
         }
+    }
+
+    /// Whether the note editor is open: it takes images as the composer does.
+    pub(crate) fn noting(&self) -> bool {
+        self.entry == Entry::Noting
+    }
+
+    /// Attach `image` to the note being written; its number in the note (`[image #N]`).
+    pub(crate) fn attach_note_image(&mut self, image: NoteImage) -> u64 {
+        self.note_images.push(image);
+        u64::try_from(self.note_images.len()).unwrap_or(u64::MAX)
     }
 
     /// One bracketed paste: the open text field takes it.
@@ -230,6 +247,7 @@ impl QuestionPrompt {
 
     fn noting_key(&mut self, key: &str, kb: &KeybindingsManager) -> QuestionAction {
         if kb.matches(key, "tui.select.cancel") {
+            self.note_images.clear();
             self.entry = Entry::Choosing;
             return QuestionAction::Handled;
         }
@@ -242,11 +260,13 @@ impl QuestionPrompt {
             self.notes
                 .retain(|note| !(note.item == item && note.choice == choice));
             let text = self.note.value().trim().to_string();
-            if !text.is_empty() {
+            let images = std::mem::take(&mut self.note_images);
+            if !text.is_empty() || !images.is_empty() {
                 self.notes.push(ChoiceNote {
                     item,
                     choice,
                     note: text,
+                    images,
                 });
             }
             self.entry = Entry::Choosing;
@@ -278,8 +298,10 @@ impl QuestionPrompt {
         } else if self.item().kind == QuestionKind::YesNo && (key == "y" || key == "n") {
             return self.pick(usize::from(key == "n"), Pick::Commit);
         } else if key == "n" && self.selected_choice().is_some() {
-            let existing = self.note_on_selected().unwrap_or_default();
-            self.note.prefill(&existing);
+            let existing = self.note_on_selected().cloned();
+            self.note
+                .prefill(existing.as_ref().map_or("", |note| note.note.as_str()));
+            self.note_images = existing.map_or_default(|note| note.images);
             self.entry = Entry::Noting;
         } else if let Some(action) = self.unclaimed(key) {
             return action;
@@ -453,16 +475,15 @@ impl QuestionPrompt {
         }
     }
 
-    fn note_on(&self, item: usize, choice: &str) -> Option<&str> {
+    fn note_on(&self, item: usize, choice: &str) -> Option<&ChoiceNote> {
         self.notes
             .iter()
             .find(|note| note.item == item && note.choice == choice)
-            .map(|note| note.note.as_str())
     }
 
-    fn note_on_selected(&self) -> Option<String> {
+    fn note_on_selected(&self) -> Option<&ChoiceNote> {
         let choice = self.selected_choice()?;
-        self.note_on(self.current, &choice).map(str::to_string)
+        self.note_on(self.current, &choice)
     }
 
     /// The answers the user gave (each question they moved past) and their notes.
@@ -476,7 +497,9 @@ impl QuestionPrompt {
     }
 
     /// The form's current values, for the host to submit on a timeout: the answers given, the
-    /// current question as it stands, and the recommendations of those not reached yet.
+    /// current question as it stands, and the recommendations of those not reached yet. The
+    /// notes go without their images, which travel only with the user's own submit: a draft is
+    /// sent at every key.
     #[must_use]
     pub(crate) fn draft(&self) -> QuestionReply {
         let current = self.current_values();
@@ -490,8 +513,16 @@ impl QuestionPrompt {
                     .map_or_default(|item| item.default.clone()),
             }
         });
+        let notes = self
+            .notes
+            .iter()
+            .map(|note| ChoiceNote {
+                images: Vec::new(),
+                ..note.clone()
+            })
+            .collect();
         QuestionReply::Draft {
-            values: form_values(values, self.notes.clone()),
+            values: form_values(values, notes),
         }
     }
 
@@ -737,6 +768,21 @@ impl QuestionPrompt {
                     true,
                     NOTE_PLACEHOLDER,
                 ));
+                // The note's images as the composer marks its own: `[image #N]`.
+                if !self.note_images.is_empty() {
+                    let chips = (1..=self.note_images.len())
+                        .map(|number| {
+                            crate::image_markers::format_image_marker(
+                                u64::try_from(number).unwrap_or(u64::MAX),
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    lines.push(vec![
+                        Span::raw(CHROME_INDENT),
+                        theme.fg_span(ThemeColor::Accent, chips),
+                    ]);
+                }
             }
         }
         let later = self.question.item_count() - self.current - 1;
@@ -835,13 +881,21 @@ impl QuestionPrompt {
                 theme.fg_span(ThemeColor::Dim, format!(" {}. ", index + 1)),
                 Span::raw(label.clone()),
             ];
+            // A noted option says so, and how many images its note carries.
             let noted = item
                 .choices
                 .get(index)
-                .is_some_and(|choice| self.note_on(self.current, &choice.value).is_some());
+                .and_then(|choice| self.note_on(self.current, &choice.value))
+                .map(|note| match note.images.len() {
+                    0 => "\u{270e} note".to_string(),
+                    images => format!(
+                        "\u{270e} note \u{b7} {images} image{}",
+                        if images == 1 { "" } else { "s" }
+                    ),
+                });
             let mut trailing: Vec<MenuSegment<'_>> = Vec::new();
-            if noted {
-                trailing.push(MenuSegment::themed(ThemeColor::Accent, "\u{270e} note"));
+            if let Some(noted) = &noted {
+                trailing.push(MenuSegment::themed(ThemeColor::Accent, noted));
             }
             if let Some(description) = description {
                 trailing.push(MenuSegment::muted(description));
@@ -916,7 +970,13 @@ impl QuestionPrompt {
         match self.entry {
             Entry::Noting => Footer::new()
                 .bound(kb, &["tui.select.confirm"], "keep note", HintRank::Core)
-                .bound(kb, &["tui.select.cancel"], "cancel", HintRank::Core),
+                .bound(kb, &["tui.select.cancel"], "cancel", HintRank::Core)
+                .bound(
+                    kb,
+                    &["app.clipboard.pasteImage"],
+                    "paste image",
+                    HintRank::Useful,
+                ),
             Entry::Typing => Footer::new()
                 .bound(kb, &["tui.select.confirm"], enter, HintRank::Core)
                 .bound(
@@ -1293,6 +1353,7 @@ mod tests {
             item: 0,
             choice: "sqlite".to_string(),
             note: "only for tests".to_string(),
+            images: Vec::new(),
         };
         assert_eq!(
             prompt.draft(),
@@ -1315,6 +1376,62 @@ mod tests {
                     notes: vec![note],
                 },
             })
+        );
+    }
+
+    /// The note editor takes images: each shows as the composer marks its own (`[image #N]`)
+    /// under the note's text, the option's row counts them, and they ride the answers but not
+    /// the drafts sent at every key.
+    #[test]
+    fn a_note_shows_its_images_as_the_composer_marks_them() {
+        let mut prompt = QuestionPrompt::new(form());
+        prompt.handle_key("down", &kb());
+        prompt.handle_key("n", &kb());
+        prompt.paste("see the sketch");
+        let image = NoteImage {
+            mime_type: "image/png".to_string(),
+            data: "cG5n".to_string(),
+        };
+        assert_eq!(prompt.attach_note_image(image.clone()), 1);
+        let noting = rows(&prompt, 60);
+        assert!(
+            noting.iter().any(|row| row.trim_end() == "  [image #1]"),
+            "{noting:#?}"
+        );
+        prompt.handle_key("enter", &kb());
+        let row = rows(&prompt, 60)
+            .into_iter()
+            .find(|row| row.contains("2. sqlite"))
+            .unwrap_or_default();
+        let note = ChoiceNote {
+            item: 0,
+            choice: "sqlite".to_string(),
+            note: "see the sketch".to_string(),
+            images: vec![image],
+        };
+        let QuestionReply::Draft { values: draft } = prompt.draft() else {
+            panic!("a draft");
+        };
+        assert_eq!(
+            (
+                row.contains("\u{270e} note \u{b7} 1 image"),
+                draft.notes,
+                prompt.handle_key("w", &kb()),
+            ),
+            (
+                true,
+                vec![ChoiceNote {
+                    images: Vec::new(),
+                    ..note.clone()
+                }],
+                QuestionAction::Interrupt(QuestionReply::Interrupted {
+                    values: FormValues {
+                        answer: Vec::new(),
+                        more: vec![Vec::new(), Vec::new()],
+                        notes: vec![note],
+                    },
+                }),
+            )
         );
     }
 }

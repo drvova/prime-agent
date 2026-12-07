@@ -407,8 +407,8 @@ impl SessionUi {
         self.paste_text(text, view);
     }
 
-    /// Text pasted into the editor prompt: a paste never submits, whatever line breaks it
-    /// carries.
+    /// Text pasted into the editor prompt, or into an open question's note: a paste never
+    /// submits, whatever line breaks it carries.
     pub(super) fn paste_text(&mut self, text: &str, view: &mut AgentView) {
         // A pasted or dragged image file path attaches the image (omp parity); a path to a
         // missing or non-image file stays text, and an oversized image says so and stays text.
@@ -426,7 +426,12 @@ impl SessionUi {
                 Err(error) => self.report_image_paste_error(source, error, view),
             }
         }
-        view.editor.handle_paste(text);
+        match view.question.as_mut().filter(|prompt| prompt.noting()) {
+            Some(prompt) => prompt.paste(text),
+            None => {
+                view.editor.handle_paste(text);
+            }
+        }
         self.dirty = true;
     }
 
@@ -701,6 +706,20 @@ impl SessionUi {
                 crate::view::navigation::PromptJump::Next => "next_prompt",
             });
             self.dirty = true;
+            return Ok(());
+        }
+        // The question's note editor takes the composer's image paste key (the image joins the
+        // note: `attach_pasted_image`).
+        if view
+            .question
+            .as_ref()
+            .is_some_and(crate::question_prompt::QuestionPrompt::noting)
+            && view
+                .editor
+                .keybindings()
+                .matches(&id, "app.clipboard.pasteImage")
+        {
+            self.handle_clipboard_image_paste(view).await;
             return Ok(());
         }
         // A kernel question waiting for the user owns the composer's keys; Ctrl+C passes through

@@ -1,4 +1,4 @@
-internal_host_requests = ["question.cancel"]
+internal_host_requests = ["question.cancel", "question.note_images"]
 
 [[telemetry]]
 event = "agent todos and questions"
@@ -12,4 +12,5 @@ properties = [
   "question_interrupted_count",
   "question_item_count",
   "question_note_count",
+  "question_note_image_count",
 ]

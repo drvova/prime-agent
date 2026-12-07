@@ -16,8 +16,11 @@ use tokio::process::Command;
 use crate::image_load::{LoadedImage, SUPPORTED_IMAGE_MIME_TYPES};
 
 /// The largest image a paste attaches, in raw bytes (omp's `MAX_IMAGE_INPUT_BYTES`): above it the
-/// paste reports the size instead of shipping a payload providers reject.
-pub(crate) const MAX_PASTED_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
+/// paste reports the size instead of shipping a payload providers reject. A note on a question's
+/// option takes the same limit, and the daemon refuses a larger one in the same words.
+pub(crate) const MAX_PASTED_IMAGE_BYTES: u64 = pa_types::question::MAX_ATTACHED_IMAGE_BYTES;
+
+pub(crate) use pa_types::question::image_size_text as format_image_size;
 
 /// Where a pasted image came from (the `tui image paste` `source` property).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,26 +77,12 @@ impl ImagePasteError {
             ImagePasteError::NoImage => {
                 "Clipboard has no image (PNG, JPEG, GIF, or WebP).".to_string()
             }
-            ImagePasteError::TooLarge { bytes } => format!(
-                "Image too large: {} (limit {}).",
-                format_image_size(bytes),
-                format_image_size(MAX_PASTED_IMAGE_BYTES)
-            ),
+            ImagePasteError::TooLarge { bytes } => pa_types::question::image_too_large(bytes),
             ImagePasteError::Unreadable => {
                 "Clipboard image could not be read in a supported format.".to_string()
             }
         }
     }
-}
-
-/// `bytes` for a status row: whole kilobytes (rounded up) under a megabyte, megabytes with one
-/// decimal above (`312 KB`, `20.0 MB`).
-pub(crate) fn format_image_size(bytes: u64) -> String {
-    if bytes < 1024 * 1024 {
-        return format!("{} KB", bytes.div_ceil(1024));
-    }
-    let tenths = bytes * 10 / (1024 * 1024);
-    format!("{}.{} MB", tenths / 10, tenths % 10)
 }
 
 /// One attached image and where it came from.
