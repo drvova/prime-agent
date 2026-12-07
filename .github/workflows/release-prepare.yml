@@ -234,7 +234,7 @@ jobs:
              PR's squash-merge commit via the GitHub API (the release-bot App; no
              user PAT, no local tags).
           2. `release.yml` (tag-triggered, unchanged) validates tag == Cargo.toml,
-             builds the 5-target matrix (the windows MSVC build included), and
+             builds the 3-target matrix (Linux x64 and arm64, Windows x64), and
              `promote` waits for the protected `release` environment approval -
              **the approval is the publish**.
           3. On approval: assets + SHA256SUMS + SBOMs + SLSA provenance +

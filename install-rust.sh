@@ -821,11 +821,10 @@ fetch() {
 }
 
 # --- platform detection ----------------------------------------------------
-# uname -m maps directly to the built target: an Apple-Silicon Mac whose
-# shell (and therefore binaries) run under Rosetta 2 reports x86_64 and
-# gets the x86_64 build, which is the correct build for that runtime.
-# Windows runs this script only from a POSIX shell (Git Bash / MSYS2 /
-# Cygwin): uname -s reports MINGW*_NT-*, MSYS_NT-*, or CYGWIN_NT-*, and
+# uname -m maps directly to the built target. No macOS build is published:
+# a Mac (uname Darwin) stops here with that message. Windows runs this
+# script only from a POSIX shell (Git Bash / MSYS2 / Cygwin): uname -s
+# reports MINGW*_NT-*, MSYS_NT-*, or CYGWIN_NT-*, and
 # the x86_64 build is the MSVC target. The Windows-native route is
 # install.ps1 (irm | iex); this arm keeps the sh one-liner working for
 # Git Bash users. Every later section reads WINDOWS / BINARY_NAME (the
@@ -837,18 +836,18 @@ WINDOWS="no"
 # NATIVE_PLATFORMS spelling pa-core::update::install::current_platform_alias
 # reads).
 case "$OS:$ARCH" in
-  Darwin:arm64) CHANNEL_PLATFORM=darwin-arm64 ;;
-  Darwin:x86_64) CHANNEL_PLATFORM=darwin-x64 ;;
+  Darwin:*)
+    die "no macOS build is published: Prime Agent ships for Linux
+(x86_64, aarch64) and Windows (x86_64) only" ;;
   Linux:x86_64) CHANNEL_PLATFORM=linux-x64 ;;
   Linux:aarch64) CHANNEL_PLATFORM=linux-arm64 ;;
   MINGW64_NT*:x86_64|MINGW_NT*:x86_64|MSYS_NT*:x86_64|CYGWIN_NT*:x86_64)
     CHANNEL_PLATFORM=win32-x64; WINDOWS=yes ;;
   *)
     die "no rust build is published for ${OS} ${ARCH} (detected via uname);
-the release channel builds aarch64-apple-darwin, x86_64-apple-darwin,
-aarch64-unknown-linux-gnu, x86_64-unknown-linux-gnu, and
-x86_64-pc-windows-msvc (the Windows build installs through this script
-under Git Bash/MSYS2/Cygwin — uname MINGW*_NT*/MSYS_NT*/CYGWIN_NT* — or
+the release channel builds aarch64-unknown-linux-gnu,
+x86_64-unknown-linux-gnu, and x86_64-pc-windows-msvc (the Windows build
+installs through this script under Git Bash/MSYS2/Cygwin — uname MINGW*_NT*/MSYS_NT*/CYGWIN_NT* — or
 through install.ps1 in PowerShell)"
     ;;
 esac

@@ -124,8 +124,6 @@ DEV_ONLY_SUFFIXES = (".pyc", ".egg-info")
 TARGET_ALIASES = {
     "x86_64-unknown-linux-gnu": "linux-x64",
     "aarch64-unknown-linux-gnu": "linux-arm64",
-    "aarch64-apple-darwin": "darwin-arm64",
-    "x86_64-apple-darwin": "darwin-x64",
     "x86_64-pc-windows-msvc": "win32-x64",
 }
 

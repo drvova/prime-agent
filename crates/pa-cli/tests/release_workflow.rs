@@ -20,7 +20,7 @@
 //! The structural gates run everywhere. The behavior gates execute the
 //! workflow's own step scripts against simulated downloads for both layout
 //! modes (the port of the TS test's per-channel triad: production-only,
-//! beta-only, both - here one target, five targets, none) and skip with a
+//! beta-only, both - here one target, three targets, none) and skip with a
 //! logged reason where the box's python3 is below the floor the step
 //! scripts need (python 3.12: the merge step unpacks with
 //! `extractall(filter=)`; the promote runner's ubuntu-24.04 provides it).
@@ -39,15 +39,12 @@ const VERSION: &str = "0.9.9";
 /// The promote step that validates the archive contract of shipped TS updaters.
 const NATIVE_COMPAT_STEP: &str = "Verify historical native updater compatibility";
 
-/// The current build matrix (release.yml's `build-gnu` + `build-darwin` +
-/// `build-windows` jobs): the five standalone targets. The single-artifact
-/// case stands in for a trimmed matrix; the five-target case is today's
-/// full release.
-const TARGETS: [&str; 5] = [
+/// The current build matrix (release.yml's `build-gnu` + `build-windows`
+/// jobs): the three standalone targets. The single-artifact case stands in
+/// for a trimmed matrix; the three-target case is today's full release.
+const TARGETS: [&str; 3] = [
     "x86_64-unknown-linux-gnu",
     "aarch64-unknown-linux-gnu",
-    "aarch64-apple-darwin",
-    "x86_64-apple-darwin",
     "x86_64-pc-windows-msvc",
 ];
 
@@ -56,8 +53,6 @@ fn platform_alias(target: &str) -> &'static str {
     match target {
         "x86_64-unknown-linux-gnu" => "linux-x64",
         "aarch64-unknown-linux-gnu" => "linux-arm64",
-        "aarch64-apple-darwin" => "darwin-arm64",
-        "x86_64-apple-darwin" => "darwin-x64",
         "x86_64-pc-windows-msvc" => "win32-x64",
         _ => panic!("no fixture alias for target {target}"),
     }
@@ -386,30 +381,32 @@ fn native_release_jobs_gate_fresh_and_legacy_installation() {
     let text = fs::read_to_string(repo_root().join(".github/workflows/release.yml"))
         .expect("read release.yml");
     let workflow: Workflow = serde_yaml::from_str(&text).expect("release.yml parses as YAML");
-    for job_name in ["build-gnu", "build-darwin"] {
-        let steps = &workflow.jobs.get(job_name).expect("native build job").steps;
-        let fresh = step_position(steps, "Verify fresh channel install and reinstall");
-        let legacy = step_position(steps, "Verify the shipped TypeScript update command");
-        let upload = steps
-            .iter()
-            .position(|step| {
-                step.uses
-                    .as_deref()
-                    .is_some_and(|uses| uses.starts_with("actions/upload-artifact@"))
-            })
-            .expect("artifact upload step");
-        assert!(
-            fresh < upload && legacy < upload,
-            "installation gates precede artifact upload"
-        );
-        let run = steps[fresh]
-            .run
-            .as_deref()
-            .expect("fresh installation script");
-        assert!(run.contains("scripts/release/test_channel_install.py"));
-        assert!(run.contains("--installer install-rust.sh"));
-        assert!(run.contains("--archive") && run.contains("channel-install.json"));
-    }
+    let steps = &workflow
+        .jobs
+        .get("build-gnu")
+        .expect("native build job")
+        .steps;
+    let fresh = step_position(steps, "Verify fresh channel install and reinstall");
+    let legacy = step_position(steps, "Verify the shipped TypeScript update command");
+    let upload = steps
+        .iter()
+        .position(|step| {
+            step.uses
+                .as_deref()
+                .is_some_and(|uses| uses.starts_with("actions/upload-artifact@"))
+        })
+        .expect("artifact upload step");
+    assert!(
+        fresh < upload && legacy < upload,
+        "installation gates precede artifact upload"
+    );
+    let run = steps[fresh]
+        .run
+        .as_deref()
+        .expect("fresh installation script");
+    assert!(run.contains("scripts/release/test_channel_install.py"));
+    assert!(run.contains("--installer install-rust.sh"));
+    assert!(run.contains("--archive") && run.contains("channel-install.json"));
 }
 
 /// The Windows build job's structural contract: the MSVC target builds on
@@ -449,7 +446,7 @@ fn windows_build_job_contract() {
     // this test reads jobs' steps; needs are asserted through the raw text
     // (the Workflow struct does not model them).
     assert!(
-        text.contains("needs: [build-gnu, build-darwin, build-windows]"),
+        text.contains("needs: [build-gnu, build-windows]"),
         "promote must wait for the Windows build"
     );
     let promote = workflow
@@ -558,20 +555,18 @@ fn the_windows_build_ships_the_dynamic_vc_runtime_beside_the_binary() {
             .contains("crt-static"),
         "the release's Chez build is the `/MD` entry, never the crt-static one"
     );
-    for job in ["build-gnu", "build-darwin"] {
-        for step in &workflow.jobs.get(job).expect("job exists").steps {
-            if let Some(run) = step.run.as_deref() {
-                if run.contains("cargo build --release --locked") {
-                    assert!(
-                        !step
-                            .env
-                            .as_ref()
-                            .and_then(|env| env.get("RUSTFLAGS"))
-                            .and_then(serde_yaml::Value::as_str)
-                            .is_some_and(|flags| flags.contains("crt-static")),
-                        "no release build links the static C runtime"
-                    );
-                }
+    for step in &workflow.jobs.get("build-gnu").expect("job exists").steps {
+        if let Some(run) = step.run.as_deref() {
+            if run.contains("cargo build --release --locked") {
+                assert!(
+                    !step
+                        .env
+                        .as_ref()
+                        .and_then(|env| env.get("RUSTFLAGS"))
+                        .and_then(serde_yaml::Value::as_str)
+                        .is_some_and(|flags| flags.contains("crt-static")),
+                    "no release build links the static C runtime"
+                );
             }
         }
     }
@@ -674,8 +669,8 @@ fn historical_native_updater_gate_requires_the_compatibility_assets() {
     );
 
     write_artifact_with(
-        &incoming.join(format!("artifacts-{}", TARGETS[2])),
-        TARGETS[2],
+        &incoming.join(format!("artifacts-{}", TARGETS[1])),
+        TARGETS[1],
         &["theme/prime.json"],
     );
     let output = assert_failure(&run_step(cwd.path(), compat), NATIVE_COMPAT_STEP);
@@ -728,13 +723,13 @@ fn single_artifact_release_finds_the_downloaded_manifest() {
         .is_file());
 }
 
-/// The full five-target release (the TS test's both-channels case): every
+/// The full three-target release (the TS test's both-channels case): every
 /// artifact arrives in its own named directory, the merged manifest must
-/// carry all five binaries (the Windows row included), and every
+/// carry all three binaries (the Windows row included), and every
 /// platform's payload unpacks under its target triple with the staged
 /// binary name (`prime-agent.exe` on the MSVC target).
 #[test]
-fn five_target_release_finds_all_downloaded_manifests() {
+fn three_target_release_finds_all_downloaded_manifests() {
     let Some(_python3) = python3_binary((3, 12)) else {
         return;
     };
@@ -762,7 +757,7 @@ fn five_target_release_finds_all_downloaded_manifests() {
     assert_eq!(
         merged,
         expected_merged_manifest(&rows),
-        "the merged manifest must carry all five targets' binaries"
+        "the merged manifest must carry all three targets' binaries"
     );
     assert_eq!(
         fs::read_to_string(cwd.path().join("release-out/SHA256SUMS"))
@@ -834,7 +829,7 @@ fn every_release_publishes_both_installers() {
 /// The channel-manifest emission, executed against a real merged fixture
 /// tree (the python-in-workflow step): the win32-x64 row the build-windows
 /// job contributed rides `binaries_v2`, while the v1 `binaries` list keeps
-/// the TS-parity four (the platforms the TS installer served).
+/// the TS-parity platforms the release still builds (the two Linux ones).
 #[test]
 fn the_channel_manifest_carries_the_windows_row() {
     let Some(_python3) = python3_binary((3, 12)) else {
@@ -857,7 +852,7 @@ fn the_channel_manifest_carries_the_windows_row() {
     assert_eq!(
         merged["binaries"],
         serde_json::json!(expected),
-        "the merged manifest must carry all five targets' binaries"
+        "the merged manifest must carry all three targets' binaries"
     );
     let stdout = assert_success(
         &run_step_with_env(
@@ -869,9 +864,9 @@ fn the_channel_manifest_carries_the_windows_row() {
     );
     assert!(
         stdout.contains(&format!(
-            "channel manifest latest.json: {stable_tag}, 5 artifacts"
+            "channel manifest latest.json: {stable_tag}, 3 artifacts"
         )),
-        "the emission must report all five artifacts\n{stdout}"
+        "the emission must report all three artifacts\n{stdout}"
     );
     let document: serde_json::Value = serde_json::from_str(
         &fs::read_to_string(cwd.path().join("release-out/latest.json"))
@@ -887,7 +882,7 @@ fn the_channel_manifest_carries_the_windows_row() {
     let v2 = document["binaries_v2"]
         .as_array()
         .expect("binaries_v2 rows");
-    assert_eq!(v2.len(), 5, "binaries_v2 carries every platform row");
+    assert_eq!(v2.len(), 3, "binaries_v2 carries every platform row");
     let win_row = v2
         .iter()
         .find(|row| row["platform"] == "win32-x64")
@@ -908,7 +903,7 @@ fn the_channel_manifest_carries_the_windows_row() {
     let v1 = document["binaries"].as_array().expect("v1 binaries rows");
     assert_eq!(
         v1.len(),
-        4,
+        2,
         "the v1 binaries list keeps the TS-parity platforms"
     );
     assert!(
@@ -932,8 +927,8 @@ fn the_channel_manifest_refuses_a_release_missing_the_windows_row() {
     let cwd = tempfile::tempdir().expect("scratch dir");
     let incoming = cwd.path().join("incoming");
     fs::create_dir_all(&incoming).expect("create incoming");
-    // Four targets: the windows leg never uploaded its artifact.
-    for target in TARGETS.iter().take(4) {
+    // Two targets: the windows leg never uploaded its artifact.
+    for target in TARGETS.iter().take(2) {
         write_artifact(&incoming.join(format!("artifacts-{target}")), target);
     }
     run_promote_gates(cwd.path(), &steps);

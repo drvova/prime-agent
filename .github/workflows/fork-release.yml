@@ -1,8 +1,7 @@
 # Fork release pipeline: Prime Agent (drvova build) on GitHub Releases.
 #
 # A vX.Y.Z-drvova.N tag on drvova/prime-agent builds release.yml's Linux
-# (x64, arm64) and Windows (x64) targets. macOS is not built: GitHub never
-# assigned this repository a macOS runner. It packages them with the same scripts
+# (x64, arm64) and Windows (x64) targets. It packages them with the same scripts
 # (scripts/release/split_debug.py, bundle_catalog.py, assemble_artifacts.py,
 # the install-cargo-about action), merges them with release.yml's OWN
 # promote steps (extracted from release.yml at run time, so the merged
@@ -240,7 +239,6 @@ jobs:
             platform: linux-arm64
             runs-on: ubuntu-24.04-arm
     env:
-      COPYFILE_DISABLE: "1"
       VERSION: ${{ needs.tag-check.outputs.version }}
     steps:
       - name: Install build prerequisites (Ubuntu 22.04 container)

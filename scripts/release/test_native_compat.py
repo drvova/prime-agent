@@ -36,7 +36,7 @@ class NativeCompatibilityTests(unittest.TestCase):
         self.binary.write_text("#!/bin/sh\nprintf '1.0.0\\n'\n")
         self.binary.chmod(0o755)
 
-    def assemble(self, target="aarch64-apple-darwin", stamp=None, vc_redist_dir=None):
+    def assemble(self, target="aarch64-unknown-linux-gnu", stamp=None, vc_redist_dir=None):
         staging = self.root / "stage"
         staging.mkdir()
         args = argparse.Namespace(
@@ -117,7 +117,7 @@ class NativeCompatibilityTests(unittest.TestCase):
         source = self.root / "incoming/artifacts-source"
         native.mkdir(parents=True)
         source.mkdir()
-        shutil.copyfile(archive, native / "prime-agent-1.0.0-darwin-arm64.tar.gz")
+        shutil.copyfile(archive, native / "prime-agent-1.0.0-linux-arm64.tar.gz")
         source_archive = source / "prime-agent-1.0.0-src.tar.gz"
         with tarfile.open(source_archive, "w:gz") as tar:
             tar.add(self.root / "README.md", arcname="README.md")
