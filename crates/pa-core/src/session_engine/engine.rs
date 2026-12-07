@@ -219,7 +219,40 @@ fn mcp_gating_blocking(
 ///
 /// Panics if the MCP manager mutex is poisoned while wiring telemetry
 /// reporting.
-pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<SessionEngine> {
+pub fn create_session(
+    config: SessionEngineConfig,
+) -> impl std::future::Future<Output = anyhow::Result<SessionEngine>> {
+    create_session_with(config, ContextIsolation::Shared)
+}
+
+/// What of the agent's own context a session's prompt carries.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ContextIsolation {
+    /// Everything: the context files (the global and the project's
+    /// `AGENTS.md`), the skills list and the harness digest.
+    #[default]
+    Shared,
+    /// None of it: only what the session is told (a web worker, which may
+    /// hold nothing private beside its way out).
+    Isolated,
+}
+
+/// [`create_session`] whose prompt carries the agent's own context as
+/// `isolation` says. A separate entry, not a config field, so the many
+/// hand-built configs need no change.
+///
+/// # Errors
+///
+/// As [`create_session`].
+///
+/// # Panics
+///
+/// As [`create_session`].
+pub async fn create_session_with(
+    mut config: SessionEngineConfig,
+    isolation: ContextIsolation,
+) -> anyhow::Result<SessionEngine> {
+    let isolated = isolation == ContextIsolation::Isolated;
     let cwd = config.cwd.clone();
     // Session persistence first: the conversation-log path and the resume
     // context both come from the session manager.
@@ -419,9 +452,9 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
         extra_builtin_skill_overrides,
         additional_skill_paths: config.additional_skill_paths.clone(),
         additional_prompt_paths: config.additional_prompt_paths.clone(),
-        no_skills: false,
-        no_prompt_templates: false,
-        no_context_files: false,
+        no_skills: isolated,
+        no_prompt_templates: isolated,
+        no_context_files: isolated,
         system_prompt: config.custom_system_prompt.clone(),
         append_system_prompt: config.prompt_guidelines.clone(),
         ..Default::default()
@@ -1913,8 +1946,9 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
         }),
     );
     session.set_usage_store(wiring.rlm_usage.store());
-    // Keep the context descriptor even while disabled, so re-enabling can load it.
-    session.harness_digest = Some(digest_context);
+    // Keep the context descriptor even while disabled, so re-enabling can load it;
+    // an isolated session reads no harness state.
+    session.harness_digest = (!isolated).then_some(digest_context);
     session.refinement_settings = Some(*refinement_settings);
     session.max_images_in_context = max_images_in_context;
     // A disabled startup has never delivered its filtered digest. Defer that

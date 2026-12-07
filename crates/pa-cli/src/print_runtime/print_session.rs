@@ -306,6 +306,17 @@ pub(super) async fn build_subagent(
                 session_dir: child_dir,
                 semantic_parent_session_id: Some(subagent.parent.clone()),
                 spawned_by_request_id: subagent.spawned_by_request_id.clone(),
+                // A web worker holds nothing of the agent's own context
+                // beside its way out.
+                isolation: match &subagent.reach {
+                    pa_runtime::SubagentReach::ReadOnly(pa_runtime::WorkerReach::Web {
+                        ..
+                    }) => pa_core::session_engine::engine::ContextIsolation::Isolated,
+                    pa_runtime::SubagentReach::Full
+                    | pa_runtime::SubagentReach::ReadOnly(
+                        pa_runtime::WorkerReach::Local | pa_runtime::WorkerReach::Worktree { .. },
+                    ) => pa_core::session_engine::engine::ContextIsolation::Shared,
+                },
             }),
         },
     )

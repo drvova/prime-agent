@@ -30,3 +30,4 @@
 - New `autoDelegateLargeReads` setting (off by default): a cell result longer than `autoDelegateLargeReadsTokens` (default 8,000) reaches the model as a summary written by a tool-less read of the session's model, with the `output-read` handle for the whole result.
 - Event subscriptions take `reach: 'worktree` for a writer worker: each event gets its own git worktree to edit (and, for a timer or watch, to run commands in), and the session gets a row naming the worktree and its patch to review and merge; nothing is merged automatically, and at most 5 unmerged worker worktrees are kept per subscription.
 - A read-only or worktree event worker that a daemon restart reopens keeps its reach instead of coming back as a full-power subagent.
+- A `reach: 'web` event worker's prompt no longer includes your global `AGENTS.md`, skills list or harness memories: it sees only its brief and the event.

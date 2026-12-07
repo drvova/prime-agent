@@ -512,6 +512,9 @@ pub(crate) struct ChildEngineOverrides {
     pub session_dir: std::path::PathBuf,
     pub semantic_parent_session_id: Option<String>,
     pub spawned_by_request_id: Option<String>,
+    /// What of the agent's own context its prompt carries: none for a web
+    /// worker.
+    pub isolation: pa_core::session_engine::engine::ContextIsolation,
 }
 
 /// A child's model source: a real-provider child carries its resolved
@@ -866,7 +869,13 @@ pub(crate) async fn build_headless_engine_with(
             Some(resolve_thinking_level(config, &model))
         }
     };
-    let engine = pa_core::session_engine::engine::create_session(
+    let isolation = match embedding {
+        HeadlessEmbedding::Child { overrides, .. } => overrides.isolation,
+        HeadlessEmbedding::Root { .. } | HeadlessEmbedding::Rpc => {
+            pa_core::session_engine::engine::ContextIsolation::Shared
+        }
+    };
+    let engine = pa_core::session_engine::engine::create_session_with(
         pa_core::session_engine::engine::SessionEngineConfig {
             on_late_sent_agent_message,
             cron_store,
@@ -921,6 +930,7 @@ pub(crate) async fn build_headless_engine_with(
             should_stop_after_turn: None,
             image_model_router,
         },
+        isolation,
     )
     .await
     .map_err(|error| format!("{error:#}"))?;
