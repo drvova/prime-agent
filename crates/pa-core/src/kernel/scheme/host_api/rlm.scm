@@ -139,7 +139,8 @@
                           (%host-call "rlm.run"
                                       (%hash 'prompt (cadr task)
                                              'kwargs (%options
-                                                       (%hash 'name (car task) 'fanOut #t)
+                                                       (%hash 'name (car task) 'fanOut #t
+                                                             'fanOutSize (length tasks))
                                                        'model (caddr task)
                                                        'thinking (cadddr task)
                                                        'cwd (let ([wt (%field checkout 'value)])

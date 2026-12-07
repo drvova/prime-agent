@@ -11,6 +11,12 @@
 //! leaves the session to its own build, and the error it reports is that
 //! build's.
 //!
+//! A parent about to start several children at once (an `rlm-spawn` task
+//! list) announces them ([`Spares::burst`]): the pool starts building an
+//! engine for each child it does not hold one for, each on a thread of its
+//! own, so each child takes a build already under way (one child per build
+//! in progress, as above) instead of starting its own once its session is up.
+//!
 //! Each engine is built on its own, never copied: a copy would share the
 //! interpreter's state between sessions.
 
@@ -21,10 +27,12 @@ use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 struct State<E> {
     /// The built engines, taken by the next sessions to start.
     spares: Vec<E>,
-    /// Whether the refill thread is building an engine now.
-    building: bool,
-    /// Whether a session waits for that build: it is that session's.
-    claimed: bool,
+    /// How many engines are being built now (the refill thread's and a
+    /// burst's).
+    building: usize,
+    /// How many sessions wait for those builds: each build in progress is
+    /// at most one session's.
+    claimed: usize,
 }
 
 /// A pool of spare engines of type `E`.
@@ -43,8 +51,8 @@ pub(in crate::kernel::scheme) type Build<E> = fn() -> anyhow::Result<E>;
 /// How many spares a pool holds right now.
 pub(in crate::kernel::scheme) type Goal = fn() -> usize;
 
-/// Marks the refill thread's build as over when it ends, a panic included,
-/// and wakes the session waiting for it.
+/// Marks a build as over when it ends, a panic included, and wakes the
+/// sessions waiting for builds.
 struct Building<'a, E> {
     pool: &'a Spares<E>,
 }
@@ -52,7 +60,7 @@ struct Building<'a, E> {
 impl<E> Drop for Building<'_, E> {
     fn drop(&mut self) {
         let mut state = self.pool.lock();
-        state.building = false;
+        state.building = state.building.saturating_sub(1);
         drop(state);
         self.pool.changed.notify_all();
     }
@@ -63,8 +71,8 @@ impl<E> Spares<E> {
         Self {
             state: Mutex::new(State {
                 spares: Vec::new(),
-                building: false,
-                claimed: false,
+                building: 0,
+                claimed: 0,
             }),
             changed: Condvar::new(),
             refilling: AtomicBool::new(false),
@@ -80,22 +88,22 @@ impl<E> Spares<E> {
         self.lock().spares.len()
     }
 
-    /// A built engine for a session that starts: a spare, or the one the
-    /// refill thread is building when no other session waits for it.
+    /// A built engine for a session that starts: a spare, or one being built
+    /// that no other session waits for.
     /// `None` when there is neither, the build failed, or `stopped` was set
     /// (and [`Spares::wake`] called) while the session waited: the session
     /// builds its own.
     pub(in crate::kernel::scheme) fn take(&self, stopped: &AtomicBool) -> Option<E> {
         let mut state = self.lock();
-        if state.spares.is_empty() && state.building && !state.claimed {
-            state.claimed = true;
+        if state.spares.is_empty() && state.building > state.claimed {
+            state.claimed += 1;
             state = self
                 .changed
                 .wait_while(state, |state| {
-                    state.spares.is_empty() && state.building && !stopped.load(Ordering::SeqCst)
+                    state.spares.is_empty() && state.building > 0 && !stopped.load(Ordering::SeqCst)
                 })
                 .unwrap_or_else(PoisonError::into_inner);
-            state.claimed = false;
+            state.claimed -= 1;
         }
         state.spares.pop()
     }
@@ -131,7 +139,7 @@ impl<E: Send + 'static> Spares<E> {
             .spawn(move || {
                 while self.len() < goal() {
                     let building = {
-                        self.lock().building = true;
+                        self.lock().building += 1;
                         Building { pool: self }
                     };
                     match build() {
@@ -140,9 +148,10 @@ impl<E: Send + 'static> Spares<E> {
                             // the session waiting for it finds the engine.
                             let mut state = self.lock();
                             state.spares.push(engine);
-                            state.building = false;
+                            state.building -= 1;
                             drop(state);
-                            drop(building);
+                            std::mem::forget(building);
+                            self.changed.notify_all();
                         }
                         Err(error) => {
                             drop(building);
@@ -163,6 +172,48 @@ impl<E: Send + 'static> Spares<E> {
         if spawned.is_err() {
             self.refilling.store(false, Ordering::SeqCst);
         }
+    }
+
+    /// `sessions` sessions are about to start together: build, at once and
+    /// each on a thread of its own, the engines the pool neither holds nor is
+    /// building for them. Answers how many builds it started. A build that
+    /// fails leaves its session to build its own.
+    pub(in crate::kernel::scheme) fn burst(
+        &'static self,
+        sessions: usize,
+        build: Build<E>,
+    ) -> usize {
+        let wanted = {
+            let mut state = self.lock();
+            let wanted = sessions.saturating_sub(state.spares.len() + state.building);
+            state.building += wanted;
+            wanted
+        };
+        let mut started = 0;
+        for _ in 0..wanted {
+            let building = Building { pool: self };
+            let spawned = std::thread::Builder::new()
+                .name("scheme-chez-fan-out".to_string())
+                .spawn(move || match build() {
+                    Ok(engine) => {
+                        let mut state = self.lock();
+                        state.spares.push(engine);
+                        state.building -= 1;
+                        drop(state);
+                        std::mem::forget(building);
+                        self.changed.notify_all();
+                    }
+                    Err(error) => {
+                        drop(building);
+                        tracing::error!("a fan-out's Chez engine could not be built: {error:#}");
+                    }
+                });
+            // A thread that could not start dropped its marker with it.
+            if spawned.is_ok() {
+                started += 1;
+            }
+        }
+        started
     }
 }
 
@@ -221,12 +272,62 @@ mod tests {
         // It waits for the spare's build, or (without the wait) has started
         // a second one.
         until("the session waits or builds", || {
-            POOL.lock().claimed || BUILDS.load(Ordering::SeqCst) == 2
+            POOL.lock().claimed > 0 || BUILDS.load(Ordering::SeqCst) == 2
         });
         open.send(()).unwrap();
         // A second build, if one started, is let finish too.
         let _ = open.send(());
         let taken = session.join().unwrap().unwrap();
         assert_eq!((taken, BUILDS.load(Ordering::SeqCst)), (1, 1));
+    }
+
+    /// How many engines the fan-out pool's builds started.
+    static FAN_OUT_BUILDS: AtomicUsize = AtomicUsize::new(0);
+    /// What lets the fan-out pool's builds finish: one message per build.
+    static FAN_OUT_GATE: Mutex<Option<mpsc::Receiver<()>>> = Mutex::new(None);
+
+    fn fan_out_build() -> anyhow::Result<usize> {
+        let number = FAN_OUT_BUILDS.fetch_add(1, Ordering::SeqCst) + 1;
+        let gate = FAN_OUT_GATE.lock().unwrap_or_else(PoisonError::into_inner);
+        gate.as_ref()
+            .map(mpsc::Receiver::recv)
+            .transpose()
+            .map_err(|_| anyhow::anyhow!("the gate closed"))?;
+        Ok(number)
+    }
+
+    /// A fan-out's announcement starts a build per child at once, and the
+    /// children that start meanwhile each take one of those builds instead of
+    /// building their own.
+    #[test]
+    fn a_fan_outs_children_take_the_builds_its_announcement_started() {
+        static POOL: Spares<usize> = Spares::new();
+        let (open, gate) = mpsc::channel();
+        *FAN_OUT_GATE.lock().unwrap_or_else(PoisonError::into_inner) = Some(gate);
+        let started = POOL.burst(3, fan_out_build);
+        until("the fan-out's builds started", || {
+            FAN_OUT_BUILDS.load(Ordering::SeqCst) == 3
+        });
+        let children: Vec<_> = (0..3)
+            .map(|_| {
+                std::thread::spawn(|| {
+                    POOL.take(&AtomicBool::new(false))
+                        .map_or_else(fan_out_build, Ok)
+                })
+            })
+            .collect();
+        until("each child waits for a build", || POOL.lock().claimed == 3);
+        for _ in 0..3 {
+            open.send(()).unwrap();
+        }
+        let mut taken: Vec<usize> = children
+            .into_iter()
+            .map(|child| child.join().unwrap().unwrap())
+            .collect();
+        taken.sort_unstable();
+        assert_eq!(
+            (started, taken, FAN_OUT_BUILDS.load(Ordering::SeqCst)),
+            (3, vec![1, 2, 3], 3)
+        );
     }
 }
