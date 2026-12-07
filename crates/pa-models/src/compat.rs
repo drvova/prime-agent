@@ -33,6 +33,9 @@ const ANTHROPIC_MESSAGES_KEYS: &[&str] = &[
     "requiresThinkingSignature",
 ];
 
+/// A `connect-proto` model's compat holds its Connect descriptor, validated whole by pa-ai.
+const CONNECT_PROTO_KEYS: &[&str] = &["connect"];
+
 const THINKING_FORMATS: &[&str] = &[
     "openai",
     "openrouter",
@@ -62,6 +65,7 @@ pub fn is_model_compat(api: &str, compat: Option<&serde_json::Map<String, Value>
             Some(OPENAI_RESPONSES_KEYS)
         }
         "anthropic-messages" => Some(ANTHROPIC_MESSAGES_KEYS),
+        pa_ai::connect_proto::API_CONNECT_PROTO => Some(CONNECT_PROTO_KEYS),
         _ => None,
     };
     if keys.is_none() {
@@ -75,6 +79,11 @@ pub fn is_model_compat(api: &str, compat: Option<&serde_json::Map<String, Value>
 }
 
 fn field_valid(api: &str, key: &str, value: &Value) -> bool {
+    if api == pa_ai::connect_proto::API_CONNECT_PROTO {
+        // The descriptor's own schema: unknown keys and bad field specs fail here, so a typo
+        // fails the catalog entry instead of loading a model with no wire contract.
+        return pa_ai::connect_proto::validate_descriptor(value).is_ok();
+    }
     if api != "openai-completions" {
         // Responses/anthropic compat: every declared key is a boolean.
         return value.is_boolean();
@@ -254,6 +263,29 @@ mod tests {
             "gemini",
             Some(&compat(json!({"supportsLongCacheRetention": true})))
         ));
+    }
+
+    /// A `connect-proto` entry's descriptor is validated whole: a typo inside it rejects the
+    /// entry rather than loading a model whose descriptor was dropped.
+    #[test]
+    fn connect_proto_compat_validates_its_descriptor() {
+        let descriptor = json!({
+            "service": "example.chat.v1.ChatService",
+            "method": "StreamChat",
+            "request": {"root": [{"name": "model", "field": 1, "type": "string", "from": "modelId"}]},
+            "response": {"text": "1.2"},
+        });
+        let mut typo = descriptor.clone();
+        typo["response"]["txet"] = json!("1");
+        assert_eq!(
+            [
+                json!({"connect": descriptor}),
+                json!({"connect": typo}),
+                json!({"connect": descriptor, "supportsStore": true}),
+            ]
+            .map(|value| is_model_compat("connect-proto", Some(&compat(value)))),
+            [true, false, false]
+        );
     }
 
     #[test]

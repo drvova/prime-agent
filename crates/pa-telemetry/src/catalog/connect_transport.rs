@@ -1,0 +1,20 @@
+//! The `connect-proto` transport's adoption event.
+
+use super::{count, required, uuid, EventRule};
+
+/// The descriptor-driven Connect/protobuf transport for one session's process (v2), emitted at
+/// session close beside `agent session ended` when a `connect-proto` model was used or its
+/// descriptor was refused: requests sent, streams an error trailer ended, reply frames that
+/// arrived compressed, and descriptors refused at a models load or a request. Counts only:
+/// never a service or method name, a header, or anything a request or reply carried.
+pub(super) const AGENT_CONNECT_TRANSPORT: EventRule = EventRule {
+    name: "agent connect transport",
+    since: 2,
+    properties: &[
+        ("session_id", required(uuid())),
+        ("connect_request_count", required(count())),
+        ("connect_trailer_error_count", required(count())),
+        ("connect_gzip_frame_count", required(count())),
+        ("connect_descriptor_error_count", required(count())),
+    ],
+};

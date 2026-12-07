@@ -565,6 +565,111 @@ Fields:
   `expiresAtPath`: JSON pointers into the token response, as for `token-exchange`.
 - `header`, `sessionHeader`, and `timeoutMs`: as for `token-exchange`.
 
+### Connect-protocol providers
+
+A provider that speaks the [Connect protocol](https://connectrpc.com/docs/protocol/) with
+protobuf messages, rather than an OpenAI- or Anthropic-style JSON API, is added with
+`"api": "connect-proto"` and a descriptor under the provider's `compat.connect`. The
+descriptor is the whole wire contract: which service and method to call, which headers to
+send, how the conversation fills the request message, and where a response message keeps
+its text. No provider-specific code is involved, so any Connect service whose layout you
+know can be described this way.
+
+```jsonc
+{
+  "providers": {
+    "example-connect": {
+      "baseUrl": "https://chat.example.com",
+      "api": "connect-proto",
+      "apiKey": "EXAMPLE_API_KEY",
+      "compat": {
+        "connect": {
+          "service": "example.chat.v1.ChatService",
+          "method": "StreamChat",
+          "headers": { "x-client-name": "prime-agent" },
+          "dynamicHeaders": { "x-session-id": "{{sessionId}}" },
+          "request": {
+            "root": [
+              { "name": "model", "field": 1, "type": "string", "from": "modelId" },
+              { "name": "system", "field": 2, "type": "string", "from": "systemPrompt" },
+              {
+                "name": "messages", "field": 3, "type": "repeated message", "from": "messages",
+                "fields": [
+                  { "name": "role", "field": 1, "type": "varint", "from": "role",
+                    "map": { "user": 1, "assistant": 2, "toolResult": 3 } },
+                  { "name": "text", "field": 2, "type": "string", "from": "text" },
+                  { "name": "toolCallId", "field": 3, "type": "string", "from": "toolCallId" }
+                ]
+              },
+              {
+                "name": "tools", "field": 4, "type": "repeated message", "from": "tools",
+                "fields": [
+                  { "name": "name", "field": 1, "type": "string", "from": "name" },
+                  { "name": "description", "field": 2, "type": "string", "from": "description" },
+                  { "name": "parameters", "field": 3, "type": "json", "from": "parameters" }
+                ]
+              }
+            ]
+          },
+          "response": {
+            "text": "1.2",
+            "thinking": "1.1",
+            "toolCalls": { "path": "2", "id": "1", "name": "2", "arguments": "3" },
+            "usage": { "input": "3.1", "output": "3.2" },
+            "done": "4"
+          }
+        }
+      },
+      "models": [{ "id": "example-model", "headers": { "x-extra": "1" } }]
+    }
+  }
+}
+```
+
+The descriptor's keys:
+
+- `service`, `method` (required): the call goes to `<baseUrl>/<service>/<method>`.
+- `streaming` (default `true`): a server-streaming call, its request and replies sent as
+  Connect frames; `false` makes a unary call with one bare message each way.
+- `contentType` (default `application/connect+proto`, or `application/proto` for a unary
+  call) and `compression` (`identity`).
+- `headers`: sent on every request. The request's headers are layered, a later layer
+  replacing an earlier one of the same name: the transport's own (`authorization: Bearer
+  <apiKey>`, the content type, `connect-protocol-version: 1`), the descriptor's `headers`,
+  the provider's `headers`, the model's `headers`, then `dynamicHeaders`. A descriptor
+  default never replaces a header you set on the provider or the model.
+- `dynamicHeaders`: headers whose values are filled per request from `{{sessionId}}`,
+  `{{clientVersion}}` (the Prime Agent version) and `{{modelId}}`. A header whose
+  placeholder has no value (a request with no session) is left out.
+- `request.root`: the request message's fields. Each field has a `name` (used in error
+  messages), a protobuf field number `field`, a `type` (`string`, `bytes`, `bool`,
+  `varint`, `json`, `message`, `repeated message`), and either a constant `value` or a
+  source `from`. A `message` field nests `fields` read from the same item; a
+  `repeated message` field writes one message per item of the list it names. A `json`
+  field is written as a `google.protobuf.Struct`. A `varint` field read from a text source
+  translates it through `map`. A field whose source has no value on an item (a user
+  message has no `toolCallId`) is left out. The sources, by the item a field list reads:
+  - the request: `modelId`, `systemPrompt`, `sessionId`, `maxTokens`, `reasoning` (the
+    thinking level's name, such as `high`, through a `map`), and the lists `messages` and
+    `tools`;
+  - a message: `role` (`user`, `assistant` or `toolResult`), `text`, `thinking`,
+    `toolCallId`, `toolName`, `isError`, and the list `toolCalls`;
+  - a tool call: `id`, `name`, `arguments` (a `json` field, or JSON text in a `string`
+    field);
+  - a tool: `name`, `description`, `parameters`.
+- `response`: where each reply message keeps what the turn reads, as field-number paths
+  (`"1.2"` is field 2 inside field 1). `text` is required; `thinking`, `toolCalls` (the
+  path of each tool call message and, inside it, its `id`, `name` and JSON-text
+  `arguments`; fragments with the same id are joined), `usage.input`, `usage.output` and
+  `done` are optional. `deltaMode` says whether each reply carries the next piece of text
+  (`delta`, the default) or all of it so far (`cumulative`).
+
+A thinking level other than off needs a request field that reads `reasoning`; without one
+the request is refused with a message saying so. An end-of-stream trailer that reports an
+error fails the turn with that error, and so does a stream that stops with neither a
+`done` marker nor a trailer. A missing or malformed descriptor is a `models.json` load
+error naming the key at fault (`compat.connect.response: unknown field ...`).
+
 ### Provider request limits and API key pools
 
 Many sessions and subagents in one daemon share each provider's rate limits. Requests

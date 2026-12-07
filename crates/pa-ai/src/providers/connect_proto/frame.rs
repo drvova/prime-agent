@@ -1,0 +1,123 @@
+//! The Connect protocol's envelope: every message of a streaming call is one frame, a 5-byte
+//! prefix (`flags: u8`, then the payload length as a big-endian `u32`) and the payload. Flag
+//! `0x01` marks a compressed payload; flag `0x02` marks the end-of-stream frame, whose payload is
+//! a JSON object carrying the call's error (if any) and its trailers.
+
+use serde_json::Value;
+
+/// The payload is compressed with the call's negotiated encoding.
+pub(crate) const FLAG_COMPRESSED: u8 = 0x01;
+/// The end-of-stream frame: a JSON trailer, never a message.
+pub(crate) const FLAG_END_STREAM: u8 = 0x02;
+/// The largest payload a response frame may declare: a guard against reading a corrupt prefix
+/// as a request to buffer gigabytes.
+pub(crate) const MAX_FRAME_BYTES: usize = 32 << 20;
+
+/// One decoded frame.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Frame {
+    pub flags: u8,
+    pub payload: Vec<u8>,
+}
+
+impl Frame {
+    pub(crate) fn is_end_stream(&self) -> bool {
+        self.flags & FLAG_END_STREAM != 0
+    }
+
+    pub(crate) fn is_compressed(&self) -> bool {
+        self.flags & FLAG_COMPRESSED != 0
+    }
+}
+
+/// Encode one frame.
+///
+/// # Panics
+///
+/// Never in practice: a payload over 4 GiB cannot be framed and is a caller bug.
+pub(crate) fn encode(flags: u8, payload: &[u8]) -> Vec<u8> {
+    let len = u32::try_from(payload.len()).expect("a Connect frame payload fits in u32");
+    let mut out = Vec::with_capacity(5 + payload.len());
+    out.push(flags);
+    out.extend_from_slice(&len.to_be_bytes());
+    out.extend_from_slice(payload);
+    out
+}
+
+/// Incremental frame decoder over a response body that arrives in arbitrary chunks.
+#[derive(Debug, Default)]
+pub(crate) struct FrameDecoder {
+    buffer: Vec<u8>,
+}
+
+impl FrameDecoder {
+    pub(crate) fn push(&mut self, bytes: &[u8]) {
+        self.buffer.extend_from_slice(bytes);
+    }
+
+    /// The next complete frame, or `None` until more bytes arrive.
+    ///
+    /// # Errors
+    ///
+    /// A prefix with flag bits Connect does not define, or one declaring a payload over
+    /// [`MAX_FRAME_BYTES`].
+    pub(crate) fn next_frame(&mut self) -> Result<Option<Frame>, String> {
+        let Some(prefix) = self.buffer.get(..5) else {
+            return Ok(None);
+        };
+        let flags = prefix[0];
+        if flags & !(FLAG_COMPRESSED | FLAG_END_STREAM) != 0 {
+            return Err(format!("Connect frame has unknown flag bits 0x{flags:02x}"));
+        }
+        let len = u32::from_be_bytes([prefix[1], prefix[2], prefix[3], prefix[4]]) as usize;
+        if len > MAX_FRAME_BYTES {
+            return Err(format!(
+                "Connect frame declares {len} bytes, over the {MAX_FRAME_BYTES}-byte limit"
+            ));
+        }
+        if self.buffer.len() < 5 + len {
+            return Ok(None);
+        }
+        let payload = self.buffer[5..5 + len].to_vec();
+        self.buffer.drain(..5 + len);
+        Ok(Some(Frame { flags, payload }))
+    }
+
+    /// Bytes buffered that do not yet form a frame (non-zero at end of body: a truncated frame).
+    pub(crate) fn pending(&self) -> usize {
+        self.buffer.len()
+    }
+}
+
+/// The error an end-of-stream trailer reports, as `"<code>: <message>"`; `None` for a clean end.
+///
+/// # Errors
+///
+/// A trailer payload that is not a JSON object.
+pub(crate) fn trailer_error(payload: &[u8]) -> Result<Option<String>, String> {
+    if payload.is_empty() {
+        return Ok(None);
+    }
+    let trailer: Value = serde_json::from_slice(payload)
+        .map_err(|error| format!("Connect end-of-stream trailer is not JSON: {error}"))?;
+    if !trailer.is_object() {
+        return Err("Connect end-of-stream trailer is not a JSON object".to_string());
+    }
+    Ok(trailer
+        .get("error")
+        .filter(|error| !error.is_null())
+        .map(error_text))
+}
+
+/// `"<code>: <message>"` from a Connect error object (`{"code", "message"}`), the shape of both an
+/// end-of-stream trailer's `error` and a unary call's error body.
+pub(crate) fn error_text(error: &Value) -> String {
+    let code = error
+        .get("code")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown");
+    match error.get("message").and_then(Value::as_str) {
+        Some(message) if !message.is_empty() => format!("{code}: {message}"),
+        Some(_) | None => code.to_string(),
+    }
+}
