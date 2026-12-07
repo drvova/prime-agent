@@ -9,4 +9,6 @@ properties = [
   "todo_item_dropped_count",
   "todo_turn_end_reminder_count",
   "todo_turn_end_continue_count",
+  "todo_turn_end_reminder_headless_count",
+  "todo_turn_end_continue_headless_count",
 ]

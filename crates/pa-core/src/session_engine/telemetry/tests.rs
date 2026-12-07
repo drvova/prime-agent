@@ -753,8 +753,7 @@ async fn todo_adoption(lists: &[pa_types::todo::TodoList]) -> Vec<serde_json::Va
             dir.path(),
         )
         .gate(crate::interaction::InteractionHub::headless(), counters),
-    )
-    .expect("a watched root session has a reminder");
+    );
     for list in lists {
         reminder.cell_finished(list);
     }
@@ -797,6 +796,8 @@ async fn the_todo_reminder_counts_ride_the_todo_adoption_event() {
             "todo_item_dropped_count": 0,
             "todo_turn_end_reminder_count": 0,
             "todo_turn_end_continue_count": 0,
+            "todo_turn_end_reminder_headless_count": 0,
+            "todo_turn_end_continue_headless_count": 0,
         })]
     );
 }
@@ -832,6 +833,8 @@ async fn a_multi_cell_turn_alone_sends_the_todo_adoption_event() {
                 "todo_item_dropped_count": 0,
                 "todo_turn_end_reminder_count": 0,
                 "todo_turn_end_continue_count": 0,
+                "todo_turn_end_reminder_headless_count": 0,
+                "todo_turn_end_continue_headless_count": 0,
             })]
         )
     );
