@@ -18,6 +18,8 @@ pub(super) enum LedgerRecord {
         child: String,
         depth: u32,
         name: String,
+        /// The embedder's record of what the child reaches, when it gave one.
+        reach: Option<Value>,
     },
     Rename {
         child_id: String,
@@ -114,6 +116,7 @@ pub(super) fn parse_ledger_line(line: &str, index: usize) -> Result<Option<Ledge
                 child,
                 depth: depth as u32,
                 name,
+                reach: record.get("reach").cloned(),
             }))
         }
         "rename" => {

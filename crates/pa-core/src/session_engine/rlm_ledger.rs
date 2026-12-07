@@ -102,6 +102,10 @@ pub struct RlmLedgerEdge {
     /// before the split was captured, or when the transcript's models did
     /// not reconcile with the snapshot).
     pub deleted_usage_by_model: Option<Vec<ModelUsageSummary>>,
+    /// What the child's kernel may reach, as its embedder recorded it at the
+    /// spawn (opaque here: a runtime's worker reach); `None` for a child of
+    /// full reach and on records written before reaches were recorded.
+    pub reach: Option<Value>,
 }
 
 /// The boundary [`RlmSpawnLedger::tombstone_stopped_child`] found for a stopped child: its id
@@ -302,6 +306,7 @@ fn fold_records(records: Vec<LedgerRecord>, keep: impl Fn(&str) -> bool) -> Repl
                 child,
                 depth,
                 name,
+                reach,
             } if keep(&child_id) => {
                 let key = edge_key(&child_id, &child);
                 let edge = RlmLedgerEdge {
@@ -313,6 +318,7 @@ fn fold_records(records: Vec<LedgerRecord>, keep: impl Fn(&str) -> bool) -> Repl
                     deleted: None,
                     deleted_usage: None,
                     deleted_usage_by_model: None,
+                    reach,
                 };
                 if let Some(at) = state.index.get(&key).copied() {
                     state.edges[at] = edge;
@@ -421,6 +427,21 @@ impl RlmSpawnLedger {
     /// replay fails (an oversized ledger), or when the record cannot
     /// be appended.
     pub fn append_spawn(&self, input: &RlmSpawnInput) -> Result<()> {
+        self.append_spawn_with_reach(input, None)
+    }
+
+    /// Record a spawn whose child's kernel reaches only `reach` (an
+    /// embedder's opaque record, kept on the edge so a reopen restores it);
+    /// `None` records a child of full reach, as [`Self::append_spawn`] does.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::append_spawn`].
+    pub fn append_spawn_with_reach(
+        &self,
+        input: &RlmSpawnInput,
+        reach: Option<&Value>,
+    ) -> Result<()> {
         if input.child_id.is_empty()
             || input.parent.is_empty()
             || input.child.is_empty()
@@ -449,7 +470,7 @@ impl RlmSpawnLedger {
                 );
             }
         }
-        let record = json!({
+        let mut record = json!({
             "v": 1,
             "op": "spawn",
             "at": now_iso(),
@@ -459,6 +480,11 @@ impl RlmSpawnLedger {
             "depth": input.depth,
             "name": input.name,
         });
+        // In the spawn record itself, so no edge is ever read without it;
+        // an older reader skips the field.
+        if let Some(reach) = reach {
+            record["reach"] = reach.clone();
+        }
         self.append_record(&record)
     }
 

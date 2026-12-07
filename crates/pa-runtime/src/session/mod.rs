@@ -384,8 +384,10 @@ pub enum SubagentReach {
 }
 
 /// The one reach of a read-only worker: it never has both, so it never
-/// holds private data together with a way out.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// holds private data together with a way out. Its serialized form is what
+/// the spawn ledger keeps for the child, so a reopen restores it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "reach", rename_all = "snake_case")]
 pub enum WorkerReach {
     /// What an untrusted task is admitted: reads under its directory, its
     /// own context and todo list, the end of its turn. No web.
@@ -408,7 +410,8 @@ pub enum WorkerReach {
 
 /// Whether a worktree worker runs commands: only one a trusted event
 /// started does, since a shell can reach past its worktree.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum WorktreeShell {
     Allowed,
     Refused,

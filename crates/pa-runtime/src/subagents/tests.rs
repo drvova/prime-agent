@@ -641,6 +641,105 @@ async fn a_web_workers_kernel_reads_no_file_and_only_its_domains() {
     bed.runtime.shutdown().await;
 }
 
+/// A read-only worker the spawn ledger reopens after its daemon stopped
+/// keeps its reach: woken in the next runtime, its write is still refused.
+#[tokio::test]
+async fn a_reopened_read_only_worker_keeps_its_reach() {
+    let worker = json!([
+        eval_cell("(fs-write \"made.txt\" \"written\")"),
+        { "text": "tried" },
+    ]);
+    let mut first = bed(json!({
+        "responses": [{ "text": "HELLO" }],
+        "children": { "worker": worker },
+    }))
+    .await;
+    let family = |bed: &Bed| {
+        // The bed's agent dir sits beside its work dir.
+        let agent_dir = bed.cwd.parent().expect("a work dir").join("agent");
+        bed.runtime.subagents().attach_daemon(DaemonFamily::new(
+            &agent_dir,
+            &bed.cwd.join("sessions"),
+            Arc::new(|_: &str| {}),
+        ));
+    };
+    family(&first);
+    // A turn first: the parent's transcript is what the worker's edge names.
+    first.input("hello").await;
+    first.until_done().await;
+    super::host::spawn_child(
+        first.node(&first.parent),
+        RlmSpawnRequest {
+            prompt: "read the files".to_string(),
+            name: Some("worker".to_string()),
+            model: None,
+            thinking: None,
+            cwd: None,
+            spawned_by_request_id: None,
+            settle_notice: pa_core::session_engine::rlm_host::SettleNotice::Withheld,
+        },
+        crate::SubagentReach::ReadOnly(crate::WorkerReach::Local),
+    )
+    .await
+    .unwrap();
+    let worker_id = first.kids().await["worker"].session_id.clone();
+    until_done_of(&mut first.listener, &worker_id).await;
+    // The daemon stops with the worker's edge still live, as a crash leaves it.
+    let Bed {
+        runtime,
+        parent,
+        cwd,
+        _dir: dir,
+        ..
+    } = first;
+    runtime.shutdown().await;
+
+    let second = bed_in(
+        dir,
+        json!({ "responses": [], "children": { "worker": worker } }),
+        SessionSpec {
+            id: Some(parent.clone()),
+            cwd,
+            ..SessionSpec::default()
+        },
+    )
+    .await;
+    family(&second);
+    second
+        .runtime
+        .subagents()
+        .reopen_children(&parent)
+        .await
+        .unwrap();
+    let kids = second.kids().await;
+    let mut listener = second.runtime.listen();
+    second
+        .send(
+            &second.node(&parent),
+            &kids["worker"].session_id,
+            "try again",
+        )
+        .await;
+    until_done_of(&mut listener, &kids["worker"].session_id).await;
+    let answers: Vec<String> = entries(&second.cwd, &kids["worker"].session_id)
+        .iter()
+        .filter(|entry| entry["message"]["role"] == "toolResult")
+        .map(|entry| entry["message"]["content"].to_string())
+        .collect();
+    assert_eq!(
+        (
+            answers.len(),
+            answers
+                .iter()
+                .all(|answer| answer.contains("refused for a read-only worker: fs-write")),
+            second.cwd.join("made.txt").exists(),
+        ),
+        (2, true, false),
+        "{answers:#?}"
+    );
+    second.runtime.shutdown().await;
+}
+
 /// A collect in the parent's cell returns the child's answer once the
 /// child settles.
 #[tokio::test]
