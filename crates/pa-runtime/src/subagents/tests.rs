@@ -453,6 +453,53 @@ async fn a_spawned_childs_done_delivers_its_notice_to_the_parent() {
     );
 }
 
+/// A subagent whose turn stops with an open todo item is reminded of it, and the reminder
+/// continues the subagent's own run: its next turn closes the item and its last text is what
+/// its notice brings the parent, whose transcript holds no reminder.
+#[tokio::test]
+async fn a_subagents_todo_reminder_continues_the_subagent_not_its_parent() {
+    let bed = bed(json!({
+        "responses": [spawn_kid("run the task"), { "text": "WAITING" }, { "text": "PARENT DONE" }],
+        "children": { "kid": [
+            eval_cell("(todo (list \"step\"))"),
+            { "text": "kid stopped" },
+            eval_cell("(todo '(((task . \"step\") (status . \"done\"))) merge: #t)"),
+            { "text": "kid finished" },
+        ] },
+    }))
+    .await;
+    let input = bed.input("delegate").await;
+    bed.runtime
+        .settle(&bed.parent, SettleAfter::Task(input))
+        .await
+        .unwrap();
+    let kid = bed.kids().await["kid"].session_id.clone();
+    let cwd = bed.cwd.clone();
+    let parent = bed.close().await;
+    let reminders = |entries: &[Value]| -> Vec<Value> {
+        entries
+            .iter()
+            .filter(|entry| entry["customType"] == "todo_reminder")
+            .map(|entry| entry["details"].clone())
+            .collect()
+    };
+    let notices: Vec<Value> = parent
+        .iter()
+        .filter(|entry| entry["customType"] == "rlm_child_terminal_notice")
+        .map(|entry| entry["content"].clone())
+        .collect();
+    assert_eq!(
+        (reminders(&entries(&cwd, &kid)), reminders(&parent), notices),
+        (
+            vec![json!({ "reason": "turn_end", "attempt": 1, "max": 3 })],
+            Vec::new(),
+            vec![json!(
+                "[child-exited: no-reply child:kid]\n\nLast assistant text: kid finished"
+            )],
+        )
+    );
+}
+
 /// Each status a child reaches is published once on its parent's stream as
 /// the old worker's `rlm_child_update`, its roster row as the child.
 #[tokio::test]

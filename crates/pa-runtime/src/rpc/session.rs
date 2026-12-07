@@ -12,6 +12,7 @@ use pa_agent::agent::Subscription;
 use pa_core::session_engine::engine::SessionEngine;
 use pa_core::session_engine::provider_adapter::ProviderTarget;
 use pa_core::session_engine::session_events::agent_event_json;
+use pa_core::session_engine::TurnEndWake;
 use pa_types::ai::Model;
 
 use super::LineWriter;
@@ -173,12 +174,34 @@ impl RpcSession {
     }
 
     /// Create the loop-event subscription for one engine (the frames
-    /// forward through the shared prompt-response buffer and writer).
+    /// forward through the shared prompt-response buffer and writer), and
+    /// install its natural-turn-end hook: a turn that stops with open todo
+    /// items is reminded of them and the run goes on, as a print run's is.
+    /// The agent's own queue is the RPC queue, and the engine reads it as a
+    /// pending wake.
     async fn engine_subscription(
         engine: &Arc<SessionEngine>,
         pending_outputs: &Arc<tokio::sync::Mutex<Option<Vec<serde_json::Value>>>>,
         writer: &LineWriter,
     ) -> Subscription {
+        let weak_engine = Arc::downgrade(engine);
+        engine
+            .session
+            .agent()
+            .set_continuation_hook(Some(Arc::new(move |context, _signal| {
+                let weak_engine = weak_engine.clone();
+                Box::pin(async move {
+                    let Some(engine) = weak_engine.upgrade() else {
+                        return Ok(Vec::new());
+                    };
+                    Ok(engine
+                        .todo_turn_end_reminder(&context.message, TurnEndWake::Idle)
+                        .await
+                        .into_iter()
+                        .collect())
+                })
+                    as pa_agent::BoxFut<'static, anyhow::Result<Vec<pa_agent::types::AgentMessage>>>
+            })));
         let pending_outputs = Arc::clone(pending_outputs);
         let writer = writer.clone();
         engine

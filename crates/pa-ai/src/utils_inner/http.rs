@@ -223,7 +223,27 @@ impl RequestOptions {
 
 /// Issue a request and return the response with a streaming body. No retries: retry ownership lives
 /// with the caller (agent layer), matching the TS `maxRetries: 0` client configuration.
-pub async fn send(request: RequestOptions) -> Result<HttpResponse, ProviderError> {
+pub async fn send(mut request: RequestOptions) -> Result<HttpResponse, ProviderError> {
+    let body = request.body.take().map(reqwest::Body::from);
+    dispatch(request, body).await
+}
+
+/// [`send`] with a binary body (protobuf frames) in place of `request.body`, which must be unset.
+pub async fn send_bytes(
+    request: RequestOptions,
+    body: Vec<u8>,
+) -> Result<HttpResponse, ProviderError> {
+    debug_assert!(
+        request.body.is_none(),
+        "a binary request carries no text body"
+    );
+    dispatch(request, Some(reqwest::Body::from(body))).await
+}
+
+async fn dispatch(
+    request: RequestOptions,
+    body: Option<reqwest::Body>,
+) -> Result<HttpResponse, ProviderError> {
     let signal = request.signal.clone();
     if signal
         .as_ref()
@@ -242,7 +262,7 @@ pub async fn send(request: RequestOptions) -> Result<HttpResponse, ProviderError
     // media type and 400 a label-less body. A caller-supplied label
     // (bedrock's signed set, mistral's, a user's `model.headers`/
     // options override) always wins.
-    if request.body.is_some()
+    if body.is_some()
         && !request
             .headers
             .iter()
@@ -250,8 +270,8 @@ pub async fn send(request: RequestOptions) -> Result<HttpResponse, ProviderError
     {
         builder = builder.header("content-type", "application/json");
     }
-    if let Some(body) = &request.body {
-        builder = builder.body(body.clone());
+    if let Some(body) = body {
+        builder = builder.body(body);
     }
 
     let send_future = builder.send();

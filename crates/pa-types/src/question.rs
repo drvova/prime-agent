@@ -198,14 +198,65 @@ impl Question {
     }
 }
 
-/// A note the user attached to one option.
+/// A note the user attached to one option: text, images, or both.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChoiceNote {
     /// The question's index in the form.
     pub item: usize,
     /// The option's value.
     pub choice: String,
+    /// The note's text (empty when the note is only images).
     pub note: String,
+    /// The images the user attached to the note, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<NoteImage>,
+}
+
+/// One image a note carries: base64 data and its sniffed type, as the composer sends its images.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NoteImage {
+    pub mime_type: String,
+    pub data: String,
+}
+
+impl NoteImage {
+    /// The image's raw size: its base64 text decoded, without decoding it.
+    #[must_use]
+    pub fn byte_len(&self) -> u64 {
+        let padding = self
+            .data
+            .bytes()
+            .rev()
+            .take_while(|byte| *byte == b'=')
+            .count();
+        ((self.data.len() / 4 * 3).saturating_sub(padding)) as u64
+    }
+}
+
+/// The largest image a user attaches, in raw bytes, to the composer or to a note: a larger one
+/// is refused with [`image_too_large`]'s words.
+pub const MAX_ATTACHED_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
+
+/// `bytes` as a person reads an image's size: whole kilobytes (rounded up) under a megabyte,
+/// megabytes with one decimal above (`312 KB`, `20.0 MB`).
+#[must_use]
+pub fn image_size_text(bytes: u64) -> String {
+    if bytes < 1024 * 1024 {
+        return format!("{} KB", bytes.div_ceil(1024));
+    }
+    let tenths = bytes * 10 / (1024 * 1024);
+    format!("{}.{} MB", tenths / 10, tenths % 10)
+}
+
+/// The refusal of an image of `bytes` past [`MAX_ATTACHED_IMAGE_BYTES`].
+#[must_use]
+pub fn image_too_large(bytes: u64) -> String {
+    format!(
+        "Image too large: {} (limit {}).",
+        image_size_text(bytes),
+        image_size_text(MAX_ATTACHED_IMAGE_BYTES)
+    )
 }
 
 /// The values a form holds: the first question's answer, the further questions' answers in

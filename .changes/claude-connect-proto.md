@@ -1,0 +1,1 @@
+- New `connect-proto` model API: add a Connect-protocol/protobuf provider entirely from `models.json`, describing its service, headers, request fields and response paths under `compat.connect`.

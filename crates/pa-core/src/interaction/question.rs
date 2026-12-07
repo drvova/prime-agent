@@ -17,14 +17,20 @@
 //!
 //! The wait parks on the reply channel, the deadline, and the presence notification: no
 //! polling, no model calls while the user thinks.
+//!
+//! A note may carry images (the TUI's note editor takes them as its composer does), each at
+//! most the composer's [`MAX_ATTACHED_IMAGE_BYTES`] and refused past it in the composer's words.
+//! They never reach the kernel's Scheme: the reply names each by a handle (`image #1`, numbered
+//! across the form's notes), the hub keeps them, and the asking cell takes them with
+//! `question.note_images {handles}` and attaches them to itself as `attach-image` does.
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{anyhow, bail};
 use pa_types::question::{
-    Choice, FormValues, Question, QuestionItem, QuestionKind, QuestionReply, QuestionStatus, NO,
-    SKIP, YES,
+    image_too_large, Choice, FormValues, Question, QuestionItem, QuestionKind, QuestionReply,
+    QuestionStatus, MAX_ATTACHED_IMAGE_BYTES, NO, SKIP, YES,
 };
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
@@ -73,11 +79,62 @@ pub(super) fn register(hub: &Arc<InteractionHub>, handlers: &mut HostRequestHand
             let hub = Arc::clone(&ask_hub);
             async move {
                 let question = parse_question(&payload.data)?;
-                let (status, values) = ask(&hub, question).await?;
+                // An earlier form's images its cell never took go with this form's opening.
+                lock(&hub.note_images).clear();
+                let (status, mut values) = ask(&hub, question).await?;
+                // Each note's images stay with the hub; the reply names them by handle.
+                let mut named_by_note = Vec::new();
+                {
+                    let mut kept = lock(&hub.note_images);
+                    for note in &mut values.notes {
+                        let named: Vec<String> = std::mem::take(&mut note.images)
+                            .into_iter()
+                            .map(|image| {
+                                let handle = format!("image #{}", kept.len() + 1);
+                                kept.insert(handle.clone(), image);
+                                handle
+                            })
+                            .collect();
+                        named_by_note.push(named);
+                    }
+                }
                 // `{status, answer}`, with `more` and `notes` when a form has them.
                 let mut reply = serde_json::to_value(values)?;
                 reply["status"] = json!(status.slug());
+                if let Some(notes) = reply.get_mut("notes").and_then(Value::as_array_mut) {
+                    for (note, named) in notes.iter_mut().zip(named_by_note) {
+                        if !named.is_empty() {
+                            note["images"] = json!(named);
+                        }
+                    }
+                }
                 Ok(reply)
+            }
+        }),
+    );
+    let images_hub = Arc::clone(hub);
+    handlers.register(
+        "question.note_images",
+        host_handler(move |payload| {
+            let hub = Arc::clone(&images_hub);
+            async move {
+                let wanted = payload
+                    .data
+                    .get("handles")
+                    .and_then(Value::as_array)
+                    .ok_or_else(|| anyhow!("question.note_images requires handles"))?;
+                let mut kept = lock(&hub.note_images);
+                let images = wanted
+                    .iter()
+                    .map(|handle| {
+                        let handle = handle.as_str().unwrap_or_default();
+                        let image = kept
+                            .remove(handle)
+                            .ok_or_else(|| anyhow!("no note image is kept as \"{handle}\""))?;
+                        Ok(json!({ "handle": handle, "mimeType": image.mime_type, "data": image.data }))
+                    })
+                    .collect::<anyhow::Result<Vec<Value>>>()?;
+                Ok(json!({ "images": images }))
             }
         }),
     );
@@ -224,6 +281,17 @@ pub(super) async fn ask(
             "question_note_count",
             u64::try_from(values.notes.len()).unwrap_or(u64::MAX),
         );
+        counters.note_capability(
+            "question_note_image_count",
+            u64::try_from(
+                values
+                    .notes
+                    .iter()
+                    .filter(|note| !note.images.is_empty())
+                    .count(),
+            )
+            .unwrap_or(u64::MAX),
+        );
     }
     Ok((status, values))
 }
@@ -324,8 +392,26 @@ fn check_values(
                 note.choice
             );
         }
-        if note.note.trim().is_empty() || note.note.chars().count() > MAX_NOTE_CHARS {
-            bail!("a note is 1 to {MAX_NOTE_CHARS} characters");
+        if (note.note.trim().is_empty() && note.images.is_empty())
+            || note.note.chars().count() > MAX_NOTE_CHARS
+        {
+            bail!("a note is 1 to {MAX_NOTE_CHARS} characters, or images");
+        }
+        // The composer's limits: one of its four types, at most its size.
+        for image in &note.images {
+            if !matches!(
+                image.mime_type.as_str(),
+                "image/png" | "image/jpeg" | "image/gif" | "image/webp"
+            ) {
+                bail!(
+                    "a note's image is PNG, JPEG, GIF or WebP, not {}",
+                    image.mime_type
+                );
+            }
+            let bytes = image.byte_len();
+            if bytes > MAX_ATTACHED_IMAGE_BYTES {
+                bail!("{}", image_too_large(bytes));
+            }
         }
     }
     Ok(())

@@ -107,6 +107,8 @@ pub(crate) const HOST_REQUESTS: &[(&str, CallClass)] = &[
     ("notify.send", CallClass::Privileged),
     ("question.ask", CallClass::Privileged),
     ("question.cancel", CallClass::Privileged),
+    // The images of the user's notes a settled `ask` names, taken by its cell.
+    ("question.note_images", CallClass::Privileged),
     ("refine.run", CallClass::Privileged),
     ("refine.status", CallClass::Privileged),
     ("rizin.used", CallClass::KernelReport),

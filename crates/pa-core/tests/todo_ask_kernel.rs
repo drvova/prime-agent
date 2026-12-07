@@ -22,8 +22,25 @@ use pa_core::interaction::{InteractionEvent, InteractionHub, InteractionSurface}
 use pa_core::session::manager::SessionManager;
 use pa_core::session_engine::engine::{create_session, SessionEngine, SessionEngineConfig};
 use pa_core::session_engine::PromptOptions;
-use pa_types::question::{ChoiceNote, FormValues, Question, QuestionReply};
+use pa_types::question::{ChoiceNote, FormValues, NoteImage, Question, QuestionReply};
 use serde_json::json;
+
+/// A form of three questions, read back by key, with the notes' values.
+const FORM: &str = "(define form
+           (list (question 'db \"Which database?\"
+                           choices: (list (choice \"pg\" \"Postgres\" description: \"in compose\")
+                                          (choice \"sqlite\" \"SQLite\"))
+                           recommended: \"pg\")
+                 (question 'tests \"Run the slow suite?\" kind: 'yes-no recommended: #t)
+                 (question 'files \"Keep these files?\" kind: 'deck cards: (list \"a.rs\" \"b.rs\"))))
+         (define reply (ask form context: \"The cache needs a store.\"))
+         (displayln (cdr (assq 'status reply)))
+         (displayln (cdr (assq 'answers reply)))
+         (displayln (map (lambda (note) (map cdr note)) (cdr (assq 'notes reply))))";
+
+/// A one-pixel PNG, as a note's image.
+const ONE_PIXEL_PNG: &str =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
 
 fn scripted_model() -> pa_agent::types::Model {
     serde_json::from_value(json!({
@@ -219,8 +236,8 @@ async fn todo_and_ask_round_trip_through_a_real_kernel_and_survive_a_reload() {
 
 /// A form through a real kernel: `question` and `choice` build it, the surface sees one open
 /// question carrying every question, and the cell reads each answer by its key in its own
-/// form (a string, `#t`/`#f`, a deck's calls) with the user's notes; headless, the
-/// recommendations come back as `no_user`.
+/// form (a string, `#t`/`#f`, a deck's calls) with the user's notes; a
+/// note's image comes back as its handle and reaches the model as an image block.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_form_of_questions_round_trips_through_a_real_kernel() {
     let dir = tempfile::tempdir().expect("temp dir");
@@ -246,6 +263,10 @@ async fn a_form_of_questions_round_trips_through_a_real_kernel() {
                             item: 0,
                             choice: "pg".to_string(),
                             note: "later".to_string(),
+                            images: vec![NoteImage {
+                                mime_type: "image/png".to_string(),
+                                data: ONE_PIXEL_PNG.to_string(),
+                            }],
                         }],
                     },
                 },
@@ -254,31 +275,40 @@ async fn a_form_of_questions_round_trips_through_a_real_kernel() {
             question
         }
     });
-    let form = "(define form
-           (list (question 'db \"Which database?\"
-                           choices: (list (choice \"pg\" \"Postgres\" description: \"in compose\")
-                                          (choice \"sqlite\" \"SQLite\"))
-                           recommended: \"pg\")
-                 (question 'tests \"Run the slow suite?\" kind: 'yes-no recommended: #t)
-                 (question 'files \"Keep these files?\" kind: 'deck cards: (list \"a.rs\" \"b.rs\"))))
-         (define reply (ask form context: \"The cache needs a store.\"))
-         (displayln (cdr (assq 'status reply)))
-         (displayln (cdr (assq 'answers reply)))
-         (displayln (map (lambda (note) (map cdr note)) (cdr (assq 'notes reply))))";
+
     let provider = Arc::new(ScriptedProvider::new(scripted_model()));
     let engine = create_session(config(
         cwd.clone(),
-        agent_dir.clone(),
+        agent_dir,
         SessionManager::in_memory(&cwd),
         &provider,
         Some(Arc::clone(&hub)),
     ))
     .await
     .expect("create the session");
-    let output = run_cell(&engine, &provider, form).await;
+    let output = run_cell(&engine, &provider, FORM).await;
+    // The note's image comes back as its handle, and reaches the model as an image block
+    // after the cell's result, as `attach-image`'s does.
+    let after_cell = provider
+        .calls()
+        .last()
+        .expect("the closing request")
+        .clone();
+    let cell_result = serde_json::to_value(after_cell.messages.last().expect("the cell's result"))
+        .expect("the result's wire form");
+    let blocks: Vec<&str> = cell_result["content"]
+        .as_array()
+        .expect("the result's content")
+        .iter()
+        .filter_map(|block| block["type"].as_str())
+        .collect();
     assert_eq!(
-        output.trim(),
-        "answered\n((db . sqlite) (tests . #f) (files #t skip))\n((db pg later))"
+        (output.trim(), cell_result["role"].as_str(), blocks),
+        (
+            "answered\n((db . sqlite) (tests . #f) (files #t skip))\n((db pg later (image #1)))",
+            Some("toolResult"),
+            vec!["text", "image", "text", "text"],
+        )
     );
     let asked = tokio::time::timeout(Duration::from_secs(5), answering)
         .await
@@ -299,9 +329,16 @@ async fn a_form_of_questions_round_trips_through_a_real_kernel() {
                 "context": "The cache needs a store." })
     );
     engine.dispose_kernel().await;
-    drop(engine);
+}
 
-    // Nobody attached: the recommendations, at once.
+/// With nobody attached, the same form settles at once as `no_user` with every question's
+/// recommendation and no notes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_form_with_nobody_attached_settles_with_the_recommendations() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let agent_dir = dir.path().join("agent");
+    let cwd = dir.path().join("project");
+    std::fs::create_dir_all(&cwd).expect("project dir");
     let provider = Arc::new(ScriptedProvider::new(scripted_model()));
     let engine = create_session(config(
         cwd.clone(),
@@ -312,7 +349,7 @@ async fn a_form_of_questions_round_trips_through_a_real_kernel() {
     ))
     .await
     .expect("create the headless session");
-    let output = run_cell(&engine, &provider, form).await;
+    let output = run_cell(&engine, &provider, FORM).await;
     assert_eq!(output.trim(), "no_user\n((db . pg) (tests . #t))\n()");
     engine.dispose_kernel().await;
 }

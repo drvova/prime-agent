@@ -1036,6 +1036,25 @@ impl Cells {
                 }
                 Ok(message)
             }
+            // The images the user attached to a form's notes, by the handles `ask` read: taken
+            // from the hub (at once: nothing waits) and attached to the cell as `attach-image`
+            // attaches a file. They are the user's, so `attach-image`'s adoption counts leave
+            // them out (`question_note_image_count` counts them).
+            ("note-images", [Value::Array(names)]) => {
+                let handler = self
+                    .handlers
+                    .get("question.note_images")
+                    .ok_or_else(|| anyhow!("ask: this session keeps no note images"))?;
+                let reply = self.runtime.block_on(handler(HostRequestPayload {
+                    data: json!({ "handles": names }),
+                }))?;
+                let images = reply
+                    .get("images")
+                    .and_then(Value::as_array)
+                    .ok_or_else(|| anyhow!("ask: the note images' reply lists none"))?;
+                super::attach::attach(&cell, super::attach::prepare_note_images(images)?);
+                Ok(Value::Null)
+            }
             ("hold", [seconds]) => {
                 let seconds = seconds
                     .as_f64()

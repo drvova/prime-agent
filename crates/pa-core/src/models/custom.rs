@@ -261,6 +261,28 @@ pub fn validate_config(
             if model.id.is_empty() {
                 return Err(format!("Provider {provider_name}: model missing \"id\""));
             }
+            // A connect-proto model's wire contract is its provider's `compat.connect`
+            // descriptor: a missing or malformed one fails the load, naming the key at fault.
+            if model
+                .api
+                .as_ref()
+                .or(provider_config.api.as_ref())
+                .map(String::as_str)
+                == Some(pa_ai::connect_proto::API_CONNECT_PROTO)
+            {
+                let descriptor = provider_config
+                    .compat
+                    .as_ref()
+                    .and_then(|compat| compat.get("connect"))
+                    .ok_or_else(|| {
+                        format!(
+                            "Provider {provider_name}, model {}: api \"connect-proto\" needs a \"compat.connect\" descriptor",
+                            model.id
+                        )
+                    })?;
+                pa_ai::connect_proto::validate_descriptor(descriptor)
+                    .map_err(|error| format!("Provider {provider_name}: {error}"))?;
+            }
             if let Some(window) = model.context_window {
                 if window == 0 {
                     return Err(format!(
@@ -549,6 +571,42 @@ mod tests {
         let error = validate_config(&config, &|_| false).unwrap_err();
         assert!(error.contains("apiKey"));
         assert!(validate_config(&config, &|p| p == "custom").is_ok());
+    }
+
+    /// A connect-proto provider's descriptor is checked at load: a missing one and a typo in one
+    /// are each a load error naming the key.
+    #[test]
+    fn a_connect_proto_descriptor_is_validated_at_load() {
+        let check = |compat: serde_json::Value| {
+            let config: ModelsConfig = serde_json::from_value(serde_json::json!({
+                "providers": {"example-connect": {
+                    "baseUrl": "https://chat.example.com", "apiKey": "k", "api": "connect-proto",
+                    "compat": compat, "models": [{"id": "m"}],
+                }}
+            }))
+            .unwrap();
+            validate_config(&config, &|_| false)
+        };
+        let descriptor = serde_json::json!({
+            "service": "example.chat.v1.ChatService",
+            "method": "StreamChat",
+            "request": {"root": [{"name": "model", "field": 1, "type": "string", "from": "modelId"}]},
+            "response": {"text": "1.2"},
+        });
+        let mut typo = descriptor.clone();
+        typo["request"]["root"][0]["form"] = serde_json::json!("modelId");
+        assert_eq!(
+            [
+                check(serde_json::json!({"connect": descriptor})),
+                check(serde_json::json!({})),
+                check(serde_json::json!({"connect": typo})),
+            ],
+            [
+                Ok(()),
+                Err("Provider example-connect, model m: api \"connect-proto\" needs a \"compat.connect\" descriptor".to_string()),
+                Err("Provider example-connect: compat.connect.request.root[0]: unknown field `form`, expected one of `name`, `field`, `type`, `from`, `value`, `map`, `fields`".to_string()),
+            ]
+        );
     }
 
     /// An `auth.fallback` must name a built-in or models.json provider and

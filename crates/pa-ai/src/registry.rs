@@ -128,6 +128,8 @@ pub fn register_builtin_api_providers() {
         Arc::new(crate::providers::mistral::MistralConversationsProvider),
         Arc::new(crate::providers::bedrock::BedrockConverseStreamProvider),
         Arc::new(crate::providers::openai_codex_responses::OpenAICodexResponsesProvider),
+        // Rust-only: a descriptor-driven Connect/protobuf transport (no TS counterpart).
+        Arc::new(crate::providers::connect_proto::ConnectProtoProvider),
     ];
     for provider in builtins {
         registry.insert(
