@@ -1,11 +1,14 @@
 use std::collections::{BTreeMap, HashMap};
 
+use rand::rngs::StdRng;
+use rand::SeedableRng;
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use super::descriptor::{self, DeltaMode};
 use super::frame::{self, Frame, FrameDecoder, FLAG_COMPRESSED, FLAG_END_STREAM};
-use super::wire;
+use super::generated::uuid_v4;
+use super::wire::{self, WireValue};
 use super::*;
 use crate::event_stream::AssistantMessageEvent;
 use crate::types::{Message, Tool, UserMessage, UserMessageContent as UserContent};
@@ -13,6 +16,10 @@ use crate::types::{Message, Tool, UserMessage, UserMessageContent as UserContent
 const DESCRIPTOR: &str = include_str!("fixtures/descriptor.json");
 const RESPONSE_HEX: &str = include_str!("fixtures/response.hex");
 const REQUEST_GOLDEN_HEX: &str = include_str!("fixtures/request.golden.hex");
+/// A second provider's layout (another service, method and field numbering) that reads every
+/// generated source.
+const SECOND_DESCRIPTOR: &str = include_str!("fixtures/descriptor.second.json");
+const SECOND_REQUEST_GOLDEN_HEX: &str = include_str!("fixtures/request.second.golden.hex");
 
 fn unhex(text: &str) -> Vec<u8> {
     let joined: String = text.split_whitespace().collect();
@@ -469,4 +476,161 @@ async fn gzip_frames_compress_the_request_and_decompress_the_reply() {
             15,
         )
     );
+}
+
+fn second_descriptor() -> descriptor::Descriptor {
+    descriptor::parse(&serde_json::from_str(SECOND_DESCRIPTOR).expect("second descriptor"))
+        .expect("the second descriptor validates")
+}
+
+/// A user turn, an assistant turn with one tool call, its result, and a closing user turn.
+fn second_conversation() -> Vec<Message> {
+    serde_json::from_value(json!([
+        {"role": "user", "content": "List the files.", "timestamp": 1},
+        {"role": "assistant", "api": API_CONNECT_PROTO, "provider": "example-connect",
+         "model": "example-model", "usage": Usage::default(), "stopReason": "toolUse",
+         "timestamp": 2,
+         "content": [
+            {"type": "text", "text": "Listing."},
+            {"type": "toolCall", "id": "call-1", "name": "ls", "arguments": {"path": "."}}
+         ]},
+        {"role": "toolResult", "toolCallId": "call-1", "toolName": "ls",
+         "content": [{"type": "text", "text": "a.txt"}], "isError": false, "timestamp": 3},
+        {"role": "user", "content": "Thanks.", "timestamp": 4}
+    ]))
+    .expect("conversation")
+}
+
+/// Encode the second descriptor's request over `messages` at `now_ms` with `rng`.
+fn second_request(messages: &[Message], now_ms: u64, rng: &mut dyn rand::RngCore) -> Vec<u8> {
+    let tools = context().tools.unwrap();
+    request::encode(
+        &second_descriptor().request,
+        &request::RequestValues {
+            model_id: "example-model",
+            system_prompt: Some("You are terse."),
+            session_id: None,
+            max_tokens: None,
+            reasoning: None,
+            messages,
+            tools: &tools,
+            now_ms,
+        },
+        rng,
+    )
+    .unwrap()
+}
+
+/// Every string at `path` in `body`, in wire order.
+fn strings(body: &[u8], path: &[u32]) -> Vec<String> {
+    wire::find_all(body, path)
+        .unwrap()
+        .into_iter()
+        .map(|value| match value {
+            WireValue::Len(bytes) => String::from_utf8(bytes.to_vec()).unwrap(),
+            other => panic!("{path:?} holds {other:?}"),
+        })
+        .collect()
+}
+
+#[test]
+fn uuid_v4_is_a_random_rfc_4122_version_4_id() {
+    let shape =
+        regex::Regex::new("^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
+            .unwrap();
+    let mut rng = rand::thread_rng();
+    let ids: std::collections::BTreeSet<String> = (0..1000).map(|_| uuid_v4(&mut rng)).collect();
+    assert_eq!(ids.len(), 1000);
+    let malformed: Vec<&String> = ids.iter().filter(|id| !shape.is_match(id)).collect();
+    assert!(malformed.is_empty(), "{malformed:?}");
+}
+
+/// `uuid` is drawn afresh for each field, `uuidPerItem` once per message, tool call and tool
+/// (a nested `message` field reads its item's id), and no generated id is empty or repeats
+/// within a request or across two.
+#[test]
+fn generated_ids_are_unique_per_field_and_per_item() {
+    let messages = second_conversation();
+    let ids_of = |body: &[u8]| {
+        let message_ids = strings(body, &[1, 13]);
+        assert_eq!(
+            strings(body, &[1, 7, 1]),
+            message_ids,
+            "meta reads its item's id"
+        );
+        [
+            strings(body, &[23]),
+            strings(body, &[24]),
+            message_ids,
+            strings(body, &[1, 5, 4]),
+            strings(body, &[9, 3]),
+        ]
+        .concat()
+    };
+    let first = ids_of(&second_request(&messages, 1, &mut rand::thread_rng()));
+    let second = ids_of(&second_request(&messages, 1, &mut rand::thread_rng()));
+    // A conversation id, a request id, four message ids, one tool call id, one tool id.
+    assert_eq!((first.len(), second.len()), (8, 8));
+    let all: std::collections::BTreeSet<&String> = first.iter().chain(&second).collect();
+    assert_eq!(all.len(), 16, "{first:?} {second:?}");
+    assert!(all.iter().all(|id| !id.is_empty()));
+}
+
+/// A `timestampMillis` field written as text and one written as a varint carry the same
+/// instant: the request's one clock reading.
+#[test]
+fn timestamp_millis_writes_one_instant_as_text_and_as_a_varint() {
+    let body = second_request(
+        &second_conversation(),
+        1_765_000_000_123,
+        &mut rand::thread_rng(),
+    );
+    assert_eq!(
+        (wire::find_all(&body, &[30]).unwrap(), strings(&body, &[31]),),
+        (
+            vec![WireValue::Varint(1_765_000_000_123)],
+            vec!["1765000000123".to_string()],
+        )
+    );
+}
+
+/// A generated source read outside its scope is refused, naming the source and the scope.
+#[test]
+fn generated_sources_are_refused_outside_their_scope() {
+    let refused = |path: &[&str], source: &str| {
+        let mut value: Value = serde_json::from_str(SECOND_DESCRIPTOR).unwrap();
+        let mut field = &mut value["request"]["root"];
+        for key in path {
+            field = match key.parse::<usize>() {
+                Ok(index) => &mut field[index],
+                Err(_) => &mut field[*key],
+            };
+        }
+        field["from"] = json!(source);
+        descriptor::parse(&value).unwrap_err()
+    };
+    assert_eq!(
+        [
+            refused(&["2", "fields", "0"], "uuid"),
+            refused(&["2", "fields", "4", "fields", "0"], "timestampMillis"),
+            refused(&["0"], "uuidPerItem"),
+        ],
+        [
+            "compat.connect.request.root[2].fields[0].from: unknown source \"uuid\" in the message scope (expected one of: role, text, thinking, toolCallId, toolName, isError, uuidPerItem)".to_string(),
+            "compat.connect.request.root[2].fields[4].fields[0].from: unknown source \"timestampMillis\" in the tool call scope (expected one of: id, name, arguments, uuidPerItem)".to_string(),
+            "compat.connect.request.root[0].from: unknown source \"uuidPerItem\" in the request scope (expected one of: modelId, systemPrompt, sessionId, maxTokens, reasoning, uuid, timestampMillis)".to_string(),
+        ]
+    );
+}
+
+/// Golden-body gate: the second layout, over a fixed conversation with a fixed clock and a
+/// seeded random source, encodes to the committed bytes.
+#[test]
+fn the_second_layout_encodes_its_generated_values_to_the_golden() {
+    let body = second_request(
+        &second_conversation(),
+        1_765_000_000_123,
+        &mut StdRng::seed_from_u64(7),
+    );
+    assert_eq!(hex::encode(body), SECOND_REQUEST_GOLDEN_HEX.trim());
 }
