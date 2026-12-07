@@ -49,6 +49,11 @@ pub mod responses_transport {
         LearnedEndpoint, ResponsesTransportCounts,
     };
 }
+/// The `connect-proto` transport's load-time surface: its api id and the check models.json and
+/// catalog loads run on a `compat.connect` descriptor, so a typo fails the load, naming the key.
+pub mod connect_proto {
+    pub use crate::providers::connect_proto::{validate_descriptor, API_CONNECT_PROTO};
+}
 pub use providers::simple_options::{default_request_max_tokens, effective_request_max_tokens};
 pub use registry::{Provider, ProviderRegistry};
 pub use stream::{complete, complete_simple, stream, stream_simple, SESSION_ID_TEMPLATE};

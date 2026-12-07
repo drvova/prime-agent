@@ -46,6 +46,15 @@ use descriptor::{DeltaMode, Descriptor, ResponseSpec};
 
 pub const API_CONNECT_PROTO: &str = "connect-proto";
 
+/// Check a `compat.connect` descriptor the way a request reads it.
+///
+/// # Errors
+///
+/// The first problem found, naming its key by path under `compat.connect`.
+pub fn validate_descriptor(descriptor: &Value) -> Result<(), String> {
+    descriptor::parse(descriptor).map(drop)
+}
+
 /// A request's options: the shared stream options and, from `stream_simple`, the reasoning level
 /// the descriptor's `reasoning` source carries.
 #[derive(Clone, Default)]

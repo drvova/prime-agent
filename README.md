@@ -667,8 +667,8 @@ The descriptor's keys:
 A thinking level other than off needs a request field that reads `reasoning`; without one
 the request is refused with a message saying so. An end-of-stream trailer that reports an
 error fails the turn with that error, and so does a stream that stops with neither a
-`done` marker nor a trailer. A malformed descriptor is reported naming the key at fault
-(`compat.connect.response: unknown field ...`).
+`done` marker nor a trailer. A missing or malformed descriptor is a `models.json` load
+error naming the key at fault (`compat.connect.response: unknown field ...`).
 
 ### Provider request limits and API key pools
 
