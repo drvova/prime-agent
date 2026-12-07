@@ -307,6 +307,18 @@ fn drive(counters: &SessionCounters) {
     ] {
         counters.note_query(fact);
     }
+    for fact in [
+        EventWorkerFact::RanLocal,
+        EventWorkerFact::RanLocal,
+        EventWorkerFact::RanWeb,
+        EventWorkerFact::Failed,
+        EventWorkerFact::Refused,
+        EventWorkerFact::Dropped,
+        EventWorkerFact::Dropped,
+        EventWorkerFact::CostRefused,
+    ] {
+        counters.note_event_worker(fact);
+    }
     counters.note_capability("rlm_task_list_child_count", 3);
     counters.note_capability("rlm_task_list_worktree_child_count", 2);
     for fact in [
@@ -847,6 +859,10 @@ const EXPECTED: &[(&str, &str)] = &[
     (
         "agent repl query",
         r#"{"query_count":2,"query_failed_count":1,"query_model_count":1}"#,
+    ),
+    (
+        "agent event workers",
+        r#"{"event_worker_local_run_count":2,"event_worker_web_run_count":1,"event_worker_failed_count":1,"event_worker_refused_count":1,"event_worker_dropped_count":2,"event_worker_cost_refused_count":1}"#,
     ),
     (
         "agent kernel concurrency",

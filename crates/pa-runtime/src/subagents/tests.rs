@@ -55,9 +55,15 @@ struct TreeBuilder {
     /// The sessions it built an engine for, in order: a subagent by its
     /// name, the parent as `parent`.
     builds: Arc<std::sync::Mutex<Vec<String>>>,
+    /// The messages of each model call a subagent made, as JSON.
+    heard: Arc<std::sync::Mutex<Vec<String>>>,
 }
 
 impl SessionBuilder for TreeBuilder {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the script, the stream's test seams and the engine's config read in build order"
+    )]
     async fn build(
         &self,
         id: &str,
@@ -69,6 +75,11 @@ impl SessionBuilder for TreeBuilder {
             .unwrap()
             .push(spec.name.clone().unwrap_or_else(|| "parent".to_string()));
         let responses = match (&spec.subagent, &spec.name) {
+            // An event worker is named for its run: every one answers the
+            // script's `event-worker`.
+            (Some(_), Some(name)) if name.starts_with("event-worker-") => {
+                self.script["children"]["event-worker"].clone()
+            }
             (Some(_), Some(name)) => self.script["children"][name].clone(),
             (Some(_), None) => anyhow::bail!("a subagent is spawned with its name"),
             (None, _) => self.script["responses"].clone(),
@@ -86,8 +97,16 @@ impl SessionBuilder for TreeBuilder {
         let inner = pa_core::session_engine::provider_adapter::real_stream_fn(None, model.clone());
         // Only a subagent holds: its parent's messages carry the task too.
         let hold = spec.subagent.is_some().then(|| Arc::clone(&self.hold));
+        let heard = spec.subagent.is_some().then(|| Arc::clone(&self.heard));
+        // A subagent's replies cost what the script's `childCost` says.
+        let billed = self.script["childCost"]
+            .as_f64()
+            .filter(|_| spec.subagent.is_some());
         let stream_fn: pa_agent::stream::StreamFn = Arc::new(move |model, context, options| {
             let messages = serde_json::to_string(&context.messages).unwrap_or_default();
+            if let Some(heard) = &heard {
+                heard.lock().unwrap().push(messages.clone());
+            }
             let gate = hold.clone().filter(|_| messages.contains(HOLD_TASK));
             let inner = Arc::clone(&inner);
             Box::pin(async move {
@@ -95,7 +114,14 @@ impl SessionBuilder for TreeBuilder {
                     gate.entered.notify_one();
                     let _permit = gate.release.acquire().await?;
                 }
-                inner(model, context, options).await
+                let stream = inner(model, context, options).await?;
+                Ok(match billed {
+                    Some(cost) => Box::new(Billed {
+                        inner: stream,
+                        cost,
+                    }) as Box<dyn pa_agent::stream::ModelStream>,
+                    None => stream,
+                })
             })
         });
         let sessions = spec.cwd.join("sessions");
@@ -161,6 +187,34 @@ impl SessionBuilder for TreeBuilder {
     }
 }
 
+/// A reply stream whose message costs `cost` USD.
+struct Billed {
+    inner: Box<dyn pa_agent::stream::ModelStream>,
+    cost: f64,
+}
+
+impl pa_agent::stream::ModelStream for Billed {
+    fn next_event(
+        &mut self,
+    ) -> pa_agent::BoxFut<'_, Option<pa_agent::stream::AssistantMessageEvent>> {
+        self.inner.next_event()
+    }
+
+    fn result(
+        &mut self,
+    ) -> pa_agent::BoxFut<'_, anyhow::Result<pa_agent::types::AssistantMessage>> {
+        Box::pin(async move {
+            let mut message = self.inner.result().await?;
+            message.usage.cost.total = self.cost;
+            Ok(message)
+        })
+    }
+
+    fn close(&mut self) {
+        self.inner.close();
+    }
+}
+
 /// A runtime with one open session (the parent) over `script`.
 struct Bed {
     runtime: Runtime<TreeBuilder>,
@@ -169,6 +223,7 @@ struct Bed {
     cwd: PathBuf,
     hold: Arc<Hold>,
     builds: Arc<std::sync::Mutex<Vec<String>>>,
+    heard: Arc<std::sync::Mutex<Vec<String>>>,
     _dir: tempfile::TempDir,
 }
 
@@ -176,11 +231,12 @@ async fn bed(script: Value) -> Bed {
     let dir = tempfile::TempDir::new().unwrap();
     let agent_dir = dir.path().join("agent");
     std::fs::create_dir_all(&agent_dir).unwrap();
-    std::fs::write(
-        agent_dir.join("settings.json"),
-        json!({ "compaction": { "enabled": false } }).to_string(),
-    )
-    .unwrap();
+    let mut settings = json!({ "compaction": { "enabled": false } });
+    // A script's `costLimits` are the agent's.
+    if script.get("costLimits").is_some() {
+        settings["costLimits"] = script["costLimits"].clone();
+    }
+    std::fs::write(agent_dir.join("settings.json"), settings.to_string()).unwrap();
     let cwd = dir.path().join("work");
     std::fs::create_dir_all(&cwd).unwrap();
     let parent = SessionSpec {
@@ -196,6 +252,7 @@ async fn bed_in(dir: tempfile::TempDir, script: Value, parent: SessionSpec) -> B
     let agent_dir = dir.path().join("agent");
     let cwd = parent.cwd.clone();
     let builds = Arc::default();
+    let heard = Arc::default();
     let hold = Arc::new(Hold {
         entered: tokio::sync::Notify::new(),
         release: tokio::sync::Semaphore::new(0),
@@ -208,6 +265,7 @@ async fn bed_in(dir: tempfile::TempDir, script: Value, parent: SessionSpec) -> B
                 script,
                 hold: Arc::clone(&hold),
                 builds: Arc::clone(&builds),
+                heard: Arc::clone(&heard),
             },
             spare_kernels: 1,
             max_concurrent_runs: NonZeroUsize::new(4).unwrap(),
@@ -228,6 +286,7 @@ async fn bed_in(dir: tempfile::TempDir, script: Value, parent: SessionSpec) -> B
         cwd,
         hold,
         builds,
+        heard,
         _dir: dir,
     }
 }
@@ -1302,3 +1361,5 @@ async fn a_task_list_with_worktree_starts_each_child_in_its_own_checkout() {
         )
     );
 }
+
+mod workers;

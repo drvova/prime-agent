@@ -22,3 +22,22 @@ pub(in crate::catalog) const AGENT_KERNEL_EVENTS: EventRule = EventRule {
         ("event_request_failed_count", required(count())),
     ],
 };
+
+/// Event workers (`event-define kind: "subscription" worker:`) for one session (v2), emitted at
+/// session end beside `agent session ended` only when one of the session's worker subscriptions
+/// heard an event: workers that ran (by reach: local or web), workers that failed, workers whose spawn was refused (the
+/// depth bound, a closed session), events dropped because a worker's lane was full, and workers a
+/// spending cap stopped. Counts only: never a source name, a brief, a payload, a URL, a domain, or an answer.
+pub(in crate::catalog) const AGENT_EVENT_WORKERS: EventRule = EventRule {
+    name: "agent event workers",
+    since: 2,
+    properties: &[
+        ("session_id", required(uuid())),
+        ("event_worker_local_run_count", required(count())),
+        ("event_worker_web_run_count", required(count())),
+        ("event_worker_failed_count", required(count())),
+        ("event_worker_refused_count", required(count())),
+        ("event_worker_dropped_count", required(count())),
+        ("event_worker_cost_refused_count", required(count())),
+    ],
+};

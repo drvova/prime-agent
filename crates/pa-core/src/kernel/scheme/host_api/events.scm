@@ -22,6 +22,19 @@
         (car keys)
         (error who "timer: is a hash or alist of exactly one of 'at, 'every, 'cron"))))
 
+;; A worker's brief: the content of the harness subagent spec `spec` names
+;; (this session's store, then the cross-session one), else `spec` itself,
+;; as an inline brief. A store that cannot be read (harness refinements
+;; turned off) holds no spec.
+(define (%worker-brief spec)
+  (let ([stored (lambda (global)
+                  (guard (condition [#t #f])
+                    (let* ([state (%harness "event-define" "state" (%hash 'global global))]
+                           [specs (%field (%field state 'entries '()) 'subagent '())]
+                           [entry (%field specs (string->symbol spec) #f)])
+                      (and entry (%field entry 'content #f)))))])
+    (or (stored #f) (stored #t) spec)))
+
 ;; Remove what `name` names (`event-define`'s remove: #t).
 (define (%remove-event name kind)
   (cond
@@ -57,7 +70,12 @@
 ;; "subscription" subscribes this session to the source (or, in a headless
 ;; run, the topic filter) `name`: each matching event starts a turn with
 ;; prompt: and the event's payload (filter:, delivery-mode:, label:);
-;; the subscription. remove: #t removes what `name` names instead, with
+;; with worker: (a harness subagent spec's name, or a brief) each event
+;; runs a read-only subagent on the brief instead, whose answer is
+;; recorded in this session (notify: #t wakes it too), and prompt: is
+;; optional; reach: 'local (the default: reads under this session's
+;; directory) or 'web (web reads only, on domains: when given); the
+;; subscription. remove: #t removes what `name` names instead, with
 ;; no defining keyword: one of this session's sources and every
 ;; subscription to it ({removed, subscriptionsRemoved}), or with kind:
 ;; "schedule" its scheduled job (the cancelled job) or "heartbeat" its
@@ -75,11 +93,25 @@
                       status: [status #f]
                       filter: [filter #f]
                       label: [label #f]
+                      worker: [worker #f]
+                      notify: [notify #f]
+                      reach: [reach #f]
+                      domains: [domains #f]
                       remove: [remove #f])
-  (when (and remove (or schema description timer watch webhook prompt delivery-mode status filter label))
+  (when (and remove (or schema description timer watch webhook prompt delivery-mode status filter label worker notify reach domains))
     (%raise "event-define: remove: takes only the name and kind:; it is refused with a defining argument"))
-  (when (and (or filter label) (not (equal? kind "subscription")))
-    (%raise "event-define: filter: and label: are for a \"subscription\""))
+  (when (and (or filter label worker notify reach domains) (not (equal? kind "subscription")))
+    (%raise "event-define: filter:, label:, worker:, notify:, reach: and domains: are for a \"subscription\""))
+  (when (and (or reach domains) (not worker))
+    (%raise "event-define: reach: and domains: are for a subscription with a worker:"))
+  (when (and reach (not (member (if (symbol? reach) (symbol->string reach) reach) (list "local" "web"))))
+    (%raise "event-define: reach: is 'local or 'web"))
+  (when (and domains (not (and (list? domains) (for-all string? domains))))
+    (%raise "event-define: domains: is a list of host names"))
+  (when (and worker (not (string? worker)))
+    (%raise "event-define: worker: is a harness subagent spec's name or a brief, as a string"))
+  (when (and notify (not worker))
+    (%raise "event-define: notify: is for a subscription with a worker:"))
   (cond
     [remove (%remove-event name kind)]
     [(equal? kind "source")
@@ -96,13 +128,17 @@
     [(and (equal? kind "subscription") (or schema description timer watch webhook status))
      (%raise "event-define: a subscription takes no schema, description:, timer:, watch:, webhook: or status:")]
     [(equal? kind "subscription")
-     (unless (string? prompt)
+     (unless (or (string? prompt) (and worker (not prompt)))
        (%raise "event-define: a subscription needs its prompt:"))
      (%host-call "event.subscribe"
-                 (%options (%hash 'source name 'prompt prompt)
+                 (%options (%hash 'source name 'prompt (or prompt ""))
                            'filter filter
                            'deliveryMode delivery-mode
-                           'label label))]
+                           'label label
+                           'worker (and worker (%worker-brief worker))
+                           'notify notify
+                           'reach (and reach (if (symbol? reach) (symbol->string reach) reach))
+                           'domains (and domains (list->vector domains))))]
     [(or schema description watch webhook)
      (error 'event-define (string-append "a " kind
                            " takes no schema, description:, watch: or webhook:"))]

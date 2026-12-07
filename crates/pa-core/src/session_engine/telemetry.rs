@@ -469,6 +469,24 @@ pub enum GoalTelemetryFact {
     CostBudgetStop,
 }
 
+/// One event worker fact, counted into `agent event workers` (counts only: never a brief, a
+/// payload, or an answer).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EventWorkerFact {
+    /// A local worker ran (whatever it came to).
+    RanLocal,
+    /// A web worker ran (whatever it came to).
+    RanWeb,
+    /// A worker that ran failed, was stopped, or timed out.
+    Failed,
+    /// A worker's spawn was refused (the depth bound, a closed session).
+    Refused,
+    /// An event was dropped: its subscription's worker was busy and its lane full.
+    Dropped,
+    /// A worker that ran was stopped by a spending cap (`costLimits`).
+    CostRefused,
+}
+
 /// One `/better` fact, counted into `agent better prompt`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BetterTelemetryFact {
@@ -932,6 +950,21 @@ impl SessionCounters {
             EventRequestFact::Other => {}
             EventRequestFact::Failed => self.note_capability("event_request_failed_count", 1),
         }
+    }
+
+    /// One event worker fact (counts only: never a brief, a payload, or an answer).
+    pub(crate) fn note_event_worker(&self, fact: EventWorkerFact) {
+        self.note_capability(
+            match fact {
+                EventWorkerFact::RanLocal => "event_worker_local_run_count",
+                EventWorkerFact::RanWeb => "event_worker_web_run_count",
+                EventWorkerFact::Failed => "event_worker_failed_count",
+                EventWorkerFact::Refused => "event_worker_refused_count",
+                EventWorkerFact::Dropped => "event_worker_dropped_count",
+                EventWorkerFact::CostRefused => "event_worker_cost_refused_count",
+            },
+            1,
+        );
     }
 
     /// One `rlm.query` call (counts only: never a prompt, a context, or an answer).
@@ -1519,6 +1552,12 @@ struct BackgroundCompactionCounts {
 }
 
 impl SessionTelemetry {
+    /// One event worker fact of this session's worker subscriptions (the runtime daemon runs
+    /// them).
+    pub fn note_event_worker(&self, fact: EventWorkerFact) {
+        self.counters.note_event_worker(fact);
+    }
+
     /// A background compaction started, was adopted by the compaction that came
     /// due, or was discarded (`super::compaction_background`); counts toward the
     /// active run like [`Self::note_compaction`].

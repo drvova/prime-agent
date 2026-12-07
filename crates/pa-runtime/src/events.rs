@@ -16,7 +16,12 @@
 //!   the `when` (every key's value equal), routed to its session at a
 //!   follow-up's or a steer's priority. Its task starts from the message the
 //!   daemon delivers ([`BusEvents::deliver`]); a session's own events, and
-//!   sessions this runtime does not run, get none.
+//!   sessions this runtime does not run, get none. A worker subscription
+//!   (`worker:`) runs a read-only subagent of its session over that message
+//!   instead of a task ([`crate::subagents`]'s event workers), and counts
+//!   the events its full lane drops ([`BusEvents::count_worker_drop`]); only
+//!   the runtime daemon, which keeps its sources, makes one: a headless run
+//!   refuses it.
 //! - A timer or folder-watch source (`timer:`, `watch:`) is also one of
 //!   the runtime's sources ([`crate::sources`]): defined there as the bus
 //!   accepts it (undone when the runtime refuses it), undefined, and so
@@ -58,7 +63,7 @@ use pa_types::event_log::{
 };
 use pa_types::events::{
     EventBusRequest, EventDeliveryMode, EventSourceKind, EventSourceRecord,
-    EventSubscriptionRecord, WebhookRecord,
+    EventSubscriptionRecord, EventWorker, WebhookRecord,
 };
 use serde_json::{json, Value};
 
@@ -196,14 +201,18 @@ impl BusEvents {
     }
 
     /// The message `event` delivers to the subscription `id`, counted as
-    /// delivered; `None` when it delivers none: the subscription is gone,
-    /// the event is its own session's, or the runtime does not run that
-    /// session.
+    /// delivered, with the subscription's worker when it runs one; `None`
+    /// when it delivers none: the subscription is gone, the event is its own
+    /// session's, or the runtime does not run that session.
     ///
     /// # Errors
     ///
     /// The count could not be stored.
-    pub(crate) async fn deliver(&self, id: &str, event: &Event) -> anyhow::Result<Option<String>> {
+    pub(crate) async fn deliver(
+        &self,
+        id: &str,
+        event: &Event,
+    ) -> anyhow::Result<Option<Delivered>> {
         let (message, stored) = {
             let mut kept = lock(&self.kept);
             let Kept { state, open, .. } = &mut *kept;
@@ -235,18 +244,58 @@ impl BusEvents {
                 sender_name: format!("event:{source}"),
                 from_relationship: None,
             });
+            let worker = record.worker.clone();
             let stored = self
                 .attached
                 .get()
                 .map(|attached| store_event_bus_in(&attached.log, &self.path, state, self.stored()))
                 .transpose()?;
-            (message, stored)
+            (Delivered { message, worker }, stored)
         };
         if let Some(receipt) = stored {
             receipt.wait().await.context("store the event bus")?;
         }
         Ok(Some(message))
     }
+
+    /// Counts one event the worker subscription `id` dropped, its worker
+    /// busy and its lane full; a subscription gone counts nothing.
+    ///
+    /// # Errors
+    ///
+    /// The count could not be stored.
+    pub(crate) async fn count_worker_drop(&self, id: &str) -> anyhow::Result<()> {
+        let stored = {
+            let mut kept = lock(&self.kept);
+            let Some(worker) = kept
+                .state
+                .subscriptions
+                .iter_mut()
+                .find(|record| record.id == id)
+                .and_then(|record| record.worker.as_mut())
+            else {
+                return Ok(());
+            };
+            worker.dropped_count += 1;
+            self.attached
+                .get()
+                .map(|attached| {
+                    store_event_bus_in(&attached.log, &self.path, &kept.state, self.stored())
+                })
+                .transpose()?
+        };
+        if let Some(receipt) = stored {
+            receipt.wait().await.context("store the event bus")?;
+        }
+        Ok(())
+    }
+}
+
+/// What an event delivers to a subscription: its message, and the worker
+/// that runs over it instead of a turn when the subscription has one.
+pub(crate) struct Delivered {
+    pub(crate) message: String,
+    pub(crate) worker: Option<EventWorker>,
 }
 
 impl EventBusController for SessionEvents {
@@ -267,6 +316,18 @@ impl EventBusController for SessionEvents {
             .get()
             .copied()
             .unwrap_or(SourceLifetime::Run);
+        // A worker runs while its session waits for nothing: only a runtime
+        // that keeps its sources (the daemon's) runs one.
+        if let EventBusRequest::Subscribe {
+            worker: Some(_), ..
+        } = &request
+        {
+            anyhow::ensure!(
+                lifetime == SourceLifetime::Kept,
+                "a worker subscription runs its workers in the runtime daemon, not in a headless \
+                 run (`prime-agent -p`, `--mode json`)"
+            );
+        }
         // A webhook's port and secrets, filled in before the bus checks it:
         // the credentials its runtime source keeps, and a token generated
         // for it, which its answer shows once.

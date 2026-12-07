@@ -218,6 +218,7 @@ fn the_event_bus_imports_its_sources_and_subscriptions() {
             cwd: "/w".to_string(),
             created_at: 2,
             delivered_count: 1,
+            worker: None,
         }],
     };
     let log = process_log().expect("the test process keeps a database");

@@ -222,6 +222,16 @@ SQLite implementations over `pa-log`.
   (`[agent-message from event <source>]`, then pa-core's `event_delivery_message`) and counts as
   delivered. A session never gets its own events, and a session the runtime does not run gets
   none (a subscription restored from an earlier run waits for its session).
+  A worker subscription (`worker:`, `subagents/workers.rs`) queues no task: each event runs a
+  read-only subagent of the subscriber (`SubagentReach::ReadOnly`, the subscription's
+  `reach`: local, or web on its `domains`, in an empty directory of its own) over the brief
+  and the event's message (marked when untrusted), one at a time per subscription with at most
+  10 events queued (one more is dropped and counted in the record's `worker.droppedCount`);
+  the worker is deleted once it settles or after 30 minutes, and its answer is recorded quietly
+  in the subscriber (saved and joined to its context, or steered into a running turn; a web
+  worker's marked as outside content, `worker:<subscription>`), or, with
+  `notify` and on every failure, steered and the subscriber woken with the event's trust. Only
+  a runtime that keeps its sources (the daemon) defines one; a headless run refuses it.
 - **Subagents** (`subagents/`): every open session has a node in the runtime's family tree.
   `rlm-spawn` gates on pa-core's `rlm_depth` bound (a root's resolves when its engine is
   built; a child's is its parent's, fixed), checks the name, and opens the child as a runtime
