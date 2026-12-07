@@ -668,8 +668,9 @@ The descriptor's keys:
   ```
 - `request.root`: the request message's fields. Each field has a `name` (used in error
   messages), a protobuf field number `field`, a `type` (`string`, `bytes`, `bool`,
-  `varint`, `json`, `message`, `repeated message`), and either a constant `value` or a
-  source `from`. A `message` field nests `fields` read from the same item; a
+  `varint`, `json`, `fixed32`, `fixed64`, `sfixed32`, `sfixed64`, `sint32`, `sint64`,
+  `float`, `double`, `repeated <scalar>`, `map<key,value>`, `message`, `repeated message`),
+  and either a constant `value` or a source `from`. A `message` field nests `fields` read from the same item; a
   `repeated message` field writes one message per item of the list it names. A `json`
   field is written as a `google.protobuf.Struct`. A `varint` field read from a text source
   translates it through `map`. A field whose source has no value on an item (a user
@@ -697,11 +698,34 @@ The descriptor's keys:
   { "name": "messages", "field": 1, "type": "repeated message", "from": "messages",
     "fields": [{ "name": "id", "field": 13, "type": "string", "from": "uuidPerItem" }] }
   ```
+
+  The scalar types write as protobuf does: `fixed32`/`fixed64` and `sfixed32`/`sfixed64` as
+  little-endian fixed-width values, `sint32`/`sint64` as zigzag varints, `float`/`double` as
+  IEEE 754, `bool` as 0 or 1. A number source (`maxTokens`, `timestampMillis`) fits any
+  numeric type; a constant must fit its type's range. A `repeated <scalar>` field takes a
+  constant list (`"value": [1, 300]`) or a source's one value as a one-item list; numbers and
+  bools are written packed, as proto3 does, unless the field says `"packed": false`. A
+  `map<key,value>` field (a string, bool or integer key; any scalar value) is written as one
+  entry message per pair, from a constant object or a JSON-object source such as a tool call's
+  `arguments`. Fields that share a `"oneof": "<group>"` write at most one of them: the first,
+  in declaration order, that has a value. A group member after one that always has a value (a
+  constant, a nested message, or a source every item has) could never be written and is a load
+  error, as is a repeated or map field in a group.
+
+  ```jsonc
+  { "name": "temperature", "field": 1, "type": "float", "value": 0.5 },
+  { "name": "stopIds", "field": 10, "type": "repeated varint", "value": [1, 300] },
+  { "name": "labels", "field": 13, "type": "map<string,string>", "value": { "team": "core" } },
+  { "name": "bySession", "field": 15, "type": "string", "from": "sessionId", "oneof": "target" },
+  { "name": "byModel", "field": 16, "type": "string", "from": "modelId", "oneof": "target" }
+  ```
 - `response`: where each reply message keeps what the turn reads, as field-number paths
   (`"1.2"` is field 2 inside field 1). `text` is required; `thinking`, `toolCalls` (the
   path of each tool call message and, inside it, its `id`, `name` and JSON-text
   `arguments`; fragments with the same id are joined), `usage.input`, `usage.output` and
-  `done` are optional. `deltaMode` says whether each reply carries the next piece of text
+  `done` are optional. A usage count is a path to a varint, or `{ "path": "2.1", "type":
+  "fixed32" }` naming its integer type (`varint`, `fixed32`, `fixed64`, `sfixed32`,
+  `sfixed64`, `sint32`, `sint64`), read packed or unpacked. `deltaMode` says whether each reply carries the next piece of text
   (`delta`, the default) or all of it so far (`cumulative`).
 
 A thinking level other than off needs a request field that reads `reasoning`; without one

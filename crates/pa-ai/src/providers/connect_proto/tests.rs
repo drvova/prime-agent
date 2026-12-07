@@ -22,6 +22,8 @@ const REQUEST_GOLDEN_HEX: &str = include_str!("fixtures/request.golden.hex");
 const SECOND_DESCRIPTOR: &str = include_str!("fixtures/descriptor.second.json");
 const SECOND_REQUEST_GOLDEN_HEX: &str = include_str!("fixtures/request.second.golden.hex");
 
+mod field_types;
+
 fn unhex(text: &str) -> Vec<u8> {
     let joined: String = text.split_whitespace().collect();
     hex::decode(joined).expect("fixture hex")

@@ -48,7 +48,7 @@ mod wire;
 #[cfg(test)]
 mod tests;
 
-use descriptor::{Compression, DeltaMode, Descriptor, ResponseSpec, Source};
+use descriptor::{Compression, DeltaMode, Descriptor, NumberPath, ResponseSpec, Source};
 
 pub const API_CONNECT_PROTO: &str = "connect-proto";
 
@@ -79,6 +79,8 @@ pub struct ConnectStats {
     pub generated_value_request_count: u64,
     /// Requests with a dynamic header derived from the key, the clock or a random id.
     pub derived_header_request_count: u64,
+    /// Requests whose descriptor uses a fixed, sfixed, sint, float or double field, a repeated scalar, a map, a `oneof`, or a typed usage count.
+    pub field_type_request_count: u64,
 }
 
 static REQUESTS: AtomicU64 = AtomicU64::new(0);
@@ -87,6 +89,7 @@ static GZIP_FRAMES: AtomicU64 = AtomicU64::new(0);
 static DESCRIPTOR_ERRORS: AtomicU64 = AtomicU64::new(0);
 static GENERATED_VALUE_REQUESTS: AtomicU64 = AtomicU64::new(0);
 static DERIVED_HEADER_REQUESTS: AtomicU64 = AtomicU64::new(0);
+static FIELD_TYPE_REQUESTS: AtomicU64 = AtomicU64::new(0);
 
 /// Take (and reset) the counts since the last take.
 #[must_use]
@@ -98,6 +101,7 @@ pub fn take_stats() -> ConnectStats {
         descriptor_error_count: DESCRIPTOR_ERRORS.swap(0, Ordering::Relaxed),
         generated_value_request_count: GENERATED_VALUE_REQUESTS.swap(0, Ordering::Relaxed),
         derived_header_request_count: DERIVED_HEADER_REQUESTS.swap(0, Ordering::Relaxed),
+        field_type_request_count: FIELD_TYPE_REQUESTS.swap(0, Ordering::Relaxed),
     }
 }
 
@@ -362,6 +366,9 @@ async fn run_stream(
     if descriptor.derives_headers() {
         DERIVED_HEADER_REQUESTS.fetch_add(1, Ordering::Relaxed);
     }
+    if descriptor.uses_field_types() {
+        FIELD_TYPE_REQUESTS.fetch_add(1, Ordering::Relaxed);
+    }
     let headers = request_headers(
         model,
         &descriptor,
@@ -486,6 +493,24 @@ fn http_error(status: u16, body: &str, headers: &HashMap<String, String>) -> Pro
     })
 }
 
+/// A usage count at its path: varints for a plain path, the declared type (packed or not) for a
+/// typed one.
+fn usage_count(message: &[u8], usage: &NumberPath) -> Result<Option<u64>, String> {
+    let Some(wire) = usage.wire else {
+        return wire::last_varint_at(message, &usage.path);
+    };
+    wire::last_number_at(message, &usage.path, wire)?
+        .map(|count| {
+            u64::try_from(count).map_err(|_| {
+                format!(
+                    "Connect response usage count at path {} is {count}, not a count",
+                    wire::path_text(&usage.path)
+                )
+            })
+        })
+        .transpose()
+}
+
 /// What one text channel (text or thinking) has received, for the cumulative mode's diff.
 #[derive(Default)]
 struct Channel {
@@ -560,14 +585,18 @@ impl StreamState {
                 self.tool_call(id, name, &arguments, output, writer);
             }
         }
-        let input = match &spec.usage_input {
-            Some(path) => wire::last_varint_at(message, path)?,
-            None => None,
-        };
-        let output_tokens = match &spec.usage_output {
-            Some(path) => wire::last_varint_at(message, path)?,
-            None => None,
-        };
+        let input = spec
+            .usage_input
+            .as_ref()
+            .map(|usage| usage_count(message, usage))
+            .transpose()?
+            .flatten();
+        let output_tokens = spec
+            .usage_output
+            .as_ref()
+            .map(|usage| usage_count(message, usage))
+            .transpose()?
+            .flatten();
         if input.is_some() || output_tokens.is_some() {
             output.usage.input = input.unwrap_or(output.usage.input);
             output.usage.output = output_tokens.unwrap_or(output.usage.output);

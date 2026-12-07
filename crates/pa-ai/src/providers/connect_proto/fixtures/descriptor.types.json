@@ -1,0 +1,50 @@
+{
+  "service": "sample.typed.v1.TypedService",
+  "method": "Generate",
+  "request": {
+    "root": [
+      { "name": "temperature", "field": 1, "type": "float", "value": 0.5 },
+      { "name": "topP", "field": 2, "type": "double", "value": 0.25 },
+      { "name": "maxTokens", "field": 3, "type": "fixed32", "from": "maxTokens" },
+      { "name": "seed", "field": 4, "type": "fixed64", "value": 12345678901234 },
+      { "name": "offset", "field": 5, "type": "sfixed32", "value": -2 },
+      { "name": "bias", "field": 6, "type": "sfixed64", "value": -3000000000 },
+      { "name": "delta", "field": 7, "type": "sint32", "value": -1 },
+      { "name": "sentAt", "field": 8, "type": "sint64", "from": "timestampMillis" },
+      { "name": "stream", "field": 9, "type": "bool", "value": true },
+      { "name": "stopIds", "field": 10, "type": "repeated varint", "value": [1, 300, 70000] },
+      { "name": "weights", "field": 11, "type": "repeated float", "value": [1.5, -2] },
+      { "name": "flags", "field": 12, "type": "repeated bool", "value": [true, false], "packed": false },
+      { "name": "labels", "field": 13, "type": "map<string,string>",
+        "value": { "team": "core", "tier": "gold" } },
+      { "name": "limits", "field": 14, "type": "map<sint32,double>", "value": { "-5": 0.125 } },
+      { "name": "bySession", "field": 15, "type": "string", "from": "sessionId", "oneof": "target" },
+      { "name": "byModel", "field": 16, "type": "string", "from": "modelId", "oneof": "target" },
+      { "name": "budget", "field": 17, "type": "sint64", "from": "maxTokens", "oneof": "limit" },
+      { "name": "unbounded", "field": 18, "type": "bool", "value": true, "oneof": "limit" },
+      {
+        "name": "messages", "field": 20, "type": "repeated message", "from": "messages",
+        "fields": [
+          { "name": "role", "field": 1, "type": "varint", "from": "role",
+            "map": { "user": 1, "assistant": 2, "toolResult": 3 } },
+          { "name": "parts", "field": 2, "type": "repeated string", "from": "text" },
+          {
+            "name": "calls", "field": 3, "type": "repeated message", "from": "toolCalls",
+            "fields": [
+              { "name": "name", "field": 1, "type": "string", "from": "name" },
+              { "name": "arguments", "field": 2, "type": "map<string,string>", "from": "arguments" }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "response": {
+    "text": "1",
+    "usage": {
+      "input": { "path": "2.1", "type": "fixed32" },
+      "output": { "path": "2.2", "type": "sint64" }
+    },
+    "done": "3"
+  }
+}

@@ -66,8 +66,134 @@ impl<'a> Entry<'a> {
 enum Resolved {
     Text(String),
     Number(u64),
+    /// A negative constant (only a constant is ever negative).
+    Signed(i64),
+    /// A constant with a fraction or exponent.
+    Float(f64),
     Flag(bool),
     Json(Value),
+}
+
+impl Resolved {
+    fn constant(value: &Value) -> Self {
+        match value {
+            Value::String(text) => Resolved::Text(text.clone()),
+            Value::Bool(flag) => Resolved::Flag(*flag),
+            Value::Number(number) => number.as_u64().map_or_else(
+                || {
+                    number.as_i64().map_or_else(
+                        || Resolved::Float(number.as_f64().unwrap_or_default()),
+                        Resolved::Signed,
+                    )
+                },
+                Resolved::Number,
+            ),
+            Value::Null | Value::Array(_) | Value::Object(_) => Resolved::Json(value.clone()),
+        }
+    }
+
+    fn signed(&self) -> Option<i64> {
+        match self {
+            Resolved::Number(number) => i64::try_from(*number).ok(),
+            Resolved::Signed(number) => Some(*number),
+            Resolved::Text(_) | Resolved::Float(_) | Resolved::Flag(_) | Resolved::Json(_) => None,
+        }
+    }
+
+    fn float(&self) -> Option<f64> {
+        match self {
+            Resolved::Number(number) => serde_json::Number::from(*number).as_f64(),
+            Resolved::Signed(number) => serde_json::Number::from(*number).as_f64(),
+            Resolved::Float(number) => Some(*number),
+            Resolved::Text(_) | Resolved::Flag(_) | Resolved::Json(_) => None,
+        }
+    }
+}
+
+/// One encoded value, before its tag: what protobuf writes for a scalar of its type.
+enum Raw {
+    Varint(u64),
+    I32([u8; 4]),
+    I64([u8; 8]),
+    Len(Vec<u8>),
+}
+
+impl Raw {
+    /// `resolved` written as `ty`; `None` when it does not fit (a number out of the type's
+    /// range, a value of another kind).
+    fn of(ty: ScalarType, resolved: Resolved) -> Option<Raw> {
+        Some(match (ty, resolved) {
+            (ScalarType::String | ScalarType::Bytes, Resolved::Text(text)) => {
+                Raw::Len(text.into_bytes())
+            }
+            (ScalarType::String, Resolved::Json(value)) => Raw::Len(value.to_string().into_bytes()),
+            // Only a timestamp source reaches a `string` field as a number (the descriptor's check).
+            (ScalarType::String, Resolved::Number(number)) => {
+                Raw::Len(number.to_string().into_bytes())
+            }
+            (ScalarType::Bool, Resolved::Flag(flag)) => Raw::Varint(u64::from(flag)),
+            (ScalarType::Varint, Resolved::Number(number)) => Raw::Varint(number),
+            (ScalarType::Json, Resolved::Json(Value::Object(object))) => {
+                Raw::Len(wire::encode_struct(&object))
+            }
+            (ScalarType::Fixed32, Resolved::Number(number)) => {
+                Raw::I32(u32::try_from(number).ok()?.to_le_bytes())
+            }
+            (ScalarType::Fixed64, Resolved::Number(number)) => Raw::I64(number.to_le_bytes()),
+            (ScalarType::Sfixed32, resolved) => {
+                Raw::I32(i32::try_from(resolved.signed()?).ok()?.to_le_bytes())
+            }
+            (ScalarType::Sfixed64, resolved) => Raw::I64(resolved.signed()?.to_le_bytes()),
+            (ScalarType::Sint32, resolved) => Raw::Varint(wire::zigzag(i64::from(
+                i32::try_from(resolved.signed()?).ok()?,
+            ))),
+            (ScalarType::Sint64, resolved) => Raw::Varint(wire::zigzag(resolved.signed()?)),
+            (ScalarType::Float, resolved) => {
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    reason = "a float field holds an f32, as protobuf's float does"
+                )]
+                let narrow = resolved.float()? as f32;
+                Raw::I32(narrow.to_le_bytes())
+            }
+            (ScalarType::Double, resolved) => Raw::I64(resolved.float()?.to_le_bytes()),
+            (
+                ScalarType::String
+                | ScalarType::Bytes
+                | ScalarType::Bool
+                | ScalarType::Varint
+                | ScalarType::Json
+                | ScalarType::Fixed32
+                | ScalarType::Fixed64,
+                Resolved::Text(_)
+                | Resolved::Number(_)
+                | Resolved::Signed(_)
+                | Resolved::Float(_)
+                | Resolved::Flag(_)
+                | Resolved::Json(_),
+            ) => return None,
+        })
+    }
+
+    /// The value with its tag, as one field.
+    fn put(self, out: &mut Vec<u8>, field: u32) {
+        match self {
+            Raw::Varint(number) => wire::put_varint_field(out, field, number),
+            Raw::I32(bytes) => wire::put_fixed32_field(out, field, bytes),
+            Raw::I64(bytes) => wire::put_fixed64_field(out, field, bytes),
+            Raw::Len(bytes) => wire::put_len_field(out, field, &bytes),
+        }
+    }
+
+    /// The value without a tag, as one item of a packed run (only numbers and bools are packed).
+    fn put_packed(self, out: &mut Vec<u8>) {
+        match self {
+            Raw::Varint(number) => wire::put_varint(out, number),
+            Raw::I32(bytes) => out.extend_from_slice(&bytes),
+            Raw::I64(bytes) => out.extend_from_slice(&bytes),
+            Raw::Len(bytes) => out.extend_from_slice(&bytes),
+        }
+    }
 }
 
 fn joined_text(blocks: &[UserContentBlock]) -> String {
@@ -203,15 +329,99 @@ pub(crate) fn encode(
     Ok(out)
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one dispatch over the field kinds, each writing its own wire shape"
+)]
 fn encode_fields(
     fields: &[FieldSpec],
     entry: &Entry<'_>,
     rng: &mut dyn RngCore,
     out: &mut Vec<u8>,
 ) -> Result<(), String> {
+    // The `oneof` groups a field has been written for: a later member of one is skipped.
+    let mut groups_set: Vec<&str> = Vec::new();
     for spec in fields {
+        if let Some(group) = &spec.oneof {
+            if groups_set.contains(&group.as_str()) {
+                continue;
+            }
+        }
+        let before = out.len();
         match &spec.kind {
-            FieldKind::Scalar { ty, value } => encode_scalar(spec, *ty, value, entry, rng, out)?,
+            FieldKind::Scalar { ty, value } => {
+                if let Some(resolved) = field_value(spec, value, entry, rng)? {
+                    Raw::of(*ty, resolved)
+                        .ok_or_else(|| misfit(spec))?
+                        .put(out, spec.field);
+                }
+            }
+            FieldKind::RepeatedScalar { ty, packed, value } => {
+                let items = match field_value(spec, value, entry, rng)? {
+                    Some(Resolved::Json(Value::Array(items))) => {
+                        items.iter().map(Resolved::constant).collect()
+                    }
+                    Some(resolved) => vec![resolved],
+                    None => Vec::new(),
+                };
+                let mut run = Vec::new();
+                for item in items {
+                    let raw = Raw::of(*ty, item).ok_or_else(|| misfit(spec))?;
+                    if *packed {
+                        raw.put_packed(&mut run);
+                    } else {
+                        raw.put(out, spec.field);
+                    }
+                }
+                if !run.is_empty() {
+                    wire::put_len_field(out, spec.field, &run);
+                }
+            }
+            FieldKind::Map {
+                key,
+                value_ty,
+                value,
+            } => {
+                let pairs = match field_value(spec, value, entry, rng)? {
+                    Some(Resolved::Json(Value::Object(pairs))) => pairs,
+                    Some(_) => return Err(misfit(spec)),
+                    None => serde_json::Map::new(),
+                };
+                for (name, item) in &pairs {
+                    // The descriptor's check allowed only string, bool and integer keys.
+                    let key_value = match key {
+                        ScalarType::String => Resolved::Text(name.clone()),
+                        ScalarType::Bool => match name.as_str() {
+                            "true" => Resolved::Flag(true),
+                            "false" => Resolved::Flag(false),
+                            _ => return Err(misfit(spec)),
+                        },
+                        ScalarType::Varint
+                        | ScalarType::Fixed32
+                        | ScalarType::Fixed64
+                        | ScalarType::Sfixed32
+                        | ScalarType::Sfixed64
+                        | ScalarType::Sint32
+                        | ScalarType::Sint64 => name
+                            .parse::<u64>()
+                            .map(Resolved::Number)
+                            .or_else(|_| name.parse::<i64>().map(Resolved::Signed))
+                            .map_err(|_| misfit(spec))?,
+                        ScalarType::Bytes
+                        | ScalarType::Json
+                        | ScalarType::Float
+                        | ScalarType::Double => return Err(misfit(spec)),
+                    };
+                    let mut body = Vec::new();
+                    Raw::of(*key, key_value)
+                        .ok_or_else(|| misfit(spec))?
+                        .put(&mut body, 1);
+                    Raw::of(*value_ty, Resolved::constant(item))
+                        .ok_or_else(|| misfit(spec))?
+                        .put(&mut body, 2);
+                    wire::put_len_field(out, spec.field, &body);
+                }
+            }
             FieldKind::Message(nested) => {
                 let mut body = Vec::new();
                 encode_fields(nested, entry, rng, &mut body)?;
@@ -225,28 +435,35 @@ fn encode_fields(
                 }
             }
         }
+        if let Some(group) = &spec.oneof {
+            if out.len() > before {
+                groups_set.push(group);
+            }
+        }
     }
     Ok(())
 }
 
-fn encode_scalar(
+fn misfit(spec: &FieldSpec) -> String {
+    format!(
+        "compat.connect field \"{}\": its value does not fit its type",
+        spec.name
+    )
+}
+
+/// A field's value on its item: its constant, or its source's value (through its `map`);
+/// `None` when the source has none, and the field is left out.
+fn field_value(
     spec: &FieldSpec,
-    ty: ScalarType,
     value: &ValueSource,
     entry: &Entry<'_>,
     rng: &mut dyn RngCore,
-    out: &mut Vec<u8>,
-) -> Result<(), String> {
-    let resolved = match value {
-        ValueSource::Constant(constant) => match constant {
-            Value::String(text) => Resolved::Text(text.clone()),
-            Value::Bool(flag) => Resolved::Flag(*flag),
-            Value::Number(number) => Resolved::Number(number.as_u64().unwrap_or_default()),
-            Value::Null | Value::Array(_) | Value::Object(_) => Resolved::Json(constant.clone()),
-        },
+) -> Result<Option<Resolved>, String> {
+    Ok(Some(match value {
+        ValueSource::Constant(constant) => Resolved::constant(constant),
         ValueSource::From { source, map } => {
             let Some(resolved) = resolve(*source, entry, rng) else {
-                return Ok(());
+                return Ok(None);
             };
             match (map, resolved) {
                 (Some(map), Resolved::Text(text)) => {
@@ -260,41 +477,5 @@ fn encode_scalar(
                 (_, resolved) => resolved,
             }
         }
-    };
-    let field = spec.field;
-    match (ty, resolved) {
-        (ScalarType::String | ScalarType::Bytes, Resolved::Text(text)) => {
-            wire::put_len_field(out, field, text.as_bytes());
-        }
-        (ScalarType::String, Resolved::Json(value)) => {
-            wire::put_len_field(out, field, value.to_string().as_bytes());
-        }
-        // Only a timestamp source reaches a `string` field as a number (the descriptor's check).
-        (ScalarType::String, Resolved::Number(number)) => {
-            wire::put_len_field(out, field, number.to_string().as_bytes());
-        }
-        (ScalarType::Bool, Resolved::Flag(flag)) => {
-            wire::put_varint_field(out, field, u64::from(flag));
-        }
-        (ScalarType::Varint, Resolved::Number(number)) => {
-            wire::put_varint_field(out, field, number);
-        }
-        (ScalarType::Json, Resolved::Json(Value::Object(object))) => {
-            wire::put_len_field(out, field, &wire::encode_struct(&object));
-        }
-        (
-            ScalarType::String
-            | ScalarType::Bytes
-            | ScalarType::Bool
-            | ScalarType::Varint
-            | ScalarType::Json,
-            Resolved::Text(_) | Resolved::Number(_) | Resolved::Flag(_) | Resolved::Json(_),
-        ) => {
-            return Err(format!(
-                "compat.connect field \"{}\": its value does not fit its type",
-                spec.name
-            ))
-        }
-    }
-    Ok(())
+    }))
 }

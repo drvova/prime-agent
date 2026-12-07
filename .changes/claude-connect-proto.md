@@ -2,3 +2,4 @@
 - `connect-proto` providers can use gzip: compressed Connect reply frames are decompressed, and `"compression": "gzip"` sends the request compressed.
 - A `connect-proto` descriptor can generate values in the request body: `uuid` (a fresh random id per field), `uuidPerItem` (one per message, tool call or tool) and `timestampMillis` (the request time, as text or a varint).
 - A `connect-proto` descriptor's `dynamicHeaders` can derive values: `{{sha256ApiKey}}` and `{{sha256ApiKey:<salt>}}` (a digest of the API key), `{{uuid}}`, `{{timestampSeconds}}` and `{{checksumScramble}}`.
+- A `connect-proto` descriptor can use every protobuf scalar type (`fixed32`, `fixed64`, `sfixed32`, `sfixed64`, `sint32`, `sint64`, `float`, `double`), packed `repeated <scalar>` fields, `map<key,value>` fields and `oneof` groups, and read typed usage counts.
