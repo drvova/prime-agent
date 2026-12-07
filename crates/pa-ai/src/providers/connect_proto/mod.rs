@@ -85,6 +85,8 @@ pub struct ConnectStats {
     pub body_value_request_count: u64,
     /// Requests whose descriptor signs a header (`{{sha256:…}}`, `{{hmacSha256:…}}`) or names its own `auth`.
     pub signed_request_count: u64,
+    /// Requests whose descriptor iterates a message's `images` or `blocks`.
+    pub content_list_request_count: u64,
 }
 
 static REQUESTS: AtomicU64 = AtomicU64::new(0);
@@ -99,6 +101,8 @@ static BODY_VALUE_REQUESTS: AtomicU64 = AtomicU64::new(0);
 
 static SIGNED_REQUESTS: AtomicU64 = AtomicU64::new(0);
 
+static CONTENT_LIST_REQUESTS: AtomicU64 = AtomicU64::new(0);
+
 /// Take (and reset) the counts since the last take.
 #[must_use]
 pub fn take_stats() -> ConnectStats {
@@ -112,6 +116,7 @@ pub fn take_stats() -> ConnectStats {
         field_type_request_count: FIELD_TYPE_REQUESTS.swap(0, Ordering::Relaxed),
         body_value_request_count: BODY_VALUE_REQUESTS.swap(0, Ordering::Relaxed),
         signed_request_count: SIGNED_REQUESTS.swap(0, Ordering::Relaxed),
+        content_list_request_count: CONTENT_LIST_REQUESTS.swap(0, Ordering::Relaxed),
     }
 }
 
@@ -403,6 +408,9 @@ async fn run_stream(
     }
     if descriptor.signs_or_sets_auth() {
         SIGNED_REQUESTS.fetch_add(1, Ordering::Relaxed);
+    }
+    if descriptor.iterates_content() {
+        CONTENT_LIST_REQUESTS.fetch_add(1, Ordering::Relaxed);
     }
     let parsed = url::Url::parse(&url)
         .map_err(|error| ProviderError::Message(format!("Connect URL {url}: {error}")))?;

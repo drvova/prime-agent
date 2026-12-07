@@ -261,6 +261,21 @@ pub(crate) enum Source {
     TimestampIso8601,
     /// The session's stable UUID, derived from its id (none without one).
     SessionUuid,
+    /// A content block's kind: `text`, `image`, `toolCall`, `toolResult` or `thinking`.
+    Kind,
+    /// An image's (or an image block's) mime type.
+    MimeType,
+    /// An image's (or an image block's) data: its bytes in a `bytes` field, base64 text in a
+    /// `string` field.
+    Data,
+    /// A text block's text, or a tool result block's joined text.
+    BlockText,
+    /// A tool call block's id, or the call a tool result block answers.
+    BlockId,
+    /// A tool call block's tool name, or a tool result block's.
+    BlockName,
+    /// A tool call block's arguments.
+    BlockArguments,
 }
 
 impl Source {
@@ -281,9 +296,16 @@ impl Source {
             | Source::UuidPerItem
             | Source::TimestampMillis
             | Source::TimestampSeconds
-            | Source::TimestampIso8601 => true,
+            | Source::TimestampIso8601
+            | Source::Kind => true,
             Source::SystemPrompt
             | Source::SessionUuid
+            | Source::MimeType
+            | Source::Data
+            | Source::BlockText
+            | Source::BlockId
+            | Source::BlockName
+            | Source::BlockArguments
             | Source::SessionId
             | Source::MaxTokens
             | Source::Reasoning
@@ -317,7 +339,14 @@ impl Source {
             | Source::ToolParameters
             | Source::TimestampSeconds
             | Source::TimestampIso8601
-            | Source::SessionUuid => false,
+            | Source::SessionUuid
+            | Source::Kind
+            | Source::MimeType
+            | Source::Data
+            | Source::BlockText
+            | Source::BlockId
+            | Source::BlockName
+            | Source::BlockArguments => false,
         }
     }
 }
@@ -328,6 +357,10 @@ pub(crate) enum ListSource {
     Messages,
     Tools,
     ToolCalls,
+    /// A message's images, in order (a tool result's included).
+    Images,
+    /// A message's content blocks, in order.
+    Blocks,
 }
 
 /// What a source's value is.
@@ -339,6 +372,8 @@ enum SourceValue {
     Json,
     /// A clock reading: decimal text in a `string` field, the number itself in a `varint` field.
     Timestamp,
+    /// Binary data: its bytes in a `bytes` field, base64 text in a `string` field.
+    Binary,
 }
 
 /// The item a field list is read against.
@@ -348,6 +383,8 @@ enum Scope {
     Message,
     ToolCall,
     Tool,
+    Image,
+    Block,
 }
 
 impl Scope {
@@ -398,6 +435,23 @@ impl Scope {
                 ("parameters", Source::ToolParameters, SourceValue::Json),
                 ("uuidPerItem", Source::UuidPerItem, SourceValue::Text),
             ],
+            Scope::Image => &[
+                ("mimeType", Source::MimeType, SourceValue::Text),
+                ("data", Source::Data, SourceValue::Binary),
+                ("uuidPerItem", Source::UuidPerItem, SourceValue::Text),
+            ],
+            Scope::Block => &[
+                ("kind", Source::Kind, SourceValue::Text),
+                ("text", Source::BlockText, SourceValue::Text),
+                ("thinking", Source::Thinking, SourceValue::Text),
+                ("mimeType", Source::MimeType, SourceValue::Text),
+                ("data", Source::Data, SourceValue::Binary),
+                ("id", Source::BlockId, SourceValue::Text),
+                ("name", Source::BlockName, SourceValue::Text),
+                ("arguments", Source::BlockArguments, SourceValue::Json),
+                ("isError", Source::IsError, SourceValue::Flag),
+                ("uuidPerItem", Source::UuidPerItem, SourceValue::Text),
+            ],
         }
     }
 
@@ -407,8 +461,12 @@ impl Scope {
                 ("messages", ListSource::Messages, Scope::Message),
                 ("tools", ListSource::Tools, Scope::Tool),
             ],
-            Scope::Message => &[("toolCalls", ListSource::ToolCalls, Scope::ToolCall)],
-            Scope::ToolCall | Scope::Tool => &[],
+            Scope::Message => &[
+                ("toolCalls", ListSource::ToolCalls, Scope::ToolCall),
+                ("images", ListSource::Images, Scope::Image),
+                ("blocks", ListSource::Blocks, Scope::Block),
+            ],
+            Scope::ToolCall | Scope::Tool | Scope::Image | Scope::Block => &[],
         }
     }
 
@@ -418,6 +476,8 @@ impl Scope {
             Scope::Message => "message",
             Scope::ToolCall => "tool call",
             Scope::Tool => "tool",
+            Scope::Image => "image",
+            Scope::Block => "block",
         }
     }
 }
@@ -987,9 +1047,14 @@ fn scalar_value(
                 Shape::One | Shape::List => match ty {
                     ScalarType::String => matches!(
                         source_value,
-                        SourceValue::Text | SourceValue::Json | SourceValue::Timestamp
+                        SourceValue::Text
+                            | SourceValue::Json
+                            | SourceValue::Timestamp
+                            | SourceValue::Binary
                     ),
-                    ScalarType::Bytes => source_value == SourceValue::Text,
+                    ScalarType::Bytes => {
+                        matches!(source_value, SourceValue::Text | SourceValue::Binary)
+                    }
                     ScalarType::Bool => source_value == SourceValue::Flag,
                     ScalarType::Varint => matches!(
                         source_value,
@@ -1279,6 +1344,23 @@ impl Descriptor {
             })
         }
         walk(&self.request, wanted)
+    }
+
+    /// Whether any request field iterates a message's images or content blocks.
+    pub(crate) fn iterates_content(&self) -> bool {
+        fn walk(fields: &[FieldSpec]) -> bool {
+            fields.iter().any(|spec| match &spec.kind {
+                FieldKind::Repeated {
+                    from: ListSource::Images | ListSource::Blocks,
+                    ..
+                } => true,
+                FieldKind::Repeated { fields, .. } | FieldKind::Message(fields) => walk(fields),
+                FieldKind::Scalar { .. }
+                | FieldKind::RepeatedScalar { .. }
+                | FieldKind::Map { .. } => false,
+            })
+        }
+        walk(&self.request)
     }
 
     /// Whether any request field has a `default` or a `template`, or reads a clock format or the
