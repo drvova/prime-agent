@@ -918,6 +918,39 @@ fn rpc_idle_session_runs_a_turn_on_a_background_bash_completion() {
     client.wait_event("agent_end", Duration::from_secs(30));
 }
 
+/// A turn that stops with an open todo item is reminded of it and the same run goes on, as a
+/// print run's is: the run's one `agent_end` closes on the turn that finished the item.
+#[test]
+fn rpc_a_turn_stopping_with_an_open_todo_is_reminded_and_goes_on() {
+    let cell = |code: &str| json!({ "content": [{ "type": "toolCall", "name": "eval", "arguments": { "code": code } }] });
+    let mut client = RpcChild::spawn(
+        &["--mode", "rpc", "--no-session"],
+        &json!({ "responses": [
+            cell("(todo (list \"ship\"))"),
+            "STOPPED",
+            cell("(todo '(((task . \"ship\") (status . \"done\"))) merge: #t)"),
+            "FINISHED",
+        ] }),
+    );
+    let id = client.command(&json!({ "type": "prompt", "message": "ship it" }));
+    let (response, _) = client.wait_response(&id, TIMEOUT);
+    assert_eq!(response["success"], true, "the response: {response}");
+    let end = client.wait_event("agent_end", TIMEOUT);
+    let messages = end["messages"].as_array().cloned().unwrap_or_default();
+    let reminders = messages
+        .iter()
+        .filter(|message| message["customType"] == "todo_reminder")
+        .count();
+    let last_text = messages
+        .iter()
+        .rev()
+        .find(|message| message["role"] == "assistant")
+        .and_then(|message| message["content"][0]["text"].as_str())
+        .map(str::to_string);
+    assert_eq!((reminders, last_text), (1, Some("FINISHED".to_string())));
+    client.drain_stderr();
+}
+
 /// The 143 exit must not queue behind the replacement's settle.
 // Unix only: the test delivers SIGTERM with `kill`, a signal Windows has no form of.
 #[cfg(unix)]

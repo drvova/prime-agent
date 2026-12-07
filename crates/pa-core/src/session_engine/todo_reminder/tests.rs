@@ -134,47 +134,59 @@ impl CallPolicy for Untrusted {
     }
 }
 
-/// Only a root session whose list a user watches, in a turn that may ask the user, is told: a
-/// subagent and a headless run get no reminder, and an untrusted turn's cells are not told.
+/// Only a root session whose list a user watches is told cell by cell, but every session's turn
+/// that ends with open items is reminded of them: a subagent's and a headless run's close
+/// without pointing at a user. An untrusted turn is told neither.
 #[test]
-fn only_a_watched_root_sessions_trusted_turn_is_told() {
-    let counters = || Arc::new(SessionCounters::default());
+fn cells_are_told_where_watched_and_every_trusted_turn_end_is_reminded() {
     let watched = InteractionHub::with_surface(Arc::new(Watched));
-    let for_session = |depth, hub: &Arc<InteractionHub>, policy, counters| {
-        TodoReminder::for_session(
+    let headless = InteractionHub::headless();
+    let open = list(&[TodoStatus::Pending]);
+    let told = |depth, hub: &Arc<InteractionHub>, policy| {
+        let reminder = TodoReminder::for_session(
             depth,
             hub,
             policy,
-            counters,
+            Arc::new(SessionCounters::default()),
             SETTINGS,
             gate(&settings_with(&json!({}))),
-        )
+        );
+        let cells = (0..6)
+            .filter_map(|_| reminder.cell_finished(&TodoList::default()))
+            .count();
+        hub.set_todos_for_test(open.clone());
+        let closing = ended(&reminder, "Fixed it.", TurnEndWake::Idle).map(|text| {
+            text.lines()
+                .last()
+                .unwrap_or_default()
+                .rsplit_once(" with `merge: #t`. ")
+                .map_or_default(|(_, closing)| closing.to_string())
+        });
+        hub.set_todos_for_test(TodoList::default());
+        (cells, closing)
     };
-    let reminded = |reminder: Option<Arc<TodoReminder>>| {
-        reminder.map(|reminder| {
-            (0..6)
-                .filter_map(|_| reminder.cell_finished(&TodoList::default()))
-                .count()
-        })
-    };
+    let to_user = Some("If you need the user, ask them. (Reminder 1/3)".to_string());
+    let to_reply =
+        Some("If something blocks them, say what in your reply. (Reminder 1/3)".to_string());
     assert_eq!(
         [
-            reminded(for_session(0, &watched, None, counters())),
-            reminded(for_session(1, &watched, None, counters())),
-            reminded(for_session(
-                0,
-                &InteractionHub::headless(),
-                None,
-                counters()
-            )),
-            reminded(for_session(
+            told(0, &watched, None),
+            told(1, &watched, None),
+            told(0, &headless, None),
+            told(1, &headless, None),
+            told(
                 0,
                 &watched,
-                Some(Arc::new(Untrusted) as Arc<dyn CallPolicy>),
-                counters()
-            )),
+                Some(Arc::new(Untrusted) as Arc<dyn CallPolicy>)
+            ),
         ],
-        [Some(1), None, None, Some(0)]
+        [
+            (1, to_user),
+            (0, to_reply.clone()),
+            (0, to_reply.clone()),
+            (0, to_reply),
+            (0, None),
+        ]
     );
 }
 
@@ -316,7 +328,6 @@ fn watched_reminder(list: &TodoList, settings: TodoSettings, cost: CostGate) -> 
         settings,
         cost,
     )
-    .unwrap()
 }
 
 /// The text of a reminder row, if `row` is one.

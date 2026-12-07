@@ -16,16 +16,21 @@
 //! (`super::nested_context`). It is `display: false`: the user's chat and the attach window never
 //! show it, and the model reads it as a user turn (`super::messages::convert_to_llm`).
 //!
-//! **At the turn's end.** A root turn that ends with open items gets a hidden row listing them,
-//! and the run goes on ([`SessionEngine::todo_turn_end_reminder`], called from the embedding's
-//! natural-turn-end continuation hook), at most `todoRemindersMax` (3) times per prompt. It is
+//! The cell reminders above are only where a user watches the list ([`Audience::Watched`]): a
+//! root session (a subagent's list has no user) whose interaction hub has a surface (a headless
+//! run's has none, and its `ask` answers `no_user`).
+//!
+//! **At the turn's end.** A turn that ends with open items gets a hidden row listing them, and
+//! the run goes on ([`SessionEngine::todo_turn_end_reminder`], called from the embedding's
+//! natural-turn-end continuation hook), at most `todoRemindersMax` (3) times per prompt. This
+//! one is every session's, watched or not: a print, json or RPC run, a runtime-daemon session
+//! with no client attached, and a subagent, whose reminder continues its own run. It is
 //! skipped when the reply asks the user something ([`asks_the_user`]), while background work
 //! or subagents will wake the session, when the goal's or the spending budget is spent, after an
 //! interrupted or failed turn, and while an earlier reminder still waits for a cell.
 //!
-//! Only where a user watches the list: a root session (a subagent's list has no user) whose
-//! interaction hub has a surface (a headless run's has none, and its `ask` answers `no_user`),
-//! in a turn its call policy lets ask the user (an untrusted turn may not, so it is not told).
+//! Neither is sent in a turn its call policy does not let ask the user (an untrusted turn, or a
+//! worker whose reach leaves the user out).
 
 use std::fmt::Write as _;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
@@ -211,9 +216,20 @@ struct TurnEndFacts<'a> {
     budget_spent: bool,
 }
 
+/// Whether a user watches a session's todo list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Audience {
+    /// A root session whose hub has a surface: told of its list cell by cell and at a turn's end.
+    Watched,
+    /// A headless run or a subagent: told only at a turn's end, and counted apart
+    /// (`todo_turn_end_*_headless_count`).
+    Unwatched,
+}
+
 /// One session's todo reminder (see the module docs).
 pub(crate) struct TodoReminder {
     hub: Arc<InteractionHub>,
+    audience: Audience,
     policy: Option<Arc<dyn CallPolicy>>,
     counters: Arc<SessionCounters>,
     settings: TodoSettings,
@@ -226,7 +242,7 @@ pub(crate) struct TodoReminder {
 
 impl TodoReminder {
     /// The reminder of a session at RLM `depth` whose list is `hub`'s and whose calls `policy`
-    /// admits; `None` where no user watches the list (a subagent, a headless hub).
+    /// admits: a user watches the list of a root session whose hub has a surface.
     pub(crate) fn for_session(
         depth: u32,
         hub: &Arc<InteractionHub>,
@@ -234,18 +250,21 @@ impl TodoReminder {
         counters: Arc<SessionCounters>,
         settings: TodoSettings,
         cost: CostGate,
-    ) -> Option<Arc<Self>> {
-        (depth == 0 && hub.has_surface()).then(|| {
-            Arc::new(Self {
-                hub: Arc::clone(hub),
-                policy,
-                counters,
-                settings,
-                cost,
-                agent: OnceLock::new(),
-                stretch: Mutex::default(),
-                turn_end: Mutex::default(),
-            })
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            hub: Arc::clone(hub),
+            audience: if depth == 0 && hub.has_surface() {
+                Audience::Watched
+            } else {
+                Audience::Unwatched
+            },
+            policy,
+            counters,
+            settings,
+            cost,
+            agent: OnceLock::new(),
+            stretch: Mutex::default(),
+            turn_end: Mutex::default(),
         })
     }
 
@@ -289,15 +308,18 @@ impl TodoReminder {
         })
     }
 
-    /// Count an `eval` cell that finished leaving `list`: the row to steer when it left the run
-    /// owing a reminder. A turn that may not ask the user (an untrusted one) is neither counted
-    /// nor told.
+    /// Count an `eval` cell that finished leaving `list`: the row to steer when it left a watched
+    /// run owing a reminder. A turn that may not ask the user (an untrusted one) is neither
+    /// counted nor told, and an unwatched run's cell only answers a turn-end reminder.
     pub(super) fn cell_finished(&self, list: &TodoList) -> Option<AgentMessage> {
         if !self.may_ask() {
             return None;
         }
         let continued = std::mem::take(&mut self.turn_end().awaiting_progress);
-        let outcome = self.stretch().cell(list);
+        let outcome = match self.audience {
+            Audience::Watched => self.stretch().cell(list),
+            Audience::Unwatched => CellOutcome::default(),
+        };
         for (property, counted) in [
             ("multi_cell_turn_count", outcome.multi_cell_turn),
             (
@@ -306,6 +328,10 @@ impl TodoReminder {
             ),
             ("todo_reminder_count", outcome.reminder.is_some()),
             ("todo_turn_end_continue_count", continued),
+            (
+                "todo_turn_end_continue_headless_count",
+                continued && self.audience == Audience::Unwatched,
+            ),
         ] {
             if counted {
                 self.counters.note_capability(property, 1);
@@ -351,6 +377,14 @@ impl TodoReminder {
         drop(turn_end);
         self.counters
             .note_capability("todo_turn_end_reminder_count", 1);
+        let closing = match self.audience {
+            Audience::Watched => "If you need the user, ask them.",
+            Audience::Unwatched => {
+                self.counters
+                    .note_capability("todo_turn_end_reminder_headless_count", 1);
+                "If something blocks them, say what in your reply."
+            }
+        };
         let mut text = format!(
             "[todo-reminder]\n\nYou stopped with {open} open todo item{}:\n",
             if open == 1 { "" } else { "s" }
@@ -369,7 +403,7 @@ impl TodoReminder {
         }
         let _ = write!(
             text,
-            "\nContinue with them, or mark each `done` (or `dropped`, when it is no longer needed) with `merge: #t`. If you need the user, ask them. (Reminder {attempt}/{max})"
+            "\nContinue with them, or mark each `done` (or `dropped`, when it is no longer needed) with `merge: #t`. {closing} (Reminder {attempt}/{max})"
         );
         session_message_to_loop(&SessionAgentMessage::Custom(CustomMessage {
             custom_type: TODO_REMINDER_CUSTOM_TYPE.to_string(),
@@ -404,16 +438,16 @@ impl TodoReminder {
 }
 
 impl SessionEngine {
-    /// The hidden `[todo-reminder]` row a root turn that ended naturally with open todo items
+    /// The hidden `[todo-reminder]` row a turn that ended naturally with open todo items
     /// continues on, for the embedding's natural-turn-end continuation hook; `None` leaves the
-    /// turn's end alone (no list a user watches, nothing open, the reply asks the user, `wake`
-    /// is pending, a budget is spent, or the prompt had its `todoRemindersMax` reminders).
+    /// turn's end alone (nothing open, the reply asks the user, `wake` is pending, a budget is
+    /// spent, or the prompt had its `todoRemindersMax` reminders).
     pub async fn todo_turn_end_reminder(
         &self,
         message: &AssistantMessage,
         wake: TurnEndWake,
     ) -> Option<AgentMessage> {
-        let reminder = self.todo_reminder.as_ref()?;
+        let reminder = &self.todo_reminder;
         let wake = if self.has_background_bash() || self.session.agent().has_queued_messages() {
             TurnEndWake::Pending
         } else {

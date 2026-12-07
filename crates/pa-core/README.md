@@ -631,13 +631,15 @@ newest wins; the session window tracks it like the goal state), and one open que
 wait parks on the reply, the timeout, and the embedding's presence notification. The embedding
 supplies the `InteractionSurface` (the daemon worker's attached clients); without one the
 session is headless and `ask` settles as `no_user` at once. A root session with a surface
-also gets the todo reminder (`session_engine::todo_reminder`): a hidden `[todo-reminder]` row
-steered after the cell whose run reached 4 cells without an open list, or 6 cells without a
-change to one, once per stale stretch and never in a turn its call policy bars from asking the
-user; and at a turn's natural end with open items, `SessionEngine::todo_turn_end_reminder`
-(called by the embedder's continuation hook with a `TurnEndWake`) returns a hidden row listing
-them that continues the run, at most `todoRemindersMax` (3) per prompt, skipped when the reply
-asks the user something, while something will wake the session, or once a budget is spent.
+also gets the todo reminder's cell rows (`session_engine::todo_reminder`): a hidden
+`[todo-reminder]` row steered after the cell whose run reached 4 cells without an open list, or
+6 cells without a change to one, once per stale stretch and never in a turn its call policy
+bars from asking the user. Every session, watched or not (a print, json or RPC run, a subagent,
+a daemon session nobody is attached to), gets the turn-end one: at a turn's natural end with
+open items, `SessionEngine::todo_turn_end_reminder` (called by the embedder's continuation hook
+with a `TurnEndWake`) returns a hidden row listing them that continues the session's own run, at
+most `todoRemindersMax` (3) per prompt, skipped when the reply asks the user something, while
+something will wake the session, or once a budget is spent.
 `todoEager` (`settings::TodoEagerSetting`) asks a root session for a phased list in its first
 cell. A list's items may carry a `phase` and the `dropped` status; one item is in progress at a
 time, and a `todo.update` batch (`changes`, each by id or exact text) applies whole or not at

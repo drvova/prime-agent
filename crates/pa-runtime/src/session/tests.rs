@@ -935,6 +935,56 @@ fn cell_answers(stream: &[Value]) -> Vec<String> {
         .collect()
 }
 
+/// A headless run whose turns stop with an open todo item goes on once per turn-end reminder,
+/// each answered with a cell, until the prompt's three reminders are spent; the fourth stop
+/// ends the run.
+#[tokio::test]
+async fn a_headless_run_with_an_open_todo_continues_up_to_the_reminder_cap() {
+    let mut bed = bed(json!([
+        eval_cell("(todo (list \"ship\"))"),
+        { "text": "stop 1" },
+        eval_cell("(+ 1 1)"),
+        { "text": "stop 2" },
+        eval_cell("(+ 1 2)"),
+        { "text": "stop 3" },
+        eval_cell("(+ 1 3)"),
+        { "text": "stop 4" },
+    ]))
+    .await;
+    bed.input("work", None).await;
+    let (_, done) = bed.until_done().await;
+    let sessions = bed.cwd.join("sessions");
+    let attempts: Vec<Value> = SessionManager::open(
+        &bed.cwd,
+        &sessions,
+        &pa_core::session::manager::get_session_file_path(&sessions, &bed.session),
+    )
+    .get_entries()
+    .iter()
+    .map(|entry| serde_json::to_value(entry).unwrap())
+    .filter(|entry| entry["customType"] == "todo_reminder")
+    .map(|entry| entry["details"]["attempt"].clone())
+    .collect();
+    let replies: Vec<String> = bed
+        .transcript()
+        .into_iter()
+        .filter(|(role, text)| role == "assistant" && !text.is_empty())
+        .map(|(_, text)| text)
+        .collect();
+    assert_eq!(
+        (outcome(&done), attempts, replies),
+        (
+            (TaskState::Done, None, None),
+            vec![json!(1), json!(2), json!(3)],
+            vec!["stop 1", "stop 2", "stop 3", "stop 4"]
+                .into_iter()
+                .map(str::to_string)
+                .collect::<Vec<_>>(),
+        )
+    );
+    bed.runtime.shutdown().await;
+}
+
 /// An untrusted task's prompt reaches the model marked as outside content,
 /// and its `bash` cell is refused before the command starts; the owner's
 /// next task runs the same command.
