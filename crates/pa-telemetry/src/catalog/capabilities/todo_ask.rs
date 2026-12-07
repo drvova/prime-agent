@@ -18,7 +18,8 @@ use super::super::{count, required, uuid, EventRule};
 /// left for a message of their own, `question_note_count` the notes they wrote on options, and
 /// `question_note_image_count` those notes that carry images;
 /// `question_timed_out_note_image_count` counts the note images a timed-out form kept (its
-/// draft named them by handle).
+/// draft named them by handle), and `question_note_image_described_count` the note images
+/// described as text for a session whose model takes no images.
 /// Counts only: never item text, a
 /// question, a choice, or an answer.
 pub(in crate::catalog) const AGENT_TODOS_AND_QUESTIONS: EventRule = EventRule {
@@ -47,5 +48,6 @@ pub(in crate::catalog) const AGENT_TODOS_AND_QUESTIONS: EventRule = EventRule {
         ("question_note_count", required(count())),
         ("question_note_image_count", required(count())),
         ("question_timed_out_note_image_count", required(count())),
+        ("question_note_image_described_count", required(count())),
     ],
 };

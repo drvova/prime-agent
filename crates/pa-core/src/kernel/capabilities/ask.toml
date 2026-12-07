@@ -14,4 +14,5 @@ properties = [
   "question_note_count",
   "question_note_image_count",
   "question_timed_out_note_image_count",
+  "question_note_image_described_count",
 ]
