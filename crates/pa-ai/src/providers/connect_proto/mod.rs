@@ -48,7 +48,9 @@ mod wire;
 #[cfg(test)]
 mod tests;
 
-use descriptor::{Auth, Compression, DeltaMode, Descriptor, NumberPath, ResponseSpec, Source};
+use descriptor::{
+    Auth, Compression, DeltaMode, Descriptor, MetaSpec, NumberPath, ResponseSpec, Source,
+};
 
 pub const API_CONNECT_PROTO: &str = "connect-proto";
 
@@ -87,6 +89,8 @@ pub struct ConnectStats {
     pub signed_request_count: u64,
     /// Requests whose descriptor iterates a message's `images` or `blocks`.
     pub content_list_request_count: u64,
+    /// Requests whose descriptor reads an error or stop reason path, text over several paths, or response headers or trailers.
+    pub response_rule_request_count: u64,
 }
 
 static REQUESTS: AtomicU64 = AtomicU64::new(0);
@@ -103,6 +107,8 @@ static SIGNED_REQUESTS: AtomicU64 = AtomicU64::new(0);
 
 static CONTENT_LIST_REQUESTS: AtomicU64 = AtomicU64::new(0);
 
+static RESPONSE_RULE_REQUESTS: AtomicU64 = AtomicU64::new(0);
+
 /// Take (and reset) the counts since the last take.
 #[must_use]
 pub fn take_stats() -> ConnectStats {
@@ -117,6 +123,7 @@ pub fn take_stats() -> ConnectStats {
         body_value_request_count: BODY_VALUE_REQUESTS.swap(0, Ordering::Relaxed),
         signed_request_count: SIGNED_REQUESTS.swap(0, Ordering::Relaxed),
         content_list_request_count: CONTENT_LIST_REQUESTS.swap(0, Ordering::Relaxed),
+        response_rule_request_count: RESPONSE_RULE_REQUESTS.swap(0, Ordering::Relaxed),
     }
 }
 
@@ -412,6 +419,9 @@ async fn run_stream(
     if descriptor.iterates_content() {
         CONTENT_LIST_REQUESTS.fetch_add(1, Ordering::Relaxed);
     }
+    if descriptor.reads_response_rules() {
+        RESPONSE_RULE_REQUESTS.fetch_add(1, Ordering::Relaxed);
+    }
     let parsed = url::Url::parse(&url)
         .map_err(|error| ProviderError::Message(format!("Connect URL {url}: {error}")))?;
     let headers = request_headers(
@@ -459,6 +469,14 @@ async fn run_stream(
         partial: output.clone(),
     });
     let spec = &descriptor.response;
+    read_meta(
+        &spec.headers,
+        |name| response.headers.get(name).cloned(),
+        "header",
+        model,
+        output,
+    )
+    .map_err(ProviderError::Message)?;
     if descriptor.streaming {
         let mut decoder = frame::FrameDecoder::default();
         let mut ended = false;
@@ -490,6 +508,16 @@ async fn run_stream(
                             "Connect stream error: {error}"
                         )));
                     }
+                    let metadata =
+                        frame::trailer_metadata(&payload).map_err(ProviderError::Message)?;
+                    read_meta(
+                        &spec.trailers,
+                        |name| metadata.get(name).cloned(),
+                        "trailer",
+                        model,
+                        output,
+                    )
+                    .map_err(ProviderError::Message)?;
                     ended = true;
                     break 'body;
                 }
@@ -519,6 +547,17 @@ async fn run_stream(
             .handle(&message, spec, model, output, writer)
             .map_err(ProviderError::Message)?;
     }
+    if !descriptor.streaming {
+        // A unary call's trailers are its response headers prefixed `trailer-`.
+        read_meta(
+            &spec.trailers,
+            |name| response.headers.get(&format!("trailer-{name}")).cloned(),
+            "trailer",
+            model,
+            output,
+        )
+        .map_err(ProviderError::Message)?;
+    }
     state.finish(output, writer);
     Ok(())
 }
@@ -542,6 +581,68 @@ fn http_error(status: u16, body: &str, headers: &HashMap<String, String>) -> Pro
         retry_after_ms: None,
         provider_error_type: None,
     })
+}
+
+/// `"<code>: <message>"`, either alone, or `None` when neither has a value.
+fn joined_error(code: Option<String>, message: Option<String>) -> Option<String> {
+    match (code, message) {
+        (Some(code), Some(message)) => Some(format!("{code}: {message}")),
+        (Some(text), None) | (None, Some(text)) => Some(text),
+        (None, None) => None,
+    }
+}
+
+/// Usage counts read from a reply: each replaces the one held, and the cost is recomputed.
+fn set_usage(
+    input: Option<u64>,
+    output_tokens: Option<u64>,
+    model: &Model,
+    output: &mut AssistantMessage,
+) {
+    if input.is_some() || output_tokens.is_some() {
+        output.usage.input = input.unwrap_or(output.usage.input);
+        output.usage.output = output_tokens.unwrap_or(output.usage.output);
+        output.usage.total_tokens = output.usage.input.saturating_add(output.usage.output);
+        calculate_cost(model, &mut output.usage, None);
+    }
+}
+
+/// What the response headers (or trailers, `what`) carry by name: an error ends the stream with
+/// it, a usage count (decimal) replaces the one held.
+fn read_meta(
+    meta: &MetaSpec,
+    lookup: impl Fn(&str) -> Option<String>,
+    what: &str,
+    model: &Model,
+    output: &mut AssistantMessage,
+) -> Result<(), String> {
+    let get = |name: &Option<String>| {
+        name.as_deref()
+            .and_then(&lookup)
+            .filter(|value| !value.is_empty())
+    };
+    if let Some(error) = joined_error(get(&meta.error_code), get(&meta.error_message)) {
+        return Err(format!("Connect response error: {error}"));
+    }
+    let count = |name: &Option<String>| {
+        get(name)
+            .map(|value| {
+                value.trim().parse::<u64>().map_err(|_| {
+                    format!(
+                        "Connect response {what} {} is \"{value}\", not a count",
+                        name.as_deref().unwrap_or_default()
+                    )
+                })
+            })
+            .transpose()
+    };
+    set_usage(
+        count(&meta.usage_input)?,
+        count(&meta.usage_output)?,
+        model,
+        output,
+    );
+    Ok(())
 }
 
 /// A usage count at its path: varints for a plain path, the declared type (packed or not) for a
@@ -602,6 +703,8 @@ struct StreamState {
     thinking: Channel,
     tool_calls: Vec<(String, usize, StreamingJsonAccumulator)>,
     done: bool,
+    /// The stop reason a reply's mapped `stopReason` gave, which wins over the tool-call default.
+    stop: Option<StopReason>,
 }
 
 impl StreamState {
@@ -620,7 +723,25 @@ impl StreamState {
                 self.append(&piece, true, output, writer);
             }
         }
-        let received = wire::strings_at(message, &spec.text)?;
+        let code = spec
+            .error_code
+            .as_ref()
+            .map(|path| wire::last_scalar_text_at(message, path))
+            .transpose()?
+            .flatten();
+        let error = spec
+            .error_message
+            .as_ref()
+            .map(|path| wire::strings_at(message, path))
+            .transpose()?
+            .filter(|text| !text.is_empty());
+        if let Some(error) = joined_error(code, error) {
+            return Err(format!("Connect response error: {error}"));
+        }
+        let mut received = String::new();
+        for path in &spec.text {
+            received.push_str(&wire::strings_at(message, path)?);
+        }
         if !received.is_empty() {
             let piece = self.text.piece(received, spec.delta_mode, "text")?;
             self.append(&piece, false, output, writer);
@@ -648,11 +769,20 @@ impl StreamState {
             .map(|usage| usage_count(message, usage))
             .transpose()?
             .flatten();
-        if input.is_some() || output_tokens.is_some() {
-            output.usage.input = input.unwrap_or(output.usage.input);
-            output.usage.output = output_tokens.unwrap_or(output.usage.output);
-            output.usage.total_tokens = output.usage.input.saturating_add(output.usage.output);
-            calculate_cost(model, &mut output.usage, None);
+        set_usage(input, output_tokens, model, output);
+        if let Some(stop) = &spec.stop_reason {
+            if let Some(raw) = wire::last_scalar_text_at(message, &stop.path)? {
+                match stop.map.get(&raw) {
+                    Some(StopReason::Error) => {
+                        return Err(format!(
+                            "Connect response stopped with an error (stop reason \"{raw}\")"
+                        ))
+                    }
+                    Some(reason) => self.stop = Some(*reason),
+                    None => {}
+                }
+                output.stop_reason_raw = Some(raw);
+            }
         }
         if let Some(path) = &spec.done {
             if !wire::find_all(message, path)?.is_empty() {
@@ -835,7 +965,9 @@ impl StreamState {
                 });
             }
         }
-        if !self.tool_calls.is_empty() {
+        if let Some(stop) = self.stop {
+            output.stop_reason = stop;
+        } else if !self.tool_calls.is_empty() {
             output.stop_reason = StopReason::ToolUse;
         }
     }

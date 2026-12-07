@@ -25,6 +25,7 @@ const SECOND_REQUEST_GOLDEN_HEX: &str = include_str!("fixtures/request.second.go
 mod body_values;
 mod content_lists;
 mod field_types;
+mod response_rules;
 mod signing;
 
 /// A request no signature covers, for header tests that sign nothing.
@@ -73,8 +74,12 @@ fn context() -> Context {
     }
 }
 
-/// Serve `response` to one request on a local stub and return the request's headers and body.
-async fn stub(response: Vec<u8>) -> (String, tokio::task::JoinHandle<(String, Vec<u8>)>) {
+/// Serve `response` to one request on a local stub, its head carrying `extra_head` (complete
+/// header lines), and return the request's headers and body.
+async fn stub(
+    extra_head: &'static str,
+    response: Vec<u8>,
+) -> (String, tokio::task::JoinHandle<(String, Vec<u8>)>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {
@@ -103,7 +108,7 @@ async fn stub(response: Vec<u8>) -> (String, tokio::task::JoinHandle<(String, Ve
             request.extend_from_slice(&chunk[..read]);
         }
         let head = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: application/connect+proto\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nContent-Type: application/connect+proto\r\n{extra_head}Content-Length: {}\r\nConnection: close\r\n\r\n",
             response.len()
         );
         socket.write_all(head.as_bytes()).await.unwrap();
@@ -121,7 +126,16 @@ async fn round_trip(
     response: Vec<u8>,
     descriptor: Value,
 ) -> (Vec<AssistantMessageEvent>, String, Vec<u8>) {
-    let (base_url, server) = stub(response).await;
+    round_trip_with_head("", response, descriptor).await
+}
+
+/// [`round_trip`] with `extra_head` header lines on the stub's reply.
+async fn round_trip_with_head(
+    extra_head: &'static str,
+    response: Vec<u8>,
+    descriptor: Value,
+) -> (Vec<AssistantMessageEvent>, String, Vec<u8>) {
+    let (base_url, server) = stub(extra_head, response).await;
     let options = StreamOptions {
         api_key: Some("test-key".into()),
         max_tokens: Some(256),
@@ -206,7 +220,7 @@ fn descriptor_errors_name_the_offending_field() {
         ],
         [
             "compat.connect: missing field `service`".to_string(),
-            "compat.connect.response: unknown field `textt`, expected one of `text`, `thinking`, `toolCalls`, `usage`, `done`, `deltaMode`".to_string(),
+            "compat.connect.response: unknown field `textt`, expected one of `text`, `thinking`, `toolCalls`, `usage`, `done`, `deltaMode`, `errorMessage`, `errorCode`, `stopReason`, `headers`, `trailers`".to_string(),
             "compat.connect.request.root: lists no fields".to_string(),
         ]
     );

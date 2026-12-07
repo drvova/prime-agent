@@ -775,7 +775,20 @@ The descriptor's keys:
   `arguments`; fragments with the same id are joined), `usage.input`, `usage.output` and
   `done` are optional. A usage count is a path to a varint, or `{ "path": "2.1", "type":
   "fixed32" }` naming its integer type (`varint`, `fixed32`, `fixed64`, `sfixed32`,
-  `sfixed64`, `sint32`, `sint64`), read packed or unpacked. `deltaMode` says whether each reply carries the next piece of text
+  `sfixed64`, `sint32`, `sint64`), read packed or unpacked. More of a reply can be read:
+  - `text` may be a list of paths (`["1.2", "1.3"]`), their text joined in that order;
+  - `errorMessage` and `errorCode`: paths to an error inside an ordinary reply message (a code
+    may be a string or a varint); reading either ends the turn with `Connect response error:
+    <code>: <message>`;
+  - `stopReason`: `{ "path": "6", "map": { "1": "stop", "2": "length" } }`, the wire value (a
+    string, or a varint as its decimal text) mapped to `stop`, `length`, `toolUse` or `error`
+    (which fails the turn). The wire value is kept as the message's raw stop reason; an
+    unmapped value is reported that way and leaves the stop reason as it was. A mapped stop
+    reason wins over the `toolUse` a reply's tool calls would give;
+  - `headers` and `trailers`: `{ "errorMessage": "<name>", "errorCode": "<name>", "usage": {
+    "input": "<name>", "output": "<name>" } }` read the response headers, or the trailers (a
+    streaming call's end-of-stream `metadata`, a unary call's `trailer-` headers), by name. An
+    error there fails the turn; a usage count there is a decimal number. `deltaMode` says whether each reply carries the next piece of text
   (`delta`, the default) or all of it so far (`cumulative`).
 
 A thinking level other than off needs a request field that reads `reasoning`; without one

@@ -317,6 +317,32 @@ pub(crate) fn last_number_at(
     Ok(last)
 }
 
+/// The last string or varint at `path` as text (a varint in decimal), if any: an error code's or
+/// a stop reason's wire value.
+///
+/// # Errors
+///
+/// A malformed level, or a string value that is not UTF-8.
+pub(crate) fn last_scalar_text_at(message: &[u8], path: &[u32]) -> Result<Option<String>, String> {
+    let Some(value) = find_all(message, path)?
+        .into_iter()
+        .rev()
+        .find(|value| matches!(value, WireValue::Varint(_) | WireValue::Len(_)))
+    else {
+        return Ok(None);
+    };
+    Ok(Some(match value {
+        WireValue::Varint(number) => number.to_string(),
+        WireValue::Len(bytes) => String::from_utf8(bytes.to_vec()).map_err(|_| {
+            format!(
+                "protobuf field at path {} is not UTF-8 text",
+                path_text(path)
+            )
+        })?,
+        WireValue::I64(_) | WireValue::I32(_) => return Ok(None),
+    }))
+}
+
 /// A path as the descriptor writes it (`"1.2"`).
 pub(crate) fn path_text(path: &[u32]) -> String {
     path.iter()
