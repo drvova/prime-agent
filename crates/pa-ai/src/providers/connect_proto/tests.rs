@@ -23,6 +23,7 @@ const SECOND_DESCRIPTOR: &str = include_str!("fixtures/descriptor.second.json");
 const SECOND_REQUEST_GOLDEN_HEX: &str = include_str!("fixtures/request.second.golden.hex");
 
 mod body_values;
+mod content_lists;
 mod field_types;
 mod signing;
 

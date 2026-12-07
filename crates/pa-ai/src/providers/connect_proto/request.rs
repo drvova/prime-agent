@@ -8,6 +8,8 @@
 
 use std::cell::OnceCell;
 
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine;
 use rand::RngCore;
 use serde_json::Value;
 
@@ -19,8 +21,8 @@ use super::generated::{iso8601, session_uuid, uuid_v4};
 use super::wire;
 use crate::providers::transform_messages::transform_messages_with_normalizer;
 use crate::types::{
-    AssistantContent, Context, Message, Model, Tool, ToolCall,
-    UserOrToolContent as UserContentBlock,
+    AssistantContent, Context, Message, Model, Tool, ToolCall, ToolResultMessage,
+    UserMessageContent as UserContent, UserOrToolContent as UserContentBlock,
 };
 
 /// The request-level values the root field list reads.
@@ -54,6 +56,35 @@ enum Item<'a> {
     Message(&'a Message),
     ToolCall(&'a ToolCall),
     Tool(&'a Tool),
+    /// An image: its base64 data and mime type.
+    Image {
+        data: &'a str,
+        mime: &'a str,
+    },
+    Block(Block<'a>),
+}
+
+/// One content block of a message, in order: a user's text and images, an assistant's
+/// thinking, text and tool calls, a tool result (then its images).
+#[derive(Clone, Copy)]
+enum Block<'a> {
+    Text(&'a str),
+    Thinking(&'a str),
+    Image { data: &'a str, mime: &'a str },
+    ToolCall(&'a ToolCall),
+    ToolResult(&'a ToolResultMessage),
+}
+
+impl Block<'_> {
+    fn kind(self) -> &'static str {
+        match self {
+            Block::Text(_) => "text",
+            Block::Thinking(_) => "thinking",
+            Block::Image { .. } => "image",
+            Block::ToolCall(_) => "toolCall",
+            Block::ToolResult(_) => "toolResult",
+        }
+    }
 }
 
 /// An item being encoded, the request it belongs to (a template reads request sources at any
@@ -84,6 +115,9 @@ enum Resolved {
     Float(f64),
     Flag(bool),
     Json(Value),
+    /// Binary data as base64 text (an image's): its bytes in a `bytes` field, the text in a
+    /// `string` field.
+    Binary(String),
 }
 
 impl Resolved {
@@ -108,7 +142,11 @@ impl Resolved {
         match self {
             Resolved::Number(number) => i64::try_from(*number).ok(),
             Resolved::Signed(number) => Some(*number),
-            Resolved::Text(_) | Resolved::Float(_) | Resolved::Flag(_) | Resolved::Json(_) => None,
+            Resolved::Text(_)
+            | Resolved::Float(_)
+            | Resolved::Flag(_)
+            | Resolved::Json(_)
+            | Resolved::Binary(_) => None,
         }
     }
 
@@ -117,7 +155,7 @@ impl Resolved {
             Resolved::Number(number) => serde_json::Number::from(*number).as_f64(),
             Resolved::Signed(number) => serde_json::Number::from(*number).as_f64(),
             Resolved::Float(number) => Some(*number),
-            Resolved::Text(_) | Resolved::Flag(_) | Resolved::Json(_) => None,
+            Resolved::Text(_) | Resolved::Flag(_) | Resolved::Json(_) | Resolved::Binary(_) => None,
         }
     }
 }
@@ -139,6 +177,10 @@ impl Raw {
                 Raw::Len(text.into_bytes())
             }
             (ScalarType::String, Resolved::Json(value)) => Raw::Len(value.to_string().into_bytes()),
+            (ScalarType::String, Resolved::Binary(base64)) => Raw::Len(base64.into_bytes()),
+            (ScalarType::Bytes, Resolved::Binary(base64)) => {
+                Raw::Len(STANDARD.decode(base64).ok()?)
+            }
             // Only a timestamp source reaches a `string` field as a number (the descriptor's check).
             (ScalarType::String, Resolved::Number(number)) => {
                 Raw::Len(number.to_string().into_bytes())
@@ -182,7 +224,8 @@ impl Raw {
                 | Resolved::Signed(_)
                 | Resolved::Float(_)
                 | Resolved::Flag(_)
-                | Resolved::Json(_),
+                | Resolved::Json(_)
+                | Resolved::Binary(_),
             ) => return None,
         })
     }
@@ -219,6 +262,10 @@ fn joined_text(blocks: &[UserContentBlock]) -> String {
         .join("\n")
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one arm per source and the item it is read on"
+)]
 fn resolve(source: Source, entry: &Entry<'_>, rng: &mut dyn RngCore) -> Option<Resolved> {
     let text = |value: &str| Some(Resolved::Text(value.to_string()));
     match (source, entry.item) {
@@ -258,22 +305,34 @@ fn resolve(source: Source, entry: &Entry<'_>, rng: &mut dyn RngCore) -> Option<R
         (Source::ToolCallId, Item::Message(Message::ToolResult(result))) => {
             text(&result.tool_call_id)
         }
-        (Source::ToolName, Item::Message(Message::ToolResult(result))) => text(&result.tool_name),
-        (Source::IsError, Item::Message(Message::ToolResult(result))) => {
-            Some(Resolved::Flag(result.is_error))
-        }
-        (Source::CallId, Item::ToolCall(call)) => text(&call.id),
-        (Source::CallName, Item::ToolCall(call)) => text(&call.name),
-        (Source::CallArguments, Item::ToolCall(call)) => {
+        (Source::ToolName, Item::Message(Message::ToolResult(result)))
+        | (Source::BlockName, Item::Block(Block::ToolResult(result))) => text(&result.tool_name),
+        (
+            Source::IsError,
+            Item::Message(Message::ToolResult(result)) | Item::Block(Block::ToolResult(result)),
+        ) => Some(Resolved::Flag(result.is_error)),
+        (Source::CallId, Item::ToolCall(call))
+        | (Source::BlockId, Item::Block(Block::ToolCall(call))) => text(&call.id),
+        (Source::CallName, Item::ToolCall(call))
+        | (Source::BlockName, Item::Block(Block::ToolCall(call))) => text(&call.name),
+        (Source::CallArguments, Item::ToolCall(call))
+        | (Source::BlockArguments, Item::Block(Block::ToolCall(call))) => {
             Some(Resolved::Json(Value::Object(call.arguments.clone())))
         }
         (Source::ToolDefName, Item::Tool(tool)) => text(&tool.name),
         (Source::ToolDescription, Item::Tool(tool)) => text(&tool.description),
         (Source::ToolParameters, Item::Tool(tool)) => Some(Resolved::Json(tool.parameters.clone())),
         (Source::Uuid, Item::Request(_)) => Some(Resolved::Text(uuid_v4(rng))),
-        (Source::UuidPerItem, Item::Message(_) | Item::ToolCall(_) | Item::Tool(_)) => Some(
-            Resolved::Text(entry.id.get_or_init(|| uuid_v4(rng)).clone()),
-        ),
+        (
+            Source::UuidPerItem,
+            Item::Message(_)
+            | Item::ToolCall(_)
+            | Item::Tool(_)
+            | Item::Image { .. }
+            | Item::Block(_),
+        ) => Some(Resolved::Text(
+            entry.id.get_or_init(|| uuid_v4(rng)).clone(),
+        )),
         // Written as decimal text in a `string` field and as the number in a `varint` field.
         (Source::TimestampMillis, Item::Request(values)) => Some(Resolved::Number(values.now_ms)),
         (Source::TimestampSeconds, Item::Request(values)) => {
@@ -285,6 +344,19 @@ fn resolve(source: Source, entry: &Entry<'_>, rng: &mut dyn RngCore) -> Option<R
         (Source::SessionUuid, Item::Request(values)) => {
             session_uuid(values.session_id).map(Resolved::Text)
         }
+        (Source::Kind, Item::Block(block)) => text(block.kind()),
+        (Source::BlockText, Item::Block(Block::Text(value)))
+        | (Source::Thinking, Item::Block(Block::Thinking(value))) => text(value),
+        (Source::BlockText, Item::Block(Block::ToolResult(result))) => {
+            Some(Resolved::Text(joined_text(&result.content)))
+        }
+        (Source::MimeType, Item::Image { mime, .. } | Item::Block(Block::Image { mime, .. })) => {
+            text(mime)
+        }
+        (Source::Data, Item::Image { data, .. } | Item::Block(Block::Image { data, .. })) => {
+            Some(Resolved::Binary(data.to_string()))
+        }
+        (Source::BlockId, Item::Block(Block::ToolResult(result))) => text(&result.tool_call_id),
         // A source read on an item it does not describe (a user message's thinking) has no
         // value; the descriptor's scopes keep every other pairing out at load.
         (
@@ -310,8 +382,20 @@ fn resolve(source: Source, entry: &Entry<'_>, rng: &mut dyn RngCore) -> Option<R
             | Source::TimestampMillis
             | Source::TimestampSeconds
             | Source::TimestampIso8601
-            | Source::SessionUuid,
-            Item::Request(_) | Item::Message(_) | Item::ToolCall(_) | Item::Tool(_),
+            | Source::SessionUuid
+            | Source::Kind
+            | Source::MimeType
+            | Source::Data
+            | Source::BlockText
+            | Source::BlockId
+            | Source::BlockName
+            | Source::BlockArguments,
+            Item::Request(_)
+            | Item::Message(_)
+            | Item::ToolCall(_)
+            | Item::Tool(_)
+            | Item::Image { .. }
+            | Item::Block(_),
         ) => None,
     }
 }
@@ -330,11 +414,69 @@ fn list_items(from: ListSource, item: Item<'_>) -> Vec<Item<'_>> {
                 AssistantContent::Text(_) | AssistantContent::Thinking(_) => None,
             })
             .collect(),
+        (ListSource::Images, Item::Message(message)) => match message {
+            Message::User(user) => match &user.content {
+                UserContent::Text(_) => Vec::new(),
+                UserContent::Blocks(blocks) => images(blocks)
+                    .map(|(data, mime)| Item::Image { data, mime })
+                    .collect(),
+            },
+            Message::ToolResult(result) => images(&result.content)
+                .map(|(data, mime)| Item::Image { data, mime })
+                .collect(),
+            Message::Assistant(_) => Vec::new(),
+        },
+        (ListSource::Blocks, Item::Message(message)) => match message {
+            Message::User(user) => match &user.content {
+                UserContent::Text(text) => vec![Item::Block(Block::Text(text))],
+                UserContent::Blocks(blocks) => blocks
+                    .iter()
+                    .filter_map(|block| match block {
+                        UserContentBlock::Text(text) => Some(Item::Block(Block::Text(&text.text))),
+                        UserContentBlock::Image(_) | UserContentBlock::Raw(_) => block
+                            .image()
+                            .map(|(data, mime)| Item::Block(Block::Image { data, mime })),
+                    })
+                    .collect(),
+            },
+            Message::Assistant(assistant) => assistant
+                .content
+                .iter()
+                .map(|block| {
+                    Item::Block(match block {
+                        AssistantContent::Text(text) => Block::Text(&text.text),
+                        AssistantContent::Thinking(thinking) => Block::Thinking(&thinking.thinking),
+                        AssistantContent::ToolCall(call) => Block::ToolCall(call),
+                    })
+                })
+                .collect(),
+            Message::ToolResult(result) => std::iter::once(Item::Block(Block::ToolResult(result)))
+                .chain(
+                    images(&result.content)
+                        .map(|(data, mime)| Item::Block(Block::Image { data, mime })),
+                )
+                .collect(),
+        },
         (
-            ListSource::Messages | ListSource::Tools | ListSource::ToolCalls,
-            Item::Request(_) | Item::Message(_) | Item::ToolCall(_) | Item::Tool(_),
+            ListSource::Messages
+            | ListSource::Tools
+            | ListSource::ToolCalls
+            | ListSource::Images
+            | ListSource::Blocks,
+            Item::Request(_)
+            | Item::Message(_)
+            | Item::ToolCall(_)
+            | Item::Tool(_)
+            | Item::Image { .. }
+            | Item::Block(_),
         ) => Vec::new(),
     }
+}
+
+/// The images among content blocks, in order (an un-modeled block that carries image data
+/// counts).
+fn images(blocks: &[UserContentBlock]) -> impl Iterator<Item = (&str, &str)> {
+    blocks.iter().filter_map(UserContentBlock::image)
 }
 
 /// Encode the root field list against the request.
@@ -528,6 +670,7 @@ fn fill_template(
             Resolved::Float(number) => out.push_str(&number.to_string()),
             Resolved::Flag(flag) => out.push_str(if flag { "true" } else { "false" }),
             Resolved::Json(value) => out.push_str(&value.to_string()),
+            Resolved::Binary(base64) => out.push_str(&base64),
         }
     }
     Some(out)

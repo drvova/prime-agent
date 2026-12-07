@@ -2111,6 +2111,10 @@ impl SessionTelemetry {
                     connect.body_value_request_count,
                 ),
                 ("connect_signed_request_count", connect.signed_request_count),
+                (
+                    "connect_content_list_request_count",
+                    connect.content_list_request_count,
+                ),
             ] {
                 connect_properties.set(key, Value::from(value));
             }
