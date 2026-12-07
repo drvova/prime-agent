@@ -177,3 +177,68 @@ async fn append_system_preserves_default_system_layers() {
     })
     .await;
 }
+
+/// An isolated session (a web worker's) is told none of the agent's own
+/// context: its prompt holds no context file (global or project) and no
+/// skills list, and its requests carry no harness digest; a shared session
+/// over the same agent dir holds all three.
+#[tokio::test]
+async fn an_isolated_sessions_prompt_holds_none_of_the_agents_context() {
+    let mut told = Vec::new();
+    for isolation in [ContextIsolation::Shared, ContextIsolation::Isolated] {
+        let tmp = tempfile::tempdir().unwrap();
+        let cwd = tmp.path().join("project");
+        let agent_dir = tmp.path().join("agent");
+        std::fs::create_dir_all(&cwd).unwrap();
+        std::fs::create_dir_all(agent_dir.join("skills").join("sentinel")).unwrap();
+        std::fs::write(cwd.join("AGENTS.md"), "PROJECT_CONTEXT_SENTINEL").unwrap();
+        std::fs::write(agent_dir.join("AGENTS.md"), "GLOBAL_CONTEXT_SENTINEL").unwrap();
+        std::fs::write(
+            agent_dir.join("skills").join("sentinel").join("SKILL.md"),
+            "---\nname: sentinel\ndescription: SKILL_SENTINEL\n---\nbody",
+        )
+        .unwrap();
+        let model = Model {
+            id: "m".into(),
+            name: "m".into(),
+            api: "test".into(),
+            provider: "test".into(),
+            base_url: "http://localhost".into(),
+            reasoning: false,
+            cost: pa_agent::types::UsageCost::default(),
+            context_window: 100_000,
+            max_tokens: 100,
+            max_tokens_explicit: false,
+        };
+        let provider = Arc::new(ScriptedProvider::new(model.clone()));
+        provider.push_text_turn("scripted response");
+        let engine = create_session_with(
+            SessionEngineConfig {
+                cwd,
+                agent_dir,
+                model: Some(model),
+                stream_fn: Some(provider.stream_fn()),
+                prewarm_kernel: Some(false),
+                ..Default::default()
+            },
+            isolation,
+        )
+        .await
+        .unwrap();
+        engine
+            .prompt("hello", PromptOptions::default())
+            .await
+            .unwrap();
+        engine.session.agent().wait_for_idle().await;
+        let calls = provider.calls();
+        let prompt = calls[0].system_prompt.clone().unwrap_or_default();
+        let messages = serde_json::to_string(&calls[0].messages).unwrap();
+        told.push([
+            prompt.contains("GLOBAL_CONTEXT_SENTINEL"),
+            prompt.contains("PROJECT_CONTEXT_SENTINEL"),
+            prompt.contains("SKILL_SENTINEL"),
+            messages.contains("[harness-digest]"),
+        ]);
+    }
+    assert_eq!(told, [[true; 4], [false; 4]]);
+}

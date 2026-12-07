@@ -226,7 +226,13 @@ pub(crate) async fn build_faux_engine_with(
         cron_store,
         interaction,
     } = super::headless_embedding_fields(embedding);
-    let engine = pa_core::session_engine::engine::create_session(
+    let isolation = match embedding {
+        super::HeadlessEmbedding::Child { overrides, .. } => overrides.isolation,
+        super::HeadlessEmbedding::Root { .. } | super::HeadlessEmbedding::Rpc => {
+            pa_core::session_engine::engine::ContextIsolation::Shared
+        }
+    };
+    let engine = pa_core::session_engine::engine::create_session_with(
         pa_core::session_engine::engine::SessionEngineConfig {
             on_late_sent_agent_message,
             cron_store,
@@ -285,6 +291,7 @@ pub(crate) async fn build_faux_engine_with(
             should_stop_after_turn: None,
             image_model_router: None,
         },
+        isolation,
     )
     .await
     .map_err(|error| format!("{error:#}"))?;
