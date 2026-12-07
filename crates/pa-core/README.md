@@ -665,7 +665,10 @@ sends each once as it is attached (an `attach_note_image {handle, image}` reply,
 the size limit then), the open question holds it until it closes (`release_note_image {handle}`
 lets one go), and a timeout resolves the draft's handles to the held images.
 `question_note_image_count` counts the notes that carried images, and
-`question_timed_out_note_image_count` the images a timed-out form kept.
+`question_timed_out_note_image_count` the images a timed-out form kept. On a session whose model
+takes no images the cell has them described as text instead, through `attach-image`'s
+`image.describe` fallback (the `imageModel` setting's model), and the note carries the
+description; `question_note_image_described_count` counts those images.
 The kernel's user ping, `agent-send to: 'user`, rides the same hub (`notify.send`: an
 `InteractionEvent::Notified` published fire-and-forget, `delivered` answered at once from the
 surface's presence). The `model.set_effort` switch (`session_engine::effort_switch`) is gated on

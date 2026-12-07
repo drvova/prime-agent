@@ -22,7 +22,9 @@
 //! most the composer's [`MAX_ATTACHED_IMAGE_BYTES`] and refused past it in the composer's words.
 //! They never reach the kernel's Scheme: the reply names each by a handle (`image #1`, numbered
 //! across the form's notes), the hub keeps them, and the asking cell takes them with
-//! `question.note_images {handles}` and attaches them to itself as `attach-image` does.
+//! `question.note_images {handles, described?}` and attaches them to itself as `attach-image`
+//! does, or, on a session whose model takes no images (`described: true`), has them described
+//! as text as `attach-image` does.
 //!
 //! A timed form's drafts name a note's images by handle, never by their bytes (a draft is sent at
 //! every key): the surface sends each image once as it is attached (`attach_note_image {handle,
@@ -146,6 +148,18 @@ pub(super) fn register(hub: &Arc<InteractionHub>, handlers: &mut HostRequestHand
                         Ok(json!({ "handle": handle, "mimeType": image.mime_type, "data": image.data }))
                     })
                     .collect::<anyhow::Result<Vec<Value>>>()?;
+                // Taken to be described as text: the session's model takes no images.
+                let described = payload
+                    .data
+                    .get("described")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                if let Some(counters) = hub.counters().filter(|_| described) {
+                    counters.note_capability(
+                        "question_note_image_described_count",
+                        u64::try_from(images.len()).unwrap_or(u64::MAX),
+                    );
+                }
                 Ok(json!({ "images": images }))
             }
         }),

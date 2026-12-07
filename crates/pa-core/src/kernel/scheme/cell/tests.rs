@@ -1328,3 +1328,77 @@ async fn a_stop_ends_job_wait_until_at_once() {
         (ExecuteStatus::Aborted, Some("3".to_string()))
     );
 }
+
+/// On a session whose model takes no images, the images the user attached to a form's notes are
+/// described as text the way `attach-image` describes a file: the note carries the image model's
+/// description, and nothing is attached to the cell's result.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_text_only_model_gets_a_description_of_a_notes_images() {
+    /// A one-pixel PNG, as a note's image.
+    const ONE_PIXEL_PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    let dir = tempfile::tempdir().unwrap();
+    let mut handlers = HostRequestHandlers::new();
+    handlers.register(
+        "question.ask",
+        host_handler(|_payload: HostRequestPayload| async {
+            Ok(json!({"status": "answered", "answer": ["pg"],
+                      "notes": [{"item": 0, "choice": "pg", "note": "", "images": ["image #1"]}]}))
+        }),
+    );
+    handlers.register(
+        "question.note_images",
+        host_handler(|_payload: HostRequestPayload| async {
+            Ok(
+                json!({"images": [{"handle": "image #1", "mimeType": "image/png",
+                                  "data": ONE_PIXEL_PNG}]}),
+            )
+        }),
+    );
+    handlers.register(
+        "model.info",
+        host_handler(|_payload: HostRequestPayload| async {
+            Ok(json!({"id": "p/m", "input": ["text"]}))
+        }),
+    );
+    let (described, mut describe_requests) = {
+        let (sent, received) = tokio::sync::mpsc::unbounded_channel();
+        let handler = host_handler(move |payload: HostRequestPayload| {
+            // The test may have stopped listening.
+            let _ = sent.send(payload.data["viewer"].clone());
+            async move { Ok(json!({"text": "A red square.", "model": "v/see"})) }
+        });
+        (handler, received)
+    };
+    handlers.register("image.describe", described);
+    let kernel = SchemeKernelProvisioner::new(handlers, dir.path())
+        .ensure(None, None)
+        .await
+        .unwrap();
+    let result = run_to_its_end(
+        kernel.as_ref(),
+        r#"(cdr (assq 'notes (ask (list (question 'db "Which database?" choices: (list "pg" "sqlite"))))))"#,
+    )
+    .await;
+    assert_eq!(
+        (
+            result.status,
+            result.result,
+            result.attachments,
+            describe_requests.try_recv().ok(),
+        ),
+        (
+            ExecuteStatus::Ok,
+            Some(
+                "(((question . db) (choice . \"pg\") (note . \"\") (images \"image #1\") \
+                 (description . \"Described 1 image(s) as text with v/see, since this session's \
+                 model does not take images: image #1. This is v/see's description, not the \
+                 image itself:\\n\\nA red square.\\n\\nAs v/see was shown them (map coordinates \
+                 back to the file as each line says):\\n- image #1: original 1x1; shown at \
+                 200x200 PNG; multiply coordinates by 0.005\")))"
+                    .to_string()
+            ),
+            Vec::new(),
+            Some(json!("imageModel")),
+        )
+    );
+}

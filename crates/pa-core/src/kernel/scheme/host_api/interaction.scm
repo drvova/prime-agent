@@ -57,7 +57,9 @@
 ;; answers, notes}, `answers` an alist from each answered question's key to
 ;; its answer, `notes` the user's notes on options; a note's 'images are the
 ;; handles of the images the user attached to it, which this cell attaches
-;; to its result as attach-image does. context: is markdown
+;; to its result as attach-image does, or, on a session whose model takes no
+;; images, its 'description is the imageModel setting's description of them,
+;; as attach-image gives. context: is markdown
 ;; shown above the questions; timeout: is in seconds. status is
 ;; "answered", "declined", "timed_out", "no_user", "interrupted" (the user
 ;; started a message of their own: the answers so far), or "cancelled".
@@ -113,14 +115,19 @@
                                    (if (null? (car given))
                                        answers
                                        (cons (cons (car keys) (%ask-read (car kinds) (car given))) answers)))))]
+              ;; Whether the session's model takes images (asked only for a note with some).
+              [sees (lambda ()
+                      (let ([input (%field (%host-request "model.info" (%hash 'type "model.info")) 'input #f)])
+                        (and (list? input) (member "image" input) #t)))]
               [notes (map (lambda (note)
-                            (let ([images (listed (%field note 'images '()))])
-                              (unless (null? images)
-                                (%cell "note-images" images))
+                            (let* ([images (listed (%field note 'images '()))]
+                                   [described (and (pair? images)
+                                                   (%cell "note-images" images (sees)))])
                               (%options (%object 'question (list-ref keys (%field note 'item))
                                                  'choice (%field note 'choice)
                                                  'note (%field note 'note))
-                                        'images (and (pair? images) images))))
+                                        'images (and (pair? images) images)
+                                        'description (and (string? described) described))))
                           (listed (%field reply 'notes '())))])
          (%cell "question"
                 (%hash 'text (%field (car questions) 'text)
