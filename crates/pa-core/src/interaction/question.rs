@@ -22,15 +22,24 @@
 //! most the composer's [`MAX_ATTACHED_IMAGE_BYTES`] and refused past it in the composer's words.
 //! They never reach the kernel's Scheme: the reply names each by a handle (`image #1`, numbered
 //! across the form's notes), the hub keeps them, and the asking cell takes them with
-//! `question.note_images {handles}` and attaches them to itself as `attach-image` does.
+//! `question.note_images {handles, described?}` and attaches them to itself as `attach-image`
+//! does, or, on a session whose model takes no images (`described: true`), has them described
+//! as text as `attach-image` does.
+//!
+//! A timed form's drafts name a note's images by handle, never by their bytes (a draft is sent at
+//! every key): the surface sends each image once as it is attached (`attach_note_image {handle,
+//! image}`, checked against the same limit then), the open question holds it, and a timeout
+//! resolves the draft's handles to the held images; `release_note_image {handle}` lets one go.
+//! However the question closes, the held images go with it: a submitted answer carries its own.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{anyhow, bail};
 use pa_types::question::{
-    image_too_large, Choice, FormValues, Question, QuestionItem, QuestionKind, QuestionReply,
-    QuestionStatus, MAX_ATTACHED_IMAGE_BYTES, NO, SKIP, YES,
+    image_too_large, Choice, FormValues, NoteImage, Question, QuestionItem, QuestionKind,
+    QuestionReply, QuestionStatus, MAX_ATTACHED_IMAGE_BYTES, NO, SKIP, YES,
 };
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
@@ -59,10 +68,15 @@ const MAX_NOTE_CHARS: usize = 2_000;
 /// The longest timeout a question may set (one day).
 const MAX_TIMEOUT_SECONDS: u64 = 86_400;
 
-/// The open question and the channel its replies reach the waiting side through.
+/// The longest handle a surface names a held note image by, in characters.
+const MAX_HANDLE_CHARS: usize = 200;
+
+/// The open question, the channel its replies reach the waiting side through, and the note
+/// images the surface attached to it, by handle, for its drafts to name.
 pub(super) struct OpenQuestion {
     pub(super) question: Question,
     replies: mpsc::UnboundedSender<Settled>,
+    held_images: BTreeMap<String, NoteImage>,
 }
 
 /// What reaches the waiting side.
@@ -134,6 +148,18 @@ pub(super) fn register(hub: &Arc<InteractionHub>, handlers: &mut HostRequestHand
                         Ok(json!({ "handle": handle, "mimeType": image.mime_type, "data": image.data }))
                     })
                     .collect::<anyhow::Result<Vec<Value>>>()?;
+                // Taken to be described as text: the session's model takes no images.
+                let described = payload
+                    .data
+                    .get("described")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                if let Some(counters) = hub.counters().filter(|_| described) {
+                    counters.note_capability(
+                        "question_note_image_described_count",
+                        u64::try_from(images.len()).unwrap_or(u64::MAX),
+                    );
+                }
                 Ok(json!({ "images": images }))
             }
         }),
@@ -210,11 +236,12 @@ pub(super) async fn ask(
         *open = Some(OpenQuestion {
             question: question.clone(),
             replies: sender,
+            held_images: BTreeMap::new(),
         });
     }
     hub.publish(InteractionEvent::QuestionOpened(question.clone()));
     let mut draft: Option<FormValues> = None;
-    let (status, values) = loop {
+    let (status, mut values) = loop {
         // Register for the presence notification before reading availability, so a detach
         // between the read and the wait still wakes this loop.
         let presence = hub.presence.notified();
@@ -247,6 +274,10 @@ pub(super) async fn ask(
                         hub.publish(InteractionEvent::QuestionOpened(question.clone()));
                     }
                 }
+                // `answer` holds and releases images itself; they never reach this side.
+                Settled::Reply(
+                    QuestionReply::AttachNoteImage { .. } | QuestionReply::ReleaseNoteImage { .. },
+                ) => {}
                 Settled::Cancelled => break (QuestionStatus::Cancelled, FormValues::default()),
             },
             // Without a timeout the branch is disabled: the question waits for the user.
@@ -261,16 +292,17 @@ pub(super) async fn ask(
         }
     };
     // A timeout or a lost user leaves the question open: withdraw it (a final reply settles it
-    // by taking it already).
-    {
+    // by taking it already), and a timeout's draft takes the images it names from it.
+    let withdrawn = {
         let mut open = lock(&hub.question);
-        if open
-            .as_ref()
-            .is_some_and(|open| open.question.id == question.id)
-        {
-            *open = None;
+        open.take_if(|open| open.question.id == question.id)
+    };
+    let timed_out_images = match (status, withdrawn) {
+        (QuestionStatus::TimedOut, Some(mut withdrawn)) => {
+            resolve_held_images(&mut values, &mut withdrawn.held_images)
         }
-    }
+        _ => 0,
+    };
     hub.publish(InteractionEvent::QuestionClosed {
         question_id: question.id.clone(),
         status,
@@ -292,6 +324,10 @@ pub(super) async fn ask(
             )
             .unwrap_or(u64::MAX),
         );
+        counters.note_capability(
+            "question_timed_out_note_image_count",
+            u64::try_from(timed_out_images).unwrap_or(u64::MAX),
+        );
     }
     Ok((status, values))
 }
@@ -299,10 +335,10 @@ pub(super) async fn ask(
 pub(super) fn answer(
     hub: &InteractionHub,
     question_id: &str,
-    reply: QuestionReply,
+    mut reply: QuestionReply,
 ) -> anyhow::Result<()> {
     let mut open = lock(&hub.question);
-    let Some(current) = open.as_ref().filter(|open| open.question.id == question_id) else {
+    let Some(current) = open.as_mut().filter(|open| open.question.id == question_id) else {
         bail!("question \"{question_id}\" is not open");
     };
     let complete = match &reply {
@@ -319,9 +355,28 @@ pub(super) fn answer(
             false
         }
         QuestionReply::Declined => true,
+        // The image is checked now, as the user attaches it, not when the form is sent.
+        QuestionReply::AttachNoteImage { handle, image } => {
+            if handle.is_empty() || handle.chars().count() > MAX_HANDLE_CHARS {
+                bail!("a note image's handle is 1 to {MAX_HANDLE_CHARS} characters");
+            }
+            check_image(image)?;
+            current.held_images.insert(handle.clone(), image.clone());
+            return Ok(());
+        }
+        QuestionReply::ReleaseNoteImage { handle } => {
+            current.held_images.remove(handle);
+            return Ok(());
+        }
     };
     if complete {
-        if let Some(current) = open.take() {
+        if let Some(mut current) = open.take() {
+            // A submitted answer may name held images too; the rest go with the question.
+            if let QuestionReply::Answered { values } | QuestionReply::Interrupted { values } =
+                &mut reply
+            {
+                resolve_held_images(values, &mut current.held_images);
+            }
             // The asking task may have just settled on its own; the reply then goes nowhere.
             let _ = current.replies.send(Settled::Reply(reply));
         }
@@ -329,6 +384,27 @@ pub(super) fn answer(
         let _ = current.replies.send(Settled::Reply(reply));
     }
     Ok(())
+}
+
+/// Move the held images each of `values`' notes names by handle into the note's images, after
+/// those it carries; a handle nothing holds (its attach never arrived, or was refused) is
+/// skipped. Returns how many images moved.
+fn resolve_held_images(values: &mut FormValues, held: &mut BTreeMap<String, NoteImage>) -> usize {
+    let mut moved = 0;
+    for note in &mut values.notes {
+        for handle in std::mem::take(&mut note.image_handles) {
+            match held.remove(&handle) {
+                Some(image) => {
+                    note.images.push(image);
+                    moved += 1;
+                }
+                None => {
+                    tracing::debug!(%handle, "a note names an image the question does not hold");
+                }
+            }
+        }
+    }
+    moved
 }
 
 /// Settle the open question as cancelled: `id` names the question a kernel withdraws (a
@@ -392,27 +468,32 @@ fn check_values(
                 note.choice
             );
         }
-        if (note.note.trim().is_empty() && note.images.is_empty())
+        if (note.note.trim().is_empty() && note.images.is_empty() && note.image_handles.is_empty())
             || note.note.chars().count() > MAX_NOTE_CHARS
         {
             bail!("a note is 1 to {MAX_NOTE_CHARS} characters, or images");
         }
-        // The composer's limits: one of its four types, at most its size.
         for image in &note.images {
-            if !matches!(
-                image.mime_type.as_str(),
-                "image/png" | "image/jpeg" | "image/gif" | "image/webp"
-            ) {
-                bail!(
-                    "a note's image is PNG, JPEG, GIF or WebP, not {}",
-                    image.mime_type
-                );
-            }
-            let bytes = image.byte_len();
-            if bytes > MAX_ATTACHED_IMAGE_BYTES {
-                bail!("{}", image_too_large(bytes));
-            }
+            check_image(image)?;
         }
+    }
+    Ok(())
+}
+
+/// The composer's limits on a note's image: one of its four types, at most its size.
+fn check_image(image: &NoteImage) -> anyhow::Result<()> {
+    if !matches!(
+        image.mime_type.as_str(),
+        "image/png" | "image/jpeg" | "image/gif" | "image/webp"
+    ) {
+        bail!(
+            "a note's image is PNG, JPEG, GIF or WebP, not {}",
+            image.mime_type
+        );
+    }
+    let bytes = image.byte_len();
+    if bytes > MAX_ATTACHED_IMAGE_BYTES {
+        bail!("{}", image_too_large(bytes));
     }
     Ok(())
 }

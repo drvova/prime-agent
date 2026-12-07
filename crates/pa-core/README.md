@@ -660,7 +660,15 @@ so a timeout submits them. A note may carry images, each within the composer's s
 the reply names them by handle (`image #1`, across the form's notes), and the asking cell takes
 them with the internal `question.note_images` request and attaches them as `attach-image`
 attaches a file (`kernel::scheme::attach::prepare_note_images`), so they follow the cell's
-result. `question_note_image_count` counts the notes that carried images.
+result. A timed form's drafts name a note's images by handle, never by their bytes: the surface
+sends each once as it is attached (an `attach_note_image {handle, image}` reply, checked against
+the size limit then), the open question holds it until it closes (`release_note_image {handle}`
+lets one go), and a timeout resolves the draft's handles to the held images.
+`question_note_image_count` counts the notes that carried images, and
+`question_timed_out_note_image_count` the images a timed-out form kept. On a session whose model
+takes no images the cell has them described as text instead, through `attach-image`'s
+`image.describe` fallback (the `imageModel` setting's model), and the note carries the
+description; `question_note_image_described_count` counts those images.
 The kernel's user ping, `agent-send to: 'user`, rides the same hub (`notify.send`: an
 `InteractionEvent::Notified` published fire-and-forget, `delivered` answered at once from the
 surface's presence). The `model.set_effort` switch (`session_engine::effort_switch`) is gated on

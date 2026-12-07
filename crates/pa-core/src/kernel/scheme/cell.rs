@@ -1001,28 +1001,10 @@ impl Cells {
                 let pages = super::attach::Pages::parse(pages)?;
                 let delivery = super::attach::Delivery::parse(ask, *session_sees)?;
                 let prepared = super::attach::prepare(&cell, &self.runtime, paths, crop, pages)?;
-                let (message, facts) = match delivery.request(&prepared) {
-                    None => super::attach::attach(&cell, prepared),
-                    Some(data) => {
-                        // A model call: it ends with the cell's signal, and dropping the
-                        // request withdraws it.
-                        let handler = self.handlers.get("image.describe").ok_or_else(|| {
-                            anyhow!(
-                                "attach-image: this session cannot show images to another model; \
-                                 use a model that takes images"
-                            )
-                        })?;
-                        let stopped = cell.signal();
-                        let reply = self
-                            .runtime
-                            .block_on(async {
-                                tokio::select! {
-                                    answer = handler(HostRequestPayload { data }) => Some(answer),
-                                    () = stopped.cancelled() => None,
-                                }
-                            })
-                            .ok_or_else(|| anyhow!("attach-image: the cell was stopped"))??;
-                        let (message, fact) = delivery.answered(&prepared, &reply)?;
+                let (message, facts) = match delivery {
+                    super::attach::Delivery::Attach => super::attach::attach(&cell, prepared),
+                    super::attach::Delivery::Ask { .. } | super::attach::Delivery::Describe => {
+                        let (message, fact) = self.show_images(&cell, &delivery, &prepared)?;
                         (message, vec![fact])
                     }
                 };
@@ -1038,22 +1020,31 @@ impl Cells {
             }
             // The images the user attached to a form's notes, by the handles `ask` read: taken
             // from the hub (at once: nothing waits) and attached to the cell as `attach-image`
-            // attaches a file. They are the user's, so `attach-image`'s adoption counts leave
-            // them out (`question_note_image_count` counts them).
-            ("note-images", [Value::Array(names)]) => {
+            // attaches a file, or, on a session whose model takes no images, described as text
+            // as `attach-image` describes one: the description is the call's value. They are
+            // the user's, so `attach-image`'s adoption counts leave them out
+            // (`question_note_image_count` and `question_note_image_described_count` count
+            // them).
+            ("note-images", [Value::Array(names), Value::Bool(session_sees)]) => {
                 let handler = self
                     .handlers
                     .get("question.note_images")
                     .ok_or_else(|| anyhow!("ask: this session keeps no note images"))?;
                 let reply = self.runtime.block_on(handler(HostRequestPayload {
-                    data: json!({ "handles": names }),
+                    data: json!({ "handles": names, "described": !session_sees }),
                 }))?;
                 let images = reply
                     .get("images")
                     .and_then(Value::as_array)
                     .ok_or_else(|| anyhow!("ask: the note images' reply lists none"))?;
-                super::attach::attach(&cell, super::attach::prepare_note_images(images)?);
-                Ok(Value::Null)
+                let prepared = super::attach::prepare_note_images(images)?;
+                if *session_sees {
+                    super::attach::attach(&cell, prepared);
+                    return Ok(Value::Null);
+                }
+                let (description, _) =
+                    self.show_images(&cell, &super::attach::Delivery::Describe, &prepared)?;
+                Ok(description)
             }
             ("hold", [seconds]) => {
                 let seconds = seconds
@@ -1140,6 +1131,38 @@ impl Cells {
     }
 
     /// Carry out `control` as far as it goes without waiting.
+    /// Show `prepared` to the model `delivery` names (`ask:`'s question, or a description for a
+    /// session whose model takes no images) in an `image.describe` request of its own: the
+    /// cell's value and its fact. The model call ends with the cell's signal, and dropping the
+    /// request withdraws it.
+    fn show_images(
+        &self,
+        cell: &CellHandle,
+        delivery: &super::attach::Delivery,
+        prepared: &[super::attach::Prepared],
+    ) -> anyhow::Result<(Value, super::attach::ImageFact)> {
+        let data = delivery
+            .request(prepared)
+            .ok_or_else(|| anyhow!("attach-image: these images are attached, not shown"))?;
+        let handler = self.handlers.get("image.describe").ok_or_else(|| {
+            anyhow!(
+                "attach-image: this session cannot show images to another model; use a model \
+                 that takes images"
+            )
+        })?;
+        let stopped = cell.signal();
+        let reply = self
+            .runtime
+            .block_on(async {
+                tokio::select! {
+                    answer = handler(HostRequestPayload { data }) => Some(answer),
+                    () = stopped.cancelled() => None,
+                }
+            })
+            .ok_or_else(|| anyhow!("attach-image: the cell was stopped"))??;
+        delivery.answered(prepared, &reply)
+    }
+
     fn control(&self, control: &Control) -> anyhow::Result<Value> {
         let cells = self
             .background

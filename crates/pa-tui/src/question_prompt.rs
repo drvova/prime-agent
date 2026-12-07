@@ -126,8 +126,13 @@ pub(crate) struct QuestionPrompt {
     items: Vec<ItemState>,
     entry: Entry,
     note: SearchInput,
-    /// The images of the note being written.
-    note_images: Vec<NoteImage>,
+    /// The images of the note being written, each with the handle the host holds it under.
+    note_images: Vec<(String, NoteImage)>,
+    /// The note images attached so far: the next one's handle is `note-image-<count + 1>`.
+    attached_note_images: u64,
+    /// A timed question's image replies not sent yet: each image as it is attached, each
+    /// release (drafts name the images by handle, [`Self::draft`]).
+    image_replies: Vec<QuestionReply>,
     notes: Vec<ChoiceNote>,
     /// The context's rendered rows and the width they were rendered at.
     context_rows: RefCell<Option<(usize, Vec<Line>)>>,
@@ -146,6 +151,8 @@ impl QuestionPrompt {
             entry,
             note: SearchInput::new(),
             note_images: Vec::new(),
+            attached_note_images: 0,
+            image_replies: Vec::new(),
             notes: Vec::new(),
             context_rows: RefCell::new(None),
         }
@@ -188,10 +195,24 @@ impl QuestionPrompt {
         self.entry == Entry::Noting
     }
 
-    /// Attach `image` to the note being written; its number in the note (`[image #N]`).
+    /// Attach `image` to the note being written; its number in the note (`[image #N]`). A timed
+    /// question hands it to the host now, under a handle of its own ([`Self::take_image_replies`]).
     pub(crate) fn attach_note_image(&mut self, image: NoteImage) -> u64 {
-        self.note_images.push(image);
+        self.attached_note_images += 1;
+        let handle = format!("note-image-{}", self.attached_note_images);
+        if self.times_out() {
+            self.image_replies.push(QuestionReply::AttachNoteImage {
+                handle: handle.clone(),
+                image: image.clone(),
+            });
+        }
+        self.note_images.push((handle, image));
         u64::try_from(self.note_images.len()).unwrap_or(u64::MAX)
+    }
+
+    /// The image replies to send before the next draft, in order.
+    pub(crate) fn take_image_replies(&mut self) -> Vec<QuestionReply> {
+        std::mem::take(&mut self.image_replies)
     }
 
     /// One bracketed paste: the open text field takes it.
@@ -247,7 +268,16 @@ impl QuestionPrompt {
 
     fn noting_key(&mut self, key: &str, kb: &KeybindingsManager) -> QuestionAction {
         if kb.matches(key, "tui.select.cancel") {
-            self.note_images.clear();
+            // The images this edit attached leave with it; the kept note keeps its own.
+            let kept: Vec<String> = self
+                .note_on_selected()
+                .map_or_default(|note| note.image_handles.clone());
+            for (handle, _) in std::mem::take(&mut self.note_images) {
+                if self.times_out() && !kept.contains(&handle) {
+                    self.image_replies
+                        .push(QuestionReply::ReleaseNoteImage { handle });
+                }
+            }
             self.entry = Entry::Choosing;
             return QuestionAction::Handled;
         }
@@ -260,13 +290,15 @@ impl QuestionPrompt {
             self.notes
                 .retain(|note| !(note.item == item && note.choice == choice));
             let text = self.note.value().trim().to_string();
-            let images = std::mem::take(&mut self.note_images);
+            let (image_handles, images): (Vec<String>, Vec<NoteImage>) =
+                std::mem::take(&mut self.note_images).into_iter().unzip();
             if !text.is_empty() || !images.is_empty() {
                 self.notes.push(ChoiceNote {
                     item,
                     choice,
                     note: text,
                     images,
+                    image_handles,
                 });
             }
             self.entry = Entry::Choosing;
@@ -301,7 +333,8 @@ impl QuestionPrompt {
             let existing = self.note_on_selected().cloned();
             self.note
                 .prefill(existing.as_ref().map_or("", |note| note.note.as_str()));
-            self.note_images = existing.map_or_default(|note| note.images);
+            self.note_images = existing
+                .map_or_default(|note| note.image_handles.into_iter().zip(note.images).collect());
             self.entry = Entry::Noting;
         } else if let Some(action) = self.unclaimed(key) {
             return action;
@@ -486,20 +519,29 @@ impl QuestionPrompt {
         self.note_on(self.current, &choice)
     }
 
-    /// The answers the user gave (each question they moved past) and their notes.
+    /// The answers the user gave (each question they moved past) and their notes, which carry
+    /// their images whole: an answer is sent once.
     fn given_values(&self) -> FormValues {
+        let notes = self
+            .notes
+            .iter()
+            .map(|note| ChoiceNote {
+                image_handles: Vec::new(),
+                ..note.clone()
+            })
+            .collect();
         form_values(
             self.items
                 .iter()
                 .map(|state| state.answer.clone().unwrap_or_default()),
-            self.notes.clone(),
+            notes,
         )
     }
 
     /// The form's current values, for the host to submit on a timeout: the answers given, the
-    /// current question as it stands, and the recommendations of those not reached yet. The
-    /// notes go without their images, which travel only with the user's own submit: a draft is
-    /// sent at every key.
+    /// current question as it stands, and the recommendations of those not reached yet. A
+    /// draft is sent at every key, so its notes name their images by the handles the host
+    /// holds them under ([`Self::take_image_replies`]), never by their bytes.
     #[must_use]
     pub(crate) fn draft(&self) -> QuestionReply {
         let current = self.current_values();
@@ -1354,6 +1396,7 @@ mod tests {
             choice: "sqlite".to_string(),
             note: "only for tests".to_string(),
             images: Vec::new(),
+            image_handles: Vec::new(),
         };
         assert_eq!(
             prompt.draft(),
@@ -1380,11 +1423,14 @@ mod tests {
     }
 
     /// The note editor takes images: each shows as the composer marks its own (`[image #N]`)
-    /// under the note's text, the option's row counts them, and they ride the answers but not
-    /// the drafts sent at every key.
+    /// under the note's text, the option's row counts them, and they ride the answers whole; a
+    /// timed form hands each to the host as it is attached, its drafts name them by handle, and
+    /// an image whose edit is dropped is released.
     #[test]
     fn a_note_shows_its_images_as_the_composer_marks_them() {
-        let mut prompt = QuestionPrompt::new(form());
+        let mut timed = form();
+        timed.timeout_seconds = Some(30);
+        let mut prompt = QuestionPrompt::new(timed);
         prompt.handle_key("down", &kb());
         prompt.handle_key("n", &kb());
         prompt.paste("see the sketch");
@@ -1393,6 +1439,7 @@ mod tests {
             data: "cG5n".to_string(),
         };
         assert_eq!(prompt.attach_note_image(image.clone()), 1);
+        let attached = prompt.take_image_replies();
         let noting = rows(&prompt, 60);
         assert!(
             noting.iter().any(|row| row.trim_end() == "  [image #1]"),
@@ -1403,25 +1450,47 @@ mod tests {
             .into_iter()
             .find(|row| row.contains("2. sqlite"))
             .unwrap_or_default();
+        // A second image, attached to an edit the user then drops.
+        prompt.handle_key("n", &kb());
+        prompt.attach_note_image(image.clone());
+        prompt.handle_key("escape", &kb());
+        let dropped = prompt.take_image_replies();
         let note = ChoiceNote {
             item: 0,
             choice: "sqlite".to_string(),
             note: "see the sketch".to_string(),
-            images: vec![image],
+            images: vec![image.clone()],
+            image_handles: Vec::new(),
         };
         let QuestionReply::Draft { values: draft } = prompt.draft() else {
             panic!("a draft");
         };
         assert_eq!(
             (
+                attached,
+                dropped,
                 row.contains("\u{270e} note \u{b7} 1 image"),
                 draft.notes,
                 prompt.handle_key("w", &kb()),
             ),
             (
+                vec![QuestionReply::AttachNoteImage {
+                    handle: "note-image-1".to_string(),
+                    image: image.clone(),
+                }],
+                vec![
+                    QuestionReply::AttachNoteImage {
+                        handle: "note-image-2".to_string(),
+                        image,
+                    },
+                    QuestionReply::ReleaseNoteImage {
+                        handle: "note-image-2".to_string(),
+                    },
+                ],
                 true,
                 vec![ChoiceNote {
                     images: Vec::new(),
+                    image_handles: vec!["note-image-1".to_string()],
                     ..note.clone()
                 }],
                 QuestionAction::Interrupt(QuestionReply::Interrupted {

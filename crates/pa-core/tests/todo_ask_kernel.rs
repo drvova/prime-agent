@@ -88,6 +88,16 @@ fn config(
         session_manager: Some(session),
         interaction,
         daemonless: true,
+        // A model that takes images: a note's image reaches it as an image block.
+        model_info: Some(
+            serde_json::from_value(json!({
+                "id": "faux-1", "name": "Faux", "api": "test", "provider": "faux",
+                "baseUrl": "http://localhost", "reasoning": false, "input": ["text", "image"],
+                "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 },
+                "contextWindow": 200_000, "maxTokens": 4_000
+            }))
+            .expect("faux registry model"),
+        ),
         ..SessionEngineConfig::default()
     }
 }
@@ -267,6 +277,7 @@ async fn a_form_of_questions_round_trips_through_a_real_kernel() {
                                 mime_type: "image/png".to_string(),
                                 data: ONE_PIXEL_PNG.to_string(),
                             }],
+                            image_handles: Vec::new(),
                         }],
                     },
                 },
