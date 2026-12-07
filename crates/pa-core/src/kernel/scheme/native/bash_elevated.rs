@@ -1,5 +1,5 @@
 //! `(bash command elevated: #t)`: one command run with the machine's
-//! highest rights (Administrator on Windows, root on Linux and macOS) once
+//! highest rights (Administrator on Windows, root on Linux) once
 //! the user has consented through the operating system's own prompt, its
 //! output captured and its result shaped as any command's.
 //!
@@ -22,13 +22,12 @@
 //! A session that already runs as Administrator or root runs the command as
 //! any other, with no consent step.
 //!
-//! # Linux and macOS
+//! # Linux
 //!
 //! There is no lasting root process. Each command runs through `sudo -A`
 //! with an askpass program that asks for the password in a window (the
 //! session's `SUDO_ASKPASS`; on Linux with a graphical session, an
-//! `ssh-askpass` program or a script over `zenity`/`kdialog`; on macOS a
-//! script over the system's `osascript` dialog), through `pkexec` on a Linux
+//! `ssh-askpass` program or a script over `zenity`/`kdialog`), through `pkexec` on a Linux
 //! desktop with no askpass program (its polkit agent asks), or, with no way
 //! to ask at all (a headless SSH login), through `sudo -n`, which runs only
 //! when `sudo` needs no password. The prompt names the command.
@@ -114,7 +113,7 @@ impl Elevated {
         }
     }
 
-    /// End the elevated command and everything it started (Linux and macOS:
+    /// End the elevated command and everything it started (Linux:
     /// close its lifeline; Windows: ask the helper). Safe to call again.
     pub(super) fn stop(&self) {
         if let Some(stop) = lock(&self.stop).take() {
@@ -401,13 +400,6 @@ exit "$status"
             .map(PathBuf::from)
             .filter(|program| executable(program))
             .or_else(|| {
-                if cfg!(target_os = "macos") {
-                    return askpass_script(
-                        session,
-                        "askpass-macos",
-                        "#!/bin/sh\nexec /usr/bin/osascript -e 'on run argv' -e 'text returned of (display dialog (item 1 of argv) default answer \"\" with hidden answer with title \"Prime Agent\" with icon caution)' -e 'end run' \"$1\"\n",
-                    );
-                }
                 if !graphical {
                     return None;
                 }

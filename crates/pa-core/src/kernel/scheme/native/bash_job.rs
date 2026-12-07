@@ -96,11 +96,7 @@ const QUIET_ENV: [(&str, &str); 2] = [("PIP_PROGRESS_BAR", "off"), ("TQDM_DISABL
 /// The character type a command gets when nothing names a locale
 /// (`LC_ALL`, `LC_CTYPE` and `LANG` all unset or empty), as Python's own
 /// C-locale coercion picks it: UTF-8 text without changing the messages,
-/// the collation or the number formats of the C locale. macOS has no
-/// `C.UTF-8`; its UTF-8 character type is named `UTF-8`.
-#[cfg(target_os = "macos")]
-const UTF8_CTYPE: &str = "UTF-8";
-#[cfg(not(target_os = "macos"))]
+/// the collation or the number formats of the C locale.
 const UTF8_CTYPE: &str = "C.UTF-8";
 
 /// The variables a command gets over the session's environment, later over

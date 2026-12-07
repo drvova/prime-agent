@@ -336,40 +336,6 @@ fn unique_suffix() -> String {
     format!("{:016x}", hasher.finish())
 }
 
-/// macOS: a JavaScript-for-Automation script reads the pasteboard's PNG data and
-/// writes it to a temp file, which we read back and remove. Non-PNG flavors are not read.
-async fn read_via_osascript() -> Option<Vec<u8>> {
-    let temp_dir = std::env::temp_dir();
-    std::fs::create_dir_all(&temp_dir).ok()?;
-    let temp_path = temp_dir.join(format!("prime-agent-clip-{}.png", unique_suffix()));
-    let path_str = temp_path.to_str()?.to_string();
-    let script = format!(
-        r"ObjC.import('Cocoa');
-const pb = $.NSPasteboard.generalPasteboard;
-const types = pb.types.allObjects;
-if (!types.containsObject($.NSPasteboardTypePNG)) {{
-    'empty'
-}} else {{
-    const data = pb.dataForType($.NSPasteboardTypePNG);
-    const text = $.NSString.alloc.initWithDataEncoding(data, $.NSISOLatin1StringEncoding);
-    text.writeToFileAtomicallyEncodingError('{path_str}', false, $.NSISOLatin1StringEncoding, null);
-    'ok'
-}}"
-    );
-    let output = run_command(
-        "osascript",
-        &["-l", "JavaScript", "-e", &script],
-        DEFAULT_READ_TIMEOUT,
-    )
-    .await?;
-    if String::from_utf8_lossy(&output).trim() != "ok" {
-        return None;
-    }
-    let bytes = std::fs::read(&temp_path).ok();
-    let _ = std::fs::remove_file(&temp_path);
-    bytes.filter(|bytes| is_supported_image(bytes))
-}
-
 /// Native Windows: the clipboard's raw payloads through user32 (`pa_types::platform`), read and
 /// converted on a blocking thread so the event loop keeps painting.
 #[cfg(windows)]
@@ -423,8 +389,7 @@ fn pasted_image_from_windows_formats(
 
 /// Read an image from the system clipboard, if one of the supported types is present.
 /// Windows reads the clipboard's raw formats through user32; Wayland tries `wl-paste` then
-/// `xclip`; WSL additionally falls through to PowerShell; X11 uses `xclip`; macOS reads through
-/// osascript. Termux exposes no clipboard image path.
+/// `xclip`; WSL additionally falls through to PowerShell; X11 uses `xclip`. Termux exposes no clipboard image path.
 pub(crate) async fn read_clipboard_image() -> Result<PastedImage, ImagePasteError> {
     // Verification seam (never set by the product): a harness without a display server
     // cannot drive the real clipboard readers, so a fixture file stands in for the
@@ -461,7 +426,6 @@ pub(crate) async fn read_clipboard_image() -> Result<PastedImage, ImagePasteErro
             }
             bytes
         }
-        "macos" => read_via_osascript().await,
         _ => None,
     };
     pasted_image_from_bytes(
@@ -472,7 +436,7 @@ pub(crate) async fn read_clipboard_image() -> Result<PastedImage, ImagePasteErro
 
 /// The clipboard's text, for the image-paste key's fallback (Ctrl+V reached the app over a
 /// clipboard without an image, so it pastes the text a terminal paste would have): user32 on
-/// Windows, `pbpaste` on macOS, `wl-paste` / `xclip` on Linux with PowerShell under WSL. `None`
+/// Windows, `wl-paste` / `xclip` on Linux with PowerShell under WSL. `None`
 /// when no reader yields text.
 pub(crate) async fn read_clipboard_text() -> Option<String> {
     let bytes = match std::env::consts::OS {
@@ -483,7 +447,6 @@ pub(crate) async fn read_clipboard_text() -> Option<String> {
                 .ok()
                 .flatten();
         }
-        "macos" => run_command("pbpaste", &[], DEFAULT_READ_TIMEOUT).await,
         "linux" => {
             let mut bytes = None;
             if is_wayland_session() || is_wsl() {

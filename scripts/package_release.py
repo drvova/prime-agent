@@ -134,7 +134,7 @@ def release_platform():
     machine = platform.machine().lower()
     arch = {"x86_64": "x64", "amd64": "x64", "aarch64": "arm64", "arm64": "arm64"}.get(machine, machine)
     system = platform.system().lower()
-    if system not in ("linux", "darwin", "windows"):
+    if system not in ("linux", "windows"):
         raise SystemExit(f"error: unsupported release platform: {system}")
     # Windows carries the TS `NATIVE_PLATFORMS` alias (`win32-x64`, the
     # channel manifest's platform row), not the bare `windows-x64` spelling,

@@ -1,15 +1,10 @@
 //! Browser launch for OAuth login URLs: the platform opener (the TS
-//! login dialog's command table — darwin `open`, Windows
+//! login dialog's command table — Windows
 //! `rundll32 url.dll,FileProtocolHandler`, otherwise `xdg-open`).
 
 use std::process::Stdio;
 
-#[cfg(target_os = "macos")]
-fn opener(url: &str) -> (&'static str, Vec<String>) {
-    ("open", vec![url.to_string()])
-}
-
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(unix)]
 fn opener(url: &str) -> (&'static str, Vec<String>) {
     ("xdg-open", vec![url.to_string()])
 }
@@ -52,7 +47,7 @@ pub fn can_open_browser() -> bool {
         |name: &str| pa_types::session_scope::var_os(name).is_some_and(|value| !value.is_empty());
     let display = set("DISPLAY") || set("WAYLAND_DISPLAY");
     let ssh = set("SSH_CONNECTION") || set("SSH_TTY");
-    if cfg!(any(target_os = "macos", windows)) {
+    if cfg!(windows) {
         !ssh || display
     } else {
         display

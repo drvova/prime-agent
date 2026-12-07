@@ -1,6 +1,6 @@
-// SSL_CERT_FILE is honored by the native loader on non-Apple Unix. Apple and
-// Windows use system keystores; this fixture must never modify a real keystore.
-#![cfg(all(target_family = "unix", not(target_vendor = "apple")))]
+// SSL_CERT_FILE is honored by the native loader on Unix. Windows uses the
+// system keystore; this fixture must never modify a real keystore.
+#![cfg(target_family = "unix")]
 
 mod common;
 
