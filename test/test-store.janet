@@ -89,13 +89,15 @@
   (def st2 (log/open p))
   (def s2 (session/open st2 "sess1" {:dir tmp :script @[{:code "(twice 21)"} {:code "secret"} {:text "ok"}]}))
   (is= @[{:name "twice" :status :ok :error nil}] (s2 :skill-loads))
-  (is (string/find "user likes tabs" (s2 :system)))
   (is= session/kernel-reset-notice ((last (s2 :messages)) :text))
   (session/turn st2 s2 "again")
+  # The memory reaches the model in the harness digest delivered before the prompt.
+  (is (string/find "- [pref] user likes tabs" ((last (filter |(= ($ :custom) "harness_digest") (s2 :messages))) :text)))
   (def texts (map |($ :text) (filter |(= ($ :role) :tool) (s2 :messages))))
   (is= ["42" "error: compile error: unknown symbol secret"] (tuple/slice texts -3 -1))
   (session/close s2)
-  (is= 13 (length (session/load-messages (log/open p) "sess1"))))
+  # The revived session's first turn carries the digest of the kept state.
+  (is= 14 (length (session/load-messages (log/open p) "sess1"))))
 
 (deftest schedules
   (def t0 (os/mktime {:year 2026 :month 11 :month-day 7 :hours 10 :minutes 15 :seconds 0}))

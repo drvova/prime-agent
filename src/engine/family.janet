@@ -1,0 +1,170 @@
+# Sub-agent families: rlm-spawn and the agent-* tools, and the host side
+# that serves them.
+#
+# A family lives on the host side, in each session's (s :family):
+# {:children {id {:id :name :status :result :to-child @[...]}} :inbox @[...]}.
+# Kernels are opened from the host thread only (see worker/thread-main), so a
+# cell's rlm-spawn asks its host, which opens the child session there; the
+# child's own calls toward its parent ("agent.send-parent",
+# "agent.receive-parent") are answered from the parent's family.
+#
+# Opening, running and closing a child are the session engine's own
+# functions, which live above this module: a session passes them in as `ops`
+# ({:open :run :close}).
+
+(use ../dsl)
+(import ../types :as types)
+(import ../std/json :as json)
+(import ../kernel/worker :as worker)
+(import ../worktree :as worktree)
+
+(def max-depth "How deep sub-agents may nest." 3)
+
+(defn- child-script [scope]
+  (when-let [s (types/scope-getenv scope "PRIME_AGENT_FAUX_CHILD_SCRIPT")]
+    (array ;(json/decode s))))
+
+(defn- roster-row [c]
+  {:id (c :id) :name (c :name) :status (c :status) :result (c :result) :error (c :error)
+   :worktree (c :worktree)})
+
+(defn- child-of [fam id who]
+  (or (get-in fam [:children id]) (errorf "%s: no child %s" who id)))
+
+(defn- run-child [ops child s task]
+  (defer ((ops :close) s)
+    (try
+      (let [r ((ops :run) s task)]
+        (put child :result (r :text))
+        (put child :status :done)
+        (r :text))
+      ([err]
+        (unless (= (child :status) :cancelled) (put child :status :failed))
+        (put child :error (string err))
+        (error err)))))
+
+(defn- spawn-child [ops fam parent outer p]
+  (def depth (p :depth))
+  (when (> depth max-depth) (errorf "rlm-spawn: sub-agents may nest at most %d deep" max-depth))
+  (def id (types/new-id "agent"))
+  (def reach (p :reach))
+  # A worktree worker works in a checkout of its own.
+  (def wt (when (= reach :worktree) (worktree/create parent)))
+  (def scope (if wt
+               (types/scope-with parent :session-id id :cwd (wt :path))
+               (types/scope-with parent :session-id id)))
+  (def child @{:id id :name (or (p :name) id) :status :running :to-child @[]
+               :worktree (when wt (wt :id))})
+  (put (fam :children) id child)
+  (def handler
+    (fn [call payload]
+      (case call
+        "agent.send-parent" (do (array/push (fam :inbox) {:from id :text (payload :text) :progress (payload :progress)})
+                              true)
+        "agent.receive-parent" (let [out (array/slice (child :to-child))] (array/clear (child :to-child)) out)
+        (outer call payload))))
+  (def s ((ops :open) {:scope scope :model (p :model) :depth depth :role :child
+                       :policy (merge (p :policy) {:reach reach} (if wt {:root (wt :path)} {}))
+                       :tool-modules (p :tool-modules) :host-handler handler
+                       :max-steps (p :max-turns) :parent-meter (fam :meter) :auth-file (fam :auth-file)
+                       :script (when (= (p :model) "faux") (child-script parent))}))
+  (put child :session s)
+  (if (p :background)
+    (do (put child :fiber (ev/go (fn [] (try (run-child ops child s (p :task)) ([_] nil))) nil (ev/chan 1)))
+      id)
+    (run-child ops child s (p :task))))
+
+(defn close-children
+  "Cancel a family's running children (their sessions close as their fibers end)."
+  [fam]
+  (each c (values (get fam :children {}))
+    (when-let [f (c :fiber)] (when (= (c :status) :running) (put c :status :cancelled) (ev/cancel f "closed")))))
+
+(defn family-call
+  ```Serve a family host call for the session whose family is `fam`, or
+  answer :unhandled. `ops` holds the engine's {:open :run :close}.```
+  [ops fam scope outer call p]
+  (case call
+    "agent.spawn" (spawn-child ops fam scope outer p)
+    "agent.list" (map roster-row (sort-by |($ :id) (values (fam :children))))
+    "agent.wait" (let [c (child-of fam (p :id) "agent-wait")
+                       deadline (+ (os/clock :monotonic) (or (p :timeout) 3600))]
+                   (while (and (= (c :status) :running) (< (os/clock :monotonic) deadline)) (ev/sleep 0.02))
+                   (roster-row c))
+    "agent.cancel" (let [c (child-of fam (p :id) "agent-cancel")]
+                     (when (= (c :status) :running)
+                       (put c :status :cancelled)
+                       (worker/kernel-cancel-all ((c :session) :kernel))
+                       (when-let [f (c :fiber)] (ev/cancel f "cancelled")))
+                     (roster-row c))
+    "agent.send-child" (do (array/push ((child-of fam (p :id) "agent-send") :to-child)
+                                       {:from "parent" :text (p :text)})
+                         true)
+    "agent.receive" (let [deadline (+ (os/clock :monotonic) (or (p :timeout) 0))
+                          out @[]]
+                      (forever
+                        (array/concat out (fam :inbox))
+                        (array/clear (fam :inbox))
+                        (when (p :child) (array/concat out (outer "agent.receive-parent" {})))
+                        (when (or (not (empty? out)) (>= (os/clock :monotonic) deadline)) (break))
+                        (ev/sleep 0.02))
+                      out)
+    :unhandled))
+
+(def-tool rlm-spawn
+  ```Run a sub-agent on `task` and return its final answer. :agent takes a
+  def-agent value (its prompt, model, reach and turn limit apply); :reach is
+  :full, :read-only, :web or :worktree; :model a catalog id. With
+  :background true it returns the child's id at once: follow it with
+  agent-list, agent-wait, agent-cancel, agent-send and agent-receive.```
+  {:effect :spawn}
+  [task :string &named agent [:maybe :any] model [:maybe :string] reach [:maybe :keyword]
+   max-turns [:maybe :integer] background [:maybe :boolean] name [:maybe :string]]
+  (when (and agent (not= (get agent :kind) :agent)) (error "rlm-spawn: :agent must be a def-agent value"))
+  (def config (if agent (agent :config) {}))
+  ((ctx :host-call) "agent.spawn"
+    {:task (if agent ((agent :prompt) task) task)
+     :depth (inc (get ctx :depth 0))
+     :model (or model (config :model) (ctx :model) "faux")
+     :reach (or reach (config :reach) :full)
+     :max-turns (or max-turns (config :max-turns) 30)
+     :name (or name (get agent :name))
+     :background background
+     :policy (ctx :policy-spec) :tool-modules (ctx :tool-modules)}))
+
+(def-tool agent-list
+  "This agent's children: [{:id :name :status :result :error :worktree} ...]."
+  {:effect :read}
+  []
+  ((ctx :host-call) "agent.list" {}))
+
+(def-tool agent-wait
+  "Wait for a background child to end (at most :timeout seconds); returns its row."
+  {:effect :read}
+  [id :string &named timeout [:maybe :number]]
+  ((ctx :host-call) "agent.wait" {:id id :timeout timeout}))
+
+(def-tool agent-cancel
+  "Stop a background child (its cells and its own children too)."
+  {:effect :state}
+  [id :string]
+  ((ctx :host-call) "agent.cancel" {:id id}))
+
+(def-tool agent-send
+  ```Send a message: :to "parent" (a child reporting; :progress true marks a
+  progress report), :to a child id, or :to "user" (a notice to the person).```
+  {:effect :state}
+  [text :string &named to [:maybe :string] progress [:maybe :boolean]]
+  (case (or to "parent")
+    "parent" (if (pos? (get ctx :depth 0))
+               ((ctx :host-call) "agent.send-parent" {:text text :progress progress})
+               (error "agent-send: a root session has no parent; use :to \"user\""))
+    "user" ((ctx :host-call) "agent.notify" {:text text})
+    ((ctx :host-call) "agent.send-child" {:id to :text text})))
+
+(def-tool agent-receive
+  ```The messages that reached this agent (from its children and its parent),
+  waiting up to :timeout seconds (default 0) for the first one.```
+  {:effect :read}
+  [&named timeout [:maybe :number]]
+  ((ctx :host-call) "agent.receive" {:timeout timeout :child (pos? (get ctx :depth 0))}))

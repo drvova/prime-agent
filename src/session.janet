@@ -144,7 +144,9 @@
            (merge {:auto-compact (conf :autoCompaction) :compact-threshold (conf :compactionThreshold)
                    :compact-keep-tokens (conf :compactionKeepTokens) :cell-timeout (conf :cellTimeout)
                    :max-steps (conf :maxSteps) :step-budget (conf :kernelCellStepBudget)
-                   :orphan-journal journal :persistent-home (string (opts :dir) "/persistent-shells")}
+                   :orphan-journal journal :persistent-home (string (opts :dir) "/persistent-shells")
+                   :cost-limits (settings/cost-limits (opts :dir))
+                   :read-cost-limits |(settings/cost-limits (opts :dir)) :spend-dir (opts :dir)}
                   opts {:scope scope :model (rec :model)
                         :spill-dir (string (opts :dir) "/spill/" id)
                         :auth-file (string (opts :dir) "/auth.json")
@@ -155,8 +157,8 @@
                                         (when (= r :unhandled) (set r (history-call store call payload)))
                                         (if (= r :unhandled) (errorf "unknown host call %s" call) r))
                         :skills (map |($ :name) (continual/entries store "skill"))
-                        :notes (map |($ :text) (array/concat (continual/entries store "memory")
-                                                            (continual/entries store "prompt")))})))
+                        :notes (map |($ :text) (continual/entries store "prompt"))
+                        :harness-state |(mapcat |(continual/entries store $) continual/kinds)})))
   (put s :id id)
   (put s :lease lease)
   (put s :mcp servers)

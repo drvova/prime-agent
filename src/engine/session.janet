@@ -1,0 +1,102 @@
+# Opening and closing an engine session: its kernel, system prompt,
+# conversation and the host calls its cells make.
+
+(import ../prompt :as prompt)
+(import ../kernel/worker :as worker)
+(import ../spill :as spill)
+(import ./family :as family)
+(import ./turn :as turn)
+(import ./cost :as cost)
+(import ./todos :as todos)
+(import ./goals :as goals)
+(import ./context-edits :as context-edits)
+(import ../ai/models :as models)
+
+(def- here
+  (let [f (dyn :current-file)] (if (string/has-prefix? "/" f) f (string (os/cwd) "/" f))))
+(def- src-dir (string/slice here 0 (- (length here) (length "/engine/session.janet"))))
+
+(def default-tool-modules
+  "Modules whose def-tools every session binds."
+  [(string src-dir "/tools") (string src-dir "/engine/family") (string src-dir "/engine/todos") (string src-dir "/engine/goals") (string src-dir "/engine/context-edits") (string src-dir "/continual") (string src-dir "/web") (string src-dir "/mcp")
+   (string src-dir "/checkpoints") (string src-dir "/worktree") (string src-dir "/history")
+   (string src-dir "/kernel/persistent_shells")])
+
+(defn- spill-dir-of [opts scope]
+  (or (opts :spill-dir)
+      (string (string/trimr (get-in scope [:env "TMPDIR"] "/tmp") "/") "/prime-agent-spill/" (scope :session-id))))
+
+(defn close-session "End a session's kernel, and its children's." [s]
+  (family/close-children (s :family))
+  (worker/close-kernel (s :kernel)))
+
+(defn open-session
+  ```Open a session: its kernel and conversation. Options: :scope, :model
+  (catalog id), :policy, :depth, :role, :script (faux turns), :cell-timeout,
+  :max-steps, :step-budget (a cell's steps), :orphan-journal, :persistent-home, :on-fact (fn [name props], the
+  kernel's adoption facts), :auth-file, :on-event (fn [event]), :tool-modules, :host-handler, :skills
+  and :notes (names and texts the prompt's tail lists), :auto-compact,
+  :compact-threshold (share of the context window), :compact-keep-tokens and
+  :on-compact (fn [cut summary], called before the conversation is replaced);
+  :cost-limits {:per-session :per-day}, :read-cost-limits (fn [] limits),
+  :spend-dir and :parent-meter for the spending caps (see engine/cost);
+  :todo-eager and :todo-reminders-max (engine/todos); :context-edits false
+  turns context-edit off; :harness-state (fn [] entries) is the continual
+  harness's state the digest renders (engine/digest), none without it.```
+  [opts]
+  (def scope (or (opts :scope) (error "agent: a session needs a scope")))
+  (def model-id (or (opts :model) "faux"))
+  (def meter (cost/make-meter :parent (opts :parent-meter) :limits (opts :cost-limits)
+                              :read-limits (opts :read-cost-limits) :spend-dir (opts :spend-dir)))
+  (def fam @{:children @{} :inbox @[] :meter meter :auth-file (opts :auth-file)})
+  (def spill-dir (spill-dir-of opts scope))
+  (def ops {:open open-session :run turn/run-turn :close close-session})
+  (def s @{:scope scope :model-id model-id :auth-file (opts :auth-file) :messages @[] :family fam
+           :script (opts :script) :usage @{:input 0 :output 0}
+           :cell-timeout (get opts :cell-timeout 300) :max-steps (get opts :max-steps 50)
+           :on-event (get opts :on-event (fn [_] nil))
+           :auto-compact (get opts :auto-compact true) :compact-threshold (get opts :compact-threshold 0.8)
+           :compact-keep-tokens (get opts :compact-keep-tokens 20000)
+           :on-compact (get opts :on-compact (fn [_ _] nil))
+           :spill-dir spill-dir :transcript-cap (get opts :transcript-cap spill/transcript-cap)
+           :max-retries (get opts :max-retries 3) :retry-base (get opts :retry-base 1)
+           :retry-abort @{:aborted false} :meter meter
+           :todos @[] :todo-reminder (todos/make-reminder :watched (zero? (get opts :depth 0))
+                                                          :eager (opts :todo-eager)
+                                                          :turn-end-max (opts :todo-reminders-max))
+           :context-edits (context-edits/make-edits (opts :context-edits))
+           :goal (goals/make-goal)
+           :harness-state (opts :harness-state)})
+  (defn judge-with [objective]
+    (def target (turn/session-target s))
+    (def v (goals/judge target (s :system) (s :messages) objective :script (s :script)))
+    (when-let [u (v :usage)]
+      (cost/record meter (models/cost (target :model) u)))
+    v)
+  (def outer (fn [call payload]
+               (case call
+                 "output.read"
+                 (spill/read-handle spill-dir (payload :handle) :start (payload :start)
+                                    :limit (payload :limit) :grep (payload :grep))
+                 "output.keep" (string spill/handle-prefix (spill/spill spill-dir (payload :text)))
+                 "agent.notify"
+                 (do ((s :on-event) {:type :notify :text (payload :text)}) true)
+                 "context.edit" (context-edits/serve s payload)
+                 "goal" (goals/serve s payload judge-with)
+                 (if (opts :host-handler)
+                   ((opts :host-handler) call payload)
+                   (errorf "unknown host call %s" call)))))
+  (def k (worker/open-kernel {:scope scope :policy (opts :policy) :depth (opts :depth)
+                              :step-budget (opts :step-budget) :output-store true :on-fact (opts :on-fact)
+                              :orphan-journal (opts :orphan-journal) :persistent-home (opts :persistent-home)
+                              :model model-id
+                              :host-handler (fn [call payload]
+                                              (def r (family/family-call ops fam scope outer call payload))
+                                              (if (= r :unhandled) (outer call payload) r))
+                              :extra (opts :kernel-extra)
+                              :tool-modules (or (opts :tool-modules) default-tool-modules)}))
+  (def help ((worker/kernel-eval k "(api-help)") :value))
+  (def sys (prompt/build {:api-help (parse help) :cwd (scope :cwd) :session-id (scope :session-id)
+                          :role (get opts :role :root) :skills (get opts :skills [])
+                          :notes (get opts :notes [])}))
+  (merge-into s {:kernel k :system (sys :text) :layers (sys :layers)}))
