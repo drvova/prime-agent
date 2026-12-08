@@ -40,6 +40,14 @@ pub fn start_behind_first_frame(
     });
 }
 
+/// Whether a start was handed for `socket_path` ([`start_behind_first_frame`]).
+pub(super) fn handed_off(socket_path: &Path) -> bool {
+    starts()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .contains_key(socket_path)
+}
+
 /// Wait for the start handed for `socket_path`, if any, to settle: `Ok` at once when none was
 /// handed or it already succeeded.
 ///

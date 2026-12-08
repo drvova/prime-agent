@@ -217,8 +217,19 @@ async fn run_interactive_surface(
     // The TS theme emits raw ANSI color codes regardless of NO_COLOR; match that.
     crossterm::style::force_color_output(true);
     // No daemon connect before the first frame (AGENTS.md "Performance and the critical path"):
-    // the open task below connects behind it, so a daemon that is still starting, or that does
-    // not answer, never holds the paint.
+    // the open task below connects behind it, so a daemon that is still starting, or that is slow
+    // to answer, never holds the paint. A launch with nothing to reach (no daemon start handed
+    // off and no socket there) connects first instead: its failure stays a pre-mount failure that
+    // arms no terminal mode, as before the surface came up ahead of the connect.
+    let mut first_connection = if crate::daemon_client::nothing_to_reach(&options.socket_path) {
+        Some(
+            DaemonClient::connect_with_retry(&options.socket_path)
+                .await
+                .with_context(|| "the interactive UI could not attach to the daemon")?,
+        )
+    } else {
+        None
+    };
     let (notes_tx, mut notes_rx) = mpsc::unbounded_channel::<String>();
     // The inline-image decode worker's completions: each one repaints the frame that waited.
     let (images_tx, mut images_rx) = mpsc::unbounded_channel::<()>();
@@ -392,8 +403,8 @@ async fn run_interactive_surface(
     // waited on the create, the attach, the dock folds, and every daemon
     // readiness behind them (the operator's input-latency report: first
     // frame 40-52ms, keystroke echo ~250ms later warm, ~0.6-1.6s cold).
-    // The first attempt connects with retries (a missed hello is a hiccup); a wait retry
-    // reconnects once against the successor daemon.
+    // The first attempt takes the connection made before the mount, or connects with retries (a
+    // missed hello is a hiccup); a wait retry reconnects once against the successor daemon.
     let mut first_attempt = true;
     let mut open_task = {
         let options = options.clone();
@@ -432,6 +443,7 @@ async fn run_interactive_surface(
                     // future, so the synchronous body moves the pieces out
                     // instead.
                     let first = std::mem::replace(&mut first_attempt, false);
+                    let connected_before_mount = first_connection.take();
                     let options = options.clone();
                     let new_session_id = new_session_id.clone();
                     let notes_tx = notes_tx.clone();
@@ -452,13 +464,19 @@ async fn run_interactive_surface(
                     let usage_tx = usage_tx.clone();
                     let context_tx = context_tx.clone();
                     async move {
-                        let connected = if first {
-                            DaemonClient::connect_with_retry(&options.socket_path).await
-                        } else {
-                            DaemonClient::connect(&options.socket_path).await
+                        let (client, events) = match connected_before_mount {
+                            Some(connected) => connected,
+                            None if first => DaemonClient::connect_with_retry(&options.socket_path)
+                                .await
+                                .with_context(|| {
+                                    "the interactive UI could not attach to the daemon"
+                                })?,
+                            None => DaemonClient::connect(&options.socket_path)
+                                .await
+                                .with_context(|| {
+                                    "the interactive UI could not attach to the daemon"
+                                })?,
                         };
-                        let (client, events) = connected
-                            .with_context(|| "the interactive UI could not attach to the daemon")?;
                         let session = SessionUi::open(
                             client,
                             &options,

@@ -346,6 +346,15 @@ pub fn use_transport(socket_path: &Path, transport: Transport) {
         .insert(socket_path.to_path_buf(), transport);
 }
 
+/// Whether a launch has nothing to reach on `socket_path`: no daemon start was handed off for it
+/// ([`start_behind_first_frame`]) and no socket is there (on Unix; elsewhere a pipe cannot be
+/// looked at without taking one of its instances, so only a handed-off start counts). Such a
+/// launch connects before it mounts its surface, so one that no daemon answers fails owning no
+/// terminal mode; a daemon starting or slow to answer is connected to behind the first frame.
+pub(crate) fn nothing_to_reach(socket_path: &Path) -> bool {
+    !start::handed_off(socket_path) && (!cfg!(unix) || !socket_path.exists())
+}
+
 /// The wire `socket_path` was declared to speak; the old wire when undeclared.
 #[must_use]
 pub fn transport_for(socket_path: &Path) -> Transport {
