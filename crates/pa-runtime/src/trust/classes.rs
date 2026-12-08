@@ -105,6 +105,7 @@ pub(crate) const HOST_REQUESTS: &[(&str, CallClass)] = &[
     ("model.info", CallClass::Privileged),
     ("model.set_effort", CallClass::Privileged),
     ("notify.send", CallClass::Privileged),
+    ("output.condensed", CallClass::KernelReport),
     ("question.ask", CallClass::Privileged),
     ("question.cancel", CallClass::Privileged),
     // The images of the user's notes a settled `ask` names, taken by its cell.

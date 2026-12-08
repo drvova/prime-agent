@@ -1041,6 +1041,17 @@ pub async fn create_session_with(
                 as crate::kernel::test_runs::TestRunObserver
         }),
     );
+    // `output.condensed`: a condensed command output's whole text gets a handle in the same
+    // store; telemetry counts each condensed output.
+    crate::kernel::condensed_outputs::register_condensed_output_handler(
+        &mut handlers,
+        spill_store.as_ref(),
+        config.telemetry.is_some().then(|| {
+            let counters = std::sync::Arc::clone(&session_counters);
+            std::sync::Arc::new(move || counters.note_capability("condensed_output_count", 1))
+                as crate::kernel::condensed_outputs::CondensedObserver
+        }),
+    );
     // The project card's detail pages out to the same store.
     let card_spill = session_artifact_dir
         .as_deref()

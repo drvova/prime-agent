@@ -1,5 +1,6 @@
-//! The `bash` capability owns five events: the read-only command cache, the typed summaries
-//! of awaited test runs, the built-in shell, elevated commands, and the `[bash-quiet]` notices.
+//! The `bash` capability owns six events: the read-only command cache, the typed summaries
+//! of awaited test runs, condensed command outputs, the built-in shell, elevated commands, and
+//! the `[bash-quiet]` notices.
 
 use super::super::{count, required, uuid, EventRule};
 
@@ -18,6 +19,20 @@ pub(in crate::catalog) const AGENT_TEST_SUMMARIES: EventRule = EventRule {
         ("test_summary_failed_test_count", required(count())),
         ("test_summary_failure_handle_count", required(count())),
         ("test_summary_stored_count", required(count())),
+    ],
+};
+
+/// Condensed command outputs (v2), emitted at session end beside `agent session ended` (which
+/// sits near the backend's 128-key cap) only when the kernel condensed a waited command's long
+/// output (`git status`/`log`/`diff --stat`/`push`/`pull`, an `npm`/`pnpm`/`yarn` install, a
+/// `cargo build`/`check`/`clippy`) after keeping the whole output in the spill store. Counts only:
+/// never a command, a path, or output.
+pub(in crate::catalog) const AGENT_CONDENSED_OUTPUTS: EventRule = EventRule {
+    name: "agent condensed outputs",
+    since: 2,
+    properties: &[
+        ("session_id", required(uuid())),
+        ("condensed_output_count", required(count())),
     ],
 };
 

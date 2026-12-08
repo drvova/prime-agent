@@ -1,4 +1,4 @@
-internal_host_requests = ["bash.completed", "bash.consumed", "bash.quiet", "tests.summary", "command_cache.fact", "shell.fact", "elevation.fact", "git_guard.fact"]
+internal_host_requests = ["bash.completed", "bash.consumed", "bash.quiet", "tests.summary", "output.condensed", "command_cache.fact", "shell.fact", "elevation.fact", "git_guard.fact"]
 
 [[telemetry]]
 event = "agent test summaries"
@@ -9,6 +9,10 @@ properties = [
   "test_summary_failure_handle_count",
   "test_summary_stored_count",
 ]
+
+[[telemetry]]
+event = "agent condensed outputs"
+properties = ["condensed_output_count"]
 
 [[telemetry]]
 event = "agent readonly cache"

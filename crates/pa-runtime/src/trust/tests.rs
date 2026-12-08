@@ -146,7 +146,7 @@ fn admitted_by(
 }
 
 /// The kernel's reports, which every gate admits.
-const KERNEL_REPORTS: [&str; 16] = [
+const KERNEL_REPORTS: [&str; 17] = [
     "bash.completed",
     "bash.consumed",
     "bash.quiet",
@@ -160,6 +160,7 @@ const KERNEL_REPORTS: [&str; 16] = [
     "git_guard.fact",
     "image.attached",
     "mcp.called",
+    "output.condensed",
     "rizin.used",
     "shell.fact",
     "tests.summary",

@@ -1780,3 +1780,54 @@ async fn a_stopped_cell_takes_its_background_commands_and_leaves_a_detached_one(
     );
 }
 }
+
+on_each_shell! {
+/// A waited `git status` with a long output returns it condensed once the
+/// host kept the whole output, named in `'handle`; a session whose host keeps
+/// nothing gets the output whole.
+async fn a_long_git_status_returns_condensed_once_the_whole_output_is_kept(shell) {
+    let dir = tempfile::tempdir().unwrap();
+    let initialized = std::process::Command::new("git")
+        .args(["init", "-q", "-b", "main"])
+        .current_dir(dir.path())
+        .status()
+        .unwrap();
+    assert!(initialized.success());
+    for at in 0..20 {
+        std::fs::write(dir.path().join(format!("f{at:02}.txt")), "x").unwrap();
+    }
+    let mut shown = Vec::new();
+    for handle in [json!("out:00000000cc"), Value::Null] {
+        let (handlers, mut received) =
+            recording(&[("output.condensed", json!({ "output": handle }))]);
+        let (_provisioner, kernel) = kernel_in(shell, handlers, dir.path()).await;
+        let ran = run(
+            kernel.as_ref(),
+            "(define result (bash \"git status\"))
+             (list (cdr (assq 'condensed result)) (cdr (assq 'handle result))
+                   (cdr (assq 'output result)))",
+        )
+        .await;
+        let (_, request) = next(&mut received).await;
+        assert!(request["output"]
+            .as_str()
+            .is_some_and(|whole| whole.contains("\tf19.txt")));
+        shown.push(ran.result.unwrap_or_default());
+    }
+    let files: Vec<String> = (0..20).map(|at| format!("f{at:02}.txt")).collect();
+    assert_eq!(
+        shown[0],
+        format!(
+            "(\"git status\" \"out:00000000cc\" \"[condensed git status output · whole output \
+             out:00000000cc]\\nOn branch main\\nNo commits yet\\nnothing added to commit but \
+             untracked files present (use \\\"git add\\\" to track)\\nuntracked (20): {}\")",
+            files.join(", ")
+        )
+    );
+    assert!(
+        shown[1].starts_with("(null null \"On branch main\\n\\nNo commits yet"),
+        "kept whole: {}",
+        shown[1]
+    );
+}
+}
