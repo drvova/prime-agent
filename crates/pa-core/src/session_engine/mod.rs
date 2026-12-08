@@ -229,6 +229,9 @@ pub struct AgentSession {
     /// The summary running or prepared ahead of the compaction threshold
     /// (`compaction_background`); dropping it aborts the run.
     background_compaction: std::sync::Mutex<Option<compaction_background::BackgroundCompaction>>,
+    /// When the session's prompt-cache entry expires (the cache seam records it); idle
+    /// compaction waits for it.
+    prompt_cache: Arc<cache_warming::CacheHorizon>,
     /// The retry abort of the prompt running under the auto-retry
     /// ([`AgentSession::abort_retry`]); each prompt starts a fresh one.
     retry_abort: std::sync::Mutex<pa_agent::abort::AbortController>,
@@ -335,6 +338,7 @@ impl AgentSession {
             refinement_cancel: std::sync::Mutex::default(),
             compaction_abort: std::sync::Mutex::new(None),
             background_compaction: std::sync::Mutex::new(None),
+            prompt_cache: Arc::default(),
             retry_abort: std::sync::Mutex::default(),
             usage_store,
             billing,

@@ -33,7 +33,9 @@ pseudonymous installation identity for Prime Agent product analytics.
   `eval_cell_duration_ms`, `output_limit_continuation_count`, `stalled_reply_recovery_count`, `stream_drop_continuation_count`, `subagent_spawn_count`, `cache_read_break_count`, `cache_hit_percent`,
   `stub_compaction_count` (compactions under `compaction.strategy: "stub"`),
   `background_compaction_started_count`/`_used_count`/`_discarded_count` (summaries started
-  ahead of the threshold under `compaction.backgroundPercent`, then adopted or discarded)
+  ahead of the threshold under `compaction.backgroundPercent`, then adopted or discarded),
+  `idle_compaction_count` (prepared summaries committed before a prompt that found the
+  prompt cache expired)
   and `compaction_context_percent_min`/`_max`, beside the existing token split
   (`input_tokens` is the uncached input).
 - `install_id`: `<agentDir>/telemetry.json` `{version, installationId}`,

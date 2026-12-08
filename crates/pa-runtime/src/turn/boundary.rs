@@ -97,7 +97,7 @@ impl TurnBoundary {
     /// The pre-turn check before an admitted prompt: an aborted trailing
     /// turn drops any pending model request, then the same arm order as
     /// the settled boundary (the requested/threshold arms only when the
-    /// overflow arm stayed silent). A pre-turn compaction never re-issues:
+    /// overflow arm stayed silent), then the idle arm. A pre-turn compaction never re-issues:
     /// the admitted prompt continues on the compacted context.
     ///
     /// # Errors
@@ -127,8 +127,9 @@ impl TurnBoundary {
             self.entry_baseline = Some(engine.session.entries().await.len());
         }
         if matches!(outcome, OverflowOutcome::NotApplicable) {
-            self.requested_and_threshold_arms(engine, model, api_key)
+            self.requested_and_threshold_arms(engine, model, api_key.clone())
                 .await?;
+            self.idle_arm(engine, model, api_key).await;
         }
         self.reset();
         Ok(())

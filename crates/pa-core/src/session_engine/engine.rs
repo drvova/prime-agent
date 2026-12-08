@@ -375,6 +375,7 @@ pub async fn create_session_with(
     // compaction budget and the auto-refine gates.
     let compaction_settings = settings.settings().compaction.clone().unwrap_or_default();
     let compaction_threshold_percent = settings.get_compaction_threshold_percent();
+    let compaction_background_percent = settings.get_compaction_background_percent();
     let thinning_settings = super::context_thinning::ThinningSettings::resolve(
         settings.settings().context_thinning.as_ref(),
     );
@@ -1660,6 +1661,7 @@ pub async fn create_session_with(
     // The prompt-cache seam goes outermost: it disarms the session's cache
     // warmer before any real request is dispatched. Its pending-work probe
     // holds the kernel and the subagent host weakly (the engine owns both).
+    let prompt_cache = std::sync::Arc::<super::cache_warming::CacheHorizon>::default();
     let agent_stream_fn = super::cache_warming::wrap_stream_fn(
         super::cache_warming::CacheWarmingConfig {
             mode: cache_warming,
@@ -1694,6 +1696,7 @@ pub async fn create_session_with(
             },
             counters: std::sync::Arc::clone(&session_counters),
             warm_stream_fn,
+            horizon: std::sync::Arc::clone(&prompt_cache),
         },
         agent_stream_fn,
     );
@@ -1953,6 +1956,7 @@ pub async fn create_session_with(
         }),
     );
     session.set_usage_store(wiring.rlm_usage.store());
+    session.set_prompt_cache_horizon(prompt_cache);
     // Keep the context descriptor even while disabled, so re-enabling can load it;
     // an isolated session reads no harness state.
     session.harness_digest = (!isolated).then_some(digest_context);
@@ -1985,7 +1989,7 @@ pub async fn create_session_with(
                 crate::session_engine::compaction::CompactionStrategy::Summary
             }
         },
-        background_percent: compaction_settings.background_percent,
+        background_percent: compaction_background_percent,
     });
     // Summarizer passes resolve their model through the `auxiliaryModel` setting
     // with the session model as fallback, so one-off prompts stay off the prompt-cache prefix.

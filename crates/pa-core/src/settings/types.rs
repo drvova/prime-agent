@@ -94,6 +94,16 @@ fn deserialize_threshold_percent<'de, D: serde::Deserializer<'de>>(
         .filter(|percent| pa_types::compaction::is_valid_threshold_percent(*percent)))
 }
 
+/// `compaction.backgroundPercent`: a valid percentage, or `0` (off); anything else is unset.
+fn deserialize_background_percent<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<f64>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value.as_f64().filter(|percent| {
+        *percent == 0.0 || pa_types::compaction::is_valid_threshold_percent(*percent)
+    }))
+}
+
 /// `number | "unlimited"` autonomous limit.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
@@ -115,8 +125,9 @@ pub struct CompactionSettings {
     /// What replaces the compacted turns; unset means `summary`.
     pub strategy: Option<CompactionStrategySetting>,
     /// Percentage of the automatic compaction point at which the summary starts in the
-    /// background; unset (or invalid) leaves background compaction off.
-    #[serde(default, deserialize_with = "deserialize_threshold_percent")]
+    /// background; unset is 85, `0` turns background compaction off, and any other value
+    /// outside 1-100 behaves as unset.
+    #[serde(default, deserialize_with = "deserialize_background_percent")]
     pub background_percent: Option<f64>,
 }
 

@@ -53,6 +53,26 @@ impl SettingsManager {
             .unwrap_or(crate::session_engine::compaction::DEFAULT_THRESHOLD_PERCENT)
     }
 
+    /// `compaction.backgroundPercent`: the share of the compaction point past which the summary
+    /// starts in the background. Unset is [`DEFAULT_BACKGROUND_PERCENT`]; `0` turns it off.
+    ///
+    /// [`DEFAULT_BACKGROUND_PERCENT`]: crate::session_engine::compaction::DEFAULT_BACKGROUND_PERCENT
+    #[must_use]
+    pub fn get_compaction_background_percent(&self) -> Option<f64> {
+        match self
+            .settings()
+            .compaction
+            .as_ref()
+            .and_then(|settings| settings.background_percent)
+        {
+            None => Some(crate::session_engine::compaction::DEFAULT_BACKGROUND_PERCENT),
+            Some(percent) if pa_types::compaction::is_valid_threshold_percent(percent) => {
+                Some(percent)
+            }
+            Some(_off) => None,
+        }
+    }
+
     /// Persist the requested percentage without changing reserve or summary budgets.
     ///
     /// # Errors
