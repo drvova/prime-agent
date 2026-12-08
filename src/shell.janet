@@ -6,9 +6,13 @@
 # never moves. Output is read concurrently so a chatty program cannot fill its
 # pipe and stall; a timeout, a cancelled caller, or an output overflow kills
 # the program and its children (it runs as its own process-group leader).
+# `run-builtin` runs the same command on the built-in shell (./shell/interp)
+# instead, with the same options and result.
 
 (import ./types :as types)
 (import ./kernel/orphan_journal :as orphans)
+(import ./shell/interp :as interp)
+(import ./shell/streams :as streams)
 
 (def default-timeout "Seconds a command may run by default." 120)
 (def max-output "Bytes of output kept per stream." (* 1024 1024))
@@ -79,3 +83,26 @@
   {:exit (if timed-out -1 (proc :return-code))
    :stdout out :stderr err :timed-out timed-out
    :truncated (+ out-drop err-drop)})
+
+(defn run-builtin
+  ```Run `command` on the built-in shell for `scope`: options and result as
+  `run`. The script's programs are journaled in :journal while they run and
+  killed when it ends, times out or is cancelled.```
+  [scope command &named timeout stdin env journal]
+  (def out (streams/buffer-output max-output))
+  (def err (streams/buffer-output max-output))
+  (def sh (interp/new-shell (scope :cwd) (merge (scope :env) (or env {}))
+                            :journal journal :log |(types/scope-log scope :warn $0 $1)))
+  (types/scope-log scope :debug "builtin shell run" {:command command})
+  (var timed-out false)
+  (def status
+    (defer (interp/stop sh)
+      (try
+        (ev/with-deadline (or timeout default-timeout)
+          (interp/run-script sh command {0 (if stdin (streams/input-of-string stdin) (streams/no-input)) 1 out 2 err}))
+        ([e f]
+          (unless (= e "deadline expired") (propagate e f))
+          (set timed-out true)
+          -1))))
+  {:exit status :stdout (string (out :buf)) :stderr (string (err :buf))
+   :timed-out timed-out :truncated (+ (out :dropped) (err :dropped))})
