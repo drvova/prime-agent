@@ -6,6 +6,8 @@
 (import ../src/mcp_client :as mcp)
 (import ../src/std/http :as http)
 (import ../src/std/json :as json)
+(import ../src/runtime/runtime :as runtime)
+(import ../src/runtime/rpc :as rpc)
 
 (def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-mcp-" (os/time) (math/floor (* 1e6 (os/clock)))))
 (os/mkdir tmp)
@@ -410,5 +412,24 @@
   (is (string/find "Instructions from `fixture`:\nFixture notes" later-system) later-system)
   (is (string/find "[mcp] fixture is no longer configured" (later 2)) (later 2))
   (is (string/find "fixture/echo: MCP server 'fixture' is no longer configured" (later 3)) (later 3)))
+
+(deftest a-client-sets-its-servers-over-the-runtime
+  (def dir (fresh-dir))
+  (def rt (runtime/make-runtime dir))
+  (def conn (rpc/make-conn (fn [_] nil)))
+  (defn call [m p] (table/to-struct (rpc/dispatch rt conn {:id 1 :method m :params p})))
+  (def id ((call "session.create" {:cwd tmp :model "faux" :env {"PATH" (os/getenv "PATH")}}) :result))
+  (def servers [{:name "fixture" :command janet :args [fixture (string dir "/log") "where"] :env {"FIXTURE_VAR" "literal"}}])
+  (is= {:id 1 :error "ACP MCP owner id is required"}
+       (call "session.set_mcp_servers" {:id (id :id) :servers servers}))
+  (is= {:id 1 :result {:changed true :servers @["fixture"]}}
+       (call "session.set_mcp_servers" {:id (id :id) :owner "acp:1" :servers servers}))
+  (is= {:id 1 :error "ACP MCP configuration is owned by another client"}
+       (call "session.set_mcp_servers" {:id (id :id) :owner "acp:2" :servers servers}))
+  # The client's literal env reaches its server, which the kernel reaches by name.
+  (def s (get-in rt [:sessions (id :id) :session]))
+  (is= (string tmp "|literal") (value (op (s :mcp) "call_tool" {:server "fixture" :tool "where"})))
+  (is= {:owner "acp:1" :servers servers} (get-in rt [:sessions (id :id) :opts :client-mcp]))
+  (call "session.stop" {:id (id :id)}))
 
 (report)
