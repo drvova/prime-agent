@@ -116,6 +116,12 @@
   (is= {:written @[] :unchanged @[] :failed @[[file (string out1 "/" fixture-id ".jsonl exists with other content")]]}
        (files/export-jsonl st out1 :session fixture-id))
   (throws (files/export-jsonl st out1 :session "nope") "no saved session has the id nope")
+  # A relative `out` gets its directories made as an absolute one does.
+  (def here-before (os/cwd))
+  (os/cd tmp)
+  (def relative (defer (os/cd here-before) (files/export-jsonl st "rel/out" :session "db-")))
+  (is= {:written @["rel/out/db-session.jsonl"] :unchanged @[] :failed @[]} relative)
+  (is= db-transcript (string (slurp (string tmp "/rel/out/db-session.jsonl"))))
   (session/create st :cwd "/tmp" :id "db-other")
   (throws (files/export-jsonl st out1 :session "db") "db is the start of several session ids: db-other, db-session")
   (log/close st))
@@ -132,6 +138,30 @@
   (is= {:id "f2" :selected-text "What does deploy.rs export?"} at-user)
   (is= 1 (length (session/transcript-rows st "f2")))
   (throws (session/fork-transcript st fixture-id "f3" :entry-id "00000002") "Invalid entry ID for forking")
+  (log/close st))
+
+(deftest a-navigation-moves-the-leaf-and-new-rows-branch-from-it
+  (def dir (string tmp "/navigate"))
+  (os/mkdir dir)
+  (def st (log/open (string dir "/agent.wal")))
+  (files/import-transcript st (string dir "/sessions/n.jsonl") fixture)
+  (def s (session/open st fixture-id {:dir dir :model "faux" :script @[{:text "Again."}]}))
+  # Onto the tool result: it becomes the leaf, and the conversation ends there.
+  (is= {:leaf "00000003"} (session/navigate st s "00000003"))
+  (is= ["What does deploy.rs export?" "Reading it." "pub fn deploy() {}"]
+       (tuple/slice (map |($ :text) (s :messages))))
+  # Onto the first user message: re-entered, its text handed back, the leaf at the root.
+  (is= {:leaf :null :text "What does deploy.rs export?"} (session/navigate st s "00000001"))
+  (is= @[] (s :messages))
+  (throws (session/navigate st s "nope") "Entry nope not found")
+  # The next turn's rows start a new branch from the root.
+  (session/turn st s "a new question")
+  (session/close s)
+  (def rows (session/transcript-rows st fixture-id))
+  (def asked (find |(= (get-in $ [:message :content]) "a new question") rows))
+  (is= :null (asked :parentId))
+  (is= ["a new question" "Again."]
+       (tuple/slice (map |($ :text) (session/load-messages st fixture-id))))
   (log/close st))
 
 (deftest the-daemon-imports-at-boot-off-its-serving-path

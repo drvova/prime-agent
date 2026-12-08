@@ -155,10 +155,11 @@
             :unchanged
             (errorf "%s exists with other content" target))
           (do
-            (var dir "")
-            (each part (slice (string/split "/" target) 1 -2)
-              (set dir (string dir "/" part))
-              (unless (os/stat dir) (os/mkdir dir)))
+            # Each directory on the way, for a relative `out` as for an absolute one.
+            (def parts (slice (string/split "/" target) 0 -2))
+            (for i 1 (inc (length parts))
+              (def dir (string/join (slice parts 0 i) "/"))
+              (unless (or (empty? dir) (os/stat dir)) (os/mkdir dir)))
             (spit target bytes)
             :written))))
     (if ok
