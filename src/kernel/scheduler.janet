@@ -62,8 +62,12 @@
     (string (string/slice s 0 limit) "\n... [" (- (length s) limit) " more bytes]")
     (string s)))
 
+(def- address-peg (peg/compile ~(% (any (+ (/ (* " 0x" (some (range "09" "AF" "af")) ">") ">") (<- 1))))))
+
 (defn- render-value [v]
-  (truncate (string/format "%q" v) (sandbox/limits :value-bytes)))
+  # A value prints the same in every run: functions, fibers and other
+  # reference values print without their memory address.
+  (truncate (first (peg/match address-peg (string/format "%q" v))) (sandbox/limits :value-bytes)))
 
 (defn- render-error [err]
   (if (bytes? err) (string err) (string/format "%q" err)))

@@ -29,7 +29,7 @@
 
 (def open-functions
   "Core functions a cell may call. A decision per name: pure computation only."
-  '[+ - * / % mod div < > <= >= = not= compare compare< compare> compare=
+  '[+ - * / % mod div < > <= >= = not not= truthy? compare compare< compare> compare=
     compare<= compare>= cmp inc dec min max min-of max-of
     band bor bxor bnot blshift brshift brushift
     zero? pos? neg? odd? even? nan? one? number? int? nat? string? buffer?
@@ -190,7 +190,8 @@
   (def p (parser/new))
   (def forms @[])
   (parser/consume p text)
-  (parser/eof p)
+  # A stray closing delimiter leaves the parser in error: report that error.
+  (unless (= (parser/status p) :error) (parser/eof p))
   (while (parser/has-more p) (array/push forms (parser/produce p)))
   (when-let [err (parser/error p)]
     (def [line col] (parser/where p))

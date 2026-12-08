@@ -247,3 +247,7 @@ build/tty.so: csrc/tty.c
 
 janet-test: janet-native
 	$(JANET) test/run.janet
+
+# Re-record the Janet kernel's golden corpus (review the diff of test/golden/expected.jsonl).
+janet-golden:
+	BLESS=1 janet test/test-golden.janet

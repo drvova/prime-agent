@@ -44,7 +44,7 @@
   [name & body]
   (with-syms [f]
     ~(let [,f (fiber/new (fn [] ,;body) :e)]
-       (,record ,(string name) ,f (resume ,f)))))
+       (,record ,(if (symbol? name) (string name) name) ,f (resume ,f)))))
 
 (defn report
   "Print the summary and exit non-zero on any failure."
