@@ -79,6 +79,26 @@
     (+= i 3))
   (string out))
 
+(defn base64url-decode
+  ```The bytes of base64url text (padding and the standard alphabet's + and /
+  accepted too); nil for text that is not base64.```
+  [text]
+  (def alphabet "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_")
+  (def out @"")
+  (var acc 0)
+  (var bits 0)
+  (var ok true)
+  (each c (string/trimr text "=")
+    (def v (or (index-of c alphabet) (case c 43 62 47 63)))
+    (if (nil? v)
+      (set ok false)
+      (do (set acc (bor (blshift (band acc 0xffff) 6) v))
+          (+= bits 6)
+          (when (>= bits 8)
+            (-= bits 8)
+            (buffer/push-byte out (band (brushift acc bits) 0xff))))))
+  (when ok (string out)))
+
 (defn pkce
   ```A fresh PKCE pair {:verifier :challenge}: a random 43-character
   verifier (32 bytes, base64url) and its S256 challenge.```
