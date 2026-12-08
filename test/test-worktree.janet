@@ -4,6 +4,7 @@
 (import ../src/std/json :as json)
 (import ../src/shell :as shell)
 (import ../src/types :as types)
+(import ../src/checkpoints :as checkpoints)
 
 (def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-wt-" (os/time) (math/floor (* 1e6 (os/clock)))))
 (os/mkdir tmp)
@@ -38,6 +39,7 @@
                       {:code `(worktree-merge ((agent-wait c) :worktree))`}
                       {:text "ok"}]
                     [{:code `(fs-write "w.txt" "from the worker") (fs-edit "base.txt" "base" "changed")`}
+                     {:code `(fs-write "../../../../escaped.txt" "x")`}
                      {:code `(bash "echo no")`}
                      {:code `(end-turn :message "wrote")`}]))
   (defer (session/close s)
@@ -47,6 +49,7 @@
     (is (string/find "w.txt" t2) t2)
     (is= "from the worker" (string (slurp (string cwd "/w.txt"))))
     (is= "changed\n" (string (slurp (string cwd "/base.txt"))))
+    (is (not (os/stat (string cwd "/escaped.txt"))) "the worktree worker wrote outside its worktree")
     (is= "" (string/trim (sh cwd "git worktree list | grep prime-agent-worktrees || true")))))
 
 (deftest checkpoints-record-each-turn-and-restore
@@ -61,9 +64,13 @@
   (defer (session/close s)
     (session/turn st s "change things")
     (session/turn st s "undo")
-    (def [_ n restored] (tool-texts s))
+    (def [_ n refused] (tool-texts s))
     (is= "2" n)
-    (is (string/find `:removed ("new.txt")` restored) restored)
+    # The model cannot restore; the user does (the TUI's /restore).
+    (is (string/find "only the user does it; ask them to run /restore" refused) refused)
+    (is= "v2" (string (slurp (string cwd "/keep.txt"))))
+    (def r (checkpoints/restore dir (s :scope) ((last (checkpoints/list-checkpoints dir (s :scope))) :id)))
+    (is= ["new.txt"] (tuple/slice (r :removed)))
     (is= "v1" (string (slurp (string cwd "/keep.txt"))))
     (is (not (os/stat (string cwd "/new.txt"))))))
 

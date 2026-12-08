@@ -214,7 +214,10 @@
                (unless ev (break))
                (def d (ev :data))
                (when (= (d :type) "turn_end") (set running false))
-               (paint (string "\r" esc "2K" (string/replace-all "\n" "\r\n" (render-event d))))
+               # While a turn streams, output continues where it is; at the
+               # prompt, the prompt line is cleared first and drawn again after.
+               (def text (string/replace-all "\n" "\r\n" (render-event d)))
+               (paint (if (and (not running) (not= (d :type) "turn_end")) (string "\r" esc "2K" text) text))
                (unless running (paint (render-input ed))))))
          nil (ev/chan 1))
   (def conn (ev/take client-ch))

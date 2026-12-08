@@ -134,3 +134,17 @@ commands (`/help` lists them) call them.
 Not ported: the old supervisor's wire, the legacy greeter and update
 transactions (there is no earlier Janet release to stay compatible with),
 the Python-era replay paths, and Windows job objects.
+
+## Closing the known limits
+
+- A worktree worker's writes are confined to its worktree: its policy
+  carries the worktree as `:root`, and a `:write` call whose path (resolved
+  against the worktree, symlinks followed) lands outside it is refused with
+  "refused for a worktree worker: <call>".
+- Restoring a checkpoint is the user's decision: the kernel's `checkpoint`
+  only lists, and `(checkpoint :restore id)` answers with the `/restore`
+  command for the user to run (`session.restore` over RPC, `/restore` in the
+  TUI).
+- `test/test-tui-tmux.janet` drives the TUI in a real terminal under tmux,
+  waiting on what the screen shows; it found and fixed raw mode never being
+  enabled and streamed text being erased by the next event.

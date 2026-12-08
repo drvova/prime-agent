@@ -23,7 +23,7 @@
 
 (defn- discard-log [& _] nil)
 
-(defn- normalize
+(defn normalize
   "Collapse `.`, `..` and repeated slashes in an absolute path."
   [path]
   (def parts @[])

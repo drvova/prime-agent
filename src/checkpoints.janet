@@ -74,16 +74,14 @@
   [agent-dir scope op payload]
   (case op
     "checkpoint.list" (list-checkpoints agent-dir scope)
-    "checkpoint.restore" (restore agent-dir scope (payload :id))
     :unhandled))
 
 (def-tool checkpoint
-  ```The workspace checkpoints (one is recorded as each prompt starts):
-  (checkpoint) lists them, newest first; (checkpoint :restore id) puts the
-  workspace back as it was then (ask the user first) and returns the id that
-  undoes it.```
-  {:effect :write}
+  ```The workspace checkpoints, newest first (one is recorded as each prompt
+  starts). Restoring one is the user's decision: (checkpoint :restore id)
+  never restores, it answers with the command the user runs to do it.```
+  {:effect :read}
   [&named restore [:maybe :string]]
   (if restore
-    ((ctx :host-call) "checkpoint.restore" {:id restore})
+    (errorf "checkpoint: restoring changes the user's files, so only the user does it; ask them to run /restore %s" restore)
     ((ctx :host-call) "checkpoint.list" {})))

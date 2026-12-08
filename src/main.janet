@@ -103,8 +103,7 @@
       (when c ((c :call) "daemon.shutdown" {}) ((c :close)))
       0)
     "tui"
-    (let [native (worker/native-dir)
-          tty-env (try (native (string native "/tty.so")) ([_] nil))]
+    (let [tty-env (try (native (string (worker/native-dir) "/tty.so")) ([_] nil))]
       (tui/run (fn [] (ensure-daemon dir env))
                {:cwd session-cwd :model (opts :model) :session (opts :session) :env env
                 :script (load-script opts)}

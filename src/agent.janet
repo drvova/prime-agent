@@ -232,7 +232,7 @@
         "agent.receive-parent" (let [out (array/slice (child :to-child))] (array/clear (child :to-child)) out)
         (outer call payload))))
   (def s (open-session {:scope scope :model (p :model) :depth depth :role :child
-                        :policy (merge (p :policy) {:reach reach})
+                        :policy (merge (p :policy) {:reach reach} (if wt {:root (wt :path)} {}))
                         :tool-modules (p :tool-modules) :host-handler handler
                         :max-steps (p :max-turns)
                         :script (when (= (p :model) "faux") (child-script parent))}))
