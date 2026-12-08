@@ -58,6 +58,7 @@ use serde_json::{json, Value};
 
 use super::engine::{Arity, KernelEngine, Reply};
 use super::native::CellSignal;
+use super::sources::{self, Source};
 use crate::kernel::call_refusals::CallRefusal;
 
 mod catalog;
@@ -79,7 +80,7 @@ pub(super) use registry::Registry;
 
 /// The Scheme side of the client, defined in every session engine after its
 /// `%mcp-call` primitive is registered and the host API is loaded.
-pub(super) const API: &str = include_str!("mcp/api.scm");
+pub(super) const API: &Source = sources::named("mcp/api");
 
 /// The MCP revision this client asks for; a server may answer with an older
 /// one, which is then used.
@@ -295,7 +296,7 @@ pub(super) fn register(
     // line breaks of a server's stderr tail; this raises it as it is.
     super::native::define_raise(engine, "%mcp-raise");
     engine
-        .load(API)
+        .load(API.text)
         .map_err(|error| anyhow!("the Scheme MCP API failed to load: {error}"))?;
     namespaces.apply(engine);
     Ok(())

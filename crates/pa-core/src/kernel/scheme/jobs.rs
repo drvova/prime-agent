@@ -22,13 +22,14 @@
 //! handle's kind is told.
 
 use super::engine::KernelEngine;
+use super::sources::{self, Source};
 use anyhow::anyhow;
 
 #[cfg(test)]
 mod tests;
 
 /// The verbs, loaded after every source whose operations they route to.
-pub(super) const API: &str = include_str!("jobs/api.scm");
+pub(super) const API: &Source = sources::named("jobs/api");
 
 /// Define the job verbs in a session's `engine`, whose cell, bash and host
 /// APIs are already loaded.
@@ -38,6 +39,6 @@ pub(super) const API: &str = include_str!("jobs/api.scm");
 /// The Scheme definitions failed to load.
 pub(super) fn load(engine: &mut dyn KernelEngine) -> anyhow::Result<()> {
     engine
-        .load(API)
+        .load(API.text)
         .map_err(|error| anyhow!("the Scheme job verbs failed to load: {error}"))
 }

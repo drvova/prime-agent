@@ -19,20 +19,21 @@ use std::sync::Arc;
 use anyhow::anyhow;
 
 use super::engine::{Arity, KernelEngine, Reply};
+use super::sources::{self, Source};
 
 /// The API's Scheme sources in load order: a later file calls the earlier
 /// ones, whose names the cell protocol checks when a file is loaded.
-pub(super) const SOURCES: [(&str, &str); 10] = [
-    ("bridge", include_str!("host_api/bridge.scm")),
-    ("hypothesis", include_str!("host_api/hypothesis.scm")),
-    ("rlm", include_str!("host_api/rlm.scm")),
-    ("agents", include_str!("host_api/agents.scm")),
-    ("session", include_str!("host_api/session.scm")),
-    ("interaction", include_str!("host_api/interaction.scm")),
-    ("web", include_str!("host_api/web.scm")),
-    ("worktree", include_str!("host_api/worktree.scm")),
-    ("harness", include_str!("host_api/harness.scm")),
-    ("events", include_str!("host_api/events.scm")),
+pub(super) const SOURCES: [(&str, &Source); 10] = [
+    ("bridge", sources::named("host_api/bridge")),
+    ("hypothesis", sources::named("host_api/hypothesis")),
+    ("rlm", sources::named("host_api/rlm")),
+    ("agents", sources::named("host_api/agents")),
+    ("session", sources::named("host_api/session")),
+    ("interaction", sources::named("host_api/interaction")),
+    ("web", sources::named("host_api/web")),
+    ("worktree", sources::named("host_api/worktree")),
+    ("harness", sources::named("host_api/harness")),
+    ("events", sources::named("host_api/events")),
 ];
 
 /// Define the host API in a session's `engine`, whose `%host-request` bridge
@@ -60,7 +61,7 @@ pub(super) fn load(engine: &mut dyn KernelEngine) -> anyhow::Result<()> {
     );
     for (name, source) in SOURCES {
         engine
-            .load(source)
+            .load(source.text)
             .map_err(|error| anyhow!("the Scheme host API ({name}) failed to load: {error}"))?;
     }
     Ok(())
@@ -997,7 +998,7 @@ mod tests {
         let builtins = crate::kernel::scheme::chez::open_globals();
         let taken: Vec<&str> = SOURCES
             .iter()
-            .flat_map(|(_, source)| source.lines())
+            .flat_map(|(_, source)| source.text.lines())
             .filter_map(|line| line.strip_prefix("(define "))
             .filter_map(|rest| rest.trim_start_matches('(').split([' ', ')']).next())
             .filter(|name| builtins.contains(name))

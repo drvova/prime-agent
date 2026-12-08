@@ -42,9 +42,10 @@ use crate::kernel::scheme::engine::{
     Arguments, Arity, Interrupter, KernelEngine, OutputSink, PrimitiveCall, Reply, Shape, Step,
     Stream,
 };
+use crate::kernel::scheme::sources;
 
 /// The kernel's own Scheme, evaluated after the prelude.
-const KERNEL: &str = include_str!("kernel.ss");
+const KERNEL: &str = sources::named("chez/kernel").text;
 
 /// The key of the object an argument JSON cannot carry crosses as.
 const REFUSED: &str = "\u{0}refused";
@@ -880,9 +881,9 @@ pub(super) fn build_spare() -> anyhow::Result<ChezEngine> {
                 Step::Text(name) => engine.text(name, None),
                 Step::Source(source) => {
                     let defines = engine
-                        .load_in(source, Place::Kernel)
+                        .load_in(source.text, Place::Kernel)
                         .map_err(|error| anyhow!("a kernel source failed to load: {error}"))?;
-                    prebuilt.sources.insert(source, defines);
+                    prebuilt.sources.insert(source.text, defines);
                 }
             }
         }
@@ -1131,7 +1132,7 @@ mod tests {
             Step::Primitive(name) => ("primitive", name.to_string()),
             Step::Own(name) => ("own", name.to_string()),
             Step::Text(name) => ("text", name.to_string()),
-            Step::Source(source) => ("source", source.to_string()),
+            Step::Source(source) => ("source", source.text.to_string()),
         }));
         assert_eq!((compiled, steps), (sources, listed));
         BUILT.give_back(build_spare().unwrap());

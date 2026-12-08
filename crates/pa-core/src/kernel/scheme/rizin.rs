@@ -35,6 +35,7 @@ use anyhow::anyhow;
 
 use super::engine::{Arity, KernelEngine, Reply, Shape};
 use super::native::CellSignal;
+use super::sources::{self, Source};
 
 mod program;
 mod registry;
@@ -46,7 +47,7 @@ pub(crate) use registry::Registry;
 
 /// The Scheme side, defined in every session engine after its `%rz-call`
 /// primitive and the native tools are registered.
-pub(super) const API: &str = include_str!("rizin/api.scm");
+pub(super) const API: &Source = sources::named("rizin/api");
 
 /// The oldest rizin the pipe protocol was run against: it has the `echo`
 /// and `verj` commands every session starts with.
@@ -111,7 +112,7 @@ pub(super) fn register(
         }),
     );
     engine
-        .load(API)
+        .load(API.text)
         .map_err(|error| anyhow!("the Scheme rizin API failed to load: {error}"))?;
     Ok(())
 }

@@ -48,15 +48,16 @@ use serde_json::{json, Value};
 
 use super::cell::{self, CellRecord};
 use super::engine::{self, Arity, Reply};
+use super::sources::{self, Source};
 use super::SessionEnvironment;
 use crate::kernel::shared::ConcurrencyFact;
 
 /// The Scheme side: the host bridge, the scheduler, `par-map` and `par`.
-pub(super) const SCHEME: &str = include_str!("scheduler/fan_out.scm");
+pub(super) const SCHEME: &Source = sources::named("scheduler/fan_out");
 
 /// The kernel's read-only host functions, registered once their sources
 /// are loaded: a `map` of one of them overlaps its calls.
-pub(super) const READ_ONLY: &str = include_str!("scheduler/read_only.scm");
+pub(super) const READ_ONLY: &Source = sources::named("scheduler/read_only");
 
 /// The primitive that reports each fan-out a cell ran (adoption counts).
 pub(super) const NOTE: &str = "%fan-out-note";

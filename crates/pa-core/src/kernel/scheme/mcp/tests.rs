@@ -1414,6 +1414,7 @@ async fn a_server_without_a_credential_bound_to_its_endpoint_is_not_contacted() 
 fn no_mcp_name_replaces_a_builtin() {
     let builtins = crate::kernel::scheme::chez::open_globals();
     let taken: Vec<&str> = super::API
+        .text
         .lines()
         .filter_map(|line| line.strip_prefix("(define "))
         .filter_map(|rest| rest.trim_start_matches('(').split([' ', ')']).next())
