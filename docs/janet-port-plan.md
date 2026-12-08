@@ -146,6 +146,9 @@ that closes it. Sizes are the Rust non-test lines it covers.
   - The live per-provider tests behind an env flag; the Rust detector's
     linear-work test (the Janet guard is linear by construction but
     unmeasured).
+  - `test/test-phase8.janet` leaves a task running after its last test (a
+    leak already in the base); `test/harness.janet`'s `report` now exits
+    explicitly, so the file ends, but the leaked task is still to be found.
 
 ### W3 — Session engine (session_engine 62k, pa-agent 6k)
 - Sources: `pa-core/src/session_engine/*`: auto-retry and error
