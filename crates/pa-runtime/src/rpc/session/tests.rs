@@ -331,3 +331,48 @@ async fn an_in_memory_fork_cancels_a_refinement_planned_on_the_abandoned_branch(
     )));
     pa_ai::registry::unregister_api_providers(HELD_PLANNER_API);
 }
+
+/// The RPC session's lifetime, under which its Gemini explicit cache entry lives: a replacement
+/// ends the replaced session's and begins the replacement's, and the disposal ends the live one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replacement_and_the_disposal_end_the_session_lifetime() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cwd = dir.path().join("project");
+    let agent_dir = dir.path().join("agent");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let provider = Arc::new(pa_agent::scripted::ScriptedProvider::new(model()));
+    let first = engine_handle(&cwd, &agent_dir, SessionManager::in_memory(&cwd), &provider).await;
+    let factory: RpcEngineFactory = Arc::new({
+        let (cwd, agent_dir) = (cwd.clone(), agent_dir.clone());
+        move |_request| {
+            let (cwd, agent_dir, provider) =
+                (cwd.clone(), agent_dir.clone(), Arc::clone(&provider));
+            Box::pin(async move {
+                Ok(
+                    engine_handle(&cwd, &agent_dir, SessionManager::in_memory(&cwd), &provider)
+                        .await,
+                )
+            })
+        }
+    });
+    let session = RpcSession::adopt(first, Some(factory), LineWriter::spawn()).await;
+    let replaced = Arc::clone(&*session.lifetime());
+    session
+        .replace_locked(RpcEngineRequest::New {
+            parent_session: None,
+            cwd: None,
+        })
+        .await
+        .expect("the replacement builds");
+    let replacement = Arc::clone(&*session.lifetime());
+    let before_disposal = (
+        replaced.has_ended(),
+        replacement.has_ended(),
+        Arc::ptr_eq(&replaced, &replacement),
+    );
+    session.dispose().await;
+    assert_eq!(
+        (before_disposal, replacement.has_ended()),
+        ((true, false, false), true)
+    );
+}

@@ -347,7 +347,9 @@ static layers from the cache instead of writing them again.
   (`cachedContents`) for the session, so each request sends only the conversation and
   the cached part bills at the reduced cached rate. The entry lives as long as
   `cacheRetention` asks (five minutes for `short`, one hour for `long`), is extended
-  while the session keeps using it, and is deleted when the session ends. It is made
+  while the session keeps using it, and is deleted when the session ends (a print run
+  and the RPC mode included: their exit waits up to 10 s for the delete once the
+  output is written; an interrupted run leaves the entry to its lifetime). It is made
   only for a prefix of at least 2,048 tokens (2.5) or 4,096 (3), on Google's own
   endpoint (not a custom `baseUrl` or Vertex); if Google refuses it, the request goes
   out uncached and the turn carries on.

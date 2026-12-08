@@ -2174,20 +2174,7 @@ impl SessionTelemetry {
             self.client
                 .track("agent connect transport", connect_properties);
         }
-        // A process whose Gemini requests never made, used or fell back from an explicit cache
-        // entry sends no cache event (counts only: never a cache name or model).
-        let gemini_cache = pa_ai::gemini_cache::take_stats();
-        if gemini_cache != pa_ai::gemini_cache::GeminiCacheStats::default() {
-            let mut cache_properties = self.session_properties();
-            for (key, value) in [
-                ("gemini_cache_created_count", gemini_cache.created_count),
-                ("gemini_cache_hit_count", gemini_cache.hit_count),
-                ("gemini_cache_fallback_count", gemini_cache.fallback_count),
-            ] {
-                cache_properties.set(key, Value::from(value));
-            }
-            self.client.track("agent gemini cache", cache_properties);
-        }
+        self.track_gemini_cache_counts();
         // A session whose provider never armed a declared quota fallback sends no fallback
         // event (counts only: never a provider, model, or credential).
         let auth = crate::auth::resolver::AuthMetrics::current().since(
@@ -2287,6 +2274,25 @@ impl SessionTelemetry {
         // order; a capability the session never used sends none.
         self.track_capability_events(pa_telemetry::CAPABILITY_EVENTS_AFTER_SESSION_END);
         self.client.flush().await
+    }
+
+    /// `agent gemini cache`: the process's Gemini explicit cache counts since the last take,
+    /// sent at a session's end (a print run's and an RPC session's end too). A process whose
+    /// Gemini requests never made, used or fell back from an entry sends none (counts only: never
+    /// a cache name or model). Queued for the client's worker, never awaited.
+    pub fn track_gemini_cache_counts(&self) {
+        let gemini_cache = pa_ai::gemini_cache::take_stats();
+        if gemini_cache != pa_ai::gemini_cache::GeminiCacheStats::default() {
+            let mut cache_properties = self.session_properties();
+            for (key, value) in [
+                ("gemini_cache_created_count", gemini_cache.created_count),
+                ("gemini_cache_hit_count", gemini_cache.hit_count),
+                ("gemini_cache_fallback_count", gemini_cache.fallback_count),
+            ] {
+                cache_properties.set(key, Value::from(value));
+            }
+            self.client.track("agent gemini cache", cache_properties);
+        }
     }
 
     /// Emit each of `rules` whose capability counted: every property in rule order.

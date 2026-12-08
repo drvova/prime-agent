@@ -14,6 +14,7 @@ use pa_core::session_engine::provider_adapter::ProviderTarget;
 use pa_core::session_engine::session_events::agent_event_json;
 use pa_core::session_engine::TurnEndWake;
 use pa_types::ai::Model;
+use pa_types::session_scope::SessionScope;
 
 use super::LineWriter;
 
@@ -81,6 +82,38 @@ pub struct RpcSession {
     /// Fired when a signal exit (SIGTERM/SIGHUP) begins: an in-flight
     /// replacement aborts, so the exit never queues behind a settle.
     signal_shutdown: std::sync::Arc<tokio_util::sync::CancellationToken>,
+    /// The live session's lifetime: the RPC mode hosts no session scope, so
+    /// the session's provider-side state that must end with it (a Gemini
+    /// explicit cache entry) lives here, ended when the session is replaced
+    /// or disposed.
+    lifetime: std::sync::Mutex<Arc<SessionScope>>,
+}
+
+/// Begin `engine`'s session lifetime, under which its requests' Gemini explicit cache lives.
+fn begin_lifetime(engine: &SessionEngine) -> Arc<SessionScope> {
+    let lifetime = SessionScope::new(
+        engine
+            .session
+            .agent()
+            .session_id()
+            .unwrap_or("rpc")
+            .to_string(),
+        // Never entered: the scope carries the lifetime, not a working directory.
+        std::path::PathBuf::new(),
+        std::collections::BTreeMap::new(),
+        std::collections::BTreeSet::new(),
+    );
+    pa_ai::gemini_cache::set_unhosted_lifetime(Arc::clone(&lifetime));
+    lifetime
+}
+
+/// End `engine`'s session lifetime, its Gemini cache entry deleted from a thread of its own,
+/// and queue its cache counts for telemetry; neither is awaited.
+fn end_lifetime(engine: &SessionEngine, lifetime: &SessionScope) {
+    if let Some(telemetry) = engine.telemetry.as_ref() {
+        telemetry.track_gemini_cache_counts();
+    }
+    lifetime.end();
 }
 
 impl RpcSession {
@@ -90,7 +123,9 @@ impl RpcSession {
         factory: Option<RpcEngineFactory>,
         writer: LineWriter,
     ) -> Self {
+        let lifetime = std::sync::Mutex::new(begin_lifetime(&handle.engine));
         let session = Self {
+            lifetime,
             handle: Arc::new(tokio::sync::RwLock::new(handle)),
             writer,
             factory,
@@ -379,6 +414,12 @@ impl RpcSession {
         // permit, because it may not be parked yet). Its kick against the
         // retired engine is dropped by the pump's liveness checks.
         let retired_bash_wake = Arc::clone(&handle.bash_wake);
+        // The replaced session's lifetime ends with it; the replacement's begins.
+        {
+            let mut lifetime = self.lifetime();
+            end_lifetime(&handle.engine, &lifetime);
+            *lifetime = begin_lifetime(&replacement.engine);
+        }
         *handle = replacement;
         retired_bash_wake.notify_one();
         *self.subscription.lock().await = Some(subscription);
@@ -411,6 +452,14 @@ impl RpcSession {
             subscription.unsubscribe().await;
         }
         engine.dispose_kernel().await;
+        end_lifetime(&engine, &self.lifetime());
+    }
+
+    /// The live session's lifetime.
+    fn lifetime(&self) -> std::sync::MutexGuard<'_, Arc<SessionScope>> {
+        self.lifetime
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
 
