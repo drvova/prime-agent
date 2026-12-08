@@ -1,6 +1,9 @@
 (use ./harness)
 (import ../src/log :as log)
 (import ../src/session :as session)
+(import ../src/lease :as lease)
+(import ../src/std/sha256 :as sha256)
+(import ../src/std/json :as json)
 (import ../src/sources :as sources)
 (import ../src/kernel/worker :as w)
 (import ../src/std/http :as http)
@@ -67,12 +70,36 @@
   (is= [49 true @["x"]] [(log/get-key st2 "k") (log/get-key st2 "k2") (log/read-stream st2 "s")]))
 
 (deftest leases-exclude-and-stale-ones-are-taken-over
-  (def l (session/acquire-lease tmp "s1"))
-  (throws (session/acquire-lease tmp "s1") "is held by process")
-  (session/release-lease l)
-  # A lease whose holder is gone (pid 0x7ffffff0 does not exist).
-  (spit (string tmp "/leases/s2.lock") "2147483632")
-  (session/release-lease (session/acquire-lease tmp "s2")))
+  (def path (string tmp "/sessions/s1.jsonl"))
+  (def l (lease/acquire tmp path "s1"))
+  (is= (lease/lease-directory tmp path) (l :dir))
+  (is (string/has-suffix? (string (sha256/digest (lease/canonical-session-path path)) ".lock") (l :dir)))
+  (throws (lease/acquire tmp path "s1") (string "Session is already active in s1: " (l :session-path)))
+  (lease/release l)
+  (lease/release (lease/acquire tmp path))
+  # An owner whose process is gone (pid 0x7ffffff0 does not exist), and one
+  # whose pid now names another process (its start identity differs).
+  (each owner [{:version 1 :token "t" :pid 2147483632 :sessionPath path}
+               {:version 1 :token "t" :pid (lease/own-pid) :processStartId "proc:1" :sessionPath path}]
+    (def dir (lease/lease-directory tmp path))
+    (os/mkdir dir)
+    (spit (string dir "/owner.json") (json/encode owner))
+    (is= nil (lease/live-owner tmp path))
+    (lease/release (lease/acquire tmp path "s1")))
+  # A live owner without a session id is named by its pid.
+  (def dir (lease/lease-directory tmp path))
+  (os/mkdir dir)
+  (spit (string dir "/owner.json") (json/encode {:version 1 :token "t" :pid (lease/own-pid) :sessionPath path}))
+  (throws (lease/acquire tmp path) (string "another process (pid " (lease/own-pid) ")"))
+  (is= 0 (lease/reclaim-dead-owner-leases tmp))
+  (spit (string dir "/owner.json") (json/encode {:version 1 :token "t" :pid 2147483632 :sessionPath path}))
+  (is= 1 (lease/reclaim-dead-owner-leases tmp))
+  (is= nil (os/stat dir)))
+
+(deftest sha256-matches-the-standard
+  (is= ["e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"]
+       [(sha256/digest "") (sha256/digest "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq")]))
 
 (deftest sessions-persist-and-revive-with-a-fresh-kernel
   (def p (string tmp "/agent.wal"))

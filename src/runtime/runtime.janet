@@ -187,12 +187,8 @@
 (defn fork
   "A new session holding a copy of `id`'s conversation; returns the new id."
   [rt id &opt new-id]
-  (def rec (or (session/record (rt :store) id) (errorf "no saved session %s" id)))
   (def new-id (or new-id (string "session_" (string/join (map |(string/format "%02x" $) (os/cryptorand 8))))))
-  (session/create (rt :store) :cwd (rec :cwd) :model (rec :model) :id new-id)
-  (each m (session/load-messages (rt :store) id)
-    (log/append (rt :store) (string "transcript/" new-id) (merge m {:role (string (m :role))})))
-  new-id)
+  ((session/fork-transcript (rt :store) id new-id) :id))
 
 (defn children
   "The roster of a session's sub-agents."

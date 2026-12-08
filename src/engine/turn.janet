@@ -164,7 +164,8 @@
       (update (s :usage) :input + (get-in turn [:usage :input] 0))
       (update (s :usage) :output + (get-in turn [:usage :output] 0))
       (def budget-note (goals/charge (s :goal) (get turn :usage {}) (models/cost (target :model) (get turn :usage {}))))
-      (def msg (turn :message))
+      # The saved transcript keeps each model message's usage and model.
+      (def msg (struct ;(kvs (turn :message)) :usage (turn :usage) :model (s :model-id)))
       (array/push (s :messages) msg)
       ((s :on-event) (merge {:type :context-usage} (boundary/context-usage s window)))
       (if (empty? (msg :calls))
