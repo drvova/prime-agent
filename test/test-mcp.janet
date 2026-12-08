@@ -32,6 +32,14 @@
   [m operation &opt payload]
   (mcp/handle m "mcp" {:operation operation :payload (or payload {})}))
 
+(defn wait-for
+  "Wait until (ready) holds, checking as the event loop turns; an error after `secs`."
+  [secs ready]
+  (def deadline (+ (os/clock :monotonic) secs))
+  (while (not (ready))
+    (when (> (os/clock :monotonic) deadline) (error "the condition never held"))
+    (ev/sleep 0.01)))
+
 (defn value [r] (if (r :error) (errorf "unexpected error: %s" (r :error)) (r :value)))
 
 # ------------------------------------------------------------------
@@ -140,6 +148,26 @@
   (def pid (scan-number (first (log-lines log))))
   (is (not (os/stat (string "/proc/" pid "/status"))) "the mute server was killed"))
 
+(defn running?
+  "Whether process `pid` runs (a zombie waiting to be reaped has ended)."
+  [pid]
+  (def status (try (slurp (string "/proc/" pid "/status")) ([_] nil)))
+  (and status (not (string/find "State:\tZ" status))))
+
+(deftest closing-a-stdio-server-ends-its-process-group
+  # The server starts a program of its own before it serves; closing the
+  # session's connection ends that program with it.
+  (def dir (fresh-dir))
+  (def child (string dir "/child"))
+  (def m (mcp/manager (scope) {:fixture {:command "/bin/sh"
+                                         :args ["-c" (string "/bin/sleep 600 & echo $! > " child "; exec \"$0\" \"$1\" \"$2\"")
+                                                janet fixture (string dir "/log")]}}))
+  (value (op m "list_tools" {:server "fixture"}))
+  (def pid (scan-number (string/trim (slurp child))))
+  (is (running? pid) "the server's program runs")
+  (mcp/close m)
+  (wait-for 5 |(not (running? pid))))
+
 (deftest a-settings-env-names-a-variable-of-the-session
   (def log (string (fresh-dir) "/log"))
   (def m (mcp/manager (scope {"SECRET_SOURCE" "from-scope"})
@@ -237,14 +265,6 @@
   (def port (in (net/localname server) 1))
   {:url (string "http://127.0.0.1:" port "/mcp") :port port :seen seen :codes codes
    :close (fn [] (ev/give pending true) (:close server))})
-
-(defn wait-for
-  "Wait until (ready) holds, checking as the event loop turns; an error after `secs`."
-  [secs ready]
-  (def deadline (+ (os/clock :monotonic) secs))
-  (while (not (ready))
-    (when (> (os/clock :monotonic) deadline) (error "the condition never held"))
-    (ev/sleep 0.01)))
 
 (deftest an-http-server-keeps-its-session-and-answers-pings
   (def f (http-fixture))

@@ -232,7 +232,10 @@
       (unless closed
         (set closed true)
         (try (ev/close (proc :in)) ([_] nil))
-        (try (os/execute ["/bin/kill" "-KILL" (string "-" (proc :pid))] :p {:out :pipe :err :pipe}) ([_] nil))
+        # The server leads its own process group (setsid): signal the group.
+        # `kill` reports a group already gone on its stderr, which is not kept.
+        (with [quiet (file/open "/dev/null" :w)]
+          (os/execute ["/bin/kill" "-KILL" (string "-" (proc :pid))] :p {:out quiet :err quiet}))
         (try (os/proc-kill proc) ([_] nil))
         (try (os/proc-wait proc) ([_] nil))))
     :pid (proc :pid)})
