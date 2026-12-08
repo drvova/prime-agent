@@ -1,0 +1,140 @@
+(use ./harness)
+(import ../src/log :as log)
+(import ../src/session :as session)
+(import ../src/sources :as sources)
+(import ../src/kernel/worker :as w)
+(import ../src/std/http :as http)
+(use ../src/dsl)
+
+(def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-store-" (os/time) (math/floor (* 1e6 (os/clock)))))
+(os/mkdir tmp)
+
+(deftest crc32-matches-the-standard
+  (is= 0xCBF43926 (log/crc32 "123456789")))
+
+(deftest streams-and-keys-survive-reopening
+  (def p (string tmp "/a.wal"))
+  (def st (log/open p))
+  (is= 0 (log/append st "t/1" {:role "user" :text "hi"}))
+  (is= 1 (log/append st "t/1" {:role "assistant" :text "yo"}))
+  (log/put-key st "session/1" {:id "1"})
+  (log/put-key st "gone" 1)
+  (log/delete-key st "gone")
+  (log/close st)
+  (def st2 (log/open p))
+  (is= @[{:role "user" :text "hi"} {:role "assistant" :text "yo"}] (log/read-stream st2 "t/1"))
+  (is= @[{:role "assistant" :text "yo"}] (log/read-stream st2 "t/1" 1))
+  (is= {:id "1"} (log/get-key st2 "session/1"))
+  (is (nil? (log/get-key st2 "gone")))
+  (log/close st2))
+
+(deftest a-torn-tail-is-cut-back-to-the-last-good-record
+  (def p (string tmp "/b.wal"))
+  (def st (log/open p))
+  (log/append st "s" 1)
+  (log/append st "s" 2)
+  (log/close st)
+  # A crash mid-write: half a record at the end.
+  (def full (log/frame `{"op":"append","s":"s","v":3}`))
+  (spit p (string (slurp p) (string/slice full 0 20)) :w)
+  (def st2 (log/open p))
+  (is= @[1 2] (log/read-stream st2 "s"))
+  (is= 20 (st2 :repaired))
+  (log/append st2 "s" 4)
+  (log/close st2)
+  (is= @[1 2 4] (log/read-stream (log/open p) "s")))
+
+(deftest a-corrupt-record-ends-the-valid-prefix
+  (def p (string tmp "/c.wal"))
+  (def st (log/open p))
+  (log/append st "s" "aaaa")
+  (log/append st "s" "bbbb")
+  (log/close st)
+  (def text (string (slurp p)))
+  (spit p (string/replace "bbbb" "bxbb" text))
+  (is= @["aaaa"] (log/read-stream (log/open p) "s")))
+
+(deftest compaction-keeps-only-live-records
+  (def p (string tmp "/d.wal"))
+  (def st (log/open p))
+  (for i 0 50 (log/put-key st "k" i))
+  (log/append st "s" "x")
+  (log/compact st)
+  (is= 2 (st :records))
+  (log/put-key st "k2" true)
+  (log/close st)
+  (def st2 (log/open p))
+  (is= [49 true @["x"]] [(log/get-key st2 "k") (log/get-key st2 "k2") (log/read-stream st2 "s")]))
+
+(deftest leases-exclude-and-stale-ones-are-taken-over
+  (def l (session/acquire-lease tmp "s1"))
+  (throws (session/acquire-lease tmp "s1") "is held by process")
+  (session/release-lease l)
+  # A lease whose holder is gone (pid 0x7ffffff0 does not exist).
+  (spit (string tmp "/leases/s2.lock") "2147483632")
+  (session/release-lease (session/acquire-lease tmp "s2")))
+
+(deftest sessions-persist-and-revive-with-a-fresh-kernel
+  (def p (string tmp "/agent.wal"))
+  (def st (log/open p))
+  (def opts {:dir tmp :create true :cwd tmp
+             :script @[{:code "(def secret 41) (harness-put \"skill\" \"twice\" \"(defn twice [x] (* 2 x))\")"}
+                       {:code "(harness-put \"memory\" \"pref\" \"user likes tabs\")"}
+                       {:text "noted"}]})
+  (def s (session/open st "sess1" opts))
+  (is= {:text "noted" :steps 3 :stop :answered} (session/turn st s "remember"))
+  (session/close s)
+  # The process "dies": reopen the store from disk.
+  (log/close st)
+  (def st2 (log/open p))
+  (def s2 (session/open st2 "sess1" {:dir tmp :script @[{:code "(twice 21)"} {:code "secret"} {:text "ok"}]}))
+  (is= @[{:name "twice" :status :ok :error nil}] (s2 :skill-loads))
+  (is (string/find "user likes tabs" (s2 :system)))
+  (is= session/kernel-reset-notice ((last (s2 :messages)) :text))
+  (session/turn st2 s2 "again")
+  (def texts (map |($ :text) (filter |(= ($ :role) :tool) (s2 :messages))))
+  (is= ["42" "error: compile error: unknown symbol secret"] (tuple/slice texts -3 -1))
+  (session/close s2)
+  (is= 13 (length (session/load-messages (log/open p) "sess1"))))
+
+(deftest schedules
+  (def t0 (os/mktime {:year 2026 :month 11 :month-day 7 :hours 10 :minutes 15 :seconds 0}))
+  (is= (+ t0 300) (sources/next-time (sources/parse-schedule "every 5m") t0))
+  (is= (+ t0 (* 60 15)) (sources/next-time (sources/parse-schedule "daily 10:30") t0))
+  (is= (+ t0 (* 86400 1) (- (* 60 15))) (sources/next-time (sources/parse-schedule "daily 10:00") t0))
+  (is= (+ t0 (* 60 45)) (sources/next-time (sources/parse-schedule "cron 0 */11 * * *") t0))
+  (is= (+ t0 (* 6 86400) (* 60 45) (- 3600)) (sources/next-time (sources/parse-schedule "weekly mon 10:00") t0))
+  (is (nil? (sources/next-time (sources/parse-schedule "at 2020-01-01T00:00") t0)))
+  (throws (sources/parse-schedule "every fortnight") "cannot read")
+  (throws (sources/parse-schedule "cron 99 * * * *") "bad cron field"))
+
+(deftest timer-watch-and-webhook-sources
+  (def got @[])
+  (def stop (sources/start-timer "tick" "every 1s" |(array/push got $)))
+  (ev/sleep 1.2)
+  (stop)
+  (is (>= (length got) 1))
+  (def dir (string tmp "/watched"))
+  (os/mkdir dir)
+  (def seen (ev/chan 4))
+  (def stop-w (sources/start-watch "w" dir |(ev/give seen $) :interval 0.05))
+  (spit (string dir "/f.txt") "x")
+  (is= [(string dir "/f.txt")] (tuple/slice ((ev/take seen) :changed)))
+  (stop-w)
+  (def hooks (ev/chan 4))
+  (def hook (sources/start-webhook "h" "/hook" "s3cret" |(ev/give hooks $)))
+  (def url (string "http://127.0.0.1:" (hook :port) "/hook"))
+  (is= 401 ((http/request "POST" url {:body "x" :headers {"Authorization" "Bearer nope"}}) :status))
+  (is= 202 ((http/request "POST" url {:body "{\"a\":1}" :headers {"Authorization" "Bearer s3cret"}}) :status))
+  (def ev (ev/take hooks))
+  (is= ["{\"a\":1}" :untrusted] [(ev :body) (ev :trust)])
+  ((hook :stop)))
+
+(def-source fs-changes "Changes under a folder." {:kind :watch :path "/nonexistent"} [ev] ev)
+
+(deftest def-source-starts-through-start
+  (def stop (sources/start fs-changes))
+  (stop))
+
+(os/execute ["rm" "-rf" tmp] :p)
+(report)

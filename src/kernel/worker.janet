@@ -55,7 +55,20 @@
   (def base ((S sandbox "make-safe-base")))
   (def env ((S sandbox "make-session-env") base))
   (def K ((S scheduler "make-kernel") env slicer :step-budget (msg :step-budget)))
+  # Ticketed calls to the host (stores the daemon owns): the calling fiber
+  # parks on its ticket; a stopped cell just abandons it.
+  (def tickets @{})
+  (var ticket-seq 0)
+  (defn host-call [call payload]
+    (def t (++ ticket-seq))
+    (def ch (ev/chan 1))
+    (put tickets t ch)
+    (ev/give out-ch {:op :host :ticket t :call call :payload payload})
+    (def r (try (ev/take ch) ([err] (put tickets t nil) (error err))))
+    (put tickets t nil)
+    (if (r :error) (error (r :error)) (r :value)))
   (def ctx {:scope (table/to-struct scope) :kernel K :depth (or (msg :depth) 0)
+            :host-call host-call
             :model (msg :model) :extra (or (msg :extra) {})
             :tool-modules (or (msg :tool-modules) []) :policy-spec (or (msg :policy) {})
             :step-budget (msg :step-budget)
@@ -108,6 +121,8 @@
                  (do (wait-cell c (m :timeout)) (reply (m :rid) (summary c)))
                  (reply (m :rid) {:status :error :error (string "no job " (m :id))})))
              nil (ev/chan 1))
+      :host-reply
+      (when-let [ch (tickets (m :ticket))] (ev/give ch m))
       :close
       (do
         (each c (values (K :jobs)) (stop-cell c "kernel closed"))
@@ -136,13 +151,14 @@
 (defn open-kernel
   ```Start a session kernel thread. Options: :scope (a session scope), :policy
   (policy data), :tool-modules (absolute module paths whose def-tools to bind),
-  :step-budget. Returns the kernel handle once the thread is ready.```
+  :step-budget, :host-handler (fn [call payload] value) answering the kernel's
+  host calls. Returns the kernel handle once the thread is ready.```
   [opts]
   (def in-ch (ev/thread-chan 1024))
   (def out-ch (ev/thread-chan 1024))
   (def scope (or (opts :scope) (types/make-scope :cwd "/")))
-  (def k @{:in in-ch :out out-ch :pending @{} :seq 0 :logs @[] :open true
-           :log (scope :log)})
+  (def k @{:in in-ch :out out-ch :pending @{} :seq 0 :open true
+           :log (scope :log) :host-handler (opts :host-handler)})
   (ev/thread thread-main
              {:in in-ch :out out-ch :worker (string src-dir "/kernel/worker")
               :native-dir (native-dir) :scope (table/to-struct (put (merge scope) :log nil))
@@ -162,6 +178,12 @@
                              (put (k :pending) (m :rid) nil)
                              (ev/give ch m))
                     :log ((k :log) (m :level) (m :text) (m :data))
+                    :host (ev/go (fn []
+                                   (def handler (or (k :host-handler)
+                                                    (fn [call _] (errorf "no host handler for %s" call))))
+                                   (def r (try {:value (handler (m :call) (m :payload))}
+                                            ([err] {:error (string err)})))
+                                   (ev/give (k :in) (merge r {:op :host-reply :ticket (m :ticket)}))))
                     :closed (do (set going false) (put k :open false)
                               (each ch (values (k :pending)) (ev/give ch {:status :error :error "kernel closed"})))
                     nil)))

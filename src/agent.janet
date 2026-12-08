@@ -23,7 +23,7 @@
 
 (def default-tool-modules
   "Modules whose def-tools every session binds."
-  [(string src-dir "/tools") (string src-dir "/agent")])
+  [(string src-dir "/tools") (string src-dir "/agent") (string src-dir "/continual")])
 
 (defn- result-text [r]
   (def out (get r :output ""))
@@ -39,16 +39,18 @@
 (defn open-session
   ```Open a session: its kernel and conversation. Options: :scope, :model
   (catalog id), :policy, :depth, :role, :script (faux turns), :cell-timeout,
-  :max-steps, :on-event (fn [event]), :tool-modules.```
+  :max-steps, :on-event (fn [event]), :tool-modules, :host-handler, :skills
+  and :notes (names and texts the prompt's tail lists).```
   [opts]
   (def scope (or (opts :scope) (error "agent: a session needs a scope")))
   (def model-id (or (opts :model) "faux"))
   (def k (worker/open-kernel {:scope scope :policy (opts :policy) :depth (opts :depth)
-                              :model model-id
+                              :model model-id :host-handler (opts :host-handler)
                               :tool-modules (or (opts :tool-modules) default-tool-modules)}))
   (def help ((worker/kernel-eval k "(api-help)") :value))
   (def sys (prompt/build {:api-help (parse help) :cwd (scope :cwd) :session-id (scope :session-id)
-                          :role (get opts :role :root)}))
+                          :role (get opts :role :root) :skills (get opts :skills [])
+                          :notes (get opts :notes [])}))
   @{:kernel k :scope scope :model-id model-id :messages @[] :system (sys :text)
     :layers (sys :layers) :script (opts :script) :usage @{:input 0 :output 0}
     :cell-timeout (get opts :cell-timeout 300) :max-steps (get opts :max-steps 50)
@@ -119,6 +121,7 @@
   (def s (open-session {:scope scope :model model-id :depth depth :role :child
                         :policy (merge (ctx :policy-spec) {:reach reach})
                         :tool-modules (ctx :tool-modules)
+                        :host-handler (fn [call payload] ((ctx :host-call) call payload))
                         :max-steps (or max-turns (config :max-turns) 30)
                         :script (when (= model-id "faux") (child-script parent))}))
   (defer (close-session s)

@@ -2,8 +2,8 @@
 
 The Janet port (`src/`, `csrc/`, `test/`, `project.janet`; `make janet-test`)
 collapses the Rust host / Chez kernel split into one language. Phases:
-1 stdlib + DSL (done), 2 sandboxed kernel (done), 3 shell/tools/AI/RLM loop,
-4 WAL store + continual harness + sources, 5 daemon/RPC/TUI/CLI.
+1 stdlib + DSL (done), 2 sandboxed kernel (done), 3 shell/tools/AI/RLM loop (done),
+4 WAL store + continual harness + sources (done), 5 daemon/RPC/TUI/CLI.
 
 ## Simplified away
 
@@ -49,3 +49,16 @@ also counts the step budget and re-raises a stop that a `try` caught.
 The tick is a function value in the code, so no cell can name or rebind it,
 and core macros' raw `fiber/new` is swapped for the guarded one (stack bound,
 no interrupt masking). Not bounded, as before: a cell's total memory.
+
+## State (phase 4)
+
+`src/log.janet` is one append-only file per agent dir: CRC-framed JSON
+records written through an O_SYNC descriptor; opening cuts a torn or corrupt
+tail back to the last good record (keeping it as `<file>.torn`), and
+`compact` renames a rewritten file into place. Sessions (`src/session.janet`)
+keep records and transcripts there, write under a lease file (taken over when
+its holder process is gone), and revive from the transcript with a fresh
+kernel and the one-time kernel-reset notice. The continual harness
+(`src/continual.janet`) keeps skills as Janet source loaded into every new
+kernel, and memories/prompts listed in the prompt; cells reach the store
+through ticketed host calls, since the daemon owns the file.

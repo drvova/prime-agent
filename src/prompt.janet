@@ -52,6 +52,9 @@ instead of copying it into cells.```)
             "Environment:\n- working directory: " (info :cwd) "\n- session: " (info :session-id) "\n"
             (if (empty? (get info :skills [])) ""
               (string "\nSkills: " (string/join (info :skills) ", ") "\n"))
+            (if (empty? (get info :notes [])) ""
+              (string "\nNotes kept from earlier sessions:\n"
+                      (string/join (map |(string "- " $) (info :notes)) "\n") "\n"))
             (if (= (info :role) :child)
               "\nYou are a sub-agent: do the task you were given, then end the turn with your answer as its message.\n"
               "")))
