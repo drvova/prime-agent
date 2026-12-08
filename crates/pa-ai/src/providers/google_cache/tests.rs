@@ -298,6 +298,36 @@ async fn the_session_end_deletes_the_entry() {
     wait_for_delete(&mut arrivals).await;
 }
 
+/// A request on a thread with no session scope caches under the lifetime its embedding set (the
+/// RPC mode's session); that lifetime's end deletes the entry, and the exit's wait returns only
+/// once the stand-in has answered the delete.
+#[tokio::test]
+async fn an_unhosted_lifetime_caches_and_the_exit_waits_for_its_delete() {
+    let (addr, seen, _arrivals) = serve(api(created(), 200)).await;
+    let model = model(addr);
+    let lifetime = hosted_scope();
+    super::set_unhosted_lifetime(Arc::clone(&lifetime));
+    assert_eq!(turn(&model).await.stop_reason, StopReason::Stop);
+
+    lifetime.end();
+    tokio::task::spawn_blocking(super::wait_for_pending_deletes)
+        .await
+        .unwrap();
+    assert_eq!(
+        shapes(&seen.lock().unwrap()),
+        vec![
+            create(),
+            generate(Some(CACHE_NAME), false),
+            (
+                "DELETE".into(),
+                format!("/v1beta/{CACHE_NAME}"),
+                None,
+                false
+            ),
+        ]
+    );
+}
+
 /// Wait until the stand-in receives `DELETE /v1beta/{CACHE_NAME}`.
 async fn wait_for_delete(arrivals: &mut mpsc::UnboundedReceiver<Seen>) {
     let expected = format!("/v1beta/{CACHE_NAME}");

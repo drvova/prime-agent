@@ -22,14 +22,19 @@
 //!
 //! The state lives in the hosted session's scope ([`pa_types::session_scope`]), one per lifetime,
 //! and the lifetime's end deletes its entry from a thread of its own (fire-and-forget: nothing
-//! waits for the reply). A request outside a hosted session (a print run, the RPC mode) is never
-//! cached, so no entry outlives a session the provider cannot see end.
+//! waits for the reply). A print run's sessions are hosted; an embedding that runs its one
+//! session without hosting it (the RPC mode) names that session's lifetime with
+//! [`set_unhosted_lifetime`] and ends it as the session ends. Any other request outside a hosted
+//! session is never cached, so no entry outlives a session the provider cannot see end. A process
+//! that exits right after its lifetimes end waits for their deletes with
+//! [`wait_for_pending_deletes`] once its output is written.
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, LazyLock, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use pa_types::session_scope::SessionScope;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
@@ -71,6 +76,66 @@ pub struct GeminiCacheStats {
     /// Requests that went out uncached because a create failed or a request that named an entry
     /// was refused.
     pub fallback_count: u64,
+}
+
+/// The lifetime requests outside a hosted session cache under, when the embedding set one.
+static UNHOSTED: Mutex<Option<Arc<SessionScope>>> = Mutex::new(None);
+
+/// How many entry deletes are started and not yet answered or given up.
+static PENDING_DELETES: Mutex<usize> = Mutex::new(0);
+/// Signalled each time a delete settles.
+static DELETE_SETTLED: Condvar = Condvar::new();
+
+/// Cache the requests made on a thread with no session scope under `lifetime`: for an embedding
+/// that runs one session at a time without hosting it (the RPC mode). The scope is never entered;
+/// it carries the session's entry, and its end ([`SessionScope::end`], which the embedding calls
+/// when the session ends or is replaced) deletes the entry. A later call replaces it; an ended
+/// lifetime caches nothing.
+pub fn set_unhosted_lifetime(lifetime: Arc<SessionScope>) {
+    *UNHOSTED.lock().unwrap_or_else(PoisonError::into_inner) = Some(lifetime);
+}
+
+/// Wait until every entry delete started so far has its reply or has given up, for at most the
+/// delete's own timeout (10 s). Blocking. A process calls this as it exits, after its lifetimes
+/// ended and its output is written, so the exit does not cut a delete off (an exit that skips it,
+/// an interrupt, leaves the entry to its TTL).
+pub fn wait_for_pending_deletes() {
+    let deadline = Instant::now() + Duration::from_millis(DELETE_TIMEOUT_MS);
+    let mut pending = PENDING_DELETES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    while *pending > 0 {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return;
+        }
+        pending = DELETE_SETTLED
+            .wait_timeout(pending, left)
+            .unwrap_or_else(PoisonError::into_inner)
+            .0;
+    }
+}
+
+/// One started delete, counted in [`PENDING_DELETES`] until it drops.
+struct PendingDelete;
+
+impl PendingDelete {
+    fn start() -> Self {
+        *PENDING_DELETES
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) += 1;
+        Self
+    }
+}
+
+impl Drop for PendingDelete {
+    fn drop(&mut self) {
+        let mut pending = PENDING_DELETES
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        *pending = pending.saturating_sub(1);
+        DELETE_SETTLED.notify_all();
+    }
 }
 
 /// Take (and reset) the counts since the last take.
@@ -160,7 +225,10 @@ impl CacheEntry {
     /// Delete the entry from a thread of its own, in the calling session's scope; nothing waits
     /// for it, and a failed delete leaves the entry to its TTL.
     fn delete_detached(self) {
+        // Settled when the thread's body ends, or with it when the thread does not start.
+        let pending = PendingDelete::start();
         let body = pa_types::session_scope::propagate(move || {
+            let _pending = pending;
             let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
@@ -226,7 +294,14 @@ pub(crate) async fn prepare(
     params: &Value,
     options: &StreamOptions,
 ) -> Result<Option<CachedRequest>, ProviderError> {
-    let Some(scope) = pa_types::session_scope::current() else {
+    let unhosted = || {
+        UNHOSTED
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+            .filter(|lifetime| !lifetime.has_ended())
+    };
+    let Some(scope) = pa_types::session_scope::current().or_else(unhosted) else {
         return Ok(None);
     };
     if options.explicit_cache == Some(false) {
@@ -373,11 +448,7 @@ fn naming(
 
 /// Keep `entry` as the lifetime's entry (deleting one a concurrent request stored meanwhile), and
 /// arm the lifetime's end to delete it. An entry made after the lifetime ended is deleted at once.
-fn store(
-    scope: &Arc<pa_types::session_scope::SessionScope>,
-    state: &Arc<SessionCaches>,
-    entry: CacheEntry,
-) {
+fn store(scope: &Arc<SessionScope>, state: &Arc<SessionCaches>, entry: CacheEntry) {
     let (replaced, arm) = {
         let mut inner = state.lock();
         let replaced = inner.entry.replace(entry);

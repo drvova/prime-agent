@@ -1866,7 +1866,7 @@ impl<B: SessionBuilder> Lifetime<B> {
     }
 
     /// Finishes the run: the disposal drain (the refinements its turns
-    /// started), then the subagents' end.
+    /// started), then the subagents' end and the run's cache counts.
     async fn finish(&self, session: &mut Hosted) -> Finished {
         let Hosted {
             built,
@@ -1883,6 +1883,10 @@ impl<B: SessionBuilder> Lifetime<B> {
             )
             .await;
         dispose(&self.node).await;
+        // The run's end (a print run's): its Gemini cache counts, queued for telemetry.
+        if let Some(telemetry) = built.engine.telemetry.as_ref() {
+            telemetry.track_gemini_cache_counts();
+        }
         Finished {
             refine_command_failed: boundary.refine_command_failed(),
         }
