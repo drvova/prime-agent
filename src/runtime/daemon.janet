@@ -9,6 +9,7 @@
 
 (import ../std/json :as json)
 (import ../lease :as lease)
+(import ../session_files :as session-files)
 (import ./runtime :as runtime)
 (import ./rpc :as rpc)
 
@@ -48,10 +49,19 @@
   (spit (string dir "/daemon.port") (string (d :port)))
   (put d :accept (ev/go (fn [] (try (net/accept-loop server handle-conn) ([_] nil))) nil (ev/chan 1)))
   (put d :revived (runtime/revive rt {:env (or launch-env {})}))
+  # A Rust install's transcripts come in once, on their own fiber: nothing the
+  # daemon serves waits on the copy. Its report arrives on (d :imported).
+  (put d :imported (ev/chan 1))
+  (put d :import (ev/go (fn [] (ev/give (d :imported)
+                                        (try (session-files/import-all (rt :store) dir :env (or launch-env {}))
+                                          ([err] {:error (string err)}))))
+                        nil (ev/chan 1)))
   (put d :stop
        (fn []
          (unless (d :stopped)
            (put d :stopped true)
+           (unless (index-of (fiber/status (d :import)) [:dead :error])
+             (ev/cancel (d :import) "daemon stopping"))
            (:close server)
            (runtime/shutdown rt)
            (each f ["daemon.port" "daemon.token"]

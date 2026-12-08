@@ -1,0 +1,146 @@
+# The W5 verifier: a Rust install's transcripts (agent.db through the
+# sqlite3 program, and a JSONL session file) imported once, listed, resumed
+# and written by a Janet session, and exported back byte for byte.
+(use ./harness)
+(import ../src/std/json :as json)
+(import ../src/log :as log)
+(import ../src/session :as session)
+(import ../src/session_files :as files)
+(import ../src/catalog :as catalog)
+(import ../src/transcript :as transcript)
+(import ../src/runtime/daemon :as daemon)
+(import ../src/runtime/runtime :as runtime)
+
+(def here (string/slice (dyn :current-file) 0 (- (length (dyn :current-file)) (length "/test-session-files.janet"))))
+(def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-files-" (os/time) (math/floor (* 1e6 (os/clock)))))
+(os/mkdir tmp)
+
+(def fixture (string (slurp (string here "/fixtures/rust-session.jsonl"))))
+(def fixture-id "0198a2b4-7c1e-7000-8000-000000000001")
+
+(def db-transcript
+  (string `{"type":"session","id":"db-session","timestamp":"2026-10-02T09:00:00.000Z","cwd":"/tmp","version":3}` "\n"
+          `{"type":"message","id":"d1","parentId":null,"timestamp":"2026-10-02T09:00:01.000Z","message":{"role":"user","content":"kept in the database","timestamp":1790931601000}}` "\n"))
+
+(defn- hex [bytes] (string/join (map |(string/format "%02X" $) bytes)))
+
+(defn- agent-dir-with-install
+  ```An agent dir as a Rust install leaves it: a JSONL session file, and an
+  agent.db that holds another transcript (served by a stand-in for the
+  sqlite3 program, which answers the query with sqlite3's -json output and
+  records how it was called).```
+  [name]
+  (def dir (string tmp "/" name))
+  (os/mkdir dir)
+  (os/mkdir (string dir "/sessions"))
+  (os/mkdir (string dir "/sessions/--tmp--"))
+  (spit (string dir "/sessions/--tmp--/" fixture-id ".jsonl") fixture)
+  (spit (string dir "/agent.db") "SQLite format 3\0")
+  (def bin (string dir "/bin"))
+  (os/mkdir bin)
+  (def lines (transcript/split-lines db-transcript))
+  (def rows (map |{:locator (string dir "/sessions/--tmp--/db-session.jsonl") :hex (hex $)} lines))
+  (spit (string bin "/answer.json") (string (json/encode rows) "\n"))
+  (spit (string bin "/sqlite3")
+        (string "#!/bin/sh\nprintf '%s\\n' \"$@\" > " bin "/args\ncat " bin "/answer.json\n"))
+  (os/chmod (string bin "/sqlite3") 8r755)
+  dir)
+
+(deftest a-rust-install-is-imported-once
+  (def dir (agent-dir-with-install "once"))
+  (def st (log/open (string dir "/agent.wal")))
+  (def env {"PATH" (string dir "/bin:/usr/bin:/bin")})
+  (def file (string dir "/sessions/--tmp--/" fixture-id ".jsonl"))
+  (def db-locator (string dir "/sessions/--tmp--/db-session.jsonl"))
+  (is= {:imported @[file db-locator] :skipped @[] :failed @[]} (files/import-all st dir :env env))
+  (is= (string "-readonly\n-json\n" dir "/agent.db\n" files/transcripts-query "\n") (string (slurp (string dir "/bin/args"))))
+  (is= {:imported @[] :skipped @[file db-locator] :failed @[]} (files/import-all st dir :env env))
+  # Without the sqlite3 program only the files are read.
+  (def st2 (log/open (string dir "/other.wal")))
+  (is= {:imported @[file] :skipped @[] :failed @[]} (files/import-all st2 dir :env {"PATH" "/nonexistent"}))
+  (log/close st2)
+  # A sqlite3 that fails is reported, and the files still come in.
+  (spit (string dir "/bin/sqlite3") "#!/bin/sh\necho 'Error: file is not a database' >&2\nexit 1\n")
+  (def st3 (log/open (string dir "/third.wal")))
+  (is= {:imported @[file] :skipped @[] :failed @[[(string dir "/agent.db") "sqlite3: Error: file is not a database"]]}
+       (files/import-all st3 dir :env env))
+  (log/close st3)
+  (log/close st))
+
+(deftest an-imported-session-is-listed-resumed-written-and-exported
+  (def dir (agent-dir-with-install "resume"))
+  (def st (log/open (string dir "/agent.wal")))
+  (files/import-all st dir :env {"PATH" (string dir "/bin")})
+  (def file (string dir "/sessions/--tmp--/" fixture-id ".jsonl"))
+  # Listed: the catalog folds the imported rows.
+  (def rows ((catalog/page st) :rows))
+  (is= @["db-session" fixture-id] (map |($ :id) rows))
+  (def row (last rows))
+  (is= {:path file :id fixture-id :cwd "/tmp" :rlmDepth 0 :created "2026-10-01T10:00:00.000Z"
+        :modified "2026-10-01T10:00:05.000Z" :messageCount 4 :firstMessage "What does deploy.rs export?"
+        :state :null :name "deploy question" :model {:provider "anthropic" :modelId "claude-x"}
+        :usage {:inputTokens 7215 :outputTokens 320 :cost (+ 0.0145 0.0117)}}
+       row)
+  # Exported untouched: the file's own bytes, its missing last newline included.
+  (def out1 (string tmp "/out1"))
+  (is= {:written @[(string out1 "/" fixture-id ".jsonl")] :unchanged @[] :failed @[]}
+       (files/export-jsonl st out1 :session "0198a2b4"))
+  (is= fixture (string (slurp (string out1 "/" fixture-id ".jsonl"))))
+  # Resumed: the transcript's conversation and the one-time notice, on a
+  # model this build knows (the imported one it does not).
+  (def s (session/open st fixture-id {:dir dir :model "faux" :script @[{:text "Still `deploy`."}]}))
+  (is= ["What does deploy.rs export?" "Reading it." "pub fn deploy() {}" "It exports `deploy`." session/kernel-reset-notice]
+       (tuple/slice (map |($ :text) (s :messages))))
+  (is= "faux" (s :model-id))
+  # Written: the turn's rows hang under the imported leaf.
+  (session/turn st s "and now?")
+  (session/close s)
+  (def saved (session/transcript-rows st fixture-id))
+  (is= ["00000005" "user" "assistant"]
+       [(get-in saved [6 :parentId]) (get-in saved [7 :message :role]) (get-in saved [8 :message :role])])
+  (is= "and now?" (get-in saved [7 :message :content]))
+  # Exported again: the original bytes, a newline, then the new rows; a Rust
+  # reader parses every line.
+  (def out2 (string tmp "/out2"))
+  (is= {:written @[(string out2 "/sessions/--tmp--/" fixture-id ".jsonl") (string out2 "/sessions/--tmp--/db-session.jsonl")]
+        :unchanged @[] :failed @[]}
+       (files/export-jsonl st out2 :base dir))
+  (def exported (string (slurp (string out2 "/sessions/--tmp--/" fixture-id ".jsonl"))))
+  (is (string/has-prefix? (string fixture "\n") exported))
+  (is= (length saved) (length (transcript/split-lines exported)))
+  (is= db-transcript (string (slurp (string out2 "/sessions/--tmp--/db-session.jsonl"))))
+  # A file already there: the same bytes are unchanged, others are refused.
+  (is= {:written @[] :unchanged @[(string out1 "/db-session.jsonl")] :failed @[]}
+       (do (spit (string out1 "/db-session.jsonl") db-transcript)
+         (files/export-jsonl st out1 :session "db-")))
+  (is= {:written @[] :unchanged @[] :failed @[[file (string out1 "/" fixture-id ".jsonl exists with other content")]]}
+       (files/export-jsonl st out1 :session fixture-id))
+  (throws (files/export-jsonl st out1 :session "nope") "no saved session has the id nope")
+  (session/create st :cwd "/tmp" :id "db-other")
+  (throws (files/export-jsonl st out1 :session "db") "db is the start of several session ids: db-other, db-session")
+  (log/close st))
+
+(deftest a-fork-copies-the-branch-to-its-point
+  (def st (log/open (string tmp "/fork.wal")))
+  (files/import-transcript st "/x/s.jsonl" fixture)
+  (def before (session/fork-transcript st fixture-id "f1" :entry-id "00000005" :position "at"))
+  (is= {:id "f1"} before)
+  (is= ["00000001" "00000002" "00000003" "00000004" "00000005"]
+       (tuple/slice (map |($ :id) (drop 1 (session/transcript-rows st "f1")))))
+  (is= "/x/s.jsonl" ((first (session/transcript-rows st "f1")) :parentSession))
+  (def at-user (session/fork-transcript st fixture-id "f2" :entry-id "00000001"))
+  (is= {:id "f2" :selected-text "What does deploy.rs export?"} at-user)
+  (is= 1 (length (session/transcript-rows st "f2")))
+  (throws (session/fork-transcript st fixture-id "f3" :entry-id "00000002") "Invalid entry ID for forking")
+  (log/close st))
+
+(deftest the-daemon-imports-at-boot-off-its-serving-path
+  (def dir (agent-dir-with-install "daemon"))
+  (def d (daemon/start dir :launch-env {"PATH" (string dir "/bin")}))
+  (defer ((d :stop))
+    (def report (ev/with-deadline 30 (ev/take (d :imported))))
+    (is= 2 (length (report :imported)))
+    (is= [fixture-id "db-session"] (tuple/slice (sort (map |($ :id) (runtime/list-sessions (d :runtime))))))))
+
+(os/execute ["rm" "-rf" tmp] :p)
+(report)
