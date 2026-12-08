@@ -91,9 +91,6 @@
   (while (and (< cut (length s)) (= 0x80 (band (s cut) 0xc0))) (-- cut))
   cut)
 
-(defn- data-byte? [b]
-  (or (<= 48 b 57) (<= 97 b 102) (<= 65 b 70) (index-of b (string/bytes " \t\n\r\f\vxX,;:."))))
-
 (defn- exact-cycle
   ```The exact cycle the detector's tail ends in, in words, or nil. A Z-array
   over the tail reversed holds every suffix period in one linear pass: z[i]
@@ -122,7 +119,9 @@
       (def repeats (+ 1 (div (z len) len)))
       (when (>= repeats (if (<= len short-unit) 4 3))
         (def unit (string/slice text (- n len)))
-        (unless (all data-byte? unit)
+        # A unit of digits, hex and separators only is data (a hex dump, a table), not a loop.
+        (unless (all |(or (<= 48 $ 57) (<= 97 $ 102) (<= 65 $ 70) (index-of $ (string/bytes " \t\n\r\f\vxX,;:.")))
+                     unit)
           (def worded (some |(or (>= $ 128) (<= 65 $ 90) (<= 97 $ 122)) unit))
           (def floor (if (and worded (<= len short-unit) (not (string/find "\n" unit)))
                        short-repeated long-repeated))
