@@ -151,6 +151,8 @@ pub(crate) struct PreparedCompaction {
     /// What replaced the compacted turns: a `/compact` that names instructions summarizes
     /// under either setting.
     pub(crate) strategy: super::compaction::CompactionStrategy,
+    /// The model the summary calls ran on; `None` for a stub, which makes none.
+    pub(crate) summarizer: Option<super::auxiliary_model::AuxiliaryChoice>,
 }
 
 /// The summarizer calls one attempt made so far, summed on the model that
@@ -416,6 +418,7 @@ pub(crate) async fn summarize_attempt(
             result,
             entry,
             strategy,
+            summarizer: None,
         });
     }
 
@@ -424,7 +427,7 @@ pub(crate) async fn summarize_attempt(
     // history call. A split with no summarizable history stands in "No prior history.".
     // The summary calls run with their own prompt prefix, so on the session model they
     // can never hit the cached prefix — route them to the auxiliary model when its window fits.
-    let (model, api_key, summary_headers) = match options.auxiliary {
+    let (model, api_key, summary_headers, summarizer) = match options.auxiliary {
         Some(context) => {
             let required = estimate_summary_request_tokens(
                 &attempt.history,
@@ -458,9 +461,14 @@ pub(crate) async fn summarize_attempt(
                     options.api_key.clone(),
                 )
             });
-            (routed.model, routed.api_key, routed.headers)
+            (routed.model, routed.api_key, routed.headers, routed.choice)
         }
-        None => (options.model.clone(), options.api_key.clone(), None),
+        None => (
+            options.model.clone(),
+            options.api_key.clone(),
+            None,
+            super::auxiliary_model::AuxiliaryChoice::Session,
+        ),
     };
     let history_max_tokens = history_summary_completion_budget(options.settings.reserve_tokens);
     let turn_prefix_max_tokens =
@@ -615,6 +623,7 @@ pub(crate) async fn summarize_attempt(
         result,
         entry,
         strategy,
+        summarizer: Some(summarizer),
     })
 }
 

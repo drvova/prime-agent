@@ -468,7 +468,14 @@ impl AgentSession {
             )
             .await;
             let mut prepared = match summarized {
-                Ok(prepared) => prepared,
+                Ok(prepared) => {
+                    if let (Some(telemetry), Some(super::auxiliary_model::AuxiliaryChoice::Fast)) =
+                        (&self.skill_telemetry, prepared.summarizer)
+                    {
+                        telemetry.note_fast_model_summary();
+                    }
+                    prepared
+                }
                 Err(error) => {
                     // A failed or aborted attempt's resolved calls land before the error returns.
                     self.record_model_usage(summaries.bill.take()).await;

@@ -623,6 +623,9 @@ const AGENT_RUN_COMPLETED: EventRule = EventRule {
         // Prepared background summaries committed before a prompt that found the prompt cache
         // expired (idle compaction).
         ("idle_compaction_count", optional(count())),
+        // Compaction summaries that ran on the default fast model (`auxiliaryModel` unset: the
+        // cheapest model on the session's provider).
+        ("fast_model_summary_count", optional(count())),
         ("retry_count", optional(count())),
         // The stream loop guard: model calls cut for repeating themselves,
         // retries after such a cut, and repeated-tool-call nudges.

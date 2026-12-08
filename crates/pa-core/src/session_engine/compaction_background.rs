@@ -133,6 +133,7 @@ impl AgentSession {
         let semantic_edges = self.semantic_edges();
         let store = Arc::clone(&self.usage_store);
         let refinements_enabled = self.harness_refinements_enabled();
+        let telemetry = self.skill_telemetry.clone();
         let model = model.clone();
         let task = tokio::spawn(async move {
             let options = CompactOptions {
@@ -165,6 +166,11 @@ impl AgentSession {
                 bill: SummaryBill::default(),
             };
             let prepared = summarize_attempt(&attempt, &options, &summaries.bill).await?;
+            if let (Some(telemetry), Some(super::auxiliary_model::AuxiliaryChoice::Fast)) =
+                (&telemetry, prepared.summarizer)
+            {
+                telemetry.note_fast_model_summary();
+            }
             Ok(PreparedBackground {
                 attempt,
                 prepared,

@@ -1,7 +1,11 @@
 //! Auxiliary-model routing for background summarizer passes: compaction
-//! and branch summaries resolve their model through the `auxiliaryModel`
-//! setting, so their one-off prompts stay off the prompt-cache prefix; an
-//! unset, equal, or unusable selector falls back to the session model.
+//! and branch summaries (background compaction's included) resolve their
+//! model through the `auxiliaryModel` setting, so their one-off prompts stay
+//! off the prompt-cache prefix. Unset, it is the cheapest model on the
+//! session's own provider that costs less than the session model (by its
+//! catalog input + output price), fits the pass, is allowed and has auth: a
+//! fast model for side work. `"session"`, a selector equal to the session
+//! model, an unusable one, or no cheaper model keep the session model.
 
 use std::path::PathBuf;
 
@@ -30,16 +34,38 @@ pub(crate) fn session_fallback_with_headers(
         model: session_model.clone(),
         api_key: session_api_key,
         headers: resolved.headers,
+        choice: AuxiliaryChoice::Session,
     }
 }
 
-/// One routed summarizer target: the model, the key, and the merged
-/// request headers its provider needs.
+/// One routed summarizer target: the model, the key, the merged request
+/// headers its provider needs, and why it was chosen.
 #[derive(Debug, Clone)]
 pub struct ResolvedAuxiliaryModel {
     pub model: Model,
     pub api_key: Option<String>,
     pub headers: Option<std::collections::BTreeMap<String, String>>,
+    pub choice: AuxiliaryChoice,
+}
+
+/// Why a summarizer pass runs on the model it does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuxiliaryChoice {
+    /// The session model: `auxiliaryModel` is `"session"`, names it, is
+    /// unusable, or is unset with no cheaper model on its provider.
+    Session,
+    /// The model `auxiliaryModel` names.
+    Pinned,
+    /// `auxiliaryModel` unset: the cheapest model on the session's provider.
+    Fast,
+}
+
+/// The `auxiliaryModel` value that keeps every pass on the session model.
+const SESSION_SELECTOR: &str = "session";
+
+/// A model's catalog price per million input and output tokens together.
+fn price(model: &Model) -> f64 {
+    model.cost.input.as_f64() + model.cost.output.as_f64()
 }
 
 /// The fallback warning: the selector is logged, never the auth-stack
@@ -72,9 +98,54 @@ pub fn resolve_auxiliary_model(
         .map(|selector| selector.trim().to_lowercase())
         .filter(|selector| !selector.is_empty());
     let Some(selector) = selector else {
-        return fallback();
+        // Unset: the cheapest model on the session's provider that fits the pass.
+        let session_price = price(session_model);
+        let allowlist = settings.get_allowed_models();
+        let auth = crate::auth::AuthStorage::create(&context.agent_dir);
+        let mut registry =
+            crate::models::ModelRegistry::create(auth, context.agent_dir.join("models.json"));
+        let cheapest = registry
+            .get_rlm_searchable_models()
+            .into_iter()
+            .filter(|model| {
+                model.provider == session_model.provider
+                    && model.id != session_model.id
+                    && model.input.contains(&pa_types::ai::ModelInput::Text)
+                    && price(model) > 0.0
+                    && price(model) < session_price
+                    && required_context_tokens.is_none_or(|required| {
+                        model.context_window == 0 || model.context_window >= required
+                    })
+                    && allowlist.as_ref().is_none_or(|allowlist| {
+                        crate::models::model_allowed(
+                            &format!("{}/{}", model.provider, model.id).to_lowercase(),
+                            allowlist,
+                        )
+                    })
+            })
+            .min_by(|left, right| {
+                price(left)
+                    .total_cmp(&price(right))
+                    .then_with(|| left.id.cmp(&right.id))
+            })
+            .cloned();
+        let Some(model) = cheapest else {
+            return fallback();
+        };
+        let resolved = registry.get_api_key_and_headers(&model, model.headers.as_ref());
+        if !resolved.ok {
+            return fallback();
+        }
+        return ResolvedAuxiliaryModel {
+            model,
+            api_key: resolved.api_key,
+            headers: resolved.headers,
+            choice: AuxiliaryChoice::Fast,
+        };
     };
-    if format!("{}/{}", session_model.provider, session_model.id).to_lowercase() == selector {
+    if selector == SESSION_SELECTOR
+        || format!("{}/{}", session_model.provider, session_model.id).to_lowercase() == selector
+    {
         return fallback();
     }
     // The daemon's `allowedModels` pin (rust-only guardrail, no TS
@@ -115,6 +186,7 @@ pub fn resolve_auxiliary_model(
         model,
         api_key: resolved.api_key,
         headers: resolved.headers,
+        choice: AuxiliaryChoice::Pinned,
     }
 }
 
@@ -144,6 +216,64 @@ mod tests {
         }
       }
     }"#;
+
+    /// A provider with three models: the session's, a cheaper one, and one
+    /// whose price is unknown (zero), which never counts as cheaper.
+    const PRICED_MODELS_JSON: &str = r#"{
+      "providers": {
+        "testaux": {
+          "baseUrl": "http://localhost:9",
+          "apiKey": "aux-key",
+          "api": "openai-completions",
+          "models": [
+            { "id": "big", "name": "Big", "contextWindow": 128000, "input": ["text"],
+              "cost": { "input": 3, "output": 15, "cacheRead": 0, "cacheWrite": 0 } },
+            { "id": "small", "name": "Small", "contextWindow": 128000, "input": ["text"],
+              "cost": { "input": 0.25, "output": 1.25, "cacheRead": 0, "cacheWrite": 0 } },
+            { "id": "unpriced", "name": "Unpriced", "contextWindow": 128000, "input": ["text"] }
+          ]
+        }
+      }
+    }"#;
+
+    /// Unset, the summaries run on the cheapest priced model of the session's
+    /// own provider; `"session"` keeps the session model, and so does a
+    /// session model nothing on its provider undercuts.
+    #[test]
+    fn unset_selector_routes_to_the_cheapest_model_on_the_session_provider() {
+        let mut routed = Vec::new();
+        for (settings, session) in [
+            (serde_json::json!({}), "big"),
+            (serde_json::json!({ "auxiliaryModel": "session" }), "big"),
+            (serde_json::json!({}), "small"),
+        ] {
+            let (dir, context) = context_with_settings(&settings);
+            std::fs::write(dir.path().join("models.json"), PRICED_MODELS_JSON).unwrap();
+            let mut session_model = model(session, "testaux", 128_000);
+            session_model.cost = pa_types::ai::ModelCost {
+                input: pa_types::JsNumber(if session == "big" { 3.0 } else { 0.25 }),
+                output: pa_types::JsNumber(if session == "big" { 15.0 } else { 1.25 }),
+                cache_read: pa_types::JsNumber(0.0),
+                cache_write: pa_types::JsNumber(0.0),
+            };
+            let resolved = resolve_auxiliary_model(
+                &context,
+                "compaction summary",
+                &session_model,
+                Some("session-key"),
+                Some(1_000),
+            );
+            routed.push((resolved.model.id, resolved.choice));
+        }
+        assert_eq!(
+            routed,
+            [
+                ("small".to_string(), AuxiliaryChoice::Fast),
+                ("big".to_string(), AuxiliaryChoice::Session),
+                ("small".to_string(), AuxiliaryChoice::Session),
+            ]
+        );
+    }
 
     /// The tempdir must outlive the resolve call (the registry reads
     /// models.json on demand); each test keeps the handle in scope.

@@ -306,6 +306,11 @@ it makes no model call, so the prompt sends the compacted context instead of re-
 the whole conversation uncached. A summary still being written, or one that no longer
 fits, is left for the compaction that comes due.
 
+Summaries (compaction, background compaction and branch summaries) run on a fast model:
+unless `auxiliaryModel` names one (`"provider/id"`), it is the cheapest model on the
+session's own provider that costs less than the session model, fits the summary and has
+auth. Set `"auxiliaryModel": "session"` to keep summaries on the session model.
+
 ### Prompt cache settings
 
 On providers with explicit cache markers (Anthropic, and Claude on Bedrock), the

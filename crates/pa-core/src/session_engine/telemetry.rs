@@ -334,6 +334,9 @@ struct ActiveRun {
     stub_compaction_count: u64,
     /// Background compactions inside the run (`compaction.backgroundPercent`).
     background_compactions: BackgroundCompactionCounts,
+    /// Compaction summaries inside the run that ran on the default fast model
+    /// (`auxiliaryModel` unset: `super::auxiliary_model::AuxiliaryChoice::Fast`).
+    fast_model_summary_count: u64,
     /// Per-tool aggregates, keyed by the fixed tool category (built-in
     /// tools by name, every MCP and custom tool folded into `mcp` /
     /// `custom`: no raw tool names leave the machine).
@@ -1655,6 +1658,23 @@ impl SessionTelemetry {
         }
     }
 
+    /// A compaction summary ran on the default fast model (`auxiliaryModel`
+    /// unset); counts toward the active run like [`Self::note_compaction`].
+    ///
+    /// # Panics
+    ///
+    /// Panics if the telemetry state mutex is poisoned.
+    pub fn note_fast_model_summary(&self) {
+        let mut state = self.state.lock().expect("telemetry state poisoned");
+        if !state.recording {
+            sever_off_period_run(&mut state);
+            return;
+        }
+        if let Some(run) = state.active_run.as_mut() {
+            run.fast_model_summary_count += 1;
+        }
+    }
+
     /// Automatic compaction stopped because it could not reduce the context
     /// (`super::compaction_refill`): the active run ends as
     /// `context_unreducible`.
@@ -2408,6 +2428,7 @@ fn handle_event(
                 compaction_duration_ms: 0,
                 stub_compaction_count: 0,
                 background_compactions: BackgroundCompactionCounts::default(),
+                fast_model_summary_count: 0,
                 tool_summary: HashMap::new(),
                 loop_guard: LoopGuardCounts::default(),
                 cache_prefix_breaks: 0,
@@ -2662,6 +2683,10 @@ fn finalize_run_locked(client: &TelemetryClient, execution_mode: &str, state: &m
     properties.set(
         "idle_compaction_count",
         Value::from(run.background_compactions.idle),
+    );
+    properties.set(
+        "fast_model_summary_count",
+        Value::from(run.fast_model_summary_count),
     );
     properties.set("retry_count", Value::from(run.retry_count));
     properties.set("loop_guard_trip_count", Value::from(run.loop_guard.trips));
