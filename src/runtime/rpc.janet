@@ -51,7 +51,7 @@
   @{"session.create"
     (fn [rt conn p]
       (def id (or (p :id) (string "session_" (string/join (map |(string/format "%02x" $) (os/cryptorand 8))))))
-      (runtime/open-session rt id {:create true :cwd (need p :cwd) :model (get p :model "faux")
+      (runtime/open-session rt id {:create true :cwd (need p :cwd) :model (p :model)
                                    :env (get p :env {}) :script (when (p :script) (array ;(p :script)))})
       {:id id})
     "session.open"
@@ -67,6 +67,17 @@
     "sessions.list" (fn [rt conn p] (runtime/list-sessions rt))
     "task.get" (fn [rt conn p] (runtime/task rt (need p :id)))
     "task.wait" (fn [rt conn p] (runtime/wait-task rt (need p :id) (p :timeout)))
+    "session.set_model" (fn [rt conn p] (runtime/set-model rt (need p :id) (need p :model)))
+    "session.fork" (fn [rt conn p]
+                     (def new-id (runtime/fork rt (need p :id) (p :new_id)))
+                     (runtime/open-session rt new-id {:env (get p :env {})})
+                     {:id new-id})
+    "session.children" (fn [rt conn p] (runtime/children rt (need p :id)))
+    "session.usage" (fn [rt conn p] (runtime/usage rt (need p :id)))
+    "session.compact" (fn [rt conn p] (or (runtime/compact rt (need p :id) (p :focus)) {:replaced 0}))
+    "session.checkpoints" (fn [rt conn p] (runtime/checkpoint-list rt (need p :id)))
+    "session.restore" (fn [rt conn p] (runtime/checkpoint-restore rt (need p :id) (need p :checkpoint)))
+    "crashes.list" (fn [rt conn p] (runtime/crashes rt))
     "subscribe" (fn [rt conn p] (forward-subscription rt conn (need p :topic) (p :after)))})
 
 (defn dispatch

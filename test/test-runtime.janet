@@ -61,7 +61,7 @@
     (is= "600" (string/slice (string/format "%o" ((os/stat (string dir "/daemon.token")) :int-permissions)) -4))
     (def c (daemon/connect dir))
     (def call (c :call))
-    (def {:id sid} (call "session.create" {:cwd tmp :env {"A" "1"}
+    (def {:id sid} (call "session.create" {:cwd tmp :model "faux" :env {"A" "1"}
                                            :script [{:text "on it" :code "(+ 40 2)"} {:text "42"}]}))
     (call "subscribe" {:topic (string "agent/" sid "/stream")})
     (def t (call "session.prompt" {:id sid :text "answer?"}))
@@ -98,7 +98,7 @@
     (def t (runtime/wait-task (d :runtime) "t1" 10))
     # The revived session's faux model has no script: the rerun fails, but it ran.
     (is= ["failed" 2] [(t :status) (t :attempts)])
-    (is (string/find "script" (t :error)))))
+    (is (string/find "script" (t :error)) (t :error))))
 
 (deftest stdio-rpc-and-acp
   (def [in-r in-w] (os/pipe))
@@ -106,7 +106,7 @@
   (def rt (runtime/make-runtime (fresh-dir "rpc")))
   (ev/go (fn [] (rpc/run-stdio rt in-r out-w)))
   (def next-line (rpc/line-reader out-r))
-  (rpc/write-json in-w {:id 1 :method "session.create" :params {:cwd tmp :script [{:text "hi"}]}})
+  (rpc/write-json in-w {:id 1 :method "session.create" :params {:cwd tmp :model "faux" :script [{:text "hi"}]}})
   (def sid (get-in (json/decode (next-line)) [:result :id]))
   (rpc/write-json in-w {:id 2 :method "session.prompt" :params {:id sid :text "x"}})
   (def tid (get-in (json/decode (next-line)) [:result :id]))

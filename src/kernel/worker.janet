@@ -127,6 +127,9 @@
         (reply (m :rid) {:status :ok}))
       :host-reply
       (when-let [ch (tickets (m :ticket))] (ev/give ch m))
+      # Fault injection for tests: only a kernel opened with test seams has it.
+      :test-crash
+      (if (get-in msg [:extra :test-seams]) (error "injected crash") (reply (m :rid) {:status :error :error "no test seams"}))
       :close
       (do
         (each c (values (K :jobs)) (stop-cell c "kernel closed"))
@@ -189,12 +192,16 @@
                                    (ev/give (k :in) (merge r {:op :host-reply :ticket (m :ticket)}))))
                     :closed (do (set going false) (put k :open false)
                               (each ch (values (k :pending)) (ev/give ch {:status :error :error "kernel closed"})))
+                    # The thread died: every waiting call fails with the reason.
+                    :failed (do (set going false) (put k :open false) (put k :crashed (m :error))
+                              (each ch (values (k :pending))
+                                (ev/give ch {:status :error :error (string "kernel crashed: " (m :error))})))
                     nil)))
               nil (ev/chan 1)))
   k)
 
 (defn- request [k body]
-  (unless (k :open) (error "kernel is closed"))
+  (unless (k :open) (error (if (k :crashed) (string "kernel crashed: " (k :crashed)) "kernel is closed")))
   (def rid (string "req-" ((update k :seq inc) :seq)))
   (def ch (ev/chan 1))
   (put (k :pending) rid ch)
@@ -223,6 +230,11 @@
   "Wait for a job (at most `timeout` seconds) and return its summary."
   [k id &opt timeout]
   (request k {:op :wait :id id :timeout timeout}))
+
+(defn kernel-test-crash
+  "Kill the kernel thread (only a kernel opened with {:extra {:test-seams true}})."
+  [k]
+  (request k {:op :test-crash}))
 
 (defn close-kernel
   "Stop every cell and end the kernel thread."

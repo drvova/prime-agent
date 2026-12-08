@@ -3,7 +3,7 @@
 The Janet port (`src/`, `csrc/`, `test/`, `project.janet`; `make janet-test`)
 collapses the Rust host / Chez kernel split into one language. Phases:
 1 stdlib + DSL (done), 2 sandboxed kernel (done), 3 shell/tools/AI/RLM loop (done),
-4 WAL store + continual harness + sources (done), 5 daemon/RPC/TUI/CLI (done), 6 compaction/settings/web (done), 7 MCP/subagent families/worktrees+checkpoints (done), 8 crash log/retries/history/TUI parity.
+4 WAL store + continual harness + sources (done), 5 daemon/RPC/TUI/CLI (done), 6 compaction/settings/web (done), 7 MCP/subagent families/worktrees+checkpoints (done), 8 crash log/retries/history/TUI commands (done).
 
 ## Simplified away
 
@@ -114,3 +114,23 @@ shell, no web). `src/checkpoints.janet` records the workspace in a shadow
 git repository under `<agent dir>/checkpoints/` before each prompt (the
 user's git config shut out); `(checkpoint :restore id)` restores files,
 removes files created since, and returns the id that undoes it.
+
+## Crashes, retries, history, TUI commands (phase 8)
+
+A kernel thread that dies fails every call waiting on it with
+`kernel crashed: <reason>`; the turn ends with that reason and is not run
+again. The runtime appends the crash to the store's `crashes` stream,
+publishes `agent/<id>/crashed`, and rebuilds the session from its transcript
+with a fresh kernel (0.25 s backoff doubling to 30 s; closed as failed after
+5 crashes in a row), then `agent/<id>/recovered` or `/failed`. A model
+request that fails with 408/429/5xx or a broken connection is retried with
+exponential backoff (3 tries by default); `session.abort` also ends a retry
+wait. `history-read` reads a past session or searches every transcript.
+The RPC adds `session.set_model` (within `allowedModels`), `session.fork`,
+`session.children`, `session.usage`, `session.compact`,
+`session.checkpoints`, `session.restore` and `crashes.list`; the TUI's slash
+commands (`/help` lists them) call them.
+
+Not ported: the old supervisor's wire, the legacy greeter and update
+transactions (there is no earlier Janet release to stay compatible with),
+the Python-era replay paths, and Windows job objects.

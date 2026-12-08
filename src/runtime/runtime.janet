@@ -11,15 +11,20 @@
 
 (import ../log :as log)
 (import ../session :as session)
+(import ../agent :as agent)
+(import ../settings :as settings)
+(import ../checkpoints :as checkpoints)
 (import ../telemetry :as tm)
 (import ./bus :as bus)
 (import ./lanes :as lanes)
 (import ../kernel/worker :as worker)
-(import ../settings :as settings)
 (import ../ai/models :as models)
 
 (tm/defevent session-created {:model :string :revived :boolean})
 (tm/defevent turn-finished {:steps :number :stop :string})
+
+(def crash-backoff "Seconds before the first rebuild after a crash; doubled each time, at most 30." 0.25)
+(def crash-give-up "Crashes in a row after which a session is closed as failed." 5)
 
 (defn make-runtime
   ```A runtime over the agent dir `dir`. Options: :telemetry-sink (fn [batch]);
@@ -31,7 +36,7 @@
   # The live catalog refreshes in the background; nothing waits on it.
   (when-let [url (get (settings/load dir) :catalogUrl)]
     (ev/go (fn [] (try (models/refresh url env) ([_] nil))) nil (ev/chan 1)))
-  @{:dir dir :store store :bus (bus/make-bus store) :sessions @{}
+  @{:dir dir :store store :bus (bus/make-bus store) :sessions @{} :crash-backoff crash-backoff
     :telemetry (tm/emitter (or telemetry-sink (fn [_] nil))
                            :disabled (truthy? (get env "DO_NOT_TRACK")))})
 
@@ -46,7 +51,32 @@
              :output (get-in e [:result :output])}
     :notify {:type "notify" :text (e :text)}
     :compaction {:type "compaction" :phase (string (e :phase)) :replaced (e :replaced)}
+    :retry {:type "retry" :attempt (e :attempt) :delay (e :delay) :error (e :error)}
     {:type (string (e :type))}))
+
+(defn- record-crash [rt id err]
+  (def rec {:session id :at (os/time) :error (string err) :kind "kernel"})
+  (log/append (rt :store) "crashes" rec)
+  (bus/publish (rt :bus) (string "agent/" id "/crashed") rec :durable true)
+  (bus/publish (rt :bus) (stream-topic id) {:type "session_crashed" :error (string err)}))
+
+(defn- rebuild
+  ```A crashed session's self-heal: close what is left of it and open it again
+  from its transcript with a fresh kernel, waiting longer after each crash in
+  a row; past the give-up count the session is closed as failed.```
+  [rt entry]
+  (def id (entry :id))
+  (def n ((update entry :crashes inc) :crashes))
+  (try (session/close (entry :session)) ([_] nil))
+  (if (> n crash-give-up)
+    (do (put entry :failed true)
+      (bus/publish (rt :bus) (string "agent/" id "/failed") {:crashes n} :durable true)
+      (bus/publish (rt :bus) (stream-topic id) {:type "session_failed"}))
+    (do
+      (ev/sleep (min 30 (* (rt :crash-backoff) (math/pow 2 (dec n)))))
+      (put entry :session (session/open (rt :store) id (entry :opts)))
+      (bus/publish (rt :bus) (string "agent/" id "/recovered") {:crashes n} :durable true)
+      (bus/publish (rt :bus) (stream-topic id) {:type "session_recovered"}))))
 
 (defn open-session
   ```Open (or create) session `id` in the runtime. Options: :cwd :model
@@ -55,19 +85,32 @@
   (when (get-in rt [:sessions id]) (break (get-in rt [:sessions id])))
   (def store (rt :store))
   (def revived (not (nil? (session/record store id))))
-  (def s (session/open store id
-                       (merge opts {:dir (rt :dir)
-                                    :on-event |(bus/publish (rt :bus) (stream-topic id) (event->wire $))})))
+  (def sopts (merge opts {:dir (rt :dir)
+                          :on-event |(bus/publish (rt :bus) (stream-topic id) (event->wire $))}))
+  (def s (session/open store id sopts))
+  (def entry @{:id id :session s :crashes 0
+               # A rebuild reopens the saved session, never creates it.
+               :opts (put (merge sopts) :create nil)})
   (def runner
     (fn [task]
-      (def r (session/turn store s (task :text)))
+      (when (entry :failed) (errorf "session %s failed after repeated crashes" id))
+      (def s (entry :session))
+      (def [ok r] (protect (session/turn store s (task :text))))
+      (unless ok
+        # A dead kernel is a crash: the turn fails with the reason and is not
+        # run again; the session is rebuilt for the next one.
+        (when (get-in s [:kernel :crashed])
+          (record-crash rt id r)
+          (ev/go (fn [] (rebuild rt entry)) nil (ev/chan 1)))
+        (error r))
+      (put entry :crashes 0)
       (tm/emit (rt :telemetry) turn-finished {:steps (r :steps) :stop (string (r :stop))})
       (bus/publish (rt :bus) (stream-topic id) {:type "turn_end" :text (r :text) :stop (string (r :stop))})
       {:text (r :text) :stop (string (r :stop)) :steps (r :steps)}))
   (def lane (lanes/make-lane store id runner
                              |(bus/publish (rt :bus) (string "agent/" id "/tasks") $ :durable true)))
   (lanes/start lane)
-  (def entry @{:id id :session s :lane lane})
+  (put entry :lane lane)
   (put (rt :sessions) id entry)
   (tm/emit (rt :telemetry) session-created {:model (s :model-id) :revived revived})
   (bus/publish (rt :bus) "runtime/sessions" {:event "opened" :id id} :durable true)
@@ -86,7 +129,8 @@
   [rt id]
   (def e (entry-of rt id))
   (def t (lanes/abort (e :lane)))
-  (worker/kernel-cancel-all (get-in e [:session :kernel]))
+  (agent/abort-retry (e :session))
+  (try (worker/kernel-cancel-all (get-in e [:session :kernel])) ([_] nil))
   t)
 
 (defn resume "Unpark a session's lane." [rt id] (lanes/resume ((entry-of rt id) :lane)) true)
@@ -136,6 +180,54 @@
         (lanes/submit (e :lane) (t :kind) (t :text) :id (t :id) :attempts (t :attempts)))
       (array/push ids (rec :id))))
   ids)
+
+(defn- session-of [rt id] ((entry-of rt id) :session))
+
+(defn set-model
+  "Switch a session's model (within the settings' allowedModels); later turns use it."
+  [rt id model-id]
+  (def s (session-of rt id))
+  (settings/assert-model-allowed (settings/load (rt :dir) ((s :scope) :cwd)) model-id)
+  (put s :model-id model-id)
+  (log/put-key (rt :store) (string "session/" id) (merge (session/record (rt :store) id) {:model model-id}))
+  model-id)
+
+(defn fork
+  "A new session holding a copy of `id`'s conversation; returns the new id."
+  [rt id &opt new-id]
+  (def rec (or (session/record (rt :store) id) (errorf "no saved session %s" id)))
+  (def new-id (or new-id (string "session_" (string/join (map |(string/format "%02x" $) (os/cryptorand 8))))))
+  (session/create (rt :store) :cwd (rec :cwd) :model (rec :model) :id new-id)
+  (each m (session/load-messages (rt :store) id)
+    (log/append (rt :store) (string "transcript/" new-id) (merge m {:role (string (m :role))})))
+  new-id)
+
+(defn children
+  "The roster of a session's sub-agents."
+  [rt id]
+  (map |{:id ($ :id) :name ($ :name) :status (string ($ :status)) :worktree ($ :worktree)}
+       (values (get-in (session-of rt id) [:family :children] {}))))
+
+(defn usage
+  "A session's token use and its cost on its model."
+  [rt id]
+  (def s (session-of rt id))
+  (def u (table/to-struct (s :usage)))
+  (table/to-struct (merge u {:model (s :model-id) :cost (models/cost (models/find-model (s :model-id)) u)})))
+
+(defn compact
+  "Compact a session's conversation now (see agent/compact)."
+  [rt id &opt focus]
+  (agent/compact (session-of rt id) :instructions focus))
+
+(defn checkpoint-list "A session's workspace checkpoints." [rt id]
+  (checkpoints/list-checkpoints (rt :dir) ((session-of rt id) :scope)))
+
+(defn checkpoint-restore "Restore a session's workspace to a checkpoint." [rt id cp]
+  (checkpoints/restore (rt :dir) ((session-of rt id) :scope) cp))
+
+(defn crashes "Every recorded crash, oldest first." [rt]
+  (tuple/slice (log/read-stream (rt :store) "crashes")))
 
 (defn shutdown
   "Stop every session and close the store."

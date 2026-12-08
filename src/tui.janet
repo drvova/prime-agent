@@ -111,13 +111,76 @@
                    ok (= (d :status) "ok")]
                (string (sgr (if ok "2;32" "2;31") (string "  " (indent (string/trimr body)))) "\n"))
     "turn_end" (string "\n" (sgr "2" (string "— " (d :stop))) "\n")
+    "retry" (string (sgr "33" (string/format "  retrying (attempt %d in %.1fs): %s" (d :attempt) (d :delay) (d :error))) "\n")
+    "notify" (string (sgr "1;35" (string "◆ " (d :text))) "\n")
+    "compaction" (if (= (d :phase) "end") (string (sgr "2" (string "  (compacted " (d :replaced) " earlier messages)")) "\n") "")
+    "session_crashed" (string (sgr "1;31" (string "✖ the session's kernel crashed: " (d :error))) "\n")
+    "session_recovered" (string (sgr "32" "  the session was rebuilt with a fresh kernel; its definitions are gone") "\n")
+    "session_failed" (string (sgr "1;31" "✖ the session kept crashing and was closed") "\n")
     ""))
 
 (defn header
   "The first frame: what is running and how to leave."
   [info]
   (string esc "2J" esc "H" (sgr "1" "Prime Agent") "  " (sgr "2" (string (info :cwd) " · " (info :model)))
-          "\n" (sgr "2" "Enter sends · Ctrl-C aborts a turn · Ctrl-D quits") "\n\n"))
+          "\n" (sgr "2" "Enter sends · /help lists commands · Ctrl-C aborts a turn · Ctrl-D quits") "\n\n"))
+
+# ------------------------------------------------------------------
+# Slash commands
+
+(def commands
+  "Slash commands: name -> [usage, doc]."
+  {"help" ["/help" "list the commands"]
+   "quit" ["/quit" "leave (the session keeps running in the daemon)"]
+   "model" ["/model <id>" "switch this session's model"]
+   "fork" ["/fork" "continue in a copy of this session"]
+   "agents" ["/agents" "this session's sub-agents"]
+   "usage" ["/usage" "tokens used and their cost"]
+   "compact" ["/compact [focus]" "summarize the older conversation now"]
+   "checkpoints" ["/checkpoints" "workspace checkpoints, newest first"]
+   "restore" ["/restore <id>" "put the workspace back as a checkpoint recorded it"]
+   "abort" ["/abort" "stop the running turn"]})
+
+(defn command
+  ```Read a line as a slash command: nil when it is not one, else
+  {:local :quit|:help}, {:method m :params p :name n} or {:error text}.```
+  [text]
+  (when (string/has-prefix? "/" text)
+    (def [name & args] (filter |(not= $ "") (string/split " " (string/slice text 1))))
+    (def rest (string/join args " "))
+    (defn need [what] (if (empty? args) {:error (string "/" name " needs " what)} nil))
+    (case name
+      "help" {:local :help}
+      "quit" {:local :quit}
+      "model" (or (need "a model id") {:method "session.set_model" :params {:model (first args)} :name name})
+      "fork" {:method "session.fork" :params {} :name name}
+      "agents" {:method "session.children" :params {} :name name}
+      "usage" {:method "session.usage" :params {} :name name}
+      "compact" {:method "session.compact" :params (if (empty? args) {} {:focus rest}) :name name}
+      "checkpoints" {:method "session.checkpoints" :params {} :name name}
+      "restore" (or (need "a checkpoint id") {:method "session.restore" :params {:checkpoint (first args)} :name name})
+      "abort" {:method "session.abort" :params {} :name name}
+      {:error (string "unknown command /" name "; /help lists them")})))
+
+(defn help-text "The /help text." []
+  (string/join (map |(string/format "  %-18s %s" ((commands $) 0) ((commands $) 1)) (sort (keys commands))) "\n"))
+
+(defn render-result
+  "The text a command's result shows."
+  [name r]
+  (case name
+    "model" (string "model: " r)
+    "fork" (string "now in " (r :id))
+    "agents" (if (empty? r) "no sub-agents"
+               (string/join (map |(string/format "  %s  %s  %s" ($ :id) ($ :status) (or ($ :name) "")) r) "\n"))
+    "usage" (string/format "%d in, %d out on %s ($%.4f)" (get r :input 0) (get r :output 0) (r :model) (get r :cost 0))
+    "compact" (string "compacted " (get r :replaced 0) " messages")
+    "checkpoints" (if (empty? r) "no checkpoints"
+                    (string/join (map |(string/format "  %s  %s" (string/slice ($ :id) 0 12) ($ :label)) r) "\n"))
+    "restore" (string/format "restored %d files, removed %d; /restore %s undoes it"
+                             (r :restored) (length (r :removed)) (string/slice (r :undo) 0 12))
+    "abort" "aborted"
+    (string/format "%q" r)))
 
 # ------------------------------------------------------------------
 # The terminal loop
@@ -158,7 +221,8 @@
   (unless conn
     (when raw? ((tty-lib "restore") tty-fd))
     (break 1))
-  (def [client sid] conn)
+  (def client (conn 0))
+  (var sid (conn 1))
   (paint (render-input ed))
   (def input (os/open "/dev/stdin" :r))
   (var quit false)
@@ -170,10 +234,25 @@
         (def [ed2 action] (edit ed key))
         (set ed ed2)
         (match action
-          [:submit text] (unless (empty? (string/trim text))
-                           (paint (string "\r\n"))
-                           (set running true)
-                           ((client :call) "session.prompt" {:id sid :text text}))
+          [:submit text]
+          (unless (empty? (string/trim text))
+            (paint "\r\n")
+            (def c (command text))
+            (defn show [t] (paint (string (string/replace-all "\n" "\r\n" t) "\r\n")))
+            (cond
+              (nil? c) (do (set running true) ((client :call) "session.prompt" {:id sid :text text}))
+              (c :error) (show (sgr "31" (c :error)))
+              (= (c :local) :quit) (set quit true)
+              (= (c :local) :help) (show (help-text))
+              (let [[ok r] (protect ((client :call) (c :method) (merge (c :params) {:id sid})))]
+                (if ok
+                  (do
+                    (when (= (c :name) "fork")
+                      (set sid (r :id))
+                      ((client :call) "subscribe" {:topic (string "agent/" sid "/stream")}))
+                    (when (= (c :name) "abort") ((client :call) "session.resume" {:id sid}) (set running false))
+                    (show (render-result (c :name) r)))
+                  (show (sgr "31" (string "error: " r)))))))
           :interrupt (if running
                        (do ((client :call) "session.abort" {:id sid})
                          ((client :call) "session.resume" {:id sid})

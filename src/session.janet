@@ -84,6 +84,35 @@
   (compaction/fold (map from-json-message (log/read-stream store (string "transcript/" id)))))
 
 # ------------------------------------------------------------------
+# History
+
+(defn- snippet [text i n]
+  (def start (max 0 (- i 80)))
+  (string (if (pos? start) "…" "") (string/slice text start (min (length text) (+ i n 120)))))
+
+(defn search-history
+  ```Past sessions' messages containing `query` (case ignored), newest
+  session first: [{:session :index :role :snippet} ...], at most `limit`.```
+  [store query &opt limit]
+  (def q (string/ascii-lower query))
+  (def out @[])
+  (each rec (list-sessions store)
+    (eachp [i m] (load-messages store (rec :id))
+      (def text (get m :text ""))
+      (when-let [at (and (< (length out) (or limit 20)) (string/find q (string/ascii-lower text)))]
+        (array/push out {:session (rec :id) :index i :role (m :role) :snippet (snippet text at (length q))}))))
+  out)
+
+(defn- history-call [store call p]
+  (case call
+    "history.read"
+    (if (p :search)
+      (search-history store (p :search) (p :limit))
+      (let [msgs (load-messages store (or (p :session) (errorf "history-read: give a session id or :search")))]
+        (map |{:role ($ :role) :text ($ :text)} (slice msgs (max 0 (- (length msgs) (or (p :limit) 50)))))))
+    :unhandled))
+
+# ------------------------------------------------------------------
 # Opening, running and reviving
 
 (defn open
@@ -112,6 +141,7 @@
                                         (var r (continual/handle store call payload))
                                         (when (= r :unhandled) (set r (mcp/handle servers call payload)))
                                         (when (= r :unhandled) (set r (checkpoints/handle (opts :dir) scope call payload)))
+                                        (when (= r :unhandled) (set r (history-call store call payload)))
                                         (if (= r :unhandled) (errorf "unknown host call %s" call) r))
                         :skills (map |($ :name) (continual/entries store "skill"))
                         :notes (map |($ :text) (array/concat (continual/entries store "memory")

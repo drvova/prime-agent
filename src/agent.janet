@@ -26,7 +26,7 @@
 (def default-tool-modules
   "Modules whose def-tools every session binds."
   [(string src-dir "/tools") (string src-dir "/agent") (string src-dir "/continual") (string src-dir "/web") (string src-dir "/mcp")
-   (string src-dir "/checkpoints") (string src-dir "/worktree")])
+   (string src-dir "/checkpoints") (string src-dir "/worktree") (string src-dir "/history")])
 
 (defn- result-text [r]
   (def out (get r :output ""))
@@ -64,6 +64,7 @@
                               :host-handler (fn [call payload]
                                               (def r (family-call fam scope outer call payload))
                                               (if (= r :unhandled) (outer call payload) r))
+                              :extra (opts :kernel-extra)
                               :tool-modules (or (opts :tool-modules) default-tool-modules)}))
   (def help ((worker/kernel-eval k "(api-help)") :value))
   (def sys (prompt/build {:api-help (parse help) :cwd (scope :cwd) :session-id (scope :session-id)
@@ -75,7 +76,39 @@
     :on-event (get opts :on-event (fn [_] nil))
     :auto-compact (get opts :auto-compact true) :compact-threshold (get opts :compact-threshold 0.8)
     :compact-keep-tokens (get opts :compact-keep-tokens 20000)
-    :on-compact (get opts :on-compact (fn [_ _] nil))})
+    :on-compact (get opts :on-compact (fn [_ _] nil))
+    :max-retries (get opts :max-retries 3) :retry-base (get opts :retry-base 1)
+    :retry-abort @{:aborted false}})
+
+(defn retryable?
+  "Whether a model request's error is worth another try: rate limits, server errors, a broken connection."
+  [err]
+  (def e (string err))
+  (truthy? (or (peg/match ~(* (thru "returned ") (+ "429" "408" (* "5" (range "09") (range "09")))) e)
+               (some |(string/find $ e) ["overloaded" "connection" "reset by peer" "deadline expired"
+                                         "unexpected end" "timed out"]))))
+
+(defn- request-with-retries [s target request]
+  (var attempt 0)
+  (var result nil)
+  (put (s :retry-abort) :aborted false)
+  (while (nil? result)
+    (def [ok r] (protect (providers/stream-turn target request (s :on-event))))
+    (cond
+      ok (set result r)
+      (or (>= attempt (s :max-retries)) (not (retryable? r))) (error r)
+      (do
+        (def delay (* (s :retry-base) (math/pow 2 attempt)))
+        (++ attempt)
+        ((s :on-event) {:type :retry :attempt attempt :delay delay :error (string r)})
+        # The wait ends early, and the turn with it, when the retry is aborted.
+        (def deadline (+ (os/clock :monotonic) delay))
+        (while (< (os/clock :monotonic) deadline)
+          (when (get-in s [:retry-abort :aborted]) (errorf "retry aborted after: %s" r))
+          (ev/sleep (min 0.05 delay))))))
+  result)
+
+(defn abort-retry "End a running turn's retry wait." [s] (put (s :retry-abort) :aborted true))
 
 (defn compact
   ```Replace the older part of the conversation with a summary. Returns
@@ -123,9 +156,8 @@
   (while (and (not stop) (< steps (s :max-steps)))
     (++ steps)
     (when (and (s :auto-compact) (over-threshold? s)) (compact s))
-    (def turn (providers/stream-turn target {:system (s :system) :messages (s :messages)
-                                             :script (s :script)}
-                                     (s :on-event)))
+    (def turn (request-with-retries s target {:system (s :system) :messages (s :messages)
+                                              :script (s :script)}))
     (update (s :usage) :input + (get-in turn [:usage :input] 0))
     (update (s :usage) :output + (get-in turn [:usage :output] 0))
     (def msg (turn :message))
@@ -134,6 +166,8 @@
       (do (set final (msg :text)) (set stop :answered))
       (each call (msg :calls)
         (def r (worker/kernel-eval k (call :code) :timeout (s :cell-timeout)))
+        # A dead kernel ends the turn: there is nothing left to run cells on.
+        (when-let [why (k :crashed)] (errorf "kernel crashed: %s" why))
         ((s :on-event) {:type :result :id (call :id) :result r})
         (array/push (s :messages) {:role :tool :id (call :id) :text (result-text r)})
         (when-let [req (r :compact)]
