@@ -19,6 +19,7 @@
 (import ./lanes :as lanes)
 (import ../kernel/worker :as worker)
 (import ../ai/models :as models)
+(import ../engine/wire :as wire)
 
 (tm/defevent session-created {:model :string :revived :boolean})
 (tm/defevent turn-finished {:steps :number :stop :string})
@@ -41,18 +42,6 @@
                            :disabled (truthy? (get env "DO_NOT_TRACK")))})
 
 (defn- stream-topic [id] (string "agent/" id "/stream"))
-
-(defn- event->wire [e]
-  (case (e :type)
-    :text {:type "text" :delta (e :delta)}
-    :call {:type "call" :id (e :id) :code (e :code)}
-    :result {:type "result" :id (e :id) :status (string (get-in e [:result :status]))
-             :value (get-in e [:result :value]) :error (get-in e [:result :error])
-             :output (get-in e [:result :output])}
-    :notify {:type "notify" :text (e :text)}
-    :compaction {:type "compaction" :phase (string (e :phase)) :replaced (e :replaced)}
-    :retry {:type "retry" :attempt (e :attempt) :delay (e :delay) :error (e :error)}
-    {:type (string (e :type))}))
 
 (defn- record-crash [rt id err]
   (def rec {:session id :at (os/time) :error (string err) :kind "kernel"})
@@ -86,7 +75,8 @@
   (def store (rt :store))
   (def revived (not (nil? (session/record store id))))
   (def sopts (merge opts {:dir (rt :dir)
-                          :on-event |(bus/publish (rt :bus) (stream-topic id) (event->wire $))}))
+                          :on-event (let [build (wire/make-builder)]
+                                      |(when-let [w (build $)] (bus/publish (rt :bus) (stream-topic id) w)))}))
   (def s (session/open store id sopts))
   (def entry @{:id id :session s :crashes 0
                # A rebuild reopens the saved session, never creates it.

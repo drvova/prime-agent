@@ -8,6 +8,9 @@
 (import ./turn :as turn)
 (import ./cost :as cost)
 (import ./todos :as todos)
+(import ./goals :as goals)
+(import ./context-edits :as context-edits)
+(import ../ai/models :as models)
 
 (def- here
   (let [f (dyn :current-file)] (if (string/has-prefix? "/" f) f (string (os/cwd) "/" f))))
@@ -15,7 +18,7 @@
 
 (def default-tool-modules
   "Modules whose def-tools every session binds."
-  [(string src-dir "/tools") (string src-dir "/engine/family") (string src-dir "/engine/todos") (string src-dir "/continual") (string src-dir "/web") (string src-dir "/mcp")
+  [(string src-dir "/tools") (string src-dir "/engine/family") (string src-dir "/engine/todos") (string src-dir "/engine/goals") (string src-dir "/engine/context-edits") (string src-dir "/continual") (string src-dir "/web") (string src-dir "/mcp")
    (string src-dir "/checkpoints") (string src-dir "/worktree") (string src-dir "/history")])
 
 (defn- spill-dir-of [opts scope]
@@ -34,7 +37,9 @@
   :compact-threshold (share of the context window), :compact-keep-tokens and
   :on-compact (fn [cut summary], called before the conversation is replaced);
   :cost-limits {:per-session :per-day}, :read-cost-limits (fn [] limits),
-  :spend-dir and :parent-meter for the spending caps (see engine/cost).```
+  :spend-dir and :parent-meter for the spending caps (see engine/cost);
+  :todo-eager and :todo-reminders-max (engine/todos); :context-edits false
+  turns context-edit off.```
   [opts]
   (def scope (or (opts :scope) (error "agent: a session needs a scope")))
   (def model-id (or (opts :model) "faux"))
@@ -43,15 +48,39 @@
   (def fam @{:children @{} :inbox @[] :meter meter})
   (def spill-dir (spill-dir-of opts scope))
   (def ops {:open open-session :run turn/run-turn :close close-session})
+  (def s @{:scope scope :model-id model-id :messages @[] :family fam
+           :script (opts :script) :usage @{:input 0 :output 0}
+           :cell-timeout (get opts :cell-timeout 300) :max-steps (get opts :max-steps 50)
+           :on-event (get opts :on-event (fn [_] nil))
+           :auto-compact (get opts :auto-compact true) :compact-threshold (get opts :compact-threshold 0.8)
+           :compact-keep-tokens (get opts :compact-keep-tokens 20000)
+           :on-compact (get opts :on-compact (fn [_ _] nil))
+           :spill-dir spill-dir :transcript-cap (get opts :transcript-cap spill/transcript-cap)
+           :max-retries (get opts :max-retries 3) :retry-base (get opts :retry-base 1)
+           :retry-abort @{:aborted false} :meter meter
+           :todos @[] :todo-reminder (todos/make-reminder :watched (zero? (get opts :depth 0))
+                                                          :eager (opts :todo-eager)
+                                                          :turn-end-max (opts :todo-reminders-max))
+           :context-edits (context-edits/make-edits (opts :context-edits))
+           :goal (goals/make-goal)})
+  (defn judge-with [objective]
+    (def target (models/target scope (s :model-id)))
+    (def v (goals/judge target (s :system) (s :messages) objective :script (s :script)))
+    (when-let [u (v :usage)]
+      (cost/record meter (models/cost (target :model) u)))
+    v)
   (def outer (fn [call payload]
-               (cond
-                 (= call "output.read")
+               (case call
+                 "output.read"
                  (spill/read-handle spill-dir (payload :handle) :start (payload :start)
                                     :limit (payload :limit) :grep (payload :grep))
-                 (= call "agent.notify")
-                 (do ((get opts :on-event (fn [_] nil)) {:type :notify :text (payload :text)}) true)
-                 (opts :host-handler) ((opts :host-handler) call payload)
-                 (errorf "unknown host call %s" call))))
+                 "agent.notify"
+                 (do ((s :on-event) {:type :notify :text (payload :text)}) true)
+                 "context.edit" (context-edits/serve s payload)
+                 "goal" (goals/serve s payload judge-with)
+                 (if (opts :host-handler)
+                   ((opts :host-handler) call payload)
+                   (errorf "unknown host call %s" call)))))
   (def k (worker/open-kernel {:scope scope :policy (opts :policy) :depth (opts :depth)
                               :model model-id
                               :host-handler (fn [call payload]
@@ -63,16 +92,4 @@
   (def sys (prompt/build {:api-help (parse help) :cwd (scope :cwd) :session-id (scope :session-id)
                           :role (get opts :role :root) :skills (get opts :skills [])
                           :notes (get opts :notes [])}))
-  @{:kernel k :scope scope :model-id model-id :messages @[] :system (sys :text) :family fam
-    :layers (sys :layers) :script (opts :script) :usage @{:input 0 :output 0}
-    :cell-timeout (get opts :cell-timeout 300) :max-steps (get opts :max-steps 50)
-    :on-event (get opts :on-event (fn [_] nil))
-    :auto-compact (get opts :auto-compact true) :compact-threshold (get opts :compact-threshold 0.8)
-    :compact-keep-tokens (get opts :compact-keep-tokens 20000)
-    :on-compact (get opts :on-compact (fn [_ _] nil))
-    :spill-dir spill-dir :transcript-cap (get opts :transcript-cap spill/transcript-cap)
-    :max-retries (get opts :max-retries 3) :retry-base (get opts :retry-base 1)
-    :retry-abort @{:aborted false} :meter meter
-    :todos @[] :todo-reminder (todos/make-reminder :watched (zero? (get opts :depth 0))
-                                                   :eager (opts :todo-eager)
-                                                   :turn-end-max (opts :todo-reminders-max))})
+  (merge-into s {:kernel k :system (sys :text) :layers (sys :layers)}))

@@ -10,6 +10,9 @@
 (import ./retry :as retry)
 (import ./cost :as cost)
 (import ./todos :as todos)
+(import ./goals :as goals)
+(import ./context-edits :as context-edits)
+(import ./boundary :as boundary)
 
 (def inline-prompt-bytes "Prompts up to this size are also sent inline." 8000)
 
@@ -44,7 +47,8 @@
                (array/push (s :messages) {:role :user :text retry/output-limit-continuation}))
              (when-let [refusal (cost/admit (s :meter) |((s :on-event) {:type :notify :text $}))]
                (error refusal))
-             (def [ok r] (protect (providers/stream-turn target (merge request {:messages (s :messages)})
+             (def view (context-edits/view (s :context-edits) (s :messages)))
+             (def [ok r] (protect (providers/stream-turn target (merge request {:messages view})
                                                          (s :on-event))))
              (cond
                ok (do (cost/record (s :meter) (models/cost (target :model) (r :usage))) r)
@@ -89,12 +93,41 @@
   (def window (get-in (models/find-model (s :model-id)) [:context]))
   (> (compaction/estimate-tokens (s :messages) (s :system)) (* (s :compact-threshold) window)))
 
+(defn- run-cells
+  ```Run a model message's cells, in order. Returns the end-turn message when a
+  cell ended the turn; the messages owed after the results (a todo reminder)
+  are pushed after the last result.```
+  [s msg reminder]
+  (def k (s :kernel))
+  (var ended nil)
+  (var owed nil)
+  (each call (msg :calls)
+    (def r (worker/kernel-eval k (call :code) :timeout (s :cell-timeout)))
+    # A dead kernel ends the turn: there is nothing left to run cells on.
+    (when-let [why (k :crashed)] (errorf "kernel crashed: %s" why))
+    ((s :on-event) {:type :result :id (call :id) :result r})
+    (array/push (s :messages) {:role :tool :id (call :id)
+                               :text (spill/cut (s :spill-dir) (result-text r) (s :transcript-cap))})
+    (when-let [list (r :todo)]
+      (unless (deep= list (s :todos))
+        (put s :todos list)
+        ((s :on-event) {:type :todo-update :items list})))
+    (when-let [text (and reminder (todos/cell-finished reminder (s :todos)))]
+      (set owed text))
+    (when-let [req (r :compact)]
+      (boundary/schedule-compaction s (when (string? req) req)))
+    (when-let [m (r :end-turn)]
+      (set ended (if (empty? m) (msg :text) m))))
+  (when owed (array/push (s :messages) {:role :user :text owed :custom "todo_reminder"}))
+  ended)
+
 (defn run-turn
   ```Run one user turn to completion. Returns {:text final-text :steps n
-  :stop reason}; the conversation keeps every message.```
+  :stop reason}; the conversation keeps every message. A reply while todo
+  items are open, or while the goal is active, goes on behind a reminder or
+  the goal's continuation.```
   [s user-text]
-  (def k (s :kernel))
-  (def bind (worker/kernel-eval k (string "(def prompt " (string/format "%j" user-text) ") nil")))
+  (def bind (worker/kernel-eval (s :kernel) (string "(def prompt " (string/format "%j" user-text) ") nil")))
   (unless (= (bind :status) :ok) (errorf "agent: could not bind the prompt: %s" (bind :error)))
   (array/push (s :messages)
               {:role :user
@@ -103,48 +136,47 @@
                        (string "(Your " (length user-text) "-byte message is bound to `prompt`.)\n"
                                (string/slice user-text 0 2000) "..."))})
   (def target (models/target (s :scope) (s :model-id)))
+  (def window (get-in target [:model :context]))
   (var final nil)
   (var stop nil)
   (var steps 0)
   # An untrusted turn may not ask the user, so it is never reminded.
   (def reminder (unless (= (get-in s [:scope :trust]) :untrusted) (s :todo-reminder)))
   (when reminder (todos/run-started reminder (s :todos)))
-  (while (and (not stop) (< steps (s :max-steps)))
-    (++ steps)
-    (when (and (s :auto-compact) (over-threshold? s)) (compact s))
-    (def turn (request-with-retries s target {:system (s :system) :messages (s :messages)
-                                              :script (s :script)}))
-    (update (s :usage) :input + (get-in turn [:usage :input] 0))
-    (update (s :usage) :output + (get-in turn [:usage :output] 0))
-    (def msg (turn :message))
-    (array/push (s :messages) msg)
-    (if (empty? (msg :calls))
-      (if-let [text (and reminder (todos/turn-ended reminder (s :todos) (msg :text)
-                                                    :budget-spent (cost/spent-out? (s :meter))))]
-        (array/push (s :messages) {:role :user :text text :custom "todo_reminder"})
-        (do (set final (msg :text)) (set stop :answered)))
-      (do
-        (var owed nil)
-        (each call (msg :calls)
-          (def r (worker/kernel-eval k (call :code) :timeout (s :cell-timeout)))
-          # A dead kernel ends the turn: there is nothing left to run cells on.
-          (when-let [why (k :crashed)] (errorf "kernel crashed: %s" why))
-          ((s :on-event) {:type :result :id (call :id) :result r})
-          (array/push (s :messages) {:role :tool :id (call :id)
-                                     :text (spill/cut (s :spill-dir) (result-text r) (s :transcript-cap))})
-          (when-let [list (r :todo)]
-            (unless (deep= list (s :todos))
-              (put s :todos list)
-              ((s :on-event) {:type :todo-update :items list})))
-          (when-let [text (and reminder (todos/cell-finished reminder (s :todos)))]
-            (set owed text))
-          (when-let [req (r :compact)]
-            (def c (compact s :instructions (when (string? req) req)))
-            (array/push (s :messages) {:role :user :text (if c (string "(Compacted: " (c :replaced) " earlier messages summarized.)") "(Nothing to compact yet.)")}))
-          (when-let [m (r :end-turn)]
-            (set final (if (empty? m) (msg :text) m))
-            (set stop :end-turn)))
-        # A reminder follows the cells' results, never between a call and its result.
-        (when owed
-          (array/push (s :messages) {:role :user :text owed :custom "todo_reminder"})))))
+  (defn push-context [text kind] (array/push (s :messages) {:role :user :text text :custom kind}))
+  (try
+    (while (and (not stop) (< steps (s :max-steps)))
+      (++ steps)
+      (when (and (s :auto-compact) (over-threshold? s)) (compact s))
+      (def turn (request-with-retries s target {:system (s :system) :script (s :script)}))
+      (update (s :usage) :input + (get-in turn [:usage :input] 0))
+      (update (s :usage) :output + (get-in turn [:usage :output] 0))
+      (def budget-note (goals/charge (s :goal) (get turn :usage {}) (models/cost (target :model) (get turn :usage {}))))
+      (def msg (turn :message))
+      (array/push (s :messages) msg)
+      ((s :on-event) (merge {:type :context-usage} (boundary/context-usage s window)))
+      (if (empty? (msg :calls))
+        (if budget-note
+          (push-context budget-note "goal_context")
+          (if-let [text (and reminder (todos/turn-ended reminder (s :todos) (msg :text)
+                                                        :budget-spent (or (cost/spent-out? (s :meter))
+                                                                          (= (get-in s [:goal :status]) "budget_limited"))))]
+            (push-context text "todo_reminder")
+            (if-let [text (goals/continuation (s :goal) msg)]
+              (push-context text "goal_context")
+              (do (set final (msg :text)) (set stop :answered)))))
+        (do
+          (when-let [m (run-cells s msg reminder)]
+            (set final m)
+            (set stop :end-turn))
+          (when budget-note (push-context budget-note "goal_context"))
+          (when-let [c (boundary/take-compaction s)]
+            (def done (compact s :instructions (c :instructions)))
+            (push-context (if done (string "(Compacted: " (done :replaced) " earlier messages summarized.)")
+                            "(Nothing to compact yet.)")
+                          "compaction_notice")))))
+    ([err fib]
+      (boundary/clear-pending s)
+      (goals/fail (s :goal) (string err))
+      (propagate err fib)))
   {:text (or final "") :steps steps :stop (or stop :step-limit)})
