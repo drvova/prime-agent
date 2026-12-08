@@ -2066,7 +2066,7 @@ async fn web_reads_ride_their_own_event() {
 /// operation, never a pattern or path), and a session that never searched sends none.
 #[tokio::test]
 async fn fs_searches_ride_their_own_event() {
-    use crate::fs_search::{FsOperation, SearchFact};
+    use crate::fs_search::{FsOperation, ListingUse, SearchFact};
     let fixture = fixture();
     let counters = Arc::new(SessionCounters::default());
     let mut telemetry = SessionTelemetry::detached(
@@ -2075,17 +2075,36 @@ async fn fs_searches_ride_their_own_event() {
         "interactive".to_string(),
     );
     telemetry.counters = Arc::clone(&counters);
-    for (operation, results, truncated, ms) in [
-        (FsOperation::Grep, Some(12), false, 30),
-        (FsOperation::Grep, Some(100), true, 250),
-        (FsOperation::Glob, Some(7), false, 5),
-        (FsOperation::Find, None, false, 1),
+    for (operation, results, truncated, ms, listing) in [
+        (
+            FsOperation::Grep,
+            Some(12),
+            false,
+            30,
+            Some(ListingUse::Miss),
+        ),
+        (
+            FsOperation::Grep,
+            Some(100),
+            true,
+            250,
+            Some(ListingUse::Hit),
+        ),
+        (
+            FsOperation::Glob,
+            Some(7),
+            false,
+            5,
+            Some(ListingUse::Walked),
+        ),
+        (FsOperation::Find, None, false, 1, None),
     ] {
         counters.note_fs_search(SearchFact {
             operation,
             results,
             truncated,
             elapsed: std::time::Duration::from_millis(ms),
+            listing,
         });
     }
     telemetry.end().await.unwrap();
@@ -2109,6 +2128,8 @@ async fn fs_searches_ride_their_own_event() {
             "fs_search_truncated_count": 1,
             "fs_search_result_count": 119,
             "fs_search_max_ms": 250,
+            "fs_listing_cache_hit_count": 1,
+            "fs_listing_cache_miss_count": 1,
         })
     );
 }

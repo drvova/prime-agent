@@ -7,7 +7,8 @@ use super::super::{count, duration, optional, required, uuid, EventRule};
 /// Kernel native file search (`fs.grep`/`fs.glob`/`fs.find`) adoption for one session (v2),
 /// emitted at session end beside `agent session ended` (which sits near the backend's 128-key cap)
 /// only when the session searched: calls by operation, failures, capped calls, results returned,
-/// and the slowest call. Counts only: never a pattern, a path, or a match.
+/// the slowest call, and the calls the daemon's directory-listing cache answered or had to walk
+/// for. Counts only: never a pattern, a path, or a match.
 pub(in crate::catalog) const AGENT_FS_SEARCH: EventRule = EventRule {
     name: "agent fs search",
     since: 2,
@@ -20,6 +21,8 @@ pub(in crate::catalog) const AGENT_FS_SEARCH: EventRule = EventRule {
         ("fs_search_truncated_count", required(count())),
         ("fs_search_result_count", required(count())),
         ("fs_search_max_ms", required(duration())),
+        ("fs_listing_cache_hit_count", optional(count())),
+        ("fs_listing_cache_miss_count", optional(count())),
     ],
 };
 
