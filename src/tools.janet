@@ -6,6 +6,7 @@
 (import ./types :as types)
 (import ./shell :as shell)
 (import ./edit :as edit)
+(import ./seen :as seen)
 
 (def max-read-lines "Lines fs-read returns by default." 2000)
 (def max-walk "Files fs-find and fs-grep visit at most." 20000)
@@ -31,6 +32,11 @@
 # ------------------------------------------------------------------
 # Files
 
+(defn- seen-of [ctx]
+  (def K (ctx :kernel))
+  (or (K :seen) (put K :seen @{}))
+  (K :seen))
+
 (def-tool fs-read
   "Read a text file's lines from :start (1-based), at most :limit of them."
   {:effect :read}
@@ -39,7 +45,9 @@
   (def text (or (try (slurp full) ([_] nil)) (errorf "fs-read: cannot read %s" path)))
   (def lines (string/split "\n" text))
   (def from (max 0 (dec start)))
-  (string/join (slice lines (min from (length lines)) (min (length lines) (+ from limit))) "\n"))
+  (def to (min (length lines) (+ from limit)))
+  (seen/read (seen-of ctx) full (inc from) to)
+  (string/join (slice lines (min from (length lines)) to) "\n"))
 
 (def- lockfiles ["Cargo.lock" "package-lock.json" "yarn.lock" "pnpm-lock.yaml" "poetry.lock" "uv.lock" "go.sum"])
 (def- generated-markers ["@generated" "DO NOT EDIT"])
@@ -81,6 +89,7 @@
   (unless force (when-let [why (generated-refusal "fs-write" full path)] (error why)))
   (ensure-parent full)
   (write-atomically full content)
+  (seen/written (seen-of ctx) full (length (string/split "\n" content)))
   (length content))
 
 (def-tool fs-edit
@@ -101,12 +110,20 @@
       (when (zero? n) (errorf "fs-edit: old text not found in %s" path))
       (write-atomically full (string/replace-all old new text))
       n)
-    (let [r (try (edit/replace-once path text old new) ([err] (error (string "fs-edit: " err))))]
+    (let [r (try (edit/replace-once path text old new) ([err] (error (string "fs-edit: " err))))
+          before (seen/stamp full)]
       (write-atomically full (r :content))
-      {:path full :start-line (r :start-line) :matched-by (r :matched-by)
-       :text (if (= (r :matched-by) "exact")
-               (string "Edited " full)
-               (string "Edited " full " (old-str matched " (r :how) " at line " (r :start-line) "; check the result)"))})))
+      (def nlines |(length (string/split "\n" $)))
+      (def first-line (r :start-line))
+      (def added (nlines (r :new)))
+      (def unread (seen/edited (seen-of ctx) full before first-line (nlines (r :old)) added))
+      (def text (if (= (r :matched-by) "exact")
+                  (string "Edited " full)
+                  (string "Edited " full " (old-str matched " (r :how) " at line " first-line "; check the result)")))
+      {:path full :start-line first-line :matched-by (r :matched-by)
+       :text (if unread
+               (string text "\n" (seen/note unread path first-line (+ first-line (max 0 (dec added)))))
+               text)})))
 
 (defn- walk [root visit]
   (def stack @[root])

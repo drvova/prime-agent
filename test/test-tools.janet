@@ -31,6 +31,19 @@
   (throws (T tools/fs-write "gen/Cargo.lock" "x") "is a lockfile (Cargo.lock)")
   (is= "exact" ((T tools/fs-edit "gen/api.ts" "x = 1" "x = 2" :force true) :matched-by)))
 
+(deftest an-edit-of-unread-lines-carries-a-note
+  (T tools/fs-write "seen.txt" "a\nb\nc\nd\n" :force true)
+  # Written whole by this session: every line is known.
+  (is= "Edited " (string/slice ((T tools/fs-edit "seen.txt" "b" "B") :text) 0 7))
+  (spit (string tmp "/seen.txt") "a\nB\nc\nd\nextra\n")
+  (is (string/find "changed on disk since this session last read it; edited line 3"
+                   ((T tools/fs-edit "seen.txt" "c" "C") :text)))
+  (T tools/fs-read "seen.txt" :start 1 :limit 2)
+  (is (string/find "note: edited line 4 of seen.txt, which this session has not read"
+                   ((T tools/fs-edit "seen.txt" "d" "D") :text)))
+  (T tools/fs-read "seen.txt")
+  (is= (string "Edited " tmp "/seen.txt") ((T tools/fs-edit "seen.txt" "extra" "EXTRA") :text)))
+
 (deftest file-tools
   (is= 12 (T tools/fs-write "d/e/f.txt" "one\ntwo\nfoo\n"))
   (is= "two\nfoo" (T tools/fs-read "d/e/f.txt" :start 2 :limit 2))
