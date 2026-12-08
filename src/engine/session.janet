@@ -39,7 +39,8 @@
   :cost-limits {:per-session :per-day}, :read-cost-limits (fn [] limits),
   :spend-dir and :parent-meter for the spending caps (see engine/cost);
   :todo-eager and :todo-reminders-max (engine/todos); :context-edits false
-  turns context-edit off.```
+  turns context-edit off; :harness-state (fn [] entries) is the continual
+  harness's state the digest renders (engine/digest), none without it.```
   [opts]
   (def scope (or (opts :scope) (error "agent: a session needs a scope")))
   (def model-id (or (opts :model) "faux"))
@@ -62,7 +63,8 @@
                                                           :eager (opts :todo-eager)
                                                           :turn-end-max (opts :todo-reminders-max))
            :context-edits (context-edits/make-edits (opts :context-edits))
-           :goal (goals/make-goal)})
+           :goal (goals/make-goal)
+           :harness-state (opts :harness-state)})
   (defn judge-with [objective]
     (def target (models/target scope (s :model-id)))
     (def v (goals/judge target (s :system) (s :messages) objective :script (s :script)))

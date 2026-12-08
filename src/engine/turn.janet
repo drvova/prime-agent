@@ -13,6 +13,7 @@
 (import ./goals :as goals)
 (import ./context-edits :as context-edits)
 (import ./boundary :as boundary)
+(import ./digest :as digest)
 
 (def inline-prompt-bytes "Prompts up to this size are also sent inline." 8000)
 
@@ -86,6 +87,8 @@
     (cost/record (s :meter) (models/cost (models/find-model (s :model-id)) (get r :usage {})))
     ((s :on-compact) cut (r :text))
     (put s :messages (compaction/compacted msgs cut (r :text)))
+    # A digest the summary took away is delivered again at the new head.
+    (when-let [state (s :harness-state)] (digest/deliver (s :messages) (state)))
     ((s :on-event) {:type :compaction :phase :end :replaced cut})
     {:replaced cut :kept (- (length msgs) cut) :summary (r :text)}))
 
@@ -129,6 +132,7 @@
   [s user-text]
   (def bind (worker/kernel-eval (s :kernel) (string "(def prompt " (string/format "%j" user-text) ") nil")))
   (unless (= (bind :status) :ok) (errorf "agent: could not bind the prompt: %s" (bind :error)))
+  (when-let [state (s :harness-state)] (digest/deliver (s :messages) (state)))
   (array/push (s :messages)
               {:role :user
                :text (if (<= (length user-text) inline-prompt-bytes)
