@@ -108,6 +108,34 @@ that closes it. Sizes are the Rust non-test lines it covers.
   own.
 - Verifier: the session engine's tests ported; transcript fixtures from the
   Rust test suite replayed, comparing the emitted events.
+- Done (branch `port/w3-engine`): `src/agent.janet` is the thin entry over
+  `src/engine/`: `session` (open/close, the host-call router, the default
+  tool modules), `turn` (the turn loop), `family` (sub-agents), `errors`
+  (provider error classification: diagnostics, subtypes, HTTP status),
+  `retry` (backoff with jitter, caps, abort, output-limit continuation;
+  `retry`/`retry-end` events), `cost` (per-session and per-day spending
+  caps with the 80% warning, lineage to the parent's meter; `costLimits`
+  in global settings), `todos` (the `todo` tool's list, patches and the
+  turn-end and per-cell reminders), `context-edits` (`context-edit` drop,
+  restore, note, status; the request view only), `goals` (`goal` start,
+  token and cost budgets, continuation with the no-progress cap, the
+  judge's verdict with cited evidence, `check:` commands), `boundary`
+  (a compaction a cell asks for runs after the step's cells; the live
+  context-usage estimate), `digest` (the `[harness-digest]` row, delivered
+  at a turn's start and after a compaction when the harness state's
+  fingerprint changed; memories moved there from the system prompt), and
+  `wire` (the one session-event builder the runtime daemon publishes; the
+  context-usage estimate rides the next text). Tests:
+  `test/test-engine-{errors,retry,cost,todos,context,goals,digest,wire}.janet`.
+- Remains: the compaction family beyond the summary cut (background
+  compaction, carry, files, refill, the threshold tests), context thinning,
+  refine/better and side runs (`/btw`), cache warming, image budgets, the
+  goal driver's backoff timing and stream-drop/stalled-reply continuation,
+  the digest's relevance ranking by query terms (it lists every entry) and
+  reuse counting, the Rust wire's `message_start`/`message_update`
+  coalescing shape (the Janet wire keeps its own event names), and
+  persisting context edits and goal state across a revival (both start
+  fresh with a rebuilt session).
 
 ### W4 — Tools to full parity (tools, fs_edit, fs_search, symbol_index, web_*, prefetch: 14k)
 - `fs-symbol`, `output-read`, `context-edit`, `goal`, `refine`, `better`,
