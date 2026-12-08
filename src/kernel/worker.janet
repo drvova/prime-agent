@@ -105,7 +105,8 @@
       (let [cell (start-cell K (m :code) :id (m :id) :timeout (m :timeout) :budget (m :budget))]
         (ev/go (fn []
                  (def r (wait-cell cell (m :park-after)))
-                 (def requests {:end-turn (K :end-turn) :compact (K :compact)})
+                 # The todo list rides every reply, so the host's copy follows it.
+                 (def requests {:end-turn (K :end-turn) :compact (K :compact) :todo (K :todo)})
                  (put K :end-turn nil)
                  (put K :compact nil)
                  (if r

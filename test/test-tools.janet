@@ -66,8 +66,7 @@
   (def k @{})
   (def c {:scope scope :kernel k})
   ((dsl/bind-tool tools/end-turn c) :message "done")
-  (is= "done" (k :end-turn))
-  (is= ["a" "b"] ((dsl/bind-tool tools/todo c) :set @["a" "b"])))
+  (is= "done" (k :end-turn)))
 
 (os/execute ["rm" "-rf" tmp] :p)
 (report)

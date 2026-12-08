@@ -227,13 +227,6 @@
   (put (ctx :kernel) :compact (or focus true))
   :compaction-requested)
 
-(def-tool todo
-  "Read the todo list, or replace it with :set [\"item\" ...]."
-  {:effect :state}
-  [&named set [:maybe [:array :string]]]
-  (when set (put (ctx :kernel) :todo (tuple/slice set)))
-  (get (ctx :kernel) :todo []))
-
 (def-tool session-info
   "This session's id, directory, trust and kernel depth."
   {:effect :read}

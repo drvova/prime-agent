@@ -17,6 +17,7 @@
    :catalogUrl [:maybe :string]
    :models [:maybe [:array :any]]
    :checkpoints [:maybe :boolean]
+   :costLimits [:maybe {:perSession [:opt :number] :perDay [:opt :number]}]
    :mcpServers [:maybe [:map [:or {:command :string :args [:opt [:array :string]] :env [:opt [:map :string]]}
                                   {:url :string :headers [:opt [:map :string]]}]]]})
 
@@ -45,6 +46,15 @@
   (def project (if cwd (read-file (string cwd "/.prime-agent/settings.json")) {}))
   (def merged (merge defaults global project))
   (put (merge merged) :allowedModels (global :allowedModels)))
+
+(defn cost-limits
+  ```The spending caps, {:per-session dollars :per-day dollars}, read from the
+  global file only (a repository cannot raise them); a cap that is not a
+  positive number is no cap.```
+  [dir]
+  (def raw (get (read-file (string dir "/settings.json")) :costLimits {}))
+  (defn positive [x] (when (and (number? x) (pos? x) (< x math/inf)) x))
+  (table/to-struct @{:per-session (positive (raw :perSession)) :per-day (positive (raw :perDay))}))
 
 (defn register-models
   "Add the settings' extra catalog entries not already known."

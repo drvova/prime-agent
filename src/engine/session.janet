@@ -1,0 +1,78 @@
+# Opening and closing an engine session: its kernel, system prompt,
+# conversation and the host calls its cells make.
+
+(import ../prompt :as prompt)
+(import ../kernel/worker :as worker)
+(import ../spill :as spill)
+(import ./family :as family)
+(import ./turn :as turn)
+(import ./cost :as cost)
+(import ./todos :as todos)
+
+(def- here
+  (let [f (dyn :current-file)] (if (string/has-prefix? "/" f) f (string (os/cwd) "/" f))))
+(def- src-dir (string/slice here 0 (- (length here) (length "/engine/session.janet"))))
+
+(def default-tool-modules
+  "Modules whose def-tools every session binds."
+  [(string src-dir "/tools") (string src-dir "/engine/family") (string src-dir "/engine/todos") (string src-dir "/continual") (string src-dir "/web") (string src-dir "/mcp")
+   (string src-dir "/checkpoints") (string src-dir "/worktree") (string src-dir "/history")])
+
+(defn- spill-dir-of [opts scope]
+  (or (opts :spill-dir)
+      (string (string/trimr (get-in scope [:env "TMPDIR"] "/tmp") "/") "/prime-agent-spill/" (scope :session-id))))
+
+(defn close-session "End a session's kernel, and its children's." [s]
+  (family/close-children (s :family))
+  (worker/close-kernel (s :kernel)))
+
+(defn open-session
+  ```Open a session: its kernel and conversation. Options: :scope, :model
+  (catalog id), :policy, :depth, :role, :script (faux turns), :cell-timeout,
+  :max-steps, :on-event (fn [event]), :tool-modules, :host-handler, :skills
+  and :notes (names and texts the prompt's tail lists), :auto-compact,
+  :compact-threshold (share of the context window), :compact-keep-tokens and
+  :on-compact (fn [cut summary], called before the conversation is replaced);
+  :cost-limits {:per-session :per-day}, :read-cost-limits (fn [] limits),
+  :spend-dir and :parent-meter for the spending caps (see engine/cost).```
+  [opts]
+  (def scope (or (opts :scope) (error "agent: a session needs a scope")))
+  (def model-id (or (opts :model) "faux"))
+  (def meter (cost/make-meter :parent (opts :parent-meter) :limits (opts :cost-limits)
+                              :read-limits (opts :read-cost-limits) :spend-dir (opts :spend-dir)))
+  (def fam @{:children @{} :inbox @[] :meter meter})
+  (def spill-dir (spill-dir-of opts scope))
+  (def ops {:open open-session :run turn/run-turn :close close-session})
+  (def outer (fn [call payload]
+               (cond
+                 (= call "output.read")
+                 (spill/read-handle spill-dir (payload :handle) :start (payload :start)
+                                    :limit (payload :limit) :grep (payload :grep))
+                 (= call "agent.notify")
+                 (do ((get opts :on-event (fn [_] nil)) {:type :notify :text (payload :text)}) true)
+                 (opts :host-handler) ((opts :host-handler) call payload)
+                 (errorf "unknown host call %s" call))))
+  (def k (worker/open-kernel {:scope scope :policy (opts :policy) :depth (opts :depth)
+                              :model model-id
+                              :host-handler (fn [call payload]
+                                              (def r (family/family-call ops fam scope outer call payload))
+                                              (if (= r :unhandled) (outer call payload) r))
+                              :extra (opts :kernel-extra)
+                              :tool-modules (or (opts :tool-modules) default-tool-modules)}))
+  (def help ((worker/kernel-eval k "(api-help)") :value))
+  (def sys (prompt/build {:api-help (parse help) :cwd (scope :cwd) :session-id (scope :session-id)
+                          :role (get opts :role :root) :skills (get opts :skills [])
+                          :notes (get opts :notes [])}))
+  @{:kernel k :scope scope :model-id model-id :messages @[] :system (sys :text) :family fam
+    :layers (sys :layers) :script (opts :script) :usage @{:input 0 :output 0}
+    :cell-timeout (get opts :cell-timeout 300) :max-steps (get opts :max-steps 50)
+    :on-event (get opts :on-event (fn [_] nil))
+    :auto-compact (get opts :auto-compact true) :compact-threshold (get opts :compact-threshold 0.8)
+    :compact-keep-tokens (get opts :compact-keep-tokens 20000)
+    :on-compact (get opts :on-compact (fn [_ _] nil))
+    :spill-dir spill-dir :transcript-cap (get opts :transcript-cap spill/transcript-cap)
+    :max-retries (get opts :max-retries 3) :retry-base (get opts :retry-base 1)
+    :retry-abort @{:aborted false} :meter meter
+    :todos @[] :todo-reminder (todos/make-reminder :watched (zero? (get opts :depth 0))
+                                                   :eager (opts :todo-eager)
+                                                   :turn-end-max (opts :todo-reminders-max))})

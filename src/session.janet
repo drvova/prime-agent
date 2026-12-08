@@ -135,7 +135,8 @@
   (def s (agent/open-session
            (merge {:auto-compact (conf :autoCompaction) :compact-threshold (conf :compactionThreshold)
                    :compact-keep-tokens (conf :compactionKeepTokens) :cell-timeout (conf :cellTimeout)
-                   :max-steps (conf :maxSteps)}
+                   :max-steps (conf :maxSteps) :cost-limits (settings/cost-limits (opts :dir))
+                   :read-cost-limits |(settings/cost-limits (opts :dir)) :spend-dir (opts :dir)}
                   opts {:scope scope :model (rec :model)
                         :spill-dir (string (opts :dir) "/spill/" id)
                         :host-handler (fn [call payload]
