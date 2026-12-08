@@ -1,6 +1,13 @@
 # Saved sessions: their records and transcripts in the agent store, the
 # leases that keep two processes from writing one session, and revival.
 #
+# A transcript is kept as the v3 JSONL lines a Rust install writes
+# (src/transcript.janet), byte for byte, in the store's stream
+# "jsonl/<id>": a transcript imported from a file exports back as that
+# file's bytes, and one written here reads in a Rust build. A session's
+# record names its transcript's locator (the file path it has, or would
+# have, under <agent dir>/sessions); its lease is taken on that path.
+#
 # A transcript is the recovery source: a session is rebuilt from it with a
 # fresh kernel, and the model is told once that its kernel definitions from
 # before are gone.
@@ -14,54 +21,49 @@
 (import ./settings :as settings)
 (import ./mcp :as mcp)
 (import ./checkpoints :as checkpoints)
+(import ./lease :as lease)
+(import ./transcript :as transcript)
+(import ./navigation :as navigation)
+(import ./ai/models :as models)
 
 (def kernel-reset-notice
   "The note a revived session's model gets once."
   "[harness] This session was restored from its transcript with a fresh kernel: definitions from earlier cells are gone; define again what you still need.")
 
 # ------------------------------------------------------------------
-# Leases
+# Records and transcripts
 
-(defn- own-pid [] (scan-number (os/readlink "/proc/self")))
+(defn agent-dir
+  "The agent dir a store lives in (the directory of its file)."
+  [store]
+  (def p (store :path))
+  (string/slice p 0 (or (last (string/find-all "/" p)) 0)))
 
-(defn- alive? [pid] (and pid (os/stat (string "/proc/" pid))))
+(defn lines "A session's transcript lines, as stored." [store id] (log/read-stream store (string "jsonl/" id)))
 
-(defn acquire-lease
-  ```Take the lease on session `id` under `dir`, or raise naming its holder.
-  A lease whose holder process is gone is taken over.```
-  [dir id]
-  (def ldir (string dir "/leases"))
-  (unless (os/stat ldir) (os/mkdir ldir))
-  (def path (string ldir "/" id ".lock"))
-  (defn try-create []
-    (try (do (def f (os/open path :wce)) (ev/write f (string (own-pid))) (ev/close f) true)
-      ([_] false)))
-  (unless (try-create)
-    (def holder (scan-number (string (or (try (slurp path) ([_] nil)) ""))))
-    (if (alive? holder)
-      (errorf "session %s is held by process %d" id holder)
-      (do (os/rm path)
-        (unless (try-create) (errorf "session %s: lost the race for its lease" id)))))
-  path)
+(defn transcript-rows "A session's transcript rows." [store id] (transcript/rows (lines store id)))
 
-(defn release-lease "Give up a lease taken by `acquire-lease`." [path]
-  (when (os/stat path) (os/rm path)))
-
-# ------------------------------------------------------------------
-# Transcripts
-
-(defn- to-json-message [m]
-  (merge m {:role (string (m :role))}))
-
-(defn- from-json-message [m]
-  (merge m {:role (keyword (m :role))
-            :calls (when (m :calls) (tuple/slice (m :calls)))}))
+(defn append-line
+  ```Append one transcript line to session `id`. After a last line without
+  its newline (a file that did not end in one), the line starts with one, so
+  the stored bytes stay the original's followed by the new rows.```
+  [store id line]
+  (def before (last (lines store id)))
+  (log/append store (string "jsonl/" id)
+              (if (and before (not (string/has-suffix? "\n" before))) (string "\n" line) line)))
 
 (defn create
-  "Record a new session; returns its record."
-  [store &named cwd model id]
+  ```Record a new session and write its transcript header; returns its
+  record. :locator defaults to <agent dir>/sessions/<id>.jsonl;
+  :parent-session names the transcript it was forked from.```
+  [store &named cwd model id locator parent-session]
   (def id (or id (types/new-id "session")))
-  (log/put-key store (string "session/" id) {:id id :cwd cwd :model (or model "faux") :created (os/time)}))
+  (append-line store id (transcript/line {:type "session" :version transcript/format-version :id id
+                                          :timestamp (transcript/iso-time (transcript/now-ms)) :cwd cwd
+                                          :parentSession parent-session}))
+  (log/put-key store (string "session/" id)
+               {:id id :cwd cwd :model (or model "faux") :created (os/time)
+                :locator (or locator (string (agent-dir store) "/sessions/" id ".jsonl"))}))
 
 (defn record "A session's record, or nil." [store id] (log/get-key store (string "session/" id)))
 
@@ -69,19 +71,71 @@
   (reverse (sort-by |($ :created) (map |(log/get-key store $) (log/keys-with-prefix store "session/")))))
 
 (defn save-new-messages
-  "Append the session's messages not yet saved; returns how many were written."
+  ```Append the session's messages not yet saved as transcript rows under its
+  leaf (each message then carries its :entry-id); returns how many were
+  written.```
   [store s]
   (def from (get s :saved 0))
   (def msgs (s :messages))
+  (def pricing (try (models/find-model (s :model-id)) ([_] nil)))
   (for i from (length msgs)
-    (log/append store (string "transcript/" (s :id)) (to-json-message (msgs i))))
+    (def m (msgs i))
+    (def id (transcript/new-entry-id (s :entry-ids)))
+    (when-let [row (transcript/message-row m {:id id :parent (s :leaf) :ms (transcript/now-ms)} pricing)]
+      (append-line store (s :id) (transcript/line row))
+      (put (s :entry-ids) id true)
+      (put s :leaf id)
+      (put msgs i (struct ;(kvs m) :entry-id id))))
   (put s :saved (length msgs))
   (- (length msgs) from))
 
 (defn load-messages
-  "A session's conversation: its saved messages with compactions applied."
+  "A session's conversation: its transcript's branch to the leaf, compaction folded."
   [store id]
-  (compaction/fold (map from-json-message (log/read-stream store (string "transcript/" id)))))
+  (transcript/context (transcript-rows store id)))
+
+(defn- take-up-branch
+  "Point an open session at `leaf` of its transcript `rows`; its messages become that branch's."
+  [s rows leaf]
+  (put s :leaf leaf)
+  (put s :entry-ids (tabseq [r :in rows :when (transcript/entry? r)] (r :id) true))
+  (def history (transcript/context rows leaf))
+  (array/clear (s :messages))
+  (array/concat (s :messages) history)
+  (put s :saved (length history))
+  history)
+
+(defn navigate
+  ```Move an open session's leaf to the entry `target-id` by the navigation
+  rules; its conversation becomes that branch. Returns {:leaf :text}, the
+  text handed back to the editor.```
+  [store s target-id]
+  (def rows (transcript-rows store (s :id)))
+  (def target (or (find |(= ($ :id) target-id) rows) (errorf "Entry %s not found" target-id)))
+  (def point (navigation/navigation-point target))
+  (take-up-branch s rows (point :leaf))
+  point)
+
+(defn fork-transcript
+  ```A new session `new-id` holding the branch of session `id` up to a fork
+  point: with :entry-id, by the fork rules (`position` "at" keeps the entry;
+  otherwise the fork is before that user message, whose text is handed
+  back); without, the whole branch to the leaf. Rows are copied as their
+  lines. Returns {:id :selected-text}.```
+  [store id new-id &named entry-id position]
+  (def rec (or (record store id) (errorf "no saved session %s" id)))
+  (def all-lines (lines store id))
+  (def parsed (map transcript/parse-row all-lines))
+  (def rows (filter truthy? parsed))
+  (def point (if entry-id
+               (navigation/fork-point (find |(= ($ :id) entry-id) rows) position)
+               {:leaf (transcript/leaf rows)}))
+  (def kept (tabseq [r :in (transcript/branch rows (point :leaf))] (r :id) true))
+  (create store :cwd (rec :cwd) :model (rec :model) :id new-id :parent-session (rec :locator))
+  (eachp [i row] parsed
+    (when (and row (kept (get row :id)) (not= (row :type) "session"))
+      (append-line store new-id (string (string/trimr (all-lines i) "\r\n") "\n"))))
+  {:id new-id :selected-text (point :selected-text)})
 
 # ------------------------------------------------------------------
 # History
@@ -119,7 +173,9 @@
   ```Open a saved session (creating it when :create is set) under its lease:
   a fresh kernel, the transcript's messages, the stored skills loaded, and
   the kernel-reset notice when it had history. Options as agent/open-session,
-  plus :dir (lease directory), :env, :script.```
+  plus :dir (the agent dir), :env, :script. A session whose record names no
+  model (one imported from a model this build does not know) runs on
+  :model, else the settings' default.```
   [store id opts]
   (def known (record store id))
   (def conf (settings/load (opts :dir) (if known (known :cwd) (opts :cwd))))
@@ -129,14 +185,14 @@
                  (create store :cwd (opts :cwd) :id id
                          :model (settings/assert-model-allowed conf (or (opts :model) (conf :defaultModel))))
                  (errorf "no saved session %s" id))))
-  (def lease (acquire-lease (opts :dir) id))
+  (def held (lease/acquire (opts :dir) (rec :locator) id))
   (def scope (types/make-scope :cwd (rec :cwd) :env (get opts :env {}) :session-id id))
   (def servers (mcp/connect-all (mcp/manager scope (conf :mcpServers))))
   (def s (agent/open-session
            (merge {:auto-compact (conf :autoCompaction) :compact-threshold (conf :compactionThreshold)
                    :compact-keep-tokens (conf :compactionKeepTokens) :cell-timeout (conf :cellTimeout)
                    :max-steps (conf :maxSteps)}
-                  opts {:scope scope :model (rec :model)
+                  opts {:scope scope :model (or (rec :model) (opts :model) (conf :defaultModel))
                         :spill-dir (string (opts :dir) "/spill/" id)
                         :host-handler (fn [call payload]
                                         (var r (continual/handle store call payload))
@@ -148,7 +204,7 @@
                         :notes (map |($ :text) (array/concat (continual/entries store "memory")
                                                             (continual/entries store "prompt")))})))
   (put s :id id)
-  (put s :lease lease)
+  (put s :lease held)
   (put s :mcp servers)
   (put s :checkpoints (when (conf :checkpoints) (opts :dir)))
   (let [src (mcp/kernel-source servers)]
@@ -158,14 +214,20 @@
   (put s :on-compact
        (fn [cut summary]
          (save-new-messages store s)
-         (log/append store (string "transcript/" id)
-                     {:role "compaction" :summary summary :kept (- (length (s :messages)) cut)})
+         (def msgs (s :messages))
+         (def id-of (transcript/new-entry-id (s :entry-ids)))
+         (append-line store id (transcript/line
+                                 {:type "compaction" :id id-of :parentId (s :leaf)
+                                  :timestamp (transcript/iso-time (transcript/now-ms)) :summary summary
+                                  :firstKeptEntryId ((msgs cut) :entry-id)
+                                  :tokensBefore (compaction/estimate-tokens msgs (s :system))}))
+         (put (s :entry-ids) id-of true)
+         (put s :leaf id-of)
          # The compacted conversation is cut + 1 shorter, and all of it is saved.
-         (put s :saved (inc (- (length (s :messages)) cut)))))
+         (put s :saved (inc (- (length msgs) cut)))))
   (put s :skill-loads (continual/load-skills store (s :kernel)))
-  (def history (load-messages store id))
-  (array/concat (s :messages) history)
-  (put s :saved (length history))
+  (def rows (transcript-rows store id))
+  (def history (take-up-branch s rows (transcript/leaf rows)))
   (unless (empty? history)
     (array/push (s :messages) {:role :user :text kernel-reset-notice}))
   s)
@@ -183,4 +245,4 @@
 (defn close "Close a session's kernel, its MCP servers, and release its lease." [s]
   (agent/close-session s)
   (mcp/close (s :mcp))
-  (release-lease (s :lease)))
+  (lease/release (s :lease)))

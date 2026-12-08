@@ -1,0 +1,220 @@
+# The session transcript format: the v3 JSONL rows a Rust install wrote
+# (`pa_types::session::FileEntry`), kept byte for byte, and the conversation
+# they hold.
+#
+# A transcript is a `session` header line, then one row per line:
+#   {"type":"message","id","parentId","timestamp","message":{"role",...}}
+#   {"type":"compaction","id","parentId","summary","firstKeptEntryId",...}
+#   custom_message, branch_summary, model_change, thinking_level_change,
+#   session_info, label, ... (other types are kept, and read by those who
+#   know them).
+# Rows form a tree through `parentId`; the session's leaf is its last row
+# unless a navigation moved it. The conversation is the path from the root
+# to the leaf, with its last compaction folded: the summary, the rows it
+# kept, then the rows after it.
+#
+# Lines are stored as they were read (with their newline), so exporting a
+# transcript gives back the bytes it was imported from. Rows the Janet
+# session writes are encoded with sorted keys.
+
+(import ./std/json :as json)
+(import ./compaction :as compaction)
+
+(def format-version "The transcript format version written in a new header." 3)
+
+# ------------------------------------------------------------------
+# Lines and rows
+
+(defn split-lines
+  ```Cut transcript bytes into lines, each with its newline (the last one
+  without, when the bytes do not end in one).```
+  [bytes]
+  (def out @[])
+  (var start 0)
+  (each at (string/find-all "\n" bytes)
+    (array/push out (string/slice bytes start (inc at)))
+    (set start (inc at)))
+  (when (< start (length bytes)) (array/push out (string/slice bytes start)))
+  out)
+
+(defn parse-row
+  "A line's row (an object, keyword keys), or nil for a blank or unreadable line."
+  [line]
+  (def text (string/trim line))
+  (unless (empty? text)
+    (def [ok row] (protect (json/decode text)))
+    (when (and ok (dictionary? row)) row)))
+
+(defn rows
+  "The rows of transcript lines, in file order (unreadable lines skipped)."
+  [lines]
+  (filter truthy? (map parse-row lines)))
+
+(defn header
+  "The transcript's `session` header row, or nil."
+  [rows]
+  (find |(= ($ :type) "session") rows))
+
+(defn line
+  "A row as a transcript line."
+  [row]
+  (string (json/encode row) "\n"))
+
+# ------------------------------------------------------------------
+# Time
+
+(defn now-ms "Wall-clock milliseconds." [] (math/floor (* 1000 (os/clock :realtime))))
+
+(defn iso-time
+  "Milliseconds since the epoch as ISO-8601 UTC with milliseconds."
+  [ms]
+  (def d (os/date (math/floor (/ ms 1000))))
+  (string/format "%04d-%02d-%02dT%02d:%02d:%02d.%03dZ" (d :year) (inc (d :month)) (inc (d :month-day))
+                 (d :hours) (d :minutes) (d :seconds) (% (math/floor ms) 1000)))
+
+(def- iso-grammar
+  (peg/compile
+    ~{:n (/ (<- (some :d)) ,scan-number)
+      :main (* :n "-" :n "-" :n "T" :n ":" :n ":" :n (? (* "." (<- (some :d)))) (? (set "Zz")))}))
+
+(defn iso-ms
+  "Milliseconds of an ISO-8601 UTC time, or nil when it does not read as one."
+  [text]
+  (when-let [[y mo d h mi s frac] (and (string? text) (peg/match iso-grammar text))]
+    (+ (* 1000 (os/mktime {:year y :month (dec mo) :month-day (dec d) :hours h :minutes mi :seconds s}))
+       (if frac (math/floor (* 1000 (/ (scan-number frac) (math/pow 10 (length frac))))) 0))))
+
+# ------------------------------------------------------------------
+# Content
+
+(defn content-text
+  ```The text of a message's `content`: the string itself, or its text blocks
+  joined by `sep` (default none); anything else is empty.```
+  [content &opt sep]
+  (cond
+    (string? content) content
+    (indexed? content) (string/join (keep |(when (= ($ :type) "text") ($ :text)) content) (or sep ""))
+    ""))
+
+(defn user-row-text
+  "The text of a user-message row, or nil for any other row."
+  [row]
+  (def m (get row :message))
+  (when (and (= (row :type) "message") (dictionary? m) (= (m :role) "user"))
+    (content-text (m :content))))
+
+# ------------------------------------------------------------------
+# Janet messages <-> rows
+
+(defn message-row
+  ```The row a Janet conversation message is saved as. `entry` is
+  {:id :parent :ms}; `pricing` (optional) is the model's {:input-price
+  :output-price} per million tokens, for an assistant message's cost.
+  Returns nil for a message that is not saved as a message row.```
+  [m entry &opt pricing]
+  (def ms (entry :ms))
+  (def message
+    (case (m :role)
+      :user {:role "user" :content (m :text) :timestamp ms}
+      :assistant
+      (let [usage (get m :usage {})
+            [input output] [(get usage :input 0) (get usage :output 0)]
+            cost-in (/ (* input (get pricing :input-price 0)) 1e6)
+            cost-out (/ (* output (get pricing :output-price 0)) 1e6)]
+        {:role "assistant"
+         :content [;(if (empty? (get m :text "")) [] [{:type "text" :text (m :text)}])
+                   ;(map |{:type "toolCall" :id ($ :id) :name "eval" :arguments {:code ($ :code)}}
+                         (get m :calls []))]
+         :provider (get m :provider "janet") :model (get m :model "unknown")
+         :usage {:input input :output output :cacheRead 0 :cacheWrite 0 :totalTokens (+ input output)
+                 :cost {:input cost-in :output cost-out :cacheRead 0 :cacheWrite 0 :total (+ cost-in cost-out)}}
+         :stopReason (if (empty? (get m :calls [])) "stop" "toolUse")
+         :timestamp ms})
+      :tool {:role "toolResult" :toolCallId (m :id) :toolName "eval"
+             :content [{:type "text" :text (m :text)}] :isError false :timestamp ms}
+      nil))
+  (when message
+    {:type "message" :id (entry :id) :parentId (or (entry :parent) :null)
+     :timestamp (iso-time ms) :message message}))
+
+(defn row-message
+  ```The Janet conversation message a row stands for (carrying :entry-id),
+  or nil for a row the model does not see.```
+  [row]
+  (def id (row :id))
+  (case (row :type)
+    "message"
+    (let [m (row :message)]
+      (case (get m :role)
+        "user" {:role :user :text (content-text (m :content)) :entry-id id}
+        "assistant"
+        (let [blocks (if (indexed? (m :content)) (m :content) [])
+              usage (get m :usage {})]
+          {:role :assistant :entry-id id
+           :text (content-text (m :content))
+           :calls (tuple/slice (keep |(when (= ($ :type) "toolCall")
+                                        (let [args (get $ :arguments {})]
+                                          {:id ($ :id) :code (if (string? (get args :code)) (args :code) (json/encode-string args))}))
+                                     blocks))
+           :model (m :model)
+           :usage {:input (get usage :input 0) :output (get usage :output 0)}})
+        "toolResult" {:role :tool :id (m :toolCallId) :text (content-text (m :content)) :entry-id id}
+        "bashExecution" {:role :user :entry-id id
+                         :text (string "Ran `" (get m :command "") "`\n" (get m :output ""))}
+        nil))
+    "custom_message" (let [text (content-text (row :content))]
+                       (unless (empty? text) {:role :user :text text :entry-id id}))
+    "branch_summary" {:role :user :entry-id id
+                      :text (string "[Summary of a branch the conversation left]\n" (get row :summary ""))}
+    nil))
+
+# ------------------------------------------------------------------
+# The tree
+
+(defn entry?
+  "Whether a row is an entry of the tree: it has an id and is not the header (whose id is the session's)."
+  [row]
+  (and (string? (row :id)) (not= (row :type) "session")))
+
+(defn leaf
+  "The id of the transcript's leaf: its last entry, or :null."
+  [rows]
+  (or (last (keep |(when (entry? $) ($ :id)) rows)) :null))
+
+(defn branch
+  ```The rows on the path from the root to `leaf` (an entry id, :null for the
+  root itself; default the transcript's leaf), oldest first.```
+  [rows &opt leaf-id]
+  (def by-id (tabseq [r :in rows :when (entry? r)] (r :id) r))
+  (def path @[])
+  (var at (by-id (if (nil? leaf-id) (leaf rows) leaf-id)))
+  (def seen @{})
+  (while (and at (not (seen (at :id))))
+    (put seen (at :id) true)
+    (array/insert path 0 at)
+    (set at (by-id (at :parentId))))
+  path)
+
+(defn context
+  ```The conversation (Janet messages) on the branch to `leaf` (default the
+  transcript's leaf), its last compaction folded: the summary, the messages
+  from the compaction's first kept entry, then those after it.```
+  [rows &opt leaf-id]
+  (def path (branch rows leaf-id))
+  (def at (last (keep |(when (= (get (path $) :type) "compaction") $) (range (length path)))))
+  (if (nil? at)
+    (keep row-message path)
+    (let [c (path at)
+          first-kept (c :firstKeptEntryId)
+          start (or (find-index |(= ($ :id) first-kept) (slice path 0 at)) at)]
+      @[{:role :user :text (string compaction/summary-prefix (c :summary)) :compaction true :entry-id (c :id)}
+        ;(keep row-message (slice path start at))
+        ;(keep row-message (slice path (inc at)))])))
+
+(defn new-entry-id
+  "A short random entry id (8 hex digits) not in the table `taken`."
+  [taken]
+  (var id nil)
+  (while (or (nil? id) (taken id))
+    (set id (string/join (map |(string/format "%02x" $) (os/cryptorand 4)))))
+  id)

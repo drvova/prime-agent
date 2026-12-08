@@ -2,6 +2,7 @@
 (import ../src/log :as log)
 (import ../src/runtime/bus :as bus)
 (import ../src/session :as session)
+(import ../src/lease :as lease)
 (import ../src/telemetry :as tm)
 (import ../src/runtime/lanes :as lanes)
 (import ../src/runtime/runtime :as runtime)
@@ -78,7 +79,7 @@
   (def dir (fresh-dir "d2"))
   (def d (daemon/start dir))
   (defer ((d :stop))
-    (throws (daemon/start dir) "is held by process")))
+    (throws (daemon/start dir) "already active in daemon")))
 
 (deftest a-restarted-daemon-revives-unfinished-work
   (def dir (fresh-dir "d3"))
@@ -91,7 +92,9 @@
   (session/close (e :session))
   (tm/stop (rt :telemetry))
   (log/close (rt :store))
-  (spit (string dir "/leases/s1.lock") "2147483632")
+  (def stale (lease/lease-directory dir (string dir "/sessions/s1.jsonl")))
+  (os/mkdir stale)
+  (spit (string stale "/owner.json") (json/encode {:version 1 :token "t" :pid 2147483632 :sessionPath "s1"}))
   (def d (daemon/start dir))
   (defer ((d :stop))
     (is= @["s1"] (d :revived))

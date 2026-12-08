@@ -170,7 +170,8 @@
                                               :script (s :script)}))
     (update (s :usage) :input + (get-in turn [:usage :input] 0))
     (update (s :usage) :output + (get-in turn [:usage :output] 0))
-    (def msg (turn :message))
+    # The saved transcript keeps each model message's usage and model.
+    (def msg (struct ;(kvs (turn :message)) :usage (turn :usage) :model (s :model-id)))
     (array/push (s :messages) msg)
     (if (empty? (msg :calls))
       (do (set final (msg :text)) (set stop :answered))
