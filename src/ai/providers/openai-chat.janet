@@ -95,7 +95,10 @@
               :messages (convert-messages (request :system) (request :messages) model)
               :tools [{:type "function"
                        :function {:name "eval" :description turn/eval-tool-doc :parameters turn/eval-schema}}]})
-  (when-let [n (request :max-tokens)] (put body :max_tokens n))
+  (when-let [n (request :max-tokens)]
+    (put body (keyword (get-in model [:compat :maxTokensField]
+                               (if (= (model :provider) :openai) "max_completion_tokens" "max_tokens")))
+         n))
   (when-let [t (request :temperature)] (put body :temperature t))
   (when (and (model :reasoning) (request :thinking) (not= (request :thinking) :off)
              (not= false (get-in model [:compat :supportsReasoningEffort])))

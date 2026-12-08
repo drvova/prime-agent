@@ -10,6 +10,7 @@
 (import ../std/json :as json)
 (import ../std/http :as http)
 (import ./turn :as turn)
+(import ./catalog :as fallback)
 
 (json/defschema model-spec
   {:id :string :provider :keyword :context :integer
@@ -28,7 +29,9 @@
   (table/to-struct (merge e (if (e :api) {} {:api (get default-apis (e :provider) "openai-completions")}))))
 
 (def catalog
-  "Built-in models. Settings can add more with `register`."
+  ```Built-in models: the port's own short list first, then every provider's
+  fallback catalog (src/ai/catalog.janet). Settings can add more with
+  `register`.```
   @[(complete {:id "claude-opus-5-5" :provider :anthropic :context 200000 :max-output 32000
                :input-price 15 :output-price 75 :cache-read-price 1.5 :cache-write-price 18.75
                :reasoning true :input ["text" "image"]})
@@ -41,7 +44,8 @@
     (complete {:id "gpt-4.1" :provider :openai :context 1000000 :max-output 32768
                :input-price 2 :output-price 8 :cache-read-price 0.5 :input ["text" "image"]})
     (complete {:id "faux" :provider :faux :context 100000 :max-output 4096
-               :input-price 0 :output-price 0})])
+               :input-price 0 :output-price 0})
+    ;(map complete fallback/entries)])
 
 (defn register
   "Add a model to the catalog (validated)."
@@ -50,9 +54,15 @@
   entry)
 
 (defn find-model
-  "A catalog entry by id; raises naming the id when unknown."
+  ```A catalog entry by id (the first that has it), or by "<provider>/<id>"
+  for a provider's own entry; raises naming the id when unknown.```
   [id]
-  (or (find |(= ($ :id) id) catalog) (errorf "models: unknown model %s" id)))
+  (or (find |(= ($ :id) id) catalog)
+      (when-let [i (string/find "/" id)]
+        (def provider (keyword (string/slice id 0 i)))
+        (def model-id (string/slice id (inc i)))
+        (find |(and (= ($ :provider) provider) (= ($ :id) model-id)) catalog))
+      (errorf "models: unknown model %s" id)))
 
 (def key-env-vars
   ```The scope variables that hold a provider's API key, in priority order.

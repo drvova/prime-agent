@@ -398,6 +398,26 @@ data: {"type":"message_stop"}`
     (is= "Bearer k" (get-in (first seen) [:headers "authorization"]))))
 
 # ------------------------------------------------------------------
+# The fallback catalog (models_generated.rs)
+
+(deftest the-fallback-catalog-reaches-every-provider
+  (def m (models/find-model "openrouter/~anthropic/claude-fable-latest"))
+  (is= [:openrouter "openai-completions" "https://openrouter.ai/api/v1"] [(m :provider) (m :api) (m :base-url)])
+  # A provider's own entry by "<provider>/<id>"; a bare id finds the first.
+  (def pm (models/find-model "prime-inference/anthropic/claude-fable-5"))
+  (is= [:prime-inference "max_tokens" "low" :null]
+       [(pm :provider) (get-in pm [:compat :maxTokensField]) (get-in pm [:thinking-levels :low])
+        (get-in pm [:thinking-levels :minimal])])
+  (def scope (types/make-scope :cwd tmp :env {"PRIME_API_KEY" "pk"}))
+  (def t (models/target scope "anthropic/claude-fable-5"))
+  (is= ["pk" "openai-completions"] [(t :key) (get-in t [:model :api])])
+  (is (string/has-prefix? "https://" (t :base)))
+  (throws (models/target (types/make-scope :cwd tmp) "anthropic/claude-fable-5") "needs PRIME_API_KEY")
+  # Cost bills cache reads and writes at their own prices.
+  (is= 0.000018 (models/cost (models/find-model "claude-opus-5-5")
+                             {:input 0 :output 0 :cache-read 2 :cache-write 0.8})))
+
+# ------------------------------------------------------------------
 # Keys
 
 (deftest keys-come-from-the-session-scope
