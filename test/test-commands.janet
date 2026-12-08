@@ -44,6 +44,18 @@
        (map |(get-in $ [1 :hit]) (filter |(= "command_cache.fact" (first $)) facts)))
   (w/close-kernel k))
 
+(deftest an-absolute-path-is-fingerprinted-where-it-is
+  (def dir (string tmp "/cache-abs"))
+  (os/mkdir dir)
+  (def note (string tmp "/abs-note.txt"))
+  (spit note "one\n")
+  (def k (open dir))
+  (value k "(defn seen [command] (let [r (bash command)] [(r :stdout) (r :cached)]))")
+  (is= `("one\n" false)` (value k (string `(seen "cat ` note `")`)))
+  (spit note "two, longer\n")
+  (is= `("two, longer\n" false)` (value k (string `(seen "cat ` note `")`)))
+  (w/close-kernel k))
+
 (deftest a-waited-test-run-returns-and-prints-its-summary-with-handles
   (def k (open tmp))
   (array/clear facts)

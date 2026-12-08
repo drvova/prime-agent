@@ -70,6 +70,11 @@
             (unless (and (= program "grep") (empty? paths))
               {:files [] :dirs [] :trees (if (empty? paths) here paths) :git false})))))))
 
+(defn- under
+  "`path` resolved against `cwd`: an absolute path stays as it is."
+  [cwd path]
+  (if (string/has-prefix? "/" path) path (string cwd "/" path)))
+
 (defn- stamp [path]
   (def st (os/stat path))
   [path (when st [(st :size) (st :modified) (st :changed) (st :inode)])])
@@ -89,9 +94,9 @@
   [cwd plan]
   (def stamps @[])
   (var budget max-fingerprint-entries)
-  (each f (plan :files) (array/push stamps (stamp (string cwd "/" f))))
+  (each f (plan :files) (array/push stamps (stamp (under cwd f))))
   (each d (plan :dirs)
-    (def dir (string cwd "/" d))
+    (def dir (under cwd d))
     (def [files subdirs] (listing dir))
     (-= budget (+ (length files) (length subdirs)))
     (array/push stamps (stamp dir))
@@ -99,7 +104,7 @@
   (when (plan :git)
     (each n ["HEAD" "index" "packed-refs"] (array/push stamps (stamp (string cwd "/.git/" n)))))
   (each t (plan :trees)
-    (def root (string cwd "/" t))
+    (def root (under cwd t))
     (array/push stamps (stamp root))
     (def pending @[root])
     (while (and (not (empty? pending)) (>= budget 0))
