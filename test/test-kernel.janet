@@ -135,7 +135,19 @@
 
 (deftest api-help-is-generated-from-the-declarations
   (is (string/find `(write-note text :path \"notes.txt\")` (value "(api-help \"write-note\")")))
-  (is (string/find "(par-map f xs)" (value "(api-help)"))))
+  # The overview names every function by its call form, under its topic.
+  (def overview (value "(api-help)"))
+  (is (string/find `[cells] Cells, background jobs and concurrency.\n` overview))
+  (is (string/find "(par-map f xs)" overview))
+  (is (string/find `[other] Functions the session added (skills, MCP and other modules).\n  (where-am-i)` overview))
+  # A topic is its introduction and its functions' entries.
+  (is (string/has-prefix? `"# cells\n\nCells, background jobs` (value `(api-help "cells")`)))
+  (is (string/find `(job-wait id :timeout [:maybe :number])\n  Wait for a job to end` (value `(api-help "cells")`)))
+  # A search ranks the entries by the query's words.
+  (is (string/has-prefix? `"(write-note text` (value `(api-help :search "note bytes" :limit 1)`)))
+  (is (string/find "nothing in the reference matches" (value `(api-help :search "zzzz")`)))
+  (is (string/find "api-help: no topic or kernel function nope (topics: cells, other)" ((run `(api-help "nope")`) :error)))
+  (is (string/find "api-help: pass a topic or :search, not both" ((run `(api-help "cells" :search "x")`) :error))))
 
 (deftest policy-reaches
   (def p (policy/policy-fn {:reach :read-only}))

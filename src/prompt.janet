@@ -29,7 +29,8 @@ instead of copying it into cells.```)
 - JSON: (json/decode text) gives structs with keyword keys; (json/encode value).
 - Print with (print ...) or (pp v); the cell's result is its last form's value.
 - Kernel functions take keyword options: (fs-read "a.txt" :start 10 :limit 50).
-- (api-help) lists every kernel function; (api-help "name") shows one.
+- (api-help) lists every kernel function by topic; (api-help "topic") or
+  (api-help "name") shows the full entries; (api-help :search "words") finds them.
 - (def-agent name "doc" {:reach :read-only} [task] prompt-string) defines a reusable
   sub-agent; pass it as (rlm-spawn task :agent name).
 - (def-skill name "doc" forms...) packages forms you can load again later.

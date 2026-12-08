@@ -88,14 +88,10 @@
   (each t all-tools
     (put env (symbol (t :name)) @{:value (bind t ctx) :doc ((S dsl "tool-doc") t)}))
   # The session-bound eval and the API's own help.
+  (def api-help-call (S (require (string src-dir "/kernel/api_help")) "call"))
   (put env 'api-help
-       @{:value (fn api-help [&opt name]
-                  (def docs (map (S dsl "tool-doc") all-tools))
-                  (if name
-                    (or (find |(string/has-prefix? (string "(" name " ") $) docs)
-                        (find |(= (string "(" name ")") (first (string/split "\n" $))) docs)
-                        (errorf "api-help: no kernel function %s" name))
-                    (string/join docs "\n")))})
+       @{:value (fn api-help [& args] (api-help-call all-tools args))
+         :doc "(api-help [topic] :search query :limit n)"})
   (ev/give out-ch {:op :ready})
   (def start-cell (S scheduler "start-cell"))
   (def wait-cell (S scheduler "wait-cell"))
