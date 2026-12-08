@@ -510,6 +510,12 @@ pub struct Settings {
     pub default_provider: Option<String>,
     pub default_model: Option<String>,
     pub subagent_default_model: Option<String>,
+    /// The most subagents of the daemon running a turn at once (global
+    /// settings only); more wait their turn, first come first served. A
+    /// subagent waiting on other agents (its children's results, a
+    /// message) runs none and holds no place. Unset, 16; `0` means no
+    /// cap.
+    pub subagent_max_concurrent: Option<u32>,
     pub recent_models: Option<Vec<String>>,
     /// The `/model` picker's favorites (`provider/id` keys, in the order they were added).
     pub favorite_models: Option<Vec<String>>,

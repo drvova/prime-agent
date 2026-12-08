@@ -211,6 +211,8 @@ struct TurnControl {
     /// behind the running one, its lane not parked): it owns the running
     /// turn's end, so no continuation runs ahead of it.
     input_queued: std::sync::atomic::AtomicBool,
+    /// The session's hold on the runtime's subagent run slots.
+    run_slot: Arc<crate::subagents::RunSlot>,
 }
 
 #[derive(Default)]
@@ -282,6 +284,7 @@ impl SessionHost {
             trust: node.trust.clone(),
             stream: Arc::clone(&node.stream),
             input_queued: std::sync::atomic::AtomicBool::new(false),
+            run_slot: Arc::clone(&node.run_slot),
         });
         let thread = std::thread::Builder::new()
             .name(format!(
@@ -540,6 +543,8 @@ impl SessionHost {
         }
         turn.cancelled = true;
         turn.steerable = false;
+        // A turn of it waiting for a run slot gives up.
+        self.control.run_slot.interrupt();
         let taken = std::mem::take(&mut turn.taken);
         let mut unread: Vec<_> = turn
             .deferred
@@ -1441,6 +1446,20 @@ impl<B: SessionBuilder> Lifetime<B> {
         task: &Task,
         images: Vec<pa_agent::types::ImageContent>,
     ) -> TaskEnd {
+        // A subagent's task: a cancel from now on is its own, and its turns
+        // take run slots under the cap the global settings give now.
+        let slot_tree = self.node.tree.upgrade().filter(|_| self.node.is_subagent());
+        if let Some(tree) = &slot_tree {
+            self.node.run_slot.begin_task();
+            tree.slots.configure(
+                pa_core::settings::SettingsManager::create(
+                    &self.spec.cwd,
+                    &session.built.agent_dir,
+                )
+                .global_settings()
+                .subagent_max_concurrent,
+            );
+        }
         // Cancelled before it started: nothing of it runs.
         if lock(&self.control.turn).cancelled {
             return TaskEnd::CANCELLED;
@@ -1501,6 +1520,15 @@ impl<B: SessionBuilder> Lifetime<B> {
             if lock(&self.control.turn).cancelled {
                 return TaskEnd::CANCELLED;
             }
+            // A subagent's prompt runs its turns in a run slot, held to the
+            // end of this block.
+            let _slot = match &slot_tree {
+                Some(tree) => match self.node.run_slot.turn(&tree.slots).await {
+                    Some(slot) => Some(slot),
+                    None => return TaskEnd::CANCELLED,
+                },
+                None => None,
+            };
             let settings =
                 pa_core::settings::SettingsManager::create(&self.spec.cwd, &built.agent_dir);
             let retry_policy = settings.get_provider_retry_policy();

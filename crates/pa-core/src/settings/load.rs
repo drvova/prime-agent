@@ -13,6 +13,7 @@ const KNOWN_FIELDS: &[&str] = &[
     "defaultProvider",
     "defaultModel",
     "subagentDefaultModel",
+    "subagentMaxConcurrent",
     "recentModels",
     "favoriteModels",
     "auxiliaryModel",

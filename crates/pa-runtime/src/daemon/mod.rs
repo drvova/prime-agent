@@ -115,9 +115,10 @@ const SOCKET_NAME: &str = "daemon2.sock";
 /// count, so the first session a client creates takes one already built.
 const SPARE_KERNELS: usize = 2;
 
-/// How long the webhooks' deliveries are counted before one `daemon event`
-/// reports them: a busy webhook sends one a minute, not one a request.
-const WEBHOOK_TELEMETRY_WINDOW: std::time::Duration = std::time::Duration::from_secs(60);
+/// How long an adoption count (the webhooks' deliveries, the subagent turns
+/// queued for a run slot) is counted before one `daemon event` reports it: a
+/// busy webhook or fan-out sends one a minute, not one per occurrence.
+const TELEMETRY_COUNT_WINDOW: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// How many events a connection may fall behind before it loses the oldest
 /// and catches up from the log.
@@ -335,23 +336,18 @@ pub async fn run<B: SessionBuilder>(
     // Its sessions' timers, watches and webhooks outlive it, as their
     // subscriptions do.
     runtime.keep_kernel_sources();
-    // Adoption: the webhooks' deliveries, counted without blocking a
-    // delivery and sent at most once a window, by the telemetry worker.
+    // Adoption: the webhooks' deliveries and the subagent turns queued for
+    // a run slot, each counted without blocking what it counts and sent at
+    // most once a window, by the telemetry worker.
     if let Some(client) = telemetry.clone() {
-        let pending = Arc::new(std::sync::atomic::AtomicU64::new(0));
-        runtime.observe_webhook_deliveries(Box::new(move || {
-            use std::sync::atomic::Ordering;
-            if pending.fetch_add(1, Ordering::Relaxed) == 0 {
-                let (client, pending) = (client.clone(), Arc::clone(&pending));
-                tokio::spawn(async move {
-                    tokio::time::sleep(WEBHOOK_TELEMETRY_WINDOW).await;
-                    pa_core::session_engine::telemetry::track_webhooks_delivered(
-                        &client,
-                        pending.swap(0, Ordering::Relaxed),
-                    );
-                });
-            }
-        }));
+        runtime.observe_webhook_deliveries(windowed_count(
+            client.clone(),
+            pa_core::session_engine::telemetry::track_webhooks_delivered,
+        ));
+        runtime.subagents().slots.observe_queue(windowed_count(
+            client,
+            pa_core::session_engine::telemetry::track_subagent_slots_queued,
+        ));
     }
     // Its sessions' families are recorded in the old daemon's ledger, wait
     // on each other's messages and observe each other.
@@ -524,4 +520,23 @@ pub async fn run<B: SessionBuilder>(
         let _ = client.shutdown().await;
     }
     Ok(())
+}
+
+/// An observer that counts each call and has `track` report the count once
+/// per [`TELEMETRY_COUNT_WINDOW`] that saw any, off the caller's path.
+fn windowed_count<Client: Clone + Send + Sync + 'static>(
+    client: Client,
+    track: fn(&Client, u64),
+) -> Box<dyn Fn() + Send + Sync> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    let pending = Arc::new(AtomicU64::new(0));
+    Box::new(move || {
+        if pending.fetch_add(1, Ordering::Relaxed) == 0 {
+            let (client, pending) = (client.clone(), Arc::clone(&pending));
+            tokio::spawn(async move {
+                tokio::time::sleep(TELEMETRY_COUNT_WINDOW).await;
+                track(&client, pending.swap(0, Ordering::Relaxed));
+            });
+        }
+    })
 }

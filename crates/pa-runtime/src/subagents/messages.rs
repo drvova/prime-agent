@@ -211,10 +211,13 @@ impl AgentMessageController for FamilyMessages {
             tree.daemon().is_some(),
             "agent_message.wait needs a daemon session"
         );
-        wait_for_arrival(&node.waits, request, &[node.session_id.as_str()], async {
+        // The wait runs without the session's run slot, which the sender
+        // may need.
+        let waiters = [node.session_id.as_str()];
+        let wait = wait_for_arrival(&node.waits, request, &waiters, async {
             Ok(tree.wait_roster())
-        })
-        .await
+        });
+        node.run_slot.released_while(&tree.slots, wait).await
     }
 }
 

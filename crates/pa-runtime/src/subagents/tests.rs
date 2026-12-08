@@ -38,10 +38,13 @@ use crate::subscriptions::MemorySessionTree;
 const HOLD_TASK: &str = "hold on";
 
 /// Where a subagent's model call over [`HOLD_TASK`] waits: it says it has started,
-/// then waits for one permit, which it gives back.
+/// then waits for one permit, which it gives back. It counts the calls in it,
+/// and the most there ever were at once.
 struct Hold {
     entered: tokio::sync::Notify,
     release: tokio::sync::Semaphore,
+    in_flight: tokio::sync::watch::Sender<usize>,
+    most: std::sync::atomic::AtomicUsize,
 }
 
 /// Builds the print session's engine over `script.responses` and each
@@ -111,8 +114,15 @@ impl SessionBuilder for TreeBuilder {
             let inner = Arc::clone(&inner);
             Box::pin(async move {
                 if let Some(gate) = gate {
+                    gate.in_flight.send_modify(|running| {
+                        *running += 1;
+                        gate.most
+                            .fetch_max(*running, std::sync::atomic::Ordering::SeqCst);
+                    });
                     gate.entered.notify_one();
-                    let _permit = gate.release.acquire().await?;
+                    let permit = gate.release.acquire().await;
+                    gate.in_flight.send_modify(|running| *running -= 1);
+                    drop(permit?);
                 }
                 let stream = inner(model, context, options).await?;
                 Ok(match billed {
@@ -232,9 +242,12 @@ async fn bed(script: Value) -> Bed {
     let agent_dir = dir.path().join("agent");
     std::fs::create_dir_all(&agent_dir).unwrap();
     let mut settings = json!({ "compaction": { "enabled": false } });
-    // A script's `costLimits` are the agent's.
+    // A script's `costLimits` are the agent's, and so are its `settings`.
     if script.get("costLimits").is_some() {
         settings["costLimits"] = script["costLimits"].clone();
+    }
+    for (key, value) in script["settings"].as_object().into_iter().flatten() {
+        settings[key] = value.clone();
     }
     std::fs::write(agent_dir.join("settings.json"), settings.to_string()).unwrap();
     let cwd = dir.path().join("work");
@@ -256,6 +269,8 @@ async fn bed_in(dir: tempfile::TempDir, script: Value, parent: SessionSpec) -> B
     let hold = Arc::new(Hold {
         entered: tokio::sync::Notify::new(),
         release: tokio::sync::Semaphore::new(0),
+        in_flight: tokio::sync::watch::Sender::new(0),
+        most: std::sync::atomic::AtomicUsize::new(0),
     });
     let runtime = Runtime::open(
         &agent_dir,
@@ -268,7 +283,9 @@ async fn bed_in(dir: tempfile::TempDir, script: Value, parent: SessionSpec) -> B
                 heard: Arc::clone(&heard),
             },
             spare_kernels: 1,
-            max_concurrent_runs: NonZeroUsize::new(4).unwrap(),
+            // As the daemon's: a bound here would hold a parent's task
+            // while its children's tasks wait behind it.
+            max_concurrent_runs: NonZeroUsize::MAX,
             listener_capacity: NonZeroUsize::new(4096).unwrap(),
             cwd: cwd.clone(),
             sessions: Vec::new(),
@@ -1508,4 +1525,6 @@ async fn a_task_list_with_worktree_starts_each_child_in_its_own_checkout() {
     );
 }
 
+mod run_slots;
+#[cfg(test)]
 mod workers;

@@ -132,54 +132,62 @@ impl RlmSubagentHost for SessionSubagents {
                 }
                 resolved
             };
-            let deadline = tokio::time::Instant::now() + Duration::from_millis(timeout_ms);
-            loop {
-                // The wake registers before the snapshot: a settle that
-                // lands mid-scan still wakes the collect.
-                let notified = node.activity.notified();
-                tokio::pin!(notified);
-                notified.as_mut().enable();
-                let mut all_settled = true;
-                let mut waiting_on_parent = false;
-                let mut results = Vec::with_capacity(children.len());
-                for child in &children {
-                    let unsettled = child_is_unsettled(child).await;
-                    let waiting_on_you = unsettled
-                        && child.node.waits.waiting_on().as_deref()
-                            == Some(node.session_id.as_str());
-                    waiting_on_parent |= waiting_on_you;
-                    let tools = tool_use_count(&child.node).await;
-                    let state = child.state.lock().await;
-                    all_settled &= !unsettled;
-                    results.push(RlmChildResult {
-                        rlm_child_id: child.rlm_child_id.clone(),
-                        session_name: Some(
-                            child
+            let wait = async {
+                let deadline = tokio::time::Instant::now() + Duration::from_millis(timeout_ms);
+                loop {
+                    // The wake registers before the snapshot: a settle that
+                    // lands mid-scan still wakes the collect.
+                    let notified = node.activity.notified();
+                    tokio::pin!(notified);
+                    notified.as_mut().enable();
+                    let mut all_settled = true;
+                    let mut waiting_on_parent = false;
+                    let mut results = Vec::with_capacity(children.len());
+                    for child in &children {
+                        let unsettled = child_is_unsettled(child).await;
+                        let waiting_on_you = unsettled
+                            && child.node.waits.waiting_on().as_deref()
+                                == Some(node.session_id.as_str());
+                        waiting_on_parent |= waiting_on_you;
+                        let tools = tool_use_count(&child.node).await;
+                        let state = child.state.lock().await;
+                        all_settled &= !unsettled;
+                        results.push(RlmChildResult {
+                            rlm_child_id: child.rlm_child_id.clone(),
+                            session_name: Some(
+                                child
+                                    .node
+                                    .session_name()
+                                    .unwrap_or_else(|| child.rlm_child_id.clone()),
+                            ),
+                            session_dir: Some(child.node.session_dir()),
+                            status: if unsettled { "running" } else { state.status },
+                            settled: !unsettled,
+                            waiting_on_you,
+                            answer_preview: state.answer_text.as_deref().map(compact_rlm_text),
+                            answer_text: state.answer_text.clone(),
+                            error: state.error.clone(),
+                            duration_ms: Some(now_ms().saturating_sub(state.started_at_ms)),
+                            tool_use_count: tools,
+                            replied_since_task: Some(state.replied_since_task),
+                            queued_ms: Some(child.queued_ms).filter(|queued_ms| *queued_ms > 0),
+                            check_status: child
                                 .node
-                                .session_name()
-                                .unwrap_or_else(|| child.rlm_child_id.clone()),
-                        ),
-                        session_dir: Some(child.node.session_dir()),
-                        status: if unsettled { "running" } else { state.status },
-                        settled: !unsettled,
-                        waiting_on_you,
-                        answer_preview: state.answer_text.as_deref().map(compact_rlm_text),
-                        answer_text: state.answer_text.clone(),
-                        error: state.error.clone(),
-                        duration_ms: Some(now_ms().saturating_sub(state.started_at_ms)),
-                        tool_use_count: tools,
-                        replied_since_task: Some(state.replied_since_task),
-                        queued_ms: Some(child.queued_ms).filter(|queued_ms| *queued_ms > 0),
-                        check_status: child
-                            .node
-                            .engine()
-                            .map(|engine| engine.better.check_status().as_str()),
-                    });
+                                .engine()
+                                .map(|engine| engine.better.check_status().as_str()),
+                        });
+                    }
+                    if all_settled || waiting_on_parent || deadline <= tokio::time::Instant::now() {
+                        return Ok(results);
+                    }
+                    let _ = tokio::time::timeout_at(deadline, notified.as_mut()).await;
                 }
-                if all_settled || waiting_on_parent || deadline <= tokio::time::Instant::now() {
-                    return Ok(results);
-                }
-                let _ = tokio::time::timeout_at(deadline, notified.as_mut()).await;
+            };
+            // A wait on the children runs without the session's run slot,
+            // which they may need; a zero timeout only reads their rows.
+            match node.tree.upgrade().filter(|_| timeout_ms > 0) {
+                Some(tree) => node.run_slot.released_while(&tree.slots, wait).await,
+                None => wait.await,
             }
         })
     }

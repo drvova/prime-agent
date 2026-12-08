@@ -1039,7 +1039,9 @@ const STARTUP: EventRule = EventRule {
     ],
 };
 
-/// Supervision lifecycle, counts only.
+/// Supervision lifecycle, counts only. The runtime daemon's adoption counts ride its `count`
+/// once a window: kind `webhooks_delivered` (authenticated webhook `POST`s) and kind
+/// `subagent_slots_queued` (subagent turns that waited for a `subagentMaxConcurrent` run slot).
 const DAEMON_EVENT: EventRule = EventRule {
     name: "daemon event",
     since: 1,

@@ -167,6 +167,17 @@ pub fn track_webhooks_delivered(client: &TelemetryClient, count: u64) {
     client.track("daemon event", properties);
 }
 
+/// Track the runtime daemon's subagent turns that queued for a run slot (`daemon event`, kind
+/// `subagent_slots_queued`): how many waited under the `subagentMaxConcurrent` cap over one
+/// window. A count only, never a session or a task.
+pub fn track_subagent_slots_queued(client: &TelemetryClient, count: u64) {
+    let mut properties = base_properties("daemon");
+    properties.set("kind", Value::from("subagent_slots_queued"));
+    properties.set("count", Value::from(count));
+    properties.set("daemon_kind", Value::from(DaemonKind::Runtime.as_str()));
+    client.track("daemon event", properties);
+}
+
 /// The surface a descriptor `oauth` sign-in ran on (`agent provider oauth
 /// login` `surface`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
