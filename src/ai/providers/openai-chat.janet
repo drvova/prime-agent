@@ -37,7 +37,10 @@
 
 (defn parse-stream
   ```Read a Chat Completions SSE stream into a turn result. Reasoning deltas
-  (`reasoning_content` or `reasoning`) stream as thinking.```
+  (`reasoning_content` or `reasoning`) stream as thinking. `[DONE]` ends
+  the stream (a body held open past it is not waited on); a stream that
+  ends with neither `[DONE]` nor a finish reason was cut off and raises the
+  retryable "unexpected end of stream".```
   [next-event model on-event]
   (def text @"")
   (def reasoning @"")
@@ -45,8 +48,11 @@
   (def usage (turn/new-usage))
   (var stop nil)
   (var raw-stop nil)
-  (while (def ev (next-event))
-    (unless (or (= (ev :data) "[DONE]") (= (ev :data) ""))
+  (var done false)
+  (var ev nil)
+  (while (and (not done) (set ev (next-event)))
+    (when (= (string/trim (ev :data)) "[DONE]") (set done true))
+    (unless (or done (= (ev :data) ""))
       (def d (json/decode (ev :data)))
       (when-let [e (turn/present (d :error))]
         (errorf "provider: stream error: %s" (or (get e :message) (json/encode-string e))))
@@ -73,6 +79,8 @@
         (when-let [r (turn/present (choice :finish_reason))]
           (set raw-stop r)
           (set stop (get stop-reasons r :stop))))))
+  (unless (or done raw-stop)
+    (error "provider: Chat Completions stream ended without a finish reason or [DONE] (unexpected end of stream)"))
   (when (= stop :error) (errorf "provider: the model stopped the response: %s" raw-stop))
   (def calls (map (fn [i]
                     (def slot (partial i))

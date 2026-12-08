@@ -354,6 +354,18 @@ data: {"type":"message_stop"}`
     (is= [{:input 3 :output 3 :cache-read 2 :cache-write 0} :tool-use] [(r :usage) (r :stop)])
     (is= "/chat/completions" ((first seen) :target))))
 
+(deftest openai-chat-done-ends-the-stream-and-a-drop-is-retried
+  # (pa-ai openai_completions/stream.rs: the [DONE] marker ends the stream;
+  # an end without it or a finish reason is the retryable stream drop.)
+  (def gpt (models/find-model "gpt-4.1"))
+  (def r (openai-chat/parse-stream (sse-events (data-lines [`{"choices":[{"delta":{"content":"hi"}}]}` "[DONE]" "{not json"]))
+                                   gpt (fn [_])))
+  (is= ["hi" :stop] [((r :message) :text) (r :stop)])
+  (def [ok err] (protect (openai-chat/parse-stream (sse-events (data-lines [`{"choices":[{"delta":{"content":"cut"}}]}`]))
+                                                   gpt (fn [_]))))
+  (is (not ok))
+  (is (agent/retryable? err) "a dropped stream is re-issued"))
+
 (deftest openai-chat-images-become-content-parts
   (is= [{:role "system" :content "s"}
         {:role "user" :content [{:type "text" :text "look"}
