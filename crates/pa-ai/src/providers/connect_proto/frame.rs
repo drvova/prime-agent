@@ -3,6 +3,7 @@
 //! `0x01` marks a compressed payload; flag `0x02` marks the end-of-stream frame, whose payload is
 //! a JSON object carrying the call's error (if any) and its trailers.
 
+use std::collections::HashMap;
 use std::io::{Read, Write};
 
 use serde_json::Value;
@@ -143,6 +144,31 @@ pub(crate) fn trailer_error(payload: &[u8]) -> Result<Option<String>, String> {
         .get("error")
         .filter(|error| !error.is_null())
         .map(error_text))
+}
+
+/// An end-of-stream trailer's metadata, each name (lowercased) with its first value.
+///
+/// # Errors
+///
+/// A trailer payload that is not JSON.
+pub(crate) fn trailer_metadata(payload: &[u8]) -> Result<HashMap<String, String>, String> {
+    if payload.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let trailer: Value = serde_json::from_slice(payload)
+        .map_err(|error| format!("Connect end-of-stream trailer is not JSON: {error}"))?;
+    Ok(trailer
+        .get("metadata")
+        .and_then(Value::as_object)
+        .map_or_else(HashMap::new, |metadata| {
+            metadata
+                .iter()
+                .filter_map(|(name, values)| {
+                    let first = values.as_array()?.first()?.as_str()?;
+                    Some((name.to_ascii_lowercase(), first.to_string()))
+                })
+                .collect()
+        }))
 }
 
 /// `"<code>: <message>"` from a Connect error object (`{"code", "message"}`), the shape of both an

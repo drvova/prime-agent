@@ -10,7 +10,12 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 
 use super::derived::{check_signature, SALTED_KEY_DIGEST, SIGNATURES};
-use super::wire::{NumberWire, MAX_FIELD_NUMBER};
+use super::wire::MAX_FIELD_NUMBER;
+
+mod response;
+
+use response::response_spec;
+pub(crate) use response::{DeltaMode, MetaSpec, NumberPath, ResponseSpec};
 
 /// The key under a model's `compat` that holds the descriptor.
 pub(crate) const COMPAT_KEY: &str = "connect";
@@ -482,42 +487,6 @@ impl Scope {
     }
 }
 
-/// Where a response message keeps what the stream reads, as field-number paths.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct ResponseSpec {
-    pub text: Vec<u32>,
-    pub thinking: Option<Vec<u32>>,
-    pub tool_calls: Option<ToolCallSpec>,
-    pub usage_input: Option<NumberPath>,
-    pub usage_output: Option<NumberPath>,
-    pub done: Option<Vec<u32>>,
-    pub delta_mode: DeltaMode,
-}
-
-/// A number's path in a response message and its wire type: a plain path string reads varints
-/// (`wire: None`); the `{"path", "type"}` form reads its type, packed or unpacked.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct NumberPath {
-    pub path: Vec<u32>,
-    pub wire: Option<NumberWire>,
-}
-
-/// A tool call message's path and, inside it, its id, name and JSON-text arguments.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct ToolCallSpec {
-    pub path: Vec<u32>,
-    pub id: Vec<u32>,
-    pub name: Vec<u32>,
-    pub arguments: Vec<u32>,
-}
-
-/// Whether each response's text is the next piece (`delta`) or everything so far (`cumulative`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum DeltaMode {
-    Delta,
-    Cumulative,
-}
-
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct RawDescriptor {
@@ -562,41 +531,6 @@ struct RawField {
     packed: Option<bool>,
     default: Option<Value>,
     template: Option<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct RawResponse {
-    text: String,
-    thinking: Option<String>,
-    tool_calls: Option<RawToolCalls>,
-    usage: Option<RawUsage>,
-    done: Option<String>,
-    delta_mode: Option<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RawToolCalls {
-    path: String,
-    id: String,
-    name: String,
-    arguments: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RawUsage {
-    input: Option<Value>,
-    output: Option<Value>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RawNumberPath {
-    path: String,
-    #[serde(rename = "type")]
-    ty: String,
 }
 
 /// The placeholders a `dynamicHeaders` value may use, besides the salted key digest
@@ -1145,105 +1079,6 @@ fn template_pieces(template: &str, scope: Scope, at: &str) -> Result<Vec<Templat
     Ok(pieces)
 }
 
-fn path(text: &str, at: &str) -> Result<Vec<u32>, String> {
-    text.split('.')
-        .map(|segment| {
-            segment
-                .parse::<u32>()
-                .ok()
-                .filter(|field| (1..=MAX_FIELD_NUMBER).contains(field))
-        })
-        .collect::<Option<Vec<u32>>>()
-        .ok_or_else(|| {
-            format!("{at}: invalid path \"{text}\" (field numbers joined by '.', e.g. \"1.2\")")
-        })
-}
-
-fn optional_path(text: Option<&String>, at: &str) -> Result<Option<Vec<u32>>, String> {
-    text.map(|text| path(text, at)).transpose()
-}
-
-/// A usage count's path: a path string (varints), or `{"path", "type"}` naming its integer type.
-fn number_path(value: Option<&Value>, at: &str) -> Result<Option<NumberPath>, String> {
-    let Some(value) = value else {
-        return Ok(None);
-    };
-    if let Some(text) = value.as_str() {
-        return Ok(Some(NumberPath {
-            path: path(text, at)?,
-            wire: None,
-        }));
-    }
-    let raw: RawNumberPath = shape(value, at)?;
-    let wire = match ScalarType::named(&raw.ty) {
-        Some(ScalarType::Varint) => NumberWire::Varint,
-        Some(ScalarType::Sint32 | ScalarType::Sint64) => NumberWire::Sint,
-        Some(ScalarType::Fixed32) => NumberWire::Fixed32,
-        Some(ScalarType::Sfixed32) => NumberWire::Sfixed32,
-        Some(ScalarType::Fixed64) => NumberWire::Fixed64,
-        Some(ScalarType::Sfixed64) => NumberWire::Sfixed64,
-        Some(
-            ScalarType::String
-            | ScalarType::Bytes
-            | ScalarType::Bool
-            | ScalarType::Json
-            | ScalarType::Float
-            | ScalarType::Double,
-        )
-        | None => {
-            return Err(format!(
-                "{at}.type: a count is read as one of: varint, fixed32, fixed64, sfixed32, sfixed64, sint32, sint64 (not \"{}\")",
-                raw.ty
-            ))
-        }
-    };
-    Ok(Some(NumberPath {
-        path: path(&raw.path, &format!("{at}.path"))?,
-        wire: Some(wire),
-    }))
-}
-
-fn response_spec(value: &Value) -> Result<ResponseSpec, String> {
-    let raw: RawResponse = shape(value, "compat.connect.response")?;
-    let tool_calls = raw
-        .tool_calls
-        .map(|calls| {
-            let at = "compat.connect.response.toolCalls";
-            Ok::<_, String>(ToolCallSpec {
-                path: path(&calls.path, &format!("{at}.path"))?,
-                id: path(&calls.id, &format!("{at}.id"))?,
-                name: path(&calls.name, &format!("{at}.name"))?,
-                arguments: path(&calls.arguments, &format!("{at}.arguments"))?,
-            })
-        })
-        .transpose()?;
-    let delta_mode = match raw.delta_mode.as_deref() {
-        None | Some("delta") => DeltaMode::Delta,
-        Some("cumulative") => DeltaMode::Cumulative,
-        Some(other) => {
-            return Err(format!(
-                "compat.connect.response.deltaMode: unknown mode \"{other}\" (expected \"delta\" or \"cumulative\")"
-            ))
-        }
-    };
-    let usage = raw.usage.unwrap_or(RawUsage {
-        input: None,
-        output: None,
-    });
-    Ok(ResponseSpec {
-        text: path(&raw.text, "compat.connect.response.text")?,
-        thinking: optional_path(raw.thinking.as_ref(), "compat.connect.response.thinking")?,
-        tool_calls,
-        usage_input: number_path(usage.input.as_ref(), "compat.connect.response.usage.input")?,
-        usage_output: number_path(
-            usage.output.as_ref(),
-            "compat.connect.response.usage.output",
-        )?,
-        done: optional_path(raw.done.as_ref(), "compat.connect.response.done")?,
-        delta_mode,
-    })
-}
-
 impl FieldSpec {
     /// Whether this field is written on every item it is read on.
     fn always_written(&self) -> bool {
@@ -1319,6 +1154,18 @@ impl Descriptor {
                 .dynamic_headers
                 .iter()
                 .any(|(_, template)| SIGNATURES.iter().any(|prefix| template.contains(prefix)))
+    }
+
+    /// Whether the response is read past text, tool calls, usage and done: an error or stop
+    /// reason path, text split over several paths, or headers or trailers read by name.
+    pub(crate) fn reads_response_rules(&self) -> bool {
+        let response = &self.response;
+        response.text.len() > 1
+            || response.error_message.is_some()
+            || response.error_code.is_some()
+            || response.stop_reason.is_some()
+            || !response.headers.is_empty()
+            || !response.trailers.is_empty()
     }
 
     /// Whether any dynamic header derives its value from the key, the clock or a random id.
