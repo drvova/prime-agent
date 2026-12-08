@@ -2,7 +2,7 @@
 
 The Janet port (`src/`, `csrc/`, `test/`, `project.janet`; `make janet-test`)
 collapses the Rust host / Chez kernel split into one language. Phases:
-1 stdlib + DSL (done), 2 sandboxed kernel, 3 shell/tools/AI/RLM loop,
+1 stdlib + DSL (done), 2 sandboxed kernel (done), 3 shell/tools/AI/RLM loop,
 4 WAL store + continual harness + sources, 5 daemon/RPC/TUI/CLI.
 
 ## Simplified away
@@ -35,3 +35,17 @@ collapses the Rust host / Chez kernel split into one language. Phases:
 - Crash-safe durable state, transcripts as the recovery source, session
   leases, self-heal with backoff (phase 4/5).
 - No Python is shipped or started; no third-party Janet packages.
+
+## The kernel (phase 2)
+
+Each session's kernel is a Janet thread (`src/kernel/worker.janet`) with its
+own VM and heap; tools and cells share Janet values there, and only rendered
+results cross to the host. `csrc/slice.c` interrupts a busy kernel thread
+every 10 ms so its event loop still runs deadlines, cancels and children.
+Janet 1.37.1 never fires the interrupt check on a backward jump (the VM reads
+the jump offset after moving `pc`), so the sandbox inserts a call of the
+cell's tick into every `while` and `fn` body: calls do check, and the tick
+also counts the step budget and re-raises a stop that a `try` caught.
+The tick is a function value in the code, so no cell can name or rebind it,
+and core macros' raw `fiber/new` is swapped for the guarded one (stack bound,
+no interrupt masking). Not bounded, as before: a cell's total memory.

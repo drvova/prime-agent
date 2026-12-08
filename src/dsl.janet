@@ -98,8 +98,12 @@
       (errorf "%s: %s %s" (tool :name) (p :name)
               (string/join (map |(string/replace "value: " "" $) errs) "; ")))))
 
+(defn- render-arg [x]
+  (def s (string/format "%q" x))
+  (if (> (length s) 120) (string (string/slice s 0 117) "...") s))
+
 (defn- render-call [tool args]
-  (string "(" (string/join [(tool :name) ;(map |(string/format "%j" $) args)] " ") ")"))
+  (string "(" (string/join [(tool :name) ;(map render-arg args)] " ") ")"))
 
 (defn check-call
   ```Check `args` against a tool's contract before it runs. Returns the
@@ -188,7 +192,7 @@
       :positional ',(tuple/slice (strip (ps :positional)))
       :named ',(tuple/slice (strip (ps :named)))
       :rest ,(when (ps :rest) (string (ps :rest)))
-      :impl (fn ,(symbol name "-impl") [,ctx-sym ,;syms] ,;body)}))
+      :impl (fn ,(symbol "tool:" name) [,ctx-sym ,;syms] ,;body)}))
 
 (json/defschema agent-config-spec
   [:object {:model [:opt :string]

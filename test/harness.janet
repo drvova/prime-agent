@@ -10,7 +10,8 @@
       (update results :fail inc)
       (eprint "  FAIL " name ": " res)
       (debug/stacktrace f res ""))
-    (do (update results :pass inc) (print "  ok   " name))))
+    (do (update results :pass inc) (print "  ok   " name)))
+  (flush))
 
 (defmacro is
   "Assert that `form` is truthy; records the form text on failure."

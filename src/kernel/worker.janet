@@ -1,0 +1,194 @@
+# A session's kernel on its own OS thread.
+#
+# Each session kernel is a Janet thread with its own VM and heap: the session
+# environment, its tools and its cells live there, sharing Janet values
+# directly. The host talks to it over two threaded channels with small
+# request/reply messages; a cell's value crosses back only as rendered text.
+# A busy cell starves neither the host nor another session: they are other
+# threads, and the slice shim keeps the kernel thread's own loop responsive.
+#
+# Host side:
+#   (def k (open-kernel {:scope scope :policy {:trust :owner}
+#                        :tool-modules ["/abs/path/tools"]}))
+#   (kernel-eval k "(+ 1 2)")            # => {:status :ok :value "3" ...}
+#   (kernel-eval k code :timeout 5 :park-after 1)
+#   (kernel-cancel k id) (kernel-wait k id) (close-kernel k)
+
+(import ../types :as types)
+
+(def- here
+  (let [f (dyn :current-file)]
+    (if (string/has-prefix? "/" f) f (string (os/cwd) "/" f))))
+
+(def- src-dir (string/slice here 0 (- (length here) (length "/kernel/worker.janet"))))
+
+(defn native-dir
+  "Where the native shims are built (PRIME_AGENT_NATIVE, else build/ beside src/)."
+  []
+  (or (os/getenv "PRIME_AGENT_NATIVE")
+      (string (string/slice src-dir 0 (- (length src-dir) 4)) "/build")))
+
+# ------------------------------------------------------------------
+# Kernel thread side
+
+(defn- load-native [dir name]
+  (def env (native (string dir "/" name ".so")))
+  (fn [fname] (get-in env [(symbol fname) :value])))
+
+(defn run
+  "The kernel thread's main loop (runs inside the new thread)."
+  [msg]
+  (def sandbox (require (string src-dir "/kernel/sandbox")))
+  (def scheduler (require (string src-dir "/kernel/scheduler")))
+  (def dsl (require (string src-dir "/dsl")))
+  (def policy (require (string src-dir "/kernel/policy")))
+  (defn S [env name] (get-in env [(symbol name) :value]))
+  (def in-ch (msg :in))
+  (def out-ch (msg :out))
+  (def slice (load-native (msg :native-dir) "slice"))
+  (def slice-id ((slice "register")))
+  (def slicer {:start (fn [] ((slice "start") slice-id (S scheduler "slice-ms")))
+               :stop (fn [] ((slice "stop") slice-id))})
+  (def scope (merge (msg :scope)
+                    {:log (fn [level text data]
+                            (ev/give out-ch {:op :log :level level :text text :data data}))}))
+  (def base ((S sandbox "make-safe-base")))
+  (def env ((S sandbox "make-session-env") base))
+  (def K ((S scheduler "make-kernel") env slicer :step-budget (msg :step-budget)))
+  (def ctx {:scope (table/to-struct scope) :kernel K
+            :policy ((S policy "policy-fn") (or (msg :policy) {}))})
+  (def bind (S dsl "bind-tool"))
+  (def tools-in (S dsl "tools-in"))
+  (def all-tools @[;(tools-in scheduler)])
+  (each m (or (msg :tool-modules) [])
+    (array/concat all-tools (tools-in (require m))))
+  (each t all-tools
+    (put env (symbol (t :name)) @{:value (bind t ctx) :doc ((S dsl "tool-doc") t)}))
+  # The session-bound eval and the API's own help.
+  (put env 'api-help
+       @{:value (fn api-help [&opt name]
+                  (def docs (map (S dsl "tool-doc") all-tools))
+                  (if name
+                    (or (find |(string/has-prefix? (string "(" name " ") $) docs)
+                        (find |(= (string "(" name ")") (first (string/split "\n" $))) docs)
+                        (errorf "api-help: no kernel function %s" name))
+                    (string/join docs "\n")))})
+  (ev/give out-ch {:op :ready})
+  (def start-cell (S scheduler "start-cell"))
+  (def wait-cell (S scheduler "wait-cell"))
+  (def stop-cell (S scheduler "stop-cell"))
+  (def summary (S scheduler "job-summary"))
+  (defn reply [rid body] (ev/give out-ch (merge body {:op :reply :rid rid})))
+  (var open true)
+  (while open
+    (def m (ev/take in-ch))
+    (case (m :op)
+      :eval
+      (let [cell (start-cell K (m :code) :id (m :id) :timeout (m :timeout) :budget (m :budget))]
+        (ev/go (fn []
+                 (def r (wait-cell cell (m :park-after)))
+                 (if r
+                   (reply (m :rid) r)
+                   (reply (m :rid) {:status :parked :job (cell :id)})))
+               nil (ev/chan 1)))
+      :cancel
+      (do (when-let [c (get-in K [:jobs (m :id)])] (stop-cell c (or (m :reason) "cancelled")))
+        (reply (m :rid) {:status :ok}))
+      :wait
+      (ev/go (fn []
+               (def c (get-in K [:jobs (m :id)]))
+               (if c
+                 (do (wait-cell c (m :timeout)) (reply (m :rid) (summary c)))
+                 (reply (m :rid) {:status :error :error (string "no job " (m :id))})))
+             nil (ev/chan 1))
+      :close
+      (do
+        (each c (values (K :jobs)) (stop-cell c "kernel closed"))
+        (set open false))
+      (reply (m :rid) {:status :error :error (string/format "unknown op %v" (m :op))})))
+  ((slice "unregister") slice-id)
+  (ev/give out-ch {:op :closed}))
+
+# ------------------------------------------------------------------
+# Host side
+
+(defn- absolute? [path] (string/has-prefix? "/" path))
+
+(defn- thread-main [msg]
+  # A new thread starts with core's module paths, which read "/x" as
+  # relative; the kernel loads its modules by absolute path.
+  (try
+    (do
+      (array/insert module/paths 0 [":all:.janet" :source absolute?])
+      ((get-in (require (msg :worker)) ['run :value]) msg))
+    ([err f]
+      (def b @"")
+      (with-dyns [:err b] (debug/stacktrace f err ""))
+      (ev/give (msg :out) {:op :failed :error (string b)}))))
+
+(defn open-kernel
+  ```Start a session kernel thread. Options: :scope (a session scope), :policy
+  (policy data), :tool-modules (absolute module paths whose def-tools to bind),
+  :step-budget. Returns the kernel handle once the thread is ready.```
+  [opts]
+  (def in-ch (ev/thread-chan 1024))
+  (def out-ch (ev/thread-chan 1024))
+  (def scope (or (opts :scope) (types/make-scope :cwd "/")))
+  (def k @{:in in-ch :out out-ch :pending @{} :seq 0 :logs @[] :open true
+           :log (scope :log)})
+  (ev/thread thread-main
+             {:in in-ch :out out-ch :worker (string src-dir "/kernel/worker")
+              :native-dir (native-dir) :scope (struct ;(kvs (merge scope {:log nil})))
+              :policy (opts :policy) :tool-modules (opts :tool-modules)
+              :step-budget (opts :step-budget)}
+             :n)
+  (def first-msg (ev/take out-ch))
+  (unless (= (first-msg :op) :ready) (errorf "kernel failed to start: %q" first-msg))
+  (put k :reader
+       (ev/go (fn []
+                (var going true)
+                (while going
+                  (def m (ev/take out-ch))
+                  (case (m :op)
+                    :reply (when-let [ch (get-in k [:pending (m :rid)])]
+                             (put (k :pending) (m :rid) nil)
+                             (ev/give ch m))
+                    :log ((k :log) (m :level) (m :text) (m :data))
+                    :closed (do (set going false) (put k :open false)
+                              (each ch (values (k :pending)) (ev/give ch {:status :error :error "kernel closed"})))
+                    nil)))
+              nil (ev/chan 1)))
+  k)
+
+(defn- request [k body]
+  (unless (k :open) (error "kernel is closed"))
+  (def rid (string "req-" ((update k :seq inc) :seq)))
+  (def ch (ev/chan 1))
+  (put (k :pending) rid ch)
+  (ev/give (k :in) (merge body {:rid rid}))
+  (ev/take ch))
+
+(defn kernel-eval
+  ```Run a cell. Options: :id, :timeout (wall seconds before it is stopped),
+  :park-after (seconds before the call returns {:status :parked :job id} and
+  the cell keeps running), :budget (steps). Returns the cell's result.```
+  [k code &named id timeout park-after budget]
+  (request k {:op :eval :code code :id (or id (string "cell-" ((update k :seq inc) :seq)))
+              :timeout timeout :park-after park-after :budget budget}))
+
+(defn kernel-cancel
+  "Stop a running cell or job."
+  [k id &opt reason]
+  (request k {:op :cancel :id id :reason reason}))
+
+(defn kernel-wait
+  "Wait for a job (at most `timeout` seconds) and return its summary."
+  [k id &opt timeout]
+  (request k {:op :wait :id id :timeout timeout}))
+
+(defn close-kernel
+  "Stop every cell and end the kernel thread."
+  [k]
+  (when (k :open)
+    (ev/give (k :in) {:op :close})
+    (ev/take (let [ch (ev/chan 1)] (ev/go (fn [] (while (k :open) (ev/sleep 0.01)) (ev/give ch true))) ch))))
