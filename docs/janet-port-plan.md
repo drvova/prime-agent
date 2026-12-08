@@ -128,6 +128,43 @@ that closes it. Sizes are the Rust non-test lines it covers.
 - Verifier: a real `agent.db` from a Rust install opened, listed, resumed
   and written by the Janet daemon; export round-trip byte for byte.
 
+Status (branch `port/w5-storage`):
+
+- Done. Transcripts are stored as the Rust v3 JSONL lines, byte for byte,
+  in the WAL store's `jsonl/<id>` stream (`src/transcript.janet`: rows, the
+  `parentId` tree, the leaf, the branch context with its last compaction
+  folded, Janet messages to and from rows; `src/session.janet` saves each
+  message as a row under the leaf, compactions as `compaction` rows with
+  `firstKeptEntryId`, and records the transcript's locator). Leases
+  (`src/lease.janet`): the Rust layout and owner.json, so a Janet and a
+  Rust daemon exclude each other; atomic rename, start-identity check,
+  stale reclaim (`src/std/sha256.janet` for the key). Navigation and fork
+  rules (`src/navigation.janet`; `session/navigate`,
+  `session/fork-transcript`, used by `runtime/fork`). The display
+  transcript's rows, page cuts and image elision
+  (`src/display_transcript.janet`). The usage scan with child attribution,
+  billed rows and the billing split (`src/usage_scan.janet`). The catalog
+  with its per-store warm fold and snapshot cursors (`src/catalog.janet`).
+  The one-time import and `export-jsonl` (`src/session_files.janet`):
+  agent.db through `sqlite3 -readonly -json` when it is on the launch PATH,
+  then the JSONL files under `sessions/`, each marked by locator; the daemon
+  runs it on its own fiber at boot. Verifier: `test/test-session-files.janet`
+  (a Rust transcript fixture and a database served through a stand-in
+  sqlite3 program: imported once, listed, resumed, written, exported back
+  byte for byte), with `test-transcript.janet` for the rules.
+- Remains. Run the verifier against a real Rust `agent.db` with the real
+  `sqlite3` program (neither is in this build environment; the stand-in
+  answers with sqlite3's `-json` output form); the migration-1 `entries`
+  table of older databases; the agent state besides transcripts
+  (`agent_state`: schedules, harness stores, reuse ledger, event bus, crash
+  log tables, and their `export-jsonl` files); the catalog's info sidecar
+  (a cold process refolds every transcript once); the lease guard lock and
+  hosted-session owners; revival's interrupted-turn continuation and the
+  orphan reap (`revival.rs`); the harness-digest dedupe in the context
+  fold; JPEG/GIF image dimensions; the `export-jsonl` command and
+  `session.navigate_tree`/`fork {entryId}`/`transcript.page`/saved-shape
+  `sessions.list` on the wire (W9/W11 wire them to these functions).
+
 ### W6 — MCP parity (mcp 11k)
 - OAuth login for MCP servers, the kept tool catalog, server
   instructions, resources and prompts, `mcp-reload login: #t`, per-client

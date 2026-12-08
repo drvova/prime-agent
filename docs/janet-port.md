@@ -56,9 +56,12 @@ no interrupt masking). Not bounded, as before: a cell's total memory.
 records written through an O_SYNC descriptor; opening cuts a torn or corrupt
 tail back to the last good record (keeping it as `<file>.torn`), and
 `compact` renames a rewritten file into place. Sessions (`src/session.janet`)
-keep records and transcripts there, write under a lease file (taken over when
-its holder process is gone), and revive from the transcript with a fresh
-kernel and the one-time kernel-reset notice. The continual harness
+keep records and transcripts there (a transcript is the Rust v3 JSONL lines,
+byte for byte: `src/transcript.janet`), write under a session lease in the
+Rust layout (`src/lease.janet`, taken over when its holder process is gone),
+and revive from the transcript with a fresh kernel and the one-time
+kernel-reset notice. A Rust install's transcripts are imported once at daemon
+boot and written back by `export-jsonl` (`src/session_files.janet`). The continual harness
 (`src/continual.janet`) keeps skills as Janet source loaded into every new
 kernel, and memories/prompts listed in the prompt; cells reach the store
 through ticketed host calls, since the daemon owns the file.
