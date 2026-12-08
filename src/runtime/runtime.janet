@@ -21,12 +21,15 @@
 (import ../kernel/worker :as worker)
 (import ../ai/models :as models)
 (import ../engine/wire :as wire)
+(import ../events :as events)
 
 (tm/defevent session-created {:model :string :revived :boolean})
 (tm/defevent turn-finished {:steps :number :stop :string})
 
 (def crash-backoff "Seconds before the first rebuild after a crash; doubled each time, at most 30." 0.25)
 (def crash-give-up "Crashes in a row after which a session is closed as failed." 5)
+
+(var- deliver-event "A subscription's turn (set below, once prompt exists)." nil)
 
 (defn make-runtime
   ```A runtime over the agent dir `dir`. Options: :telemetry-sink (fn [batch]);
@@ -38,9 +41,13 @@
   # The live catalog refreshes in the background; nothing waits on it.
   (when-let [url (get (settings/load dir) :catalogUrl)]
     (ev/go (fn [] (try (models/refresh url env) ([_] nil))) nil (ev/chan 1)))
-  @{:dir dir :store store :bus (bus/make-bus store) :sessions @{} :crash-backoff crash-backoff
-    :telemetry (tm/emitter (or telemetry-sink (fn [_] nil))
-                           :disabled (truthy? (get env "DO_NOT_TRACK")))})
+  (def rt @{:dir dir :store store :bus (bus/make-bus store) :sessions @{} :crash-backoff crash-backoff
+            :telemetry (tm/emitter (or telemetry-sink (fn [_] nil))
+                                   :disabled (truthy? (get env "DO_NOT_TRACK")))})
+  # Event sources and subscriptions: kept timers and watches run again.
+  (put rt :events (events/make-registry store (rt :bus) (fn [sid text mode] (deliver-event rt sid text mode))))
+  (events/start-all (rt :events))
+  rt)
 
 (defn- stream-topic [id] (string "agent/" id "/stream"))
 
@@ -77,6 +84,8 @@
   (def revived (not (nil? (session/record store id))))
   (def sopts (merge opts {:dir (rt :dir)
                           :on-fact |(facts/emit (rt :telemetry) $0 $1)
+                          :host-calls (fn [call payload]
+                                        (events/handle (rt :events) id (get-in rt [:sessions id :session :scope]) call payload))
                           :on-event (let [build (wire/make-builder)]
                                       |(when-let [w (build $)] (bus/publish (rt :bus) (stream-topic id) w)))}))
   (def s (session/open store id sopts))
@@ -124,6 +133,15 @@
   (agent/abort-retry (e :session))
   (try (worker/kernel-cancel-all (get-in e [:session :kernel])) ([_] nil))
   t)
+
+(set deliver-event
+     (fn [rt id text mode]
+       (if (or (get-in rt [:sessions id]) (session/record (rt :store) id))
+         (do
+           # A saved session that is not open is woken for its event.
+           (open-session rt id {})
+           (prompt rt id text (if (= mode "steer") "steer" "follow-up")))
+         :gone)))
 
 (defn resume "Unpark a session's lane." [rt id] (lanes/resume ((entry-of rt id) :lane)) true)
 
@@ -220,6 +238,7 @@
 (defn shutdown
   "Stop every session and close the store."
   [rt]
+  (events/stop-all (rt :events))
   (each id (keys (rt :sessions)) (stop-session rt id))
   (bus/close-all (rt :bus))
   (tm/stop (rt :telemetry))

@@ -211,6 +211,8 @@
                                         (when (= r :unhandled) (set r (mcp/handle servers call payload)))
                                         (when (= r :unhandled) (set r (checkpoints/handle (opts :dir) scope call payload)))
                                         (when (= r :unhandled) (set r (history-call store call payload)))
+                                        # The embedder's own calls (the runtime's events).
+                                        (when (and (= r :unhandled) (opts :host-calls)) (set r ((opts :host-calls) call payload)))
                                         (if (= r :unhandled) (errorf "unknown host call %s" call) r))
                         :skills (map |($ :name) (continual/entries store "skill"))
                         :notes (map |($ :text) (continual/entries store "prompt"))

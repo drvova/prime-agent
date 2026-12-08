@@ -138,6 +138,8 @@
       :close
       (do
         (each c (values (K :jobs)) (stop-cell c "kernel closed"))
+        # What tools started for the kernel's life (rizin sessions) ends with it.
+        (each f (get K :closers []) (f))
         (set open false))
       (reply (m :rid) {:status :error :error (string/format "unknown op %v" (m :op))})))
   ((slice "unregister") slice-id)

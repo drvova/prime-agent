@@ -35,6 +35,10 @@
     ["harness-"]]
    ["web" "Web search, page reading and crawling. Every call ends with its cell; an untrusted turn is refused them."
     ["web-"]]
+   ["rizin" "Reverse engineering with the installed rizin (0.7.4 or newer on PATH): `rz-open` starts a session on a binary, `rz-cmd` runs rizin command lines in it (`(rz-cmd s \"a?\")` prints rizin's own help), `rz-list` and `rz-close` list and end sessions. Without rizin, `rz-open` says how to install it: pass that to the user."
+    ["rz-"]]
+   ["events" "Event sources and subscriptions on the runtime's bus: `event-define` defines a source (a bus source with a payload schema, a timer or a folder watch) or subscribes this session to one, so each matching event starts a turn here instead of polling; `event-publish` publishes a bus source's event; `event-list` lists sources and this session's subscriptions."
+    ["event-"]]
    ["mcp" "External MCP servers: their tools are also kernel functions named `server/tool`, taking keyword arguments."
     ["mcp-"]]
    ["worktree" "Isolated checkouts for parallel work: create one, let a sub-agent work there, then diff, merge and remove it."
