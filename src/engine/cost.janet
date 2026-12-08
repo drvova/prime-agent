@@ -42,8 +42,9 @@
 
 (defn spent-today "What the meter's agent dir (or process) spent today." [m]
   (if (m :spend-dir)
-    (if-let [text (try (slurp (day-file m)) ([_] nil))]
-      (sum (map scan-number (filter |(not (empty? $)) (string/split "\n" text))))
+    # No file yet is no spend today; a file that cannot be read is an error.
+    (if (os/stat (day-file m))
+      (sum (map scan-number (filter |(not (empty? $)) (string/split "\n" (slurp (day-file m))))))
       0)
     (get process-days (today) 0)))
 

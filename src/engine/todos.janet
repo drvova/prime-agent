@@ -190,11 +190,6 @@
             ["confirm" "reply" "choose" "pick" "decide" "advise" "answer" "approve"])
       (some |(string/find $ p) ["let me know" "if you confirm" "your call" "awaiting your"])))
 
-(defn- recommends? [line]
-  (def p (plain line))
-  (some |(string/has-prefix? $ p)
-        ["i recommend" "i'd recommend" "i would recommend" "my recommendation" "recommendation:" "recommended:"]))
-
 (defn asks-the-user?
   ```Whether a reply's closing text asks the user something: its last line or
   last sentence is a question, it closes with a request for a reply, or a
@@ -209,7 +204,9 @@
       (or (question? last-line) (question? last-sentence) (cue? last-line)
           (when (and (>= (length paragraphs) 2) (= 1 (length (string/split "\n" closing))))
             (def previous-last (last (string/split "\n" (paragraphs (- (length paragraphs) 2)))))
-            (or (cue? previous-last) (and (question? previous-last) (recommends? closing))))))))
+            (or (cue? previous-last) (and (question? previous-last) (some |(string/has-prefix? $ (plain closing))
+                                                          ["i recommend" "i'd recommend" "i would recommend"
+                                                           "my recommendation" "recommendation:" "recommended:"]))))))))
 
 (defn turn-ended
   ```The reminder that continues a turn which answered with open items, or nil

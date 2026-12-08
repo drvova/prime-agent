@@ -22,8 +22,6 @@
   (put s :pending-compaction nil)
   p)
 
-(defn clear-pending "Drop what an aborted turn scheduled." [s] (put s :pending-compaction nil))
-
 (defn context-usage
   ```The estimated context use of session `s` on a model with `window` tokens:
   {:tokens :context-window :percent}.```

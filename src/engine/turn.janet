@@ -180,7 +180,8 @@
                             "(Nothing to compact yet.)")
                           "compaction_notice")))))
     ([err fib]
-      (boundary/clear-pending s)
+      # An aborted turn drops the compaction it scheduled.
+      (put s :pending-compaction nil)
       (goals/fail (s :goal) (string err))
       (propagate err fib)))
   {:text (or final "") :steps steps :stop (or stop :step-limit)})

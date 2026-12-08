@@ -108,7 +108,6 @@
    "timeout" true "provider_unavailable" true "malformed_response" true "insufficient_balance" true})
 
 (defn- digit? [c] (and c (<= (chr "0") c (chr "9"))))
-(defn- alpha? [c] (and c (or (<= (chr "a") c (chr "z")) (<= (chr "A") c (chr "Z")))))
 
 (defn http-status
   ```The first three-digit 4xx/5xx number in `message` that stands alone: no
@@ -123,7 +122,8 @@
                (digit? (message (+ i 1))) (digit? (message (+ i 2)))
                (not (and (pos? i) (digit? (message (dec i)))))
                (not (digit? (get message (+ i 3))))
-               (not (alpha? (get message (+ i 3)))))
+               (not (when-let [c (get message (+ i 3))]
+                      (or (<= (chr "a") c (chr "z")) (<= (chr "A") c (chr "Z"))))))
       (set found (scan-number (string/slice message i (+ i 3))))))
   found)
 
