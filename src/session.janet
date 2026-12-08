@@ -12,12 +12,17 @@
 (import ./continual :as continual)
 (import ./compaction :as compaction)
 (import ./settings :as settings)
+(import ./kernel/orphan_journal :as orphans)
 (import ./mcp :as mcp)
 (import ./checkpoints :as checkpoints)
 
 (def kernel-reset-notice
   "The note a revived session's model gets once."
   "[harness] This session was restored from its transcript with a fresh kernel: definitions from earlier cells are gone; define again what you still need.")
+
+(def lost-programs-notice
+  "The note a session gets when programs its ended kernel left running were stopped (a count)."
+  "[bash-lost] %d program(s) this session's commands started were still running when its kernel ended; they were stopped, and their output is gone. Run again what you still need.")
 
 # ------------------------------------------------------------------
 # Leases
@@ -130,12 +135,16 @@
                          :model (settings/assert-model-allowed conf (or (opts :model) (conf :defaultModel))))
                  (errorf "no saved session %s" id))))
   (def lease (acquire-lease (opts :dir) id))
+  # Programs an ended kernel of this session left running are stopped first.
+  (def journal (orphans/journal-path (opts :dir) id))
+  (def reaped (orphans/reap journal))
   (def scope (types/make-scope :cwd (rec :cwd) :env (get opts :env {}) :session-id id))
   (def servers (mcp/connect-all (mcp/manager scope (conf :mcpServers))))
   (def s (agent/open-session
            (merge {:auto-compact (conf :autoCompaction) :compact-threshold (conf :compactionThreshold)
                    :compact-keep-tokens (conf :compactionKeepTokens) :cell-timeout (conf :cellTimeout)
-                   :max-steps (conf :maxSteps) :step-budget (conf :kernelCellStepBudget)}
+                   :max-steps (conf :maxSteps) :step-budget (conf :kernelCellStepBudget)
+                   :orphan-journal journal}
                   opts {:scope scope :model (rec :model)
                         :spill-dir (string (opts :dir) "/spill/" id)
                         :host-handler (fn [call payload]
@@ -168,6 +177,8 @@
   (put s :saved (length history))
   (unless (empty? history)
     (array/push (s :messages) {:role :user :text kernel-reset-notice}))
+  (unless (empty? reaped)
+    (array/push (s :messages) {:role :user :text (string/format lost-programs-notice (length reaped))}))
   s)
 
 (defn turn

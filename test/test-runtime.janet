@@ -127,5 +127,20 @@
   (ev/close aw)
   (runtime/shutdown rt2))
 
+(deftest a-kernel-fact-reaches-the-telemetry-sink
+  (def sunk (ev/chan 16))
+  (def rt (runtime/make-runtime (fresh-dir "facts") :telemetry-sink (fn [batch] (each e batch (ev/give sunk e)))))
+  (spit (string tmp "/fact-note.txt") "x\n")
+  (runtime/open-session rt "f1" {:create true :cwd tmp :model "faux"
+                                 :script @[{:code `(bash "cat fact-note.txt")`} {:text "done"}]})
+  (def t (runtime/prompt rt "f1" "go"))
+  (runtime/wait-task rt (t :id) 10)
+  (def seen (ev/with-deadline 10
+              (var e (ev/take sunk))
+              (while (not= (e :event) "kernel command cache lookup") (set e (ev/take sunk)))
+              e))
+  (is= {:source "bash" :hit false} (seen :props))
+  (runtime/shutdown rt))
+
 (os/execute ["rm" "-rf" tmp] :p)
 (report)

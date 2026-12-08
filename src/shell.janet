@@ -8,6 +8,7 @@
 # the program and its children (it runs as its own process-group leader).
 
 (import ./types :as types)
+(import ./kernel/orphan_journal :as orphans)
 
 (def default-timeout "Seconds a command may run by default." 120)
 (def max-output "Bytes of output kept per stream." (* 1024 1024))
@@ -38,9 +39,10 @@
 
 (defn run
   ```Run `command` (a shell string) for `scope`. Options: :timeout (seconds),
-  :stdin (string), :env (extra variables). Returns
+  :stdin (string), :env (extra variables), :journal (the session's orphan
+  journal, where the program is recorded while it runs). Returns
   {:exit code :stdout s :stderr s :timed-out bool :truncated bytes}.```
-  [scope command &named timeout stdin env]
+  [scope command &named timeout stdin env journal]
   (def timeout (or timeout default-timeout))
   (def script (string "cd -- " (sh-quote (scope :cwd)) " && exec /bin/sh -c " (sh-quote command)))
   (def full-env (merge (scope :env) (or env {})
@@ -48,6 +50,8 @@
   (def setsid (if (os/stat "/usr/bin/setsid") ["/usr/bin/setsid"] []))
   (def proc (os/spawn [;setsid "/bin/sh" "-c" script] :e full-env))
   (types/scope-log scope :debug "shell run" {:command command})
+  (def journal-log |(types/scope-log scope :warn $0 $1))
+  (when journal (orphans/record journal (proc :pid) true journal-log))
   (when stdin
     (ev/go (fn [] (try (do (ev/write (proc :in) stdin) (ev/close (proc :in))) ([_] nil)))))
   (def out-ch (ev/chan 2))
@@ -64,9 +68,12 @@
         (set timed-out (= err "deadline expired"))
         (kill-group proc)
         (try (os/proc-wait proc) ([_] nil))
-        (unless timed-out (error err))
+        (unless timed-out
+          (when journal (orphans/record journal (proc :pid) false journal-log))
+          (error err))
         nil)))
   (os/proc-close proc)
+  (when journal (orphans/record journal (proc :pid) false journal-log))
   (def [out out-drop] (or (results :out) ["" 0]))
   (def [err err-drop] (or (results :err) ["" 0]))
   {:exit (if timed-out -1 (proc :return-code))

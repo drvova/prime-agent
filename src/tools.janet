@@ -4,7 +4,8 @@
 
 (use ./dsl)
 (import ./types :as types)
-(import ./shell :as shell)
+(import ./kernel/commands :as commands)
+(import ./kernel/command_cache :as command-cache)
 (import ./edit :as edit)
 (import ./seen :as seen)
 (import ./kernel/scheduler :as scheduler)
@@ -25,10 +26,17 @@
 # Shell
 
 (def-tool bash
-  "Run a shell command in the session's directory; returns {:exit :stdout :stderr :timed-out}."
+  ```Run a shell command in the session's directory; returns {:exit :stdout
+  :stderr :timed-out :truncated :cached}. A read-only command (git
+  status/log/diff, ls, cat, rg, grep) whose inputs are unchanged answers from
+  its last result (:cached true). A test run (cargo test, pytest, unittest,
+  go test, jest, vitest) adds :tests, its counts and failures, also printed.
+  The long output of git status/log/diff --stat/push/pull, an install or a
+  cargo build comes back condensed, :condensed naming the command and :handle
+  the whole output for output-read.```
   {:effect :exec}
   [command :string &named timeout [:maybe :number] stdin [:maybe :string]]
-  (shell/run (ctx :scope) command :timeout timeout :stdin stdin))
+  (commands/run ctx command :timeout timeout :stdin stdin))
 
 # ------------------------------------------------------------------
 # Files
@@ -89,6 +97,7 @@
   (def full (resolve ctx path))
   (unless force (when-let [why (generated-refusal "fs-write" full path)] (error why)))
   (ensure-parent full)
+  (command-cache/invalidate (commands/command-cache ctx))
   (write-atomically full content)
   (seen/written (seen-of ctx) full (length (string/split "\n" content)))
   (length content))
@@ -106,6 +115,7 @@
   (unless (os/stat full) (errorf "fs-edit: %s not found" path))
   (unless force (when-let [why (generated-refusal "fs-edit" full path)] (error why)))
   (def text (string (or (try (slurp full) ([_] nil)) (errorf "fs-edit: cannot read %s" path))))
+  (command-cache/invalidate (commands/command-cache ctx))
   (if all
     (let [n (length (string/find-all old text))]
       (when (zero? n) (errorf "fs-edit: old text not found in %s" path))

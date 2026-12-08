@@ -15,6 +15,7 @@
 (import ../settings :as settings)
 (import ../checkpoints :as checkpoints)
 (import ../telemetry :as tm)
+(import ../kernel/facts :as facts)
 (import ./bus :as bus)
 (import ./lanes :as lanes)
 (import ../kernel/worker :as worker)
@@ -86,6 +87,7 @@
   (def store (rt :store))
   (def revived (not (nil? (session/record store id))))
   (def sopts (merge opts {:dir (rt :dir)
+                          :on-fact |(facts/emit (rt :telemetry) $0 $1)
                           :on-event |(bus/publish (rt :bus) (stream-topic id) (event->wire $))}))
   (def s (session/open store id sopts))
   (def entry @{:id id :session s :crashes 0

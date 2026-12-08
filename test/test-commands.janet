@@ -1,0 +1,86 @@
+(use ./harness)
+(import ../src/kernel/worker :as w)
+(import ../src/types :as types)
+(import ../src/spill :as spill)
+
+(def here (let [f (dyn :current-file)] (if (string/has-prefix? "/" f) f (string (os/cwd) "/" f))))
+(def test-dir (string/slice here 0 (- (length here) (length "/test-commands.janet"))))
+(def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-commands-" (os/time) (math/floor (* 1e6 (os/clock)))))
+(os/mkdir tmp)
+(def spill-dir (string tmp "/spill"))
+
+(def facts @[])
+(defn open [cwd &opt store]
+  (w/open-kernel {:scope (types/make-scope :cwd cwd :env {"PATH" "/usr/bin:/bin"})
+                  :tool-modules [(string test-dir "/../src/tools")]
+                  :output-store (not= store :no-store)
+                  :on-fact (fn [name props] (array/push facts [name props]))
+                  :host-handler (fn [call payload]
+                                  (case call
+                                    "output.keep" (string spill/handle-prefix (spill/spill spill-dir (payload :text)))
+                                    "output.read" (spill/read-handle spill-dir (payload :handle))
+                                    (errorf "unknown host call %s" call)))}))
+
+(defn value [k code]
+  (def r (w/kernel-eval k code :timeout 30))
+  (if (= (r :status) :ok) (r :value) (error (string (r :error) "\n" (r :output)))))
+
+(deftest an-unchanged-read-only-command-is-answered-from-the-cache
+  (def dir (string tmp "/cache"))
+  (os/mkdir dir)
+  (spit (string dir "/note.txt") "one\n")
+  (def k (open dir))
+  (array/clear facts)
+  (value k "(defn seen [command] (let [r (bash command)] [(r :stdout) (r :cached)]))")
+  (is= `(("one\n" false) ("one\n" true) ("one\n" false) ("one\n" false))`
+       (value k `[(seen "cat note.txt") (seen "cat note.txt") (seen "cat note.txt | cat") (seen "cat note.txt | cat")]`))
+  (spit (string dir "/note.txt") "three\n")
+  (is= `("three\n" false)` (value k `(seen "cat note.txt")`))
+  # A write the kernel makes forgets every result.
+  (is= `("three\n" true)` (value k `(seen "cat note.txt")`))
+  (value k `(fs-write "other.txt" "x")`)
+  (is= `("three\n" false)` (value k `(seen "cat note.txt")`))
+  (is= @[false true false true false]
+       (map |(get-in $ [1 :hit]) (filter |(= "command_cache.fact" (first $)) facts)))
+  (w/close-kernel k))
+
+(deftest a-waited-test-run-returns-and-prints-its-summary-with-handles
+  (def k (open tmp))
+  (array/clear facts)
+  (def captured (string test-dir "/fixtures/test_runs/cargo_test.txt"))
+  (def r (w/kernel-eval k (string "(def r (bash \"cat '" captured "'; : cargo test; exit 101\")) "
+                                  "(def t (r :tests)) [(r :exit) (t :runner) (t :failed) "
+                                  "(map |($ :output-handle) (t :failures)) (string/has-prefix? \"out:\" (t :output-handle))]")
+                        :timeout 30))
+  (def handles (peg/match ~(any (+ (* "\"" (<- (* "out:" (some (range "09" "af")))) "\"") 1)) (r :value)))
+  (is= 2 (length handles))
+  (is= (string "(101 \"cargo\" 2 @[\"" (handles 0) "\" \"" (handles 1) "\"] true)") (r :value))
+  (is (string/has-prefix? "[tests: cargo · 1 passed · 2 failed · 1 skipped · output out:" (r :output)))
+  (is (string/find (string "FAILED tests::panics_with_message · src/lib.rs:26:26 · " (handles 0) "\n    index three is present\n")
+                   (r :output)))
+  # The failure's handle reads its own section back.
+  (is= "---- tests::panics_with_message stdout ----"
+       (first (string/split "\n" (spill/read-handle spill-dir (handles 0)))))
+  (is= @[["tests.summary" {:failed 2 :failures 2 :stored true}]] (filter |(= "tests.summary" (first $)) facts))
+  (w/close-kernel k))
+
+(deftest a-long-git-status-is-condensed-and-kept-whole
+  (def dir (string tmp "/repo"))
+  (os/mkdir dir)
+  (os/execute ["git" "-C" dir "init" "-q"] :p)
+  (for i 0 20 (spit (string dir "/file" i ".txt") "x"))
+  (def k (open dir))
+  (def r (value k `(def r (bash "git status")) [(r :condensed) (r :stdout) (r :handle)]`))
+  (def [kind text handle] (parse r))
+  (is= "git status" kind)
+  (is (string/has-prefix? (string "[condensed git status output · whole output " handle "]\n") text))
+  (is (string/find "untracked (20): file0.txt, file1.txt" text))
+  (is (string/find "\tfile19.txt" (spill/read-handle spill-dir handle :limit 100)))
+  (w/close-kernel k)
+  # A kernel without a store keeps the output whole.
+  (def k2 (open dir :no-store))
+  (is= `(nil true)` (value k2 `(def r (bash "git status")) [(r :condensed) (truthy? (string/find "\tfile19.txt" (r :stdout)))]`))
+  (w/close-kernel k2))
+
+(os/execute ["rm" "-rf" tmp] :p)
+(report)

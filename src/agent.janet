@@ -50,7 +50,8 @@
 (defn open-session
   ```Open a session: its kernel and conversation. Options: :scope, :model
   (catalog id), :policy, :depth, :role, :script (faux turns), :cell-timeout,
-  :max-steps, :step-budget (a cell's steps), :on-event (fn [event]), :tool-modules, :host-handler, :skills
+  :max-steps, :step-budget (a cell's steps), :orphan-journal, :on-fact (fn [name props], the
+  kernel's adoption facts), :on-event (fn [event]), :tool-modules, :host-handler, :skills
   and :notes (names and texts the prompt's tail lists), :auto-compact,
   :compact-threshold (share of the context window), :compact-keep-tokens and
   :on-compact (fn [cut summary], called before the conversation is replaced).```
@@ -64,12 +65,14 @@
                  (= call "output.read")
                  (spill/read-handle spill-dir (payload :handle) :start (payload :start)
                                     :limit (payload :limit) :grep (payload :grep))
+                 (= call "output.keep") (string spill/handle-prefix (spill/spill spill-dir (payload :text)))
                  (= call "agent.notify")
                  (do ((get opts :on-event (fn [_] nil)) {:type :notify :text (payload :text)}) true)
                  (opts :host-handler) ((opts :host-handler) call payload)
                  (errorf "unknown host call %s" call))))
   (def k (worker/open-kernel {:scope scope :policy (opts :policy) :depth (opts :depth)
-                              :step-budget (opts :step-budget)
+                              :step-budget (opts :step-budget) :output-store true :on-fact (opts :on-fact)
+                              :orphan-journal (opts :orphan-journal)
                               :model model-id
                               :host-handler (fn [call payload]
                                               (def r (family-call fam scope outer call payload))
