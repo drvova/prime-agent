@@ -19,6 +19,7 @@
 (import ./utils :as utils)
 (import ./regex :as re)
 (import ../kernel/orphan_journal :as orphans)
+(import ../kernel/processes :as processes)
 
 (def max-call-depth "Function calls, eval and source nested deeper than this fail." 1000)
 
@@ -73,11 +74,9 @@
 (defn- kill-group
   ```Kill the process group a program this shell started leads. Only a pid
   the shell recorded in its children ever reaches here: `$$` and job pids
-  are job numbers, and pid 1 is this machine's init.```
+  are job numbers.```
   [pid]
-  (assert (and (int? pid) (> pid 1)) "kill-group: not a program's pid")
-  (with [quiet (file/open "/dev/null" :w)]
-    (os/execute ["/bin/kill" "-KILL" (string "-" pid)] :p {:out quiet :err quiet})))
+  (processes/signal-group pid "KILL"))
 
 (defn- run-program [sh path argv io extra-env]
   (def shared (sh :shared))
