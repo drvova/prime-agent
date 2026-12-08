@@ -26,6 +26,8 @@ properties = [
   "fs_write_count",
   "fs_write_created_count",
   "fs_write_failed_count",
+  "fs_outline_count",
+  "fs_outline_definition_count",
 ]
 
 [[telemetry]]

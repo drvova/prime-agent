@@ -62,6 +62,7 @@ impl Fixture {
                 path: self.path(name),
                 shown: name.to_string(),
             },
+            view: crate::fs_edit::ReadView::Lines,
             start: 1,
             end: None,
         })
@@ -247,6 +248,7 @@ async fn a_hanging_probe_shows_the_read_whole() {
             path: fixture.path("a.py"),
             shown: "a.py".to_string(),
         },
+        view: crate::fs_edit::ReadView::Lines,
         start: 1,
         end: None,
     })

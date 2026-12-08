@@ -193,3 +193,54 @@ async fn a_hanging_build_never_holds_the_query() {
         serde_json::json!({"definitions": [], "references": [], "truncated": false, "partial": true})
     );
 }
+
+/// An outline gives each definition the lines it spans: a block to its
+/// closing line, a one-line item its own line, a method inside its class.
+#[test]
+fn an_outline_spans_each_definition_to_its_end() {
+    let outlined = |path: &str, text: &str| {
+        super::outline(Path::new(path), text).map(|definitions| {
+            definitions
+                .into_iter()
+                .map(|definition| {
+                    (
+                        definition.kind,
+                        definition.name,
+                        definition.start,
+                        definition.end,
+                    )
+                })
+                .collect::<Vec<_>>()
+        })
+    };
+    let span = |kind: &str, name: &str, start: usize, end: usize| {
+        (kind.to_string(), name.to_string(), start, end)
+    };
+    assert_eq!(
+        [
+            outlined(
+                "lib.rs",
+                "pub struct Store {\n    files: u32,\n}\n\nimpl Store {\n    pub fn load() -> Self {\n        Store { files: 0 }\n    }\n}\nconst CAP: usize = 3;\n",
+            ),
+            outlined(
+                "store.py",
+                "class Store:\n    def load(self):\n        return 1\n\n    def save(self):\n        pass\n\n\ndef main():\n    Store()\n",
+            ),
+            outlined("notes.txt", "fn not_code() {}\n"),
+        ],
+        [
+            Some(vec![
+                span("struct", "Store", 1, 3),
+                span("fn", "load", 6, 8),
+                span("const", "CAP", 10, 10),
+            ]),
+            Some(vec![
+                span("class", "Store", 1, 6),
+                span("def", "load", 2, 3),
+                span("def", "save", 5, 6),
+                span("def", "main", 9, 10),
+            ]),
+            None,
+        ]
+    );
+}

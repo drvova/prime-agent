@@ -138,6 +138,7 @@ pub(crate) async fn sync_after_compaction(
                     path,
                     shown: shown.clone(),
                 },
+                view: crate::fs_edit::ReadView::Lines,
                 start: 1,
                 end: None,
             };

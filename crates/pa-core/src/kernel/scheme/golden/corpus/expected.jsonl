@@ -222,7 +222,7 @@
 {"sequence":"tests/deprecated/7","index":2,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
 {"sequence":"tests/deprecated/7","index":3,"expected":{"result":null,"output":"","error_output":"","error":"Exception in bash: refused for an untrusted turn: bash"}}
 {"sequence":"tests/deprecated/7","index":4,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable hash is not bound"}}
-{"sequence":"tests/deprecated/7","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Exception in fs-read: expected 1 argument before any options, got 2: (fs-read path start: end:)"}}
+{"sequence":"tests/deprecated/7","index":5,"expected":{"result":null,"output":"","error_output":"","error":"Exception in fs-read: expected 1 argument before any options, got 2: (fs-read path start: end: outline:)"}}
 {"sequence":"tests/deprecated/7","index":6,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable value is not bound"}}
 {"sequence":"tests/deprecated/7","index":7,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable command is not bound"}}
 {"sequence":"tests/skills/1","index":0,"expected":{"result":null,"output":"","error_output":"","error":"Exception: variable measure-square is not bound"}}

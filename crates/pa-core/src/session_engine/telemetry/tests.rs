@@ -2170,6 +2170,8 @@ async fn fs_edits_ride_their_own_event() {
             "fs_write_count": 2,
             "fs_write_created_count": 1,
             "fs_write_failed_count": 1,
+            "fs_outline_count": 0,
+            "fs_outline_definition_count": 0,
         })
     );
 }

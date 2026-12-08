@@ -116,9 +116,9 @@ const TOOLS: &str = r#"
         (loop (cddr rest)
               (if (%void? (cadr rest)) given (%hash-insert given (car rest) (cadr rest)))))))
 
-(define/kw (fs-read path start: [start (void)] end: [end (void)])
+(define/kw (fs-read path start: [start (void)] end: [end (void)] outline: [outline (void)])
   (%native "fs-read"
-           (%hash-insert (%tool-options 'start start 'end end) 'path path)))
+           (%hash-insert (%tool-options 'start start 'end end 'outline outline) 'path path)))
 
 (define/kw (fs-grep pattern
                  path: [path (void)] glob: [glob (void)] type: [file-type (void)]

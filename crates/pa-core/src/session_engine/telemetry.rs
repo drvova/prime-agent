@@ -849,6 +849,10 @@ impl SessionCounters {
                     counts.add("fs_read_count", 1);
                     counts.add("fs_read_line_count", lines as u64);
                 }
+                EditFact::Outlined { definitions } => {
+                    counts.add("fs_outline_count", 1);
+                    counts.add("fs_outline_definition_count", definitions as u64);
+                }
                 EditFact::Applied { edits } => {
                     counts.add("fs_edit_count", 1);
                     counts.add("fs_edit_op_count", edits as u64);

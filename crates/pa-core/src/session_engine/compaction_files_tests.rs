@@ -42,6 +42,7 @@ fn view(cwd: &Path, name: &str) -> serde_json::Value {
             path: cwd.join(name),
             shown: name.to_string(),
         },
+        view: crate::fs_edit::ReadView::Lines,
         start: 1,
         end: None,
     };
