@@ -707,6 +707,21 @@ fn register_run(handlers: &mut HostRequestHandlers, bridge: &Arc<RlmHostBridge>)
                     None => None,
                 };
                 let from_task_list = request.settle_notice == SettleNotice::Withheld;
+                // A task list's first spawn starts the engines its children will take, at
+                // once; its later spawns find them under way and start none.
+                if let Some(children) = data
+                    .get("kwargs")
+                    .and_then(|kwargs| kwargs.get("fanOutSize"))
+                    .and_then(Value::as_u64)
+                    .filter(|_| from_task_list)
+                {
+                    let started = crate::kernel::scheme::build_kernels_for_fan_out(
+                        usize::try_from(children).unwrap_or(usize::MAX),
+                    );
+                    if let (true, Some(counters)) = (started > 0, bridge.telemetry.get()) {
+                        counters.note_capability("rlm_fan_out_kernel_build_count", started as u64);
+                    }
+                }
                 // A task list's child gets a directory only from `worktree: #t`.
                 let in_worktree = from_task_list && request.cwd.is_some();
                 let handle = bridge.host.spawn(request).await?;
@@ -736,7 +751,7 @@ fn spawn_request_from_payload(prompt: &str, data: &Value) -> anyhow::Result<RlmS
     reject_unsupported_kwargs(
         &kwargs,
         OPERATION,
-        &["name", "model", "thinking", "cwd", "fanOut"],
+        &["name", "model", "thinking", "cwd", "fanOut", "fanOutSize"],
     )?;
     let settle_notice = match kwargs.get("fanOut") {
         None | Some(Value::Null | Value::Bool(false)) => SettleNotice::Deliver,

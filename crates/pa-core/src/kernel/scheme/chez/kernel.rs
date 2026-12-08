@@ -922,6 +922,14 @@ pub(in crate::kernel::scheme) fn prewarm() {
     SPARES.refill(crate::kernel::scheme::spare_goal, build_spare);
 }
 
+/// `sessions` sessions are about to start together: start building, at once,
+/// the engines the process neither holds nor is building for them
+/// ([`Spares::burst`]). Answers how many builds it started.
+pub(in crate::kernel::scheme) fn build_for_fan_out(sessions: usize) -> usize {
+    install_fatal_exit();
+    SPARES.burst(sessions, build_spare)
+}
+
 /// Start a session's Chez kernel: its thread takes a spare engine of `pool`
 /// (the process's is [`SPARES`]; the one being built when no other session
 /// waits for it, or else builds its own), runs `build` on it, and then

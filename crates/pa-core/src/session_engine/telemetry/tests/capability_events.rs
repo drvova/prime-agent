@@ -870,7 +870,7 @@ const EXPECTED: &[(&str, &str)] = &[
     ),
     (
         "agent rlm task lists",
-        r#"{"rlm_task_list_child_count":3,"rlm_task_list_worktree_child_count":2}"#,
+        r#"{"rlm_task_list_child_count":3,"rlm_task_list_worktree_child_count":2,"rlm_fan_out_kernel_build_count":0}"#,
     ),
     (
         "agent repl query",

@@ -217,6 +217,19 @@ pub fn keep_spare_scheme_kernels(target: usize) {
     prewarm_scheme_kernel();
 }
 
+/// The most engines one fan-out's announcement builds at once.
+const FAN_OUT_BUILDS_MAX: usize = 8;
+
+/// `children` sessions are about to start together (an `rlm-spawn` task list):
+/// start building, at once and each independently, an engine for each child the
+/// process neither holds a spare for nor is building one for (at most
+/// eight), so each child takes a build already under way. Answers how many builds
+/// it started; it returns at once.
+#[must_use]
+pub fn build_kernels_for_fan_out(children: usize) -> usize {
+    chez::kernel::build_for_fan_out(children.min(FAN_OUT_BUILDS_MAX))
+}
+
 /// How many spare engines are built and waiting: the observable "a new
 /// session's kernel will not pay for an engine build" signal.
 #[must_use]
