@@ -19,8 +19,8 @@
   it holds. A function no topic claims is listed under "other".```
   [["cells" "Cells, background jobs and concurrency. A cell runs until it ends or is stopped; `par-map` and `par` overlap work inside one cell; `job-spawn` runs code as a background cell, read and steered with `job-status`, `job-wait`, `job-cancel` and `job-list`. Each cell's computation is bounded by the session's step budget (`(session-info \"step-budget\")`)."
     ["par-map" "par" "job-"]]
-   ["shell" "Commands. Each command runs in its own shell in the session's working directory: shell state (`cd`, variables) does not carry over, so chain with `&&` inside one command. A failing command is a result, not an error: check `:exit`. Read-only commands whose inputs are unchanged answer from the cache (`:cached`); a test run adds its typed summary (`:tests`); long progress output comes back condensed with its whole text under `:handle`."
-    ["bash"]]
+   ["shell" "Commands. Each command runs in its own shell in the session's working directory: shell state (`cd`, variables) does not carry over, so chain with `&&` inside one command. A failing command is a result, not an error: check `:exit`. Read-only commands whose inputs are unchanged answer from the cache (`:cached`); a test run adds its typed summary (`:tests`); long progress output comes back condensed with its whole text under `:handle`. `(bash cmd :persistent true)` starts a command that outlives the cell and the turn: `shell-list`, `shell-tail` and `shell-kill` read and stop it."
+    ["bash" "shell-"]]
    ["fs" "Files. Paths resolve against the session's working directory. Read before you edit: `fs-edit` replaces the one place its old text means and says how it matched; an edit of lines this session has not read carries a note. Generated files and lockfiles are refused unless `:force true`."
     ["fs-"]]
    ["session" "This session: its facts and step budget, the todo list, compaction, checkpoints of the workspace, and ending the turn."

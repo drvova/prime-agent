@@ -144,7 +144,7 @@
            (merge {:auto-compact (conf :autoCompaction) :compact-threshold (conf :compactionThreshold)
                    :compact-keep-tokens (conf :compactionKeepTokens) :cell-timeout (conf :cellTimeout)
                    :max-steps (conf :maxSteps) :step-budget (conf :kernelCellStepBudget)
-                   :orphan-journal journal}
+                   :orphan-journal journal :persistent-home (string (opts :dir) "/persistent-shells")}
                   opts {:scope scope :model (rec :model)
                         :spill-dir (string (opts :dir) "/spill/" id)
                         :host-handler (fn [call payload]

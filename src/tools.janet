@@ -33,10 +33,12 @@
   go test, jest, vitest) adds :tests, its counts and failures, also printed.
   The long output of git status/log/diff --stat/push/pull, an install or a
   cargo build comes back condensed, :condensed naming the command and :handle
-  the whole output for output-read.```
+  the whole output for output-read. :persistent true starts a shell that
+  outlives the kernel and returns {:id :pid}: read it with shell-list and
+  shell-tail, end it with shell-kill.```
   {:effect :exec}
-  [command :string &named timeout [:maybe :number] stdin [:maybe :string]]
-  (commands/run ctx command :timeout timeout :stdin stdin))
+  [command :string &named timeout [:maybe :number] stdin [:maybe :string] persistent [:boolean false]]
+  (commands/run ctx command :timeout timeout :stdin stdin :persistent persistent))
 
 # ------------------------------------------------------------------
 # Files

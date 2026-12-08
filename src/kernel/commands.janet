@@ -18,6 +18,7 @@
 (import ./command_cache :as cache)
 (import ./condense :as condense)
 (import ./test_runs :as test-runs)
+(import ./persistent_shells :as persistent)
 
 (defn- keep-output
   "The spill handle the host keeps `text` under, or nil in a session without a store."
@@ -62,9 +63,14 @@
   ```Run `command` for the kernel function `bash` (options as shell/run) and
   return its result: {:exit :stdout :stderr :timed-out :truncated :cached},
   with :tests for a summarized test run and :condensed (and the whole
-  output's :handle) for a condensed one.```
-  [ctx command &named timeout stdin]
+  output's :handle) for a condensed one. With :persistent, start the command
+  as a persistent shell (./persistent_shells) and return its row.```
+  [ctx command &named timeout stdin persistent]
   (def scope (ctx :scope))
+  (when persistent
+    (when (or timeout stdin) (error "bash: a persistent shell takes no :timeout or :stdin"))
+    (break (persistent/start (or (ctx :persistent-home) (error "bash: this session keeps no persistent shells"))
+                             (scope :session-id) (scope :cwd) (scope :env) command)))
   (def c (command-cache ctx))
   (def plan (when (nil? stdin) (cache/plan command)))
   (def stamps (when plan (cache/fingerprint (scope :cwd) plan)))

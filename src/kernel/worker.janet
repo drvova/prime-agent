@@ -73,6 +73,7 @@
             :tool-modules (or (msg :tool-modules) []) :policy-spec (or (msg :policy) {})
             :step-budget (msg :step-budget)
             :output-store (msg :output-store) :orphan-journal (msg :orphan-journal)
+            :persistent-home (msg :persistent-home)
             # Facts for adoption telemetry: counts only, and never waited on.
             :fact (fn [name props] (ev/give out-ch {:op :fact :fact name :props props}))
             :policy ((S policy "policy-fn") (or (msg :policy) {}))})
@@ -160,7 +161,8 @@
   (policy data), :tool-modules (absolute module paths whose def-tools to bind),
   :step-budget, :host-handler (fn [call payload] value) answering the kernel's
   host calls, :output-store (the host answers "output.keep" with a spill
-  handle), :orphan-journal (where its commands' programs are journaled) and :on-fact (fn [name props], the kernel's adoption facts). Returns the kernel handle once the thread is ready.```
+  handle), :orphan-journal (where its commands' programs are journaled),
+  :persistent-home (where its persistent shells are recorded) and :on-fact (fn [name props], the kernel's adoption facts). Returns the kernel handle once the thread is ready.```
   [opts]
   (def in-ch (ev/thread-chan 1024))
   (def out-ch (ev/thread-chan 1024))
@@ -172,7 +174,7 @@
               :native-dir (native-dir) :scope (table/to-struct (put (merge scope) :log nil))
               :policy (opts :policy) :tool-modules (opts :tool-modules)
               :step-budget (opts :step-budget) :output-store (opts :output-store)
-              :orphan-journal (opts :orphan-journal) :depth (opts :depth) :model (opts :model)
+              :orphan-journal (opts :orphan-journal) :persistent-home (opts :persistent-home) :depth (opts :depth) :model (opts :model)
               :extra (opts :extra)}
              :n)
   (def first-msg (ev/take out-ch))

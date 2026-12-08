@@ -27,7 +27,8 @@
 (def default-tool-modules
   "Modules whose def-tools every session binds."
   [(string src-dir "/tools") (string src-dir "/agent") (string src-dir "/continual") (string src-dir "/web") (string src-dir "/mcp")
-   (string src-dir "/checkpoints") (string src-dir "/worktree") (string src-dir "/history")])
+   (string src-dir "/checkpoints") (string src-dir "/worktree") (string src-dir "/history")
+   (string src-dir "/kernel/persistent_shells")])
 
 (defn- result-text [r]
   (def out (get r :output ""))
@@ -50,7 +51,7 @@
 (defn open-session
   ```Open a session: its kernel and conversation. Options: :scope, :model
   (catalog id), :policy, :depth, :role, :script (faux turns), :cell-timeout,
-  :max-steps, :step-budget (a cell's steps), :orphan-journal, :on-fact (fn [name props], the
+  :max-steps, :step-budget (a cell's steps), :orphan-journal, :persistent-home, :on-fact (fn [name props], the
   kernel's adoption facts), :on-event (fn [event]), :tool-modules, :host-handler, :skills
   and :notes (names and texts the prompt's tail lists), :auto-compact,
   :compact-threshold (share of the context window), :compact-keep-tokens and
@@ -72,7 +73,7 @@
                  (errorf "unknown host call %s" call))))
   (def k (worker/open-kernel {:scope scope :policy (opts :policy) :depth (opts :depth)
                               :step-budget (opts :step-budget) :output-store true :on-fact (opts :on-fact)
-                              :orphan-journal (opts :orphan-journal)
+                              :orphan-journal (opts :orphan-journal) :persistent-home (opts :persistent-home)
                               :model model-id
                               :host-handler (fn [call payload]
                                               (def r (family-call fam scope outer call payload))

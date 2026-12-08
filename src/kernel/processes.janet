@@ -23,6 +23,15 @@
         (os/proc-close p)
         (unless (empty? out) (string "ps:" out))))))
 
+(defn running?
+  "Whether `pid` names a live process (a zombie, one that ended unwaited, does not)."
+  [pid]
+  (if (os/stat "/proc/self/stat")
+    (if-let [stat (try (slurp (string "/proc/" pid "/stat")) ([_] nil))]
+      (not= "Z" (first (string/split " " (string/slice stat (+ 2 (last (string/find-all ")" stat)))))))
+      false)
+    (truthy? (start-id pid))))
+
 (defn signal-group
   "Send `signal` (\"TERM\" or \"KILL\") to the process group led by `pid`; true when it was delivered."
   [pid signal]
