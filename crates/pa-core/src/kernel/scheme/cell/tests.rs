@@ -416,8 +416,13 @@ async fn a_cell_that_outlives_its_window_lets_the_engine_go_while_it_waits() {
     )
     .await;
     let id = long.backgrounded_cell.clone().unwrap();
-    let refused = run(kernel.as_ref(), "(+ 1 2)").await;
-    let running = run(kernel.as_ref(), &format!("(job-status \"{id}\")")).await;
+    // The next cell has a window of its own: it waits for the engine, which
+    // the long cell lets go only once it parks, however long it took to
+    // reach its wait. A cell that kept the engine for its wait would leave
+    // this one to move to the background at the end of its window.
+    let meanwhile = run_to_its_end(kernel.as_ref(), "(+ 1 2)").await;
+    // That cell ran, so the long cell is parked until the gate opens.
+    let running = run_to_its_end(kernel.as_ref(), &format!("(job-status \"{id}\")")).await;
     release.notify_one();
     let completion = completions.recv().await;
     let after = run_to_its_end(kernel.as_ref(), "(+ 1 2)").await;
@@ -435,7 +440,7 @@ async fn a_cell_that_outlives_its_window_lets_the_engine_go_while_it_waits() {
     assert_eq!(
         (
             (long.status, long.result, printed_after.is_some()),
-            (refused.status, refused.result),
+            (meanwhile.status, meanwhile.result),
             running.result.is_some_and(|state| {
                 state.contains("(status . \"running\")") && state.contains("(parked . #t)")
             }),
