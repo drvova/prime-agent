@@ -135,7 +135,9 @@ that closes it. Sizes are the Rust non-test lines it covers.
   reuse counting, the Rust wire's `message_start`/`message_update`
   coalescing shape (the Janet wire keeps its own event names), and
   persisting context edits and goal state across a revival (both start
-  fresh with a rebuilt session).
+  fresh with a rebuilt session), and a server's `Retry-After`: the
+  providers do not read it yet, so the retry loop's cap on a requested wait
+  is exercised only through its seams.
 
 ### W4 — Tools to full parity (tools, fs_edit, fs_search, symbol_index, web_*, prefetch: 14k)
 - `fs-symbol`, `output-read`, `context-edit`, `goal`, `refine`, `better`,
