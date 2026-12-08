@@ -15,12 +15,15 @@
    :cellTimeout [:maybe :number]
    :maxSteps [:maybe :integer]
    :catalogUrl [:maybe :string]
-   :models [:maybe [:array :any]]})
+   :models [:maybe [:array :any]]
+   :checkpoints [:maybe :boolean]
+   :mcpServers [:maybe [:map [:or {:command :string :args [:opt [:array :string]] :env [:opt [:map :string]]}
+                                  {:url :string :headers [:opt [:map :string]]}]]]})
 
 (def defaults
   "The values of settings no file sets."
   {:defaultModel "claude-sonnet-5-5" :autoCompaction true :compactionThreshold 0.8
-   :compactionKeepTokens 20000 :cellTimeout 300 :maxSteps 50})
+   :compactionKeepTokens 20000 :cellTimeout 300 :maxSteps 50 :checkpoints true})
 
 (defn read-file
   "One settings file as a struct, {} when it does not exist."

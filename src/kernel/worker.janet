@@ -138,19 +138,18 @@
 # ------------------------------------------------------------------
 # Host side
 
-(defn- absolute? [path] (string/has-prefix? "/" path))
-
 (defn- thread-main [msg]
   # A new thread starts with core's module paths, which read "/x" as
-  # relative; the kernel loads its modules by absolute path.
+  # relative; the kernel loads its modules by absolute path. This function
+  # is copied into the new thread, so it names only core values: nothing of
+  # the opening thread's state (a kernel opening a sub-agent's kernel has
+  # live fibers) may be reachable from it.
   (try
     (do
-      (array/insert module/paths 0 [":all:.janet" :source absolute?])
+      (array/insert module/paths 0 [":all:.janet" :source |(string/has-prefix? "/" $)])
       ((get-in (require (msg :worker)) ['run :value]) msg))
     ([err f]
-      (def b @"")
-      (with-dyns [:err b] (debug/stacktrace f err ""))
-      (ev/give (msg :out) {:op :failed :error (string b)}))))
+      (ev/give (msg :out) {:op :failed :error (string err)}))))
 
 (defn open-kernel
   ```Start a session kernel thread. Options: :scope (a session scope), :policy

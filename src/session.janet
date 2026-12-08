@@ -8,9 +8,12 @@
 (import ./log :as log)
 (import ./types :as types)
 (import ./agent :as agent)
+(import ./kernel/worker :as worker)
 (import ./continual :as continual)
 (import ./compaction :as compaction)
 (import ./settings :as settings)
+(import ./mcp :as mcp)
+(import ./checkpoints :as checkpoints)
 
 (def kernel-reset-notice
   "The note a revived session's model gets once."
@@ -99,19 +102,28 @@
                  (errorf "no saved session %s" id))))
   (def lease (acquire-lease (opts :dir) id))
   (def scope (types/make-scope :cwd (rec :cwd) :env (get opts :env {}) :session-id id))
+  (def servers (mcp/connect-all (mcp/manager scope (conf :mcpServers))))
   (def s (agent/open-session
            (merge {:auto-compact (conf :autoCompaction) :compact-threshold (conf :compactionThreshold)
                    :compact-keep-tokens (conf :compactionKeepTokens) :cell-timeout (conf :cellTimeout)
                    :max-steps (conf :maxSteps)}
                   opts {:scope scope :model (rec :model)
                         :host-handler (fn [call payload]
-                                        (def r (continual/handle store call payload))
+                                        (var r (continual/handle store call payload))
+                                        (when (= r :unhandled) (set r (mcp/handle servers call payload)))
+                                        (when (= r :unhandled) (set r (checkpoints/handle (opts :dir) scope call payload)))
                                         (if (= r :unhandled) (errorf "unknown host call %s" call) r))
                         :skills (map |($ :name) (continual/entries store "skill"))
                         :notes (map |($ :text) (array/concat (continual/entries store "memory")
                                                             (continual/entries store "prompt")))})))
   (put s :id id)
   (put s :lease lease)
+  (put s :mcp servers)
+  (put s :checkpoints (when (conf :checkpoints) (opts :dir)))
+  (let [src (mcp/kernel-source servers)]
+    (unless (empty? src)
+      (def r (worker/kernel-eval (s :kernel) src :timeout 30))
+      (unless (= (r :status) :ok) (errorf "mcp: could not define the MCP functions: %s" (r :error)))))
   (put s :on-compact
        (fn [cut summary]
          (save-new-messages store s)
@@ -130,9 +142,14 @@
 (defn turn
   "Run a user turn and save the transcript (also when the turn fails)."
   [store s text]
+  (when-let [dir (s :checkpoints)]
+    # A workspace that cannot be recorded still runs its turn.
+    (try (checkpoints/record dir (s :scope) (string "before: " (string/slice text 0 (min 60 (length text)))))
+      ([err] (types/scope-log (s :scope) :warn "checkpoint not recorded" {:error (string err)}))))
   (defer (save-new-messages store s)
     (agent/run-turn s text)))
 
-(defn close "Close a session's kernel and release its lease." [s]
+(defn close "Close a session's kernel, its MCP servers, and release its lease." [s]
   (agent/close-session s)
+  (mcp/close (s :mcp))
   (release-lease (s :lease)))

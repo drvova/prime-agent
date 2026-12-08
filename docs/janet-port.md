@@ -3,7 +3,7 @@
 The Janet port (`src/`, `csrc/`, `test/`, `project.janet`; `make janet-test`)
 collapses the Rust host / Chez kernel split into one language. Phases:
 1 stdlib + DSL (done), 2 sandboxed kernel (done), 3 shell/tools/AI/RLM loop (done),
-4 WAL store + continual harness + sources (done), 5 daemon/RPC/TUI/CLI (done), 6 compaction/settings/web (done), 7 MCP/subagent families/worktrees+checkpoints, 8 crash log/retries/history/TUI parity.
+4 WAL store + continual harness + sources (done), 5 daemon/RPC/TUI/CLI (done), 6 compaction/settings/web (done), 7 MCP/subagent families/worktrees+checkpoints (done), 8 crash log/retries/history/TUI parity.
 
 ## Simplified away
 
@@ -92,3 +92,25 @@ refreshes the model catalog on a background fiber at runtime start.
 `web-read` (redirects, HTML to text, links resolved) and `web-crawl`
 (breadth first, same host by default); all are `:net` effects, so an
 untrusted turn and a read-only worker are refused them.
+
+## MCP, families, worktrees, checkpoints (phase 7)
+
+`src/mcp.janet` is the MCP client (stdio and streamable HTTP), configured by
+the settings' `mcpServers`. The manager lives on the host side of a session;
+each listed tool is also a kernel function `server/tool` taking keyword
+arguments, and an argument its input schema does not list is refused before
+the call is sent. A server that fails to start is listed with its error.
+
+Sub-agent families live on the host side too (`agent.janet`, `family-call`):
+kernels are opened from the host thread only, because a kernel thread that
+has run commands cannot start another thread (the copy of the thread's entry
+function reaches live fibers). `rlm-spawn :background true` returns an id
+for `agent-list`/`agent-wait`/`agent-cancel`; `agent-send` reaches the
+parent, a child or the user, and `agent-receive` reads what arrived.
+
+`src/worktree.janet`: `worktree-create`/`-diff`/`-merge`/`-remove`, and
+`rlm-spawn :reach :worktree` runs a worker in a worktree of its own (no
+shell, no web). `src/checkpoints.janet` records the workspace in a shadow
+git repository under `<agent dir>/checkpoints/` before each prompt (the
+user's git config shut out); `(checkpoint :restore id)` restores files,
+removes files created since, and returns the id that undoes it.

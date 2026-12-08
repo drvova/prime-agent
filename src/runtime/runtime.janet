@@ -44,6 +44,8 @@
     :result {:type "result" :id (e :id) :status (string (get-in e [:result :status]))
              :value (get-in e [:result :value]) :error (get-in e [:result :error])
              :output (get-in e [:result :output])}
+    :notify {:type "notify" :text (e :text)}
+    :compaction {:type "compaction" :phase (string (e :phase)) :replaced (e :replaced)}
     {:type (string (e :type))}))
 
 (defn open-session

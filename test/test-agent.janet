@@ -108,6 +108,36 @@
     (is= "\"child read: secret plan\"" (get-in s [:messages 2 :text]))
     (is (not (os/stat (string tmp "/x"))) "the read-only child wrote a file")))
 
+(deftest a-background-child-talks-with-its-parent
+  (def child [{:code `(agent-send "started" :progress true)
+                      (def m (agent-receive :timeout 5))
+                      (end-turn :message (string "got: " ((first m) :text)))`}])
+  (def events @[])
+  (def s (agent/open-session
+           {:scope (types/make-scope :cwd tmp :env {"PRIME_AGENT_FAUX_CHILD_SCRIPT" (json/encode-string child)})
+            :on-event |(when (= ($ :type) :notify) (array/push events ($ :text)))
+            :script @[{:code `(def c (rlm-spawn "t" :background true :name "w"))
+                              (map |[($ :text) ($ :progress)] (agent-receive :timeout 5))`}
+                      {:code `(agent-send "go on" :to c) (def r (agent-wait c :timeout 5)) [(r :name) (r :status) (r :result)]`}
+                      {:code `(agent-send "all done" :to "user")`}
+                      {:text "ok"}]}))
+  (defer (agent/close-session s)
+    (agent/run-turn s "go")
+    (is= `@[("started" true)]` (get-in s [:messages 2 :text]))
+    (is= `("w" :done "got: go on")` (get-in s [:messages 4 :text]))
+    (is= @["all done"] events)))
+
+(deftest a-background-child-can-be-cancelled
+  (def child [{:code `(while true (+ 1 1))`}])
+  (def s (agent/open-session
+           {:scope (types/make-scope :cwd tmp :env {"PRIME_AGENT_FAUX_CHILD_SCRIPT" (json/encode-string child)})
+            :script @[{:code `(def c (rlm-spawn "spin" :background true)) (agent-wait c :timeout 0.3)
+                              (agent-cancel c) ((agent-wait c :timeout 5) :status)`}
+                      {:text "ok"}]}))
+  (defer (agent/close-session s)
+    (agent/run-turn s "go")
+    (is= ":cancelled" (get-in s [:messages 2 :text]))))
+
 (deftest system-prompt-layers
   (def p (prompt/build {:api-help "(fs-read path)" :cwd "/w" :session-id "s1" :role :child}))
   (is= @["core" "primer" "rules" "session"] (map first (p :layers)))
