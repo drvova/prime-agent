@@ -67,7 +67,8 @@
                                              [`{"type":"message_start","message":{"usage":{"input_tokens":1}}}`
                                               `{"type":"content_block_start","index":0,"content_block":{"type":"text"}}`
                                               `{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"fine"}}`
-                                              `{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":1}}`]))}))))
+                                              `{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":1}}`
+                                              `{"type":"message_stop"}`]))}))))
   [server (string "http://127.0.0.1:" (in (net/localname server) 1))])
 
 (defn anthropic-session [base events]

@@ -1,34 +1,52 @@
 # The model catalog and how a session reaches a model's provider.
 #
-# A catalog entry is data; prices are dollars per million tokens. A session
-# resolves its provider's endpoint and key from its own scope's environment
-# (ANTHROPIC_API_KEY, OPENAI_API_KEY, ...), never the process's.
+# A catalog entry is data; prices are dollars per million tokens. :api names
+# the wire protocol (and so the provider module, see providers.janet); it
+# defaults from the provider. A session resolves its provider's endpoint and
+# key from its own scope's environment (ANTHROPIC_API_KEY, OPENAI_API_KEY,
+# ...), never the process's.
 
 (import ../types :as types)
 (import ../std/json :as json)
 (import ../std/http :as http)
+(import ./turn :as turn)
 
 (json/defschema model-spec
-  {:id :string :provider [:enum :anthropic :openai :faux] :context :integer
-   :max-output :integer :input-price :number :output-price :number})
+  {:id :string :provider :keyword :context :integer
+   :max-output :integer :input-price :number :output-price :number
+   :api [:opt :string] :name [:opt :string] :base-url [:opt :string]
+   :reasoning [:opt :boolean] :input [:opt [:array :string]]
+   :cache-read-price [:opt :number] :cache-write-price [:opt :number]
+   :headers [:opt [:map :string]] :compat [:opt [:map :any]]})
+
+(def- default-apis {:anthropic "anthropic-messages" :faux "faux"})
+
+(defn- complete
+  "A conformed entry with its :api filled in from its provider when absent."
+  [entry]
+  (def e (model-spec! entry))
+  (table/to-struct (merge e (if (e :api) {} {:api (get default-apis (e :provider) "openai-completions")}))))
 
 (def catalog
   "Built-in models. Settings can add more with `register`."
-  @[(model-spec! {:id "claude-opus-5-5" :provider :anthropic :context 200000 :max-output 32000
-                  :input-price 15 :output-price 75})
-    (model-spec! {:id "claude-sonnet-5-5" :provider :anthropic :context 200000 :max-output 64000
-                  :input-price 3 :output-price 15})
-    (model-spec! {:id "claude-haiku-5-5" :provider :anthropic :context 200000 :max-output 8192
-                  :input-price 1 :output-price 5})
-    (model-spec! {:id "gpt-4.1" :provider :openai :context 1000000 :max-output 32768
-                  :input-price 2 :output-price 8})
-    (model-spec! {:id "faux" :provider :faux :context 100000 :max-output 4096
-                  :input-price 0 :output-price 0})])
+  @[(complete {:id "claude-opus-5-5" :provider :anthropic :context 200000 :max-output 32000
+               :input-price 15 :output-price 75 :cache-read-price 1.5 :cache-write-price 18.75
+               :reasoning true :input ["text" "image"]})
+    (complete {:id "claude-sonnet-5-5" :provider :anthropic :context 200000 :max-output 64000
+               :input-price 3 :output-price 15 :cache-read-price 0.3 :cache-write-price 3.75
+               :reasoning true :input ["text" "image"]})
+    (complete {:id "claude-haiku-5-5" :provider :anthropic :context 200000 :max-output 8192
+               :input-price 1 :output-price 5 :cache-read-price 0.1 :cache-write-price 1.25
+               :reasoning true :input ["text" "image"]})
+    (complete {:id "gpt-4.1" :provider :openai :context 1000000 :max-output 32768
+               :input-price 2 :output-price 8 :cache-read-price 0.5 :input ["text" "image"]})
+    (complete {:id "faux" :provider :faux :context 100000 :max-output 4096
+               :input-price 0 :output-price 0})])
 
 (defn register
   "Add a model to the catalog (validated)."
   [entry]
-  (array/push catalog (model-spec! entry))
+  (array/push catalog (complete entry))
   entry)
 
 (defn find-model
@@ -36,27 +54,79 @@
   [id]
   (or (find |(= ($ :id) id) catalog) (errorf "models: unknown model %s" id)))
 
-(def- provider-env
-  {:anthropic {:key "ANTHROPIC_API_KEY" :base "ANTHROPIC_BASE_URL" :default-base "https://api.anthropic.com"}
-   :openai {:key "OPENAI_API_KEY" :base "OPENAI_BASE_URL" :default-base "https://api.openai.com"}})
+(def key-env-vars
+  ```The scope variables that hold a provider's API key, in priority order.
+  A variable's pool form (the name plus `S`, comma-separated keys) serves
+  when none is set.```
+  {:anthropic ["ANTHROPIC_OAUTH_TOKEN" "ANTHROPIC_API_KEY"]
+   :github-copilot ["COPILOT_GITHUB_TOKEN" "GH_TOKEN" "GITHUB_TOKEN"]
+   :charm-hyper ["CHARM_HYPER_API_KEY" "HYPER_API_KEY"] :meta ["MODEL_API_KEY" "META_API_KEY"]
+   :sakana ["SAKANA_API_KEY" "FUGU_API_KEY"] :umans ["UMANS_AI_CODING_PLAN_API_KEY" "UMANS_AI_API_KEY"]
+   :scaleway ["SCW_SECRET_KEY" "SCW_API_KEY"] :openai ["OPENAI_API_KEY"]
+   :azure-openai-responses ["AZURE_OPENAI_API_KEY"] :prime-inference ["PRIME_API_KEY"]
+   :deepseek ["DEEPSEEK_API_KEY"] :google ["GEMINI_API_KEY"] :google-vertex ["GOOGLE_CLOUD_API_KEY"]
+   :groq ["GROQ_API_KEY"] :cerebras ["CEREBRAS_API_KEY"] :xai ["XAI_API_KEY"]
+   :openrouter ["OPENROUTER_API_KEY"] :vercel-ai-gateway ["AI_GATEWAY_API_KEY"] :zai ["ZAI_API_KEY"]
+   :mistral ["MISTRAL_API_KEY"] :minimax ["MINIMAX_API_KEY"] :minimax-cn ["MINIMAX_CN_API_KEY"]
+   :moonshotai ["MOONSHOT_API_KEY"] :moonshotai-cn ["MOONSHOT_API_KEY"] :huggingface ["HF_TOKEN"]
+   :fireworks ["FIREWORKS_API_KEY"] :opencode ["OPENCODE_API_KEY"] :opencode-go ["OPENCODE_API_KEY"]
+   :kimi-coding ["KIMI_API_KEY"] :cloudflare-workers-ai ["CLOUDFLARE_API_KEY"]
+   :cloudflare-ai-gateway ["CLOUDFLARE_API_KEY"] :xiaomi ["XIAOMI_API_KEY"]
+   :xiaomi-token-plan-cn ["XIAOMI_TOKEN_PLAN_CN_API_KEY"] :xiaomi-token-plan-ams ["XIAOMI_TOKEN_PLAN_AMS_API_KEY"]
+   :xiaomi-token-plan-sgp ["XIAOMI_TOKEN_PLAN_SGP_API_KEY"] :aiand ["AIAND_API_KEY"] :aimlapi ["AIMLAPI_API_KEY"]
+   :alibaba-coding-plan ["ALIBABA_CODING_PLAN_API_KEY"] :alibaba-coding-plan-cn ["ALIBABA_CODING_PLAN_CN_API_KEY"]
+   :baseten ["BASETEN_API_KEY"] :chutes ["CHUTES_API_KEY"] :deepinfra ["DEEPINFRA_API_KEY"]
+   :firepass ["FIREPASS_API_KEY"] :gmi-cloud ["GMI_API_KEY"] :nanogpt ["NANO_GPT_API_KEY"]
+   :novita ["NOVITA_API_KEY"] :nvidia ["NVIDIA_API_KEY"] :qianfan ["QIANFAN_API_KEY"]
+   :sambanova ["SAMBANOVA_API_KEY"] :siliconflow ["SILICONFLOW_API_KEY"] :siliconflow-cn ["SILICONFLOW_CN_API_KEY"]
+   :stepfun ["STEPFUN_API_KEY"] :together ["TOGETHER_API_KEY"] :venice ["VENICE_API_KEY"]
+   :zhipu-coding-plan ["ZHIPU_API_KEY"] :minimax-code ["MINIMAX_CODE_API_KEY"]
+   :minimax-code-cn ["MINIMAX_CODE_CN_API_KEY"] :synthetic ["SYNTHETIC_API_KEY"]})
+
+(defn env-key-pool
+  ```The keys a provider's pool variable lists (the key variable plus `S`,
+  comma-separated, duplicates dropped), from the first pool that is set.```
+  [scope provider]
+  (var pool @[])
+  (each var-name (get key-env-vars provider [])
+    (when (empty? pool)
+      (each k (string/split "," (types/scope-getenv scope (string var-name "S") ""))
+        (def k (string/trim k))
+        (unless (or (empty? k) (index-of k pool)) (array/push pool k)))))
+  pool)
+
+(defn env-key
+  "A provider's key from the scope's environment, or nil."
+  [scope provider]
+  (or (some |(let [v (types/scope-getenv scope $)] (unless (empty? (or v "")) v))
+            (get key-env-vars provider []))
+      (first (env-key-pool scope provider))))
+
+(def- base-env
+  {:anthropic ["ANTHROPIC_BASE_URL" "https://api.anthropic.com"]
+   :openai ["OPENAI_BASE_URL" "https://api.openai.com/v1"]})
 
 (defn target
   ```How a scope reaches `model-id`: {:model entry :base url :key key :env env}.
-  The :faux provider needs no key.```
-  [scope model-id]
+  The :faux provider needs no key. `key` (a resolved credential) wins over
+  the scope's environment.```
+  [scope model-id &named key]
   (def m (find-model model-id))
-  (def pe (provider-env (m :provider)))
-  (if pe
-    (let [key (types/scope-getenv scope (pe :key))]
-      (unless key (errorf "models: %s needs %s in the session environment" model-id (pe :key)))
+  (if (= (m :provider) :faux)
+    {:model m :env (scope :env)}
+    (let [[base-var default-base] (get base-env (m :provider) [nil nil])
+          key (or key (env-key scope (m :provider)))
+          vars (get key-env-vars (m :provider) [])]
+      (unless key
+        (errorf "models: %s needs %s in the session environment" model-id
+                (if (empty? vars) (string "a key for " (m :provider)) (string/join vars " or "))))
       {:model m :key key :env (scope :env)
-       :base (types/scope-getenv scope (pe :base) (pe :default-base))})
-    {:model m :env (scope :env)}))
+       :base (or (when base-var (types/scope-getenv scope base-var)) (m :base-url) default-base)})))
 
 (defn cost
-  "Dollar cost of a usage record {:input n :output n} on a model."
+  "Dollar cost of a usage record {:input :output :cache-read :cache-write} on a model."
   [m usage]
-  (/ (+ (* (get usage :input 0) (m :input-price)) (* (get usage :output 0) (m :output-price))) 1e6))
+  ((turn/cost m usage) :total))
 
 (defn refresh
   ```Fetch a catalog (a JSON array of model entries) from `url` and add or
@@ -65,7 +135,7 @@
   [url &opt env]
   (def r (http/request "GET" url {:timeout 15 :proxy (http/proxy-for env (http/parse-url url))}))
   (unless (= 200 (r :status)) (errorf "models: %s answered %d" url (r :status)))
-  (def entries (map |(model-spec! (merge $ {:provider (keyword (get $ :provider ""))}))
+  (def entries (map |(complete (merge $ {:provider (keyword (get $ :provider ""))}))
                     (json/decode (r :body))))
   (each e entries
     (if-let [i (find-index |(= ($ :id) (e :id)) catalog)]

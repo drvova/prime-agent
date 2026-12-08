@@ -47,7 +47,10 @@
        (,record ,(if (symbol? name) (string name) name) ,f (resume ,f)))))
 
 (defn report
-  "Print the summary and exit non-zero on any failure."
+  ```Print the summary and exit: non-zero on any failure. The exit is explicit
+  so a test that leaves a task behind (a crashed kernel's thread) cannot keep
+  its file's process, and the run, waiting.```
   []
   (print (string/format "%d passed, %d failed" (results :pass) (results :fail)))
-  (unless (zero? (results :fail)) (os/exit 1)))
+  (flush)
+  (os/exit (if (zero? (results :fail)) 0 1)))

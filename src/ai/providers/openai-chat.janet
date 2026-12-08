@@ -1,0 +1,109 @@
+# OpenAI-compatible Chat Completions: the request and its SSE stream parser.
+# Most catalog providers (prime-inference, OpenRouter, DeepSeek, Groq, ...)
+# speak this API.
+
+(import ../turn :as turn)
+(import ../../std/sse :as sse)
+(import ../../std/json :as json)
+
+(defn- user-content [m]
+  (def images (get m :images []))
+  (if (empty? images)
+    (m :text)
+    [;(if (empty? (get m :text "")) [] [{:type "text" :text (m :text)}])
+     ;(map |{:type "image_url" :image_url {:url (string "data:" ($ :mime) ";base64," ($ :data))}} images)]))
+
+(defn convert-messages
+  "The Chat Completions `messages` for a system prompt and a conversation."
+  [system messages model]
+  (def out @[{:role "system" :content system}])
+  (each m (turn/transform-messages messages model)
+    (case (m :role)
+      :user (array/push out {:role "user" :content (user-content m)})
+      :assistant (array/push out (merge {:role "assistant" :content (get m :text "")}
+                                        (if (empty? (get m :calls []))
+                                          {}
+                                          {:tool_calls (map |{:id ($ :id) :type "function"
+                                                              :function {:name "eval"
+                                                                         :arguments (json/encode-string {:code ($ :code)})}}
+                                                            (m :calls))})))
+      # Chat Completions tool results are text; images ride a user message after them.
+      :tool (do (array/push out {:role "tool" :tool_call_id (m :id) :content (m :text)})
+              (unless (empty? (get m :images []))
+                (array/push out {:role "user" :content (user-content (merge m {:text "(images from the tool result above)"}))})))))
+  out)
+
+(def- stop-reasons {"stop" :stop "length" :length "tool_calls" :tool-use "function_call" :tool-use
+                    "content_filter" :error})
+
+(defn parse-stream
+  ```Read a Chat Completions SSE stream into a turn result. Reasoning deltas
+  (`reasoning_content` or `reasoning`) stream as thinking.```
+  [next-event model on-event]
+  (def text @"")
+  (def reasoning @"")
+  (def partial @{})
+  (def usage (turn/new-usage))
+  (var stop nil)
+  (var raw-stop nil)
+  (while (def ev (next-event))
+    (unless (or (= (ev :data) "[DONE]") (= (ev :data) ""))
+      (def d (json/decode (ev :data)))
+      (when-let [e (turn/present (d :error))]
+        (errorf "provider: stream error: %s" (or (get e :message) (json/encode-string e))))
+      (when-let [u (turn/present (d :usage))]
+        (def cached (or (turn/present (get-in u [:prompt_tokens_details :cached_tokens])) 0))
+        (put usage :input (- (get u :prompt_tokens 0) cached))
+        (put usage :cache-read cached)
+        (put usage :output (get u :completion_tokens 0)))
+      (each choice (or (turn/present (d :choices)) [])
+        (def delta (or (turn/present (choice :delta)) {}))
+        (when-let [r (turn/present (or (turn/present (delta :reasoning_content)) (delta :reasoning)))]
+          (when (string? r)
+            (buffer/push reasoning r)
+            (on-event {:type :thinking :delta r})))
+        (when-let [c (turn/present (delta :content))]
+          (buffer/push text c)
+          (on-event {:type :text :delta c}))
+        (each tc (or (turn/present (delta :tool_calls)) [])
+          (def i (get tc :index 0))
+          (unless (partial i) (put partial i @{:args @""}))
+          (def slot (partial i))
+          (when-let [id (turn/present (tc :id))] (put slot :id id))
+          (when-let [a (turn/present (get-in tc [:function :arguments]))] (buffer/push (slot :args) a)))
+        (when-let [r (turn/present (choice :finish_reason))]
+          (set raw-stop r)
+          (set stop (get stop-reasons r :stop))))))
+  (when (= stop :error) (errorf "provider: the model stopped the response: %s" raw-stop))
+  (def calls (map (fn [i]
+                    (def slot (partial i))
+                    (def input (if (empty? (slot :args)) {} (json/decode (slot :args))))
+                    {:id (slot :id) :code (get input :code "")})
+                  (sort (keys partial))))
+  (each c calls (on-event {:type :call :id (c :id) :code (c :code)}))
+  (def u (table/to-struct usage))
+  {:message (table/to-struct (merge {:role :assistant :text (string text) :calls (tuple/slice calls)
+                                     :model (model :id) :api (model :api)}
+                                    (if (empty? reasoning) {} {:thinking [{:text (string reasoning)}]})))
+   :usage u :stop (or stop :stop) :cost (turn/cost model u)})
+
+(defn stream-turn
+  "Run one turn against a Chat Completions endpoint."
+  [target request on-event]
+  (def model (target :model))
+  (def body @{:model (model :id) :stream true :stream_options {:include_usage true}
+              :messages (convert-messages (request :system) (request :messages) model)
+              :tools [{:type "function"
+                       :function {:name "eval" :description turn/eval-tool-doc :parameters turn/eval-schema}}]})
+  (when-let [n (request :max-tokens)] (put body :max_tokens n))
+  (when-let [t (request :temperature)] (put body :temperature t))
+  (when (and (model :reasoning) (request :thinking) (not= (request :thinking) :off)
+             (not= false (get-in model [:compat :supportsReasoningEffort])))
+    (put body :reasoning_effort (case (request :thinking) :minimal "low" :xhigh "high" :max "high"
+                                  (string (request :thinking)))))
+  (def res (turn/post-stream target "/chat/completions"
+                             (merge {"Authorization" (string "Bearer " (target :key))}
+                                    (get model :headers {}) (get request :headers {}))
+                             (table/to-struct body)))
+  (defer ((res :close))
+    (parse-stream (sse/events (res :next-chunk)) model on-event)))
