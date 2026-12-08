@@ -28,9 +28,9 @@
 (deftest file-tools
   (is= 12 (T tools/fs-write "d/e/f.txt" "one\ntwo\nfoo\n"))
   (is= "two\nfoo" (T tools/fs-read "d/e/f.txt" :start 2 :limit 2))
-  (is= 1 (T tools/fs-edit "d/e/f.txt" "two" "TWO"))
+  (is= "exact" ((T tools/fs-edit "d/e/f.txt" "two" "TWO") :matched-by))
   (is= "one\nTWO\nfoo\n" (string (slurp (string tmp "/d/e/f.txt"))))
-  (throws (T tools/fs-edit "d/e/f.txt" "o" "0") "occurs 3 times")
+  (throws (T tools/fs-edit "d/e/f.txt" "o" "0") "found 3 occurrences")
   (is= 3 (T tools/fs-edit "d/e/f.txt" "o" "0" :all true))
   (throws (T tools/fs-edit "d/e/f.txt" "zzz" "y") "not found"))
 

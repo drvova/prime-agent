@@ -5,6 +5,7 @@
 (use ./dsl)
 (import ./types :as types)
 (import ./shell :as shell)
+(import ./edit :as edit)
 
 (def max-read-lines "Lines fs-read returns by default." 2000)
 (def max-walk "Files fs-find and fs-grep visit at most." 20000)
@@ -49,20 +50,36 @@
   (spit full content)
   (length content))
 
+(defn- write-atomically
+  "Replace a file whole: a reader, or a daemon that dies mid-write, sees the old text or the new."
+  [full content]
+  (def tmp (string full ".pa-tmp-" (string/join (map |(string/format "%02x" $) (os/cryptorand 4)))))
+  (spit tmp content)
+  (os/rename tmp full))
+
 (def-tool fs-edit
-  ```Replace `old` with `new` in a file. `old` must occur exactly once
-  unless :all is true. Returns the number of replacements.```
+  ```Replace the one place `old` means in a file with `new`. `old` is found
+  exactly, else with line endings, trailing whitespace, indentation, curly
+  punctuation or literal escapes read alike (the reply says how; check the
+  result then). More than one match is refused, naming the lines. :all true
+  replaces every exact occurrence instead and returns the count.```
   {:effect :write}
   [path :string old :string new :string &named all [:boolean false]]
   (when (= old "") (error "fs-edit: old text is empty"))
   (def full (resolve ctx path))
-  (def text (or (try (slurp full) ([_] nil)) (errorf "fs-edit: cannot read %s" path)))
-  (def n (length (string/find-all old text)))
-  (cond
-    (zero? n) (errorf "fs-edit: old text not found in %s" path)
-    (and (> n 1) (not all)) (errorf "fs-edit: old text occurs %d times in %s; pass :all true or widen it" n path))
-  (spit full (if all (string/replace-all old new text) (string/replace old new text)))
-  n)
+  (unless (os/stat full) (errorf "fs-edit: %s not found" path))
+  (def text (string (or (try (slurp full) ([_] nil)) (errorf "fs-edit: cannot read %s" path))))
+  (if all
+    (let [n (length (string/find-all old text))]
+      (when (zero? n) (errorf "fs-edit: old text not found in %s" path))
+      (write-atomically full (string/replace-all old new text))
+      n)
+    (let [r (try (edit/replace-once path text old new) ([err] (error (string "fs-edit: " err))))]
+      (write-atomically full (r :content))
+      {:path full :start-line (r :start-line) :matched-by (r :matched-by)
+       :text (if (= (r :matched-by) "exact")
+               (string "Edited " full)
+               (string "Edited " full " (old-str matched " (r :how) " at line " (r :start-line) "; check the result)"))})))
 
 (defn- walk [root visit]
   (def stack @[root])
