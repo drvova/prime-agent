@@ -2174,6 +2174,20 @@ impl SessionTelemetry {
             self.client
                 .track("agent connect transport", connect_properties);
         }
+        // A process whose Gemini requests never made, used or fell back from an explicit cache
+        // entry sends no cache event (counts only: never a cache name or model).
+        let gemini_cache = pa_ai::gemini_cache::take_stats();
+        if gemini_cache != pa_ai::gemini_cache::GeminiCacheStats::default() {
+            let mut cache_properties = self.session_properties();
+            for (key, value) in [
+                ("gemini_cache_created_count", gemini_cache.created_count),
+                ("gemini_cache_hit_count", gemini_cache.hit_count),
+                ("gemini_cache_fallback_count", gemini_cache.fallback_count),
+            ] {
+                cache_properties.set(key, Value::from(value));
+            }
+            self.client.track("agent gemini cache", cache_properties);
+        }
         // A session whose provider never armed a declared quota fallback sends no fallback
         // event (counts only: never a provider, model, or credential).
         let auth = crate::auth::resolver::AuthMetrics::current().since(

@@ -883,6 +883,13 @@ impl SettingsManager {
             .unwrap_or(CacheWarmingSetting::Active)
     }
 
+    /// `geminiExplicitCache`: unset means on (where the Gemini provider documents explicit
+    /// caching).
+    #[must_use]
+    pub fn get_gemini_explicit_cache(&self) -> bool {
+        self.merged.gemini_explicit_cache.unwrap_or(true)
+    }
+
     /// The stream loop guard's level for this session's requests: `None` leaves each request to
     /// its model family's default (`loopGuard.sensitivity` unset or `auto`), and a disabled guard
     /// (`loopGuard.enabled: false`) is `Off`.

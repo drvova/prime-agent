@@ -6,6 +6,7 @@ pub mod bedrock;
 pub mod connect_proto;
 pub mod faux;
 pub mod google;
+pub(crate) mod google_cache;
 pub mod google_shared;
 pub mod google_stream;
 pub mod google_vertex;

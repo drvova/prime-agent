@@ -10,6 +10,7 @@ use crate::event_stream::{
     AssistantMessageEventWriter,
 };
 use crate::models::clamp_thinking_level;
+use crate::providers::google_cache::{self, CachedRequest, GEMINI_API_ROOT};
 use crate::providers::google_shared::{
     budget_effort, convert_messages, convert_tools, get_disabled_thinking_config,
     get_google_thinking_budget, get_thinking_level, uses_thinking_levels, API_GOOGLE_GENERATIVE_AI,
@@ -241,28 +242,15 @@ async fn run_stream(
 
     // @google/genai default: https://generativelanguage.googleapis.com with the v1beta version
     // path; a model baseUrl replaces both.
-    let (base_url, api_version) = if model.base_url.is_empty() {
-        (
-            "https://generativelanguage.googleapis.com".to_string(),
-            "v1beta".to_string(),
-        )
+    let api_root = if model.base_url.is_empty() {
+        GEMINI_API_ROOT.to_string()
     } else {
-        (
-            model.base_url.trim_end_matches('/').to_string(),
-            String::new(),
-        )
+        model.base_url.trim_end_matches('/').to_string()
     };
-    let url = if api_version.is_empty() {
-        format!(
-            "{}/models/{}:streamGenerateContent?alt=sse",
-            base_url, model.id
-        )
-    } else {
-        format!(
-            "{}/{api_version}/models/{}:streamGenerateContent?alt=sse",
-            base_url, model.id
-        )
-    };
+    let url = format!(
+        "{api_root}/models/{}:streamGenerateContent?alt=sse",
+        model.id
+    );
 
     let mut headers: Vec<(String, String)> = Vec::new();
     for (name, value) in model.headers.iter().flatten() {
@@ -281,17 +269,29 @@ async fn run_stream(
     );
     headers.push(("x-goog-api-key".into(), api_key));
 
-    let mut response: HttpResponse = send(RequestOptions {
+    // The static prefix rides an explicit cache entry when the model and session allow one
+    // (`google_cache`); a request whose entry the API refuses goes out once more uncached.
+    let cached = google_cache::prepare(model, &api_root, &headers, &params, &options.base).await?;
+    let request = |body: &Value| RequestOptions {
         method: reqwest::Method::POST,
-        url,
-        headers,
-        body: Some(params.to_string()),
+        url: url.clone(),
+        headers: headers.clone(),
+        body: Some(body.to_string()),
         signal: options.base.signal.clone(),
         timeout_ms: options.base.timeout_ms,
         connection: crate::utils_inner::stream_failure::ConnectionErrorProfile::RawFetch,
         transport: crate::utils_inner::http::Transport::Http1,
-    })
+    };
+    let mut response: HttpResponse = send(request(
+        cached.as_ref().map_or(&params, |cached| &cached.body),
+    ))
     .await?;
+    if let Some(cached) = cached {
+        if CachedRequest::may_be_refused_for(response.status) {
+            cached.abandon();
+            response = send(request(&params)).await?;
+        }
+    }
 
     if let Some(on_response) = &options.base.on_response {
         on_response(

@@ -50,6 +50,11 @@ pub mod responses_transport {
         LearnedEndpoint, ResponsesTransportCounts,
     };
 }
+/// Gemini explicit context caching's adoption counts (the cache itself is the Google provider's
+/// own: per hosted session lifetime, deleted when the lifetime ends).
+pub mod gemini_cache {
+    pub use crate::providers::google_cache::{take_stats, GeminiCacheStats};
+}
 /// The `connect-proto` transport's surface: its api id, the check models.json and catalog loads
 /// run on a `compat.connect` descriptor (a typo fails the load, naming the key), and its
 /// adoption counts.

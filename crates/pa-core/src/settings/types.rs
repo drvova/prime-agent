@@ -672,6 +672,10 @@ pub struct Settings {
     pub todo_eager: Option<TodoEagerSetting>,
     pub cache_retention: Option<CacheRetentionSetting>,
     pub cache_warming: Option<CacheWarmingSetting>,
+    /// `geminiExplicitCache`: Gemini 3 and 2.5 on the Gemini API keep the system prompt and tool
+    /// definitions in an explicit cache entry per session (unset means on; `false` sends every
+    /// request uncached).
+    pub gemini_explicit_cache: Option<bool>,
     /// The stream loop guard (unset means on, at each model family's default sensitivity).
     pub loop_guard: Option<LoopGuardSettings>,
     /// Lets the kernel's `checkpoint.restore` put the workspace back to a checkpoint the

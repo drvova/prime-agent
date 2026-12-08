@@ -49,6 +49,7 @@ pub fn build_base_options(
         service_tier: base.service_tier,
         cache_retention: base.cache_retention,
         cached_system_prefix_len: base.cached_system_prefix_len,
+        explicit_cache: base.explicit_cache,
         session_id: base.session_id,
         on_payload: base.on_payload,
         on_response: base.on_response,
