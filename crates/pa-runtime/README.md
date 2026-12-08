@@ -283,6 +283,16 @@ SQLite implementations over `pa-log`.
   child is unsettled, no late receipt is pending, no row waits on its agent and no background
   command runs: the settle drives it there, the goal and autonomous continuations wait for it,
   and `finish` ends every subagent.
+- **Run slots** (`subagents/slots.rs`): the global `subagentMaxConcurrent` setting (default
+  16, `0` none) caps how many of the runtime's subagents run a turn at once (daemon-wide: a
+  runtime is one daemon). A subagent takes a slot for each turn it runs and gives it back when
+  the turn ends; waiting for one, turns are served first come first served, and a cancel of
+  the task gives up its place. A subagent that waits inside a turn on other agents (`rlm.collect`
+  with a timeout, so `job-wait` on a child and a task list's `rlm-spawn`, and
+  `agent_message.wait`) gives its slot back for the wait and takes one again before going on,
+  and between turns, waiting on its children, it holds none: a fan-out wider than the cap at
+  any depth finishes. A root never takes one. The daemon counts the turns that queued as one
+  `daemon event` `subagent_slots_queued` a minute at most.
 - **Turn driver** (`turn/`, moved from pa-cli's print runtime, run by the sessions above):
   `TurnBoundary` (the overflow compact-and-retry, the requested and threshold compaction arms,
   the auto-refine reviews and the disposal drain), the goal surface (goal updates, queued goal turns, budget

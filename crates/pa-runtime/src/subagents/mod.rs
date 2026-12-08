@@ -60,6 +60,7 @@ mod host;
 mod inbox;
 mod messages;
 mod notices;
+mod slots;
 #[cfg(test)]
 mod tests;
 mod workers;
@@ -71,6 +72,7 @@ pub(crate) use messages::{
     late_sent_agent_message_sink, FamilyMessages, FamilyObserve, MessageSender,
 };
 pub(crate) use notices::kernel_notice_sink;
+pub(crate) use slots::{RunSlot, RunSlots};
 pub(crate) use workers::{WorkerAdmission, WorkerJob};
 
 /// What names a child's `agent/<child>/done` subscription: this, then the
@@ -123,6 +125,9 @@ pub(crate) struct Subagents {
     daemon: OnceLock<DaemonFamily>,
     /// The worker subscriptions' lanes.
     workers: workers::WorkerLanes,
+    /// The `subagentMaxConcurrent` cap's slots, shared by every subagent of
+    /// the runtime.
+    pub(crate) slots: RunSlots,
 }
 
 /// What the runtime gives the subagents once its bus is up.
@@ -143,6 +148,7 @@ impl Subagents {
             answers: Mutex::new(HashMap::new()),
             daemon: OnceLock::new(),
             workers: workers::WorkerLanes::default(),
+            slots: RunSlots::default(),
         }
     }
 
@@ -729,6 +735,8 @@ pub(crate) struct Node {
     /// runtime: the spec its session opens with on first use
     /// ([`Subagents::open_passive`]). It has no engine until then.
     passive: Mutex<Option<SessionSpec>>,
+    /// A subagent's hold on the runtime's run slots ([`slots`]).
+    pub(crate) run_slot: Arc<RunSlot>,
 }
 
 /// What a node learns from its session's built engine.
@@ -814,6 +822,7 @@ impl Node {
             built: watch::Sender::new(None),
             waits: Arc::new(AgentMessageWaits::default()),
             passive: Mutex::new(None),
+            run_slot: Arc::default(),
         }
     }
 
@@ -1225,6 +1234,15 @@ pub(crate) async fn drive_to_quiescence(
         let agent = engine.session.agent();
         let streaming = agent.state().await.is_streaming;
         if !streaming && agent.has_queued_messages() {
+            // A subagent runs the turn in a run slot ([`slots`]); its task,
+            // cancelled while it waits for one, runs no more.
+            let slot = match node.tree.upgrade().filter(|_| node.is_subagent()) {
+                Some(tree) => match node.run_slot.turn(&tree.slots).await {
+                    Some(slot) => Some(slot),
+                    None => return Ok(drained),
+                },
+                None => None,
+            };
             boundary
                 .run_pre_turn(engine, model, api_key.clone())
                 .await?;
@@ -1236,6 +1254,7 @@ pub(crate) async fn drive_to_quiescence(
             boundary
                 .run_at_settled_turn(engine, model, api_key.clone(), global_harness_dir.clone())
                 .await?;
+            drop(slot);
             drained = true;
             continue;
         }

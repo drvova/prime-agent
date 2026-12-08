@@ -872,6 +872,15 @@ turn, first come first served; a request stopped while it waits leaves the queue
 }
 ```
 
+A global `subagentMaxConcurrent` setting caps how many subagents run a turn at once across
+the daemon (default 16; `0` means no cap). Subagents beyond the cap wait their turn, first
+come first served. A subagent waiting on its own children or on a message gives its place
+up while it waits, so a fan-out wider than the cap, at any depth, still finishes:
+
+```json
+{ "subagentMaxConcurrent": 8 }
+```
+
 To use several API keys for one provider, list them comma-separated in the provider's key
 variable with an `S` added: `ANTHROPIC_API_KEYS`, `OPENAI_API_KEYS`, `OPENROUTER_API_KEYS`,
 and so on. Requests take the keys in turn. When a key is answered with 429 (or 529 with a

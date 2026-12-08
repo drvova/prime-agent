@@ -39,3 +39,4 @@
 - The interactive UI now draws its first frame before the daemon has started or answered, showing the last session's model, thinking level and context use dimmed until the session attaches; typing works at once and sends once it does.
 - An `eval` cell now starts as soon as the model has finished writing it, while the rest of its reply still streams, instead of after the whole reply; the `speculativeLaunch` setting (`false`) turns this off.
 - An `rlm-spawn` task list now starts building a kernel for each of its children as soon as it is spawned, so the children start their first cell sooner.
+- New `subagentMaxConcurrent` setting (default 16, `0` for no cap): at most that many subagents run a turn at once in the daemon, the rest waiting their turn; a subagent waiting on its own children or a message gives up its place meanwhile, so nested fan-outs wider than the cap still finish.
