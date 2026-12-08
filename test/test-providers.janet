@@ -3,6 +3,7 @@
 (import ../src/ai/providers :as providers)
 (import ../src/ai/providers/anthropic :as anthropic)
 (import ../src/ai/providers/openai-chat :as openai-chat)
+(import ../src/ai/providers/openai-responses :as responses)
 (import ../src/ai/models :as models)
 (import ../src/ai/turn :as turn)
 (import ../src/std/http :as http)
@@ -321,6 +322,80 @@ data: {"type":"message_stop"}`
     (def scope (types/make-scope :cwd tmp :env {"OPENAI_API_KEY" "k" "OPENAI_BASE_URL" base}))
     (throws (providers/stream-turn (models/target scope "gpt-4.1") {:system "s" :messages []})
             "returned 401: bad key")))
+
+# ------------------------------------------------------------------
+# OpenAI Responses (pa-ai providers/openai_responses_stream.rs tests)
+
+(def gpt5 {:id "gpt-5" :provider :openai :api "openai-responses" :context 10000 :max-output 100
+           :input-price 0 :output-price 0 :reasoning true :input ["text"]})
+
+(deftest responses-completed-reasoning-is-preserved-for-replay
+  (def reasoning {:id "rs_test" :type "reasoning" :status "completed"
+                  :summary [{:type "summary_text" :text "A reasoning summary."}]
+                  :encrypted_content "opaque-reasoning"})
+  (def r (responses/parse-stream
+           (sse-events (data-lines [`{"type":"response.output_item.added","output_index":0,"item":{"id":"rs_test","type":"reasoning","summary":[]}}`
+                                    `{"type":"response.reasoning_summary_text.delta","output_index":0,"summary_index":0,"delta":"A reasoning summary."}`
+                                    (json/encode-string {:type "response.output_item.done" :output_index 0 :item reasoning})]))
+           gpt5 (fn [_])))
+  (is= "A reasoning summary." (get-in r [:message :thinking 0 :text]))
+  (is= @[reasoning] (responses/convert-messages nil [(r :message)] gpt5)))
+
+(deftest responses-function-call-done-keeps-accumulated-arguments
+  (def events @[])
+  (def r (responses/parse-stream
+           (sse-events (data-lines [`{"type":"response.output_item.added","output_index":0,"item":{"id":"fc_test","type":"function_call","call_id":"call_test","name":"eval","arguments":""}}`
+                                    `{"type":"response.function_call_arguments.delta","output_index":0,"delta":"{\"code\":\"(+ 1"}`
+                                    `{"type":"response.function_call_arguments.delta","output_index":0,"delta":" 2)\"}"}`
+                                    `{"type":"response.output_item.done","output_index":0,"item":{"id":"fc_test","type":"function_call","call_id":"call_test","name":"eval","arguments":""}}`
+                                    `{"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":10,"output_tokens":4,"input_tokens_details":{"cached_tokens":6}}}}`]))
+           gpt5 |(array/push events $)))
+  (is= {:message {:role :assistant :text "" :calls [{:id "call_test|fc_test" :code "(+ 1 2)"}]
+                  :model "gpt-5" :api "openai-responses"}
+        :usage {:input 4 :output 4 :cache-read 6 :cache-write 0} :stop :tool-use
+        :cost {:input 0 :output 0 :cache-read 0 :cache-write 0 :total 0}}
+       r)
+  (is= @[{:type :call :id "call_test|fc_test" :code "(+ 1 2)"}] events))
+
+(deftest responses-failures-raise
+  (throws (responses/parse-stream (sse-events (data-lines [`{"type":"response.failed","response":{"error":{"code":"server_error","message":"boom"}}}`]))
+                                  gpt5 (fn [_]))
+          "server_error: boom")
+  (throws (responses/parse-stream (sse-events (data-lines [`{"type":"error","code":"rate_limit_exceeded","message":"slow down"}`]))
+                                  gpt5 (fn [_]))
+          "rate_limit_exceeded")
+  (is= :length ((responses/parse-stream (sse-events (data-lines [`{"type":"response.incomplete","response":{"status":"incomplete"}}`]))
+                                        gpt5 (fn [_])) :stop)))
+
+(deftest responses-request-shape
+  (def p (responses/build-params gpt5 {:system "sys" :thinking :high :session-id "s1" :max-tokens 50
+                                       :messages [{:role :user :text "hi"}
+                                                  {:role :assistant :text "ok" :calls [{:id "c1|fc_1" :code "1"}]
+                                                   :model "gpt-5" :api "openai-responses"}
+                                                  {:role :tool :id "c1|fc_1" :text "1"}]}))
+  (is= [{:role "developer" :content "sys"}
+        {:role "user" :content [{:type "input_text" :text "hi"}]}
+        {:type "message" :role "assistant" :status "completed" :id "msg_0"
+         :content [{:type "output_text" :text "ok" :annotations []}]}
+        {:type "function_call" :id "fc_1" :call_id "c1" :name "eval" :arguments `{"code":"1"}`}
+        {:type "function_call_output" :call_id "c1" :output "1"}]
+       (tuple/slice (p :input)))
+  (is= [{:effort "high" :summary "auto"} ["reasoning.encrypted_content"] false "s1" 50]
+       [(p :reasoning) (p :include) (p :store) (p :prompt_cache_key) (p :max_output_tokens)])
+  (is= {:effort "none"} ((responses/build-params gpt5 {:messages []}) :reasoning)))
+
+(deftest responses-turn-end-to-end-over-http
+  (def [server seen base]
+    (sse-server (data-lines [`{"type":"response.output_item.added","output_index":0,"item":{"id":"msg_1","type":"message"}}`
+                             `{"type":"response.output_text.delta","output_index":0,"delta":"hello"}`
+                             `{"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":3,"output_tokens":1}}}`])))
+  (defer (:close server)
+    (models/register (merge gpt5 {:id "gpt-5-test" :base-url base}))
+    (def scope (types/make-scope :cwd tmp :env {"OPENAI_API_KEY" "k" "OPENAI_BASE_URL" base}))
+    (def r (providers/stream-turn (models/target scope "gpt-5-test") {:system "s" :messages [{:role :user :text "x"}]}))
+    (is= ["hello" :stop] [(get-in r [:message :text]) (r :stop)])
+    (is= "/responses" ((first seen) :target))
+    (is= "Bearer k" (get-in (first seen) [:headers "authorization"]))))
 
 # ------------------------------------------------------------------
 # Keys

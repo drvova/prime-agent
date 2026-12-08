@@ -4,11 +4,13 @@
 
 (import ./providers/anthropic :as anthropic)
 (import ./providers/openai-chat :as openai-chat)
+(import ./providers/openai-responses :as openai-responses)
 (import ./providers/faux :as faux)
 
 (def- by-api
   {"anthropic-messages" anthropic/stream-turn
    "openai-completions" openai-chat/stream-turn
+   "openai-responses" openai-responses/stream-turn
    "faux" faux/stream-turn})
 
 (defn stream-turn
