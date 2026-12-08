@@ -55,8 +55,13 @@
   (def base ((S sandbox "make-safe-base")))
   (def env ((S sandbox "make-session-env") base))
   (def K ((S scheduler "make-kernel") env slicer :step-budget (msg :step-budget)))
-  (def ctx {:scope (table/to-struct scope) :kernel K
+  (def ctx {:scope (table/to-struct scope) :kernel K :depth (or (msg :depth) 0)
+            :model (msg :model) :extra (or (msg :extra) {})
+            :tool-modules (or (msg :tool-modules) []) :policy-spec (or (msg :policy) {})
+            :step-budget (msg :step-budget)
             :policy ((S policy "policy-fn") (or (msg :policy) {}))})
+  (each [name m] [['def-agent (S dsl "def-agent")] ['def-skill (S dsl "def-skill")]]
+    (put env name @{:value m :macro true}))
   (def bind (S dsl "bind-tool"))
   (def tools-in (S dsl "tools-in"))
   (def all-tools @[;(tools-in scheduler)])
@@ -87,8 +92,10 @@
       (let [cell (start-cell K (m :code) :id (m :id) :timeout (m :timeout) :budget (m :budget))]
         (ev/go (fn []
                  (def r (wait-cell cell (m :park-after)))
+                 (def turn-end (K :end-turn))
+                 (put K :end-turn nil)
                  (if r
-                   (reply (m :rid) r)
+                   (reply (m :rid) (if turn-end (merge r {:end-turn turn-end}) r))
                    (reply (m :rid) {:status :parked :job (cell :id)})))
                nil (ev/chan 1)))
       :cancel
@@ -138,9 +145,10 @@
            :log (scope :log)})
   (ev/thread thread-main
              {:in in-ch :out out-ch :worker (string src-dir "/kernel/worker")
-              :native-dir (native-dir) :scope (struct ;(kvs (merge scope {:log nil})))
+              :native-dir (native-dir) :scope (table/to-struct (put (merge scope) :log nil))
               :policy (opts :policy) :tool-modules (opts :tool-modules)
-              :step-budget (opts :step-budget)}
+              :step-budget (opts :step-budget) :depth (opts :depth) :model (opts :model)
+              :extra (opts :extra)}
              :n)
   (def first-msg (ev/take out-ch))
   (unless (= (first-msg :op) :ready) (errorf "kernel failed to start: %q" first-msg))

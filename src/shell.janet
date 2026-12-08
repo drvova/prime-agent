@@ -1,0 +1,74 @@
+# Running commands for a session, scoped to its session scope.
+#
+# A command runs under /bin/sh in the scope's working directory with exactly
+# the scope's environment (never the process's): the directory change happens
+# in the child (`cd -- <dir> && ...`), so the daemon's own working directory
+# never moves. Output is read concurrently so a chatty program cannot fill its
+# pipe and stall; a timeout, a cancelled caller, or an output overflow kills
+# the program and its children (it runs as its own process-group leader).
+
+(import ./types :as types)
+
+(def default-timeout "Seconds a command may run by default." 120)
+(def max-output "Bytes of output kept per stream." (* 1024 1024))
+
+(defn sh-quote
+  "Quote a string for /bin/sh."
+  [s]
+  (string "'" (string/replace-all "'" `'\''` s) "'"))
+
+(defn- read-all-stream [stream limit]
+  (def buf @"")
+  (var dropped 0)
+  (while (def chunk (ev/read stream 65536))
+    (def room (- limit (length buf)))
+    (if (>= room (length chunk))
+      (buffer/push buf chunk)
+      (do
+        (when (pos? room) (buffer/push buf (string/slice chunk 0 room)))
+        (+= dropped (- (length chunk) (max room 0))))))
+  [(string buf) dropped])
+
+(defn- kill-group [proc]
+  # The child is its own process group leader (setsid below): signal the group.
+  (def pid (proc :pid))
+  (try (os/execute ["/bin/kill" "-KILL" (string "-" pid)] :p {:out :pipe :err :pipe})
+    ([_] nil))
+  (try (os/proc-kill proc) ([_] nil)))
+
+(defn run
+  ```Run `command` (a shell string) for `scope`. Options: :timeout (seconds),
+  :stdin (string), :env (extra variables). Returns
+  {:exit code :stdout s :stderr s :timed-out bool :truncated bytes}.```
+  [scope command &named timeout stdin env]
+  (def timeout (or timeout default-timeout))
+  (def script (string "cd -- " (sh-quote (scope :cwd)) " && exec /bin/sh -c " (sh-quote command)))
+  (def full-env (merge (scope :env) (or env {})
+                       {:in (if stdin :pipe nil) :out :pipe :err :pipe}))
+  (def setsid (if (os/stat "/usr/bin/setsid") ["/usr/bin/setsid"] []))
+  (def proc (os/spawn [;setsid "/bin/sh" "-c" script] :e full-env))
+  (types/scope-log scope :debug "shell run" {:command command})
+  (when stdin
+    (ev/go (fn [] (try (do (ev/write (proc :in) stdin) (ev/close (proc :in))) ([_] nil)))))
+  (def out-ch (ev/chan 2))
+  (ev/go (fn [] (ev/give out-ch [:out (read-all-stream (proc :out) max-output)])))
+  (ev/go (fn [] (ev/give out-ch [:err (read-all-stream (proc :err) max-output)])))
+  (var timed-out false)
+  (def results @{})
+  (def done
+    (try
+      (ev/with-deadline timeout
+        (for _ 0 2 (def [k v] (ev/take out-ch)) (put results k v))
+        (os/proc-wait proc))
+      ([err]
+        (set timed-out (= err "deadline expired"))
+        (kill-group proc)
+        (try (os/proc-wait proc) ([_] nil))
+        (unless timed-out (error err))
+        nil)))
+  (os/proc-close proc)
+  (def [out out-drop] (or (results :out) ["" 0]))
+  (def [err err-drop] (or (results :err) ["" 0]))
+  {:exit (if timed-out -1 (proc :return-code))
+   :stdout out :stderr err :timed-out timed-out
+   :truncated (+ out-drop err-drop)})
