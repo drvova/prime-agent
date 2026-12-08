@@ -331,6 +331,15 @@ static layers from the cache instead of writing them again.
   a next turn. Warming stops after 60 minutes (30 when nothing is running) or 12
   refreshes, never delays a real request, and is cancelled the moment one starts.
   Requests that think on a fixed token budget are never warmed.
+- `geminiExplicitCache`: `true` (default) or `false`. Gemini 3 and Gemini 2.5 on the
+  Gemini API keep the system prompt and tool definitions in an explicit cache entry
+  (`cachedContents`) for the session, so each request sends only the conversation and
+  the cached part bills at the reduced cached rate. The entry lives as long as
+  `cacheRetention` asks (five minutes for `short`, one hour for `long`), is extended
+  while the session keeps using it, and is deleted when the session ends. It is made
+  only for a prefix of at least 2,048 tokens (2.5) or 4,096 (3), on Google's own
+  endpoint (not a custom `baseUrl` or Vertex); if Google refuses it, the request goes
+  out uncached and the turn carries on.
 
 ### Spending limits
 
