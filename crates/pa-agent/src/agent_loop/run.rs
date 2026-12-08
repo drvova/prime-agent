@@ -12,6 +12,7 @@ use crate::types::{
 use super::abort::{
     poll_messages_unless_aborted, race_with_abort, settle_post_turn, PostTurnResult,
 };
+use super::early::EarlyStarts;
 use super::response::stream_assistant_response;
 use super::tools::execute_tool_calls;
 use super::{AgentEventSink, AgentLoopConfig};
@@ -68,8 +69,18 @@ pub(crate) async fn run_loop(
                 }
             }
 
-            let message =
-                stream_assistant_response(current_context, config, signal, emit, stream_fn).await?;
+            // The calls this message starts before it ends: a failed or aborted message stops
+            // them as it drops them below.
+            let mut early = EarlyStarts::new(config, signal);
+            let message = stream_assistant_response(
+                current_context,
+                config,
+                signal,
+                emit,
+                stream_fn,
+                &mut early,
+            )
+            .await?;
             new_messages.push(AgentMessage::from(message.clone()));
 
             if message.stop_reason == StopReason::Error
@@ -97,7 +108,8 @@ pub(crate) async fn run_loop(
             has_more_tool_calls = false;
             if !tool_calls.is_empty() {
                 let executed_tool_batch =
-                    execute_tool_calls(current_context, &message, config, signal, emit).await?;
+                    execute_tool_calls(current_context, &message, config, signal, emit, early)
+                        .await?;
                 tool_results.extend(executed_tool_batch.messages);
                 has_more_tool_calls = !executed_tool_batch.terminate;
 

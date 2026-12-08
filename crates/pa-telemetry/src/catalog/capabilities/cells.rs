@@ -116,8 +116,9 @@ pub(in crate::catalog) const AGENT_KERNEL_STEP_BUDGET: EventRule = EventRule {
 /// fan-outs a task's error stopped, and the fan-outs the kernel ran on its own (a `map` or
 /// `for-each` of a read-only host function), and the times a background cell parked off the
 /// engine to wait on the host, and the `[jobs-done]` notices that told of several background
-/// commands of one cell at once (and the commands they named). Counts only: never code, a value, a request, or a
-/// duration.
+/// commands of one cell at once (and the commands they named), and the `eval` cells that started
+/// while the model still streamed their message (`speculativeLaunch`). Counts only: never code, a
+/// value, a request, or a duration.
 pub(in crate::catalog) const AGENT_KERNEL_CONCURRENCY: EventRule = EventRule {
     name: "agent kernel concurrency",
     since: 2,
@@ -133,6 +134,7 @@ pub(in crate::catalog) const AGENT_KERNEL_CONCURRENCY: EventRule = EventRule {
         ("jobs_done_notice_count", required(count())),
         ("jobs_done_job_count", required(count())),
         ("scoped_job_own_notice_count", required(count())),
+        ("cell_early_start_count", required(count())),
     ],
 };
 
