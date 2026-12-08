@@ -151,6 +151,13 @@
   (put (ctx :kernel) :end-turn (or message ""))
   :turn-ended)
 
+(def-tool compact
+  ```Summarize the older part of the conversation once this cell ends, keeping
+  the recent part. :focus says what the summary should keep.```
+  [&named focus [:maybe :string]]
+  (put (ctx :kernel) :compact (or focus true))
+  :compaction-requested)
+
 (def-tool todo
   "Read the todo list, or replace it with :set [\"item\" ...]."
   {:effect :state}

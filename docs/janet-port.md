@@ -3,7 +3,7 @@
 The Janet port (`src/`, `csrc/`, `test/`, `project.janet`; `make janet-test`)
 collapses the Rust host / Chez kernel split into one language. Phases:
 1 stdlib + DSL (done), 2 sandboxed kernel (done), 3 shell/tools/AI/RLM loop (done),
-4 WAL store + continual harness + sources (done), 5 daemon/RPC/TUI/CLI (done).
+4 WAL store + continual harness + sources (done), 5 daemon/RPC/TUI/CLI (done), 6 compaction/settings/web (done), 7 MCP/subagent families/worktrees+checkpoints, 8 crash log/retries/history/TUI parity.
 
 ## Simplified away
 
@@ -75,3 +75,20 @@ file (Janet's unix listener sets `SO_REUSEPORT`, which unix sockets refuse).
 `src/tui.janet` paints its first frame before connecting to the daemon.
 `bin/prime-agent` (`src/main.janet`) is the composition root: modes `tui`,
 `print` (`-p`), `daemon`, `rpc`, `acp`, `status`, `shutdown`.
+
+## Compaction, settings, web (phase 6)
+
+`src/compaction.janet`: before each model request, a conversation over
+`compactionThreshold` of its model's window has its older part replaced by a
+model-written summary; the cut lands on a user message, so a model message
+is never separated from its cells' results. A cell asks for it with
+`(compact :focus "...")`. The transcript keeps every message plus a
+`compaction` marker, and loading folds the markers. `src/settings.janet`
+merges `<agent dir>/settings.json` with the project's
+`.prime-agent/settings.json`; `allowedModels` is read from the global file
+only, and a malformed file is an error naming it and the field. `catalogUrl`
+refreshes the model catalog on a background fiber at runtime start.
+`src/web.janet`: `web-search` (Serper, Brave or SearXNG by the scope's keys),
+`web-read` (redirects, HTML to text, links resolved) and `web-crawl`
+(breadth first, same host by default); all are `:net` effects, so an
+untrusted turn and a read-only worker are refused them.

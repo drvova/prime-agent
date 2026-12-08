@@ -105,10 +105,11 @@
       (let [cell (start-cell K (m :code) :id (m :id) :timeout (m :timeout) :budget (m :budget))]
         (ev/go (fn []
                  (def r (wait-cell cell (m :park-after)))
-                 (def turn-end (K :end-turn))
+                 (def requests {:end-turn (K :end-turn) :compact (K :compact)})
                  (put K :end-turn nil)
+                 (put K :compact nil)
                  (if r
-                   (reply (m :rid) (if turn-end (merge r {:end-turn turn-end}) r))
+                   (reply (m :rid) (merge r requests))
                    (reply (m :rid) {:status :parked :job (cell :id)})))
                nil (ev/chan 1)))
       :cancel

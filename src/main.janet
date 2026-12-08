@@ -17,7 +17,7 @@
                     :choices ["tui" "print" "daemon" "rpc" "acp" "status" "shutdown"]
                     :doc "how to run"}
              :print {:kind :flag :short "p" :doc "answer the prompt once and exit (same as --mode print)"}
-             :model {:kind :string :default "claude-sonnet-5-5" :doc "model id from the catalog"}
+             :model {:kind :string :doc "model id from the catalog (default: the settings' defaultModel)"}
              :cwd {:kind :string :doc "working directory for the session (default: here)"}
              :agent-dir {:kind :string :doc "state directory (default: $PRIME_AGENT_DIR or ~/.prime-agent)"}
              :session {:kind :string :doc "open this saved session"}

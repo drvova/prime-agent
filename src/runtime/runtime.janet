@@ -15,6 +15,8 @@
 (import ./bus :as bus)
 (import ./lanes :as lanes)
 (import ../kernel/worker :as worker)
+(import ../settings :as settings)
+(import ../ai/models :as models)
 
 (tm/defevent session-created {:model :string :revived :boolean})
 (tm/defevent turn-finished {:steps :number :stop :string})
@@ -26,6 +28,9 @@
   (unless (os/stat dir) (os/mkdir dir))
   (def store (log/open (string dir "/agent.wal")))
   (def env (or launch-env {}))
+  # The live catalog refreshes in the background; nothing waits on it.
+  (when-let [url (get (settings/load dir) :catalogUrl)]
+    (ev/go (fn [] (try (models/refresh url env) ([_] nil))) nil (ev/chan 1)))
   @{:dir dir :store store :bus (bus/make-bus store) :sessions @{}
     :telemetry (tm/emitter (or telemetry-sink (fn [_] nil))
                            :disabled (truthy? (get env "DO_NOT_TRACK")))})

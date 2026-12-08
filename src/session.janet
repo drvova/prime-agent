@@ -9,6 +9,8 @@
 (import ./types :as types)
 (import ./agent :as agent)
 (import ./continual :as continual)
+(import ./compaction :as compaction)
+(import ./settings :as settings)
 
 (def kernel-reset-notice
   "The note a revived session's model gets once."
@@ -73,8 +75,10 @@
   (put s :saved (length msgs))
   (- (length msgs) from))
 
-(defn load-messages "A session's saved messages." [store id]
-  (map from-json-message (log/read-stream store (string "transcript/" id))))
+(defn load-messages
+  "A session's conversation: its saved messages with compactions applied."
+  [store id]
+  (compaction/fold (map from-json-message (log/read-stream store (string "transcript/" id)))))
 
 # ------------------------------------------------------------------
 # Opening, running and reviving
@@ -85,14 +89,21 @@
   the kernel-reset notice when it had history. Options as agent/open-session,
   plus :dir (lease directory), :env, :script.```
   [store id opts]
-  (def rec (or (record store id)
+  (def known (record store id))
+  (def conf (settings/load (opts :dir) (if known (known :cwd) (opts :cwd))))
+  (settings/register-models conf)
+  (def rec (or known
                (if (opts :create)
-                 (create store :cwd (opts :cwd) :model (opts :model) :id id)
+                 (create store :cwd (opts :cwd) :id id
+                         :model (settings/assert-model-allowed conf (or (opts :model) (conf :defaultModel))))
                  (errorf "no saved session %s" id))))
   (def lease (acquire-lease (opts :dir) id))
   (def scope (types/make-scope :cwd (rec :cwd) :env (get opts :env {}) :session-id id))
   (def s (agent/open-session
-           (merge opts {:scope scope :model (rec :model)
+           (merge {:auto-compact (conf :autoCompaction) :compact-threshold (conf :compactionThreshold)
+                   :compact-keep-tokens (conf :compactionKeepTokens) :cell-timeout (conf :cellTimeout)
+                   :max-steps (conf :maxSteps)}
+                  opts {:scope scope :model (rec :model)
                         :host-handler (fn [call payload]
                                         (def r (continual/handle store call payload))
                                         (if (= r :unhandled) (errorf "unknown host call %s" call) r))
@@ -101,6 +112,13 @@
                                                             (continual/entries store "prompt")))})))
   (put s :id id)
   (put s :lease lease)
+  (put s :on-compact
+       (fn [cut summary]
+         (save-new-messages store s)
+         (log/append store (string "transcript/" id)
+                     {:role "compaction" :summary summary :kept (- (length (s :messages)) cut)})
+         # The compacted conversation is cut + 1 shorter, and all of it is saved.
+         (put s :saved (inc (- (length (s :messages)) cut)))))
   (put s :skill-loads (continual/load-skills store (s :kernel)))
   (def history (load-messages store id))
   (array/concat (s :messages) history)

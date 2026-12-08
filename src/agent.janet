@@ -13,6 +13,7 @@
 (import ./ai/providers :as providers)
 (import ./std/json :as json)
 (import ./kernel/worker :as worker)
+(import ./compaction :as compaction)
 
 (def max-depth "How deep sub-agents may nest." 3)
 (def inline-prompt-bytes "Prompts up to this size are also sent inline." 8000)
@@ -23,7 +24,7 @@
 
 (def default-tool-modules
   "Modules whose def-tools every session binds."
-  [(string src-dir "/tools") (string src-dir "/agent") (string src-dir "/continual")])
+  [(string src-dir "/tools") (string src-dir "/agent") (string src-dir "/continual") (string src-dir "/web")])
 
 (defn- result-text [r]
   (def out (get r :output ""))
@@ -40,7 +41,9 @@
   ```Open a session: its kernel and conversation. Options: :scope, :model
   (catalog id), :policy, :depth, :role, :script (faux turns), :cell-timeout,
   :max-steps, :on-event (fn [event]), :tool-modules, :host-handler, :skills
-  and :notes (names and texts the prompt's tail lists).```
+  and :notes (names and texts the prompt's tail lists), :auto-compact,
+  :compact-threshold (share of the context window), :compact-keep-tokens and
+  :on-compact (fn [cut summary], called before the conversation is replaced).```
   [opts]
   (def scope (or (opts :scope) (error "agent: a session needs a scope")))
   (def model-id (or (opts :model) "faux"))
@@ -54,7 +57,31 @@
   @{:kernel k :scope scope :model-id model-id :messages @[] :system (sys :text)
     :layers (sys :layers) :script (opts :script) :usage @{:input 0 :output 0}
     :cell-timeout (get opts :cell-timeout 300) :max-steps (get opts :max-steps 50)
-    :on-event (get opts :on-event (fn [_] nil))})
+    :on-event (get opts :on-event (fn [_] nil))
+    :auto-compact (get opts :auto-compact true) :compact-threshold (get opts :compact-threshold 0.8)
+    :compact-keep-tokens (get opts :compact-keep-tokens 20000)
+    :on-compact (get opts :on-compact (fn [_ _] nil))})
+
+(defn compact
+  ```Replace the older part of the conversation with a summary. Returns
+  {:replaced n :kept n :summary text}, or nil when there is nothing to cut.```
+  [s &named instructions]
+  (def msgs (s :messages))
+  (def cut (compaction/cut-point msgs (s :compact-keep-tokens)))
+  (when (pos? cut)
+    ((s :on-event) {:type :compaction :phase :start})
+    (def r (compaction/summarize (models/target (s :scope) (s :model-id)) (slice msgs 0 cut)
+                                 :instructions instructions :script (s :script)))
+    (update (s :usage) :input + (get-in r [:usage :input] 0))
+    (update (s :usage) :output + (get-in r [:usage :output] 0))
+    ((s :on-compact) cut (r :text))
+    (put s :messages (compaction/compacted msgs cut (r :text)))
+    ((s :on-event) {:type :compaction :phase :end :replaced cut})
+    {:replaced cut :kept (- (length msgs) cut) :summary (r :text)}))
+
+(defn- over-threshold? [s]
+  (def window (get-in (models/find-model (s :model-id)) [:context]))
+  (> (compaction/estimate-tokens (s :messages) (s :system)) (* (s :compact-threshold) window)))
 
 (defn close-session "End a session's kernel." [s] (worker/close-kernel (s :kernel)))
 
@@ -77,6 +104,7 @@
   (var steps 0)
   (while (and (not stop) (< steps (s :max-steps)))
     (++ steps)
+    (when (and (s :auto-compact) (over-threshold? s)) (compact s))
     (def turn (providers/stream-turn target {:system (s :system) :messages (s :messages)
                                              :script (s :script)}
                                      (s :on-event)))
@@ -90,6 +118,9 @@
         (def r (worker/kernel-eval k (call :code) :timeout (s :cell-timeout)))
         ((s :on-event) {:type :result :id (call :id) :result r})
         (array/push (s :messages) {:role :tool :id (call :id) :text (result-text r)})
+        (when-let [req (r :compact)]
+          (def c (compact s :instructions (when (string? req) req)))
+          (array/push (s :messages) {:role :user :text (if c (string "(Compacted: " (c :replaced) " earlier messages summarized.)") "(Nothing to compact yet.)")}))
         (when-let [m (r :end-turn)]
           (set final (if (empty? m) (msg :text) m))
           (set stop :end-turn)))))

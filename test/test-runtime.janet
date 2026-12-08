@@ -83,7 +83,7 @@
 (deftest a-restarted-daemon-revives-unfinished-work
   (def dir (fresh-dir "d3"))
   (def rt (runtime/make-runtime dir))
-  (def e (runtime/open-session rt "s1" {:create true :cwd tmp :script @[]}))
+  (def e (runtime/open-session rt "s1" {:create true :cwd tmp :model "faux" :script @[]}))
   # Simulate a death mid-task: a task stored as running, the lease left behind.
   (log/put-key (rt :store) "task/t1" {:id "t1" :session "s1" :kind "prompt" :text "redo"
                                       :status "running" :attempts 1 :at (os/time)})

@@ -6,6 +6,7 @@
 
 (import ../types :as types)
 (import ../std/json :as json)
+(import ../std/http :as http)
 
 (json/defschema model-spec
   {:id :string :provider [:enum :anthropic :openai :faux] :context :integer
@@ -56,3 +57,18 @@
   "Dollar cost of a usage record {:input n :output n} on a model."
   [m usage]
   (/ (+ (* (get usage :input 0) (m :input-price)) (* (get usage :output 0) (m :output-price))) 1e6))
+
+(defn refresh
+  ```Fetch a catalog (a JSON array of model entries) from `url` and add or
+  update its models. Returns how many it holds. Runs off every user-facing
+  path: callers start it on a background fiber.```
+  [url &opt env]
+  (def r (http/request "GET" url {:timeout 15 :proxy (http/proxy-for env (http/parse-url url))}))
+  (unless (= 200 (r :status)) (errorf "models: %s answered %d" url (r :status)))
+  (def entries (map |(model-spec! (merge $ {:provider (keyword (get $ :provider ""))}))
+                    (json/decode (r :body))))
+  (each e entries
+    (if-let [i (find-index |(= ($ :id) (e :id)) catalog)]
+      (put catalog i e)
+      (array/push catalog e)))
+  (length entries))

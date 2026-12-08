@@ -77,7 +77,7 @@
 (deftest sessions-persist-and-revive-with-a-fresh-kernel
   (def p (string tmp "/agent.wal"))
   (def st (log/open p))
-  (def opts {:dir tmp :create true :cwd tmp
+  (def opts {:dir tmp :create true :cwd tmp :model "faux"
              :script @[{:code "(def secret 41) (harness-put \"skill\" \"twice\" \"(defn twice [x] (* 2 x))\")"}
                        {:code "(harness-put \"memory\" \"pref\" \"user likes tabs\")"}
                        {:text "noted"}]})
