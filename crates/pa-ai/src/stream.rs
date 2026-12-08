@@ -24,7 +24,7 @@ fn resolve_provider(api: &str) -> Result<Arc<dyn crate::registry::Provider>, Pro
 
 /// The request's model with its base URL placeholders filled (`crate::base_url`); a model whose
 /// URL cannot be filled fails the request with a message naming the missing variable.
-fn resolve_base_url(model: &Model) -> Result<Cow<'_, Model>, String> {
+pub(crate) fn resolve_base_url(model: &Model) -> Result<Cow<'_, Model>, String> {
     match crate::base_url::resolve_placeholders(&model.base_url) {
         Ok(Cow::Borrowed(_)) => Ok(Cow::Borrowed(model)),
         Ok(Cow::Owned(base_url)) => Ok(Cow::Owned(Model {

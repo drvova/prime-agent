@@ -164,6 +164,49 @@ struct FauxSharedState {
     /// Repeat-last mode (verification harness only): `false` by default — the finite queue and its
     /// exhaustion error are the response-budget contract harnesses script against.
     repeat_last_response: std::sync::atomic::AtomicBool,
+    /// The scripted native compaction, while one is set ([`FauxNativeCompaction`]).
+    native: Mutex<Option<FauxNativeCompaction>>,
+    /// Every native compaction request served, in order.
+    native_requests: Mutex<Vec<FauxNativeRequest>>,
+}
+
+/// A scripted provider-native compaction ([`crate::native_compaction`]): while one is set the
+/// faux provider serves it for every model, readable as an Anthropic block is or opaque as
+/// `OpenAI`'s compacted items are.
+#[derive(Debug, Clone)]
+pub struct FauxNativeCompaction {
+    pub summary: crate::native_compaction::NativeSummary,
+    /// The replies, in order: a payload (and the readable summary) or a failure message. A
+    /// request past the last one fails.
+    pub replies: Vec<Result<FauxNativeReply, String>>,
+}
+
+/// One scripted native compaction reply.
+#[derive(Debug, Clone)]
+pub struct FauxNativeReply {
+    pub payload: serde_json::Value,
+    pub summary: Option<String>,
+    pub usage: Usage,
+}
+
+/// One native compaction request the faux provider served.
+#[derive(Debug, Clone)]
+pub struct FauxNativeRequest {
+    pub context: Context,
+    pub instructions: Option<String>,
+}
+
+impl FauxNativeCompaction {
+    fn support(&self) -> crate::native_compaction::NativeCompactionSupport {
+        use crate::native_compaction::{NativeCompactionFormat, NativeSummary};
+        crate::native_compaction::NativeCompactionSupport {
+            format: match self.summary {
+                NativeSummary::Readable => NativeCompactionFormat::AnthropicCompaction,
+                NativeSummary::Opaque => NativeCompactionFormat::OpenaiResponsesCompact,
+            },
+            summary: self.summary,
+        }
+    }
 }
 
 impl FauxSharedState {
@@ -234,6 +277,25 @@ impl FauxProviderRegistration {
     /// Panics if the pending `Mutex` is poisoned.
     pub fn set_responses(&self, responses: Vec<FauxResponseStep>) {
         *self.state.pending.lock().unwrap() = responses;
+    }
+
+    /// Serve (or, with `None`, stop serving) a scripted native compaction.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the native `Mutex` is poisoned.
+    pub fn set_native_compaction(&self, native: Option<FauxNativeCompaction>) {
+        *self.state.native.lock().unwrap() = native;
+    }
+
+    /// The native compaction requests served so far, in order.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the native requests `Mutex` is poisoned.
+    #[must_use]
+    pub fn native_compaction_requests(&self) -> Vec<FauxNativeRequest> {
+        self.state.native_requests.lock().unwrap().clone()
     }
 
     /// Append to the queued responses.
@@ -902,6 +964,60 @@ pub fn register_faux_provider(options: RegisterFauxProviderOptions) -> FauxProvi
         /// Scripted replies have no provider limits to learn or respect.
         fn paced(&self) -> bool {
             false
+        }
+
+        fn native_compaction(
+            &self,
+            _model: &Model,
+        ) -> Option<crate::native_compaction::NativeCompactionSupport> {
+            self.state
+                .native
+                .lock()
+                .unwrap()
+                .as_ref()
+                .map(FauxNativeCompaction::support)
+        }
+
+        fn compact(
+            &self,
+            model: &Model,
+            context: &Context,
+            request: crate::native_compaction::NativeCompactionRequest,
+        ) -> crate::native_compaction::NativeCompactionFuture {
+            use crate::native_compaction::{
+                NativeCompaction, NativeCompactionFailure, NativeCompactionOutput,
+            };
+            self.state
+                .native_requests
+                .lock()
+                .unwrap()
+                .push(FauxNativeRequest {
+                    context: context.clone(),
+                    instructions: request.instructions,
+                });
+            let mut native = self.state.native.lock().unwrap();
+            let outcome = match native.as_mut() {
+                Some(script) if !script.replies.is_empty() => {
+                    let format = script.support().format;
+                    script
+                        .replies
+                        .remove(0)
+                        .map(|reply| NativeCompactionOutput {
+                            compaction: NativeCompaction {
+                                format,
+                                provider: model.provider.clone(),
+                                api: model.api.clone(),
+                                model: model.id.clone(),
+                                payload: reply.payload,
+                                companion: String::new(),
+                            },
+                            summary: reply.summary,
+                            usage: reply.usage,
+                        })
+                }
+                Some(_) | None => Err("No more faux native compactions queued".to_string()),
+            };
+            Box::pin(async move { outcome.map_err(NativeCompactionFailure::new) })
         }
     }
 

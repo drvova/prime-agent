@@ -676,14 +676,23 @@ pub fn convert_to_llm(messages: &[AgentMessage]) -> Vec<AgentMessage> {
                 let digest_block = summary.harness_digest.as_deref().map_or_default(|digest| {
                     format!("{HARNESS_DIGEST_PREFIX}{digest}{HARNESS_DIGEST_SUFFIX}\n\n")
                 });
-                AgentMessage::User(UserMessage {
+                let mut user = UserMessage {
                     content: UserContent::Blocks(vec![text_block(format!(
                         "{digest_block}{COMPACTION_SUMMARY_PREFIX}{}{COMPACTION_SUMMARY_SUFFIX}",
                         summary.summary
                     ))]),
                     timestamp: summary.timestamp,
                     rest: serde_json::Map::default(),
-                })
+                };
+                // The provider's own compaction rides the message: the model that wrote it
+                // replays it in place of the text, with the harness digest ahead of the text
+                // the summary adds to it.
+                if let Some(native) = &summary.native {
+                    let mut native = native.clone();
+                    native.companion = format!("{digest_block}{}", native.companion);
+                    user.set_native_compaction(&native);
+                }
+                AgentMessage::User(user)
             }
             AgentMessage::User(_) | AgentMessage::Assistant(_) | AgentMessage::ToolResult(_) => {
                 message.clone()
@@ -869,6 +878,7 @@ mod tests {
                 custom_instructions: None,
                 harness_digest: Some("digest".to_string()),
                 harness_state_fingerprint: None,
+                native: None,
                 timestamp: 0,
             }),
         ];

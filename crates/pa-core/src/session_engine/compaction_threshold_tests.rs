@@ -144,6 +144,7 @@ fn background_compaction_is_due_between_the_soft_and_the_effective_threshold() {
     };
     let background = CompactionSettings {
         background_percent: Some(80.0),
+        native: true,
         ..Default::default()
     };
     let stub = CompactionSettings {

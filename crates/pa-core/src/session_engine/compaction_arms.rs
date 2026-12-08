@@ -272,11 +272,13 @@ impl AgentSession {
                 .lock()
                 .expect("compaction summary sink lock")
                 .clone();
+            let settings = self.compaction_settings();
+            let native = native_compaction_inputs(&self.agent, &settings).await;
             let options = crate::session_engine::compact_session::CompactOptions {
                 model: model.clone(),
                 api_key,
                 custom_instructions,
-                settings: self.compaction_settings(),
+                settings,
                 abort,
                 // Captured per attempt inside `compaction_attempts`: a
                 // conflict retry summarizes a new branch, and inputs captured
@@ -285,6 +287,7 @@ impl AgentSession {
                 auxiliary: self.auxiliary_model.as_ref(),
                 summary_delta,
                 semantic_edges: self.semantic_edges(),
+                native,
             };
             // The flight spans the attempts, the rebuilt-context replace, and
             // the kernel-state notice: every path here REPLACES the live loop
@@ -455,6 +458,7 @@ impl AgentSession {
                 auxiliary: options.auxiliary,
                 summary_delta: options.summary_delta.clone(),
                 semantic_edges: options.semantic_edges.clone(),
+                native: options.native.clone(),
             };
             let summaries = UncommittedSummaries {
                 store: std::sync::Arc::clone(&self.usage_store),
@@ -469,10 +473,8 @@ impl AgentSession {
             .await;
             let mut prepared = match summarized {
                 Ok(prepared) => {
-                    if let (Some(telemetry), Some(super::auxiliary_model::AuxiliaryChoice::Fast)) =
-                        (&self.skill_telemetry, prepared.summarizer)
-                    {
-                        telemetry.note_fast_model_summary();
+                    if let Some(telemetry) = &self.skill_telemetry {
+                        telemetry.note_summary(&prepared);
                     }
                     prepared
                 }
@@ -714,4 +716,30 @@ impl Drop for UncommittedSummaries {
             }
         });
     }
+}
+
+/// The session's system prompt and tools for a provider-native compaction, or `None` when
+/// `compaction.native` is off.
+pub(super) async fn native_compaction_inputs(
+    agent: &pa_agent::agent::Agent,
+    settings: &super::compaction::CompactionSettings,
+) -> Option<std::sync::Arc<crate::session_engine::compact_session::NativeCompactionInputs>> {
+    if !settings.native {
+        return None;
+    }
+    let state = agent.state().await;
+    Some(std::sync::Arc::new(
+        crate::session_engine::compact_session::NativeCompactionInputs {
+            system_prompt: (!state.system_prompt.is_empty()).then_some(state.system_prompt),
+            tools: state
+                .tools
+                .iter()
+                .map(|tool| pa_types::ai::Tool {
+                    name: tool.name().to_string(),
+                    description: tool.description().to_string(),
+                    parameters: tool.parameters().clone(),
+                })
+                .collect(),
+        },
+    ))
 }

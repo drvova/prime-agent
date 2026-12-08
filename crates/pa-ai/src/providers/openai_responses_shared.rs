@@ -163,7 +163,24 @@ pub fn convert_responses_messages(
         }
     }
 
+    // A stored `/responses/compact` output stands in for the compaction summary message, first:
+    // its items unpruned, then the harness text the summary adds to it.
+    let replayed = crate::native_compaction::replayed(
+        model,
+        context,
+        super::openai_responses_compact::support(model),
+    );
     for (msg_index, msg) in transformed.iter().enumerate() {
+        if let (0, Some(native), Message::User(_)) = (msg_index, replayed.as_ref(), msg) {
+            messages.extend(native.payload.as_array().into_iter().flatten().cloned());
+            if !native.companion.trim().is_empty() {
+                messages.push(json!({
+                    "role": "user",
+                    "content": [{ "type": "input_text", "text": sanitize_surrogates(&native.companion) }],
+                }));
+            }
+            continue;
+        }
         match msg {
             Message::User(user) => match &user.content {
                 UserMessageContent::Text(text) => messages.push(json!({

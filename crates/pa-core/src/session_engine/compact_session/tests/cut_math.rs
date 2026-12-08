@@ -26,6 +26,7 @@ fn message_extraction_skips_compactions_and_keeps_tool_results() {
             usage: None,
             harness_digest: None,
             harness_state_fingerprint: None,
+            native: None,
         },
         base: EntryBase {
             id: Some("c".to_string()),

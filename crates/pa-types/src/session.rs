@@ -194,6 +194,10 @@ pub struct CompactionSummaryMessage {
     /// boundaries skip re-delivery (TS #2400).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harness_state_fingerprint: Option<String>,
+    /// The provider's own compaction of the summarized messages, replayed in place of
+    /// `summary` to the model that produced it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native: Option<crate::ai::NativeCompaction>,
     /// Unix timestamp in milliseconds.
     pub timestamp: u64,
 }
@@ -270,6 +274,11 @@ pub struct CompactionEntry {
     /// boundaries skip re-delivery (TS #2400).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harness_state_fingerprint: Option<String>,
+    /// The provider's own compaction of the summarized messages (provider-native compaction):
+    /// later requests to the model that produced it replay it in place of `summary`, which stays
+    /// the readable summary every other model and reader uses. Absent on every older row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native: Option<crate::ai::NativeCompaction>,
 }
 
 /// `type: "branch_summary"`.

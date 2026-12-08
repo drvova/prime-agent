@@ -8,6 +8,8 @@ The single shared vocabulary crate. Nothing else is shared between crates.
 used by settings deserialization, persistence, runtime policy, and the TUI.
 Wire and domain types + serde only: AI messages/content blocks/tool calls/usage/stream events, session JSONL entry schema, daemon wire protocol messages.
 
+`ai::NativeCompaction` (with `NativeCompactionFormat`): a provider's own compaction kept on a compaction row (`session::CompactionEntry::native`, optional, absent on older rows) and its summary message (`session::CompactionSummaryMessage::native`); the converted summary user message carries it under `NATIVE_COMPACTION_KEY` (`UserMessage::native_compaction`/`set_native_compaction`) for the provider that wrote it to replay. `ai::{AnthropicMessagesCompat, OpenAiResponsesCompat}::supports_native_compaction` is its catalog override.
+
 Daemon wire mechanics shared by the serving side (pa-runtime's daemon and its legacy greeter) and clients (pa-tui/pa-cli) live here because pa-tui depends on pa-types alone:
 - `daemon::replay_info`: the attach's replay verdict for a resume cursor (TS `createDaemonReplayInfo`), read by the runtime daemon's attach snapshot (the old supervisor's worker shared it).
 - `daemon::DaemonCommand::type_name`: a command's wire `type` tag without serializing it (the old-wire responses and pa-cli's wait messages).

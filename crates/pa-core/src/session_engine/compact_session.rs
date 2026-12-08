@@ -26,6 +26,9 @@ use summarization::{
 
 mod recent_state_anchor;
 
+mod native;
+pub use native::NativeCompactionInputs;
+
 // The re-exports keep every `compact_session::` path stable.
 mod prepare;
 pub use prepare::{compute_cut, prepare_compaction, CompactSkip, CompactionPreparation};
@@ -59,6 +62,9 @@ pub struct CompactOptions<'a> {
     /// request id, and the compaction's terminal event lands before the
     /// compaction entry persists. `None` records nothing.
     pub semantic_edges: Option<std::sync::Arc<super::semantic_edges::SemanticEdgeRecorder>>,
+    /// The session's system prompt and tools for a provider-native compaction
+    /// (`compact_session::native`); `None` runs only the session's own summary.
+    pub native: Option<std::sync::Arc<NativeCompactionInputs>>,
 }
 
 /// The model-visible message produced by a session entry (summarizer input). A tool result is
@@ -136,6 +142,9 @@ pub(crate) struct CompactionAttempt {
     prefix_leaf: Option<String>,
     cut: CutPointResult,
     previous_summary: Option<String>,
+    /// The previous compaction's summary message, which a native compaction request leads
+    /// with: the provider's new compaction covers it and everything after it.
+    previous_compaction: Option<AgentMessage>,
     recent_state_anchor: Option<String>,
     pub(crate) history: Vec<AgentMessage>,
     pub(crate) turn_prefix_messages: Vec<AgentMessage>,
@@ -257,11 +266,29 @@ pub(crate) fn prepare_attempt(
         },
         options.model.context_window,
     );
+    let previous_compaction = entries.iter().rev().find_map(|entry| {
+        let FileEntry::Compaction { payload, .. } = entry else {
+            return None;
+        };
+        Some(AgentMessage::CompactionSummary(
+            pa_types::session::CompactionSummaryMessage {
+                summary: payload.summary.clone(),
+                tokens_before: payload.tokens_before,
+                retained_message_count: None,
+                custom_instructions: payload.custom_instructions.clone(),
+                harness_digest: None,
+                harness_state_fingerprint: None,
+                native: payload.native.clone(),
+                timestamp: crate::session::timestamp_to_millis(entry.timestamp()),
+            },
+        ))
+    });
     Ok(CompactionAttempt {
         session_id: session.get_session_id().to_string(),
         prefix_leaf,
         cut,
         previous_summary,
+        previous_compaction,
         recent_state_anchor,
         history,
         turn_prefix_messages,
@@ -422,183 +449,229 @@ pub(crate) async fn summarize_attempt(
         });
     }
 
-    // A split-turn cut runs TWO summarizer calls concurrently — the history
-    // summary and the turn-prefix summary; a non-split cut makes the single
-    // history call. A split with no summarizable history stands in "No prior history.".
-    // The summary calls run with their own prompt prefix, so on the session model they
-    // can never hit the cached prefix — route them to the auxiliary model when its window fits.
-    let (model, api_key, summary_headers, summarizer) = match options.auxiliary {
-        Some(context) => {
-            let required = estimate_summary_request_tokens(
-                &attempt.history,
-                &attempt.turn_prefix_messages,
-                attempt.cut.is_split_turn,
-                attempt.previous_summary.as_deref(),
-                attempt.recent_state_anchor.as_deref(),
-                options.custom_instructions,
-                options.settings.reserve_tokens,
-            );
-            let join = {
-                let context = context.clone();
-                let session_model = options.model.clone();
-                let session_api_key = options.api_key.clone();
-                tokio::task::spawn_blocking(move || {
-                    super::auxiliary_model::resolve_auxiliary_model(
-                        &context,
-                        "compaction summary",
-                        &session_model,
-                        session_api_key.as_deref(),
-                        Some(required),
-                    )
-                })
-            };
-            // A JoinError (the closure panicked) degrades to the session
-            // fallback, which keeps the merged headers.
-            let routed = join.await.unwrap_or_else(|_| {
-                super::auxiliary_model::session_fallback_with_headers(
-                    context,
-                    &options.model,
-                    options.api_key.clone(),
-                )
-            });
-            (routed.model, routed.api_key, routed.headers, routed.choice)
+    // The provider's own compaction, where the session model's provider serves it
+    // (`compaction.native`): a readable one stands as the summary; an opaque one runs beside the
+    // session's own summary, which every other reader and model uses. A failure, or no summary,
+    // leaves the session's own summary.
+    let plan = native::plan(attempt, options);
+    let readable = match plan.as_ref() {
+        Some(plan) if plan.readable() => native::run(attempt, options, bill, plan).await,
+        Some(_) | None => None,
+    };
+    let readable = readable.and_then(|output| {
+        let summary = output.summary.clone()?;
+        Some((summary, output))
+    });
+    let (summary, usage, summarizer, native) = if let Some((mut summary, output)) = readable {
+        pa_agent::abort::throw_if_aborted_signal(options.abort)?;
+        summary.push_str(&summary_blocks(&attempt.details));
+        if let Some(sink) = options.summary_delta.as_ref() {
+            sink(&summary);
         }
-        None => (
-            options.model.clone(),
-            options.api_key.clone(),
-            None,
+        (
+            summary,
+            Some(output.usage),
             super::auxiliary_model::AuxiliaryChoice::Session,
-        ),
-    };
-    let history_max_tokens = history_summary_completion_budget(options.settings.reserve_tokens);
-    let turn_prefix_max_tokens =
-        turn_prefix_summary_completion_budget(options.settings.reserve_tokens);
-    super::compaction_trace::trace(
-        "compact.summarizer_request",
-        &serde_json::json!({
-            "historyMaxTokens": history_max_tokens,
-            "turnPrefixMaxTokens": turn_prefix_max_tokens,
-        }),
-    );
-    let history_call = async {
-        // The stand-in applies only inside the split arm; a cut without
-        // a turn prefix makes the history call below.
-        if attempt.cut.is_split_turn
-            && !attempt.turn_prefix_messages.is_empty()
-            && attempt.history.is_empty()
-        {
-            // The literal stand-in rides the live sink too, exactly
-            // like the committed summary.
-            if let Some(sink) = options.summary_delta.as_ref() {
-                sink(NO_PRIOR_HISTORY);
+            Some(output.compaction),
+        )
+    } else {
+        let opaque = async {
+            match plan.as_ref() {
+                Some(plan) if !plan.readable() => native::run(attempt, options, bill, plan).await,
+                Some(_) | None => None,
             }
-            super::compaction_trace::trace(
-                "compact.summarizer_no_history",
-                &serde_json::Value::Null,
-            );
-            return Ok(SummarySlice {
-                summary: NO_PRIOR_HISTORY.to_string(),
-                usage: None,
-                truncated: false,
-            });
-        }
-        let request = build_summarization_request(
-            &attempt.history,
-            options.custom_instructions,
-            attempt.previous_summary.as_deref(),
-            attempt.recent_state_anchor.as_deref(),
-            options.settings.reserve_tokens,
-        );
-        summary_call_with_retry(
-            bill,
-            attempt.semantic_compaction.as_ref(),
-            summary_headers.clone(),
-            &model,
-            &attempt.session_id,
-            api_key.clone(),
-            history_max_tokens,
-            request,
-            options.summary_delta.clone(),
-            "Summarization failed",
-        )
-        .await
-    };
-    let turn_prefix_call = async {
-        if !attempt.cut.is_split_turn || attempt.turn_prefix_messages.is_empty() {
-            return Ok::<Option<SummarySlice>, anyhow::Error>(None);
-        }
-        let request = build_turn_prefix_request(&attempt.turn_prefix_messages);
-        // The turn-prefix call never streams live: the split join runs it
-        // concurrently with the history call, and its chunks interleaved
-        // into the live sink would land out of the final order (the
-        // committed summary is history, split marker, prefix). The
-        // completed prefix flushes through the sink after the join, so
-        // the live block converges to the exact committed summary.
-        let slice = summary_call_with_retry(
-            bill,
-            attempt.semantic_compaction.as_ref(),
-            summary_headers.clone(),
-            &model,
-            &attempt.session_id,
-            api_key.clone(),
-            turn_prefix_max_tokens,
-            request,
-            None,
-            "Turn prefix summarization failed",
-        )
-        .await?;
-        Ok(Some(slice))
-    };
-    let (history_slice, turn_prefix_slice) = tokio::join!(history_call, turn_prefix_call);
-    let history_slice = history_slice?;
-    let turn_prefix_slice = turn_prefix_slice?;
-    super::compaction_trace::trace(
-        "compact.summarizer_resolved",
-        &serde_json::json!({
-            "summaryBytes": history_slice.summary.len()
-                + turn_prefix_slice
-                    .as_ref()
-                    .map_or(0, |slice| slice.summary.len()),
-        }),
-    );
-
-    // The summarizer resolved while the run was aborted: the compaction
-    // is cancelled before it commits.
-    if options
-        .abort
-        .is_some_and(pa_agent::abort::AbortSignal::is_aborted)
-    {
-        return Err(pa_agent::abort::aborted_error());
-    }
-
-    // The live block converges to the exact committed summary: the split marker
-    // with the completed turn-prefix summary and the file-operations suffix flush here.
-    if let Some(sink) = options.summary_delta.as_ref() {
-        let mut remainder = match &turn_prefix_slice {
-            Some(prefix) => split_summary("", &prefix.summary),
-            None => String::new(),
         };
-        remainder.push_str(&summary_blocks(&attempt.details));
-        if !remainder.is_empty() {
-            sink(&remainder);
-        }
-    }
-    // The split join carries the turn-prefix summary behind the history
-    // summary; the file-operation block rides the summary on both paths.
-    let mut summary = match &turn_prefix_slice {
-        Some(prefix) => split_summary(&history_slice.summary, &prefix.summary),
-        None => history_slice.summary.clone(),
+        let ours = async {
+            // A split-turn cut runs TWO summarizer calls concurrently — the history
+            // summary and the turn-prefix summary; a non-split cut makes the single
+            // history call. A split with no summarizable history stands in "No prior history.".
+            // The summary calls run with their own prompt prefix, so on the session model they
+            // can never hit the cached prefix — route them to the auxiliary model when its window fits.
+            let (model, api_key, summary_headers, summarizer) = match options.auxiliary {
+                Some(context) => {
+                    let required = estimate_summary_request_tokens(
+                        &attempt.history,
+                        &attempt.turn_prefix_messages,
+                        attempt.cut.is_split_turn,
+                        attempt.previous_summary.as_deref(),
+                        attempt.recent_state_anchor.as_deref(),
+                        options.custom_instructions,
+                        options.settings.reserve_tokens,
+                    );
+                    let join = {
+                        let context = context.clone();
+                        let session_model = options.model.clone();
+                        let session_api_key = options.api_key.clone();
+                        tokio::task::spawn_blocking(move || {
+                            super::auxiliary_model::resolve_auxiliary_model(
+                                &context,
+                                "compaction summary",
+                                &session_model,
+                                session_api_key.as_deref(),
+                                Some(required),
+                            )
+                        })
+                    };
+                    // A JoinError (the closure panicked) degrades to the session
+                    // fallback, which keeps the merged headers.
+                    let routed = join.await.unwrap_or_else(|_| {
+                        super::auxiliary_model::session_fallback_with_headers(
+                            context,
+                            &options.model,
+                            options.api_key.clone(),
+                        )
+                    });
+                    (routed.model, routed.api_key, routed.headers, routed.choice)
+                }
+                None => (
+                    options.model.clone(),
+                    options.api_key.clone(),
+                    None,
+                    super::auxiliary_model::AuxiliaryChoice::Session,
+                ),
+            };
+            let history_max_tokens =
+                history_summary_completion_budget(options.settings.reserve_tokens);
+            let turn_prefix_max_tokens =
+                turn_prefix_summary_completion_budget(options.settings.reserve_tokens);
+            super::compaction_trace::trace(
+                "compact.summarizer_request",
+                &serde_json::json!({
+                    "historyMaxTokens": history_max_tokens,
+                    "turnPrefixMaxTokens": turn_prefix_max_tokens,
+                }),
+            );
+            let history_call = async {
+                // The stand-in applies only inside the split arm; a cut without
+                // a turn prefix makes the history call below.
+                if attempt.cut.is_split_turn
+                    && !attempt.turn_prefix_messages.is_empty()
+                    && attempt.history.is_empty()
+                {
+                    // The literal stand-in rides the live sink too, exactly
+                    // like the committed summary.
+                    if let Some(sink) = options.summary_delta.as_ref() {
+                        sink(NO_PRIOR_HISTORY);
+                    }
+                    super::compaction_trace::trace(
+                        "compact.summarizer_no_history",
+                        &serde_json::Value::Null,
+                    );
+                    return Ok(SummarySlice {
+                        summary: NO_PRIOR_HISTORY.to_string(),
+                        usage: None,
+                        truncated: false,
+                    });
+                }
+                let request = build_summarization_request(
+                    &attempt.history,
+                    options.custom_instructions,
+                    attempt.previous_summary.as_deref(),
+                    attempt.recent_state_anchor.as_deref(),
+                    options.settings.reserve_tokens,
+                );
+                summary_call_with_retry(
+                    bill,
+                    attempt.semantic_compaction.as_ref(),
+                    summary_headers.clone(),
+                    &model,
+                    &attempt.session_id,
+                    api_key.clone(),
+                    history_max_tokens,
+                    request,
+                    options.summary_delta.clone(),
+                    "Summarization failed",
+                )
+                .await
+            };
+            let turn_prefix_call = async {
+                if !attempt.cut.is_split_turn || attempt.turn_prefix_messages.is_empty() {
+                    return Ok::<Option<SummarySlice>, anyhow::Error>(None);
+                }
+                let request = build_turn_prefix_request(&attempt.turn_prefix_messages);
+                // The turn-prefix call never streams live: the split join runs it
+                // concurrently with the history call, and its chunks interleaved
+                // into the live sink would land out of the final order (the
+                // committed summary is history, split marker, prefix). The
+                // completed prefix flushes through the sink after the join, so
+                // the live block converges to the exact committed summary.
+                let slice = summary_call_with_retry(
+                    bill,
+                    attempt.semantic_compaction.as_ref(),
+                    summary_headers.clone(),
+                    &model,
+                    &attempt.session_id,
+                    api_key.clone(),
+                    turn_prefix_max_tokens,
+                    request,
+                    None,
+                    "Turn prefix summarization failed",
+                )
+                .await?;
+                Ok(Some(slice))
+            };
+            let (history_slice, turn_prefix_slice) = tokio::join!(history_call, turn_prefix_call);
+            let history_slice = history_slice?;
+            let turn_prefix_slice = turn_prefix_slice?;
+            super::compaction_trace::trace(
+                "compact.summarizer_resolved",
+                &serde_json::json!({
+                    "summaryBytes": history_slice.summary.len()
+                        + turn_prefix_slice
+                            .as_ref()
+                            .map_or(0, |slice| slice.summary.len()),
+                }),
+            );
+
+            // The summarizer resolved while the run was aborted: the compaction
+            // is cancelled before it commits.
+            if options
+                .abort
+                .is_some_and(pa_agent::abort::AbortSignal::is_aborted)
+            {
+                return Err(pa_agent::abort::aborted_error());
+            }
+
+            // The live block converges to the exact committed summary: the split marker
+            // with the completed turn-prefix summary and the file-operations suffix flush here.
+            if let Some(sink) = options.summary_delta.as_ref() {
+                let mut remainder = match &turn_prefix_slice {
+                    Some(prefix) => split_summary("", &prefix.summary),
+                    None => String::new(),
+                };
+                remainder.push_str(&summary_blocks(&attempt.details));
+                if !remainder.is_empty() {
+                    sink(&remainder);
+                }
+            }
+            // The split join carries the turn-prefix summary behind the history
+            // summary; the file-operation block rides the summary on both paths.
+            let mut summary = match &turn_prefix_slice {
+                Some(prefix) => split_summary(&history_slice.summary, &prefix.summary),
+                None => history_slice.summary.clone(),
+            };
+            summary.push_str(&summary_blocks(&attempt.details));
+            let mut slices = vec![history_slice];
+            if let Some(prefix) = turn_prefix_slice {
+                slices.push(prefix);
+            }
+
+            Ok::<_, anyhow::Error>((summary, summed_usage(&slices), summarizer))
+        };
+        let (ours, opaque) = tokio::join!(ours, opaque);
+        let (summary, usage, summarizer) = ours?;
+        (
+            summary,
+            usage,
+            summarizer,
+            opaque.map(|output| output.compaction),
+        )
     };
-    summary.push_str(&summary_blocks(&attempt.details));
-    let mut slices = vec![history_slice];
-    if let Some(prefix) = turn_prefix_slice {
-        slices.push(prefix);
-    }
     let result = CompactionResult {
         summary,
         first_kept_entry_id: attempt.first_kept_entry.clone(),
         tokens_before: attempt.tokens_before,
-        usage: summed_usage(&slices),
+        usage,
     };
     // The digest snapshot and its fingerprint attach at the commit and never flow
     // through the summarizer; the read happens after the summarizer resolved.
@@ -612,13 +685,18 @@ pub(crate) async fn summarize_attempt(
         "compact.digest_rendered",
         &serde_json::json!({ "digest": harness_digest.is_some() }),
     );
-    let entry = compaction_entry_for(
+    let mut entry = compaction_entry_for(
         &result,
         &attempt.details,
         options.custom_instructions,
         harness_digest,
         harness_state_fingerprint,
     );
+    // The payload's companion is what the readable summary adds to the provider's own.
+    entry.native = native.map(|mut native| {
+        native.companion = summary_blocks(&attempt.details);
+        native
+    });
     Ok(PreparedCompaction {
         result,
         entry,

@@ -141,6 +141,8 @@ fn get_message_from_entry(entry: &FileEntry) -> Option<AgentMessage> {
                 custom_instructions: payload.custom_instructions.clone(),
                 harness_digest: payload.harness_digest.clone(),
                 harness_state_fingerprint: payload.harness_state_fingerprint.clone(),
+                // The branch summarizer reads the readable summary.
+                native: None,
                 timestamp: super::super::session::timestamp_to_millis(entry.timestamp()),
             }))
         }
@@ -779,6 +781,7 @@ mod tests {
                 usage: None,
                 harness_digest: None,
                 harness_state_fingerprint: None,
+                native: None,
             },
             base: EntryBase {
                 id: Some("c0".to_string()),

@@ -121,6 +121,7 @@ fn options(model: pa_types::ai::Model, custom_instructions: Option<&str>) -> Com
         harness_digest: None,
         auxiliary: None,
         semantic_edges: None,
+        native: None,
         summary_delta: None,
     }
 }

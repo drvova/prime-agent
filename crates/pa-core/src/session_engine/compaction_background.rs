@@ -135,7 +135,9 @@ impl AgentSession {
         let refinements_enabled = self.harness_refinements_enabled();
         let telemetry = self.skill_telemetry.clone();
         let model = model.clone();
+        let agent = Arc::clone(&self.agent);
         let task = tokio::spawn(async move {
+            let native = super::compaction_arms::native_compaction_inputs(&agent, &settings).await;
             let options = CompactOptions {
                 model,
                 api_key,
@@ -148,6 +150,7 @@ impl AgentSession {
                 // Nobody watches a background summary stream.
                 summary_delta: None,
                 semantic_edges,
+                native,
             };
             let (mut attempt, session_id) = {
                 let session = session.lock().await;
@@ -166,10 +169,8 @@ impl AgentSession {
                 bill: SummaryBill::default(),
             };
             let prepared = summarize_attempt(&attempt, &options, &summaries.bill).await?;
-            if let (Some(telemetry), Some(super::auxiliary_model::AuxiliaryChoice::Fast)) =
-                (&telemetry, prepared.summarizer)
-            {
-                telemetry.note_fast_model_summary();
+            if let Some(telemetry) = &telemetry {
+                telemetry.note_summary(&prepared);
             }
             Ok(PreparedBackground {
                 attempt,

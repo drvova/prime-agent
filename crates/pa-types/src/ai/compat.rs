@@ -75,6 +75,11 @@ pub struct OpenAiResponsesCompat {
     pub send_session_id_header: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supports_long_cache_retention: Option<bool>,
+    /// Whether the endpoint serves `POST /responses/compact` for this model (provider-native
+    /// compaction). Default: the `OpenAI` model families its reference lists, on `OpenAI`'s own
+    /// provider.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supports_native_compaction: Option<bool>,
 }
 
 /// Compatibility settings for Anthropic Messages-compatible APIs.
@@ -90,6 +95,11 @@ pub struct AnthropicMessagesCompat {
     /// `thinking` block. Default: true for Claude models, false otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub requires_thinking_signature: Option<bool>,
+    /// Whether the endpoint serves on-demand compaction (`compaction: {type: "summarize"}`) for
+    /// this model (provider-native compaction). Default: the models Anthropic's compaction
+    /// documentation lists, on Anthropic's own provider.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supports_native_compaction: Option<bool>,
 }
 
 /// TS models `Model.compat` as an API-dependent conditional type; on the wire it is one of the

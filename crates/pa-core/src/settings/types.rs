@@ -129,6 +129,9 @@ pub struct CompactionSettings {
     /// outside 1-100 behaves as unset.
     #[serde(default, deserialize_with = "deserialize_background_percent")]
     pub background_percent: Option<f64>,
+    /// Whether a compaction uses the provider's own compaction where the session model's
+    /// provider serves it; unset is on, and the session's own summary stays the fallback.
+    pub native: Option<bool>,
 }
 
 /// `compaction.strategy`: what stands in for the turns a compaction removes.

@@ -627,6 +627,9 @@ const AGENT_RUN_COMPLETED: EventRule = EventRule {
         // Compaction summaries that ran on the default fast model (`auxiliaryModel` unset: the
         // cheapest model on the session's provider).
         ("fast_model_summary_count", optional(count())),
+        // Compaction summaries the provider's own compaction wrote (provider-native compaction;
+        // the run's `provider_category` names the provider).
+        ("native_compaction_count", optional(count())),
         ("retry_count", optional(count())),
         // The stream loop guard: model calls cut for repeating themselves,
         // retries after such a cut, and repeated-tool-call nudges.

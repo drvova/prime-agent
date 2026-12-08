@@ -2026,6 +2026,7 @@ pub async fn create_session_with(
             }
         },
         background_percent: compaction_background_percent,
+        native: compaction_settings.native.unwrap_or(true),
     });
     // Summarizer passes resolve their model through the `auxiliaryModel` setting
     // with the session model as fallback, so one-off prompts stay off the prompt-cache prefix.

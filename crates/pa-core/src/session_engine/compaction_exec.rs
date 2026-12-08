@@ -379,6 +379,7 @@ pub fn compaction_entry_for(
         usage: result.usage,
         harness_digest,
         harness_state_fingerprint,
+        native: None,
     }
 }
 
@@ -542,6 +543,7 @@ mod tests {
                 usage: Some(usage),
                 harness_digest: None,
                 harness_state_fingerprint: None,
+                native: None,
             }
         );
     }
@@ -782,6 +784,7 @@ mod tests {
             usage: result.usage,
             harness_digest: None,
             harness_state_fingerprint: None,
+            native: None,
         };
         // The TS `compact` response dataKeys (the live golden,
         // `tests/goldens/compaction-live-ts.json`): summary,
