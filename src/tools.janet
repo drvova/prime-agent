@@ -41,14 +41,28 @@
   (def from (max 0 (dec start)))
   (string/join (slice lines (min from (length lines)) (min (length lines) (+ from limit))) "\n"))
 
-(def-tool fs-write
-  "Write `content` to a file (creating directories); returns the bytes written."
-  {:effect :write}
-  [path :string content :string]
-  (def full (resolve ctx path))
-  (ensure-parent full)
-  (spit full content)
-  (length content))
+(def- lockfiles ["Cargo.lock" "package-lock.json" "yarn.lock" "pnpm-lock.yaml" "poetry.lock" "uv.lock" "go.sum"])
+(def- generated-markers ["@generated" "DO NOT EDIT"])
+
+(defn- generated-refusal
+  ```The refusal for writing a generated file by hand (a lockfile, or a header
+  marker in its first 5 lines), or nil when the file is not generated.```
+  [tool full shown]
+  (def name (last (string/split "/" full)))
+  (def header (when (os/stat full)
+                (with [f (file/open full :rb)] (string (or (file/read f 4096) "")))))
+  (def marker (when header (some (fn [line] (find |(string/find $ line) generated-markers))
+                                 (take 5 (string/split "\n" header)))))
+  (def [what how]
+    (cond
+      (index-of name lockfiles) [(string "is a lockfile (" name ")")
+                                 "change its manifest and let the package manager regenerate it"]
+      marker [(string/format "is a generated file (its header says %j)" marker)
+              "change what it is generated from and run its generator"]
+      [nil nil]))
+  (when what
+    (string shown " " what ", so a hand edit is lost the next time it is generated: " how
+            ", or pass :force true to " tool " to change it anyway; nothing was written")))
 
 (defn- write-atomically
   "Replace a file whole: a reader, or a daemon that dies mid-write, sees the old text or the new."
@@ -57,6 +71,18 @@
   (spit tmp content)
   (os/rename tmp full))
 
+(def-tool fs-write
+  ```Write `content` to a file (creating directories), replacing it whole;
+  returns the bytes written. A generated file (a lockfile, or one whose
+  header says it is generated) is refused unless :force true.```
+  {:effect :write}
+  [path :string content :string &named force [:boolean false]]
+  (def full (resolve ctx path))
+  (unless force (when-let [why (generated-refusal "fs-write" full path)] (error why)))
+  (ensure-parent full)
+  (write-atomically full content)
+  (length content))
+
 (def-tool fs-edit
   ```Replace the one place `old` means in a file with `new`. `old` is found
   exactly, else with line endings, trailing whitespace, indentation, curly
@@ -64,10 +90,11 @@
   result then). More than one match is refused, naming the lines. :all true
   replaces every exact occurrence instead and returns the count.```
   {:effect :write}
-  [path :string old :string new :string &named all [:boolean false]]
+  [path :string old :string new :string &named all [:boolean false] force [:boolean false]]
   (when (= old "") (error "fs-edit: old text is empty"))
   (def full (resolve ctx path))
   (unless (os/stat full) (errorf "fs-edit: %s not found" path))
+  (unless force (when-let [why (generated-refusal "fs-edit" full path)] (error why)))
   (def text (string (or (try (slurp full) ([_] nil)) (errorf "fs-edit: cannot read %s" path))))
   (if all
     (let [n (length (string/find-all old text))]
