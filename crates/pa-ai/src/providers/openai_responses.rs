@@ -36,7 +36,7 @@ use crate::utils_inner::stream_failure::{
 
 pub const API_OPENAI_RESPONSES: &str = "openai-responses";
 
-fn resolve_cache_retention(cache_retention: Option<CacheRetention>) -> CacheRetention {
+pub(crate) fn resolve_cache_retention(cache_retention: Option<CacheRetention>) -> CacheRetention {
     if let Some(retention) = cache_retention {
         return retention;
     }
@@ -72,7 +72,7 @@ pub fn get_responses_compat(model: &Model) -> ResolvedResponsesCompat {
     }
 }
 
-fn get_prompt_cache_retention(
+pub(crate) fn get_prompt_cache_retention(
     compat: &ResolvedResponsesCompat,
     cache_retention: CacheRetention,
 ) -> Option<&'static str> {
@@ -163,7 +163,7 @@ pub fn stream_openai_responses(
     reader
 }
 
-fn build_headers(
+pub(crate) fn build_headers(
     model: &Model,
     api_key: &str,
     options: &OpenAIResponsesOptions,
@@ -527,6 +527,22 @@ impl Provider for OpenAIResponsesProvider {
         options: Option<&SimpleStreamOptions>,
     ) -> AssistantMessageEventStream {
         stream_simple_openai_responses(model, context, options)
+    }
+
+    fn native_compaction(
+        &self,
+        model: &Model,
+    ) -> Option<crate::native_compaction::NativeCompactionSupport> {
+        super::openai_responses_compact::support(model)
+    }
+
+    fn compact(
+        &self,
+        model: &Model,
+        context: &Context,
+        request: crate::native_compaction::NativeCompactionRequest,
+    ) -> crate::native_compaction::NativeCompactionFuture {
+        super::openai_responses_compact::compact(model, context, request)
     }
 }
 

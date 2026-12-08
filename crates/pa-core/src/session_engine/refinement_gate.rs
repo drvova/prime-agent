@@ -208,6 +208,7 @@ mod tests {
             custom_instructions: None,
             harness_digest: Some("saved memory".to_string()),
             harness_state_fingerprint: Some("fp".to_string()),
+            native: None,
             timestamp: 0,
         };
         let mut expected = summary.clone();

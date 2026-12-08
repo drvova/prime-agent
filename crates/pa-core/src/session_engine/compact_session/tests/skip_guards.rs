@@ -28,6 +28,7 @@ async fn execute_compaction_with_pre_aborted_signal_never_runs_the_summarizer() 
             harness_digest: None,
             auxiliary: None,
             semantic_edges: None,
+            native: None,
             summary_delta: None,
         },
     )
@@ -81,6 +82,7 @@ async fn execute_compaction_with_late_abort_cancels_before_the_commit() {
             harness_digest: None,
             auxiliary: None,
             semantic_edges: None,
+            native: None,
             summary_delta: None,
         },
     )
@@ -181,6 +183,7 @@ async fn execute_compaction_skips_short_sessions() {
             harness_digest: None,
             auxiliary: None,
             semantic_edges: None,
+            native: None,
             summary_delta: None,
         },
     )
@@ -225,6 +228,7 @@ async fn execute_compaction_skips_when_already_compacted() {
             harness_digest: None,
             auxiliary: None,
             semantic_edges: None,
+            native: None,
             summary_delta: None,
         },
     )

@@ -337,6 +337,8 @@ struct ActiveRun {
     /// Compaction summaries inside the run that ran on the default fast model
     /// (`auxiliaryModel` unset: `super::auxiliary_model::AuxiliaryChoice::Fast`).
     fast_model_summary_count: u64,
+    /// Compaction summaries the provider's own compaction wrote.
+    native_compaction_count: u64,
     /// Per-tool aggregates, keyed by the fixed tool category (built-in
     /// tools by name, every MCP and custom tool folded into `mcp` /
     /// `custom`: no raw tool names leave the machine).
@@ -1667,20 +1669,28 @@ impl SessionTelemetry {
         }
     }
 
-    /// A compaction summary ran on the default fast model (`auxiliaryModel`
-    /// unset); counts toward the active run like [`Self::note_compaction`].
+    /// A compaction summary was written: one that ran on the default fast model
+    /// (`auxiliaryModel` unset) counts into `fast_model_summary_count`, and one the provider's
+    /// own compaction wrote (provider-native compaction, its payload on the row) into
+    /// `native_compaction_count`; both count toward the active run like
+    /// [`Self::note_compaction`].
     ///
     /// # Panics
     ///
     /// Panics if the telemetry state mutex is poisoned.
-    pub fn note_fast_model_summary(&self) {
+    pub(crate) fn note_summary(&self, prepared: &super::compact_session::PreparedCompaction) {
         let mut state = self.state.lock().expect("telemetry state poisoned");
         if !state.recording {
             sever_off_period_run(&mut state);
             return;
         }
         if let Some(run) = state.active_run.as_mut() {
-            run.fast_model_summary_count += 1;
+            if let Some(super::auxiliary_model::AuxiliaryChoice::Fast) = prepared.summarizer {
+                run.fast_model_summary_count += 1;
+            }
+            if prepared.entry.native.is_some() {
+                run.native_compaction_count += 1;
+            }
         }
     }
 
@@ -2438,6 +2448,7 @@ fn handle_event(
                 stub_compaction_count: 0,
                 background_compactions: BackgroundCompactionCounts::default(),
                 fast_model_summary_count: 0,
+                native_compaction_count: 0,
                 tool_summary: HashMap::new(),
                 loop_guard: LoopGuardCounts::default(),
                 cache_prefix_breaks: 0,
@@ -2696,6 +2707,10 @@ fn finalize_run_locked(client: &TelemetryClient, execution_mode: &str, state: &m
     properties.set(
         "fast_model_summary_count",
         Value::from(run.fast_model_summary_count),
+    );
+    properties.set(
+        "native_compaction_count",
+        Value::from(run.native_compaction_count),
     );
     properties.set("retry_count", Value::from(run.retry_count));
     properties.set("loop_guard_trip_count", Value::from(run.loop_guard.trips));

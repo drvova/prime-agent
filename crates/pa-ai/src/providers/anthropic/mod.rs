@@ -18,6 +18,7 @@ use crate::types::{
 };
 use crate::utils_inner::diagnostics::now_ms;
 
+mod compaction;
 mod convert;
 mod params;
 mod stream;
@@ -476,31 +477,8 @@ pub fn stream_simple_anthropic(
         return reader;
     };
 
-    let base = build_base_options(model, options, Some(&api_key));
-    let reasoning = options.and_then(|options| options.reasoning);
-    if reasoning.is_none() || reasoning == Some(ModelThinkingLevel::Off) {
-        let mut anthropic_options = AnthropicOptions::from_base(base);
-        anthropic_options.thinking_enabled = Some(false);
-        return stream_anthropic(model, context, Some(&anthropic_options));
-    }
-
-    // Adaptive thinking models use effort; older models use budgets.
-    if supports_adaptive_thinking(&model.id) {
-        let effort = map_thinking_level_to_effort(model, reasoning);
-        let mut anthropic_options = AnthropicOptions::from_base(base);
-        anthropic_options.thinking_enabled = Some(true);
-        anthropic_options.effort = Some(effort);
-        return stream_anthropic(model, context, Some(&anthropic_options));
-    }
-
-    let budgets = options.and_then(|options| options.thinking_budgets.as_ref());
-    let adjusted = match adjust_max_tokens_for_thinking(
-        base.max_tokens.unwrap_or(0),
-        model.max_tokens,
-        reasoning.expect("checked above"),
-        budgets,
-    ) {
-        Ok(adjusted) => adjusted,
+    match simple_anthropic_options(model, options, &api_key) {
+        Ok(anthropic_options) => stream_anthropic(model, context, Some(&anthropic_options)),
         Err(message) => {
             let (writer, reader) = create_assistant_message_event_stream();
             let message = AssistantMessage {
@@ -523,14 +501,51 @@ pub fn stream_simple_anthropic(
                 error: message.clone(),
             });
             writer.end(Some(message));
-            return reader;
+            reader
         }
+    }
+}
+
+/// The provider options a simple request maps to: thinking off, adaptive effort, or a budget
+/// folded into the output budget.
+///
+/// # Errors
+///
+/// Returns the message when the thinking budget does not fit the model's output budget.
+pub(crate) fn simple_anthropic_options(
+    model: &Model,
+    options: Option<&SimpleStreamOptions>,
+    api_key: &str,
+) -> Result<AnthropicOptions, String> {
+    let base = build_base_options(model, options, Some(api_key));
+    let reasoning = options.and_then(|options| options.reasoning);
+    let Some(level) = reasoning.filter(|level| *level != ModelThinkingLevel::Off) else {
+        let mut anthropic_options = AnthropicOptions::from_base(base);
+        anthropic_options.thinking_enabled = Some(false);
+        return Ok(anthropic_options);
     };
+
+    // Adaptive thinking models use effort; older models use budgets.
+    if supports_adaptive_thinking(&model.id) {
+        let effort = map_thinking_level_to_effort(model, reasoning);
+        let mut anthropic_options = AnthropicOptions::from_base(base);
+        anthropic_options.thinking_enabled = Some(true);
+        anthropic_options.effort = Some(effort);
+        return Ok(anthropic_options);
+    }
+
+    let budgets = options.and_then(|options| options.thinking_budgets.as_ref());
+    let adjusted = adjust_max_tokens_for_thinking(
+        base.max_tokens.unwrap_or(0),
+        model.max_tokens,
+        level,
+        budgets,
+    )?;
     let mut anthropic_options = AnthropicOptions::from_base(base);
     anthropic_options.base.max_tokens = Some(adjusted.0);
     anthropic_options.thinking_enabled = Some(true);
     anthropic_options.thinking_budget_tokens = Some(adjusted.1);
-    stream_anthropic(model, context, Some(&anthropic_options))
+    Ok(anthropic_options)
 }
 
 impl AnthropicOptions {
@@ -572,6 +587,22 @@ impl Provider for AnthropicMessagesProvider {
         options: Option<&SimpleStreamOptions>,
     ) -> AssistantMessageEventStream {
         stream_simple_anthropic(model, context, options)
+    }
+
+    fn native_compaction(
+        &self,
+        model: &Model,
+    ) -> Option<crate::native_compaction::NativeCompactionSupport> {
+        compaction::support(model)
+    }
+
+    fn compact(
+        &self,
+        model: &Model,
+        context: &Context,
+        request: crate::native_compaction::NativeCompactionRequest,
+    ) -> crate::native_compaction::NativeCompactionFuture {
+        compaction::compact(model, context, request)
     }
 }
 

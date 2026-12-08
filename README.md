@@ -287,6 +287,17 @@ first line, with the previous compaction's text at its head. The removed rows st
 the transcript, and the agent reads them back with `history-read`. A `/compact` that
 names instructions still asks for a summary.
 
+`compaction.native` (on by default; `false` turns it off) uses the provider's own
+compaction where the session's model supports it: Anthropic's on-demand compaction for the
+Claude models its compaction documentation lists, and OpenAI's `/responses/compact` for the
+gpt-5, gpt-6, gpt-4.1 and o3 families on OpenAI's own API (a model's catalog
+`compat.supportsNativeCompaction` overrides either list). The provider's compaction is kept
+on the compaction row and sent back, in place of the summary text, on later requests to the
+model that wrote it; any other model reads the readable summary. Claude's compaction is
+readable and stands as the summary; OpenAI's is encrypted, so the session still writes its
+own summary beside it (a second summary call). A request that fails or comes back without a
+compaction falls back to the session's own summary.
+
 `compaction.backgroundPercent` (85 by default, `0` turns it off) starts the summary
 early, in the background: once the context passes that percentage of the point where
 compaction fires, the summary is written while the agent keeps working, and the

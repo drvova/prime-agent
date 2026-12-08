@@ -352,6 +352,7 @@ pub(crate) fn write_session_file(
                 usage: Some(usage(rng)),
                 harness_digest: None,
                 harness_state_fingerprint: None,
+                native: None,
             };
             rows.push(|base| FileEntry::Compaction { payload, base }, rng)?;
             continue;

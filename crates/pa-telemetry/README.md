@@ -36,7 +36,8 @@ pseudonymous installation identity for Prime Agent product analytics.
   ahead of the threshold under `compaction.backgroundPercent`, then adopted or discarded),
   `idle_compaction_count` (prepared summaries committed before a prompt that found the
   prompt cache expired), `fast_model_summary_count` (compaction summaries that ran on the default fast
-  model, `auxiliaryModel` unset)
+  model, `auxiliaryModel` unset), `native_compaction_count` (compaction summaries the provider's
+  own compaction wrote; `provider_category` names the provider)
   and `compaction_context_percent_min`/`_max`, beside the existing token split
   (`input_tokens` is the uncached input).
 - `install_id`: `<agentDir>/telemetry.json` `{version, installationId}`,

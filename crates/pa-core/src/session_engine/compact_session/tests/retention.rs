@@ -197,6 +197,7 @@ async fn replay_and_compact(
             auxiliary: None,
             summary_delta: None,
             semantic_edges: None,
+            native: None,
         };
         // The session is moved in and out so the future owns no borrow
         // past the step.

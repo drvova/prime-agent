@@ -75,6 +75,7 @@ fn faux_registration() -> pa_ai::faux::FauxProviderRegistration {
 mod auxiliary_model;
 mod cut_math;
 mod execute_compaction;
+mod native;
 mod prepare_compaction;
 mod retention;
 mod second_compaction;

@@ -86,9 +86,26 @@ pub fn convert_messages(
         &|id, _model, _source| Some(normalize_tool_call_id(id)),
     );
 
+    // A stored compaction block stands in for the compaction summary message, first: the
+    // assistant message that carries it, then the harness text the summary adds to it.
+    let replayed = super::compaction::replayed(model, context);
     let mut index = 0usize;
     while index < transformed.len() {
         let msg = &transformed[index];
+        if let (0, Some(native), Message::User(_)) = (index, replayed.as_ref(), msg) {
+            params.push(json!({
+                "role": "assistant",
+                "content": [native.payload.clone()],
+            }));
+            if !native.companion.trim().is_empty() {
+                params.push(json!({
+                    "role": "user",
+                    "content": [{ "type": "text", "text": sanitize_surrogates(&native.companion) }],
+                }));
+            }
+            index += 1;
+            continue;
+        }
         match msg {
             Message::User(user) => match &user.content {
                 UserMessageContent::Text(text) => {

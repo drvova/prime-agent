@@ -751,6 +751,9 @@ pub use compat::{
     OpenAiCompletionsCompat, OpenAiResponsesCompat, ThinkingFormat,
 };
 
+mod native_compaction;
+pub use native_compaction::{NativeCompaction, NativeCompactionFormat, NATIVE_COMPACTION_KEY};
+
 mod routing;
 pub use routing::{
     DataCollection, NumOrString, OpenRouterMaxPrice, OpenRouterRouting, OpenRouterSort,

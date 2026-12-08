@@ -59,6 +59,10 @@ pub struct CompactionSettings {
     /// the summary starts in the background ([`background_compaction_due`]); `None` is off.
     /// The settings resolve an unset value to [`DEFAULT_BACKGROUND_PERCENT`].
     pub background_percent: Option<f64>,
+    /// `compaction.native`: whether a summary uses the provider's own compaction where the
+    /// session model's provider serves one (`compact_session::native`); the session's own
+    /// summary stays the fallback.
+    pub native: bool,
 }
 
 /// What stands in for the turns a compaction removes.
@@ -92,6 +96,7 @@ impl Default for CompactionSettings {
             keep_recent_tokens: DEFAULT_KEEP_RECENT_TOKENS,
             strategy: CompactionStrategy::Summary,
             background_percent: None,
+            native: true,
         }
     }
 }
@@ -750,6 +755,7 @@ mod tests {
             custom_instructions: None,
             harness_digest: None,
             harness_state_fingerprint: None,
+            native: None,
             timestamp,
         })
     }
@@ -781,6 +787,7 @@ mod tests {
             keep_recent_tokens: 10,
             strategy: CompactionStrategy::Summary,
             background_percent: None,
+            native: true,
         };
         let messages = vec![
             user_message("f14 auto seed turn", 1),
@@ -813,6 +820,7 @@ mod tests {
             keep_recent_tokens: 10,
             strategy: CompactionStrategy::Summary,
             background_percent: None,
+            native: true,
         };
         assert!(!threshold_compaction_due(
             &messages,
@@ -911,6 +919,7 @@ mod tests {
             keep_recent_tokens: 10,
             strategy: CompactionStrategy::Summary,
             background_percent: None,
+            native: true,
         };
         assert_eq!(compaction_threshold(131_072, 32_768, &settings), 94_208);
         // An output budget that cannot fit any context disables the
@@ -936,6 +945,7 @@ mod tests {
             keep_recent_tokens: 10,
             strategy: CompactionStrategy::Summary,
             background_percent: None,
+            native: true,
         };
         let messages = vec![
             compaction_summary(10),

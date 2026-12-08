@@ -5,6 +5,10 @@ use std::collections::HashMap;
 use std::sync::{Arc, OnceLock, RwLock};
 
 use crate::event_stream::AssistantMessageEventStream;
+use crate::native_compaction::{
+    NativeCompactionFailure, NativeCompactionFuture, NativeCompactionRequest,
+    NativeCompactionSupport,
+};
 use crate::types::{Context, LoopGuardLevel, Model, SimpleStreamOptions, StreamOptions};
 
 /// A provider implementation for one API.
@@ -48,6 +52,30 @@ pub trait Provider: Send + Sync {
     /// that replays scripted fixtures returns `false`, since it has no limits to learn.
     fn paced(&self) -> bool {
         true
+    }
+
+    /// The provider-native compaction this provider serves for `model`
+    /// ([`crate::native_compaction`]); `None`, the default, when it serves none, and the session
+    /// writes its own summary.
+    fn native_compaction(&self, model: &Model) -> Option<NativeCompactionSupport> {
+        let _ = model;
+        None
+    }
+
+    /// Run this provider's own compaction of `context`'s messages for a model
+    /// [`Self::native_compaction`] supports. An implementation answers with the stored payload
+    /// (and the readable summary when its format has one), or a failure the caller falls back
+    /// from; it handles the outcomes its documentation names (a retry where it says to) itself.
+    /// The default refuses.
+    fn compact(
+        &self,
+        model: &Model,
+        context: &Context,
+        request: NativeCompactionRequest,
+    ) -> NativeCompactionFuture {
+        let _ = (context, request);
+        let message = format!("{} serves no native compaction", model.provider);
+        Box::pin(async move { Err(NativeCompactionFailure::new(message)) })
     }
 }
 
