@@ -26,29 +26,11 @@
   (each k usage-fields (put total k (+ (total k) (u k))))
   (each k cost-fields (put (total :cost) k (+ (get-in total [:cost k]) (get-in u [:cost k])))))
 
-(defn- subtract-usage
-  "Remove a block from a total, each field clamped at zero (absorbs attribution drift)."
-  [total u]
-  (each k usage-fields (put total k (max 0 (- (total k) (u k)))))
-  (each k cost-fields (put (total :cost) k (max 0 (- (get-in total [:cost k]) (get-in u [:cost k]))))))
-
 (defn scanner
   "An empty usage scan, to fold rows into with `fold-row`."
   []
   @{:order @[] :by-id @{} :recorded @{} :child (zero-usage) :child-ids @{}
     :billed (zero-usage) :billed-count 0})
-
-(defn- billed-usage
-  "The usage block of a row that bills a model call outside the agent loop, or nil."
-  [row]
-  (case (row :type)
-    "compaction" (get row :usage)
-    "branch_summary" (get row :usage)
-    "custom" (let [data (get row :data)]
-               (when (and (= (row :customType) "model_usage") (dictionary? data)
-                          (string? (data :provider)) (string? (data :modelId)))
-                 (data :usage)))
-    nil))
 
 (defn fold-row
   "Fold one transcript row into a scan."
@@ -70,7 +52,15 @@
         (when (or (not (string? id)) (empty? id) (not ((scan :child-ids) id)))
           (when (and (string? id) (not (empty? id))) (put (scan :child-ids) id true))
           (add-usage (scan :child) (usage-of child)))))
-    (when-let [block (billed-usage row)]
+    # A row that bills a model call outside the agent loop.
+    (let [data (get row :data)
+          block (case (row :type)
+                  "compaction" (get row :usage)
+                  "branch_summary" (get row :usage)
+                  "custom" (when (and (= (row :customType) "model_usage") (dictionary? data)
+                                      (string? (data :provider)) (string? (data :modelId)))
+                             (data :usage))
+                  nil)]
       (when (dictionary? block)
         (add-usage (scan :billed) (usage-of block))
         (update scan :billed-count inc)))))
@@ -84,7 +74,10 @@
   (add-usage total (scan :billed))
   (def own (zero-usage))
   (add-usage own total)
-  (subtract-usage own (scan :child))
+  # Without the attributed child spend, each field clamped at zero (absorbs attribution drift).
+  (def child (scan :child))
+  (each k usage-fields (put own k (max 0 (- (own k) (child k)))))
+  (each k cost-fields (put (own :cost) k (max 0 (- (get-in own [:cost k]) (get-in child [:cost k])))))
   (defn frozen [u] (struct ;(kvs u) :cost (table/to-struct (u :cost)) :billing nil))
   {:own (frozen own) :total (frozen total)})
 
