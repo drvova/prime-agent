@@ -19,17 +19,14 @@ use std::sync::{Arc, Mutex, PoisonError};
 use anyhow::anyhow;
 
 use super::engine::{Arity, KernelEngine, Reply};
+use super::sources::{self, Source};
 
 /// The deprecated names and their replacements, one `old-name replacement`
 /// per line; `#` starts a comment line.
 const ALIASES: &str = include_str!("deprecated/aliases.txt");
 
 /// `(%deprecated name)`: print the notice for `name` the first time.
-pub(super) const SCHEME: &str = r"
-(define (%deprecated name)
-  (let ([notice (%deprecation-notice name)])
-    (when (> (string-length notice) 0) (displayln notice))))
-";
+pub(super) const SCHEME: &Source = sources::named("deprecated/notice");
 
 /// The line that tells `subject` is deprecated, naming `replacement`.
 fn notice(subject: &str, replacement: Option<&str>) -> String {
@@ -87,6 +84,6 @@ pub(super) fn register(
         }),
     );
     engine
-        .load(SCHEME)
+        .load(SCHEME.text)
         .map_err(|error| anyhow!("the deprecated-name notice failed to load: {error}"))
 }

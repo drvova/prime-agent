@@ -64,6 +64,7 @@ use super::edit_replace;
 use crate::fs_edit::{FsEditHost, REWRITE_KEY};
 use crate::fs_search::FsSearchHost;
 use crate::kernel::scheme::contracts::{self, Spelling};
+use crate::kernel::scheme::sources::{self, Source};
 use crate::kernel::shared::{HostRequestHandlers, HostRequestPayload, KernelDiffDisplay};
 use crate::symbol_index::{register_symbol_handler, SymbolIndex};
 use crate::tools::path_utils::resolve_to_cwd;
@@ -73,23 +74,7 @@ use seen_lines::{Change, SeenLines, Stamp};
 
 /// The Scheme side of the file tools, defined in every session engine after
 /// the native tools' `%native`.
-pub(super) const TOOLS: &str = r#"
-(define/kw (fs-symbol name max-references: [max-references (void)])
-  (%native "fs-symbol"
-           (%hash-insert (%tool-options 'max-references max-references) 'name name)))
-;; `edits` is the patch, data rather than options: it stays a hash or a list.
-(define/kw (fs-edit path edits
-                 view: [view (void)] on-stale: [on-stale (void)] force: [force (void)])
-  (%native "fs-edit"
-           (%hash-insert (%hash-insert (%tool-options 'view view 'on-stale on-stale 'force force)
-                                     'path path)
-                        'edits edits)))
-(define/kw (fs-write path text force: [force (void)])
-  (%native "fs-write"
-           (%hash-insert (%hash-insert (%tool-options 'force force)
-                                     'path path)
-                        'text text)))
-"#;
+pub(super) const TOOLS: &Source = sources::named("native/files");
 
 /// The options a tool accepts besides `path`: each one's Scheme name and the
 /// payload key it fills.

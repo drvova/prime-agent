@@ -655,13 +655,16 @@ async fn a_background_cells_agent_message_reaches_the_late_handler() {
 #[test]
 fn no_kernel_function_replaces_a_builtin() {
     let builtins = crate::kernel::scheme::chez::open_globals();
-    let taken: Vec<&str> = [crate::kernel::scheme::scheduler::SCHEME, super::CELL_API]
-        .iter()
-        .flat_map(|source| source.lines())
-        .filter_map(|line| line.strip_prefix("(define ("))
-        .filter_map(|rest| rest.split([' ', ')']).next())
-        .filter(|name| builtins.contains(name))
-        .collect();
+    let taken: Vec<&str> = [
+        crate::kernel::scheme::scheduler::SCHEME.text,
+        super::CELL_API.text,
+    ]
+    .iter()
+    .flat_map(|source| source.lines())
+    .filter_map(|line| line.strip_prefix("(define ("))
+    .filter_map(|rest| rest.split([' ', ')']).next())
+    .filter(|name| builtins.contains(name))
+    .collect();
     assert_eq!(taken, Vec::<&str>::new());
 }
 

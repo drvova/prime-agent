@@ -15,25 +15,13 @@ use std::sync::Arc;
 use anyhow::anyhow;
 
 use super::engine::{Arity, KernelEngine, Reply};
+use super::sources::{self, Source};
 
 use crate::kernel::shared::{ReferenceLookupFact, ReferenceLookupObserver};
 
 /// The Scheme side, loaded once `%api-help-text` and `%api-search-text`
 /// are defined.
-pub(super) const SCHEME: &str = r#"
-(define/kw (api-help [topic #f] search: [query #f] limit: [limit 5])
-  (cond
-    [(and topic query) (error 'api-help "pass a topic or search:, not both")]
-    [query
-     (unless (string? query)
-       (error 'api-help "search: must be a string"))
-     (let ([limit (%integer "api-help" "limit:" limit)])
-       (unless (> limit 0)
-         (error 'api-help "limit: must be at least 1"))
-       (display (%api-search-text query limit)))]
-    [else
-     (display (%api-help-text (or topic "")))]))
-"#;
+pub(super) const SCHEME: &Source = sources::named("api_help");
 
 /// Define `(api-help [topic] search: limit:)` in a session's `engine`;
 /// `observer` hears each call.
@@ -85,7 +73,7 @@ pub(super) fn register(
         }),
     );
     engine
-        .load(SCHEME)
+        .load(SCHEME.text)
         .map_err(|error| anyhow!("the Scheme API reference functions failed to load: {error}"))?;
     Ok(())
 }

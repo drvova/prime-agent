@@ -1110,6 +1110,7 @@ async fn cancelling_a_background_cell_kills_its_command_and_keeps_its_detached_j
 fn no_bash_name_replaces_a_builtin() {
     let builtins = crate::kernel::scheme::chez::open_globals();
     let taken: Vec<&str> = SCHEME
+        .text
         .lines()
         .filter_map(|line| line.strip_prefix("(define "))
         .filter_map(|rest| rest.trim_start_matches('(').split([' ', ')']).next())

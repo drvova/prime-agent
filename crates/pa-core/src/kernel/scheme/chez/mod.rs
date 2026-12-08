@@ -42,26 +42,28 @@ use pa_chez::{
     Activation, CancelToken, CellOutcome, HostFunction, HostResult, Sandbox, StepBudget,
 };
 
+use super::sources::{self, Source};
+
 /// The prelude: Scheme files evaluated in each sandbox before its first
 /// cell, in this order. Each file says what it defines and what a later file
 /// may extend; `names.ss`, last, names what a cell may reach.
-const PRELUDE: &[(&str, &str)] = &[
-    ("core.ss", include_str!("prelude/core.ss")),
-    ("print.ss", include_str!("prelude/print.ss")),
-    ("errors.ss", include_str!("prelude/errors.ss")),
-    ("define.ss", include_str!("prelude/define.ss")),
-    ("read.ss", include_str!("prelude/read.ss")),
-    ("scope.ss", include_str!("prelude/scope.ss")),
-    ("hash.ss", include_str!("prelude/hash.ss")),
-    ("json.ss", include_str!("prelude/json.ss")),
-    ("checks.ss", include_str!("prelude/checks.ss")),
-    ("numbers.ss", include_str!("prelude/numbers.ss")),
-    ("lists.ss", include_str!("prelude/lists.ss")),
-    ("strings.ss", include_str!("prelude/strings.ss")),
-    ("vectors.ss", include_str!("prelude/vectors.ss")),
-    ("ports.ss", include_str!("prelude/ports.ss")),
-    ("builtins.ss", include_str!("prelude/builtins.ss")),
-    ("names.ss", include_str!("prelude/names.ss")),
+const PRELUDE: &[&Source] = &[
+    sources::named("chez/prelude/core"),
+    sources::named("chez/prelude/print"),
+    sources::named("chez/prelude/errors"),
+    sources::named("chez/prelude/define"),
+    sources::named("chez/prelude/read"),
+    sources::named("chez/prelude/scope"),
+    sources::named("chez/prelude/hash"),
+    sources::named("chez/prelude/json"),
+    sources::named("chez/prelude/checks"),
+    sources::named("chez/prelude/numbers"),
+    sources::named("chez/prelude/lists"),
+    sources::named("chez/prelude/strings"),
+    sources::named("chez/prelude/vectors"),
+    sources::named("chez/prelude/ports"),
+    sources::named("chez/prelude/builtins"),
+    sources::named("chez/prelude/names"),
 ];
 
 /// The names of Chez's `scheme-environment` a sandbox exposes; the file says
@@ -160,7 +162,10 @@ impl ChezSession {
         let mut sandbox = Sandbox::new(activation, &names, &hosts)?;
         let files = PRELUDE
             .iter()
-            .copied()
+            .map(|source| {
+                let file = source.path.rsplit('/').next().unwrap_or(source.path);
+                (file, source.text)
+            })
             .chain(programs.iter().copied())
             .chain([("the cells' environment", "(%open-cells!)")]);
         for (file, source) in files {

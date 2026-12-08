@@ -174,7 +174,7 @@ pub(super) enum Step {
     /// once the session binds it.
     Text(&'static str),
     /// [`KernelEngine::load`] of one of the kernel's own sources.
-    Source(&'static str),
+    Source(&'static super::sources::Source),
 }
 
 /// The engine a session's kernel is built on, and the cells it runs.
