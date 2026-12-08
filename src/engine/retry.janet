@@ -58,6 +58,13 @@
     (= kind "auth") (pos? retries)
     false))
 
+(def- transport-texts
+  ```What this port's own transport raises for a connection that broke, timed
+  out or was refused mid-request (std/http, net, ev deadlines, a stream's
+  error event), matched in lower case; Rust's disclosures do not name them.```
+  [["overloaded" "overloaded"] ["deadline expired" "timeout"] ["timed out" "timeout"]
+   ["reset by peer" "network"] ["connection" "network"] ["unexpected end" "network"]])
+
 (defn failure-of
   ```The failure a provider error's message describes, {:kind :status}, or nil
   when the message is not a provider failure (it then propagates as is).```
@@ -82,13 +89,11 @@
       "refusal" "refusal"
       "context_limit" "context_overflow"
       "cancelled" "aborted"
-      (when (and status (<= 400 status 499)) "invalid_request")))
+      (if (and status (<= 400 status 499))
+        "invalid_request"
+        (unless status
+          (get (find |(string/find ($ 0) (string/ascii-lower message)) transport-texts) 1)))))
   (when kind {:kind kind :status status}))
-
-(defn- output-limit? [reply]
-  (and (not= (reply :stop) :error)
-       (truthy? (index-of (reply :stop) ["max_tokens" "length"]))
-       (empty? (get-in reply [:message :calls] []))))
 
 (defn run-with-retry
   ```Run one request under the retry policy and return the reply that ends
@@ -116,7 +121,9 @@
     (set previous reply)
     (set next :retry)
     (cond
-      (output-limit? reply)
+      # A reply cut off at its output limit, without a call to run.
+      (and (index-of (reply :stop) ["max_tokens" "length"])
+           (empty? (get-in reply [:message :calls] [])))
       (do (++ cuts)
         (if (< cuts max-output-limit-cuts)
           (set next :continue-after-output-limit)

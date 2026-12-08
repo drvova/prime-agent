@@ -113,6 +113,10 @@
   (is= {:kind "payment_required" :status 402} (retry/failure-of "provider: x returned 402: no credits"))
   (is= {:kind "context_overflow"} (retry/failure-of "context_length_exceeded"))
   (is= {:kind "network"} (retry/failure-of "Connection error."))
-  (is= nil (retry/failure-of "provider: the faux script is exhausted")))
+  (is= nil (retry/failure-of "provider: the faux script is exhausted"))
+  # The port's own transport errors are the connection family, and retried.
+  (is= @[{:kind "network"} {:kind "network"} {:kind "timeout"} {:kind "overloaded"}]
+       (map retry/failure-of ["http: connection closed before a response" "read: Connection reset by peer"
+                              "deadline expired" "provider: Overloaded"])))
 
 (report)
