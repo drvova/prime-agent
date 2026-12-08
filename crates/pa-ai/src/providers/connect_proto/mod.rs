@@ -48,7 +48,7 @@ mod wire;
 #[cfg(test)]
 mod tests;
 
-use descriptor::{Compression, DeltaMode, Descriptor, ResponseSpec, Source};
+use descriptor::{Auth, Compression, DeltaMode, Descriptor, NumberPath, ResponseSpec, Source};
 
 pub const API_CONNECT_PROTO: &str = "connect-proto";
 
@@ -79,6 +79,14 @@ pub struct ConnectStats {
     pub generated_value_request_count: u64,
     /// Requests with a dynamic header derived from the key, the clock or a random id.
     pub derived_header_request_count: u64,
+    /// Requests whose descriptor uses a fixed, sfixed, sint, float or double field, a repeated scalar, a map, a `oneof`, or a typed usage count.
+    pub field_type_request_count: u64,
+    /// Requests whose descriptor uses a `default`, a `template`, a clock format (`timestampSeconds`, `timestampIso8601`) or `sessionUuid`.
+    pub body_value_request_count: u64,
+    /// Requests whose descriptor signs a header (`{{sha256:…}}`, `{{hmacSha256:…}}`) or names its own `auth`.
+    pub signed_request_count: u64,
+    /// Requests whose descriptor iterates a message's `images` or `blocks`.
+    pub content_list_request_count: u64,
 }
 
 static REQUESTS: AtomicU64 = AtomicU64::new(0);
@@ -87,6 +95,13 @@ static GZIP_FRAMES: AtomicU64 = AtomicU64::new(0);
 static DESCRIPTOR_ERRORS: AtomicU64 = AtomicU64::new(0);
 static GENERATED_VALUE_REQUESTS: AtomicU64 = AtomicU64::new(0);
 static DERIVED_HEADER_REQUESTS: AtomicU64 = AtomicU64::new(0);
+static FIELD_TYPE_REQUESTS: AtomicU64 = AtomicU64::new(0);
+
+static BODY_VALUE_REQUESTS: AtomicU64 = AtomicU64::new(0);
+
+static SIGNED_REQUESTS: AtomicU64 = AtomicU64::new(0);
+
+static CONTENT_LIST_REQUESTS: AtomicU64 = AtomicU64::new(0);
 
 /// Take (and reset) the counts since the last take.
 #[must_use]
@@ -98,6 +113,10 @@ pub fn take_stats() -> ConnectStats {
         descriptor_error_count: DESCRIPTOR_ERRORS.swap(0, Ordering::Relaxed),
         generated_value_request_count: GENERATED_VALUE_REQUESTS.swap(0, Ordering::Relaxed),
         derived_header_request_count: DERIVED_HEADER_REQUESTS.swap(0, Ordering::Relaxed),
+        field_type_request_count: FIELD_TYPE_REQUESTS.swap(0, Ordering::Relaxed),
+        body_value_request_count: BODY_VALUE_REQUESTS.swap(0, Ordering::Relaxed),
+        signed_request_count: SIGNED_REQUESTS.swap(0, Ordering::Relaxed),
+        content_list_request_count: CONTENT_LIST_REQUESTS.swap(0, Ordering::Relaxed),
     }
 }
 
@@ -214,19 +233,22 @@ fn stream_connect(
 }
 
 /// The request's headers, later entries replacing earlier ones of the same name (compared
-/// case-insensitively): the transport's defaults (the bearer key, the descriptor's content type,
+/// case-insensitively): the transport's defaults (the key as the descriptor's `auth` says, a
+/// bearer `authorization` by default; the descriptor's content type,
 /// the Connect protocol version, the encodings it reads and the one its request is sent in), the
 /// descriptor's `headers`, the model's own headers, the
 /// caller's headers (models.json provider `headers`, then the model's), then the descriptor's
 /// `dynamicHeaders` with their placeholders filled ([`derived::fill_template`]) from the
-/// request's clock reading `now_ms` and random source `rng`. A dynamic header whose placeholder
-/// has no value on this request (no session id, no API key) is left out.
+/// request's clock reading `now_ms` and random source `rng`, and the signatures over `signing`
+/// (the request as sent: these headers are computed after its body). A dynamic header whose
+/// placeholder has no value on this request (no session id, no API key) is left out.
 pub(crate) fn request_headers(
     model: &Model,
     descriptor: &Descriptor,
     options: &StreamOptions,
     api_key: &str,
     now_ms: u64,
+    signing: &derived::Signing<'_>,
     rng: &mut dyn RngCore,
 ) -> Vec<(String, String)> {
     let mut headers: Vec<(String, String)> = Vec::new();
@@ -234,7 +256,12 @@ pub(crate) fn request_headers(
         headers.retain(|(existing, _)| !existing.eq_ignore_ascii_case(name));
         headers.push((name.to_string(), value));
     };
-    set("authorization", format!("Bearer {api_key}"));
+    match &descriptor.auth {
+        Auth::Bearer => set("authorization", format!("Bearer {api_key}")),
+        Auth::Header { name, scheme } if scheme.is_empty() => set(name, api_key.to_string()),
+        Auth::Header { name, scheme } => set(name, format!("{scheme} {api_key}")),
+        Auth::None => {}
+    }
     set("content-type", descriptor.content_type.clone());
     set("connect-protocol-version", "1".to_string());
     match (descriptor.streaming, descriptor.compression) {
@@ -265,6 +292,7 @@ pub(crate) fn request_headers(
         model_id: &model.id,
         api_key: Some(api_key).filter(|key| !key.is_empty()),
         now_ms,
+        signing: Some(signing),
     };
     let uuid = OnceCell::new();
     for (name, template) in &descriptor.dynamic_headers {
@@ -309,10 +337,18 @@ async fn run_stream(
         .api_key
         .clone()
         .filter(|key| !key.is_empty())
-        .or_else(|| get_env_api_key(&model.provider))
-        .ok_or_else(|| {
-            ProviderError::Message(format!("No API key for provider: {}", model.provider))
-        })?;
+        .or_else(|| get_env_api_key(&model.provider));
+    // A descriptor whose auth is `none` authenticates by its signature (or not at all).
+    let api_key = match (api_key, &descriptor.auth) {
+        (Some(key), _) => key,
+        (None, Auth::None) => String::new(),
+        (None, Auth::Bearer | Auth::Header { .. }) => {
+            return Err(ProviderError::Message(format!(
+                "No API key for provider: {}",
+                model.provider
+            )))
+        }
+    };
     // One clock reading and one random source per request: every generated value comes from
     // these.
     let request_ms = now_ms();
@@ -327,6 +363,8 @@ async fn run_stream(
             messages: &request::conversation(model, context),
             tools: context.tools.as_deref().unwrap_or_default(),
             now_ms: request_ms,
+            api_key: Some(api_key.as_str()).filter(|key| !key.is_empty()),
+            client_version: env!("CARGO_PKG_VERSION"),
         },
         &mut rand::thread_rng(),
     )
@@ -362,12 +400,32 @@ async fn run_stream(
     if descriptor.derives_headers() {
         DERIVED_HEADER_REQUESTS.fetch_add(1, Ordering::Relaxed);
     }
+    if descriptor.uses_field_types() {
+        FIELD_TYPE_REQUESTS.fetch_add(1, Ordering::Relaxed);
+    }
+    if descriptor.uses_body_values() {
+        BODY_VALUE_REQUESTS.fetch_add(1, Ordering::Relaxed);
+    }
+    if descriptor.signs_or_sets_auth() {
+        SIGNED_REQUESTS.fetch_add(1, Ordering::Relaxed);
+    }
+    if descriptor.iterates_content() {
+        CONTENT_LIST_REQUESTS.fetch_add(1, Ordering::Relaxed);
+    }
+    let parsed = url::Url::parse(&url)
+        .map_err(|error| ProviderError::Message(format!("Connect URL {url}: {error}")))?;
     let headers = request_headers(
         model,
         &descriptor,
         &options.base,
         &api_key,
         request_ms,
+        &derived::Signing {
+            method: "POST",
+            path: parsed.path(),
+            query: parsed.query().unwrap_or_default(),
+            body: &body,
+        },
         &mut rand::thread_rng(),
     );
     let mut response = send_bytes(
@@ -486,6 +544,24 @@ fn http_error(status: u16, body: &str, headers: &HashMap<String, String>) -> Pro
     })
 }
 
+/// A usage count at its path: varints for a plain path, the declared type (packed or not) for a
+/// typed one.
+fn usage_count(message: &[u8], usage: &NumberPath) -> Result<Option<u64>, String> {
+    let Some(wire) = usage.wire else {
+        return wire::last_varint_at(message, &usage.path);
+    };
+    wire::last_number_at(message, &usage.path, wire)?
+        .map(|count| {
+            u64::try_from(count).map_err(|_| {
+                format!(
+                    "Connect response usage count at path {} is {count}, not a count",
+                    wire::path_text(&usage.path)
+                )
+            })
+        })
+        .transpose()
+}
+
 /// What one text channel (text or thinking) has received, for the cumulative mode's diff.
 #[derive(Default)]
 struct Channel {
@@ -560,14 +636,18 @@ impl StreamState {
                 self.tool_call(id, name, &arguments, output, writer);
             }
         }
-        let input = match &spec.usage_input {
-            Some(path) => wire::last_varint_at(message, path)?,
-            None => None,
-        };
-        let output_tokens = match &spec.usage_output {
-            Some(path) => wire::last_varint_at(message, path)?,
-            None => None,
-        };
+        let input = spec
+            .usage_input
+            .as_ref()
+            .map(|usage| usage_count(message, usage))
+            .transpose()?
+            .flatten();
+        let output_tokens = spec
+            .usage_output
+            .as_ref()
+            .map(|usage| usage_count(message, usage))
+            .transpose()?
+            .flatten();
         if input.is_some() || output_tokens.is_some() {
             output.usage.input = input.unwrap_or(output.usage.input);
             output.usage.output = output_tokens.unwrap_or(output.usage.output);

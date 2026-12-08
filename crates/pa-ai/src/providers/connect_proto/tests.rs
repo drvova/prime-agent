@@ -22,6 +22,19 @@ const REQUEST_GOLDEN_HEX: &str = include_str!("fixtures/request.golden.hex");
 const SECOND_DESCRIPTOR: &str = include_str!("fixtures/descriptor.second.json");
 const SECOND_REQUEST_GOLDEN_HEX: &str = include_str!("fixtures/request.second.golden.hex");
 
+mod body_values;
+mod content_lists;
+mod field_types;
+mod signing;
+
+/// A request no signature covers, for header tests that sign nothing.
+const UNSIGNED: derived::Signing<'static> = derived::Signing {
+    method: "POST",
+    path: "/",
+    query: "",
+    body: &[],
+};
+
 fn unhex(text: &str) -> Vec<u8> {
     let joined: String = text.split_whitespace().collect();
     hex::decode(joined).expect("fixture hex")
@@ -318,6 +331,7 @@ fn header_layers_merge_in_order() {
         &options,
         "key",
         0,
+        &UNSIGNED,
         &mut rand::thread_rng(),
     );
     assert_eq!(
@@ -523,6 +537,8 @@ fn second_request(messages: &[Message], now_ms: u64, rng: &mut dyn rand::RngCore
             messages,
             tools: &tools,
             now_ms,
+            api_key: None,
+            client_version: "0.0.0",
         },
         rng,
     )
@@ -626,7 +642,7 @@ fn generated_sources_are_refused_outside_their_scope() {
         [
             "compat.connect.request.root[2].fields[0].from: unknown source \"uuid\" in the message scope (expected one of: role, text, thinking, toolCallId, toolName, isError, uuidPerItem)".to_string(),
             "compat.connect.request.root[2].fields[4].fields[0].from: unknown source \"timestampMillis\" in the tool call scope (expected one of: id, name, arguments, uuidPerItem)".to_string(),
-            "compat.connect.request.root[0].from: unknown source \"uuidPerItem\" in the request scope (expected one of: modelId, systemPrompt, sessionId, maxTokens, reasoning, uuid, timestampMillis)".to_string(),
+            "compat.connect.request.root[0].from: unknown source \"uuidPerItem\" in the request scope (expected one of: modelId, systemPrompt, sessionId, maxTokens, reasoning, uuid, timestampMillis, timestampSeconds, timestampIso8601, sessionUuid)".to_string(),
         ]
     );
 }
@@ -671,6 +687,7 @@ fn derived_headers_fill_from_the_key_the_clock_and_one_request_id() {
             &StreamOptions::default(),
             api_key,
             1_765_000_000_123,
+            &UNSIGNED,
             &mut StdRng::seed_from_u64(7),
         );
         headers
@@ -720,7 +737,7 @@ fn derived_placeholders_are_checked_at_load() {
         [refused("{{sha256ApiKey:a.b}}"), refused("{{cheksumScramble}}")],
         [
             "compat.connect.dynamicHeaders.x-key-digest: placeholder {{sha256ApiKey:a.b}} has a salt outside [A-Za-z0-9_-]".to_string(),
-            "compat.connect.dynamicHeaders.x-key-digest: unknown placeholder {{cheksumScramble}} (expected one of {{sessionId}}, {{clientVersion}}, {{modelId}}, {{sha256ApiKey}}, {{uuid}}, {{timestampSeconds}}, {{checksumScramble}}, {{sha256ApiKey:<salt>}})".to_string(),
+            "compat.connect.dynamicHeaders.x-key-digest: unknown placeholder {{cheksumScramble}} (expected one of {{sessionId}}, {{clientVersion}}, {{modelId}}, {{sha256ApiKey}}, {{uuid}}, {{timestampSeconds}}, {{checksumScramble}}, {{timestampMillis}}, {{timestampIso8601}}, {{sessionUuid}}, {{sha256ApiKey:<salt>}}, {{sha256:<parts>}}, {{hmacSha256:<parts>}})".to_string(),
         ]
     );
 }

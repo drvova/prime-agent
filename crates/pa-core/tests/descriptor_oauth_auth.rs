@@ -707,3 +707,28 @@ fn loading_the_registry_never_refreshes() {
     assert!(started.elapsed() < Duration::from_secs(5));
     assert!(server.requests("/token").is_empty());
 }
+
+/// Q&A: a `connect-proto` provider's `oauth` sign-in refreshes as any other api's does: its
+/// near-expiry token is refreshed on resolution and the rotated refresh token is stored.
+#[test]
+fn a_connect_proto_provider_refreshes_its_oauth_token() {
+    let server = rotating_server(false);
+    let dir = agent_dir(&server);
+    let models_path = dir.path().join("models.json");
+    let mut models: Value =
+        serde_json::from_str(&std::fs::read_to_string(&models_path).unwrap()).unwrap();
+    models["providers"][PROVIDER]["api"] = json!("connect-proto");
+    models["providers"][PROVIDER]["compat"] = json!({ "connect": {
+        "service": "acme.chat.v1.Chat",
+        "method": "Stream",
+        "request": { "root": [
+            { "name": "model", "field": 1, "type": "string", "from": "modelId" }
+        ] },
+        "response": { "text": "1" }
+    } });
+    std::fs::write(&models_path, models.to_string()).unwrap();
+    store_sign_in(dir.path(), &server, "at-1", "rt-1", now_ms() + 30_000);
+    assert_eq!(resolve(dir.path()), served("at-2"));
+    assert_eq!(stored(dir.path())["refresh"], json!("rt-2"));
+    assert_eq!(sent_refreshes(&server), vec!["rt-1"]);
+}

@@ -604,7 +604,7 @@ mod tests {
             [
                 Ok(()),
                 Err("Provider example-connect, model m: api \"connect-proto\" needs a \"compat.connect\" descriptor".to_string()),
-                Err("Provider example-connect: compat.connect.request.root[0]: unknown field `form`, expected one of `name`, `field`, `type`, `from`, `value`, `map`, `fields`".to_string()),
+                Err("Provider example-connect: compat.connect.request.root[0]: unknown field `form`, expected one of `name`, `field`, `type`, `from`, `value`, `map`, `fields`, `oneof`, `packed`, `default`, `template`".to_string()),
             ]
         );
     }
