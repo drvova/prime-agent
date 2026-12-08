@@ -7,7 +7,6 @@
 # system prompt that are cache-stable) :temperature :headers :tool-choice.
 
 (import ../turn :as turn)
-(import ../../std/sse :as sse)
 (import ../../std/json :as json)
 
 (def claude-code-version
@@ -332,7 +331,6 @@
   (def model (target :model))
   (def key (target :key))
   (def cache (cache-control model (target :env) (request :cache-retention)))
-  (def res (turn/post-stream target "/v1/messages" (request-headers model key request)
-                             (build-params model request (oauth-token? key) cache)))
-  (defer ((res :close))
-    (parse-stream (sse/events (res :next-chunk)) model cache on-event)))
+  (turn/stream target "/v1/messages" (request-headers model key request)
+               (build-params model request (oauth-token? key) cache) request
+               |(parse-stream $ model cache on-event)))

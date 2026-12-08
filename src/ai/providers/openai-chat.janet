@@ -3,7 +3,6 @@
 # speak this API.
 
 (import ../turn :as turn)
-(import ../../std/sse :as sse)
 (import ../../std/json :as json)
 
 (defn- user-content [m]
@@ -104,9 +103,8 @@
              (not= false (get-in model [:compat :supportsReasoningEffort])))
     (put body :reasoning_effort (case (request :thinking) :minimal "low" :xhigh "high" :max "high"
                                   (string (request :thinking)))))
-  (def res (turn/post-stream target "/chat/completions"
-                             (merge {"Authorization" (string "Bearer " (target :key))}
-                                    (get model :headers {}) (get request :headers {}))
-                             (table/to-struct body)))
-  (defer ((res :close))
-    (parse-stream (sse/events (res :next-chunk)) model on-event)))
+  (turn/stream target "/chat/completions"
+               (merge {"Authorization" (string "Bearer " (target :key))}
+                      (get model :headers {}) (get request :headers {}))
+               (table/to-struct body) request
+               |(parse-stream $ model on-event)))

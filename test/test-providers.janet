@@ -6,6 +6,7 @@
 (import ../src/ai/providers/openai-responses :as responses)
 (import ../src/ai/models :as models)
 (import ../src/ai/turn :as turn)
+(import ../src/agent :as agent)
 (import ../src/std/http :as http)
 (import ../src/std/sse :as sse)
 (import ../src/std/json :as json)
@@ -287,6 +288,51 @@ data: {"type":"message_stop"}`
     (is= {:type "tool_result" :tool_use_id "a" :content "1" :is_error false
           :cache_control {:type "ephemeral"}}
          (get-in body [:messages 2 :content 0]))))
+
+# ------------------------------------------------------------------
+# Stall watch
+
+(defn paced-server
+  ```A raw local server that answers a request with an SSE head, then writes
+  each of `frames` after its delay in seconds, then closes. Returns
+  [server base-url].```
+  [frames]
+  (def server (net/server "127.0.0.1" 0
+                          (fn [conn]
+                            (defer (:close conn)
+                              (:read conn 65536)
+                              (:write conn "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n")
+                              # A client that cut the stream resets the connection; that ends the answer.
+                              (protect (each [delay frame] frames
+                                         (ev/sleep delay)
+                                         (:write conn frame)))))))
+  [server (string "http://127.0.0.1:" (in (net/localname server) 1))])
+
+(defn stall-turn [frames]
+  (def [server base] (paced-server frames))
+  (defer (:close server)
+    (def scope (types/make-scope :cwd tmp :env {"ANTHROPIC_API_KEY" "k" "ANTHROPIC_BASE_URL" base}))
+    (protect (providers/stream-turn (models/target scope "claude-sonnet-5-5")
+                                    {:system "s" :messages [{:role :user :text "hi"}] :stall-timeout 0.4}))))
+
+(def- start-frames
+  [[0 "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":1,\"output_tokens\":0}}}\n\n"]
+   [0 "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n"]])
+
+(deftest a-stream-that-keeps-emitting-is-not-cut
+  # A second of deltas, each well inside the 0.4 s timeout.
+  (def delta (string "event: content_block_delta\ndata: "
+                     (json/encode-string {:type "content_block_delta" :index 0 :delta {:type "text_delta" :text "a"}})
+                     "\n\n"))
+  (def [ok r] (stall-turn [;start-frames ;(seq [_ :range [0 4]] [0.25 delta])
+                           [0 "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"]]))
+  (is= [true "aaaa"] [ok (get-in r [:message :text])]))
+
+(deftest a-stream-that-only-pings-is-cut-and-retried
+  # Pings carry no content, so they are not progress.
+  (def [ok err] (stall-turn [;start-frames ;(seq [_ :range [0 6]] [0.1 "event: ping\ndata: {\"type\":\"ping\"}\n\n"])]))
+  (is= [false "provider: the stream timed out: it sent nothing for 0.4 s and was cut"] [ok (string err)])
+  (is (agent/retryable? err) "the retry rule re-issues a cut stream"))
 
 # ------------------------------------------------------------------
 # OpenAI Chat Completions

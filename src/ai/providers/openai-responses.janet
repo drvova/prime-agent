@@ -7,7 +7,6 @@
 # back unchanged on the next turn of the same model.
 
 (import ../turn :as turn)
-(import ../../std/sse :as sse)
 (import ../../std/json :as json)
 
 (defn- split-id [id]
@@ -157,9 +156,8 @@
   "Run one turn against a Responses endpoint."
   [target request on-event]
   (def model (target :model))
-  (def res (turn/post-stream target "/responses"
-                             (merge {"Authorization" (string "Bearer " (target :key))}
-                                    (get model :headers {}) (get request :headers {}))
-                             (build-params model request)))
-  (defer ((res :close))
-    (parse-stream (sse/events (res :next-chunk)) model on-event)))
+  (turn/stream target "/responses"
+               (merge {"Authorization" (string "Bearer " (target :key))}
+                      (get model :headers {}) (get request :headers {}))
+               (build-params model request) request
+               |(parse-stream $ model on-event)))

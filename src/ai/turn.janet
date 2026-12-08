@@ -15,6 +15,7 @@
 
 (import ../std/http :as http)
 (import ../std/json :as json)
+(import ../std/sse :as sse)
 
 (def eval-tool-doc
   "Run Janet code in this session's persistent kernel. Definitions persist between calls; the result is the last form's value plus anything printed.")
@@ -32,26 +33,61 @@
   [v]
   (unless (= v :null) v))
 
-(defn post-stream
+(def stall-timeout
+  ```How long a provider's stream may go without an event before it is cut,
+  in seconds: the stream idle timeout Codex CLI keeps. A long prefill or a
+  thinking phase that streams no deltas stays well inside it.```
+  300)
+
+(defn stream
   ```POST `body` as JSON to the target's base URL plus `path`, asking for an
-  event stream. Returns the open response; a non-200 answer raises
-  "provider: <url> returned <status>: <body>" (the retry rule reads the status).
-  A caller header with the same name (any case) replaces a default.```
-  [target path headers body]
+  event stream, and return `(parse next-event)` over its SSE events, closing
+  the response either way. A non-200 answer raises
+  "provider: <url> returned <status>: <body>" (the retry rule reads the
+  status). A caller header with the same name (any case) replaces a default.
+
+  The stall watch: a stream that goes `(request :stall-timeout)` seconds
+  (default `stall-timeout`) without an event, counting from the request,
+  is cut and raises "provider: the stream timed out: it sent nothing for N s
+  and was cut", which the retry rule re-issues. Pings carry no content and
+  are not progress, so a stream that only pings is cut too.```
+  [target path headers body request parse]
   (def url (string (string/trimr (target :base) "/") path))
   (def merged @{})
   (each hs [{"Content-Type" "application/json" "Accept" "text/event-stream"} headers]
     (eachp [k v] hs
       (each old (keys merged) (when (= (string/ascii-lower old) (string/ascii-lower k)) (put merged old nil)))
       (when v (put merged k v))))
-  (def res (http/open "POST" url {:headers merged
-                                  :body (json/encode-string body)
-                                  :proxy (http/proxy-for (target :env) (http/parse-url url))}))
-  (unless (= (res :status) 200)
-    (def text (http/read-all (res :next-chunk) (* 1024 1024)))
-    ((res :close))
-    (errorf "provider: %s returned %d: %s" url (res :status) text))
-  res)
+  (def timeout (get request :stall-timeout stall-timeout))
+  (var progress (os/clock :monotonic))
+  # Each read runs on its own task, raced against the time left; a stall
+  # cancels the read, which ends its wait on the socket.
+  (defn watched [thunk]
+    (def left (- (+ progress timeout) (os/clock :monotonic)))
+    (def ch (ev/chan 2))
+    # The cancelled task's end goes to this channel, not to stderr.
+    (def quiet (ev/chan 2))
+    (def reader (ev/go (fn [] (ev/give ch (protect (thunk)))) nil quiet))
+    (def timer (ev/go (fn [] (ev/sleep (max left 0)) (ev/give ch :stalled)) nil quiet))
+    (def got (ev/take ch))
+    (if (= got :stalled)
+      (do (ev/cancel reader "stalled")
+          (errorf "provider: the stream timed out: it sent nothing for %v s and was cut" timeout))
+      (do (ev/cancel timer "read")
+          (def [ok v] got)
+          (if ok v (error v)))))
+  (def res (watched |(http/open "POST" url {:headers merged
+                                            :body (json/encode-string body)
+                                            :proxy (http/proxy-for (target :env) (http/parse-url url))})))
+  (defer ((res :close))
+    (unless (= (res :status) 200)
+      (errorf "provider: %s returned %d: %s" url (res :status)
+              (watched |(http/read-all (res :next-chunk) (* 1024 1024)))))
+    (def next-event (sse/events (res :next-chunk)))
+    (parse (fn []
+             (def ev (watched next-event))
+             (when (and ev (not= (ev :event) "ping")) (set progress (os/clock :monotonic)))
+             ev))))
 
 (defn same-model?
   "Whether an assistant message was written by `model` (same id and API)."
