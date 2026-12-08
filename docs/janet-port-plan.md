@@ -13,14 +13,14 @@ what remains, in the order it can land, and how each step is checked.
 | `pa-core` | 201,070 | kernel, tools, session, compaction, MCP, web, worktrees, checkpoints, history (≈4k) | most of it, see W3–W8 |
 | `pa-tui` | 127,726 | a line editor, an event renderer and slash commands (≈400) | almost all, see W10 |
 | `pa-ai` | 53,630 | Anthropic, OpenAI Chat, faux (≈250) | providers, OAuth, quotas, billing, see W2 |
-| `pa-runtime` | 42,916 | bus, lanes, runtime, RPC/ACP, daemon (≈800) | wire2, trust gate, subagent ledger, sources, see W9 |
+| `pa-runtime` | 42,916 | bus, lanes, runtime, RPC/ACP, daemon (≈800) | the Janet wire, trust gate, subagent ledger, sources, see W9 |
 | `pa-cli` | 29,079 | modes and options (≈110) | commands, login, update, see W11 |
 | `pa-types` | 18,458 | scope and ids | grows with each workstream |
 | `pa-shell` | 7,020 | none (commands run on `/bin/sh`) | built-in shell, see W4 |
 | `pa-telemetry` | 6,791 | emitter (≈70) | schema and sinks, see W12 |
 | `pa-agent` | 5,958 | folded into `agent.janet` | loop guards, see W3 |
 | `pa-models` | 3,890 | catalog refresh (≈20) | live catalog transport, see W2 |
-| `pa-log` | 2,251 | WAL store (≈160) | SQLite parity decision, see D3 |
+| `pa-log` | 2,251 | WAL store (≈160) | importer for existing `agent.db`, see W5 |
 | `pa-sources` | 1,543 | timers, watches, webhooks (≈170) | heartbeats, catch-up, see W9 |
 | `pa-chez` | 1,676 | replaced by the Janet kernel | nothing (by design) |
 | `pa-perf` | 6,497 | none | benchmarks, see W12 |
@@ -42,23 +42,30 @@ what remains, in the order it can land, and how each step is checked.
 4. **Rust stays the product until cutover.** Nothing in `crates/` is
    deleted or changed by this plan until W13.
 
-## Decisions needed before W2
+## Goal and decisions
 
-- **D1 — Wire compatibility.** Should the Janet daemon speak the Rust
-  runtime's wire2 (so the Rust TUI, ACP clients and editors keep working
-  against it), or its own protocol? wire2 costs about one extra workstream
-  but makes a gradual cutover possible. *Recommendation: wire2.*
-- **D2 — Built-in shell.** The Rust product runs `bash` on its own shell
-  (`pa-shell`, with `ls`, `grep`, `sed`, `find`, `jq` inside the daemon).
-  Port it (about 7k lines plus a jq interpreter), or keep `/bin/sh`?
-  *Recommendation: keep `/bin/sh` now; port the shell last (W4b) only if
-  Windows or hermetic runs need it.*
-- **D3 — Storage.** The Rust store is SQLite (`agent.db`). Janet has no
-  SQLite without a C shim. Keep the WAL file, or add a `csrc/sqlite.c`
-  shim and read existing `agent.db` files? Reading existing user data needs
-  the shim. *Recommendation: the shim, at the OS boundary like TLS.*
-- **D4 — TUI scope.** The Rust TUI is 128k lines (agents view, pickers,
-  images, mouse, themes). Full parity, or a reduced terminal UI?
+The goal: zero Rust compile-time overhead, no JVM or Node, no external
+package sprawl, and full architectural parity with `prime-agent`: a
+self-improving RLM harness whose model works through a persistent,
+sandboxed Janet REPL (`eval`) for files, shell, tools, sub-agents
+(`rlm-spawn`) and context management, on a durable continual harness and an
+event-driven daemon runtime. The decisions follow from it:
+
+- **D1 — Wire: the Janet daemon's own protocol.** Parity is
+  architectural: one daemon, topics with durable replay, task lanes,
+  attach/snapshot, the same session commands. The Rust TUI and wire2 retire
+  with Rust, so wire2 byte compatibility is not a goal; ACP stays, since
+  editors speak it.
+- **D2 — Shell: built-in, last.** A Janet built-in shell (pipelines,
+  redirections, `ls`/`grep`/`sed`/`find`/`jq` in-process) is part of parity
+  and removes the last dependency on the host's userland; it lands as W4b.
+  Until then `bash` runs `/bin/sh`.
+- **D3 — Storage: the Janet WAL store.** No SQLite shim (no library
+  dependency). Existing installs are brought over once by an importer that
+  reads `agent.db` through the `sqlite3` program when it is present, and the
+  JSONL session files otherwise.
+- **D4 — TUI: full parity, in Janet.** Every screen of the Rust TUI is
+  rebuilt on `csrc/tty.c` and ANSI output; no curses or other library.
 
 ## Workstreams, in order
 
@@ -107,15 +114,17 @@ that closes it. Sizes are the Rust non-test lines it covers.
   `event-*`, `attach-image`, `rz-*` (rizin, behind a check that it is
   installed), web crawl/read parity (readability, PDF capture via a
   browser).
-- W4b (only if D2 says so): the built-in shell from `pa-shell`.
+- W4b (D2): the built-in shell from `pa-shell`, in Janet: the parser,
+  expansions with `pa-shell`'s bounds, pipelines on fibers, and the
+  utilities in-process; programs a script names still run as processes.
 - Verifier: `prompt_guards.rs`'s rule ported: every kernel function and the
   capability reference agree.
 
 ### W5 — Session storage and lifecycle (session 15k, agent_state 1k, pa-log 2k)
 - Leases, the display transcript, the saved-session catalog and its cache,
   usage scan, navigation and fork rules, revival, JSONL import and export.
-- With D3 = shim: `csrc/sqlite.c` and `src/store/sqlite.janet` reading
-  and writing `agent.db` as the Rust release does.
+- The one-time importer (D3): `agent.db` through the `sqlite3` program when
+  present, JSONL session files otherwise, into the WAL store.
 - Verifier: a real `agent.db` from a Rust install opened, listed, resumed
   and written by the Janet daemon; export round-trip byte for byte.
 
@@ -139,21 +148,20 @@ that closes it. Sizes are the Rust non-test lines it covers.
   once.
 
 ### W9 — Runtime daemon parity (pa-runtime 43k, pa-sources 2k)
-- With D1 = wire2: `src/runtime/wire2/` (frames, topics, replay after a
-  sequence), the trust gate with its classes, subagent ledger and display
+- The Janet wire (D1): frames, topics, replay after a sequence, the trust gate with its classes, subagent ledger and display
   files, attach/snapshot shapes, side runs, queue edits, setting switches,
   interaction hub (questions), restart owner (keeper) on unix.
 - Verifier: `runtime_daemon_e2e`'s scenarios rewritten against the Janet
-  daemon; the Rust TUI attached to the Janet daemon as an interoperability
-  check.
+  daemon.
 
 ### W10 — Terminal UI (pa-tui 128k)
-- In D4's scope: chat view with markdown and code, the editor (history,
+- Full parity (D4): chat view with markdown and code, the editor (history,
   autocomplete, external editor), pickers (model, effort, sessions,
   heartbeats, config), agents view, bash view, context view, crash and
   incident notices, keybindings, clipboard and images, mouse.
 - Verifier: tmux user-level tests per screen (as `test-tui-tmux.janet`),
-  plus pa-tui's inbound goldens replayed through the Janet client.
+  plus pa-tui's inbound goldens, translated to the Janet wire, replayed
+  through the Janet client.
 
 ### W11 — CLI commands (pa-cli 29k, update 7k)
 - Every `prime-agent` command and flag kept: sessions, list, stop, rename,
@@ -175,7 +183,6 @@ that closes it. Sizes are the Rust non-test lines it covers.
 
 ## Rough sequencing
 
-W1 → W2 → W3 → W5 can start now; W4, W6, W7 and W8 follow W3; W9 waits
-for D1; W10 waits for D4 and W9; W11 and W12 run alongside W9–W10; W13 last.
+W1 → W2 → W3 → W5 can start now; W4, W6, W7 and W8 follow W3; W10 follows W9; W11 and W12 run alongside W9–W10; W13 last.
 Each workstream is several sessions of work; the largest (W2, W3, W10) are
 best split into per-module steps of a few thousand Rust lines each.
