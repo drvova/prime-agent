@@ -1,0 +1,187 @@
+# The terminal UI: a daemon client that renders a session's stream.
+#
+# The pieces that decide what to show are pure (key decoding, the line
+# editor, event rendering) and tested as such; `run` wires them to the
+# terminal and the daemon. First paint never waits on the network: the frame
+# is drawn before the daemon connection is made, on its own fiber.
+
+(import ./std/json :as json)
+
+(def esc "\e[")
+(defn- sgr [code text] (string esc code "m" text esc "0m"))
+
+# ------------------------------------------------------------------
+# Keys
+
+(defn decode-keys
+  ```Split raw terminal input into keys: a character string, or one of
+  :enter :backspace :left :right :up :down :home :end :delete :ctrl-c
+  :ctrl-d :ctrl-u :ctrl-a :ctrl-e :ctrl-w :tab :escape.```
+  [bytes]
+  (def out @[])
+  (var i 0)
+  (def n (length bytes))
+  (while (< i n)
+    (def b (bytes i))
+    (cond
+      (and (= b 27) (< (inc i) n) (= (bytes (inc i)) 91) (< (+ i 2) n))
+      (let [c (bytes (+ i 2))]
+        (array/push out (case c 65 :up 66 :down 67 :right 68 :left 72 :home 70 :end
+                          51 (do (++ i) :delete) :escape))
+        (+= i 3))
+      (= b 27) (do (array/push out :escape) (++ i))
+      (or (= b 13) (= b 10)) (do (array/push out :enter) (++ i))
+      (or (= b 127) (= b 8)) (do (array/push out :backspace) (++ i))
+      (= b 3) (do (array/push out :ctrl-c) (++ i))
+      (= b 4) (do (array/push out :ctrl-d) (++ i))
+      (= b 21) (do (array/push out :ctrl-u) (++ i))
+      (= b 1) (do (array/push out :ctrl-a) (++ i))
+      (= b 5) (do (array/push out :ctrl-e) (++ i))
+      (= b 23) (do (array/push out :ctrl-w) (++ i))
+      (= b 9) (do (array/push out :tab) (++ i))
+      (< b 32) (++ i)
+      # A UTF-8 sequence stays one character.
+      (let [len (cond (< b 0x80) 1 (< b 0xE0) 2 (< b 0xF0) 3 4)]
+        (array/push out (string/slice bytes i (min n (+ i len))))
+        (+= i len))))
+  out)
+
+# ------------------------------------------------------------------
+# Line editor (cursor counted in characters)
+
+(defn editor "An empty editor." [] {:chars [] :cursor 0 :history [] :hpos nil})
+
+(defn editor-text "The editor's line." [ed] (string/join (ed :chars)))
+
+(defn edit
+  ```Apply a key. Returns [editor action] where action is nil, [:submit text],
+  :interrupt (ctrl-c) or :quit (ctrl-d on an empty line).```
+  [ed key]
+  (def cs (ed :chars))
+  (def c (ed :cursor))
+  (defn edited [chars cursor] (merge ed {:chars chars :cursor cursor}))
+  (if (string? key)
+    [(edited [;(slice cs 0 c) key ;(slice cs c)] (inc c)) nil]
+    (case key
+      :enter [(merge ed {:chars [] :cursor 0 :hpos nil
+                         :history (if (empty? cs) (ed :history) [;(ed :history) (editor-text ed)])})
+              [:submit (editor-text ed)]]
+      :backspace [(if (pos? c) (edited [;(slice cs 0 (dec c)) ;(slice cs c)] (dec c)) ed) nil]
+      :delete [(if (< c (length cs)) (edited [;(slice cs 0 c) ;(slice cs (inc c))] c) ed) nil]
+      :left [(edited cs (max 0 (dec c))) nil]
+      :right [(edited cs (min (length cs) (inc c))) nil]
+      :home [(edited cs 0) nil]
+      :ctrl-a [(edited cs 0) nil]
+      :end [(edited cs (length cs)) nil]
+      :ctrl-e [(edited cs (length cs)) nil]
+      :ctrl-u [(edited (slice cs c) 0) nil]
+      :ctrl-w (let [start (do (var j c)
+                            (while (and (pos? j) (= (cs (dec j)) " ")) (-- j))
+                            (while (and (pos? j) (not= (cs (dec j)) " ")) (-- j))
+                            j)]
+                [(edited [;(slice cs 0 start) ;(slice cs c)] start) nil])
+      :up (let [h (ed :history)
+                pos (max 0 (dec (or (ed :hpos) (length h))))]
+            (if (empty? h) [ed nil]
+              (let [chars (tuple/slice (decode-keys (h pos)))]
+                [(merge ed {:chars chars :cursor (length chars) :hpos pos}) nil])))
+      :down [(merge ed {:chars [] :cursor 0 :hpos nil}) nil]
+      :ctrl-c [ed :interrupt]
+      :ctrl-d [ed (if (empty? cs) :quit nil)]
+      [ed nil])))
+
+(defn render-input
+  "The prompt line: clear it, draw the text, place the cursor."
+  [ed]
+  (string "\r" esc "2K" (sgr "1;36" "> ") (editor-text ed)
+          "\r" esc (+ 2 (ed :cursor)) "C"))
+
+# ------------------------------------------------------------------
+# Stream events
+
+(defn- indent [text] (string/replace-all "\n" "\n  " text))
+
+(defn render-event
+  "The text a stream event adds to the transcript area."
+  [d]
+  (case (d :type)
+    "text" (d :delta)
+    "call" (string "\n" (sgr "2;33" (string "▸ eval\n  " (indent (d :code)))) "\n")
+    "result" (let [body (string (or (d :output) "") (or (d :value) (d :error) ""))
+                   ok (= (d :status) "ok")]
+               (string (sgr (if ok "2;32" "2;31") (string "  " (indent (string/trimr body)))) "\n"))
+    "turn_end" (string "\n" (sgr "2" (string "— " (d :stop))) "\n")
+    ""))
+
+(defn header
+  "The first frame: what is running and how to leave."
+  [info]
+  (string esc "2J" esc "H" (sgr "1" "Prime Agent") "  " (sgr "2" (string (info :cwd) " · " (info :model)))
+          "\n" (sgr "2" "Enter sends · Ctrl-C aborts a turn · Ctrl-D quits") "\n\n"))
+
+# ------------------------------------------------------------------
+# The terminal loop
+
+(defn run
+  ```Run the TUI. `connect` returns a daemon client (called on a background
+  fiber after first paint); `info` is {:cwd :model :session :env :script}.```
+  [connect info &named tty-lib]
+  (def tty-fd 0)
+  (def out stdout)
+  (defn paint [s] (file/write out s) (file/flush out))
+  (paint (header info))
+  (def raw? (and tty-lib ((tty-lib "isatty") tty-fd)))
+  (when raw? ((tty-lib "raw") tty-fd))
+  (var ed (editor))
+  (var running false)
+  (def client-ch (ev/chan 1))
+  (ev/go (fn []
+           (def c (try (connect) ([err] (paint (string "\r\n" (sgr "31" (string "error: " err)) "\r\n")) nil)))
+           (unless c (ev/give client-ch nil))
+           (when c
+             (def call (c :call))
+             (def sid (if (info :session)
+                        ((call "session.open" {:id (info :session) :env (info :env)}) :id)
+                        ((call "session.create" {:cwd (info :cwd) :model (info :model) :env (info :env)
+                                                 :script (info :script)}) :id)))
+             (call "subscribe" {:topic (string "agent/" sid "/stream")})
+             (ev/give client-ch [c sid])
+             (forever
+               (def ev (ev/take (c :events)))
+               (unless ev (break))
+               (def d (ev :data))
+               (when (= (d :type) "turn_end") (set running false))
+               (paint (string "\r" esc "2K" (string/replace-all "\n" "\r\n" (render-event d))))
+               (unless running (paint (render-input ed))))))
+         nil (ev/chan 1))
+  (def conn (ev/take client-ch))
+  (unless conn
+    (when raw? ((tty-lib "restore") tty-fd))
+    (break 1))
+  (def [client sid] conn)
+  (paint (render-input ed))
+  (def input (os/open "/dev/stdin" :r))
+  (var quit false)
+  (defer (when raw? ((tty-lib "restore") tty-fd))
+    (while (not quit)
+      (def bytes (ev/read input 1024))
+      (unless bytes (break))
+      (each key (decode-keys bytes)
+        (def [ed2 action] (edit ed key))
+        (set ed ed2)
+        (match action
+          [:submit text] (unless (empty? (string/trim text))
+                           (paint (string "\r\n"))
+                           (set running true)
+                           ((client :call) "session.prompt" {:id sid :text text}))
+          :interrupt (if running
+                       (do ((client :call) "session.abort" {:id sid})
+                         ((client :call) "session.resume" {:id sid})
+                         (set running false))
+                       (set quit true))
+          :quit (set quit true)
+          nil)
+        (unless running (paint (render-input ed)))))
+    (paint "\r\n")
+    ((client :close)))
+  0)

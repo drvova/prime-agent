@@ -231,7 +231,7 @@ JANET_CFLAGS ?= -O2 -fPIC -shared -Wall -Wextra -Werror $(shell pkg-config --cfl
 JANET_INCLUDE ?= $(shell $(JANET) -e '(print (dyn *syspath*))' 2>/dev/null | sed 's|/lib/janet$$|/include/janet|')
 
 .PHONY: janet-native janet-test
-janet-native: build/tls.so build/slice.so
+janet-native: build/tls.so build/slice.so build/tty.so
 
 build/tls.so: csrc/tls.c
 	mkdir -p build
@@ -240,6 +240,10 @@ build/tls.so: csrc/tls.c
 build/slice.so: csrc/slice.c
 	mkdir -p build
 	$(CC) $(JANET_CFLAGS) -I$(JANET_INCLUDE) $< -o $@ -lpthread
+
+build/tty.so: csrc/tty.c
+	mkdir -p build
+	$(CC) $(JANET_CFLAGS) -I$(JANET_INCLUDE) $< -o $@
 
 janet-test: janet-native
 	$(JANET) test/run.janet

@@ -3,7 +3,7 @@
 The Janet port (`src/`, `csrc/`, `test/`, `project.janet`; `make janet-test`)
 collapses the Rust host / Chez kernel split into one language. Phases:
 1 stdlib + DSL (done), 2 sandboxed kernel (done), 3 shell/tools/AI/RLM loop (done),
-4 WAL store + continual harness + sources (done), 5 daemon/RPC/TUI/CLI.
+4 WAL store + continual harness + sources (done), 5 daemon/RPC/TUI/CLI (done).
 
 ## Simplified away
 
@@ -62,3 +62,16 @@ kernel and the one-time kernel-reset notice. The continual harness
 (`src/continual.janet`) keeps skills as Janet source loaded into every new
 kernel, and memories/prompts listed in the prompt; cells reach the store
 through ticketed host calls, since the daemon owns the file.
+
+## Runtime and front ends (phase 5)
+
+`src/runtime/` holds the event bus (subscribers never slow a publisher: a
+full subscriber drops and counts), per-session task lanes (steers go first,
+abort parks the lane, a task interrupted by a crash is offered once more),
+and the runtime that runs prompts as turns and revives sessions with
+unfinished tasks. `rpc.janet` serves newline-delimited JSON (and ACP) over
+stdio or a socket; `daemon.janet` listens on loopback TCP with a 0600 token
+file (Janet's unix listener sets `SO_REUSEPORT`, which unix sockets refuse).
+`src/tui.janet` paints its first frame before connecting to the daemon.
+`bin/prime-agent` (`src/main.janet`) is the composition root: modes `tui`,
+`print` (`-p`), `daemon`, `rpc`, `acp`, `status`, `shutdown`.

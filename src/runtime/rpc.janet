@@ -1,0 +1,180 @@
+# The wire: newline-delimited JSON requests, responses and events, the
+# method table every transport shares, and the two stdio modes.
+#
+#   request   {"id":1,"method":"session.prompt","params":{...}}
+#   response  {"id":1,"result":...}  or  {"id":1,"error":"..."}
+#   event     {"event":"agent/s1/stream","seq":0,"data":{...}}
+#
+# `--mode rpc` speaks this on stdin/stdout to an in-process runtime;
+# `--mode acp` speaks the Agent Client Protocol (JSON-RPC 2.0) instead.
+
+(import ../std/json :as json)
+(import ../std/http :as http)
+(import ./runtime :as runtime)
+(import ./bus :as bus)
+
+# ------------------------------------------------------------------
+# Line framing
+
+(defn line-reader
+  "A function returning the next line from a stream (nil at end)."
+  [stream]
+  (def r (http/reader (http/stream-conn stream)))
+  (fn [] (http/read-line r (* 64 1024 1024))))
+
+(defn write-json
+  "Write one JSON value as a line."
+  [stream value]
+  (ev/write stream (string (json/encode value) "\n")))
+
+# ------------------------------------------------------------------
+# Methods
+
+(defn- need [params k]
+  (def v (get params k))
+  (when (nil? v) (errorf "missing parameter %s" k))
+  v)
+
+(defn- forward-subscription [rt conn pattern after]
+  (def sub (bus/subscribe (rt :bus) pattern))
+  (array/push (conn :subs) sub)
+  (when after
+    (each ev (bus/replay (rt :bus) pattern after) ((conn :send) {:event (ev :topic) :seq (ev :seq) :data (ev :data)})))
+  (ev/go (fn []
+           (while (def ev (ev/take (sub :chan)))
+             ((conn :send) {:event (ev :topic) :seq (ev :seq) :data (ev :data)})))
+         nil (ev/chan 1))
+  true)
+
+(def methods
+  "Method name -> (fn [rt conn params] result)."
+  @{"session.create"
+    (fn [rt conn p]
+      (def id (or (p :id) (string "session_" (string/join (map |(string/format "%02x" $) (os/cryptorand 8))))))
+      (runtime/open-session rt id {:create true :cwd (need p :cwd) :model (get p :model "faux")
+                                   :env (get p :env {}) :script (when (p :script) (array ;(p :script)))})
+      {:id id})
+    "session.open"
+    (fn [rt conn p]
+      (runtime/open-session rt (need p :id) {:env (get p :env {})
+                                             :script (when (p :script) (array ;(p :script)))})
+      {:id (p :id)})
+    "session.prompt" (fn [rt conn p] (runtime/prompt rt (need p :id) (need p :text) (p :kind)))
+    "session.abort" (fn [rt conn p] (runtime/abort rt (need p :id)) true)
+    "session.resume" (fn [rt conn p] (runtime/resume rt (need p :id)))
+    "session.messages" (fn [rt conn p] (runtime/messages rt (need p :id)))
+    "session.stop" (fn [rt conn p] (runtime/stop-session rt (need p :id)))
+    "sessions.list" (fn [rt conn p] (runtime/list-sessions rt))
+    "task.get" (fn [rt conn p] (runtime/task rt (need p :id)))
+    "task.wait" (fn [rt conn p] (runtime/wait-task rt (need p :id) (p :timeout)))
+    "subscribe" (fn [rt conn p] (forward-subscription rt conn (need p :topic) (p :after)))})
+
+(defn dispatch
+  "Answer one request on a connection; returns the response."
+  [rt conn req]
+  (def m (get methods (req :method)))
+  (def body
+    (if m
+      (try {:result (m rt conn (get req :params {}))}
+        ([err] {:error (string err)}))
+      {:error (string "unknown method " (req :method))}))
+  (merge {:id (req :id)} body))
+
+(defn make-conn
+  "A connection's state: how to send to it and its subscriptions."
+  [send]
+  @{:send send :subs @[]})
+
+(defn close-conn [rt conn]
+  (each s (conn :subs) (bus/unsubscribe (rt :bus) s)))
+
+(defn serve-lines
+  ```Read requests from `next-line` and answer them via `send`, each on its own
+  fiber (a long call does not hold up the next). `on-request` may intercept
+  one (returning a response) before dispatch. Returns at end of input.```
+  [rt next-line send &opt on-request]
+  (def conn (make-conn send))
+  (while (def line (next-line))
+    (unless (empty? (string/trim line))
+      (def req (try (json/decode line) ([err] {:bad (string err)})))
+      (if (req :bad)
+        (send {:id nil :error (string "bad request: " (req :bad))})
+        (ev/go (fn []
+                 (send (or (and on-request (on-request conn req)) (dispatch rt conn req))))
+               nil (ev/chan 1)))))
+  (close-conn rt conn))
+
+(defn run-stdio
+  "`--mode rpc`: the wire on stdin/stdout, against an in-process runtime."
+  [rt in-stream out-stream]
+  (def lock (ev/lock))
+  (serve-lines rt (line-reader in-stream)
+               (fn [msg] (ev/with-lock lock (write-json out-stream msg)))))
+
+# ------------------------------------------------------------------
+# Agent Client Protocol (JSON-RPC 2.0 over stdio)
+
+(defn- acp-prompt-text [prompt]
+  (string/join (map |(get $ :text "") (filter |(= ($ :type) "text") prompt)) "\n"))
+
+(defn run-acp
+  ```--mode acp: initialize, session/new, session/prompt (streaming
+  session/update notifications) and session/cancel.```
+  [rt in-stream out-stream &named launch-env]
+  (def lock (ev/lock))
+  (defn send [msg] (ev/with-lock lock (write-json out-stream (merge {:jsonrpc "2.0"} msg))))
+  (defn notify-updates [sid]
+    (def sub (bus/subscribe (rt :bus) (string "agent/" sid "/stream")))
+    (ev/go (fn []
+             (while (def ev (ev/take (sub :chan)))
+               (def d (ev :data))
+               (case (d :type)
+                 "text" (send {:method "session/update"
+                               :params {:sessionId sid
+                                        :update {:sessionUpdate "agent_message_chunk"
+                                                 :content {:type "text" :text (d :delta)}}}})
+                 "call" (send {:method "session/update"
+                               :params {:sessionId sid
+                                        :update {:sessionUpdate "tool_call" :toolCallId (d :id)
+                                                 :title "eval" :kind "execute" :status "in_progress"
+                                                 :rawInput {:code (d :code)}}}})
+                 "result" (send {:method "session/update"
+                                 :params {:sessionId sid
+                                          :update {:sessionUpdate "tool_call_update" :toolCallId (d :id)
+                                                   :status (if (= (d :status) "ok") "completed" "failed")
+                                                   :content [{:type "content"
+                                                              :content {:type "text"
+                                                                        :text (or (d :value) (d :error) "")}}]}}})
+                 nil)))
+           nil (ev/chan 1)))
+  (defn handle [req]
+    (def p (get req :params {}))
+    (case (req :method)
+      "initialize" {:protocolVersion 1
+                    :agentCapabilities {:loadSession true
+                                        :promptCapabilities {:image false :audio false :embeddedContext false}}
+                    :authMethods []}
+      "session/new" (let [id (string "session_" (string/join (map |(string/format "%02x" $) (os/cryptorand 8))))]
+                      (runtime/open-session rt id {:create true :cwd (need p :cwd)
+                                                   :env (or launch-env {})})
+                      (notify-updates id)
+                      {:sessionId id})
+      "session/load" (do (runtime/open-session rt (need p :sessionId) {:env (or launch-env {})})
+                       (notify-updates (p :sessionId))
+                       :null)
+      "session/prompt" (let [t (runtime/prompt rt (need p :sessionId) (acp-prompt-text (need p :prompt)))
+                             done (runtime/wait-task rt (t :id))]
+                         {:stopReason (case (done :status) "aborted" "cancelled" "failed" "refusal" "end_turn")})
+      "session/cancel" (do (runtime/abort rt (need p :sessionId)) (runtime/resume rt (p :sessionId)) :null)
+      (errorf "method not found: %s" (req :method))))
+  (def next-line (line-reader in-stream))
+  (while (def line (next-line))
+    (unless (empty? (string/trim line))
+      (def req (try (json/decode line) ([_] nil)))
+      (if (nil? req)
+        (send {:id :null :error {:code -32700 :message "parse error"}})
+        (ev/go (fn []
+                 (def r (try {:result (handle req)} ([err] {:error {:code -32603 :message (string err)}})))
+                 # Notifications (no id) get no response.
+                 (when (has-key? req :id) (send (merge {:id (req :id)} r))))
+               nil (ev/chan 1))))))

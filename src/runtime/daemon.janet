@@ -1,0 +1,102 @@
+# `--mode daemon`: one runtime per agent dir, served on loopback.
+#
+# Janet 1.37 cannot listen on a Unix socket here (it sets SO_REUSEPORT, which
+# Unix sockets refuse), so the daemon listens on 127.0.0.1 and writes its
+# port to <dir>/daemon.port and a random token to <dir>/daemon.token (mode
+# 0600): a client's first line must be {"method":"hello","params":{"token"}}.
+# One daemon holds an agent dir (its lease, <dir>/leases/daemon.lock). At
+# boot it revives the sessions with unfinished work.
+
+(import ../std/json :as json)
+(import ../session :as session)
+(import ./runtime :as runtime)
+(import ./rpc :as rpc)
+
+(defn- token [] (string/join (map |(string/format "%02x" $) (os/cryptorand 24))))
+
+(defn start
+  ```Start a daemon for agent dir `dir`. Returns @{:runtime :server :port
+  :stop}. Options: :port (0 picks one), :launch-env.```
+  [dir &named port launch-env]
+  (unless (os/stat dir) (os/mkdir dir))
+  (def lease (session/acquire-lease dir "daemon"))
+  (def rt (runtime/make-runtime dir :launch-env launch-env))
+  (def secret (token))
+  (def d @{:runtime rt :lease lease})
+  (defn handle-conn [stream]
+    (def next-line (rpc/line-reader stream))
+    (def lock (ev/lock))
+    (defn send [msg] (try (ev/with-lock lock (rpc/write-json stream msg)) ([_] nil)))
+    (def hello (try (json/decode (or (next-line) "")) ([_] nil)))
+    (if (and hello (= (hello :method) "hello") (= (get-in hello [:params :token]) secret))
+      (do
+        (send {:id (hello :id) :result {:daemon "prime-agent" :protocol 1}})
+        (rpc/serve-lines rt next-line send
+                         (fn [conn req]
+                           (when (= (req :method) "daemon.shutdown")
+                             (ev/go (fn [] (ev/sleep 0.05) ((d :stop))))
+                             {:id (req :id) :result true}))))
+      (send {:id nil :error "unauthorized"}))
+    (try (ev/close stream) ([_] nil)))
+  (def server (net/listen "127.0.0.1" (string (or port 0))))
+  (put d :server server)
+  (put d :port (in (net/localname server) 1))
+  (def token-path (string dir "/daemon.token"))
+  (spit token-path "")
+  (os/chmod token-path 8r600)
+  (spit token-path secret)
+  (spit (string dir "/daemon.port") (string (d :port)))
+  (put d :accept (ev/go (fn [] (try (net/accept-loop server handle-conn) ([_] nil))) nil (ev/chan 1)))
+  (put d :revived (runtime/revive rt {:env (or launch-env {})}))
+  (put d :stop
+       (fn []
+         (unless (d :stopped)
+           (put d :stopped true)
+           (:close server)
+           (runtime/shutdown rt)
+           (each f ["daemon.port" "daemon.token"]
+             (def p (string dir "/" f))
+             (when (os/stat p) (os/rm p)))
+           (session/release-lease lease))))
+  d)
+
+# ------------------------------------------------------------------
+# Client
+
+(defn connect
+  ```Connect to the daemon of agent dir `dir`. Returns a client:
+  @{:call (fn [method params] result) :events <chan of events> :close f}.```
+  [dir]
+  (def port-path (string dir "/daemon.port"))
+  (unless (os/stat port-path) (errorf "no daemon is running for %s" dir))
+  (def stream (net/connect "127.0.0.1" (string/trim (slurp port-path))))
+  (def next-line (rpc/line-reader stream))
+  (def pending @{})
+  (def events (ev/chan 4096))
+  (var seq 0)
+  (def lock (ev/lock))
+  (defn send [msg] (ev/with-lock lock (rpc/write-json stream msg)))
+  (def c @{:events events})
+  (send {:id 0 :method "hello" :params {:token (string/trim (slurp (string dir "/daemon.token")))}})
+  (def hello (json/decode (or (next-line) (error "daemon closed the connection"))))
+  (when (hello :error) (errorf "daemon refused: %s" (hello :error)))
+  (put c :reader
+       (ev/go (fn []
+                (while (def line (next-line))
+                  (def m (json/decode line))
+                  (if (m :event)
+                    (unless (ev/full events) (ev/give events m))
+                    (when-let [ch (pending (m :id))]
+                      (put pending (m :id) nil)
+                      (ev/give ch m))))
+                (each ch (values pending) (ev/give ch {:error "daemon connection closed"})))
+              nil (ev/chan 1)))
+  (put c :call (fn [method &opt params]
+                 (def id (++ seq))
+                 (def ch (ev/chan 1))
+                 (put pending id ch)
+                 (send {:id id :method method :params (or params {})})
+                 (def r (ev/take ch))
+                 (if (r :error) (error (r :error)) (r :result))))
+  (put c :close (fn [] (try (ev/close stream) ([_] nil))))
+  c)

@@ -121,6 +121,9 @@
                  (do (wait-cell c (m :timeout)) (reply (m :rid) (summary c)))
                  (reply (m :rid) {:status :error :error (string "no job " (m :id))})))
              nil (ev/chan 1))
+      :cancel-all
+      (do (each c (values (K :jobs)) (stop-cell c (or (m :reason) "aborted")))
+        (reply (m :rid) {:status :ok}))
       :host-reply
       (when-let [ch (tickets (m :ticket))] (ev/give ch m))
       :close
@@ -210,6 +213,11 @@
   "Stop a running cell or job."
   [k id &opt reason]
   (request k {:op :cancel :id id :reason reason}))
+
+(defn kernel-cancel-all
+  "Stop every running cell and job of a kernel."
+  [k &opt reason]
+  (request k {:op :cancel-all :reason reason}))
 
 (defn kernel-wait
   "Wait for a job (at most `timeout` seconds) and return its summary."

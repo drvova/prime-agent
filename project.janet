@@ -1,5 +1,5 @@
 # Prime Agent, Janet port. No third-party Janet dependencies: only the
-# thin native shims below (TLS over OpenSSL; kernel time slices), linked against the system's OpenSSL.
+# thin native shims below (TLS over OpenSSL; kernel time slices; raw TTY), linked against the system's OpenSSL.
 (declare-project
   :name "prime-agent"
   :description "Prime Agent: a recursive language-model agent with a sandboxed Janet kernel."
@@ -14,6 +14,10 @@
   :name "slice"
   :source ["csrc/slice.c"]
   :lflags ["-lpthread"])
+
+(declare-native
+  :name "tty"
+  :source ["csrc/tty.c"])
 
 (declare-source
   :prefix "prime-agent"

@@ -1,0 +1,7 @@
+#!/usr/bin/env janet
+# Entry point: run from a checkout; src/ sits beside bin/.
+(def root (string (first (string/split "/bin/prime-agent" (let [f (dyn :current-file)] (if (string/has-prefix? "/" f) f (string (os/cwd) "/" f))))) ""))
+(array/insert module/paths 0 [":all:.janet" :source |(string/has-prefix? "/" $)])
+(def main-env (require (string root "/src/main")))
+(defn main [_ & args]
+  (os/exit ((get-in main-env ['run :value]) args)))
