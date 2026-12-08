@@ -266,6 +266,7 @@ pub fn stream_once(
                 pa_agent::types::CacheRetention::Long => pa_types::ai::CacheRetention::Long,
             }),
             cached_system_prefix_len: options.cached_system_prefix_len,
+            explicit_cache: options.explicit_cache,
             session_id: options.session_id.clone(),
             // The loop-level request hooks cross the crate boundary here: the payload
             // hook may replace the wire payload, the response hook observes headers.

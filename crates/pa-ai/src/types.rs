@@ -79,6 +79,11 @@ pub struct StreamOptions {
     /// system prompt as two blocks, each with its own marker; the concatenated text is unchanged.
     /// `None`, or a value that is not a char boundary inside the prompt, keeps one system block.
     pub cached_system_prefix_len: Option<usize>,
+    /// Whether a provider that keeps the static prompt prefix in a server-side cache entry of its
+    /// own (Gemini's explicit `cachedContents`) may create one for this session. `None` leaves it
+    /// to the provider (on where the provider documents it); `Some(false)` sends every request
+    /// uncached.
+    pub explicit_cache: Option<bool>,
     pub session_id: Option<String>,
     pub on_payload: Option<OnPayloadHook>,
     pub on_response: Option<OnResponseHook>,
@@ -108,6 +113,7 @@ impl std::fmt::Debug for StreamOptions {
             .field("service_tier", &self.service_tier)
             .field("cache_retention", &self.cache_retention)
             .field("cached_system_prefix_len", &self.cached_system_prefix_len)
+            .field("explicit_cache", &self.explicit_cache)
             .field("session_id", &self.session_id)
             .field("on_payload", &self.on_payload.is_some())
             .field("on_response", &self.on_response.is_some())

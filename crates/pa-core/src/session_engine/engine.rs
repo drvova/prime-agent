@@ -419,6 +419,7 @@ pub async fn create_session_with(
     // The prompt-cache policy (`cacheRetention`, `cacheWarming`).
     let (cache_retention, cache_warming) =
         (settings.get_cache_retention(), settings.get_cache_warming());
+    let gemini_explicit_cache = settings.get_gemini_explicit_cache();
     let web_search_provider = settings.get_web_search_provider();
     // `web.crawl`'s identity settings: a crawl rereads them; the prompt's
     // environment line names what they changed when the session started.
@@ -470,6 +471,16 @@ pub async fn create_session_with(
     let stream_fn = config
         .stream_fn
         .ok_or_else(|| anyhow::anyhow!("a provider stream_fn is required"))?;
+    // `geminiExplicitCache: false` reaches every request of the session (turns, side questions,
+    // the goal judge, warm refreshes): the provider then makes no explicit cache entry.
+    let stream_fn: StreamFn = if gemini_explicit_cache {
+        stream_fn
+    } else {
+        Arc::new(move |model, context, mut options| {
+            options.explicit_cache = Some(false);
+            stream_fn(model, context, options)
+        })
+    };
     // `model.info` facts, captured before the model moves into the loop.
     let model_info = match config.model_info.clone() {
         Some(full) => super::turn_boundary::ModelInfo {

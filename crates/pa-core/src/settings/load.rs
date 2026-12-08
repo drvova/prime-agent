@@ -86,6 +86,7 @@ const KNOWN_FIELDS: &[&str] = &[
     "autoDelegateLargeReadsTokens",
     "cacheRetention",
     "cacheWarming",
+    "geminiExplicitCache",
     "loopGuard",
     "replCanChangeEffort",
     "providerLimits",

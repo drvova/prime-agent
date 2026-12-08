@@ -27,6 +27,7 @@ pub const SCHEMA_VERSION: u64 = 2;
 
 mod capabilities;
 mod connect_transport;
+mod gemini_cache;
 mod kernel_deprecated;
 mod reuse_listing;
 mod transcript_store;
@@ -2054,6 +2055,7 @@ pub fn catalog() -> Vec<&'static EventRule> {
         &AGENT_SESSION_BOOT_ADMISSION,
         &AGENT_CONNECTION_REWARM,
         &connect_transport::AGENT_CONNECT_TRANSPORT,
+        &gemini_cache::AGENT_GEMINI_CACHE,
         &AGENT_QUOTA_FALLBACK,
         &AGENT_ENDPOINT_DISCOVERY,
     ];
