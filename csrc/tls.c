@@ -1,0 +1,254 @@
+/* Thin TLS stream shim for Prime Agent (Janet).
+ *
+ * Wraps an already-connected, non-blocking Janet socket stream in an OpenSSL
+ * client session. Every operation is a small state machine driven by Janet's
+ * event loop (edge-triggered), so a TLS read or write suspends only the
+ * calling fiber and never blocks the loop. Crypto is OpenSSL's; nothing here
+ * implements cryptography.
+ *
+ *   (tls/wrap stream host &opt verify)  -> tls   ; verify defaults to true
+ *   (tls/read tls n &opt buf)           -> buffer, or nil at EOF
+ *   (tls/write tls bytes)               -> nil
+ *   (tls/close tls)                     -> nil
+ */
+#include <janet.h>
+#include <openssl/ssl.h>
+#include <openssl/err.h>
+#include <openssl/x509v3.h>
+#include <string.h>
+
+typedef struct {
+    JanetStream *stream;
+    SSL *ssl;
+    int closed;
+} Tls;
+
+static SSL_CTX *ctx_verify = NULL;
+static SSL_CTX *ctx_noverify = NULL;
+
+static int tls_gc(void *p, size_t len) {
+    (void) len;
+    Tls *t = (Tls *) p;
+    if (t->ssl) SSL_free(t->ssl);
+    t->ssl = NULL;
+    return 0;
+}
+
+static int tls_mark(void *p, size_t len) {
+    (void) len;
+    Tls *t = (Tls *) p;
+    if (t->stream) janet_mark(janet_wrap_abstract(t->stream));
+    return 0;
+}
+
+static const JanetAbstractType tls_type = {
+    "tls/stream", tls_gc, tls_mark, JANET_ATEND_GCMARK
+};
+
+static SSL_CTX *get_ctx(int verify) {
+    SSL_CTX **slot = verify ? &ctx_verify : &ctx_noverify;
+    if (*slot) return *slot;
+    SSL_CTX *ctx = SSL_CTX_new(TLS_client_method());
+    if (!ctx) janet_panic("tls: SSL_CTX_new failed");
+    SSL_CTX_set_min_proto_version(ctx, TLS1_2_VERSION);
+    if (verify) {
+        /* Honors SSL_CERT_FILE / SSL_CERT_DIR (process-wide by design). */
+        SSL_CTX_set_default_verify_paths(ctx);
+        SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, NULL);
+    } else {
+        SSL_CTX_set_verify(ctx, SSL_VERIFY_NONE, NULL);
+    }
+    *slot = ctx;
+    return ctx;
+}
+
+static void panic_ssl(const char *what) {
+    unsigned long e = ERR_get_error();
+    char buf[256];
+    if (e) {
+        ERR_error_string_n(e, buf, sizeof buf);
+        ERR_clear_error();
+        janet_panicf("tls: %s: %s", what, buf);
+    }
+    janet_panicf("tls: %s failed", what);
+}
+
+static Janet cfun_wrap(int32_t argc, Janet *argv) {
+    janet_arity(argc, 2, 3);
+    JanetStream *stream = janet_getabstract(argv, 0, &janet_stream_type);
+    const char *host = janet_getcstring(argv, 1);
+    int verify = argc < 3 ? 1 : janet_truthy(argv[2]);
+    Tls *t = janet_abstract(&tls_type, sizeof(Tls));
+    t->stream = stream;
+    t->closed = 0;
+    t->ssl = SSL_new(get_ctx(verify));
+    if (!t->ssl) panic_ssl("SSL_new");
+    SSL_set_fd(t->ssl, (int) stream->handle);
+    SSL_set_tlsext_host_name(t->ssl, host);
+    if (verify) {
+        X509_VERIFY_PARAM *param = SSL_get0_param(t->ssl);
+        X509_VERIFY_PARAM_set_hostflags(param, X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS);
+        if (!X509_VERIFY_PARAM_set1_host(param, host, 0)) panic_ssl("set1_host");
+    }
+    SSL_set_connect_state(t->ssl);
+    return janet_wrap_abstract(t);
+}
+
+/* One pending operation. */
+enum { OP_READ, OP_WRITE };
+typedef struct {
+    Tls *tls;
+    int op;
+    JanetBuffer *buf;   /* read target */
+    const uint8_t *data;/* write source (kept alive by `keep`) */
+    Janet keep;
+    int32_t len;
+    int32_t done;
+} TlsOp;
+
+/* 0 = finished (result in *out), 1 = wait, -1 = error (message in *out). */
+static int op_step(TlsOp *s, Janet *out) {
+    for (;;) {
+        int r;
+        if (s->op == OP_READ) {
+            janet_buffer_extra(s->buf, s->len);
+            r = SSL_read(s->tls->ssl, s->buf->data + s->buf->count, s->len);
+            if (r > 0) {
+                s->buf->count += r;
+                *out = janet_wrap_buffer(s->buf);
+                return 0;
+            }
+        } else {
+            if (s->done >= s->len) {
+                *out = janet_wrap_nil();
+                return 0;
+            }
+            r = SSL_write(s->tls->ssl, s->data + s->done, s->len - s->done);
+            if (r > 0) {
+                s->done += r;
+                continue;
+            }
+        }
+        int err = SSL_get_error(s->tls->ssl, r);
+        switch (err) {
+            case SSL_ERROR_WANT_READ:
+            case SSL_ERROR_WANT_WRITE:
+                return 1;
+            case SSL_ERROR_ZERO_RETURN:
+                *out = (s->op == OP_READ) ? janet_wrap_nil() : janet_cstringv("tls: peer closed");
+                return s->op == OP_READ ? 0 : -1;
+            case SSL_ERROR_SYSCALL:
+                if (s->op == OP_READ && ERR_peek_error() == 0) {
+                    /* Unclean EOF: treat as end of stream. */
+                    *out = janet_wrap_nil();
+                    return 0;
+                }
+                /* fallthrough */
+            default: {
+                unsigned long e = ERR_get_error();
+                char msg[256];
+                if (e) ERR_error_string_n(e, msg, sizeof msg);
+                else snprintf(msg, sizeof msg, "ssl error %d", err);
+                long vr = SSL_get_verify_result(s->tls->ssl);
+                if (vr != X509_V_OK) {
+                    *out = janet_wrap_string(janet_formatc("tls: %s (verify: %s)", msg,
+                                                           X509_verify_cert_error_string(vr)));
+                } else {
+                    *out = janet_wrap_string(janet_formatc("tls: %s", msg));
+                }
+                ERR_clear_error();
+                return -1;
+            }
+        }
+    }
+}
+
+static void op_callback(JanetFiber *fiber, JanetAsyncEvent event) {
+    TlsOp *s = (TlsOp *) fiber->ev_state;
+    Janet out;
+    switch (event) {
+        case JANET_ASYNC_EVENT_MARK:
+            if (s->buf) janet_mark(janet_wrap_buffer(s->buf));
+            janet_mark(s->keep);
+            janet_mark(janet_wrap_abstract(s->tls));
+            return;
+        case JANET_ASYNC_EVENT_CLOSE:
+            janet_cancel(fiber, janet_cstringv("tls: stream closed"));
+            janet_async_end(fiber);
+            return;
+        case JANET_ASYNC_EVENT_ERR:
+        case JANET_ASYNC_EVENT_HUP:
+        case JANET_ASYNC_EVENT_INIT:
+        case JANET_ASYNC_EVENT_READ:
+        case JANET_ASYNC_EVENT_WRITE: {
+            int st = op_step(s, &out);
+            if (st == 1) {
+                if (event == JANET_ASYNC_EVENT_ERR || event == JANET_ASYNC_EVENT_HUP) {
+                    janet_cancel(fiber, janet_cstringv("tls: connection lost"));
+                    janet_async_end(fiber);
+                }
+                return;
+            }
+            if (st == 0) janet_schedule(fiber, out);
+            else janet_cancel(fiber, out);
+            janet_async_end(fiber);
+            return;
+        }
+        default:
+            return;
+    }
+}
+
+static Tls *get_open(Janet *argv) {
+    Tls *t = janet_getabstract(argv, 0, &tls_type);
+    if (t->closed || !t->ssl) janet_panic("tls: stream is closed");
+    return t;
+}
+
+static JANET_NO_RETURN void start(TlsOp *proto) {
+    TlsOp *s = janet_malloc(sizeof(TlsOp));
+    *s = *proto;
+    janet_async_start(proto->tls->stream, JANET_ASYNC_LISTEN_BOTH, op_callback, s);
+}
+
+static Janet cfun_read(int32_t argc, Janet *argv) {
+    janet_arity(argc, 2, 3);
+    Tls *t = get_open(argv);
+    int32_t n = janet_getinteger(argv, 1);
+    if (n <= 0) janet_panic("tls: read size must be positive");
+    JanetBuffer *buf = janet_optbuffer(argv, argc, 2, n);
+    TlsOp s = { t, OP_READ, buf, NULL, janet_wrap_nil(), n, 0 };
+    start(&s);
+}
+
+static Janet cfun_write(int32_t argc, Janet *argv) {
+    janet_fixarity(argc, 2);
+    Tls *t = get_open(argv);
+    JanetByteView v = janet_getbytes(argv, 1);
+    TlsOp s = { t, OP_WRITE, NULL, v.bytes, argv[1], v.len, 0 };
+    start(&s);
+}
+
+static Janet cfun_close(int32_t argc, Janet *argv) {
+    janet_fixarity(argc, 1);
+    Tls *t = janet_getabstract(argv, 0, &tls_type);
+    if (!t->closed && t->ssl) {
+        SSL_shutdown(t->ssl); /* best-effort close_notify; never waits */
+        ERR_clear_error();
+    }
+    t->closed = 1;
+    if (t->stream && !(t->stream->flags & JANET_STREAM_CLOSED)) janet_stream_close(t->stream);
+    return janet_wrap_nil();
+}
+
+static const JanetReg cfuns[] = {
+    {"wrap", cfun_wrap, "(tls/wrap stream host &opt verify)\n\nStart a TLS client session over a connected socket stream."},
+    {"read", cfun_read, "(tls/read tls n &opt buf)\n\nRead up to n decrypted bytes; nil at end of stream."},
+    {"write", cfun_write, "(tls/write tls bytes)\n\nWrite all bytes."},
+    {"close", cfun_close, "(tls/close tls)\n\nSend close_notify and close the underlying stream."},
+    {NULL, NULL, NULL}
+};
+
+JANET_MODULE_ENTRY(JanetTable *env) {
+    janet_cfuns(env, "tls", cfuns);
+}

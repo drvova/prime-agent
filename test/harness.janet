@@ -1,0 +1,52 @@
+# Minimal in-house test harness: deftest, is, throws, and a summary.
+
+(def- results @{:pass 0 :fail 0})
+
+(defn record
+  "Record a test outcome (used by `deftest`)."
+  [name f res]
+  (if (= (fiber/status f) :error)
+    (do
+      (update results :fail inc)
+      (eprint "  FAIL " name ": " res)
+      (debug/stacktrace f res ""))
+    (do (update results :pass inc) (print "  ok   " name))))
+
+(defmacro is
+  "Assert that `form` is truthy; records the form text on failure."
+  [form &opt msg]
+  ~(unless ,form
+     (error (string "assertion failed: " ,(or msg (string/format "%j" form))))))
+
+(defmacro is=
+  "Assert that two values are deep-equal, showing both on failure."
+  [expected actual]
+  (with-syms [e a]
+    ~(let [,e ,expected ,a ,actual]
+       (unless (deep= ,e ,a)
+         (error (string/format "expected %q\n      got %q\n  in %j" ,e ,a ',actual))))))
+
+(defmacro throws
+  "Assert that `form` raises; returns the error. With `pattern`, the error text must contain it."
+  [form &opt pattern]
+  (with-syms [r]
+    ~(let [,r (try (do ,form [:no-error]) ([err] [:error err]))]
+       (when (= (first ,r) :no-error)
+         (error (string "expected an error from " ,(string/format "%j" form))))
+       ,(when pattern
+          ~(unless (string/find ,pattern (string (,r 1)))
+             (error (string/format "error %q does not contain %q" (,r 1) ,pattern))))
+       (,r 1))))
+
+(defmacro deftest
+  "Define and run a named test, recording pass or fail."
+  [name & body]
+  (with-syms [f]
+    ~(let [,f (fiber/new (fn [] ,;body) :e)]
+       (,record ,(string name) ,f (resume ,f)))))
+
+(defn report
+  "Print the summary and exit non-zero on any failure."
+  []
+  (print (string/format "%d passed, %d failed" (results :pass) (results :fail)))
+  (unless (zero? (results :fail)) (os/exit 1)))
