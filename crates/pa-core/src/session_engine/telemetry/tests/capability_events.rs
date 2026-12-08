@@ -161,6 +161,7 @@ fn drive(counters: &SessionCounters) {
             results,
             truncated,
             elapsed: Duration::from_millis(ms),
+            listing: results.map(|_| crate::fs_search::ListingUse::Hit),
         });
     }
     for fact in [
@@ -859,7 +860,7 @@ const EXPECTED: &[(&str, &str)] = &[
     ),
     (
         "agent fs search",
-        r#"{"fs_grep_count":2,"fs_glob_count":1,"fs_find_count":1,"fs_search_failed_count":1,"fs_search_truncated_count":1,"fs_search_result_count":20,"fs_search_max_ms":55}"#,
+        r#"{"fs_grep_count":2,"fs_glob_count":1,"fs_find_count":1,"fs_search_failed_count":1,"fs_search_truncated_count":1,"fs_search_result_count":20,"fs_search_max_ms":55,"fs_listing_cache_hit_count":3,"fs_listing_cache_miss_count":0}"#,
     ),
     (
         "agent goal verification",

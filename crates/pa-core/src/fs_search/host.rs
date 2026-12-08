@@ -11,7 +11,9 @@ use std::time::Instant;
 use anyhow::Context;
 use serde_json::Value;
 
-use super::{find, glob, grep, parse_find, parse_glob, parse_grep, FsOperation, SearchFact};
+use super::{
+    find, glob, grep, parse_find, parse_glob, parse_grep, FsOperation, ListingUse, SearchFact,
+};
 use crate::kernel::shared::{host_handler, HostRequestHandlers};
 
 /// Observes each finished call (adoption telemetry); never sees a pattern
@@ -46,24 +48,27 @@ impl FsSearchHost {
             .await
             .context("fs search thread")?;
         if let Some(observer) = &self.observer {
-            let (results, truncated) = match &outcome {
-                Ok((_, results, truncated)) => (Some(*results), *truncated),
-                Err(_) => (None, false),
+            let (results, truncated, listing) = match &outcome {
+                Ok((_, results, truncated, listing)) => {
+                    (Some(*results), *truncated, Some(*listing))
+                }
+                Err(_) => (None, false, None),
             };
             observer(SearchFact {
                 operation,
                 results,
                 truncated,
                 elapsed: started.elapsed(),
+                listing,
             });
         }
-        outcome.map(|(reply, _, _)| reply)
+        outcome.map(|(reply, _, _, _)| reply)
     }
 }
 
-/// Parse and run one call: the reply, its result count, and whether it was
-/// capped.
-fn run(operation: FsOperation, data: &Value) -> anyhow::Result<(Value, usize, bool)> {
+/// Parse and run one call: the reply, its result count, whether it was
+/// capped, and how it found its entries.
+fn run(operation: FsOperation, data: &Value) -> anyhow::Result<(Value, usize, bool, ListingUse)> {
     match operation {
         FsOperation::Grep => {
             let request = parse_grep(data)?;
@@ -72,6 +77,7 @@ fn run(operation: FsOperation, data: &Value) -> anyhow::Result<(Value, usize, bo
                 report.to_json(request.max_results),
                 report.matches.len(),
                 report.truncated,
+                report.reached,
             ))
         }
         FsOperation::Glob => {
@@ -81,6 +87,7 @@ fn run(operation: FsOperation, data: &Value) -> anyhow::Result<(Value, usize, bo
                 listing.to_json(request.max_results),
                 listing.entries.len(),
                 listing.truncated,
+                listing.reached,
             ))
         }
         FsOperation::Find => {
@@ -90,6 +97,7 @@ fn run(operation: FsOperation, data: &Value) -> anyhow::Result<(Value, usize, bo
                 listing.to_json(request.max_results),
                 listing.entries.len(),
                 listing.truncated,
+                listing.reached,
             ))
         }
     }

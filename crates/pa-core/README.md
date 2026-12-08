@@ -158,9 +158,15 @@ library crates in process (`ignore` for the parallel `.gitignore`-aware
 walk, `globset`, `grep-searcher` + `grep-regex`), so search needs no `rg`,
 `grep`, or `find` on any platform. Results are structured (path, line,
 column, text, context), capped and clipped, with `/`-separated paths
-relative to the REPL's cwd; each call runs on a blocking thread. Adoption
-counts ride the `agent fs search` event. Non-goals: a shell or coreutils
-replacement, file watching, and indexing.
+relative to the REPL's cwd; each call runs on a blocking thread. `fs.find`,
+`fs.glob`, and `fs.grep` of a directory with no globs or types read their
+entries from a process-wide directory-listing cache (`fs_search::listing_cache`):
+a walk is reused while every directory it entered and every ignore file that
+shaped it keeps its change stamp (mtime and inode), stamps within two seconds of
+the walk are not trusted, and it holds at most 100,000 entries per root and
+300,000 in all. Adoption counts ride the `agent fs search` event (cache hits
+and misses included). Non-goals: a shell or coreutils replacement, file
+watching, and content indexing.
 
 Anchored file editing (`fs_edit`, crate-internal): the `fs.read`/`fs.edit`
 host requests behind the kernel's `rlm.fs.read`/`rlm.fs.edit`. A read tags

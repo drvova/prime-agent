@@ -10,6 +10,8 @@ properties = [
   "fs_search_truncated_count",
   "fs_search_result_count",
   "fs_search_max_ms",
+  "fs_listing_cache_hit_count",
+  "fs_listing_cache_miss_count",
 ]
 
 [[telemetry]]

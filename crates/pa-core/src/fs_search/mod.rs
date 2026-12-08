@@ -12,9 +12,15 @@
 //!
 //! Paths resolve in the kernel: the client sends the absolute root and the
 //! REPL's working directory, and results show paths relative to it.
+//!
+//! `fs.find` and `fs.glob`, and `fs.grep` of a directory with no globs or
+//! types, read their entries from the daemon's directory-listing cache
+//! ([`listing_cache`]): a walk is reused while every directory it entered
+//! and every ignore file that shaped it keeps its change stamp.
 
 mod grep;
 mod host;
+mod listing_cache;
 #[cfg(test)]
 mod tests;
 
@@ -34,6 +40,7 @@ use serde_json::{json, Value};
 
 pub(crate) use grep::grep;
 pub(crate) use host::{FsSearchHost, SearchObserver};
+pub(crate) use listing_cache::ListingUse;
 
 /// Default and largest `max_results` for `fs.grep`.
 const GREP_DEFAULT_RESULTS: usize = 100;
@@ -118,6 +125,8 @@ pub(crate) struct GrepReport {
     pub(crate) truncated: bool,
     /// Entries the walk or the searcher could not read.
     pub(crate) unreadable: usize,
+    /// How the files were reached.
+    pub(crate) reached: ListingUse,
 }
 
 /// What a listed entry is.
@@ -145,6 +154,8 @@ pub(crate) struct Listing {
     pub(crate) entries: Vec<FsEntry>,
     /// `max_results` stopped the walk: more entries exist.
     pub(crate) truncated: bool,
+    /// How the entries were reached.
+    pub(crate) reached: ListingUse,
 }
 
 /// One `fs.glob`: a glob over paths relative to `root` (`*` stays inside a
@@ -337,7 +348,62 @@ fn list(
     Listing {
         entries,
         truncated: full.into_inner(),
+        reached: ListingUse::Walked,
     }
+}
+
+/// The entries at most `max_depth` below `root` that `keep` accepts (given
+/// each one's path and kind), at most `max_results` of them, sorted by path:
+/// from the listing cache when it holds `root`, else from a walk of their own.
+fn listed(
+    root: &Path,
+    cwd: &Path,
+    scope: Scope,
+    max_depth: Option<usize>,
+    max_results: usize,
+    keep: &(dyn Fn(&Path, EntryKind) -> bool + Sync),
+) -> anyhow::Result<Listing> {
+    let Some((cached, listing)) = listing_cache::listing(root, scope) else {
+        let walk = walker(
+            root,
+            &WalkFilter {
+                scope,
+                globs: &[],
+                types: &[],
+                max_depth,
+            },
+        )?;
+        return Ok(list(&walk, root, cwd, max_results, &|entry, kind| {
+            keep(entry.path(), kind)
+        }));
+    };
+    let mut kept: Vec<(String, &listing_cache::CachedEntry)> = cached
+        .iter()
+        .filter(|entry| max_depth.is_none_or(|depth| entry.depth <= depth))
+        .filter(|entry| keep(&entry.path, entry.kind))
+        .map(|entry| (display_path(&entry.path, cwd), entry))
+        .collect();
+    kept.sort_by(|a, b| a.0.cmp(&b.0));
+    let truncated = kept.len() > max_results;
+    kept.truncate(max_results);
+    let entries = kept
+        .into_iter()
+        .map(|(path, entry)| FsEntry {
+            path,
+            kind: entry.kind,
+            size: match entry.kind {
+                EntryKind::File => std::fs::metadata(&entry.path)
+                    .ok()
+                    .map(|metadata| metadata.len()),
+                EntryKind::Dir | EntryKind::Symlink => None,
+            },
+        })
+        .collect();
+    Ok(Listing {
+        entries,
+        truncated,
+        reached: listing,
+    })
 }
 
 /// Run an `fs.glob`. Blocking.
@@ -357,28 +423,18 @@ pub(crate) fn glob(request: &GlobRequest) -> anyhow::Result<Listing> {
         .build()
         .map_err(|error| anyhow!("fs.glob: invalid pattern: {error}"))?
         .compile_matcher();
-    let walk = walker(
-        &request.root,
-        &WalkFilter {
-            scope: request.scope,
-            globs: &[],
-            types: &[],
-            max_depth: None,
-        },
-    )?;
     let root = request.root.as_path();
-    Ok(list(
-        &walk,
+    listed(
         root,
         &request.cwd,
+        request.scope,
+        None,
         request.max_results,
-        &|entry, _| {
-            entry
-                .path()
-                .strip_prefix(root)
+        &|path, _| {
+            path.strip_prefix(root)
                 .is_ok_and(|relative| matcher.is_match(relative))
         },
-    ))
+    )
 }
 
 /// Run an `fs.find`. Blocking.
@@ -405,27 +461,20 @@ pub(crate) fn find(request: &FindRequest) -> anyhow::Result<Listing> {
                 .map_err(|error| anyhow!("fs.find: invalid name: {error}"))
         })
         .transpose()?;
-    let walk = walker(
-        &request.root,
-        &WalkFilter {
-            scope: request.scope,
-            globs: &[],
-            types: &[],
-            max_depth: request.max_depth,
-        },
-    )?;
-    Ok(list(
-        &walk,
+    listed(
         &request.root,
         &request.cwd,
+        request.scope,
+        request.max_depth,
         request.max_results,
-        &|entry, kind| {
+        &|path, kind| {
             request.kind.is_none_or(|wanted| wanted == kind)
-                && name
-                    .as_ref()
-                    .is_none_or(|name| name.is_match(entry.file_name()))
+                && name.as_ref().is_none_or(|name| {
+                    path.file_name()
+                        .is_some_and(|file_name| name.is_match(file_name))
+                })
         },
-    ))
+    )
 }
 
 fn count_of(count: usize, one: &str, many: &str) -> String {
@@ -550,6 +599,8 @@ pub(crate) struct SearchFact {
     pub(crate) results: Option<usize>,
     pub(crate) truncated: bool,
     pub(crate) elapsed: Duration,
+    /// How the call found its entries; `None` when it failed.
+    pub(crate) listing: Option<ListingUse>,
 }
 
 fn path_field(data: &Value, key: &str) -> anyhow::Result<PathBuf> {

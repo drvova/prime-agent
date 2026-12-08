@@ -14,7 +14,10 @@ use grep_searcher::{
 };
 use ignore::WalkState;
 
-use super::{display_path, walker, Case, GrepMatch, GrepReport, GrepRequest, WalkFilter};
+use super::listing_cache::{self, ListingUse};
+use super::{
+    display_path, walker, Case, EntryKind, GrepMatch, GrepReport, GrepRequest, WalkFilter,
+};
 
 /// Build the matcher `request` describes.
 fn matcher(request: &GrepRequest) -> anyhow::Result<RegexMatcher> {
@@ -127,12 +130,17 @@ impl Sink for FileSink<'_> {
     }
 }
 
-/// Run `request`: walk in parallel, search each file, and sort the matches
-/// by path and line. Blocking (run it off the async runtime).
+/// Run `request`: walk in parallel (or read the listing cache, for a
+/// directory searched with no globs or types), search each file, and sort
+/// the matches by path and line. Blocking (run it off the async runtime).
 ///
 /// # Errors
 ///
 /// An invalid pattern, glob, or type, or a missing root.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the two ways to reach the files share one search, read top to bottom"
+)]
 pub(crate) fn grep(request: &GrepRequest) -> anyhow::Result<GrepReport> {
     let matcher = matcher(request)?;
     if !request.root.exists() {
@@ -141,75 +149,103 @@ pub(crate) fn grep(request: &GrepRequest) -> anyhow::Result<GrepReport> {
             display_path(&request.root, &request.cwd)
         ));
     }
-    let walk = walker(
-        &request.root,
-        &WalkFilter {
-            scope: request.scope,
-            globs: &request.globs,
-            types: &request.types,
-            max_depth: None,
-        },
-    )?;
     let budget = AtomicUsize::new(request.max_results);
     let exhausted = AtomicBool::new(false);
     let files_seen = AtomicUsize::new(0);
     let found: Mutex<Vec<GrepMatch>> = Mutex::new(Vec::new());
     let errors = AtomicUsize::new(0);
-    walk.build_parallel().run(|| {
-        let matcher = &matcher;
-        let budget = &budget;
-        let exhausted = &exhausted;
-        let files_seen = &files_seen;
-        let found = &found;
-        let errors = &errors;
-        let mut searcher = SearcherBuilder::new()
+    let new_searcher = || {
+        SearcherBuilder::new()
             .line_number(true)
             .multi_line(request.multiline)
             .before_context(request.before)
             .after_context(request.after)
             .binary_detection(BinaryDetection::quit(0))
-            .build();
-        Box::new(move |entry| {
-            if exhausted.load(Ordering::SeqCst) {
-                return WalkState::Quit;
+            .build()
+    };
+    // Search one file; whether the budget is spent.
+    let search = |searcher: &mut Searcher, path: &std::path::Path| {
+        files_seen.fetch_add(1, Ordering::Relaxed);
+        let mut sink = FileSink {
+            matcher: &matcher,
+            path: display_path(path, &request.cwd),
+            max_columns: request.max_columns,
+            max_per_file: request.max_per_file,
+            before: Vec::new(),
+            matches: Vec::new(),
+            budget: &budget,
+            exhausted: &exhausted,
+        };
+        if searcher.search_path(&matcher, path, &mut sink).is_err() {
+            errors.fetch_add(1, Ordering::Relaxed);
+        }
+        if !sink.matches.is_empty() {
+            found
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .append(&mut sink.matches);
+        }
+        exhausted.load(Ordering::SeqCst)
+    };
+    let cached = (request.globs.is_empty() && request.types.is_empty())
+        .then(|| listing_cache::listing(&request.root, request.scope))
+        .flatten();
+    let listing = if let Some((entries, listing)) = cached {
+        let files: Vec<&std::path::Path> = entries
+            .iter()
+            .filter(|entry| entry.kind == EntryKind::File)
+            .map(|entry| entry.path.as_path())
+            .collect();
+        let next = AtomicUsize::new(0);
+        let workers = std::thread::available_parallelism().map_or(4, std::num::NonZero::get);
+        std::thread::scope(|scope| {
+            for _ in 0..workers.min(files.len()) {
+                scope.spawn(|| {
+                    let mut searcher = new_searcher();
+                    while let Some(path) = files.get(next.fetch_add(1, Ordering::Relaxed)) {
+                        if exhausted.load(Ordering::SeqCst) || search(&mut searcher, path) {
+                            break;
+                        }
+                    }
+                });
             }
-            let Ok(entry) = entry else {
-                errors.fetch_add(1, Ordering::Relaxed);
-                return WalkState::Continue;
-            };
-            if !entry.file_type().is_some_and(|kind| kind.is_file()) {
-                return WalkState::Continue;
-            }
-            files_seen.fetch_add(1, Ordering::Relaxed);
-            let mut sink = FileSink {
-                matcher,
-                path: display_path(entry.path(), &request.cwd),
-                max_columns: request.max_columns,
-                max_per_file: request.max_per_file,
-                before: Vec::new(),
-                matches: Vec::new(),
-                budget,
-                exhausted,
-            };
-            if searcher
-                .search_path(matcher, entry.path(), &mut sink)
-                .is_err()
-            {
-                errors.fetch_add(1, Ordering::Relaxed);
-            }
-            if !sink.matches.is_empty() {
-                found
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .append(&mut sink.matches);
-            }
-            if exhausted.load(Ordering::SeqCst) {
-                WalkState::Quit
-            } else {
-                WalkState::Continue
-            }
-        })
-    });
+        });
+        listing
+    } else {
+        let walk = walker(
+            &request.root,
+            &WalkFilter {
+                scope: request.scope,
+                globs: &request.globs,
+                types: &request.types,
+                max_depth: None,
+            },
+        )?;
+        walk.build_parallel().run(|| {
+            let mut searcher = new_searcher();
+            let search = &search;
+            let exhausted = &exhausted;
+            let errors = &errors;
+            Box::new(move |entry| {
+                if exhausted.load(Ordering::SeqCst) {
+                    return WalkState::Quit;
+                }
+                let Ok(entry) = entry else {
+                    errors.fetch_add(1, Ordering::Relaxed);
+                    return WalkState::Continue;
+                };
+                if !entry.file_type().is_some_and(|kind| kind.is_file()) {
+                    return WalkState::Continue;
+                }
+                if search(&mut searcher, entry.path()) {
+                    WalkState::Quit
+                } else {
+                    WalkState::Continue
+                }
+            })
+        });
+        ListingUse::Walked
+    };
     let mut collected = found
         .into_inner()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -223,5 +259,6 @@ pub(crate) fn grep(request: &GrepRequest) -> anyhow::Result<GrepReport> {
         truncated: exhausted.into_inner(),
         unreadable: errors.into_inner(),
         matches: collected,
+        reached: listing,
     })
 }

@@ -101,6 +101,7 @@ fn grep_matches_with_context_like_ripgrep() {
             files_matched: 2,
             truncated: false,
             unreadable: 0,
+            reached: ListingUse::Walked,
         }
     );
     assert_eq!(
@@ -215,6 +216,7 @@ fn glob_and_find_list_sorted_entries() {
                 },
             ],
             truncated: false,
+            reached: ListingUse::Miss,
         }
     );
     let shallow_dirs = find(&FindRequest {
@@ -387,5 +389,90 @@ async fn the_host_requests_round_trip_and_report_counts() {
             (FsOperation::Grep, Some(1), false),
             (FsOperation::Find, None, false)
         ]
+    );
+}
+
+/// Every directory and ignore file of `root`, dated an hour back: their
+/// stamps have settled, as a tree not edited in the last seconds has.
+fn settle(root: &Path) {
+    let past = std::time::SystemTime::now() - std::time::Duration::from_secs(3_600);
+    for entry in walkdir_all(root) {
+        if entry.is_dir() || entry.file_name().is_some_and(|name| name == ".gitignore") {
+            std::fs::File::open(&entry)
+                .and_then(|file| file.set_modified(past))
+                .unwrap();
+        }
+    }
+}
+
+/// Every path under `root`, `root` included.
+fn walkdir_all(root: &Path) -> Vec<std::path::PathBuf> {
+    let mut paths = vec![root.to_path_buf()];
+    let mut at = 0;
+    while let Some(path) = paths.get(at).cloned() {
+        if path.is_dir() {
+            for entry in std::fs::read_dir(&path).unwrap() {
+                paths.push(entry.unwrap().path());
+            }
+        }
+        at += 1;
+    }
+    paths
+}
+
+/// A repeated search of an unchanged tree reads the listing cache, and a
+/// file created since (or an ignore rule edited) is seen at once: the
+/// directory's stamp changed, so the tree is walked again.
+#[test]
+fn a_repeated_search_reads_the_cache_until_the_tree_changes() {
+    let dir = project();
+    let root = dir.path().to_path_buf();
+    settle(&root);
+    let names = |listing: &Listing| {
+        listing
+            .entries
+            .iter()
+            .map(|entry| entry.path.clone())
+            .collect::<Vec<_>>()
+    };
+    let glob_request = GlobRequest {
+        pattern: "**/*.rs".to_string(),
+        root: root.clone(),
+        cwd: root.clone(),
+        scope: Scope::PROJECT,
+        max_results: 500,
+    };
+    let first = glob(&glob_request).unwrap();
+    let second = glob(&glob_request).unwrap();
+    let searched = grep(&grep_request(&root, "fn gamma")).unwrap();
+    std::fs::write(root.join("src/nested/added.rs"), "fn delta() {}\n").unwrap();
+    let changed = glob(&glob_request).unwrap();
+    assert_eq!(
+        (
+            (
+                first.reached,
+                second.reached,
+                searched.reached,
+                changed.reached
+            ),
+            names(&second),
+            searched.matches.len(),
+            names(&changed),
+        ),
+        (
+            (
+                ListingUse::Miss,
+                ListingUse::Hit,
+                ListingUse::Hit,
+                ListingUse::Miss
+            ),
+            vec!["src/lib.rs".to_string(), "src/nested/deep.rs".to_string()],
+            1,
+            vec![
+                "src/lib.rs".to_string(),
+                "src/nested/added.rs".to_string(),
+                "src/nested/deep.rs".to_string(),
+            ],
+        )
     );
 }

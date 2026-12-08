@@ -6,3 +6,4 @@
 - Long output from `git status`, `git log`, `git diff --stat`, `git push`/`pull`, `npm`/`pnpm`/`yarn` installs and `cargo build`/`check`/`clippy` now comes back condensed (errors kept, progress and hints dropped), with the whole output a handle away.
 - `(fs-read path outline: #t)` returns a file's definitions and the lines each spans instead of its text (Rust, Python, JavaScript/TypeScript, Go, C/C++), so the agent can read just the part it needs.
 - Compaction and branch summaries now run on a fast model by default: the cheapest model on your session's provider that costs less than the session model. `auxiliaryModel` still pins one, and `"auxiliaryModel": "session"` keeps summaries on the session model.
+- Repeated `fs-find`, `fs-find glob:` and `fs-grep` calls over an unchanged tree reuse the daemon's cached directory listing instead of walking it again; a file created, removed or renamed, or an edited `.gitignore`, is seen at once.

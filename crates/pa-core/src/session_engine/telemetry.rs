@@ -822,6 +822,15 @@ impl SessionCounters {
                 None => counts.add("fs_search_failed_count", 1),
             }
             counts.add("fs_search_truncated_count", u64::from(fact.truncated));
+            match fact.listing {
+                Some(crate::fs_search::ListingUse::Hit) => {
+                    counts.add("fs_listing_cache_hit_count", 1);
+                }
+                Some(crate::fs_search::ListingUse::Miss) => {
+                    counts.add("fs_listing_cache_miss_count", 1);
+                }
+                Some(crate::fs_search::ListingUse::Walked) | None => {}
+            }
             counts.raise(
                 "fs_search_max_ms",
                 u64::try_from(fact.elapsed.as_millis()).unwrap_or(u64::MAX),
