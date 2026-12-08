@@ -108,9 +108,11 @@
         (ev/go (fn []
                  (def r (wait-cell cell (m :park-after)))
                  # The todo list rides every reply, so the host's copy follows it.
-                 (def requests {:end-turn (K :end-turn) :compact (K :compact) :todo (K :todo)})
+                 (def requests {:end-turn (K :end-turn) :compact (K :compact) :todo (K :todo)
+                                :images (when-let [xs (K :images)] (tuple/slice xs))})
                  (put K :end-turn nil)
                  (put K :compact nil)
+                 (put K :images nil)
                  (if r
                    (reply (m :rid) (merge r requests))
                    (reply (m :rid) {:status :parked :job (cell :id)})))

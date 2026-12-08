@@ -118,7 +118,9 @@
     (when-let [why (k :crashed)] (errorf "kernel crashed: %s" why))
     ((s :on-event) {:type :result :id (call :id) :result r})
     (array/push (s :messages) {:role :tool :id (call :id)
-                               :text (spill/cut (s :spill-dir) (result-text r) (s :transcript-cap))})
+                               :text (spill/cut (s :spill-dir) (result-text r) (s :transcript-cap))
+                               # What attach-image loaded rides the cell's result.
+                               :images (r :images)})
     (when-let [list (r :todo)]
       (unless (deep= list (s :todos))
         (put s :todos list)

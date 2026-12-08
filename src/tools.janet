@@ -9,6 +9,7 @@
 (import ./edit :as edit)
 (import ./seen :as seen)
 (import ./kernel/scheduler :as scheduler)
+(import ./symbol_index :as symbols)
 
 (def max-read-lines "Lines fs-read returns by default." 2000)
 (def max-walk "Files fs-find and fs-grep visit at most." 20000)
@@ -49,14 +50,26 @@
   (K :seen))
 
 (def-tool fs-read
-  "Read a text file's lines from :start (1-based), at most :limit of them."
+  ```Read a text file's lines from :start (1-based, default 1), at most :limit
+  of them (default 2000). With :outline true it returns the file's
+  structure instead: {:path :total-lines :outline :text}, each definition
+  {:name :kind :start :end} with the lines it spans, read by fs-symbol's
+  patterns; then read one definition by its lines.```
   {:effect :read}
-  [path :string &named start [:integer 1] limit [:integer 2000]]
+  [path :string &named start [:maybe :integer] limit [:maybe :integer] outline [:boolean false]]
   (def full (resolve ctx path))
+  (when (and outline (not (symbols/language-of full)))
+    (errorf "fs-read: no outline for %s (outlines read Rust, Python, JavaScript/TypeScript, Go, C/C++ and Janet)" path))
+  (when (and outline (or start limit)) (error "fs-read: :outline takes no :start or :limit"))
   (def text (or (try (slurp full) ([_] nil)) (errorf "fs-read: cannot read %s" path)))
+  (when outline
+    (def defs (symbols/outline full text))
+    (break {:path path :total-lines (length (string/split "\n" (string/trimr text "\n")))
+            :outline defs
+            :text (string/join (map |(string ($ :start) "-" ($ :end) " " ($ :kind) " " ($ :name)) defs) "\n")}))
   (def lines (string/split "\n" text))
-  (def from (max 0 (dec start)))
-  (def to (min (length lines) (+ from limit)))
+  (def from (max 0 (dec (or start 1))))
+  (def to (min (length lines) (+ from (or limit max-read-lines))))
   (seen/read (seen-of ctx) full (inc from) to)
   (string/join (slice lines (min from (length lines)) to) "\n"))
 

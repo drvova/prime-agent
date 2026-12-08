@@ -131,7 +131,9 @@
          :stopReason (if (empty? (get m :calls [])) "stop" "toolUse")
          :timestamp ms})
       :tool {:role "toolResult" :toolCallId (m :id) :toolName "eval"
-             :content [{:type "text" :text (m :text)}] :isError false :timestamp ms}
+             :content [{:type "text" :text (m :text)}
+                       ;(map |{:type "image" :data ($ :data) :mimeType ($ :mime)} (get m :images []))]
+             :isError false :timestamp ms}
       nil))
   (when message
     {:type "message" :id (entry :id) :parentId (or (entry :parent) :null)
@@ -158,7 +160,11 @@
                                      blocks))
            :model (m :model)
            :usage {:input (get usage :input 0) :output (get usage :output 0)}})
-        "toolResult" {:role :tool :id (m :toolCallId) :text (content-text (m :content)) :entry-id id}
+        "toolResult" {:role :tool :id (m :toolCallId) :text (content-text (m :content)) :entry-id id
+                      :images (when (indexed? (m :content))
+                                (let [xs (keep |(when (= ($ :type) "image") {:data ($ :data) :mime ($ :mimeType)})
+                                               (m :content))]
+                                  (unless (empty? xs) (tuple/slice xs))))}
         "bashExecution" {:role :user :entry-id id
                          :text (string "Ran `" (get m :command "") "`\n" (get m :output ""))}
         nil))

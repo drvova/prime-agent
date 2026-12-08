@@ -23,10 +23,12 @@
     ["bash" "shell-"]]
    ["fs" "Files. Paths resolve against the session's working directory. Read before you edit: `fs-edit` replaces the one place its old text means and says how it matched; an edit of lines this session has not read carries a note. Generated files and lockfiles are refused unless `:force true`."
     ["fs-"]]
-   ["session" "This session: its facts and step budget, the todo list, compaction, checkpoints of the workspace, and ending the turn."
-    ["session-info" "todo" "compact" "end-turn" "checkpoint"]]
-   ["transcript" "The conversation and paged-out output: an output too long for the conversation keeps its head and tail and a handle (`out:...`) that `output-read` reads; `history-read` reads or searches past sessions."
-    ["output-read" "history-"]]
+   ["session" "This session: its facts and step budget, the todo list, compaction, checkpoints of the workspace, images loaded into the context with `attach-image`, and ending the turn."
+    ["session-info" "todo" "compact" "end-turn" "checkpoint" "attach-image"]]
+   ["transcript" "The conversation and paged-out output: an output too long for the conversation keeps its head and tail and a handle (`out:...`) that `output-read` reads; `history-read` reads or searches past sessions; `context-edit` drops results from what the model is sent, restores them and notes corrections on them (the transcript keeps every result)."
+    ["output-read" "history-" "context-edit"]]
+   ["goals" "A goal the session works toward across turns: `goal` starts it with an objective and budgets, reads it, and completes it once a judge agrees with the cited evidence."
+    ["goal"]]
    ["subagents" "Sub-agents: `rlm-spawn` runs a child session on a task and returns its answer (or, with `:background true`, an id for `agent-wait`); `agent-send` and `agent-receive` talk to the family."
     ["rlm-" "agent-"]]
    ["harness" "The continual harness store: memories, notes, prompts and skills that outlive the turn and compaction."
