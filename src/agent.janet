@@ -10,6 +10,7 @@
 (import ./types :as types)
 (import ./prompt :as prompt)
 (import ./ai/models :as models)
+(import ./auth :as auth)
 (import ./ai/providers :as providers)
 (import ./std/json :as json)
 (import ./kernel/worker :as worker)
@@ -57,7 +58,7 @@
   [opts]
   (def scope (or (opts :scope) (error "agent: a session needs a scope")))
   (def model-id (or (opts :model) "faux"))
-  (def fam @{:children @{} :inbox @[]})
+  (def fam @{:children @{} :inbox @[] :auth-file (opts :auth-file)})
   (def spill-dir (spill-dir-of opts scope))
   (def outer (fn [call payload]
                (cond
@@ -80,6 +81,7 @@
                           :role (get opts :role :root) :skills (get opts :skills [])
                           :notes (get opts :notes [])}))
   @{:kernel k :scope scope :model-id model-id :messages @[] :system (sys :text) :family fam
+    :auth-file (opts :auth-file)
     :layers (sys :layers) :script (opts :script) :usage @{:input 0 :output 0}
     :cell-timeout (get opts :cell-timeout 300) :max-steps (get opts :max-steps 50)
     :on-event (get opts :on-event (fn [_] nil))
@@ -89,6 +91,13 @@
     :spill-dir (spill-dir-of opts scope) :transcript-cap (get opts :transcript-cap spill/transcript-cap)
     :max-retries (get opts :max-retries 3) :retry-base (get opts :retry-base 1)
     :retry-abort @{:aborted false}})
+
+(defn- session-target
+  "How the session reaches its model: with its agent dir's stored credentials when it has them."
+  [s]
+  (if-let [path (s :auth-file)]
+    (auth/target (s :scope) path (s :model-id))
+    (models/target (s :scope) (s :model-id))))
 
 (defn retryable?
   "Whether a model request's error is worth another try: rate limits, server errors, a broken connection."
@@ -128,7 +137,7 @@
   (def cut (compaction/cut-point msgs (s :compact-keep-tokens)))
   (when (pos? cut)
     ((s :on-event) {:type :compaction :phase :start})
-    (def r (compaction/summarize (models/target (s :scope) (s :model-id)) (slice msgs 0 cut)
+    (def r (compaction/summarize (session-target s) (slice msgs 0 cut)
                                  :instructions instructions :script (s :script)))
     (update (s :usage) :input + (get-in r [:usage :input] 0))
     (update (s :usage) :output + (get-in r [:usage :output] 0))
@@ -159,7 +168,7 @@
                        user-text
                        (string "(Your " (length user-text) "-byte message is bound to `prompt`.)\n"
                                (string/slice user-text 0 2000) "..."))})
-  (def target (models/target (s :scope) (s :model-id)))
+  (def target (session-target s))
   (var final nil)
   (var stop nil)
   (var steps 0)
@@ -245,7 +254,7 @@
   (def s (open-session {:scope scope :model (p :model) :depth depth :role :child
                         :policy (merge (p :policy) {:reach reach} (if wt {:root (wt :path)} {}))
                         :tool-modules (p :tool-modules) :host-handler handler
-                        :max-steps (p :max-turns)
+                        :max-steps (p :max-turns) :auth-file (fam :auth-file)
                         :script (when (= (p :model) "faux") (child-script parent))}))
   (put child :session s)
   (if (p :background)

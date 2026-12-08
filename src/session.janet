@@ -138,6 +138,7 @@
                    :max-steps (conf :maxSteps)}
                   opts {:scope scope :model (rec :model)
                         :spill-dir (string (opts :dir) "/spill/" id)
+                        :auth-file (string (opts :dir) "/auth.json")
                         :host-handler (fn [call payload]
                                         (var r (continual/handle store call payload))
                                         (when (= r :unhandled) (set r (mcp/handle servers call payload)))
