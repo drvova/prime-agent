@@ -332,5 +332,5 @@
   (def key (target :key))
   (def cache (cache-control model (target :env) (request :cache-retention)))
   (turn/stream target "/v1/messages" (request-headers model key request)
-               (build-params model request (oauth-token? key) cache) request
-               |(parse-stream $ model cache on-event)))
+               (build-params model request (oauth-token? key) cache) request on-event
+               |(parse-stream $0 model cache $1)))

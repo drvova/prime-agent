@@ -106,5 +106,5 @@
   (turn/stream target "/chat/completions"
                (merge {"Authorization" (string "Bearer " (target :key))}
                       (get model :headers {}) (get request :headers {}))
-               (table/to-struct body) request
-               |(parse-stream $ model on-event)))
+               (table/to-struct body) request on-event
+               |(parse-stream $0 model $1)))

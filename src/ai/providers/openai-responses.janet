@@ -159,5 +159,5 @@
   (turn/stream target "/responses"
                (merge {"Authorization" (string "Bearer " (target :key))}
                       (get model :headers {}) (get request :headers {}))
-               (build-params model request) request
-               |(parse-stream $ model on-event)))
+               (build-params model request) request on-event
+               |(parse-stream $0 model $1)))

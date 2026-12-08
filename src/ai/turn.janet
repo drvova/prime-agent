@@ -16,6 +16,7 @@
 (import ../std/http :as http)
 (import ../std/json :as json)
 (import ../std/sse :as sse)
+(import ./loop-guard :as loop-guard)
 
 (def eval-tool-doc
   "Run Janet code in this session's persistent kernel. Definitions persist between calls; the result is the last form's value plus anything printed.")
@@ -41,7 +42,8 @@
 
 (defn stream
   ```POST `body` as JSON to the target's base URL plus `path`, asking for an
-  event stream, and return `(parse next-event)` over its SSE events, closing
+  event stream, and return `(parse next-event on-event)` over its SSE events
+  (its events reach the caller's `on-event` through the loop guard), closing
   the response either way. A non-200 answer raises
   "provider: <url> returned <status>: <body>" (the retry rule reads the
   status). A caller header with the same name (any case) replaces a default.
@@ -50,8 +52,14 @@
   (default `stall-timeout`) without an event, counting from the request,
   is cut and raises "provider: the stream timed out: it sent nothing for N s
   and was cut", which the retry rule re-issues. Pings carry no content and
-  are not progress, so a stream that only pings is cut too.```
-  [target path headers body request parse]
+  are not progress, so a stream that only pings is cut too.
+
+  The loop guard (`(request :loop-guard)`: :off, :exact or :semantic, by
+  default the model family's) reads the thinking and text the stream emits;
+  on a loop it cuts the stream and raises "provider: Model output started
+  repeating itself (repetition_loop): <what repeated>; cut after N streamed
+  bytes", in place of the event that completed the loop.```
+  [target path headers body request on-event parse]
   (def url (string (string/trimr (target :base) "/") path))
   (def merged @{})
   (each hs [{"Content-Type" "application/json" "Accept" "text/event-stream"} headers]
@@ -84,10 +92,18 @@
       (errorf "provider: %s returned %d: %s" url (res :status)
               (watched |(http/read-all (res :next-chunk) (* 1024 1024)))))
     (def next-event (sse/events (res :next-chunk)))
-    (parse (fn []
-             (def ev (watched next-event))
-             (when (and ev (not= (ev :event) "ping")) (set progress (os/clock :monotonic)))
-             ev))))
+    (def guard (loop-guard/guard (get request :loop-guard (loop-guard/default-level ((target :model) :id)))))
+    (defn screen [event]
+      (when-let [hit (and guard (loop-guard/observe guard event))]
+        (errorf "provider: Model output started repeating itself (repetition_loop): %s; cut after %d streamed bytes"
+                hit (guard :streamed))))
+    (def result (parse (fn []
+                         (def ev (watched next-event))
+                         (when (and ev (not= (ev :event) "ping")) (set progress (os/clock :monotonic)))
+                         ev)
+                       (fn [event] (screen event) (on-event event))))
+    (screen {:type :done})
+    result))
 
 (defn same-model?
   "Whether an assistant message was written by `model` (same id and API)."
