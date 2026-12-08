@@ -51,9 +51,12 @@ pub mod responses_transport {
     };
 }
 /// Gemini explicit context caching's adoption counts (the cache itself is the Google provider's
-/// own: per hosted session lifetime, deleted when the lifetime ends).
+/// own: per session lifetime, deleted when the lifetime ends), the lifetime of a session run
+/// without a hosted scope, and the exit's wait for the deletes.
 pub mod gemini_cache {
-    pub use crate::providers::google_cache::{take_stats, GeminiCacheStats};
+    pub use crate::providers::google_cache::{
+        set_unhosted_lifetime, take_stats, wait_for_pending_deletes, GeminiCacheStats,
+    };
 }
 /// The `connect-proto` transport's surface: its api id, the check models.json and catalog loads
 /// run on a `compat.connect` descriptor (a typo fails the load, naming the key), and its

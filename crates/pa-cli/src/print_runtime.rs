@@ -33,13 +33,16 @@ impl crate::mode::Runtime for PrintRuntime {
         match options.app_mode {
             // Runtime failures print themselves and exit non-zero; the typed
             // MissingSubsystem channel stays reserved for unwired subsystems.
-            AppMode::Print | AppMode::Json => match run_print_mode(options) {
-                Ok(code) => Ok(code),
-                Err(message) => {
-                    eprintln!("Error: {message}");
-                    Ok(1)
-                }
-            },
+            AppMode::Print | AppMode::Json => {
+                let code = match run_print_mode(options) {
+                    Ok(code) => code,
+                    Err(message) => {
+                        eprintln!("Error: {message}");
+                        1
+                    }
+                };
+                Ok(after_cache_deletes(code))
+            }
             AppMode::Interactive => match crate::interactive_mode::run_interactive_mode(options) {
                 Ok(code) => Ok(code),
                 Err(error) => {
@@ -63,15 +66,30 @@ impl crate::mode::Runtime for PrintRuntime {
                     Ok(1)
                 }
             },
-            AppMode::Rpc => match run_rpc_mode(options) {
-                Ok(code) => Ok(code),
-                Err(error) => {
-                    eprintln!("Error: {error:#}");
-                    Ok(1)
-                }
-            },
+            AppMode::Rpc => {
+                let code = match run_rpc_mode(options) {
+                    Ok(code) => code,
+                    Err(error) => {
+                        eprintln!("Error: {error:#}");
+                        1
+                    }
+                };
+                Ok(after_cache_deletes(code))
+            }
         }
     }
+}
+
+/// A headless run's exit once everything it prints is written: its sessions' lifetimes have
+/// ended, and their Gemini explicit cache entries' deletes get up to their 10 s timeout to be
+/// answered before the process goes (an interrupt or a signal exit never waits: the entry then
+/// expires by its TTL). Answers `code`.
+fn after_cache_deletes(code: i32) -> i32 {
+    use std::io::Write as _;
+    // The output first: the wait never comes ahead of it.
+    let _ = std::io::stdout().flush();
+    pa_ai::gemini_cache::wait_for_pending_deletes();
+    code
 }
 
 /// The ACP headless mode (TS main.ts, `useDaemonClient`): ensure the
