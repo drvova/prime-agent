@@ -84,6 +84,41 @@ that closes it. Sizes are the Rust non-test lines it covers.
 - Verifier: a Janet golden corpus (`test/golden/expected.jsonl`, blessed
   with `BLESS=1`) of cell inputs and results; the confinement and fuzz
   tests ported from `chez/confinement_tests.rs` and `chez/fuzz_tests.rs`.
+- Done (branch `port/w1-kernel`):
+  - The golden corpus, the edit ladder with seen lines, and the spill store
+    with `output-read`.
+  - The per-session step budget: `kernelCellStepBudget` and
+    `(session-info "step-budget" n)`, where a raise asks the call policy
+    (`src/kernel/scheduler.janet`).
+  - The bash command cache, invalidated by the file writers
+    (`src/kernel/command_cache.janet`).
+  - Typed test-run summaries for cargo, pytest, unittest, jest, vitest and
+    go (`src/kernel/test_runs.janet`).
+  - Condensed progress output with its whole text under a handle
+    (`src/kernel/condense.janet`).
+  - The orphan journal, reaped when a session opens and reported to the
+    model (`src/kernel/orphan_journal.janet`).
+  - Persistent shells: `(bash cmd :persistent true)`, `shell-list`,
+    `shell-tail` and `shell-kill`, where a kill is sent only to a group whose
+    recorded start identity still matches
+    (`src/kernel/persistent_shells.janet`).
+  - `api-help` topics and BM25 search (`src/kernel/api_help.janet`).
+  - Confinement tests against `src/kernel/sandbox.janet`
+    (`test/test-confinement.janet`, with the open names pinned in
+    `test/fixtures/open_globals.txt`), and the seeded fuzz test
+    (`test/test-fuzz.janet`, `PA_KERNEL_FUZZ_SEED` and
+    `PA_KERNEL_FUZZ_CASES`). Writing them found and fixed a bug: a fiber
+    made in an earlier cell escaped the step budget of the cell that resumed
+    it.
+- Remaining:
+  - `edit_checks`: the learned cheapest check after an edit, such as ruff,
+    `cargo check -p`, tsc or `go vet`.
+  - `hypotheses`.
+  - The daemon's persistent-shell methods (`persistent_shells`, `.tail`,
+    `.kill`), which belong with W9.
+  - Telemetry events for step-budget changes and `api-help` lookups, which
+    belong with W12.
+  - A per-cell memory bound. The Rust kernel has none either.
 
 ### W2 — Providers, auth, models (pa-ai 54k, pa-models 4k, core auth 9k)
 - Sources: `pa-ai/src/providers/*` (Anthropic incl. caching and thinking,
