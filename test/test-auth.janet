@@ -124,7 +124,11 @@
   (auth/remove-credential path "openai")
   (is (nil? ((auth/load path) "openai")))
   (spit path "{not json")
-  (throws (auth/load path) "auth.json is not valid JSON"))
+  (throws (auth/load path) "auth.json is not valid JSON")
+  # A path that exists but cannot be read as a file is an error, not an empty store.
+  (def unreadable (fresh-path))
+  (os/mkdir unreadable)
+  (throws (auth/load unreadable)))
 
 (deftest config-values-are-commands-variables-or-literals
   (def scope (types/make-scope :cwd tmp :env {"MY_KEY" "from-env" "EMPTY" ""}))
@@ -169,7 +173,11 @@
   # A failed refresh names the provider and the sign-in command.
   (auth/set-credential path "anthropic" {"type" "oauth" "access" "old" "refresh" "r1" "expires" 0})
   (throws (auth/api-key scope path :anthropic :refresh (fn [&] (error "invalid_grant")))
-          "Sign in again: prime-agent login anthropic"))
+          "Sign in again: prime-agent login anthropic")
+  # With a key in the environment, a failed refresh falls back to it.
+  (def with-env (types/make-scope :cwd tmp :env {"ANTHROPIC_API_KEY" "env-ant"}))
+  (is= {:key "env-ant" :type "env"}
+       (auth/api-key with-env path :anthropic :refresh (fn [&] (error "invalid_grant")))))
 
 (deftest the-claude-login-stores-its-credential
   (def [ts _ token-url] (token-server tokens))

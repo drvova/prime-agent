@@ -22,7 +22,7 @@
   ```Read the credentials file: a table of provider id (string) to credential.
   A missing file is empty; a malformed one is an error naming it.```
   [path]
-  (def text (try (slurp path) ([_] nil)))
+  (def text (when (os/stat path) (slurp path)))
   (if (or (nil? text) (empty? (string/trim text)))
     @{}
     (let [d (try (json/decode text :string) ([err] (errorf "auth: %s is not valid JSON: %s" path err)))]
@@ -98,21 +98,25 @@
     "anthropic" (oauth/refresh-anthropic token :env env)
     (errorf "no token refresh for %s" provider)))
 
-(defn- refresh-oauth [path scope provider credential refresh]
-  (def fresh (try (refresh provider (credential "refresh") (scope :env))
-               ([err] (errorf "Authentication failed for \"%s\": %s.\n\nSign in again: prime-agent login %s"
-                              provider err provider))))
-  # Written only while the stored credential is still the one refreshed, so a
-  # sign-in or a peer's refresh that landed meanwhile is never overwritten.
-  (def written
-    (update-file path
-                 (fn [data]
-                   (def current (data provider))
-                   (if (and current (= (current "refresh") (credential "refresh")))
-                     (put data provider (merge current {"access" (fresh :access) "refresh" (fresh :refresh)
-                                                        "expires" (fresh :expires)}))
-                     data))))
-  (get-in written [provider "access"]))
+(defn- refresh-oauth [path scope provider credential refresh fallback]
+  # A failed refresh falls back to the environment's key when there is one
+  # (the Rust lookup's rule); without one the failure is the call's error.
+  (def [ok fresh] (protect (refresh provider (credential "refresh") (scope :env))))
+  (cond
+    ok
+    # Written only while the stored credential is still the one refreshed, so a
+    # sign-in or a peer's refresh that landed meanwhile is never overwritten.
+    (let [written (update-file path
+                               (fn [data]
+                                 (def current (data provider))
+                                 (if (and current (= (current "refresh") (credential "refresh")))
+                                   (put data provider (merge current {"access" (fresh :access) "refresh" (fresh :refresh)
+                                                                      "expires" (fresh :expires)}))
+                                   data)))]
+      {:key (get-in written [provider "access"]) :type "oauth"})
+    fallback fallback
+    (errorf "Authentication failed for \"%s\": %s.\n\nSign in again: prime-agent login %s"
+            provider fresh provider)))
 
 (defn api-key
   ```The key a provider's requests use, or nil, in the Rust release's order:
@@ -120,7 +124,9 @@
   the environment first; the stored credential (an expired OAuth sign-in
   is refreshed and written back); the scope's environment. Returns
   {:key :type} where type is "api_key", "oauth", "mcp_static_token",
-  "token_exchange" or "env". `refresh` replaces `default-refresh`.```
+  "token_exchange" or "env". `refresh` replaces `default-refresh`; when a
+  refresh fails the environment's key serves, and without one the failure
+  is the error.```
   [scope path provider &named overrides refresh]
   (def pid (string provider))
   (def env-key (models/env-key scope (keyword pid)))
@@ -133,7 +139,8 @@
       "api_key" (when-let [k (resolve-config-value scope (stored "key"))] {:key k :type "api_key"})
       "oauth" (if (< (now-ms) (stored "expires"))
                 {:key (stored "access") :type "oauth"}
-                {:key (refresh-oauth path scope pid stored (or refresh default-refresh)) :type "oauth"})
+                (refresh-oauth path scope pid stored (or refresh default-refresh)
+                               (when env-key {:key env-key :type "env"})))
       "mcp_static_token" {:key (stored "bearer") :type "mcp_static_token"}
       "token_exchange" (when (and (stored "access") (or (nil? (stored "expires")) (< (now-ms) (stored "expires"))))
                          {:key (stored "access") :type "token_exchange"})
