@@ -80,6 +80,8 @@
   (def all-tools @[;(tools-in scheduler)])
   (each m (or (msg :tool-modules) [])
     (array/concat all-tools (tools-in (require m))))
+  # A module that imports another sees its tools too: bind each once.
+  (def all-tools (distinct all-tools))
   (each t all-tools
     (put env (symbol (t :name)) @{:value (bind t ctx) :doc ((S dsl "tool-doc") t)}))
   # The session-bound eval and the API's own help.

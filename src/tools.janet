@@ -7,6 +7,7 @@
 (import ./shell :as shell)
 (import ./edit :as edit)
 (import ./seen :as seen)
+(import ./kernel/scheduler :as scheduler)
 
 (def max-read-lines "Lines fs-read returns by default." 2000)
 (def max-walk "Files fs-find and fs-grep visit at most." 20000)
@@ -235,8 +236,23 @@
   (get (ctx :kernel) :todo []))
 
 (def-tool session-info
-  "This session's id, directory, trust and kernel depth."
+  ```This session's id, directory, trust and kernel depth. A section by name
+  reads one view: "step-budget" is {:limit :used}, the steps (loop
+  iterations and function calls) one cell may take (:none for no limit) and
+  those the running cell took; `(session-info "step-budget" n)` sets it for
+  the running cell and this session's later cells (0 for none). Raising or
+  removing it is refused in a turn the user did not start.```
   {:effect :read}
-  []
-  {:session-id ((ctx :scope) :session-id) :cwd ((ctx :scope) :cwd)
-   :trust ((ctx :scope) :trust) :depth (get ctx :depth 0)})
+  [& args]
+  (def [section value] args)
+  (when (> (length args) 2) (error "session-info: expected at most a section and a value"))
+  (when (and (not= section "step-budget") (> (length args) 1))
+    (error "session-info: only the step-budget section takes a value"))
+  (case section
+    nil {:session-id ((ctx :scope) :session-id) :cwd ((ctx :scope) :cwd)
+         :trust ((ctx :scope) :trust) :depth (get ctx :depth 0)}
+    "step-budget"
+    (scheduler/step-budget (ctx :kernel) value
+                           |((ctx :policy) {:tool "session-info" :effect :state :args args
+                                            :call (string/format "(session-info \"step-budget\" %q)" value)}))
+    (errorf "session-info: unknown section %j (sections: step-budget)" section)))

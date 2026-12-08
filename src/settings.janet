@@ -14,6 +14,7 @@
    :compactionKeepTokens [:maybe :integer]
    :cellTimeout [:maybe :number]
    :maxSteps [:maybe :integer]
+   :kernelCellStepBudget [:maybe :integer]
    :catalogUrl [:maybe :string]
    :models [:maybe [:array :any]]
    :checkpoints [:maybe :boolean]

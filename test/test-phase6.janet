@@ -3,6 +3,7 @@
 (import ../src/compaction :as compaction)
 (import ../src/agent :as agent)
 (import ../src/session :as session)
+(import ../src/kernel/worker :as worker)
 (import ../src/log :as log)
 (import ../src/types :as types)
 (import ../src/web :as web)
@@ -116,6 +117,15 @@
     # The revived conversation is the compacted one, then the reset notice.
     (is= live (tuple/slice (map |($ :text) (slice (s2 :messages) 0 (length live)))))
     (is= (string compaction/summary-prefix "SUM") (get-in s2 [:messages 0 :text]))))
+
+(deftest the-step-budget-setting-bounds-a-sessions-cells
+  (def dir (fresh-dir "budget"))
+  (spit (string dir "/settings.json") (json/encode {:kernelCellStepBudget 1000}))
+  (def st (log/open (string dir "/agent.wal")))
+  (def s (session/open st "b1" {:dir dir :create true :cwd tmp :model "faux"}))
+  (defer (session/close s)
+    (is= "{:limit 1000 :used 0}"
+         ((worker/kernel-eval (s :kernel) "(session-info \"step-budget\")") :value))))
 
 # ------------------------------------------------------------------
 # Web

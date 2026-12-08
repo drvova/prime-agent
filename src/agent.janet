@@ -50,7 +50,7 @@
 (defn open-session
   ```Open a session: its kernel and conversation. Options: :scope, :model
   (catalog id), :policy, :depth, :role, :script (faux turns), :cell-timeout,
-  :max-steps, :on-event (fn [event]), :tool-modules, :host-handler, :skills
+  :max-steps, :step-budget (a cell's steps), :on-event (fn [event]), :tool-modules, :host-handler, :skills
   and :notes (names and texts the prompt's tail lists), :auto-compact,
   :compact-threshold (share of the context window), :compact-keep-tokens and
   :on-compact (fn [cut summary], called before the conversation is replaced).```
@@ -69,6 +69,7 @@
                  (opts :host-handler) ((opts :host-handler) call payload)
                  (errorf "unknown host call %s" call))))
   (def k (worker/open-kernel {:scope scope :policy (opts :policy) :depth (opts :depth)
+                              :step-budget (opts :step-budget)
                               :model model-id
                               :host-handler (fn [call payload]
                                               (def r (family-call fam scope outer call payload))

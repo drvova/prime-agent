@@ -15,8 +15,22 @@
 (use ../dsl)
 
 (def default-step-budget
-  "Steps (loop iterations and function calls) a cell may take."
+  ```Steps (loop iterations and function calls) a cell may take, unless the
+  `kernelCellStepBudget` setting or `(session-info "step-budget" n)` says
+  otherwise.```
   500000000)
+
+(defn step-limit
+  "The limit a step budget setting means: 0 is none."
+  [steps]
+  (if (zero? steps) math/inf steps))
+
+(defn budget-exhausted
+  "The error a cell stopped by its step budget ends with."
+  [limit]
+  (string "cell stopped: step budget of " limit " steps exhausted (computation; "
+          "waiting in kernel functions takes none). What it printed is kept. Raise the "
+          "budget with (session-info \"step-budget\" steps), or make the work smaller."))
 
 (def slice-ms "Interval between interrupts of a busy kernel thread." 10)
 
@@ -35,7 +49,7 @@
     (def n (inc (s :steps)))
     (put s :steps n)
     (when (> n (s :budget))
-      (def msg (string/format "step budget of %d exceeded" (s :budget)))
+      (def msg (budget-exhausted (s :budget)))
       (put s :stopped msg)
       (error msg))))
 
@@ -47,7 +61,26 @@
   `slicer` is {:start (fn []) :stop (fn [])}, turning thread slicing on/off.```
   [env slicer &named step-budget]
   @{:env env :jobs @{} :running 0 :slicer slicer :seq 0
-    :step-budget (or step-budget default-step-budget)})
+    :step-budget (step-limit (or step-budget default-step-budget))})
+
+(defn step-budget
+  ```Read the step budget of the running cell (or the session's, outside a
+  cell) as {:limit n|:none :used n}; with `steps`, set it for the running
+  cell and this session's later cells first (0 for none). Raising or removing
+  it asks `admit` (fn [] true-or-refusal); lowering it never does.```
+  [K &opt steps admit]
+  (def S (cell-of-current))
+  (when steps
+    (unless (and (int? steps) (>= steps 0))
+      (error "session-info: a step budget is a whole number of steps, 0 for none"))
+    (def limit (step-limit steps))
+    (when (> limit (if S (S :budget) (K :step-budget)))
+      (def verdict (admit))
+      (unless (= verdict true) (error verdict)))
+    (put K :step-budget limit)
+    (when S (put S :budget limit)))
+  (def limit (if S (S :budget) (K :step-budget)))
+  {:limit (if (= limit math/inf) :none limit) :used (if S (S :steps) 0)})
 
 (defn- running+ [K]
   (when (zero? (K :running)) ((get-in K [:slicer :start])))

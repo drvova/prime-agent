@@ -4,7 +4,9 @@
 (import ../src/types :as types)
 
 (def here (let [f (dyn :current-file)] (if (string/has-prefix? "/" f) f (string (os/cwd) "/" f))))
-(def tools (string (string/slice here 0 (- (length here) (length "/test-kernel.janet"))) "/kernel-tools"))
+(def test-dir (string/slice here 0 (- (length here) (length "/test-kernel.janet"))))
+(def tools (string test-dir "/kernel-tools"))
+(def builtin-tools (string test-dir "/../src/tools"))
 
 (defn open [&opt opts]
   (w/open-kernel (merge {:scope (types/make-scope :cwd "/work/a") :tool-modules [tools]}
@@ -60,7 +62,27 @@
 
 (deftest the-step-budget-stops-a-cell
   (def r (run "(defn f [n] (f (inc n))) (f 0)" :budget 10000))
-  (is= {:status :stopped :error "step budget of 10000 exceeded"} {:status (r :status) :error (r :error)}))
+  (is= {:status :stopped
+        :error (string "cell stopped: step budget of 10000 steps exhausted (computation; waiting in "
+                       "kernel functions takes none). What it printed is kept. Raise the budget with "
+                       "(session-info \"step-budget\" steps), or make the work smaller.")}
+       {:status (r :status) :error (r :error)}))
+
+(deftest the-session-step-budget-is-a-setting-a-cell-can-raise
+  (def kb (open {:step-budget 200000 :tool-modules [builtin-tools]}))
+  (def count-to "(var i 0) (while (< i 300000) (++ i)) i")
+  (def spun (w/kernel-eval kb (string "(print \"spinning\") " count-to)))
+  (is= [:stopped "spinning\n"] [(spun :status) (spun :output)])
+  (is= "300000" ((w/kernel-eval kb (string "(session-info \"step-budget\" 1000000) " count-to)) :value))
+  (is= "{:limit 1000000 :used 0}" ((w/kernel-eval kb "(session-info \"step-budget\")") :value))
+  (is= ":none" ((w/kernel-eval kb "((session-info \"step-budget\" 0) :limit)") :value))
+  (w/close-kernel kb)
+  # An untrusted turn may lower its budget, never raise it.
+  (def ku (open {:step-budget 200000 :policy {:trust :untrusted} :tool-modules [builtin-tools]}))
+  (is= "{:limit 1000 :used 0}" ((w/kernel-eval ku "(session-info \"step-budget\" 1000)") :value))
+  (is= `refused for an untrusted turn: (session-info "step-budget" 5000)`
+       ((w/kernel-eval ku "(session-info \"step-budget\" 5000)") :error))
+  (w/close-kernel ku))
 
 (deftest stacks-are-bounded-even-inside-try
   (is= "stack overflow" ((run "(defn g [n] (+ 1 (g n))) (g 0)") :error))
