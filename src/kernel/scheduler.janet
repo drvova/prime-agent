@@ -37,8 +37,12 @@
 # ------------------------------------------------------------------
 # Ticks
 
-(defn- cell-of-current []
-  (def env (fiber/getenv (fiber/current)))
+(defn- cell-of-current
+  ```The cell whose task is running now: the root of the running fiber chain
+  is that cell's task (or one of its par-map children), so a fiber an
+  earlier cell made and this one resumes counts against this cell.```
+  []
+  (def env (fiber/getenv (fiber/root)))
   (when env (get env :pa-cell)))
 
 (defn tick
