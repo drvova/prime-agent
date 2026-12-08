@@ -131,6 +131,59 @@ that closes it. Sizes are the Rust non-test lines it covers.
   Responses, OAuth (PKCE, callback server), then the rest.
 - Verifier: the providers' recorded-stream fixtures replayed against the
   Janet parsers; a live test per provider behind an env flag.
+- Done (branch `port/w2-providers`):
+  - `src/ai/turn.janet`: the provider-independent turn shape, the
+    conversation transform (images for non-vision models, another model's
+    thinking as text), cost, and `turn/stream`, the one streamed POST every
+    network provider goes through, with the stall watch (300 s without an
+    event, pings not counting, cut as a retryable timeout) and the loop
+    guard screening every parsed event.
+  - `src/ai/providers/anthropic.janet`: Messages parity for prompt caching
+    (split static system prefix, last-user and tool markers, 1 h retention
+    via `PI_CACHE_RETENTION`, blended cache-write price), thinking
+    (adaptive, budgeted and always-on models, signature replay, redacted
+    blocks, `output_config` effort), images, OAuth (`sk-ant-oat`) identity
+    headers and betas, and the stream's failure cases (error event, refusal,
+    unknown stop reason, missing `message_stop`).
+  - `src/ai/providers/openai-chat.janet` (Completions, with compat's
+    `maxTokensField` and reasoning effort) and
+    `src/ai/providers/openai-responses.janet` (Responses: reasoning items
+    replayed from their encrypted content, call ids `call|item`, failure
+    and incomplete events); `src/ai/providers/faux.janet`;
+    `src/ai/providers.janet` is the dispatcher by the model's `:api`.
+  - `src/ai/catalog.janet`: the 185 entries of `models_generated.rs`, merged
+    into `src/ai/models.janet`'s catalog; `models.janet` also has the full
+    provider-to-key-variable table, key pools and base-URL overrides.
+  - `src/ai/oauth.janet` (SHA-256, base64url, PKCE, the local callback
+    server, paste parsing, token requests, the Claude login and refresh) and
+    `src/auth.janet` (`auth.json` read/write compatible with the Rust
+    release: locked atomic 0600 writes, `!command`/variable/literal keys,
+    the Rust resolution order, expired sign-ins refreshed and written back);
+    sessions and their sub-agents resolve their model through it.
+  - `src/ai/loop-guard.janet`: the exact-cycle and semantic paragraph
+    detectors with the Rust thresholds; the level follows the model family.
+  - `src/ai/quota.janet`: the Anthropic, Codex, Copilot and Synthetic usage
+    fetchers and the ISO-8601 parser.
+  - Tests: `test/test-providers.janet`, `test/test-auth.janet`,
+    `test/test-loop-guard.janet`, `test/test-quota.janet` (fixtures from
+    the Rust tests; quota fixtures copied under `test/fixtures/quota/`).
+- Remains:
+  - Providers: Codex Responses (and its websocket transport), Azure OpenAI
+    Responses, Google and Vertex (with the context cache), Bedrock (Connect
+    protocol), Mistral, the Responses compaction endpoint, xAI and Copilot
+    request variants beyond the headers Anthropic already sends.
+  - OAuth flows other than Claude: Codex, GitHub Copilot device flow, xAI;
+    `admission` and `billing`; the `pa-models` live catalog transport and
+    refresh (only the compiled fallback catalog is ported).
+  - The session side of the loop guard (`pa-core` `session_engine/loop_guard`:
+    retry a `repetition_loop` once with the nudge; today the error is not
+    retried) and wiring the quota fetchers into a `/usage` view.
+  - The live per-provider tests behind an env flag; the Rust detector's
+    linear-work test (the Janet guard is linear by construction but
+    unmeasured).
+  - `test/test-phase8.janet` leaves a task running after its last test (a
+    leak already in the base); `test/harness.janet`'s `report` now exits
+    explicitly, so the file ends, but the leaked task is still to be found.
 
 ### W3 — Session engine (session_engine 62k, pa-agent 6k)
 - Sources: `pa-core/src/session_engine/*`: auto-retry and error
