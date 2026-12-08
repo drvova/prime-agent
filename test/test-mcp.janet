@@ -1,67 +1,414 @@
 (use ./harness)
 (import ../src/session :as session)
 (import ../src/log :as log)
+(import ../src/types :as types)
+(import ../src/auth :as auth)
+(import ../src/mcp_client :as mcp)
 (import ../src/std/http :as http)
 (import ../src/std/json :as json)
 
 (def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-mcp-" (os/time) (math/floor (* 1e6 (os/clock)))))
 (os/mkdir tmp)
 (def fixture (string (os/cwd) "/test/mcp-fixture-server.janet"))
+(def janet (dyn *executable*))
+(var dirs 0)
 
-(defn http-mcp []
-  ```A streamable-HTTP MCP server with one tool, `add`; it answers calls as
-  SSE and checks the session id it handed out.```
+(defn fresh-dir []
+  (def d (string tmp "/" (++ dirs)))
+  (os/mkdir d)
+  d)
+
+(defn scope [&opt env]
+  (types/make-scope :cwd tmp :env (merge {"PATH" (os/getenv "PATH") "HOME" tmp} (or env {})) :session-id "t"))
+
+(defn stdio [log & mode] {:command janet :args [fixture log ;mode]})
+
+(defn log-lines [path] (if (os/stat path) (filter |(not (empty? $)) (string/split "\n" (slurp path))) @[]))
+
+(defn op
+  "One host call to the manager: {:value|:error :namespaces :notice}."
+  [m operation &opt payload]
+  (mcp/handle m "mcp" {:operation operation :payload (or payload {})}))
+
+(defn value [r] (if (r :error) (errorf "unexpected error: %s" (r :error)) (r :value)))
+
+# ------------------------------------------------------------------
+# stdio servers
+
+(deftest a-stdio-server-opens-on-first-use-and-lists-every-page
+  (def log (string (fresh-dir) "/log"))
+  (def m (mcp/manager (scope) {:fixture (stdio log)}))
+  (defer (mcp/close m)
+    (is= @[] (log-lines log))
+    (def r (op m "list_tools" {:server "fixture"}))
+    (is= @["echo" "pid" "fail" "hang" "shape" "ask" "secret"] (map |($ :name) (r :value)))
+    (is (string/find "[mcp] fixture is mounted: call its tools as functions from the next cell: (fixture/echo :message), (fixture/pid)" (r :notice))
+        (r :notice))
+    (is= [["fixture" :define (r :value)]] (r :namespaces))
+    # The second listing reuses the connection and announces nothing.
+    (def again (op m "list_tools" {:server "fixture"}))
+    (is= nil (again :notice))
+    (is= @["initialize" "initialized" "tools/list" "tools/list"] (log-lines log))))
+
+(deftest tools-resources-and-prompts-reach-the-server-in-order
+  (def log (string (fresh-dir) "/log"))
+  (def m (mcp/manager (scope) {:fixture (stdio log)}))
+  (defer (mcp/close m)
+    (is= "hi" (value (op m "call_tool" {:server "fixture" :tool "echo" :arguments {"message" "hi"}})))
+    (is= {:rows 2 :tags ["a" "b"]} (value (op m "call_tool" {:server "fixture" :tool "shape"})))
+    (is= "answered" (value (op m "call_tool" {:server "fixture" :tool "ask"})))
+    (is= @[{:uri "memo://one" :name "one"}] (value (op m "list_resources" {:server "fixture"})))
+    (is= @[{:uriTemplate "memo://{name}" :name "memo"}] (value (op m "list_resource_templates" {:server "fixture"})))
+    (is= {:contents [{:uri "memo://one" :text "the first memo"}]}
+         (value (op m "read_resource" {:server "fixture" :uri "memo://one"})))
+    (is= @[{:name "greet" :arguments [{:name "who" :required true}]}] (value (op m "list_prompts" {:server "fixture"})))
+    (is= {:messages [{:role "user" :content {:type "text" :text "Greet Ada"}}]}
+         (value (op m "get_prompt" {:server "fixture" :name "greet" :arguments {"who" "Ada"}})))
+    (is= @["initialize" "initialized" "tools/list" "tools/list" "call echo" "call shape" "call ask"
+           "resources/list" "resources/templates/list" "resources/read" "prompts/list" "prompts/get"]
+         (log-lines log))))
+
+(deftest refusals-name-what-went-wrong
+  (def log (string (fresh-dir) "/log"))
+  (def m (mcp/manager (scope) {:fixture (merge (stdio log) {:disabledTools ["pid"]}) :off {:command "x" :enabled false}}))
+  (defer (mcp/close m)
+    (defn err [operation payload] ((op m operation payload) :error))
+    (is= "the tool refused" (err "call_tool" {:server "fixture" :tool "fail"}))
+    (is= "the MCP server answered with error -32002: Resource not found"
+         (err "read_resource" {:server "fixture" :uri "memo://none"}))
+    (is= "MCP tool 'pid' is disabled for server 'fixture'" (err "call_tool" {:server "fixture" :tool "pid"}))
+    (is= "MCP server 'fixture' has no tool 'nope'" (err "call_tool" {:server "fixture" :tool "nope"}))
+    (is= "MCP server 'ghost' is not declared in the user's settings" (err "list_tools" {:server "ghost"}))
+    (is= "MCP server 'off' is disabled" (err "list_tools" {:server "off"}))
+    # A disabled tool is not listed either.
+    (is (not (find |(= ($ :name) "pid") (value (op m "list_tools" {:server "fixture"})))))
+    # An argument the schema does not list is refused before it is sent.
+    (is= `unknown argument "mesage". Did you mean "message"? echo accepts "message"`
+         (err "call_tool" {:server "fixture" :tool "echo" :arguments {"mesage" "x"}}))
+    (is (not (index-of "call echo" (log-lines log))))))
+
+(deftest a-subscribed-resource-change-is-a-line-for-the-next-cell
+  (def m (mcp/manager (scope) {:fixture (stdio (string (fresh-dir) "/log"))}))
+  (defer (mcp/close m)
+    (value (op m "subscribe_resource" {:server "fixture" :uri "memo://one"}))
+    # The server's updates arrive before its answer to the call.
+    (def r (op m "call_tool" {:server "fixture" :tool "echo" :arguments {"message" "touch"}}))
+    (is= (string "[mcp] fixture: resource memo://one changed; read it again with (mcp-list \"fixture\" :kind \"resources\" :uri \"memo://one\")\n"
+                 "[mcp] fixture: its resource list changed; (mcp-list \"fixture\" :kind \"resources\") lists it\n")
+         (r :notice))
+    (value (op m "unsubscribe_resource" {:server "fixture" :uri "memo://one"}))
+    (def quiet (op m "call_tool" {:server "fixture" :tool "echo" :arguments {"message" "touch"}}))
+    (is= "[mcp] fixture: its resource list changed; (mcp-list \"fixture\" :kind \"resources\") lists it\n" (quiet :notice))))
+
+(deftest a-changed-tool-list-is-listed-again-on-next-use
+  (def log (string (fresh-dir) "/log"))
+  (def m (mcp/manager (scope) {:fixture (stdio log)}))
+  (defer (mcp/close m)
+    (value (op m "call_tool" {:server "fixture" :tool "echo" :arguments {"message" "relist"}}))
+    (def r (op m "call_tool" {:server "fixture" :tool "added"}))
+    (is= "added" (r :value))
+    (is (string/find "[mcp] fixture changed its tools" (r :notice)) (r :notice))
+    (is= ["fixture" :define] (slice (first (r :namespaces)) 0 2))
+    (is (find |(= ($ :name) "added") (get-in r [:namespaces 0 2])))))
+
+(deftest a-call-past-its-time-is-cancelled
+  (def log (string (fresh-dir) "/log"))
+  (def m (mcp/manager (scope) {:fixture (merge (stdio log) {:callTimeoutMs 300})}))
+  (defer (mcp/close m)
+    (is= "MCP server 'fixture' did not answer tools/call within 300 ms"
+         ((op m "call_tool" {:server "fixture" :tool "hang"}) :error))
+    # The server hears the cancel before it answers the next request.
+    (value (op m "call_tool" {:server "fixture" :tool "echo" :arguments {"message" "after"}}))
+    (is= ["call hang" "cancelled 4" "call echo"] (slice (log-lines log) 4))))
+
+(deftest a-server-that-dies-at-startup-shows-its-stderr-redacted
+  (def log (string (fresh-dir) "/log"))
+  (def m (mcp/manager (scope) {:fixture (stdio log "crash")}))
+  (def e ((op m "list_tools" {:server "fixture"}) :error))
+  (is (string/has-prefix? "MCP stdio server 'fixture' failed during startup (" e) e)
+  (is (string/has-suffix? " Stderr tail:\nwarming up\nfixture: cannot open [REDACTED]" e) e)
+  (is (not (string/find log e))))
+
+(deftest a-server-that-never-answers-times-out-at-startup
+  (def log (string (fresh-dir) "/log"))
+  (def m (mcp/manager (scope) {:fixture (merge (stdio log "mute") {:startupTimeoutMs 400})}))
+  (def e ((op m "list_tools" {:server "fixture"}) :error))
+  (is (string/has-prefix? "MCP stdio server 'fixture' failed during startup (MCP server 'fixture' did not finish starting within 400 ms)" e) e)
+  # Its process group is gone.
+  (def pid (scan-number (first (log-lines log))))
+  (is (not (os/stat (string "/proc/" pid "/status"))) "the mute server was killed"))
+
+(deftest a-settings-env-names-a-variable-of-the-session
+  (def log (string (fresh-dir) "/log"))
+  (def m (mcp/manager (scope {"SECRET_SOURCE" "from-scope"})
+                      {:fixture (merge (stdio log "where") {:env {:FIXTURE_VAR {:env "SECRET_SOURCE"}}})
+                       :literal (merge (stdio log "where") {:env {:FIXTURE_VAR "literal"}})}))
+  (defer (mcp/close m)
+    (is= (string tmp "|from-scope") (value (op m "call_tool" {:server "fixture" :tool "where"})))
+    (is= `MCP stdio env values must use {"env": "NAME"} references` ((op m "list_tools" {:server "literal"}) :error))))
+
+(deftest connections-and-search
+  (def m (mcp/manager (scope) {:fixture (stdio (string (fresh-dir) "/log")) :ghost {:url "https://ghost.invalid/mcp" :oauth true}
+                               :off {:command "x" :enabled false}}))
+  (defer (mcp/close m)
+    (is= @[{:connectionId "fixture" :transport "stdio" :status "not_connected" :source "settings"}
+          {:connectionId "ghost" :transport "http" :status "not_connected" :source "settings"}
+          {:connectionId "off" :transport "stdio" :status "disabled" :source "settings"}]
+         (value (op m "list_connections")))
+    (is= {:truncated false :searched ["fixture"]
+          :tools [{:connectionId "fixture" :name "echo" :description "Echo a message"}]
+          :unavailable [{:connectionId "ghost"
+                         :error "CredentialsUnavailable: credentials for this connection are not available; the user must connect it"}]}
+         (value (op m "search_tools" {:query "ECHO" :limit 5})))
+    (is= "connected" ((first (value (op m "list_connections"))) :status))
+    (is= @[{:server "ghost" :error "CredentialsUnavailable: MCP credentials for 'ghost' are not available. Ask the user to connect it (/mcp login ghost); do not ask them to set environment variables."}]
+         (value (op m "status" {:servers ["ghost"] :timeout-ms 5000})))))
+
+# ------------------------------------------------------------------
+# Streamable HTTP servers
+
+(defn http-fixture
+  ```A streamable-HTTP MCP server on loopback, ported from the Rust tests'
+  HTTP fixture: it hands out session S1 and requires it (and the negotiated
+  protocol header) afterwards, wants `bearer` when one is given, answers
+  `ask` with a stream that asks the client for a ping first, never answers
+  `hang`, and records every request as [method rpc-method] in `seen`.
+  Every OAuth path of the login test is served too: `oauth` is the issuer's
+  public origin. Returns {:url :seen :close}.```
+  [&named bearer oauth]
+  (def seen @[])
+  (def codes @{})
+  (def pending (ev/chan 1))
+  (defn json-reply [v &opt extra]
+    {:status 200 :headers (merge {"Content-Type" "application/json"} (or extra {})) :body (json/encode v)})
   (def server
-    (http/serve "127.0.0.1" 0
-                (fn [req]
-                  (def m (json/decode (req :body)))
-                  (def sid (get-in req [:headers "mcp-session-id"]))
-                  (cond
-                    (nil? (m :id)) {:status 202}
-                    (= (m :method) "initialize")
-                    {:status 200 :headers {"Content-Type" "application/json" "Mcp-Session-Id" "S1"}
-                     :body (json/encode {:jsonrpc "2.0" :id (m :id) :result {:protocolVersion "2025-06-18"}})}
-                    (not= sid "S1") {:status 400 :body "no session"}
-                    (= (m :method) "tools/list")
-                    {:status 200 :headers {"Content-Type" "application/json"}
-                     :body (json/encode {:jsonrpc "2.0" :id (m :id)
-                                         :result {:tools [{:name "add" :inputSchema {:properties {:a {} :b {}}}}]}})}
-                    {:status 200 :headers {"Content-Type" "text/event-stream"}
-                     :body (string "event: message\ndata: "
-                                   (json/encode {:jsonrpc "2.0" :id (m :id)
-                                                 :result {:content [{:type "text"
-                                                                     :text (string (+ (get-in m [:params :arguments :a])
-                                                                                      (get-in m [:params :arguments :b])))}]}})
-                                   "\n\n")}))))
-  [server (string "http://127.0.0.1:" (in (net/localname server) 1) "/mcp")])
+    (http/serve
+      "127.0.0.1" 0
+      (fn [req]
+        (def path (first (string/split "?" (req :target))))
+        (def m (try (json/decode (req :body)) ([_] nil)))
+        (array/push seen [(req :method) path (get m :method (when (get m :result) "answer"))])
+        (def auth (get-in req [:headers "authorization"]))
+        (cond
+          (and oauth (= path "/.well-known/oauth-protected-resource/mcp"))
+          (json-reply {:resource (string oauth "/mcp") :authorization_servers [oauth]})
+          (and oauth (= path "/.well-known/oauth-authorization-server"))
+          (json-reply {:issuer oauth :authorization_endpoint (string oauth "/authorize")
+                       :token_endpoint (string oauth "/token") :registration_endpoint (string oauth "/register")})
+          (and oauth (= path "/register")) (json-reply {:client_id "client-1"})
+          (and oauth (= path "/token"))
+          (let [form (req :body)
+                code (get (peg/match ~(* (thru "code=") (<- (some (if-not "&" 1)))) form) 0)]
+            (if (and code (codes code) (string/find "code_verifier=" form) (string/find "client_id=client-1" form))
+              (json-reply {:access_token "issued" :refresh_token "r1" :expires_in 3600})
+              {:status 400 :body "bad grant"}))
+          (not= path "/mcp") {:status 404}
+          (and bearer (not= auth (string "Bearer " bearer)))
+          {:status 401 :headers (if oauth {"WWW-Authenticate" (string `Bearer resource_metadata="` oauth `/.well-known/oauth-protected-resource/mcp"`)} {})}
+          (= (req :method) "DELETE") {:status 204}
+          (= (req :method) "GET") {:status 405}
+          (get m :result) {:status 202}
+          (nil? (get m :id)) {:status 202}
+          (= (m :method) "initialize")
+          (json-reply {:jsonrpc "2.0" :id (m :id) :result {:protocolVersion "2025-06-18" :instructions "Remote notes."}}
+                      {"Mcp-Session-Id" "S1"})
+          (or (not= (get-in req [:headers "mcp-session-id"]) "S1")
+              (not= (get-in req [:headers "mcp-protocol-version"]) "2025-06-18"))
+          {:status 400 :body "no session"}
+          (= (m :method) "tools/list")
+          (json-reply {:jsonrpc "2.0" :id (m :id)
+                       :result {:tools [{:name "add" :inputSchema {:type "object" :properties {:a {} :b {}}}}
+                                        {:name "ask"} {:name "hang"}]}})
+          (= (get-in m [:params :name]) "hang") (do (ev/take pending) {:status 500})
+          (= (get-in m [:params :name]) "ask")
+          {:status 200 :headers {"Content-Type" "text/event-stream"}
+           :body (string "data: " (json/encode {:jsonrpc "2.0" :id 77 :method "ping"}) "\n\n"
+                         ": keep-alive\n\n"
+                         "data: " (json/encode {:jsonrpc "2.0" :id (m :id) :result {:content [{:type "text" :text "asked"}]}}) "\n\n")}
+          {:status 200 :headers {"Content-Type" "text/event-stream"}
+           :body (string "event: message\ndata: "
+                         (json/encode {:jsonrpc "2.0" :id (m :id)
+                                       :result {:content [{:type "text"
+                                                           :text (string (+ (get-in m [:params :arguments :a])
+                                                                            (get-in m [:params :arguments :b])))}]}})
+                         "\n\n")}))))
+  (def port (in (net/localname server) 1))
+  {:url (string "http://127.0.0.1:" port "/mcp") :port port :seen seen :codes codes
+   :close (fn [] (ev/give pending true) (:close server))})
 
-(deftest mcp-tools-are-kernel-functions
-  (def [server url] (http-mcp))
-  (def dir (string tmp "/a"))
-  (os/mkdir dir)
-  (spit (string dir "/settings.json")
-        (json/encode {:mcpServers {:fixture {:command (or (dyn *executable*) "janet") :args [fixture]
-                                             :env {:FIXTURE_VAR "from-settings"}}
-                                   :calc {:url url}
-                                   :broken {:command "/nonexistent/server"}}}))
-  (def st (log/open (string dir "/agent.wal")))
-  (def s (session/open st "m1"
-                       {:dir dir :create true :cwd tmp :model "faux"
-                        :script @[{:code "(fixture/echo :text \"ab\" :times 2)"}
-                                  {:code "(fixture/echo :text \"a\" :bogus 1)"}
-                                  {:code "(fixture/fail)"}
-                                  {:code "(fixture/where)"}
-                                  {:code "(calc/add :a 2 :b 3)"}
-                                  {:code "(map |[($ :name) ($ :connected)] ((mcp-list) :servers))"}
-                                  {:text "done"}]}))
-  (defer (do (session/close s) (:close server))
+(defn wait-for
+  "Wait until (ready) holds, checking as the event loop turns; an error after `secs`."
+  [secs ready]
+  (def deadline (+ (os/clock :monotonic) secs))
+  (while (not (ready))
+    (when (> (os/clock :monotonic) deadline) (error "the condition never held"))
+    (ev/sleep 0.01)))
+
+(deftest an-http-server-keeps-its-session-and-answers-pings
+  (def f (http-fixture))
+  (def m (mcp/manager (scope) {:calc {:url (f :url) :callTimeoutMs 400}}))
+  (defer ((f :close))
+    (is= "5" (value (op m "call_tool" {:server "calc" :tool "add" :arguments {"a" 2 "b" 3}})))
+    (is= "asked" (value (op m "call_tool" {:server "calc" :tool "ask"})))
+    (is= "MCP server 'calc' did not answer tools/call within 400 ms" ((op m "call_tool" {:server "calc" :tool "hang"}) :error))
+    (wait-for 5 |(find |(= ($ 2) "notifications/cancelled") (f :seen)))
+    (wait-for 5 |(find |(= ($ 2) "answer") (f :seen)))
+    (mcp/close m)
+    (is= ["DELETE" "/mcp" nil] (last (f :seen)))
+    (is= ["initialize" "notifications/initialized" "tools/list" "tools/call"]
+         (tuple/slice (distinct (filter identity (map |($ 2) (slice (f :seen) 0 4))))))))
+
+(deftest an-http-bearer-is-a-stored-credential-bound-to-its-endpoint
+  (def dir (fresh-dir))
+  (def f (http-fixture :bearer "fresh"))
+  (def refreshed @[])
+  (defn manager [] (mcp/manager (scope) {:remote {:url (f :url) :oauth true}} :agent-dir dir
+                                :refresh (fn [server config stored]
+                                           (array/push refreshed (get stored "refresh"))
+                                           (merge stored {"access" "fresh" "expires" (+ (* 1000 (os/time)) 3600000)}))))
+  (defer ((f :close))
+    # A credential stored for another endpoint is not this server's: nothing is sent.
+    (auth/set-credential (string dir "/auth.json") "mcp:remote"
+                         {"type" "oauth" "access" "stale" "refresh" "r0" "expires" 0 "endpoint" "https://elsewhere.test/mcp"})
+    (def m (manager))
+    (is (string/has-prefix? "MCP credentials for 'remote' are not available." ((op m "list_tools" {:server "remote"}) :error)))
+    (is= @[] (f :seen))
+    # One about to expire is refreshed first, and the refreshed one is kept.
+    (auth/set-credential (string dir "/auth.json") "mcp:remote"
+                         {"type" "oauth" "access" "stale" "refresh" "r0" "expires" 0 "endpoint" (f :url)})
+    (is= @["add" "ask" "hang"] (map |($ :name) (value (op m "list_tools" {:server "remote"}))))
+    (is= @["r0"] refreshed)
+    (is= "fresh" (get-in (auth/load (string dir "/auth.json")) ["mcp:remote" "access"]))
+    (mcp/close m)))
+
+(deftest an-oauth-login-stores-a-credential-the-server-takes
+  (def dir (fresh-dir))
+  (def issuer "https://mcp.example.test")
+  (def f (http-fixture :bearer "issued" :oauth issuer))
+  # Every request of the flow reaches the fixture: its public HTTPS origin is the loopback server.
+  (defn open [method url opts]
+    (http/open method (string/replace issuer (string "http://127.0.0.1:" (f :port)) url) opts))
+  (def shown @[])
+  (defn browser [server url]
+    # The user's browser: the authorization server sends it back to the callback with a code.
+    (array/push shown server)
+    (def state (get (peg/match ~(* (thru "state=") (<- (some (if-not "&" 1)))) url) 0))
+    (def port (get (peg/match ~(* (thru "localhost%3A") (<- (some (range "09")))) url) 0))
+    (is (string/has-prefix? (string issuer "/authorize?client_id=client-1&") url) url)
+    (is (string/find (string "resource=" (string/replace-all ":" "%3A" (string/replace-all "/" "%2F" (string issuer "/mcp")))) url) url)
+    (put (f :codes) "the-code" true)
+    (def r (http/request "GET" (string "http://127.0.0.1:" port "/callback?code=the-code&state=" state)))
+    (is= 200 (r :status)))
+  (def m (mcp/manager (scope) {:remote {:url (string issuer "/mcp") :oauth true}} :agent-dir dir :open open :login-ui browser))
+  (defer (do (mcp/close m) ((f :close)))
+    (is= {:server "remote" :status "logged_in" :message "logged in to remote"} (value (op m "login" {:server "remote"})))
+    (is= @["remote"] shown)
+    (def stored (get (auth/load (string dir "/auth.json")) "mcp:remote"))
+    (is= {"type" "oauth" "access" "issued" "refresh" "r1" "endpoint" (string issuer "/mcp")
+          "tokenEndpoint" (string issuer "/token") "clientId" "client-1" "resource" (string issuer "/mcp")
+          "issuer" issuer "audienceMode" "exact"}
+         (table/to-struct (put (merge stored) "expires" nil)))
+    (is= "5" (value (op m "call_tool" {:server "remote" :tool "add" :arguments {"a" 2 "b" 3}})))
+    # Without a way to show the user a login, it is unavailable.
+    (def headless (mcp/manager (scope) {:remote {:url (string issuer "/mcp") :oauth true}} :agent-dir dir :open open))
+    (is= "unavailable" ((value (op headless "login" {:server "remote"})) :status))
+    (is= "failed" ((value (op m "login" {:server "ghost"})) :status))))
+
+# ------------------------------------------------------------------
+# The kept catalog and the prompt
+
+(deftest the-catalog-keeps-tools-and-instructions-under-their-settings
+  (def dir (fresh-dir))
+  (def servers {:fixture (stdio (string dir "/log"))})
+  (def m (mcp/manager (scope) servers :agent-dir dir))
+  (is (not (string/find "Instructions" (mcp/prompt-section m))) "nothing kept yet")
+  (value (op m "list_tools" {:server "fixture"}))
+  (mcp/close m)
+  # A later session defines the namespace and names it in the prompt without opening the server.
+  (def later (mcp/manager (scope) servers :agent-dir dir))
+  (is= @["fixture"] (map first (mcp/kept later)))
+  (def section (mcp/prompt-section later))
+  (is (string/find "- `fixture`: fixture/echo, fixture/pid, fixture/fail" section) section)
+  (is (string/find "Instructions from `fixture`:\nFixture notes: echo repeats its message." section) section)
+  # Listing the same tools again announces nothing.
+  (is= nil ((op later "list_tools" {:server "fixture"}) :notice))
+  (mcp/close later)
+  # Under changed settings the entry is not current.
+  (def changed (mcp/manager (scope) {:fixture (merge (servers :fixture) {:disabledTools ["pid"]})} :agent-dir dir))
+  (is= @[] (mcp/kept changed))
+  (is (string/find "first discover its tools with `(mcp-list \"fixture\")`" (mcp/prompt-section changed))))
+
+(deftest a-reload-retires-a-server-the-settings-dropped
+  (def dir (fresh-dir))
+  (var servers {:fixture (stdio (string dir "/log"))})
+  (def m (mcp/manager (scope) servers :agent-dir dir :read-servers (fn [] servers)))
+  (defer (mcp/close m)
+    (value (op m "list_tools" {:server "fixture"}))
+    (set servers {})
+    (def r (op m "reload"))
+    (is= [["fixture" :remove]] (r :namespaces))
+    (is= "[mcp] fixture is no longer configured: its functions now raise\n" (r :notice))))
+
+# ------------------------------------------------------------------
+# Client servers
+
+(deftest client-servers-are-fenced-by-their-owner
+  (def m (mcp/manager (scope) {}))
+  (throws (mcp/set-client-servers m "" []) "ACP MCP owner id is required")
+  (is= {:changed true :servers @["a"]} (mcp/set-client-servers m "acp:1" [{:name "a" :command janet :args [fixture "/dev/null"]}]))
+  (throws (mcp/set-client-servers m "acp:2" [{:name "b" :command "x"}]) "ACP MCP configuration is owned by another client")
+  (is= {:changed false :servers @["a"]} (mcp/set-client-servers m "acp:2" []))
+  (throws (mcp/set-client-servers m "acp:1" [{:name "a" :command "x"} {:name "a" :command "y"}]) "Duplicate ACP MCP server: a")
+  (is= "client" ((first (value (op m "list_connections"))) :source))
+  (is= {:changed true :servers @[]} (mcp/set-client-servers m "acp:1" []))
+  (is= {:changed true :servers @["b"]} (mcp/set-client-servers m "acp:2" [{:name "b" :command "x"}])))
+
+# ------------------------------------------------------------------
+# In a session's kernel
+
+(defn session-results
+  "Run `cells` as one turn of a new session in agent dir `dir`: the tool results' texts and the system prompt."
+  [dir name cells]
+  (def st (log/open (string dir "/agent-" name ".wal")))
+  (def s (session/open st name {:dir dir :create true :cwd tmp :model "faux" :env {"PATH" (os/getenv "PATH")}
+                                :script @[;(map |{:code $} cells) {:text "done"}]}))
+  (defer (session/close s)
     (session/turn st s "go")
-    (def results (map |($ :text) (filter |(= ($ :role) :tool) (s :messages))))
-    (is= "\"abab\"" (results 0))
-    (is (string/find "fixture/echo takes no argument bogus" (results 1)) (results 1))
-    (is (string/find "mcp: fixture/fail: it broke" (results 2)) (results 2))
-    (is= (string/format "%j" (string tmp "|from-settings")) (results 3))
-    (is= "\"5\"" (results 4))
-    (is= `@[("broken" false) ("calc" true) ("fixture" true)]` (results 5))))
+    [(map |($ :text) (filter |(= ($ :role) :tool) (s :messages))) (s :system)]))
+
+(deftest a-servers-tools-are-kernel-functions
+  (def dir (fresh-dir))
+  (spit (string dir "/settings.json")
+        (json/encode {:mcpServers {:fixture (stdio (string dir "/log"))}}))
+  (def [results system]
+    (session-results dir "k1"
+                     [`(map |($ :name) (mcp-list "fixture"))`
+                      `(fixture/echo :message "ab")`
+                      `(fixture/echo :mesage "ab")`
+                      `(mcp-call "fixture" "echo" {:message "c"})`
+                      `(mcp-list "fixture" :kind "resources" :tool "echo")`
+                      `(mcp-list :kind "connections")`
+                      `(mcp-reload "fixture" :login true)`]))
+  (is (string/has-prefix? "[mcp] fixture is mounted: call its tools as functions from the next cell: (fixture/echo :message)" (results 0))
+      (results 0))
+  (is (string/has-suffix? `@["echo" "pid" "fail" "hang" "shape" "ask" "secret"]` (results 0)) (results 0))
+  (is= `"ab"` (results 1))
+  (is (string/find `fixture/echo: unknown option :mesage. Did you mean :message? fixture/echo accepts :message` (results 2)) (results 2))
+  (is= `"c"` (results 3))
+  (is (string/find `mcp-list: :tool does not apply to :kind "resources", which takes :uri :subscribe :remove` (results 4)) (results 4))
+  (is (string/find `"connected"` (results 5)) (results 5))
+  (is (string/find `"unavailable"` (results 6)) (results 6))
+  (is (not (string/find "Instructions from" system)) "nothing was kept when the session started")
+  # The next session's kernel has the namespace from its start, and its
+  # prompt names it; dropped from the settings, its functions raise after a reload.
+  (def [later later-system]
+    (session-results dir "k2" [`(fixture/echo :message "again")`
+                               (string/format "(fs-write %j `{\"mcpServers\": {}}`)" (string dir "/settings.json"))
+                               `(mcp-reload)`
+                               `(fixture/echo :message "x")`]))
+  (is= `"again"` (later 0))
+  (is (string/find "Instructions from `fixture`:\nFixture notes" later-system) later-system)
+  (is (string/find "[mcp] fixture is no longer configured" (later 2)) (later 2))
+  (is (string/find "fixture/echo: MCP server 'fixture' is no longer configured" (later 3)) (later 3)))
 
 (report)

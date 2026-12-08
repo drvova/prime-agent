@@ -19,8 +19,8 @@
    :models [:maybe [:array :any]]
    :checkpoints [:maybe :boolean]
    :costLimits [:maybe {:perSession [:opt :number] :perDay [:opt :number]}]
-   :mcpServers [:maybe [:map [:or {:command :string :args [:opt [:array :string]] :env [:opt [:map :string]]}
-                                  {:url :string :headers [:opt [:map :string]]}]]]})
+   # Each server's entry is read by src/mcp_client.janet, which refuses one it cannot use.
+   :mcpServers [:maybe [:map :any]]})
 
 (def defaults
   "The values of settings no file sets."

@@ -15,12 +15,11 @@
 (import ./log :as log)
 (import ./types :as types)
 (import ./agent :as agent)
-(import ./kernel/worker :as worker)
 (import ./continual :as continual)
 (import ./compaction :as compaction)
 (import ./settings :as settings)
 (import ./kernel/orphan_journal :as orphans)
-(import ./mcp :as mcp)
+(import ./mcp_client :as mcp)
 (import ./checkpoints :as checkpoints)
 (import ./lease :as lease)
 (import ./transcript :as transcript)
@@ -195,7 +194,11 @@
   (def journal (orphans/journal-path (opts :dir) id))
   (def reaped (orphans/reap journal))
   (def scope (types/make-scope :cwd (rec :cwd) :env (get opts :env {}) :session-id id))
-  (def servers (mcp/connect-all (mcp/manager scope (conf :mcpServers))))
+  # MCP servers open on first use; the catalog names their tools before then.
+  (def servers (mcp/manager scope (conf :mcpServers) :agent-dir (opts :dir) :open (opts :mcp-open)
+                            :login-ui (opts :mcp-login-ui) :refresh (opts :mcp-refresh)
+                            :read-servers |((settings/load (opts :dir) (rec :cwd)) :mcpServers)))
+  (when-let [client (opts :client-mcp)] (mcp/set-client-servers servers (client :owner) (client :servers)))
   (def s (agent/open-session
            (merge {:auto-compact (conf :autoCompaction) :compact-threshold (conf :compactionThreshold)
                    :compact-keep-tokens (conf :compactionKeepTokens) :cell-timeout (conf :cellTimeout)
@@ -212,6 +215,8 @@
                                         (when (= r :unhandled) (set r (checkpoints/handle (opts :dir) scope call payload)))
                                         (when (= r :unhandled) (set r (history-call store call payload)))
                                         (if (= r :unhandled) (errorf "unknown host call %s" call) r))
+                        :kernel-extra (merge (get opts :kernel-extra {}) {:mcp-kept (mcp/kept servers)})
+                        :mcp-prompt (mcp/prompt-section servers)
                         :skills (map |($ :name) (continual/entries store "skill"))
                         :notes (map |($ :text) (continual/entries store "prompt"))
                         :harness-state |(mapcat |(continual/entries store $) continual/kinds)})))
@@ -219,10 +224,6 @@
   (put s :lease held)
   (put s :mcp servers)
   (put s :checkpoints (when (conf :checkpoints) (opts :dir)))
-  (let [src (mcp/kernel-source servers)]
-    (unless (empty? src)
-      (def r (worker/kernel-eval (s :kernel) src :timeout 30))
-      (unless (= (r :status) :ok) (errorf "mcp: could not define the MCP functions: %s" (r :error)))))
   (put s :on-compact
        (fn [cut summary]
          (save-new-messages store s)

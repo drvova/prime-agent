@@ -42,7 +42,8 @@
   :spend-dir and :parent-meter for the spending caps (see engine/cost);
   :todo-eager and :todo-reminders-max (engine/todos); :context-edits false
   turns context-edit off; :harness-state (fn [] entries) is the continual
-  harness's state the digest renders (engine/digest), none without it.```
+  harness's state the digest renders (engine/digest), none without it;
+  :mcp-prompt is the MCP servers' part of the prompt's tail.```
   [opts]
   (def scope (or (opts :scope) (error "agent: a session needs a scope")))
   (def model-id (or (opts :model) "faux"))
@@ -98,5 +99,5 @@
   (def help ((worker/kernel-eval k "(api-help)") :value))
   (def sys (prompt/build {:api-help (parse help) :cwd (scope :cwd) :session-id (scope :session-id)
                           :role (get opts :role :root) :skills (get opts :skills [])
-                          :notes (get opts :notes [])}))
+                          :notes (get opts :notes []) :mcp (opts :mcp-prompt)}))
   (merge-into s {:kernel k :system (sys :text) :layers (sys :layers)}))

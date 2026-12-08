@@ -28,7 +28,8 @@
 # Parameter lists
 
 (defn- parse-params
-  ```Split `[a :string b [:opt :integer] & rest]` or with `&named` into
+  ```Split `[a :string b [:opt :integer] & rest]`, with `&opt` (the
+  positional parameters after it may be left out) or `&named`, into
   positional, named and rest parameter descriptions.```
   [who params]
   (def positional @[])
@@ -40,6 +41,7 @@
     (def p (params i))
     (cond
       (= p '&named) (set mode :named)
+      (= p '&opt) (set mode :optional)
       (= p '&) (do (set rest (params (inc i))) (++ i))
       (symbol? p)
       (let [nxt (get params (inc i))
@@ -52,7 +54,9 @@
                           [raw nil])]
         (when has-spec (++ i))
         (array/push (if (= mode :named) named positional)
-                    {:name (keyword p) :sym p :spec spec :default dflt}))
+                    (if (= mode :optional)
+                      {:name (keyword p) :sym p :spec spec :default dflt :optional true}
+                      {:name (keyword p) :sym p :spec spec :default dflt})))
       (errorf "%s: bad parameter %v" who p))
     (++ i))
   {:positional positional :named named :rest rest})
@@ -67,7 +71,7 @@
   "A call signature line for a tool, in the syntax a cell uses to call it."
   [tool]
   (def parts @[(tool :name)])
-  (each p (tool :positional) (array/push parts (string (p :name))))
+  (each p (tool :positional) (array/push parts (if (p :optional) (string "[" (p :name) "]") (string (p :name)))))
   (each p (tool :named)
     (array/push parts (string ":" (p :name) " "
                               (if (nil? (p :default)) (spec-label (p :spec))
@@ -84,7 +88,7 @@
   "A tool's input as a JSON Schema object, for native tool-calling APIs."
   [tool]
   (def fields @{})
-  (each p (tool :positional) (put fields (p :name) (p :spec)))
+  (each p (tool :positional) (put fields (p :name) (if (p :optional) [:opt (p :spec)] (p :spec))))
   (each p (tool :named) (put fields (p :name) [:opt (p :spec)]))
   {:name (tool :name) :description (tool :doc)
    :input_schema (json/json-schema (table/to-struct fields))})
@@ -112,6 +116,7 @@
   without a value, or a value its spec refuses.```
   [tool args]
   (def npos (length (tool :positional)))
+  (def nreq (count |(not ($ :optional)) (tool :positional)))
   (def named (tool :named))
   (if (tool :rest)
     (do
@@ -127,9 +132,11 @@
       (def given-pos (slice args 0 (min kw-start (length args))))
       (when (and (> (length given-pos) npos) (keyword? (get given-pos npos)))
         (errorf "%s: unknown option %v" (tool :name) (get given-pos npos)))
-      (unless (= (length given-pos) npos)
-        (errorf "%s: expected %d argument%s, got %d" (tool :name) npos (if (= npos 1) "" "s")
-                (length given-pos)))
+      (unless (<= nreq (length given-pos) npos)
+        (if (= nreq npos)
+          (errorf "%s: expected %d argument%s, got %d" (tool :name) npos (if (= npos 1) "" "s")
+                  (length given-pos))
+          (errorf "%s: expected %d to %d arguments, got %d" (tool :name) nreq npos (length given-pos))))
       (def seen @{})
       (var i kw-start)
       (while (< i (length args))
@@ -140,11 +147,13 @@
         (when (>= (inc i) (length args)) (errorf "%s: option %v needs a value" (tool :name) k))
         (put seen k (args (inc i)))
         (+= i 2))
-      (eachp [i p] (tool :positional) (conform-arg tool p (args i)))
+      (eachp [i p] (tool :positional)
+        (when (< i (length given-pos)) (conform-arg tool p (given-pos i))))
       (each p named
         (def v (seen (p :name)))
         (unless (nil? v) (conform-arg tool p v)))
-      [;given-pos ;(map |(let [v (seen ($ :name))] (if (nil? v) ($ :default) v)) named)])))
+      [;given-pos ;(map |($ :default) (slice (tool :positional) (length given-pos)))
+       ;(map |(let [v (seen ($ :name))] (if (nil? v) ($ :default) v)) named)])))
 
 (defn bind-tool
   ```Bind a tool to a call context, returning the function a cell calls.
@@ -183,7 +192,7 @@
   (def ctx-sym (or (opts :ctx) 'ctx))
   (def syms [;(map |($ :sym) (ps :positional)) ;(map |($ :sym) (ps :named))
              ;(if (ps :rest) [(ps :rest)] [])])
-  (def strip |(map (fn [p] {:name (p :name) :spec (p :spec) :default (p :default)}) $))
+  (def strip |(map (fn [p] {:name (p :name) :spec (p :spec) :default (p :default) :optional (p :optional)}) $))
   ~(def ,name ,doc
      {:kind :tool
       :name ,(string name)
