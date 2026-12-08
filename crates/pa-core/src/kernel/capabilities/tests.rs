@@ -29,6 +29,8 @@ const NON_CAPABILITY_SESSION_EVENTS: &[&str] = &[
     "agent connection rewarm",
     // The connect-proto transport's counts are provider plumbing (no kernel capability).
     "agent connect transport",
+    // Gemini's explicit context cache counts are provider plumbing (no kernel capability).
+    "agent gemini cache",
     // The opt-in quota fallback is request-auth plumbing, not a kernel capability.
     "agent quota fallback",
     // The worker's background endpoint discovery (no kernel capability).

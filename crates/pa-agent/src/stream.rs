@@ -149,6 +149,10 @@ pub struct StreamRequestOptions {
     /// with explicit cache markers mark it as its own block. `None` keeps
     /// the system prompt one block.
     pub cached_system_prefix_len: Option<usize>,
+    /// Whether a provider that keeps the static prompt prefix in a server-side
+    /// cache entry of its own may create one; `None` leaves it to the
+    /// provider, `Some(false)` sends every request uncached.
+    pub explicit_cache: Option<bool>,
     pub api_key: Option<String>,
     pub signal: crate::abort::AbortSignal,
     pub on_payload: Option<OnPayloadHook>,
@@ -171,6 +175,7 @@ impl std::fmt::Debug for StreamRequestOptions {
             .field("service_tier", &self.service_tier)
             .field("cache_retention", &self.cache_retention)
             .field("cached_system_prefix_len", &self.cached_system_prefix_len)
+            .field("explicit_cache", &self.explicit_cache)
             .field("api_key", &self.api_key.as_ref().map(|_| "<set>"))
             .field("signal", &self.signal)
             .field("on_payload", &self.on_payload.is_some())
@@ -192,6 +197,7 @@ impl Default for StreamRequestOptions {
             service_tier: None,
             cache_retention: None,
             cached_system_prefix_len: None,
+            explicit_cache: None,
             api_key: None,
             signal: crate::abort::AbortSignal::never(),
             on_payload: None,
