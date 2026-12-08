@@ -1,8 +1,9 @@
 # Web tools: search, read and crawl.
 #
 # Requests go through the session scope's proxy settings and keys, never
-# the process's. A page is read as text: scripts and styles dropped, tags
-# stripped, entities decoded, links collected. Search uses whichever keyed
+# the process's. An HTML page is read as markdown (src/web_read.janet: its
+# main content, headings with anchors, code, tables and links; chrome
+# dropped) and its links are collected. Search uses whichever keyed
 # provider the scope's environment names (Serper, Brave, SearXNG); each
 # endpoint can be pointed elsewhere with <PROVIDER>_ENDPOINT.
 
@@ -10,35 +11,13 @@
 (import ./types :as types)
 (import ./std/http :as http)
 (import ./std/json :as json)
+(import ./web_read :as wr)
 
 (def max-page-bytes "The most of one page that is read." (* 4 1024 1024))
 (def default-text-chars "How much of a page's text web-read returns by default." 20000)
 
 # ------------------------------------------------------------------
 # HTML to text
-
-(def- entities {"amp" "&" "lt" "<" "gt" ">" "quot" "\"" "apos" "'" "nbsp" " " "mdash" "—"
-                "ndash" "–" "hellip" "…" "copy" "©" "rsquo" "’" "lsquo" "‘" "rdquo" "”" "ldquo" "“"})
-
-(defn- utf8 [cp]
-  (cond
-    (< cp 0x80) (string/from-bytes cp)
-    (< cp 0x800) (string/from-bytes (bor 0xC0 (brshift cp 6)) (bor 0x80 (band cp 0x3F)))
-    (< cp 0x10000) (string/from-bytes (bor 0xE0 (brshift cp 12)) (bor 0x80 (band (brshift cp 6) 0x3F))
-                                      (bor 0x80 (band cp 0x3F)))
-    (string/from-bytes (bor 0xF0 (brshift cp 18)) (bor 0x80 (band (brshift cp 12) 0x3F))
-                       (bor 0x80 (band (brshift cp 6) 0x3F)) (bor 0x80 (band cp 0x3F)))))
-
-(def- entity-peg
-  (peg/compile
-    ~(% (any (+ (* "&#" (+ (* (set "xX") (/ (<- (some :h)) ,|(utf8 (scan-number $ 16))))
-                           (/ (<- (some :d)) ,|(utf8 (scan-number $))))
-                   ";")
-                (* "&" (/ (<- (some :w)) ,|(get entities $ (string "&" $ ";"))) ";")
-                (<- 1))))))
-
-(defn decode-entities "Decode HTML character references." [s]
-  (first (peg/match entity-peg s)))
 
 (def- block-tags {"p" true "div" true "br" true "li" true "tr" true "h1" true "h2" true "h3" true
                   "h4" true "h5" true "h6" true "pre" true "section" true "article" true
@@ -72,11 +51,11 @@
     (case kind
       :text (buffer/push buf v)
       :tag (when (block-tags v) (buffer/push buf "\n"))
-      :link (array/push links (decode-entities v))
-      :title (set title (string/trim (decode-entities v)))))
+      :link (array/push links (wr/decode-entities v))
+      :title (set title (string/trim (wr/decode-entities v)))))
   (def lines (filter |(not= $ "")
                      (map (fn [l] (string/join (filter |(not= $ "") (string/split " " (string/replace-all "\t" " " (string/replace-all "\r" "" l)))) " "))
-                          (string/split "\n" (decode-entities (string buf))))))
+                          (string/split "\n" (wr/decode-entities (string buf))))))
   {:title title :text (string/join lines "\n") :links (distinct links)})
 
 (defn resolve-url
@@ -116,15 +95,18 @@
   res)
 
 (defn read-page
-  "Fetch `url` and read it: {:url :status :title :text :links :content-type}."
+  ```Fetch `url` (its #fragment left off) and read it: {:url :status :title
+  :text :links :content-type}; an HTML page's :text is its readable
+  markdown.```
   [scope url]
   (unless (or (string/has-prefix? "http://" url) (string/has-prefix? "https://" url))
     (errorf "web-read: only http(s) URLs are read, got %s" url))
-  (def r (fetch scope "GET" url))
+  (def r (fetch scope "GET" (first (string/split "#" url))))
   (def ct (get-in r [:headers "content-type"] ""))
   (def body (string (r :body)))
   (def page (if (or (string/find "html" ct) (and (= ct "") (string/find "<html" (string/ascii-lower body))))
-              (html->page body)
+              (let [md (wr/html->markdown body |(resolve-url (r :url) $))]
+                (merge (html->page body) {:title (md :title) :text (md :markdown)}))
               {:title nil :text body :links []}))
   (merge page {:url (r :url) :status (r :status) :content-type ct
                :links (tuple/slice (filter identity (map |(resolve-url (r :url) $) (page :links))))}))
@@ -187,15 +169,31 @@
   (search (ctx :scope) query (max 1 (min 50 (or count 10)))))
 
 (def-tool web-read
-  ```Read a web page as text: {:url :status :title :text :links}. :max-chars
-  bounds the text (default 20000); :offset skips into it.```
+  ```Read a web page as markdown: {:url :status :title :text :outline :links
+  :section :truncated :total-chars}. An HTML page reads its main content
+  (navigation, sidebars, scripts and other chrome dropped) with headings
+  carrying their anchors (`## Usage {#usage}`), code blocks with their
+  language, tables, lists and links; :outline lists the headings as
+  {:level :text :anchor}. :section (or the URL's #fragment) narrows the text
+  to one heading's span by its anchor. :max-chars bounds the text (default
+  20000), cut at a line boundary (:truncated says so); :offset skips into
+  it first.```
   {:effect :net}
-  [url :string &named max-chars [:maybe :integer] offset [:maybe :integer]]
+  [url :string &named max-chars [:maybe :integer] offset [:maybe :integer] section [:maybe :string]]
   (def p (read-page (ctx :scope) url))
-  (def start (min (length (p :text)) (max 0 (or offset 0))))
-  (def end (min (length (p :text)) (+ start (or max-chars default-text-chars))))
-  (merge p {:text (string/slice (p :text) start end) :total-chars (length (p :text))
-            :links (tuple/slice (take 200 (p :links)))}))
+  (def heads (wr/outline (p :text)))
+  (def wanted (or section (get (string/split "#" url) 1)))
+  (def text (if wanted
+              (or (wr/select-section (p :text) heads wanted)
+                  (errorf "web-read: no section %j in %s; its anchors: %s" wanted (p :url)
+                          (string/join (map |($ :anchor) heads) ", ")))
+              (p :text)))
+  (def start (min (length text) (max 0 (or offset 0))))
+  (def [shown truncated] (wr/truncate (string/slice text start) (or max-chars default-text-chars)))
+  (table/to-struct
+    (merge p {:text shown :truncated truncated :total-chars (length text) :section wanted
+              :outline (map |{:level ($ :level) :text ($ :text) :anchor ($ :anchor)} heads)
+              :links (tuple/slice (take 200 (p :links)))})))
 
 (def-tool web-crawl
   ```Read `url` and the pages it links to, breadth first: [{:url :title :text}

@@ -155,7 +155,7 @@
   (def [server base] (site))
   (defer (:close server)
     (def p (web/read-page (types/make-scope :cwd tmp) (string base "/old")))
-    (is= [(string base "/a") "A" "Page A & more\nhome" [(string base "/")]]
+    (is= [(string base "/a") "A" (string "Page A & more\n\n[home](" base "/)") [(string base "/")]]
          [(p :url) (p :title) (p :text) (p :links)])))
 
 (deftest web-tools-run-in-cells-and-respect-trust
