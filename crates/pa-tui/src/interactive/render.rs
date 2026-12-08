@@ -28,7 +28,8 @@ fn typed_keys(text: &str) -> Vec<KeyEvent> {
 }
 
 /// Seed the static chrome state for a fresh interactive run: splash version/cwd, top-bar name,
-/// the `manage` hint for persisted sessions, and the zero dock a fresh session mounts.
+/// the `manage` hint for persisted sessions, the zero dock a fresh session mounts, and the last
+/// attach's tray values (the prepaint).
 pub(super) fn apply_startup_chrome(view: &mut AgentView, options: &InteractiveOptions) {
     view.chrome.version.clone_from(&options.version);
     view.chrome.cwd = options.cwd.to_string_lossy().to_string();
@@ -36,6 +37,18 @@ pub(super) fn apply_startup_chrome(view: &mut AgentView, options: &InteractiveOp
     view.chrome.show_manage = !options.no_session;
     view.chrome.tray_depth = options.session_rlm_depth;
     view.chrome.activity = Some(crate::chrome::ActivityDock::default());
+    // The last attach's tray values paint in the first frame, dimmed until this run's attach
+    // replaces them; a launch that names its model draws the plain tray instead.
+    let names_model =
+        options.model_selection.model.is_some() || options.model_selection.provider.is_some();
+    if let Some(cached) = options
+        .client_settings
+        .as_ref()
+        .and_then(|settings| settings.prepaint_chrome())
+        .filter(|_| !names_model)
+    {
+        view.chrome.prepaint(&cached);
+    }
 }
 
 /// The tmux keyboard notice (TS `checkTmuxKeyboardSetup`): warn once per start when tmux runs

@@ -142,6 +142,9 @@ pub struct ChromeState {
     /// Hide the splash `cwd` line (the scoped agents view keeps its
     /// metadata rows centered against the logo).
     pub splash_hide_cwd: bool,
+    /// The tray's model, effort, tier and context values are the last launch's
+    /// ([`ChromeState::prepaint`]), drawn dimmed until the attach replaces them.
+    pub predicted: bool,
 }
 
 /// Which actionable group owns the dock's selection. Every group is
@@ -800,7 +803,10 @@ pub fn render_tray_with_hint(state: &ChromeState, theme: &Theme, width: usize) -
     if let Some(context) = gauge {
         let (cells, percent) = (gap - 2, context.percent());
         let used = ((cells as f64 * percent / 100.0).round() as usize).min(cells);
-        let tone = if percent >= 90.0 {
+        // A prepainted reading is the last launch's: dimmed until the attach confirms it.
+        let tone = if state.predicted {
+            theme.fg_style(ThemeColor::Dim)
+        } else if percent >= 90.0 {
             theme.fg_style(ThemeColor::Error)
         } else if percent >= 70.0 {
             theme.fg_style(ThemeColor::Warning)
@@ -990,6 +996,12 @@ fn tray_lanes(state: &ChromeState, theme: &Theme, shrink: TrayShrink) -> TrayLan
                 L::Medium => ("\u{25d5}", ThemeColor::ThinkingMedium),
                 L::High => ("\u{25cf}", ThemeColor::ThinkingHigh),
                 L::Xhigh | L::Max => ("\u{25c9}", ThemeColor::ThinkingXhigh),
+            };
+            // A prepainted level is the last launch's: dimmed until the attach confirms it.
+            let color = if state.predicted {
+                ThemeColor::Dim
+            } else {
+                color
             };
             right.push(Span::styled(format!("{glyph} "), theme.fg_style(color)));
             effort_spans.push(glyph_start..line_width(&right));
@@ -1517,5 +1529,6 @@ pub fn render_speed_footer(text: &str, theme: &Theme, width: usize) -> Line {
 pub fn editor_background(theme: &Theme) -> ratatui::style::Style {
     theme.bg_style(ThemeBg::UserMessageBg)
 }
+mod prepaint;
 #[cfg(test)]
 mod tests;

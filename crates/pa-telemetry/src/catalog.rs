@@ -31,6 +31,7 @@ mod kernel_deprecated;
 mod reuse_listing;
 mod transcript_store;
 mod tui_discovery;
+mod tui_first_frames;
 mod tui_keybindings;
 mod tui_model_recent;
 mod tui_navigation;
@@ -2018,6 +2019,7 @@ pub fn catalog() -> Vec<&'static EventRule> {
         &tui_discovery::TUI_SHORTCUT_OVERLAY_OPENED,
         &tui_discovery::TUI_MOUSE_SELECTION,
         &tui_keybindings::TUI_KEYBINDING_TAKEOVERS,
+        &tui_first_frames::TUI_FIRST_FRAMES,
         &tui_unfocused_signal::TUI_UNFOCUSED_SIGNAL,
         &tui_session_changes::TUI_SESSION_CHANGES,
         &reuse_listing::AGENT_REUSE_LISTING,

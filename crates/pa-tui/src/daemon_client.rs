@@ -19,6 +19,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
 
 mod errors;
+mod start;
 #[cfg(all(test, unix))]
 mod tests;
 mod wire2;
@@ -30,6 +31,7 @@ pub use errors::{
     is_daemon_rejection, is_daemon_timeout, is_daemon_unreachable, is_kernel_not_running,
     is_update_restarting_rejection, rejected_provider_unauthenticated, RequestRejected,
 };
+pub use start::start_behind_first_frame;
 
 pub const DEFAULT_REQUEST_TIMEOUT_MS: u64 = 30_000;
 /// Requests whose completion is bounded by the turn itself
@@ -344,6 +346,15 @@ pub fn use_transport(socket_path: &Path, transport: Transport) {
         .insert(socket_path.to_path_buf(), transport);
 }
 
+/// Whether a launch has nothing to reach on `socket_path`: no daemon start was handed off for it
+/// ([`start_behind_first_frame`]) and no socket is there (on Unix; elsewhere a pipe cannot be
+/// looked at without taking one of its instances, so only a handed-off start counts). Such a
+/// launch connects before it mounts its surface, so one that no daemon answers fails owning no
+/// terminal mode; a daemon starting or slow to answer is connected to behind the first frame.
+pub(crate) fn nothing_to_reach(socket_path: &Path) -> bool {
+    !start::handed_off(socket_path) && (!cfg!(unix) || !socket_path.exists())
+}
+
 /// The wire `socket_path` was declared to speak; the old wire when undeclared.
 #[must_use]
 pub fn transport_for(socket_path: &Path) -> Transport {
@@ -400,6 +411,8 @@ impl DaemonClient {
     pub async fn connect(
         socket_path: &Path,
     ) -> Result<(Self, mpsc::UnboundedReceiver<DaemonClientEvent>)> {
+        // A daemon still starting behind the first frame is waited for here, by the attach.
+        start::started(socket_path).await?;
         match transport_for(socket_path) {
             Transport::OldWire => Self::connect_old_wire(socket_path).await,
             // Boxed: every future that awaits a connect would otherwise carry the handshake's.
@@ -607,6 +620,8 @@ impl DaemonClient {
     pub async fn connect_with_retry(
         socket_path: &Path,
     ) -> Result<(Self, mpsc::UnboundedReceiver<DaemonClientEvent>)> {
+        // A daemon start that failed is the answer: retrying its connect would only delay it.
+        start::started(socket_path).await?;
         let mut delay = CONNECT_RETRY_BACKOFF_MS;
         for attempt in 1..=CONNECT_ATTEMPTS {
             match DaemonClient::connect(socket_path).await {

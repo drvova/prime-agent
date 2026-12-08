@@ -739,6 +739,8 @@ impl SessionUi {
             });
             self.last_status_index = None;
         }
+        // The last launch's prepainted tray values give way to the attach's own.
+        view.chrome.drop_prediction();
         if let Some(model) = self.pending_model.take() {
             view.chrome.model_id = Some(model);
             view.chrome.model_provider = self.pending_model_provider.take();
