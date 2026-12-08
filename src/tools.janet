@@ -206,6 +206,14 @@
 # ------------------------------------------------------------------
 # Turn control and session state
 
+(def-tool output-read
+  ```Read a cell output that was too long for the conversation, by the
+  handle its preview shows ("out:..."): lines from :start (default 1, at most
+  :limit, default 200), or with :grep the lines containing the text.```
+  {:effect :read}
+  [handle :string &named start [:maybe :integer] limit [:maybe :integer] grep [:maybe :string]]
+  ((ctx :host-call) "output.read" {:handle handle :start start :limit limit :grep grep}))
+
 (def-tool end-turn
   "End the turn now, with an optional final message to the user."
   [&named message [:maybe :string]]

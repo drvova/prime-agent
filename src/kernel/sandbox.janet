@@ -23,8 +23,8 @@
    :source-depth 512                # nesting of its forms
    :alloc-count (blshift 1 24)      # elements/bytes one allocation may ask for
    :format-width 4096               # a format directive's width or precision
-   :output-bytes (* 64 1024)        # printed output kept per cell
-   :value-bytes (* 64 1024)         # rendered result kept per cell
+   :output-bytes (* 8 1024 1024)    # printed output kept per cell (the host spills past its cap)
+   :value-bytes (* 8 1024 1024)     # rendered result kept per cell (likewise)
    :max-stack 16384})               # a cell fiber's stack, in Janet values
 
 (def open-functions

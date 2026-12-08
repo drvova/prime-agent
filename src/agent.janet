@@ -15,6 +15,7 @@
 (import ./kernel/worker :as worker)
 (import ./compaction :as compaction)
 (import ./worktree :as worktree)
+(import ./spill :as spill)
 
 (def max-depth "How deep sub-agents may nest." 3)
 (def inline-prompt-bytes "Prompts up to this size are also sent inline." 8000)
@@ -42,6 +43,10 @@
 # Serves a session's family host calls; defined with the sub-agent tools below.
 (var- family-call nil)
 
+(defn- spill-dir-of [opts scope]
+  (or (opts :spill-dir)
+      (string (string/trimr (get-in scope [:env "TMPDIR"] "/tmp") "/") "/prime-agent-spill/" (scope :session-id))))
+
 (defn open-session
   ```Open a session: its kernel and conversation. Options: :scope, :model
   (catalog id), :policy, :depth, :role, :script (faux turns), :cell-timeout,
@@ -53,8 +58,12 @@
   (def scope (or (opts :scope) (error "agent: a session needs a scope")))
   (def model-id (or (opts :model) "faux"))
   (def fam @{:children @{} :inbox @[]})
+  (def spill-dir (spill-dir-of opts scope))
   (def outer (fn [call payload]
                (cond
+                 (= call "output.read")
+                 (spill/read-handle spill-dir (payload :handle) :start (payload :start)
+                                    :limit (payload :limit) :grep (payload :grep))
                  (= call "agent.notify")
                  (do ((get opts :on-event (fn [_] nil)) {:type :notify :text (payload :text)}) true)
                  (opts :host-handler) ((opts :host-handler) call payload)
@@ -77,6 +86,7 @@
     :auto-compact (get opts :auto-compact true) :compact-threshold (get opts :compact-threshold 0.8)
     :compact-keep-tokens (get opts :compact-keep-tokens 20000)
     :on-compact (get opts :on-compact (fn [_ _] nil))
+    :spill-dir (spill-dir-of opts scope) :transcript-cap (get opts :transcript-cap spill/transcript-cap)
     :max-retries (get opts :max-retries 3) :retry-base (get opts :retry-base 1)
     :retry-abort @{:aborted false}})
 
@@ -169,7 +179,8 @@
         # A dead kernel ends the turn: there is nothing left to run cells on.
         (when-let [why (k :crashed)] (errorf "kernel crashed: %s" why))
         ((s :on-event) {:type :result :id (call :id) :result r})
-        (array/push (s :messages) {:role :tool :id (call :id) :text (result-text r)})
+        (array/push (s :messages) {:role :tool :id (call :id)
+                                   :text (spill/cut (s :spill-dir) (result-text r) (s :transcript-cap))})
         (when-let [req (r :compact)]
           (def c (compact s :instructions (when (string? req) req)))
           (array/push (s :messages) {:role :user :text (if c (string "(Compacted: " (c :replaced) " earlier messages summarized.)") "(Nothing to compact yet.)")}))

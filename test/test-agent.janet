@@ -138,6 +138,31 @@
     (agent/run-turn s "go")
     (is= ":cancelled" (get-in s [:messages 2 :text]))))
 
+(deftest long-output-is-spilled-and-read-back
+  (def s (agent/open-session
+           {:scope (types/make-scope :cwd tmp) :transcript-cap 200 :spill-dir (string tmp "/spill")
+            :script @[{:code `(for i 0 100 (print "line " i)) :done`}
+                      {:code `(output-read "OUT" :grep "line 42")`}
+                      {:code `(output-read "OUT" :start 100 :limit 2)`}
+                      {:text "ok"}]}))
+  (defer (agent/close-session s)
+    # The model reads the handle off the preview; the script stands in for it.
+    (def script (s :script))
+    (def first-call (first script))
+    (put s :script @[first-call {:text "seen"}])
+    (agent/run-turn s "go")
+    (def preview (get-in s [:messages 2 :text]))
+    (is (string/find "line 0\n" preview) preview)
+    (is (string/find "line 99\n:done" preview) preview)
+    (def handle (first (peg/match ~(* (thru "[") (<- (* "out:" (some (range "09" "af"))))) preview)))
+    (is (string/find "chars not shown" preview) preview)
+    (put s :script (array/slice (map |(if ($ :code) {:code (string/replace "OUT" handle ($ :code))} $) (slice script 1))))
+    (array/insert (s :script) 2 {:text "next"})
+    (agent/run-turn s "read")
+    (def texts (map |($ :text) (filter |(= ($ :role) :tool) (s :messages))))
+    (is= `"43: line 42"` (texts 1))
+    (is= `"line 99\n:done"` (texts 2))))
+
 (deftest system-prompt-layers
   (def p (prompt/build {:api-help "(fs-read path)" :cwd "/w" :session-id "s1" :role :child}))
   (is= @["core" "primer" "rules" "session"] (map first (p :layers)))
