@@ -23,11 +23,14 @@ tokio-util = { version = "0.7", default-features = false, features = ["rt"] }
 # as the process's crypto provider and gives every client the native store
 # plus the webpki roots (and a session's extra CA bundle), as 0.12's
 # `rustls-tls-native-roots` + `rustls-tls-webpki-roots` did.
+# `stream`: a Connect full-duplex call streams its request body (`Body::wrap_stream`) while
+# it reads the response; pa-core already enables it, so the graph gains no crate.
 reqwest = { version = "0.13", default-features = false, features = [
     "json",
     "rustls-no-provider",
     "gzip",
     "http2",
+    "stream",
 ] }
 # h2/bytes: the bedrock cleartext transport speaks h2c prior-knowledge HTTP/2
 # directly (the TS default transport — the AWS SDK's NodeHttp2Handler — is

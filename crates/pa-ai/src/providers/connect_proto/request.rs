@@ -106,6 +106,7 @@ impl<'a> Entry<'a> {
     }
 }
 
+#[derive(Clone)]
 enum Resolved {
     Text(String),
     Number(u64),
@@ -613,6 +614,109 @@ fn encode_fields(
         }
     }
     Ok(())
+}
+
+/// Encode the root field list against the request as JSON, protobuf's JSON mapping keyed by
+/// each field's `name`: a nested message is an object, a repeated field an array (left out when
+/// empty), a map an object, bytes base64 text, a `json` field its object, and every number a
+/// JSON number. `oneof` and absent values behave as in the protobuf encoding.
+///
+/// # Errors
+///
+/// As [`encode`].
+pub(crate) fn encode_json(
+    fields: &[FieldSpec],
+    values: &RequestValues<'_>,
+    rng: &mut dyn RngCore,
+) -> Result<Vec<u8>, String> {
+    let object = json_fields(fields, &Entry::new(Item::Request(values), values), rng)?;
+    Ok(Value::Object(object).to_string().into_bytes())
+}
+
+fn json_fields(
+    fields: &[FieldSpec],
+    entry: &Entry<'_>,
+    rng: &mut dyn RngCore,
+) -> Result<serde_json::Map<String, Value>, String> {
+    let mut out = serde_json::Map::new();
+    let mut groups_set: Vec<&str> = Vec::new();
+    for spec in fields {
+        if let Some(group) = &spec.oneof {
+            if groups_set.contains(&group.as_str()) {
+                continue;
+            }
+        }
+        let value = match &spec.kind {
+            FieldKind::Scalar { ty, value } => field_value(spec, value, entry, rng)?
+                .map(|resolved| json_scalar(*ty, resolved).ok_or_else(|| misfit(spec)))
+                .transpose()?,
+            FieldKind::RepeatedScalar { ty, value, .. } => {
+                let items: Vec<Resolved> = match field_value(spec, value, entry, rng)? {
+                    Some(Resolved::Json(Value::Array(items))) => {
+                        items.iter().map(Resolved::constant).collect()
+                    }
+                    Some(resolved) => vec![resolved],
+                    None => Vec::new(),
+                };
+                let items = items
+                    .into_iter()
+                    .map(|item| json_scalar(*ty, item).ok_or_else(|| misfit(spec)))
+                    .collect::<Result<Vec<Value>, String>>()?;
+                (!items.is_empty()).then_some(Value::Array(items))
+            }
+            FieldKind::Map {
+                value_ty, value, ..
+            } => match field_value(spec, value, entry, rng)? {
+                Some(Resolved::Json(Value::Object(pairs))) => Some(Value::Object(
+                    pairs
+                        .iter()
+                        .map(|(name, item)| {
+                            json_scalar(*value_ty, Resolved::constant(item))
+                                .map(|item| (name.clone(), item))
+                                .ok_or_else(|| misfit(spec))
+                        })
+                        .collect::<Result<_, String>>()?,
+                )),
+                Some(_) => return Err(misfit(spec)),
+                None => None,
+            },
+            FieldKind::Message(nested) => Some(Value::Object(json_fields(nested, entry, rng)?)),
+            FieldKind::Repeated { from, fields } => {
+                let items = list_items(*from, entry.item)
+                    .into_iter()
+                    .map(|child| {
+                        json_fields(fields, &Entry::new(child, entry.request), rng)
+                            .map(Value::Object)
+                    })
+                    .collect::<Result<Vec<Value>, String>>()?;
+                (!items.is_empty()).then_some(Value::Array(items))
+            }
+        };
+        if let Some(value) = value {
+            out.insert(spec.name.clone(), value);
+            if let Some(group) = &spec.oneof {
+                groups_set.push(group);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// One scalar in protobuf's JSON mapping; `None` when it does not fit its type (the protobuf
+/// encoding's own check decides).
+fn json_scalar(ty: ScalarType, resolved: Resolved) -> Option<Value> {
+    Raw::of(ty, resolved.clone())?;
+    Some(match resolved {
+        Resolved::Text(text) if ty == ScalarType::Bytes => Value::String(STANDARD.encode(text)),
+        Resolved::Text(text) | Resolved::Binary(text) => Value::String(text),
+        Resolved::Number(number) if ty == ScalarType::String => Value::String(number.to_string()),
+        Resolved::Number(number) => Value::from(number),
+        Resolved::Signed(number) => Value::from(number),
+        Resolved::Float(number) => Value::from(number),
+        Resolved::Flag(flag) => Value::Bool(flag),
+        Resolved::Json(value) if ty == ScalarType::String => Value::String(value.to_string()),
+        Resolved::Json(value) => value,
+    })
 }
 
 fn misfit(spec: &FieldSpec) -> String {

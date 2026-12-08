@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::{shape, ScalarType};
+use super::{shape, Encoding, ScalarType};
 use crate::providers::connect_proto::wire::{NumberWire, MAX_FIELD_NUMBER};
 use crate::types::StopReason;
 
@@ -15,16 +15,16 @@ use crate::types::StopReason;
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ResponseSpec {
     /// One or more paths, their text concatenated in this order.
-    pub text: Vec<Vec<u32>>,
-    pub thinking: Option<Vec<u32>>,
+    pub text: Vec<ReplyPath>,
+    pub thinking: Option<ReplyPath>,
     pub tool_calls: Option<ToolCallSpec>,
     pub usage_input: Option<NumberPath>,
     pub usage_output: Option<NumberPath>,
-    pub done: Option<Vec<u32>>,
+    pub done: Option<ReplyPath>,
     pub delta_mode: DeltaMode,
     /// An error's message and code in an ordinary frame: either ends the stream with it.
-    pub error_message: Option<Vec<u32>>,
-    pub error_code: Option<Vec<u32>>,
+    pub error_message: Option<ReplyPath>,
+    pub error_code: Option<ReplyPath>,
     pub stop_reason: Option<StopReasonSpec>,
     /// What the response headers carry, by (lowercase) name.
     pub headers: MetaSpec,
@@ -36,7 +36,7 @@ pub(crate) struct ResponseSpec {
 /// decimal text) means; an unmapped value is reported as-is.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct StopReasonSpec {
-    pub path: Vec<u32>,
+    pub path: ReplyPath,
     pub map: BTreeMap<String, StopReason>,
 }
 
@@ -59,17 +59,17 @@ impl MetaSpec {
 /// (`wire: None`); the `{"path", "type"}` form reads its type, packed or unpacked.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct NumberPath {
-    pub path: Vec<u32>,
+    pub path: ReplyPath,
     pub wire: Option<NumberWire>,
 }
 
 /// A tool call message's path and, inside it, its id, name and JSON-text arguments.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ToolCallSpec {
-    pub path: Vec<u32>,
-    pub id: Vec<u32>,
-    pub name: Vec<u32>,
-    pub arguments: Vec<u32>,
+    pub path: ReplyPath,
+    pub id: ReplyPath,
+    pub name: ReplyPath,
+    pub arguments: ReplyPath,
 }
 
 /// Whether each response's text is the next piece (`delta`) or everything so far (`cumulative`).
@@ -141,32 +141,73 @@ struct RawNumberPath {
     ty: String,
 }
 
-pub(super) fn path(text: &str, at: &str) -> Result<Vec<u32>, String> {
-    text.split('.')
-        .map(|segment| {
-            segment
-                .parse::<u32>()
-                .ok()
-                .filter(|field| (1..=MAX_FIELD_NUMBER).contains(field))
-        })
-        .collect::<Option<Vec<u32>>>()
-        .ok_or_else(|| {
-            format!("{at}: invalid path \"{text}\" (field numbers joined by '.', e.g. \"1.2\")")
-        })
+/// A reply path: field numbers joined by `.` for a protobuf reply, keys joined by `.` for a JSON
+/// one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ReplyPath {
+    /// The field numbers (empty for a JSON reply).
+    pub fields: Vec<u32>,
+    /// The keys (empty for a protobuf reply).
+    pub keys: Vec<String>,
+    /// The path as the descriptor wrote it.
+    pub text: String,
 }
 
-fn optional_path(text: Option<&String>, at: &str) -> Result<Option<Vec<u32>>, String> {
-    text.map(|text| path(text, at)).transpose()
+pub(super) fn path(text: &str, at: &str, encoding: Encoding) -> Result<ReplyPath, String> {
+    let (fields, keys) = match encoding {
+        Encoding::Proto => (
+            text.split('.')
+                .map(|segment| {
+                    segment
+                        .parse::<u32>()
+                        .ok()
+                        .filter(|field| (1..=MAX_FIELD_NUMBER).contains(field))
+                })
+                .collect::<Option<Vec<u32>>>()
+                .ok_or_else(|| {
+                    format!(
+                        "{at}: invalid path \"{text}\" (field numbers joined by '.', e.g. \"1.2\")"
+                    )
+                })?,
+            Vec::new(),
+        ),
+        Encoding::Json => {
+            let keys: Vec<String> = text.split('.').map(str::to_string).collect();
+            if keys.iter().any(String::is_empty) {
+                return Err(format!(
+                    "{at}: invalid path \"{text}\" (JSON keys joined by '.', e.g. \"reply.text\")"
+                ));
+            }
+            (Vec::new(), keys)
+        }
+    };
+    Ok(ReplyPath {
+        fields,
+        keys,
+        text: text.to_string(),
+    })
+}
+
+fn optional_path(
+    text: Option<&String>,
+    at: &str,
+    encoding: Encoding,
+) -> Result<Option<ReplyPath>, String> {
+    text.map(|text| path(text, at, encoding)).transpose()
 }
 
 /// A usage count's path: a path string (varints), or `{"path", "type"}` naming its integer type.
-fn number_path(value: Option<&Value>, at: &str) -> Result<Option<NumberPath>, String> {
+fn number_path(
+    value: Option<&Value>,
+    at: &str,
+    encoding: Encoding,
+) -> Result<Option<NumberPath>, String> {
     let Some(value) = value else {
         return Ok(None);
     };
     if let Some(text) = value.as_str() {
         return Ok(Some(NumberPath {
-            path: path(text, at)?,
+            path: path(text, at, encoding)?,
             wire: None,
         }));
     }
@@ -194,22 +235,26 @@ fn number_path(value: Option<&Value>, at: &str) -> Result<Option<NumberPath>, St
         }
     };
     Ok(Some(NumberPath {
-        path: path(&raw.path, &format!("{at}.path"))?,
+        path: path(&raw.path, &format!("{at}.path"), encoding)?,
         wire: Some(wire),
     }))
 }
 
-pub(super) fn response_spec(value: &Value) -> Result<ResponseSpec, String> {
+#[expect(
+    clippy::too_many_lines,
+    reason = "the response's keys, checked in order, each naming its own key"
+)]
+pub(super) fn response_spec(value: &Value, encoding: Encoding) -> Result<ResponseSpec, String> {
     let raw: RawResponse = shape(value, "compat.connect.response")?;
     let tool_calls = raw
         .tool_calls
         .map(|calls| {
             let at = "compat.connect.response.toolCalls";
             Ok::<_, String>(ToolCallSpec {
-                path: path(&calls.path, &format!("{at}.path"))?,
-                id: path(&calls.id, &format!("{at}.id"))?,
-                name: path(&calls.name, &format!("{at}.name"))?,
-                arguments: path(&calls.arguments, &format!("{at}.arguments"))?,
+                path: path(&calls.path, &format!("{at}.path"), encoding)?,
+                id: path(&calls.id, &format!("{at}.id"), encoding)?,
+                name: path(&calls.name, &format!("{at}.name"), encoding)?,
+                arguments: path(&calls.arguments, &format!("{at}.arguments"), encoding)?,
             })
         })
         .transpose()?;
@@ -227,7 +272,7 @@ pub(super) fn response_spec(value: &Value) -> Result<ResponseSpec, String> {
         output: None,
     });
     let text = match &raw.text {
-        Value::String(text) => vec![path(text, "compat.connect.response.text")?],
+        Value::String(text) => vec![path(text, "compat.connect.response.text", encoding)?],
         Value::Array(items) if !items.is_empty() => items
             .iter()
             .enumerate()
@@ -235,7 +280,7 @@ pub(super) fn response_spec(value: &Value) -> Result<ResponseSpec, String> {
                 let at = format!("compat.connect.response.text[{index}]");
                 item.as_str()
                     .ok_or_else(|| format!("{at}: must be a path string"))
-                    .and_then(|text| path(text, &at))
+                    .and_then(|text| path(text, &at, encoding))
             })
             .collect::<Result<_, _>>()?,
         Value::Null | Value::Bool(_) | Value::Number(_) | Value::Array(_) | Value::Object(_) => {
@@ -268,27 +313,41 @@ pub(super) fn response_spec(value: &Value) -> Result<ResponseSpec, String> {
                 })
                 .collect::<Result<_, String>>()?;
             Ok::<_, String>(StopReasonSpec {
-                path: path(&stop.path, &format!("{at}.path"))?,
+                path: path(&stop.path, &format!("{at}.path"), encoding)?,
                 map,
             })
         })
         .transpose()?;
     Ok(ResponseSpec {
         text,
-        thinking: optional_path(raw.thinking.as_ref(), "compat.connect.response.thinking")?,
+        thinking: optional_path(
+            raw.thinking.as_ref(),
+            "compat.connect.response.thinking",
+            encoding,
+        )?,
         tool_calls,
-        usage_input: number_path(usage.input.as_ref(), "compat.connect.response.usage.input")?,
+        usage_input: number_path(
+            usage.input.as_ref(),
+            "compat.connect.response.usage.input",
+            encoding,
+        )?,
         usage_output: number_path(
             usage.output.as_ref(),
             "compat.connect.response.usage.output",
+            encoding,
         )?,
-        done: optional_path(raw.done.as_ref(), "compat.connect.response.done")?,
+        done: optional_path(raw.done.as_ref(), "compat.connect.response.done", encoding)?,
         delta_mode,
         error_message: optional_path(
             raw.error_message.as_ref(),
             "compat.connect.response.errorMessage",
+            encoding,
         )?,
-        error_code: optional_path(raw.error_code.as_ref(), "compat.connect.response.errorCode")?,
+        error_code: optional_path(
+            raw.error_code.as_ref(),
+            "compat.connect.response.errorCode",
+            encoding,
+        )?,
         stop_reason,
         headers: meta(raw.headers, "compat.connect.response.headers")?,
         trailers: meta(raw.trailers, "compat.connect.response.trailers")?,

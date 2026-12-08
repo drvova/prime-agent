@@ -638,11 +638,34 @@ know can be described this way.
 The descriptor's keys:
 
 - `service`, `method` (required): the call goes to `<baseUrl>/<service>/<method>`.
-- `streaming` (default `true`): a server-streaming call, its request and replies sent as
-  Connect frames; `false` makes a unary call with one bare message each way.
-- `contentType` (default `application/connect+proto`, or `application/proto` for a unary
-  call) and `compression` (`identity`, the default, or `gzip`): the encoding the request is
-  sent in. Compressed reply frames are read as gzip whatever this says.
+- `protocol` (default `connect-stream`): the wire protocol.
+  - `connect-stream`: a server-streaming Connect call, its request and replies sent as frames
+    and ended by an end-of-stream trailer.
+  - `connect-unary`: one bare message each way (also what `"streaming": false` selects).
+  - `connect-get`: a unary call as a GET, its message in the query
+    (`?connect=v1&encoding=proto&base64=1&message=<base64url>`, with `&compression=gzip` under
+    `gzip`), with no body.
+  - `grpc-web`: binary gRPC-Web (`application/grpc-web+proto`, `x-grpc-web: 1`): enveloped
+    frames each way, the reply ending in a trailers frame whose `grpc-status` other than `0`
+    fails the turn with its `grpc-message`.
+  - `connect-bidi`: a full-duplex call. The request message is the first frame of a streamed
+    request body, and each turn's replies are read up to the `done` marker (required). When a
+    turn ends in tool calls, the call stays open for the session's next turn, which sends each
+    tool result as a later frame on the same stream (laid out by `followUp.root`, read against
+    the request with `messages` holding only that result, or by `request.root` when there is
+    no `followUp`). A turn that does not continue that way (another model, an edited
+    conversation) opens a new call. Without a session id, the request side ends after its
+    first message.
+- `streaming`: the older switch between `connect-stream` (`true`) and `connect-unary`
+  (`false`); one that contradicts `protocol` is a load error.
+- `encoding` (`proto`, the default, or `json` for `connect-unary` and `connect-get`): `json`
+  writes the request as protobuf's JSON mapping keyed by each field's `name` (a nested
+  message an object, a repeated field an array, bytes as base64, numbers as JSON numbers), and
+  reads the reply's paths as JSON keys joined by `.` (`"reply.text"`).
+- `contentType` (default `application/connect+proto`, `application/proto` or
+  `application/json` for a unary call, `application/grpc-web+proto` for gRPC-Web) and
+  `compression` (`identity`, the default, or `gzip`): the encoding the request is sent in.
+  Compressed reply frames are read as gzip whatever this says.
 - `auth`: where the API key goes. Without it, `authorization: Bearer <apiKey>`.
   `{ "header": "x-api-key" }` sends the key alone in that header, and
   `{ "header": "authorization", "scheme": "Token" }` sends `Token <apiKey>`.

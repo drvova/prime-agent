@@ -15,7 +15,7 @@ use super::wire::MAX_FIELD_NUMBER;
 mod response;
 
 use response::response_spec;
-pub(crate) use response::{DeltaMode, MetaSpec, NumberPath, ResponseSpec};
+pub(crate) use response::{DeltaMode, MetaSpec, NumberPath, ReplyPath, ResponseSpec};
 
 /// The key under a model's `compat` that holds the descriptor.
 pub(crate) const COMPAT_KEY: &str = "connect";
@@ -25,14 +25,45 @@ pub(crate) const COMPAT_KEY: &str = "connect";
 pub(crate) struct Descriptor {
     pub service: String,
     pub method: String,
+    pub protocol: Protocol,
+    pub encoding: Encoding,
     pub content_type: String,
+    /// Whether the request and replies are enveloped frames (every protocol but the unary and
+    /// GET calls).
     pub streaming: bool,
     pub compression: Compression,
     pub headers: Vec<(String, String)>,
     pub dynamic_headers: Vec<(String, String)>,
     pub auth: Auth,
     pub request: Vec<FieldSpec>,
+    /// A full-duplex call's later messages (each tool result), read against the request with
+    /// its `messages` holding only that result; `None` uses `request`.
+    pub follow_up: Option<Vec<FieldSpec>>,
     pub response: ResponseSpec,
+}
+
+/// The wire protocol a call speaks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Protocol {
+    /// A server-streaming Connect call: one request frame, reply frames, an end-of-stream
+    /// trailer.
+    ConnectStream,
+    /// A unary Connect call: one bare message each way.
+    ConnectUnary,
+    /// A unary Connect call as a GET, its message in the query.
+    ConnectGet,
+    /// gRPC-Web: enveloped frames each way, the reply ending in a trailers frame.
+    GrpcWeb,
+    /// A full-duplex Connect call: the request message, then each tool result as a later
+    /// message on the same stream, the replies read between them.
+    ConnectBidi,
+}
+
+/// How messages are written: protobuf, or (a unary or GET call) JSON keyed by field names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Encoding {
+    Proto,
+    Json,
 }
 
 /// How the API key reaches the server.
@@ -494,6 +525,9 @@ struct RawDescriptor {
     method: String,
     content_type: Option<String>,
     streaming: Option<bool>,
+    protocol: Option<String>,
+    encoding: Option<String>,
+    follow_up: Option<Value>,
     compression: Option<String>,
     headers: Option<BTreeMap<String, String>>,
     dynamic_headers: Option<BTreeMap<String, String>>,
@@ -597,12 +631,53 @@ pub(crate) fn parse(value: &Value) -> Result<Descriptor, String> {
             ));
         }
     }
-    let streaming = raw.streaming.unwrap_or(true);
+    let protocol = match (raw.protocol.as_deref(), raw.streaming) {
+        (None, None | Some(true)) => Protocol::ConnectStream,
+        (None, Some(false)) => Protocol::ConnectUnary,
+        (Some(name), streaming) => {
+            let protocol = match name {
+                "connect-stream" => Protocol::ConnectStream,
+                "connect-unary" => Protocol::ConnectUnary,
+                "connect-get" => Protocol::ConnectGet,
+                "grpc-web" => Protocol::GrpcWeb,
+                "connect-bidi" => Protocol::ConnectBidi,
+                other => {
+                    return Err(format!(
+                        "compat.connect.protocol: unknown protocol \"{other}\" (expected one of: connect-stream, connect-unary, connect-get, grpc-web, connect-bidi)"
+                    ))
+                }
+            };
+            let framed = !matches!(protocol, Protocol::ConnectUnary | Protocol::ConnectGet);
+            if streaming.is_some_and(|streaming| streaming != framed) {
+                return Err(format!(
+                    "compat.connect.streaming: contradicts protocol \"{name}\"; leave it out"
+                ));
+            }
+            protocol
+        }
+    };
+    let streaming = !matches!(protocol, Protocol::ConnectUnary | Protocol::ConnectGet);
+    let encoding = match (raw.encoding.as_deref(), protocol) {
+        (None | Some("proto"), _) => Encoding::Proto,
+        (Some("json"), Protocol::ConnectUnary | Protocol::ConnectGet) => Encoding::Json,
+        (Some("json"), _) => {
+            return Err(
+                "compat.connect.encoding: \"json\" is for the connect-unary and connect-get protocols"
+                    .to_string(),
+            )
+        }
+        (Some(other), _) => {
+            return Err(format!(
+                "compat.connect.encoding: unknown encoding \"{other}\" (expected \"proto\" or \"json\")"
+            ))
+        }
+    };
     let content_type = raw.content_type.unwrap_or_else(|| {
-        if streaming {
-            "application/connect+proto"
-        } else {
-            "application/proto"
+        match (protocol, encoding) {
+            (Protocol::ConnectStream | Protocol::ConnectBidi, _) => "application/connect+proto",
+            (Protocol::ConnectUnary | Protocol::ConnectGet, Encoding::Proto) => "application/proto",
+            (Protocol::ConnectUnary | Protocol::ConnectGet, Encoding::Json) => "application/json",
+            (Protocol::GrpcWeb, _) => "application/grpc-web+proto",
         }
         .to_string()
     });
@@ -689,10 +764,35 @@ pub(crate) fn parse(value: &Value) -> Result<Descriptor, String> {
         return Err("compat.connect.request.root: lists no fields".to_string());
     }
     let request = field_list(&request.root, Scope::Request, "compat.connect.request.root")?;
-    let response = response_spec(&raw.response)?;
+    let follow_up = match (raw.follow_up, protocol) {
+        (None, _) => None,
+        (Some(follow_up), Protocol::ConnectBidi) => {
+            let follow_up: RawRequest = shape(&follow_up, "compat.connect.followUp")?;
+            Some(field_list(
+                &follow_up.root,
+                Scope::Request,
+                "compat.connect.followUp.root",
+            )?)
+        }
+        (Some(_), _) => {
+            return Err(
+                "compat.connect.followUp: only the connect-bidi protocol sends later messages"
+                    .to_string(),
+            )
+        }
+    };
+    let response = response_spec(&raw.response, encoding)?;
+    if protocol == Protocol::ConnectBidi && response.done.is_none() {
+        return Err(
+            "compat.connect.response.done: the connect-bidi protocol needs a done marker to end each turn"
+                .to_string(),
+        );
+    }
     Ok(Descriptor {
         service: raw.service,
         method: raw.method,
+        protocol,
+        encoding,
         content_type,
         streaming,
         compression,
@@ -700,6 +800,7 @@ pub(crate) fn parse(value: &Value) -> Result<Descriptor, String> {
         dynamic_headers,
         auth,
         request,
+        follow_up,
         response,
     })
 }
@@ -1156,6 +1257,15 @@ impl Descriptor {
                 .any(|(_, template)| SIGNATURES.iter().any(|prefix| template.contains(prefix)))
     }
 
+    /// Whether the call speaks a protocol past the Connect stream and unary calls (a GET,
+    /// gRPC-Web, a full-duplex call) or writes JSON.
+    pub(crate) fn uses_new_protocol(&self) -> bool {
+        matches!(
+            self.protocol,
+            Protocol::ConnectGet | Protocol::GrpcWeb | Protocol::ConnectBidi
+        ) || self.encoding == Encoding::Json
+    }
+
     /// Whether the response is read past text, tool calls, usage and done: an error or stop
     /// reason path, text split over several paths, or headers or trailers read by name.
     pub(crate) fn reads_response_rules(&self) -> bool {
@@ -1191,6 +1301,10 @@ impl Descriptor {
             })
         }
         walk(&self.request, wanted)
+            || self
+                .follow_up
+                .as_deref()
+                .is_some_and(|follow_up| walk(follow_up, wanted))
     }
 
     /// Whether any request field iterates a message's images or content blocks.

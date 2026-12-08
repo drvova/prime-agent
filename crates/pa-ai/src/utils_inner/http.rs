@@ -180,6 +180,12 @@ impl HttpResponse {
         })
     }
 
+    /// Replace the abort signal the body's reads observe: a response kept open across turns (a
+    /// full-duplex call) answers to the turn reading it.
+    pub(crate) fn set_signal(&mut self, signal: Option<CancellationToken>) {
+        self.signal = signal;
+    }
+
     /// Read the entire body as text (for error responses and small payloads).
     pub async fn read_all_text(&mut self) -> Result<String, ProviderError> {
         let mut out = String::new();
@@ -238,6 +244,19 @@ pub async fn send_bytes(
         "a binary request carries no text body"
     );
     dispatch(request, Some(reqwest::Body::from(body))).await
+}
+
+/// [`send`] with a body streamed from `body` while the response is read: each item is sent as it
+/// arrives, and the body ends when every sender is dropped (a full-duplex call).
+pub(crate) async fn send_streaming(
+    request: RequestOptions,
+    body: futures::channel::mpsc::UnboundedReceiver<Result<Vec<u8>, std::io::Error>>,
+) -> Result<HttpResponse, ProviderError> {
+    debug_assert!(
+        request.body.is_none(),
+        "a streamed request carries no text body"
+    );
+    dispatch(request, Some(reqwest::Body::wrap_stream(body))).await
 }
 
 async fn dispatch(

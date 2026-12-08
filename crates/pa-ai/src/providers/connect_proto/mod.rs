@@ -14,6 +14,8 @@ use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine;
 use rand::RngCore;
 
 use serde_json::{json, Map, Value};
@@ -32,16 +34,20 @@ use crate::types::{
     ThinkingContent, ToolCall, Usage,
 };
 use crate::utils_inner::diagnostics::now_ms;
-use crate::utils_inner::http::{send_bytes, RequestOptions, Transport};
+use crate::utils_inner::http::{
+    send, send_bytes, send_streaming, HttpResponse, RequestOptions, Transport,
+};
 use crate::utils_inner::json_parse::{parse_streaming_json, StreamingJsonAccumulator};
 use crate::utils_inner::stream_failure::{
     record_stream_failure, ConnectionErrorProfile, ProviderError, ProviderHttpError,
 };
 
+mod bidi;
 mod derived;
 mod descriptor;
 mod frame;
 mod generated;
+mod reply;
 mod request;
 mod wire;
 
@@ -49,8 +55,9 @@ mod wire;
 mod tests;
 
 use descriptor::{
-    Auth, Compression, DeltaMode, Descriptor, MetaSpec, NumberPath, ResponseSpec, Source,
+    Auth, Compression, DeltaMode, Descriptor, Encoding, MetaSpec, Protocol, ResponseSpec, Source,
 };
+use reply::Reply;
 
 pub const API_CONNECT_PROTO: &str = "connect-proto";
 
@@ -91,6 +98,8 @@ pub struct ConnectStats {
     pub content_list_request_count: u64,
     /// Requests whose descriptor reads an error or stop reason path, text over several paths, or response headers or trailers.
     pub response_rule_request_count: u64,
+    /// Requests over a GET, gRPC-Web or a full-duplex call, or in the JSON encoding.
+    pub protocol_request_count: u64,
 }
 
 static REQUESTS: AtomicU64 = AtomicU64::new(0);
@@ -109,6 +118,8 @@ static CONTENT_LIST_REQUESTS: AtomicU64 = AtomicU64::new(0);
 
 static RESPONSE_RULE_REQUESTS: AtomicU64 = AtomicU64::new(0);
 
+static PROTOCOL_REQUESTS: AtomicU64 = AtomicU64::new(0);
+
 /// Take (and reset) the counts since the last take.
 #[must_use]
 pub fn take_stats() -> ConnectStats {
@@ -124,6 +135,7 @@ pub fn take_stats() -> ConnectStats {
         signed_request_count: SIGNED_REQUESTS.swap(0, Ordering::Relaxed),
         content_list_request_count: CONTENT_LIST_REQUESTS.swap(0, Ordering::Relaxed),
         response_rule_request_count: RESPONSE_RULE_REQUESTS.swap(0, Ordering::Relaxed),
+        protocol_request_count: PROTOCOL_REQUESTS.swap(0, Ordering::Relaxed),
     }
 }
 
@@ -269,18 +281,38 @@ pub(crate) fn request_headers(
         Auth::Header { name, scheme } => set(name, format!("{scheme} {api_key}")),
         Auth::None => {}
     }
-    set("content-type", descriptor.content_type.clone());
-    set("connect-protocol-version", "1".to_string());
-    match (descriptor.streaming, descriptor.compression) {
-        (true, Compression::Identity) => {
+    match descriptor.protocol {
+        Protocol::ConnectStream | Protocol::ConnectBidi | Protocol::ConnectUnary => {
+            set("content-type", descriptor.content_type.clone());
+            set("connect-protocol-version", "1".to_string());
+        }
+        // The query carries a GET's protocol version, encoding and compression.
+        Protocol::ConnectGet => {}
+        Protocol::GrpcWeb => {
+            set("content-type", descriptor.content_type.clone());
+            set("x-grpc-web", "1".to_string());
+        }
+    }
+    match (descriptor.protocol, descriptor.compression) {
+        (Protocol::ConnectStream | Protocol::ConnectBidi, Compression::Identity) => {
             set("connect-accept-encoding", "gzip".to_string());
         }
-        (true, Compression::Gzip) => {
+        (Protocol::ConnectStream | Protocol::ConnectBidi, Compression::Gzip) => {
             set("connect-accept-encoding", "gzip".to_string());
             set("connect-content-encoding", "gzip".to_string());
         }
-        (false, Compression::Gzip) => set("content-encoding", "gzip".to_string()),
-        (false, Compression::Identity) => {}
+        (Protocol::ConnectUnary, Compression::Gzip) => {
+            set("content-encoding", "gzip".to_string());
+        }
+        (Protocol::GrpcWeb, Compression::Identity) => {
+            set("grpc-accept-encoding", "gzip".to_string());
+        }
+        (Protocol::GrpcWeb, Compression::Gzip) => {
+            set("grpc-accept-encoding", "gzip".to_string());
+            set("grpc-encoding", "gzip".to_string());
+        }
+        (Protocol::ConnectUnary | Protocol::ConnectGet, Compression::Identity)
+        | (Protocol::ConnectGet, Compression::Gzip) => {}
     }
     for (name, value) in &descriptor.headers {
         set(name, value.clone());
@@ -359,47 +391,51 @@ async fn run_stream(
     // One clock reading and one random source per request: every generated value comes from
     // these.
     let request_ms = now_ms();
-    let message = request::encode(
-        &descriptor.request,
-        &request::RequestValues {
-            model_id: &model.id,
-            system_prompt: context.system_prompt.as_deref(),
-            session_id: options.base.session_id.as_deref(),
-            max_tokens: options.base.max_tokens,
-            reasoning: reasoning.map(ModelThinkingLevel::wire_name),
-            messages: &request::conversation(model, context),
-            tools: context.tools.as_deref().unwrap_or_default(),
-            now_ms: request_ms,
-            api_key: Some(api_key.as_str()).filter(|key| !key.is_empty()),
-            client_version: env!("CARGO_PKG_VERSION"),
-        },
-        &mut rand::thread_rng(),
-    )
-    .map_err(ProviderError::Message)?;
-    let body = match (descriptor.streaming, descriptor.compression) {
-        (true, Compression::Identity) => frame::encode(0, &message),
-        (true, Compression::Gzip) => frame::encode(frame::FLAG_COMPRESSED, &frame::gzip(&message)),
-        (false, Compression::Identity) => message,
-        (false, Compression::Gzip) => frame::gzip(&message),
-    };
-    if let Some(on_payload) = &options.base.on_payload {
-        // The hook sees the request as the transport sends it; a JSON replacement has no
-        // protobuf form, so the transport keeps its own body.
-        let _ = on_payload(
-            json!({
-                "service": descriptor.service,
-                "method": descriptor.method,
-                "bodyHex": hex::encode(&body),
-            }),
-            model,
-        );
-    }
     let url = format!(
         "{}/{}/{}",
         model.base_url.trim_end_matches('/'),
         descriptor.service,
         descriptor.method
     );
+    let conversation = request::conversation(model, context);
+    let values = request::RequestValues {
+        model_id: &model.id,
+        system_prompt: context.system_prompt.as_deref(),
+        session_id: options.base.session_id.as_deref(),
+        max_tokens: options.base.max_tokens,
+        reasoning: reasoning.map(ModelThinkingLevel::wire_name),
+        messages: &conversation,
+        tools: context.tools.as_deref().unwrap_or_default(),
+        now_ms: request_ms,
+        api_key: Some(api_key.as_str()).filter(|key| !key.is_empty()),
+        client_version: env!("CARGO_PKG_VERSION"),
+    };
+    let encode = |fields: &[descriptor::FieldSpec], values: &request::RequestValues<'_>| {
+        match descriptor.encoding {
+            Encoding::Proto => request::encode(fields, values, &mut rand::thread_rng()),
+            Encoding::Json => request::encode_json(fields, values, &mut rand::thread_rng()),
+        }
+        .map_err(ProviderError::Message)
+    };
+    let envelope = |message: Vec<u8>| match descriptor.compression {
+        Compression::Identity => frame::encode(0, &message),
+        Compression::Gzip => frame::encode(frame::FLAG_COMPRESSED, &frame::gzip(&message)),
+    };
+    // A full-duplex call is kept open between its session's turns.
+    let key = (descriptor.protocol == Protocol::ConnectBidi)
+        .then(|| options.base.session_id.clone())
+        .flatten()
+        .filter(|session_id| !session_id.is_empty())
+        .map(|session_id| bidi::CallKey {
+            session_id,
+            provider: model.provider.clone(),
+            model_id: model.id.clone(),
+            url: url.clone(),
+        });
+    let resumed = key.as_ref().and_then(bidi::take).and_then(|call| {
+        let results = bidi::follow_ups(&context.messages, call.sent)?;
+        Some((call, results))
+    });
     REQUESTS.fetch_add(1, Ordering::Relaxed);
     if descriptor.reads(Source::is_generated) {
         GENERATED_VALUE_REQUESTS.fetch_add(1, Ordering::Relaxed);
@@ -422,25 +458,96 @@ async fn run_stream(
     if descriptor.reads_response_rules() {
         RESPONSE_RULE_REQUESTS.fetch_add(1, Ordering::Relaxed);
     }
-    let parsed = url::Url::parse(&url)
-        .map_err(|error| ProviderError::Message(format!("Connect URL {url}: {error}")))?;
-    let headers = request_headers(
-        model,
-        &descriptor,
-        &options.base,
-        &api_key,
-        request_ms,
-        &derived::Signing {
-            method: "POST",
-            path: parsed.path(),
-            query: parsed.query().unwrap_or_default(),
-            body: &body,
-        },
-        &mut rand::thread_rng(),
-    );
-    let mut response = send_bytes(
-        RequestOptions {
-            method: reqwest::Method::POST,
+    if descriptor.uses_new_protocol() {
+        PROTOCOL_REQUESTS.fetch_add(1, Ordering::Relaxed);
+    }
+    let (mut response, mut decoder, sender, fresh) = if let Some((mut call, results)) = resumed {
+        // Each tool result goes as a later message on the open call.
+        let fields = descriptor
+            .follow_up
+            .as_deref()
+            .unwrap_or(&descriptor.request);
+        for result in results {
+            let message = encode(
+                fields,
+                &request::RequestValues {
+                    messages: std::slice::from_ref(result),
+                    ..values
+                },
+            )?;
+            call.sender
+                .unbounded_send(Ok(envelope(message)))
+                .map_err(|_| {
+                    ProviderError::Message(
+                        "Connect call closed before its next message was sent".to_string(),
+                    )
+                })?;
+        }
+        call.response.set_signal(options.base.signal.clone());
+        (call.response, call.decoder, Some(call.sender), false)
+    } else {
+        let message = encode(&descriptor.request, &values)?;
+        let (method, url, body) = match descriptor.protocol {
+            Protocol::ConnectGet => {
+                let (message, compression) = match descriptor.compression {
+                    Compression::Identity => (message, ""),
+                    Compression::Gzip => (frame::gzip(&message), "&compression=gzip"),
+                };
+                let encoding = match descriptor.encoding {
+                    Encoding::Proto => "proto",
+                    Encoding::Json => "json",
+                };
+                (
+                    reqwest::Method::GET,
+                    format!(
+                        "{url}?connect=v1&encoding={encoding}&base64=1{compression}&message={}",
+                        URL_SAFE_NO_PAD.encode(message)
+                    ),
+                    Vec::new(),
+                )
+            }
+            Protocol::ConnectUnary => (
+                reqwest::Method::POST,
+                url,
+                match descriptor.compression {
+                    Compression::Identity => message,
+                    Compression::Gzip => frame::gzip(&message),
+                },
+            ),
+            Protocol::ConnectStream | Protocol::GrpcWeb | Protocol::ConnectBidi => {
+                (reqwest::Method::POST, url, envelope(message))
+            }
+        };
+        if let Some(on_payload) = &options.base.on_payload {
+            // The hook sees the request as the transport sends it; a JSON replacement has no
+            // protobuf form, so the transport keeps its own body.
+            let _ = on_payload(
+                json!({
+                    "service": descriptor.service,
+                    "method": descriptor.method,
+                    "bodyHex": hex::encode(&body),
+                }),
+                model,
+            );
+        }
+        let parsed = url::Url::parse(&url)
+            .map_err(|error| ProviderError::Message(format!("Connect URL {url}: {error}")))?;
+        let headers = request_headers(
+            model,
+            &descriptor,
+            &options.base,
+            &api_key,
+            request_ms,
+            &derived::Signing {
+                method: method.as_str(),
+                path: parsed.path(),
+                query: parsed.query().unwrap_or_default(),
+                body: &body,
+            },
+            &mut rand::thread_rng(),
+        );
+        let request = RequestOptions {
+            method,
             url,
             headers,
             body: None,
@@ -448,106 +555,108 @@ async fn run_stream(
             timeout_ms: options.base.timeout_ms,
             connection: ConnectionErrorProfile::Sdk,
             transport: Transport::H2Alpn,
-        },
-        body,
-    )
-    .await?;
-    if let Some(on_response) = &options.base.on_response {
-        on_response(
-            crate::types::ProviderResponse {
-                status: response.status,
-                headers: response.headers.clone().into_iter().collect(),
-            },
-            model,
-        );
-    }
-    if response.status != 200 {
-        let body = response.read_all_text().await.unwrap_or_default();
-        return Err(http_error(response.status, &body, &response.headers));
+        };
+        let (response, sender) = match descriptor.protocol {
+            Protocol::ConnectBidi => {
+                let (sender, receiver) = futures::channel::mpsc::unbounded();
+                sender
+                    .unbounded_send(Ok(body))
+                    .expect("the receiver is held below");
+                // With no session to continue, the request side ends after its one message.
+                let sender = key.is_some().then_some(sender);
+                (send_streaming(request, receiver).await?, sender)
+            }
+            Protocol::ConnectGet => (send(request).await?, None),
+            Protocol::ConnectStream | Protocol::ConnectUnary | Protocol::GrpcWeb => {
+                (send_bytes(request, body).await?, None)
+            }
+        };
+        let decoder = match descriptor.protocol {
+            Protocol::GrpcWeb => frame::FrameDecoder::grpc_web(),
+            Protocol::ConnectStream
+            | Protocol::ConnectUnary
+            | Protocol::ConnectGet
+            | Protocol::ConnectBidi => frame::FrameDecoder::default(),
+        };
+        (response, decoder, sender, true)
+    };
+    let spec = &descriptor.response;
+    if fresh {
+        if let Some(on_response) = &options.base.on_response {
+            on_response(
+                crate::types::ProviderResponse {
+                    status: response.status,
+                    headers: response.headers.clone().into_iter().collect(),
+                },
+                model,
+            );
+        }
+        if response.status != 200 {
+            let body = response.read_all_text().await.unwrap_or_default();
+            return Err(http_error(response.status, &body, &response.headers));
+        }
+        if descriptor.protocol == Protocol::GrpcWeb {
+            // A trailers-only reply carries its status in the headers.
+            if let Some(status) = response
+                .headers
+                .get("grpc-status")
+                .filter(|status| status.as_str() != "0")
+            {
+                TRAILER_ERRORS.fetch_add(1, Ordering::Relaxed);
+                return Err(ProviderError::Message(format!(
+                    "gRPC-Web error: {}",
+                    joined_error(
+                        Some(status.clone()),
+                        response.headers.get("grpc-message").cloned()
+                    )
+                    .unwrap_or_default()
+                )));
+            }
+        }
     }
     writer.push(AssistantMessageEvent::Start {
         partial: output.clone(),
     });
-    let spec = &descriptor.response;
-    read_meta(
-        &spec.headers,
-        |name| response.headers.get(name).cloned(),
-        "header",
-        model,
-        output,
-    )
-    .map_err(ProviderError::Message)?;
-    if descriptor.streaming {
-        let mut decoder = frame::FrameDecoder::default();
-        let mut ended = false;
-        'body: while let Some(chunk) = response.next_bytes().await? {
-            decoder.push(&chunk);
-            while let Some(frame) = decoder.next_frame().map_err(ProviderError::Message)? {
-                let end_stream = frame.is_end_stream();
-                let payload = if frame.is_compressed() {
-                    GZIP_FRAMES.fetch_add(1, Ordering::Relaxed);
-                    if let Some(encoding) = response
-                        .headers
-                        .get("connect-content-encoding")
-                        .filter(|encoding| !encoding.eq_ignore_ascii_case("gzip"))
-                    {
-                        return Err(ProviderError::Message(format!(
-                            "Connect frame is compressed with \"{encoding}\", and this transport reads gzip"
-                        )));
-                    }
-                    frame::gunzip(&frame.payload).map_err(ProviderError::Message)?
-                } else {
-                    frame.payload
-                };
-                if end_stream {
-                    if let Some(error) =
-                        frame::trailer_error(&payload).map_err(ProviderError::Message)?
-                    {
-                        TRAILER_ERRORS.fetch_add(1, Ordering::Relaxed);
-                        return Err(ProviderError::Message(format!(
-                            "Connect stream error: {error}"
-                        )));
-                    }
-                    let metadata =
-                        frame::trailer_metadata(&payload).map_err(ProviderError::Message)?;
-                    read_meta(
-                        &spec.trailers,
-                        |name| metadata.get(name).cloned(),
-                        "trailer",
-                        model,
-                        output,
-                    )
-                    .map_err(ProviderError::Message)?;
-                    ended = true;
-                    break 'body;
-                }
-                state
-                    .handle(&payload, spec, model, output, writer)
-                    .map_err(ProviderError::Message)?;
-            }
-        }
-        if !ended && decoder.pending() > 0 {
-            return Err(ProviderError::Message(format!(
-                "Connect stream ended inside a frame ({} bytes left over)",
-                decoder.pending()
-            )));
-        }
-        if !ended && !state.done {
-            return Err(ProviderError::Message(
-                "Connect stream ended without a done marker or an end-of-stream trailer"
-                    .to_string(),
-            ));
-        }
-    } else {
-        let mut message = Vec::new();
-        while let Some(chunk) = response.next_bytes().await? {
-            message.extend_from_slice(&chunk);
-        }
-        state
-            .handle(&message, spec, model, output, writer)
-            .map_err(ProviderError::Message)?;
+    if fresh {
+        read_meta(
+            &spec.headers,
+            |name| response.headers.get(name).cloned(),
+            "header",
+            model,
+            output,
+        )
+        .map_err(ProviderError::Message)?;
     }
-    if !descriptor.streaming {
+    let mut at_done = false;
+    if descriptor.streaming {
+        at_done = read_frames(
+            &mut response,
+            &mut decoder,
+            &descriptor,
+            state,
+            model,
+            output,
+            writer,
+        )
+        .await?;
+    } else {
+        let mut body = Vec::new();
+        while let Some(chunk) = response.next_bytes().await? {
+            body.extend_from_slice(&chunk);
+        }
+        let json;
+        let message = match descriptor.encoding {
+            Encoding::Proto => Reply::Proto(&body),
+            Encoding::Json => {
+                json = serde_json::from_slice::<Value>(&body).map_err(|error| {
+                    ProviderError::Message(format!("Connect JSON reply does not parse: {error}"))
+                })?;
+                Reply::Json(&json)
+            }
+        };
+        state
+            .handle(message, spec, model, output, writer)
+            .map_err(ProviderError::Message)?;
         // A unary call's trailers are its response headers prefixed `trailer-`.
         read_meta(
             &spec.trailers,
@@ -559,7 +668,129 @@ async fn run_stream(
         .map_err(ProviderError::Message)?;
     }
     state.finish(output, writer);
+    if let (Some(key), Some(sender)) = (key, sender) {
+        if at_done && output.stop_reason == StopReason::ToolUse {
+            bidi::keep(bidi::OpenCall {
+                key,
+                sender,
+                response,
+                decoder,
+                sent: context.messages.len(),
+            });
+        }
+    }
     Ok(())
+}
+
+/// Read reply frames until the stream's end: an end-of-stream trailer (gRPC-Web's trailers
+/// frame), the body's end, or (a full-duplex call) the done marker that ends a turn, which
+/// returns `true` with the call left open. Frames already buffered are read first.
+async fn read_frames(
+    response: &mut HttpResponse,
+    decoder: &mut frame::FrameDecoder,
+    descriptor: &Descriptor,
+    state: &mut StreamState,
+    model: &Model,
+    output: &mut AssistantMessage,
+    writer: &AssistantMessageEventWriter,
+) -> Result<bool, ProviderError> {
+    let spec = &descriptor.response;
+    let grpc = descriptor.protocol == Protocol::GrpcWeb;
+    loop {
+        while let Some(frame) = decoder.next_frame().map_err(ProviderError::Message)? {
+            let payload = if frame.is_compressed() {
+                GZIP_FRAMES.fetch_add(1, Ordering::Relaxed);
+                let header = if grpc {
+                    "grpc-encoding"
+                } else {
+                    "connect-content-encoding"
+                };
+                if let Some(encoding) = response
+                    .headers
+                    .get(header)
+                    .filter(|encoding| !encoding.eq_ignore_ascii_case("gzip"))
+                {
+                    return Err(ProviderError::Message(format!(
+                        "Connect frame is compressed with \"{encoding}\", and this transport reads gzip"
+                    )));
+                }
+                frame::gunzip(&frame.payload).map_err(ProviderError::Message)?
+            } else {
+                frame.payload.clone()
+            };
+            if grpc && frame.is_grpc_trailers() {
+                let trailers = frame::grpc_trailers(&payload);
+                if let Some(status) = trailers
+                    .get("grpc-status")
+                    .filter(|status| status.as_str() != "0")
+                {
+                    TRAILER_ERRORS.fetch_add(1, Ordering::Relaxed);
+                    return Err(ProviderError::Message(format!(
+                        "gRPC-Web error: {}",
+                        joined_error(
+                            Some(status.clone()),
+                            trailers
+                                .get("grpc-message")
+                                .cloned()
+                                .filter(|message| !message.is_empty())
+                        )
+                        .unwrap_or_default()
+                    )));
+                }
+                read_meta(
+                    &spec.trailers,
+                    |name| trailers.get(name).cloned(),
+                    "trailer",
+                    model,
+                    output,
+                )
+                .map_err(ProviderError::Message)?;
+                return Ok(false);
+            }
+            if !grpc && frame.is_end_stream() {
+                if let Some(error) =
+                    frame::trailer_error(&payload).map_err(ProviderError::Message)?
+                {
+                    TRAILER_ERRORS.fetch_add(1, Ordering::Relaxed);
+                    return Err(ProviderError::Message(format!(
+                        "Connect stream error: {error}"
+                    )));
+                }
+                let metadata = frame::trailer_metadata(&payload).map_err(ProviderError::Message)?;
+                read_meta(
+                    &spec.trailers,
+                    |name| metadata.get(name).cloned(),
+                    "trailer",
+                    model,
+                    output,
+                )
+                .map_err(ProviderError::Message)?;
+                return Ok(false);
+            }
+            state
+                .handle(Reply::Proto(&payload), spec, model, output, writer)
+                .map_err(ProviderError::Message)?;
+            if descriptor.protocol == Protocol::ConnectBidi && state.done {
+                return Ok(true);
+            }
+        }
+        let Some(chunk) = response.next_bytes().await? else {
+            break;
+        };
+        decoder.push(&chunk);
+    }
+    if decoder.pending() > 0 {
+        return Err(ProviderError::Message(format!(
+            "Connect stream ended inside a frame ({} bytes left over)",
+            decoder.pending()
+        )));
+    }
+    if !state.done {
+        return Err(ProviderError::Message(
+            "Connect stream ended without a done marker or an end-of-stream trailer".to_string(),
+        ));
+    }
+    Ok(false)
 }
 
 /// A non-200 reply: Connect sends its error as a JSON `{"code", "message"}` body.
@@ -645,24 +876,6 @@ fn read_meta(
     Ok(())
 }
 
-/// A usage count at its path: varints for a plain path, the declared type (packed or not) for a
-/// typed one.
-fn usage_count(message: &[u8], usage: &NumberPath) -> Result<Option<u64>, String> {
-    let Some(wire) = usage.wire else {
-        return wire::last_varint_at(message, &usage.path);
-    };
-    wire::last_number_at(message, &usage.path, wire)?
-        .map(|count| {
-            u64::try_from(count).map_err(|_| {
-                format!(
-                    "Connect response usage count at path {} is {count}, not a count",
-                    wire::path_text(&usage.path)
-                )
-            })
-        })
-        .transpose()
-}
-
 /// What one text channel (text or thinking) has received, for the cumulative mode's diff.
 #[derive(Default)]
 struct Channel {
@@ -710,14 +923,14 @@ struct StreamState {
 impl StreamState {
     fn handle(
         &mut self,
-        message: &[u8],
+        message: Reply<'_>,
         spec: &ResponseSpec,
         model: &Model,
         output: &mut AssistantMessage,
         writer: &AssistantMessageEventWriter,
     ) -> Result<(), String> {
         if let Some(path) = &spec.thinking {
-            let received = wire::strings_at(message, path)?;
+            let received = message.strings(path)?;
             if !received.is_empty() {
                 let piece = self.thinking.piece(received, spec.delta_mode, "thinking")?;
                 self.append(&piece, true, output, writer);
@@ -726,13 +939,13 @@ impl StreamState {
         let code = spec
             .error_code
             .as_ref()
-            .map(|path| wire::last_scalar_text_at(message, path))
+            .map(|path| message.scalar_text(path))
             .transpose()?
             .flatten();
         let error = spec
             .error_message
             .as_ref()
-            .map(|path| wire::strings_at(message, path))
+            .map(|path| message.strings(path))
             .transpose()?
             .filter(|text| !text.is_empty());
         if let Some(error) = joined_error(code, error) {
@@ -740,38 +953,35 @@ impl StreamState {
         }
         let mut received = String::new();
         for path in &spec.text {
-            received.push_str(&wire::strings_at(message, path)?);
+            received.push_str(&message.strings(path)?);
         }
         if !received.is_empty() {
             let piece = self.text.piece(received, spec.delta_mode, "text")?;
             self.append(&piece, false, output, writer);
         }
         if let Some(calls) = &spec.tool_calls {
-            for value in wire::find_all(message, &calls.path)? {
-                let wire::WireValue::Len(call) = value else {
-                    continue;
-                };
-                let id = wire::strings_at(call, &calls.id)?;
-                let name = wire::strings_at(call, &calls.name)?;
-                let arguments = wire::strings_at(call, &calls.arguments)?;
+            for call in message.messages(&calls.path)? {
+                let id = call.strings(&calls.id)?;
+                let name = call.strings(&calls.name)?;
+                let arguments = call.strings(&calls.arguments)?;
                 self.tool_call(id, name, &arguments, output, writer);
             }
         }
         let input = spec
             .usage_input
             .as_ref()
-            .map(|usage| usage_count(message, usage))
+            .map(|usage| message.count(usage))
             .transpose()?
             .flatten();
         let output_tokens = spec
             .usage_output
             .as_ref()
-            .map(|usage| usage_count(message, usage))
+            .map(|usage| message.count(usage))
             .transpose()?
             .flatten();
         set_usage(input, output_tokens, model, output);
         if let Some(stop) = &spec.stop_reason {
-            if let Some(raw) = wire::last_scalar_text_at(message, &stop.path)? {
+            if let Some(raw) = message.scalar_text(&stop.path)? {
                 match stop.map.get(&raw) {
                     Some(StopReason::Error) => {
                         return Err(format!(
@@ -785,7 +995,7 @@ impl StreamState {
             }
         }
         if let Some(path) = &spec.done {
-            if !wire::find_all(message, path)?.is_empty() {
+            if message.has(path)? {
                 self.done = true;
             }
         }
