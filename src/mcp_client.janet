@@ -33,6 +33,7 @@
 (use ./std/deadline)
 (import ./shell :as shell)
 (import ./types :as types)
+(import ./kernel/processes :as processes)
 (import ./auth :as auth)
 (import ./mcp :as mcp)
 (import ./mcp_oauth :as mcp-oauth)
@@ -233,9 +234,7 @@
         (set closed true)
         (try (ev/close (proc :in)) ([_] nil))
         # The server leads its own process group (setsid): signal the group.
-        # `kill` reports a group already gone on its stderr, which is not kept.
-        (with [quiet (file/open "/dev/null" :w)]
-          (os/execute ["/bin/kill" "-KILL" (string "-" (proc :pid))] :p {:out quiet :err quiet}))
+        (processes/signal-group (proc :pid) "KILL")
         (try (os/proc-kill proc) ([_] nil))
         (try (os/proc-wait proc) ([_] nil))))
     :pid (proc :pid)})
