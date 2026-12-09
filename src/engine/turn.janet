@@ -16,6 +16,7 @@
 (import ./boundary :as boundary)
 (import ./digest :as digest)
 (import ./loop-guard :as loop-guard)
+(import ./stalled-reply :as stalled-reply)
 (import ../autonomous :as autonomous)
 (import ../refinement :as refinement)
 
@@ -55,9 +56,20 @@
   (def r (retry/run-with-retry
            policy
            (fn [kind previous]
-             (when (= kind :continue-after-output-limit)
-               (array/push (s :messages) (get-in previous [:message]))
-               (array/push (s :messages) {:role :user :text retry/output-limit-continuation}))
+             (case kind
+               :continue-after-output-limit
+               (do (array/push (s :messages) (get-in previous [:message]))
+                 (array/push (s :messages) {:role :user :text retry/output-limit-continuation}))
+               # A stalled reply stays, behind its hidden guiding row.
+               :continue-after-stalled-reply
+               (do (array/push (s :messages) (struct ;(kvs (previous :message)) :usage (previous :usage) :model (s :model-id)))
+                 (array/push (s :messages) {:role :user :custom stalled-reply/custom-type
+                                            :text (stalled-reply/guidance (stalled-reply/of previous))}))
+               # The text a dropped stream delivered stays as a settled reply.
+               :continue-after-stream-drop
+               (do (array/push (s :messages) {:role :assistant :text (previous :partial) :calls [] :model (s :model-id)})
+                 (array/push (s :messages) {:role :user :custom "stream_drop_continuation"
+                                            :text retry/stream-drop-continuation})))
              (when-let [refusal (cost/admit (s :meter) |((s :on-event) {:type :notify :text $}))]
                (error refusal))
              (def edited (context-edits/view (s :context-edits) (s :messages)))
@@ -70,11 +82,19 @@
                      [;(slice edited 0 -2) (merge tail {:text (string (get tail :text "") "\n\n" retry/repetition-nudge)})]
                      [;edited {:role :user :text retry/repetition-nudge}]))
                  edited))
+             # What the attempt streamed, kept for a dropped stream's continuation.
+             (def partial @"")
+             (var partial-calls 0)
              (def [ok r] (protect (providers/stream-turn target (merge request {:messages view})
-                                                         (s :on-event))))
+                                                         (fn [e]
+                                                           (case (e :type)
+                                                             :text (buffer/push partial (e :delta))
+                                                             :call (++ partial-calls))
+                                                           ((s :on-event) e)))))
              (cond
                ok (do (cost/record (s :meter) (models/cost (target :model) (r :usage))) r)
-               (retry/failure-of (string r)) {:stop :error :error (string r) :failure (retry/failure-of (string r))}
+               (retry/failure-of (string r)) {:stop :error :error (string r) :failure (retry/failure-of (string r))
+                                              :partial (string partial) :partial-calls partial-calls}
                (error r)))
            (s :on-event)
            (fn [delay]
@@ -85,7 +105,8 @@
                (if (get-in s [:retry-abort :aborted])
                  (set waiting false)
                  (ev/sleep (min 0.05 delay))))
-             waiting)))
+             waiting)
+           :stalls (s :stalls)))
   (case (r :stop)
     :error (error (r :error))
     :aborted (errorf "retry aborted after: %s" (r :error))
@@ -172,6 +193,7 @@
                                (string/slice user-text 0 2000) "..."))})
   (def target (session-target s))
   (def window (get-in target [:model :context]))
+  (put s :stalls @{:left stalled-reply/max-recoveries})
   (var final nil)
   (var stop nil)
   (var steps 0)

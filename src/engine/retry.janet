@@ -18,12 +18,23 @@
 # - At most 8 retries per request, whatever the policy says.
 # - A reply cut off at its output limit is continued (the caller keeps it
 #   and adds a guiding message), at most 3 times in a row.
+# - A reply whose stream dropped inside its text, with no call, is continued
+#   behind a guiding row (the caller keeps the partial text), at most 2 drops
+#   in a row; the next drop is retried like any other failure.
+# - A settled reply that stalled (engine/stalled-reply) is continued behind
+#   its guiding row while the prompt's stall budget lasts.
 
 (import ./errors :as errors)
+(import ./stalled-reply :as stalled-reply)
 
 (def max-total-retries "The ceiling on retries of one request." 8)
 (def max-output-limit-cuts "Replies cut off at the output limit in a row before the turn fails." 3)
 (def jitter-fraction "How far a retry wait is spread around its step." 0.2)
+(def max-stream-drop-continuations "Replies cut by a dropped stream in a row that are continued." 2)
+
+(def stream-drop-continuation
+  "The guiding row after a reply whose stream dropped."
+  "[stream-drop] The connection dropped while your reply was streaming, so it was cut off. Continue from exactly where it stopped; do not repeat or recap what you already wrote.")
 
 (def default-policy
   "Retries on, 3 of them from 2 s, a server-requested wait capped at 60 s."
@@ -65,6 +76,7 @@
   out or was refused mid-request (std/http, net, ev deadlines, a stream's
   error event), matched in lower case; Rust's disclosures do not name them.```
   [["overloaded" "overloaded"] ["deadline expired" "timeout"] ["timed out" "timeout"]
+   ["unexpected end of stream" "stream_drop"]
    ["reset by peer" "network"] ["connection" "network"] ["unexpected end" "network"]])
 
 (def repetition-nudge
@@ -110,12 +122,15 @@
   ```Run one request under the retry policy and return the reply that ends
   it: a success, or the failure that settles it (its :stop :error, or
   :aborted when a wait was cancelled or `aborted?` answers true).
-  `attempt` is (fn [kind previous-reply]) with kind :first, :retry or
-  :continue-after-output-limit; `emit` gets {:type :retry :attempt
-  :max-attempts :delay :error} and {:type :retry-end :success :attempt
-  :error}; `wait` is (fn [seconds]) -> false when aborted. :rand01 gives the
-  jitter sample (default: random).```
-  [policy attempt emit wait &named aborted? rand01]
+  `attempt` is (fn [kind previous-reply]) with kind :first, :retry,
+  :continue-after-output-limit, :continue-after-stream-drop (the previous
+  failure's :partial text is kept) or :continue-after-stalled-reply (its
+  stall is `(stalled-reply/of previous-reply)`); `emit` gets {:type :retry
+  :attempt :max-attempts :delay :error} and {:type :retry-end :success
+  :attempt :error}; `wait` is (fn [seconds]) -> false when aborted. :rand01
+  gives the jitter sample (default: random). :stalls is the prompt's stall
+  budget, @{:left n} (none without it).```
+  [policy attempt emit wait &named aborted? rand01 stalls]
   (default aborted? (fn [] false))
   (default rand01 math/random)
   (def max-retries (min (policy :max-retries) max-total-retries))
@@ -123,6 +138,7 @@
   (var next :first)
   (var previous nil)
   (var cuts 0)
+  (var drops 0)
   (var result nil)
   (defn settle [reply success err]
     (emit {:type :retry-end :success success :attempt retries :error err})
@@ -143,14 +159,22 @@
                   false (string "The model's reply was cut off at its output limit "
                                 max-output-limit-cuts " times in a row"))))
 
+      (and stalls (pos? (stalls :left)) (stalled-reply/of reply))
+      (do (update stalls :left dec) (set cuts 0) (set next :continue-after-stalled-reply))
+
       (not= (reply :stop) :error)
       (if (pos? retries) (settle reply true nil) (set result reply))
+
+      (and (= "stream_drop" (get-in reply [:failure :kind])) (< drops max-stream-drop-continuations)
+           (not (empty? (string/trim (get reply :partial "")))) (zero? (get reply :partial-calls 0)))
+      (do (++ drops) (set cuts 0) (set next :continue-after-stream-drop))
 
       (aborted?) (set result (merge reply {:stop :aborted}))
 
       (let [f (get reply :failure {})
             err (if (empty? (get reply :error "")) "Unknown error" (reply :error))]
         (set cuts 0)
+        (set drops 0)
         (cond
           (= (f :kind) "context_overflow")
           (if (pos? retries) (settle reply false err) (set result reply))
