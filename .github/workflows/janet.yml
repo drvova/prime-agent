@@ -1,7 +1,12 @@
 # The Janet port (src/, csrc/, test/): its test suite on every push and pull
 # request, and its release archives on version tags.
 #
-# `make janet-test` is the gate. It runs every test/test-*.janet file,
+# `make janet-test` is the gate, and `make janet-bench` holds the launch
+# benchmarks' medians (cold/warm start and ready, first eval, warm first
+# eval) and the kernel benchmarks' (a kernel's build to its first result, a
+# cell's round trip, compute, a cell beside a busy kernel) to their budgets
+# (perf/budgets.jdn, perf/kernel_budgets.jdn). The test gate runs every
+# test/test-*.janet file,
 # test-golden.janet (the kernel's golden corpus, matched exactly) among them;
 # `make janet-golden` re-records that corpus (BLESS=1) and is not a check.
 # Janet itself is built from the pinned source scripts/fetch-janet.sh verifies
@@ -55,6 +60,34 @@ jobs:
           janet -v
       - name: make janet-test
         run: make janet-test
+
+  bench:
+    name: make janet-bench
+    if: github.ref_type != 'tag'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Install build prerequisites
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential git libssl-dev pkg-config
+      - name: Build and install the pinned Janet
+        run: |
+          set -euo pipefail
+          sh scripts/fetch-janet.sh build/janet-src
+          make -C build/janet-src -j"$(nproc)"
+          sudo make -C build/janet-src install
+          janet -v
+      # Five runs of each launch and kernel scenario; fails when a median is
+      # over its budget.
+      - name: make janet-bench
+        run: make janet-bench
 
   tag-check:
     name: tag matches the port's version

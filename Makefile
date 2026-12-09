@@ -298,14 +298,16 @@ else
 	sh -c 'echo 1000 > /proc/self/oom_score_adj 2>/dev/null; exec $(JANET) test/run.janet'
 endif
 
-# The launch benchmarks (perf/launch.janet): five runs of each scenario,
-# medians against perf/budgets.jdn, non-zero when one is over.
+# The launch benchmarks (perf/launch.janet) and the kernel benchmarks
+# (perf/kernel.janet): five runs of each scenario, medians against
+# perf/budgets.jdn and perf/kernel_budgets.jdn, non-zero when one is over.
+# CI runs it (.github/workflows/janet.yml, the bench job).
 .PHONY: janet-bench
 janet-bench: janet-native
 ifeq ($(JANET_TEST_NS),yes)
-	unshare --pid --fork --mount-proc sh -c '$(JANET) perf/launch.janet; exit $$?'
+	unshare --pid --fork --mount-proc sh -c '$(JANET) perf/launch.janet && $(JANET) perf/kernel.janet; exit $$?'
 else
-	$(JANET) perf/launch.janet
+	$(JANET) perf/launch.janet && $(JANET) perf/kernel.janet
 endif
 
 # Re-record the Janet kernel's golden corpus (review the diff of test/golden/expected.jsonl).
