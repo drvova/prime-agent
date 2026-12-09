@@ -343,6 +343,14 @@ Status (branch `port/w5-storage`):
     display-only transcript row (it is a notice event now).
   - The settings switches are rules only: W9 wires them to the daemon's
     `session.*` switch commands.
+  - Review (`port/w7-settings3-review`): a manager opened without a cwd no
+    longer reads or writes `/.prime/agent/settings.json`; package removal
+    fails on a failed delete and prunes the empty parents up to the install
+    root. Left: several new modules (`src/std/toml.janet`,
+    `src/std/yaml.janet`, `src/packages.janet`, `src/skills.janet`) still
+    hold single-use private helpers; the session keeps
+    `:resource-diagnostics` and `:prompt-templates` that nothing reads until
+    the template expansion is wired.
 
 ### W8 — Scheduling and autonomy (cron 4k, autonomous 2k, refinement 3k, reuse 1k, agent_traces 2k)
 - Scheduled jobs and heartbeats with the store's claim and catch-up rule,
