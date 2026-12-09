@@ -67,6 +67,22 @@
   (is= @[] (filter |(= "bashExecution" (get-in $ [:message :role])) (session/transcript-rows (rt :store) "s1")))
   (runtime/shutdown rt))
 
+(deftest a-bang-command-during-a-turn-is-steered-into-it
+  (def rt (runtime/make-runtime (string tmp "/f")))
+  (runtime/open-session rt "s1" {:create true :cwd tmp :model "faux"
+                                 :script @[{:code `(bash "sleep 2")`} {:text "saw it"}]})
+  (def sub (bus/subscribe (rt :bus) "agent/s1/stream"))
+  (def task (runtime/prompt rt "s1" "wait"))
+  (next-of sub "call")
+  (call rt "session.bash" {:id "s1" :command "echo steered"})
+  (next-of sub "bash_end")
+  (runtime/wait-task rt (task :id) 20)
+  (def texts (map |($ :text) (filter |(= ($ :role) :user) (get-in rt [:sessions "s1" :session :messages]))))
+  (is (find |(= $ "Ran `echo steered`\nsteered\n") texts) texts)
+  # The steer is the turn's: no row of its own was saved beside it.
+  (is= @[] (filter |(= "bashExecution" (get-in $ [:message :role])) (session/transcript-rows (rt :store) "s1")))
+  (runtime/shutdown rt))
+
 (deftest paused-messages-are-refused-and-a-child-is-cancelled
   (def rt (runtime/make-runtime (string tmp "/b")))
   (runtime/open-session rt "p1" {:create true :cwd tmp :model "faux"
