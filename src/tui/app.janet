@@ -129,6 +129,8 @@
     "model_changed" (do (put st :model (d :model)) (put st :effort (d :thinkingLevel)))
     "queue_update" (put app :queue (d :queue))
     "todo_update" (put app :todos (d :items))
+    "bash_start" (put app :bash-running true)
+    "bash_end" (put app :bash-running false)
     "question_open" (do (put app :question d) (screens/open app "question" d))
     "question_closed" (do (put app :question nil)
                         (screens/close-named app "question" |(= (get-in $ [:question :questionId]) (d :questionId))))
@@ -260,6 +262,8 @@
             "tui.input.tab" (do (path-complete app) true)
             "app.clear" (do (cond
                               (app :running) (effect app :abort)
+                              # A running `!` command stops before the editor clears.
+                              (app :bash-running) (effect app :call "session.abort_bash" {} :silent)
                               (not (editor/empty-text? ed)) (editor/clear ed)
                               (app :was-armed) (effect app :quit "ctrl_c_twice")
                               (put app :exit-armed true))

@@ -7,7 +7,8 @@
 # The card: a `$ command` header, the last `preview-lines` rows of the
 # output, and a status row (running, the exit code, cancelled, truncated),
 # its border dim for `!!`. The live run (`bash_start`, `bash_end` on the
-# stream) and the replayed `bashExecution` row render the same card.
+# stream) and the replayed `bashExecution` row render the same card. Ctrl+C
+# (`app.clear`) stops a running command (`session.abort_bash`).
 
 (import ./width :as width)
 (import ./theme :as theme)

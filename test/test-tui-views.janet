@@ -13,6 +13,7 @@
 (import ../src/tui/bash_view :as bash-view)
 (import ../src/tui/agents_view :as agents-view)
 (import ../src/tui/chat :as chat)
+(import ../src/tui/editor :as editor)
 
 (def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-tui-views-" (os/time) (math/floor (* 1e6 (os/clock)))))
 (os/mkdir tmp)
@@ -96,6 +97,14 @@
   (is= @["! $ ls" "╰ Running…"] (texts (chat/render-entry card 40 false)))
   (app/event a {:type "bash_end" :command "ls" :exitCode 0 :output "a\nb\n" :cancelled false :truncated false})
   (is= @["! $ ls" "│ a" "│ b" "╰ ✓ exit 0"] (texts (chat/render-entry card 40 false)))
+  # Ctrl+C stops a running command (no turn runs), and clears the editor once it ended.
+  (app/event a {:type "bash_start" :command "sleep 9" :excluded false})
+  (press a "ctrl+c")
+  (is= @[[:call "session.abort_bash" {} :silent]] (app/take-effects a))
+  (app/event a {:type "bash_end" :command "sleep 9" :cancelled true :truncated false})
+  (press a "x" "ctrl+c")
+  (is= @[] (app/take-effects a))
+  (is= "" (editor/text (a :editor)))
   # A long output shows its tail; `!!` says it stays out of the context.
   (def out (string/join (map string (range 30)) "\n"))
   (is= ["!! $ seq" "│ … 10 earlier lines" "│ 10" "╰ ✖ exit 2 · not in the context"]
@@ -129,7 +138,7 @@
   (press a "down" "down" "enter" "z" "e" "d" "enter")
   (is= @[[:call "session.answer_question" {:questionId "q3" :answer "zed"} :silent]] (app/take-effects a))
   (app/event a {:type "question_open" :questionId "q4" :question "Free?"})
-  (is= "  ┃ Type your answer" ((shown a 60 10) 1))
+  (is= @["? Free?" "  ┃ Type your answer" "Enter answer · Esc decline"] (shown a 60 10))
   (press a "escape")
   (is= @[[:call "session.answer_question" {:questionId "q4" :decline true} :silent]] (app/take-effects a))
   # Closed elsewhere (a timeout, another client): the panel goes.

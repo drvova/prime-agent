@@ -52,7 +52,7 @@
                                                  [(let [t (editor/text (self :field))] (if (empty? t) "Type your answer" t))
                                                   (if (editor/empty-text? (self :field)) :dim :text)]] w)))
         (array/push out @[[(cond
-                             (self :typing) "Enter answer · Esc back"
+                             (self :typing) (if (empty? choices) "Enter answer · Esc decline" "Enter answer · Esc back")
                              multi "↑↓ move · Space toggle · Enter answer · Esc decline"
                              "↑↓ move · 1-9 pick · Enter answer · Esc decline")
                            :dim]])
