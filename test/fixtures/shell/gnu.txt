@@ -376,3 +376,10 @@ b
 XaXcX
 XbXcX
 aXc
+### jq strftime names the TZ's standard zone as strflocaltime does
+TZ=America/New_York jq -n '1700000000 | strftime("%Z %z %H")'; TZ=America/New_York jq -n '1690000000 | gmtime | strftime("%Z")'; TZ=Asia/Kolkata jq -n '0 | strftime("%Z")'; jq -n '0 | strftime("%Z")'
+--- 0
+"EST +0000 22"
+"EST"
+"IST"
+"UTC"

@@ -351,8 +351,8 @@
   (+ (* 86400 (days-from-civil y (inc mo) d)) (* 3600 h) (* 60 mi) (math/floor s)))
 
 (defn- strftime
-  "Format `x` (seconds or broken-down time) by `fmt`; `%Z` is `zone-name`, UTC by default."
-  [x fmt &opt zone-name]
+  "Format `x` (seconds or broken-down time) by `fmt`; `%Z` is `zone-name`, `%z` +0000 (as jq 1.7 prints them)."
+  [x fmt zone-name]
   (unless (string? fmt) (fail "strftime/1 requires a string format"))
   (def bt (broken-down x))
   (def [y mo d h mi s wd yd] bt)
@@ -371,7 +371,7 @@
                        "m" (two (inc mo)) "d" (two d) "e" (string/format "%2d" d)
                        "H" (two h) "I" (two (let [k (% h 12)] (if (= k 0) 12 k))) "M" (two mi)
                        "S" (two (math/floor s)) "j" (string/format "%03d" (inc yd))
-                       "Z" (or zone-name "UTC") "z" "+0000" "a" (string/slice (day-names wd) 0 3) "A" (day-names wd)
+                       "Z" zone-name "z" "+0000" "a" (string/slice (day-names wd) 0 3) "A" (day-names wd)
                        "b" (string/slice (month-names mo) 0 3) "h" (string/slice (month-names mo) 0 3)
                        "B" (month-names mo) "p" (if (< h 12) "AM" "PM") "u" (string (if (= wd 0) 7 wd))
                        "w" (string wd) "s" (string (mktime bt)) "T" (string/format "%02d:%02d:%02d" h mi (math/floor s))
@@ -621,10 +621,11 @@
     "gmtime/0" (fn [x] (unless (v/num? x) (fail "gmtime() requires a number")) (tuple ;(gmtime (n x))))
     "mktime/0" (fn [x] (unless (and (tuple? x) (>= (length x) 6) (all v/num? x)) (fail "mktime requires array of 6 numbers"))
                  (mktime (map n x)))
-    "strftime/1" strftime
+    # jq 1.7's %Z is the TZ's standard name whatever the time (C's
+    # tzname[0]), in strftime as in strflocaltime.
+    "strftime/1" (fn [x fmt] (strftime x fmt (tz/standard-name (local-zone))))
     "localtime/0" (fn [x] (unless (v/num? x) (fail "localtime() requires a number"))
                     (tuple ;(local-time (n x) (local-zone))))
-    # jq 1.7 prints the zone's standard name and +0000 for %Z and %z.
     "strflocaltime/1" (fn [x fmt]
                         (def z (local-zone))
                         (strftime (if (v/num? x) (tuple ;(local-time (n x) z)) x) fmt (tz/standard-name z)))
