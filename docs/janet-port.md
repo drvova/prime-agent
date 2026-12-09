@@ -77,7 +77,18 @@ stdio or a socket; `daemon.janet` listens on loopback TCP with a 0600 token
 file (Janet's unix listener sets `SO_REUSEPORT`, which unix sockets refuse).
 `src/tui.janet` paints its first frame before connecting to the daemon.
 `bin/prime-agent` (`src/main.janet`) is the composition root: modes `tui`,
-`print` (`-p`), `daemon`, `rpc`, `acp`, `status`, `shutdown`.
+`print` (`-p`), `daemon`, `rpc`, `acp`; `status` and `shutdown` are commands
+(below).
+
+`src/cli/` holds the `prime-agent` commands (W11): `registry.janet` the
+command specs, help texts in the Rust release's wording and its typo
+suggestions; `commands.janet` the dispatch; `agents.janet` `list`,
+`sessions`, `stop`, `rename`, `send` and `schedule` over the daemon's
+methods (`src/runtime/agent_commands.janet`); `services.janet` `status`,
+`doctor --fix` and `shutdown`; `mcp_servers.janet`, `package_commands.janet`,
+`telemetry_switch.janet`, `sign_in.janet` (`login`/`logout`),
+`model_list.janet` and `session_store.janet` (`export-jsonl`,
+`import-sessions`: through the daemon when one answers, else on the store).
 
 ## Compaction, settings, web (phase 6)
 

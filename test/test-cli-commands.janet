@@ -252,6 +252,51 @@
        (run-cli ["package" "update" "self"] dir)))
 
 # ------------------------------------------------------------------
+# The store without a daemon, and the session flags
+
+(deftest import-and-export-run-on-the-store-when-no-daemon-answers
+  (def dir (string tmp "/store"))
+  (os/mkdir dir)
+  (os/mkdir (string dir "/sessions"))
+  (def fixture (string (slurp "test/fixtures/rust-session.jsonl")))
+  (spit (string dir "/sessions/rust.jsonl") fixture)
+  (def env {"PATH" "/nonexistent"})
+  (is= {:code 0 :out "Imported 1 session(s) (0 already there, 0 failed).\n" :err ""}
+       (run-cli ["import-sessions"] dir env))
+  (is= {:code 0 :out "Imported 0 session(s) (1 already there, 0 failed).\n" :err ""}
+       (run-cli ["import-sessions"] dir env))
+  (def out (string tmp "/store-out"))
+  (is= {:code 0 :out (string "Exported 1 session file(s) to " out " (0 already there, 0 failed).\n") :err ""}
+       (run-cli ["export-jsonl" "--all" "--out" out] dir))
+  (is= fixture (string (slurp (string out "/sessions/rust.jsonl"))))
+  (is= {:code 2 :out "" :err "Usage: prime-agent export-jsonl (--session <id> | --all) --out <dir>\n"}
+       (run-cli ["export-jsonl" "--all" "--session" "x" "--out" out] dir))
+  (is= {:code 2 :out "" :err "Usage: prime-agent import-sessions\n"} (run-cli ["import-sessions" "x"] dir)))
+
+(deftest continue-reopens-the-newest-session-of-the-directory
+  (def dir (string tmp "/continue"))
+  (def work (string tmp "/continue-work"))
+  (os/mkdir work)
+  (def s1 (string tmp "/continue-1.json"))
+  (def s2 (string tmp "/continue-2.json"))
+  (spit s1 (json/encode [{:text "first answer"}]))
+  (spit s2 (json/encode [{:text "second answer"}]))
+  (is= {:code 0 :out "first answer\n" :err ""}
+       (run-cli ["-p" "--model" "faux" "--cwd" work "--script" s1 "hello"] dir))
+  (is= {:code 0 :out "second answer\n" :err ""}
+       (run-cli ["-c" "-p" "--model" "faux" "--cwd" work "--script" s2 "again"] dir))
+  # Both turns went to one transcript.
+  (def out (string tmp "/continue-out"))
+  (is= 0 ((run-cli ["export-jsonl" "--all" "--out" out] dir) :code))
+  (def files (os/dir (string out "/sessions")))
+  (is= 1 (length files))
+  (def text (string (slurp (string out "/sessions/" (first files)))))
+  (is= [true true] [(truthy? (string/find "hello" text)) (truthy? (string/find "again" text))])
+  (is= {:code 1 :out "" :err "Error: attach cannot be combined with --resume, --continue, or --fork.\n"}
+       (run-cli ["attach" "x" "--continue"] dir))
+  (is= {:code 1 :out "" :err "Error: Usage: prime-agent attach <agent>\n"} (run-cli ["attach"] dir)))
+
+# ------------------------------------------------------------------
 # Against a daemon
 
 (defn wait-for [pred what]
