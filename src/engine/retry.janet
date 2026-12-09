@@ -55,7 +55,9 @@
   (cond
     (and (= kind "invalid_request") (= status 404)) false
     (index-of kind ["invalid_request" "refusal" "permission" "safety" "payment_required"]) true
-    (= kind "auth") (pos? retries)
+    # Auth retries once; so does a stream the loop guard cut, whose retry
+    # carries the nudge: a model that loops again is never re-run in a loop.
+    (or (= kind "auth") (= kind "repetition_loop")) (pos? retries)
     false))
 
 (def- transport-texts
@@ -65,9 +67,15 @@
   [["overloaded" "overloaded"] ["deadline expired" "timeout"] ["timed out" "timeout"]
    ["reset by peer" "network"] ["connection" "network"] ["unexpected end" "network"]])
 
+(def repetition-nudge
+  "What the retried request is told after its first attempt was cut for repeating itself."
+  "[loop guard] Your previous reply was cut off because it started repeating the same text over and over. Do not repeat it: continue from where the work stands, and if you are stuck, say so briefly or take a different approach.")
+
 (defn failure-of
-  ```The failure a provider error's message describes, {:kind :status}, or nil
-  when the message is not a provider failure (it then propagates as is).```
+  ```The failure a provider error's message describes, {:kind :status
+  :retry-after}, or nil when the message is not a provider failure (it then
+  propagates as is). :retry-after is the server's requested wait in seconds,
+  read from the "(retry after <ms> ms)" the providers add (ai/turn).```
   [message]
   # A provider's error names its URL first; the status follows "returned".
   (def c (errors/classify (if-let [i (string/find " returned " message)] (string/slice message i) message)))
@@ -93,7 +101,10 @@
         "invalid_request"
         (unless status
           (get (find |(string/find ($ 0) (string/ascii-lower message)) transport-texts) 1)))))
-  (when kind {:kind kind :status status}))
+  (def wait (peg/match ~(* (thru "(retry after ") (number (some (range "09"))) " ms)") message))
+  (cond
+    (string/find "(repetition_loop)" message) {:kind "repetition_loop"}
+    kind {:kind kind :status status :retry-after (when wait (/ (wait 0) 1000))}))
 
 (defn run-with-retry
   ```Run one request under the retry policy and return the reply that ends

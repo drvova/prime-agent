@@ -4,12 +4,16 @@
 
 (defn stream-turn
   ```Answers from a script held in the request (:script, an array the turns
-  are taken from in order). Each scripted turn is {:text s :code s-or-list}.```
+  are taken from in order). Each scripted turn is {:text s :code s-or-list},
+  or {:error text}, a request that fails with that error. A turn given as a
+  table records the messages its request carried as :seen.```
   [target request on-event]
   (def script (or (request :script) (error "provider: the faux model has no script")))
   (when (empty? script) (error "provider: the faux script is exhausted"))
   (def step (first script))
   (array/remove script 0)
+  (when (table? step) (put step :seen (request :messages)))
+  (when-let [e (step :error)] (error e))
   (def codes (let [c (get step :code)] (cond (nil? c) [] (string? c) [c] c)))
   (def calls (map (fn [c] {:id (string "call_" (hash c) "_" (length script)) :code c}) codes))
   (when-let [t (step :text)] (on-event {:type :text :delta t}))

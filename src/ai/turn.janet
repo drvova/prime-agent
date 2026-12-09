@@ -17,6 +17,7 @@
 (import ../std/json :as json)
 (import ../std/sse :as sse)
 (import ./loop-guard :as loop-guard)
+(import ./retry_after :as retry-after)
 
 (def eval-tool-doc
   "Run Janet code in this session's persistent kernel. Definitions persist between calls; the result is the last form's value plus anything printed.")
@@ -46,7 +47,8 @@
   (its events reach the caller's `on-event` through the loop guard), closing
   the response either way. A non-200 answer raises
   "provider: <url> returned <status>: <body>" (the retry rule reads the
-  status). A caller header with the same name (any case) replaces a default.
+  status), or, when the server asked for a wait (`retry-after.janet`),
+  "provider: <url> returned <status> (retry after <ms> ms): <body>". A caller header with the same name (any case) replaces a default.
 
   The stall watch: a stream that goes `(request :stall-timeout)` seconds
   (default `stall-timeout`) without an event, counting from the request,
@@ -89,7 +91,9 @@
                                             :proxy (http/proxy-for (target :env) (http/parse-url url))})))
   (defer ((res :close))
     (unless (= (res :status) 200)
-      (errorf "provider: %s returned %d: %s" url (res :status)
+      (def wait (retry-after/wait-ms (res :headers) (res :status) (math/floor (* 1000 (os/clock :realtime)))))
+      (errorf "provider: %s returned %d%s: %s" url (res :status)
+              (if wait (string " (retry after " wait " ms)") "")
               (watched |(http/read-all (res :next-chunk) (* 1024 1024)))))
     (def next-event (sse/events (res :next-chunk)))
     (def guard (loop-guard/guard (get request :loop-guard (loop-guard/default-level ((target :model) :id)))))

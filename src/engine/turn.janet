@@ -15,6 +15,7 @@
 (import ./context-edits :as context-edits)
 (import ./boundary :as boundary)
 (import ./digest :as digest)
+(import ./loop-guard :as loop-guard)
 (import ../autonomous :as autonomous)
 (import ../refinement :as refinement)
 
@@ -59,7 +60,16 @@
                (array/push (s :messages) {:role :user :text retry/output-limit-continuation}))
              (when-let [refusal (cost/admit (s :meter) |((s :on-event) {:type :notify :text $}))]
                (error refusal))
-             (def view (context-edits/view (s :context-edits) (s :messages)))
+             (def edited (context-edits/view (s :context-edits) (s :messages)))
+             # The retry of a stream the loop guard cut carries the nudge, on
+             # that one request only: it joins the last user or tool row.
+             (def view
+               (if (= "repetition_loop" (get-in previous [:failure :kind]))
+                 (let [tail (last edited)]
+                   (if (and tail (not= (tail :role) :assistant))
+                     [;(slice edited 0 -2) (merge tail {:text (string (get tail :text "") "\n\n" retry/repetition-nudge)})]
+                     [;edited {:role :user :text retry/repetition-nudge}]))
+                 edited))
              (def [ok r] (protect (providers/stream-turn target (merge request {:messages view})
                                                          (s :on-event))))
              (cond
@@ -108,20 +118,25 @@
   (> (compaction/estimate-tokens (s :messages) (s :system)) (* (s :compact-threshold) window)))
 
 (defn- run-cells
-  ```Run a model message's cells, in order. Returns the end-turn message when a
-  cell ended the turn; the messages owed after the results (a todo reminder)
-  are pushed after the last result.```
+  ```Run a model message's cells, in order. Returns {:text :stop} when a cell
+  ended the turn (:end-turn) or the loop guard cut it (:loop-guard); the
+  messages owed after the results (a todo reminder) are pushed after the
+  last result.```
   [s msg reminder]
   (def k (s :kernel))
   (var ended nil)
   (var owed nil)
-  (each call (msg :calls)
+  (var guard-stop false)
+  (loop [call :in (msg :calls) :until guard-stop]
     (def r (worker/kernel-eval k (call :code) :timeout (s :cell-timeout)))
     # A dead kernel ends the turn: there is nothing left to run cells on.
     (when-let [why (k :crashed)] (errorf "kernel crashed: %s" why))
     ((s :on-event) {:type :result :id (call :id) :result r})
+    (def text (spill/cut (s :spill-dir) (result-text r) (s :transcript-cap)))
+    (def guarded (loop-guard/after-cell (s :messages) call text))
+    (when (get guarded :stop) (set guard-stop true))
     (array/push (s :messages) {:role :tool :id (call :id)
-                               :text (spill/cut (s :spill-dir) (result-text r) (s :transcript-cap))
+                               :text (if guarded (guarded :text) text)
                                # What attach-image loaded rides the cell's result.
                                :images (r :images)})
     (when-let [list (r :todo)]
@@ -135,7 +150,8 @@
     (when-let [m (r :end-turn)]
       (set ended (if (empty? m) (msg :text) m))))
   (when owed (array/push (s :messages) {:role :user :text owed :custom "todo_reminder"}))
-  ended)
+  (cond ended {:text ended :stop :end-turn}
+        guard-stop {:text "" :stop :loop-guard}))
 
 (defn run-turn
   ```Run one user turn to completion. Returns {:text final-text :steps n
@@ -191,8 +207,8 @@
               (do (set final (msg :text)) (set stop :answered)))))
         (do
           (when-let [m (run-cells s msg reminder)]
-            (set final m)
-            (set stop :end-turn))
+            (set final (m :text))
+            (set stop (m :stop)))
           (when budget-note (push-context budget-note "goal_context"))
           # Steers queued while the cells ran join the turn before its next step.
           (when-let [take (and (not stop) (s :take-steers))]
