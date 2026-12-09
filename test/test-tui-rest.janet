@@ -3,6 +3,8 @@
 (import ../src/tui/app :as app)
 (import ../src/tui/chat :as chat)
 (import ../src/tui/reconnect :as reconnect)
+(import ../src/tui/layout :as layout)
+(import ../src/tui/screens :as screens)
 
 (def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-tui-rest-" (os/time) (math/floor (* 1e6 (os/clock)))))
 (os/mkdir tmp)
@@ -73,5 +75,28 @@
   (app/stream-event a {:event "agent/s1/crashed" :sub "faults/crashed" :seq 9 :data {:kind "kernel" :error "again"}})
   (is= ["Session crashed (kernel): boom — the session is being rebuilt from its transcript." :error] (last (notices a)))
   (is= 9 (a :last-seq)))
+
+# ------------------------------------------------------------------
+# The question panel
+
+(defn- frame-text [a cols rows]
+  (def scr (layout/frame a cols rows))
+  (string/join (map (fn [row] (string/trimr (string/join (map first row)))) (scr :cells)) "\n"))
+
+(deftest a-question-open-before-the-attach-is-shown-from-its-answer
+  (def a (app/make {:cwd tmp :model "faux" :env {}}))
+  (app/attach a "s1" {:model "faux" :messages []})
+  (def [_ method params tag] (find |(= ($ 1) "session.attach") (app/take-effects a)))
+  (app/reply a tag true {:openQuestion "q3" :question {:questionId "q3" :question "Keep going?" :choices ["yes" "no"]}})
+  (is= ["q3" "question"] [(get-in a [:question :questionId]) ((screens/top a) :name)]))
+
+(deftest a-timed-question-counts-down-to-its-deadline
+  (def a (attached))
+  (app/event a {:type "question_open" :questionId "q1" :question "Ship?" :choices ["yes" "no"] :default "no"
+                :timeout 30 :expiresAt 100000})
+  (put a :now-ms 88500)
+  (is (string/find "Continues with no in 12s" (frame-text a 80 24)))
+  (put a :now-ms 99999)
+  (is (string/find "Continues with no in 1s" (frame-text a 80 24))))
 
 (report)

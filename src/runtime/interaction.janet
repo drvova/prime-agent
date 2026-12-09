@@ -7,7 +7,9 @@
 # `session.attach {id userQuestions: true}` on a connection, until its
 # `session.detach` or the connection's end. Otherwise `ask` settles at once
 # as "no_user" with its default. An open question is `question_open
-# {questionId question choices multi}` on the session's stream; a client
+# {questionId question choices multi default timeout expiresAt}` on the
+# session's stream (expiresAt: the deadline in epoch ms, with a timeout),
+# also in the answer to a later `session.attach`; a client
 # answers with `session.answer_question {id questionId answer}` (or
 # `decline: true`), and it closes as `question_closed {questionId status}`
 # when answered, declined, timed out, or when the last such client leaves
@@ -36,11 +38,15 @@
     (hub :question) (error "ask: a question is already open")
     (empty? (hub :attached)) {:status "no_user" :answer (p :default)}
     (do
-      (def q {:id (string "q" ((update hub :seq inc) :seq)) :reply (ev/chan 1) :default (p :default)})
+      (def qid (string "q" ((update hub :seq inc) :seq)))
+      # A question with a timeout names its deadline (epoch ms), which a
+      # client counts down to.
+      (def event {:type "question_open" :questionId qid :question (p :question)
+                  :choices (p :choices) :multi (p :multi) :default (p :default) :timeout (p :timeout)
+                  :expiresAt (when-let [t (p :timeout)] (math/floor (+ (* 1000 (os/clock :realtime)) (* 1000 t))))})
+      (def q {:id qid :reply (ev/chan 1) :default (p :default) :event event})
       (put hub :question q)
-      (bus/publish (rt :bus) (string "agent/" id "/stream")
-                   {:type "question_open" :questionId (q :id) :question (p :question)
-                    :choices (p :choices) :multi (p :multi)})
+      (bus/publish (rt :bus) (string "agent/" id "/stream") event)
       (if-let [t (p :timeout)]
         (try (ev/with-deadline t (ev/take (q :reply)))
           ([err]
@@ -63,7 +69,9 @@
   (when questions (put (hub :attached) conn true))
   (put (hub :clients) conn true)
   (put (conn :attached) id true)
-  (when-let [q (hub :question)] {:openQuestion (q :id)}))
+  # The open question rides the answer, so a client attaching (or
+  # reattaching) after it opened shows it.
+  (when-let [q (hub :question)] {:openQuestion (q :id) :question (q :event)}))
 
 (defn detach
   ```Detach connection `conn` from session `id`; the open question settles as

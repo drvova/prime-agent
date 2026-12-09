@@ -122,6 +122,8 @@
   (var shown nil)
   (defn paint []
     (def [cols rows] (size))
+    # The wall clock a frame shows (a question's countdown).
+    (put a :now-ms (math/floor (* 1000 (os/clock :realtime))))
     (def next (layout/frame a cols rows))
     (def full (nil? shown))
     (def placements (a :placements))
@@ -224,6 +226,8 @@
              (unless bytes (ev/give inbox [:eof]) (break))
              (ev/give inbox [:keys (keys/decode d bytes)])))
          nil tasks)
+  # A second's tick while a question counts down: its frame changes with the clock.
+  (ev/go (fn [] (forever (ev/sleep 1) (when (get-in a [:question :timeout]) (ev/give inbox [:tick])))) nil tasks)
   # Resizes.
   (when (and tty-lib raw?)
     (def [rd wr] (os/pipe))
@@ -315,7 +319,8 @@
         (app/reattach a sid snap (c :welcome) platform/version lost-at (os/time)))
       [:reconnect-expired] (do (set failure reconnect/expiry-note) (set quit reconnect/expiry-reason))
       [:eof] (set quit "daemon_closed")
-      [:resize] (set shown nil))
+      [:resize] (set shown nil)
+      [:tick] nil)
     (each e (app/take-effects a) (perform e)))
   (defer (do (write leave-modes) (when raw? ((tty-lib "restore") 0)))
     (while (not quit)

@@ -1,7 +1,10 @@
 # The answer panel for a kernel `ask` question (pa-tui `question_prompt.rs`):
 # opened by the stream's `question_open {questionId question choices
-# multi}` and closed by its `question_closed`. The TUI takes questions: its
-# attach is `session.attach {userQuestions: true}`, so an `ask` waits for it.
+# multi default timeout expiresAt}` (or the answer to the attach, for one
+# opened before it) and closed by its `question_closed`. The TUI takes
+# questions: its attach is `session.attach {userQuestions: true}`, so an
+# `ask` waits for it. A question with a timeout counts down to its deadline:
+# `Continues with <default> in Ns`.
 #
 # Rows: numbered choices (`( )`/`(•)` for one, `[ ]`/`[x]` for several) and
 # an `Other…` row for a typed answer; a question without choices is a text
@@ -51,6 +54,17 @@
           (array/push out (width/truncate-line @[["  ┃ " :accent]
                                                  [(let [t (editor/text (self :field))] (if (empty? t) "Type your answer" t))
                                                   (if (editor/empty-text? (self :field)) :dim :text)]] w)))
+        # The countdown runs from the daemon's deadline (the whole timeout
+        # when it names none); the run loop repaints each second.
+        (when-let [t (q :timeout)]
+          (def left (if-let [at (q :expiresAt)]
+                      (max 0 (math/ceil (/ (- at (get app :now-ms 0)) 1000)))
+                      t))
+          (def fallback (let [d (q :default)]
+                          (cond (nil? d) "no answer"
+                                (indexed? d) (string/join (map string d) ", ")
+                                (string d))))
+          (array/push out (width/truncate-line @[[(string "Continues with " (width/clean fallback) " in " left "s") :dim]] w)))
         (array/push out @[[(cond
                              (self :typing) (if (empty? choices) "Enter answer · Esc decline" "Enter answer · Esc back")
                              multi "↑↓ move · Space toggle · Enter answer · Esc decline"

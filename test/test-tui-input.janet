@@ -144,13 +144,16 @@
   (press a "h" "i" "enter")
   (is= @[] (app/take-effects a))
   (app/attach a "s1" {:model "faux" :thinkingLevel "off"})
-  (is= @[[:call "session.usage" {} :usage]
-         [:call "subscribe" {:topic "agent/s1/side_question"} :silent]
-         [:call "subscribe" {:topic "runtime/roster"} :silent]
-         [:call "subscribe" {:topic "runtime/traffic"} :silent]
-         [:call "session.attach" {:userQuestions true} :silent]
+  (is= @[["session.usage" {}]
+         ["subscribe" {:topic "agent/s1/side_question"}]
+         ["subscribe" {:topic "runtime/roster"}]
+         ["subscribe" {:topic "runtime/traffic"}]
+         ["subscribe" {:topic "agent/s1/crashed" :sub "faults/crashed" :since "now"}]
+         ["subscribe" {:topic "agent/s1/recovered" :sub "faults/recovered" :since "now"}]
+         ["subscribe" {:topic "agent/s1/failed" :sub "faults/failed" :since "now"}]
+         ["session.attach" {:userQuestions true}]
          [:prompt "hi"]]
-       (app/take-effects a))
+       (map |(if (= ($ 0) :call) [($ 1) ($ 2)] $) (app/take-effects a)))
   (is (a :running))
   # Enter on a partly typed command takes the suggestion; on a whole one it runs.
   (press a "/" "u" "s" "enter")

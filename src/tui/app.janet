@@ -235,7 +235,12 @@
     (def sub (string "faults/" t))
     (when from (put (app :replaying) sub true))
     (effect app :call "subscribe" {:topic (string "agent/" sid "/" t) :sub sub :since (if from {:after from} "now")} :silent))
-  (effect app :call "session.attach" {:userQuestions true} :silent)
+  # A question opened before this attach (or while the window was away) is
+  # in the answer: the panel shows it.
+  (effect app :call "session.attach" {:userQuestions true}
+          {:on-reply (fn [app ok r]
+                       (when-let [_ ok q (get r :question) _ (nil? (app :question))]
+                         (event app (merge q {:type "question_open"}))))})
   (each text (app :pending) (run-text app text))
   (array/clear (app :pending))
   app)
@@ -249,6 +254,9 @@
   (put app :reconnecting true)
   (put app :running false)
   (put app :bash-running false)
+  # A question still open is shown again by the reattach's answer.
+  (put app :question nil)
+  (screens/close-named app "question")
   (chat/notice (app :chat) reconnect/lost-note :warning)
   app)
 

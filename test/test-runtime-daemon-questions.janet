@@ -35,7 +35,9 @@
     (is= ["Proceed?" ["yes" "no"]] [(q :question) (q :choices)])
     # A client attaching meanwhile is told the question is open.
     (def late (daemon-connect dir))
-    (is= {:openQuestion (q :questionId)} ((late :call) "session.attach" {:id sid}))
+    (def told ((late :call) "session.attach" {:id sid}))
+    (is= [(q :questionId) (q :questionId) "Proceed?"]
+         [(told :openQuestion) (get-in told [:question :questionId]) (get-in told [:question :question])])
     ((late :close))
     (is= true (call "session.answer_question" {:id sid :questionId (q :questionId) :answer "yes"}))
     (def closed (get (last (frames-until c |(= "question_closed" (stream-type $)))) :data))
