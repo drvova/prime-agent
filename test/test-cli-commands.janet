@@ -188,7 +188,10 @@
   (is= "docs: stdio" (mcp-servers/run ["list"] dir))
   (is= "Removed MCP server \"docs\"." (mcp-servers/run ["remove" "docs"] dir))
   (throws (mcp-servers/run ["get" "docs"] dir) "MCP server \"docs\" was not found.")
-  (throws (mcp-servers/run ["list" "x"] dir) "Usage: mcp list"))
+  (throws (mcp-servers/run ["list" "x"] dir) "Usage: mcp list")
+  # A settings file that does not parse is reported, not read as no servers.
+  (spit (string dir "/settings.json") "{\"mcpServers\": {")
+  (throws (mcp-servers/run ["list"] dir) "parsing settings.json"))
 
 (deftest telemetry-switch-precedence-and-the-saved-choice
   (def dir (string tmp "/telemetry"))

@@ -98,7 +98,10 @@
 
 (defn- read-servers [dir]
   (def path (string dir "/settings.json"))
-  (def settings-doc (try (json/decode (slurp path) :string) ([_] {})))
+  (def settings-doc (if (os/stat path)
+                       (try (json/decode (slurp path) :string)
+                         ([err] (errorf "parsing settings.json: %s" err)))
+                       {}))
   (def servers (when (dictionary? settings-doc) (settings-doc "mcpServers")))
   (if (dictionary? servers) servers {}))
 
