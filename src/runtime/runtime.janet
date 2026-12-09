@@ -11,6 +11,7 @@
 
 (import ../log :as log)
 (import ../session :as session)
+(import ../catalog :as catalog)
 (import ../agent :as agent)
 (import ../settings :as settings)
 (import ../checkpoints :as checkpoints)
@@ -263,6 +264,8 @@
               {:session_id sid :duration_ms (math/round (* 1000 (- (os/clock :monotonic) (e :opened-at))))})
     (each [name props] (ended :after) (tm/track (rt :telemetry) name props))
     (session/close (e :session))
+    # Its fold is kept for the next process (the catalog's info sidecar).
+    (catalog/persist (rt :store) id)
     (put (rt :sessions) id nil)
     (subagents/session-changed rt id)
     (bus/publish (rt :bus) "runtime/sessions" {:event "stopped" :id id} :durable true))

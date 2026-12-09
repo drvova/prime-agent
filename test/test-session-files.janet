@@ -152,6 +152,32 @@
   (throws (files/export-jsonl st out1 :session "db") "db is the start of several session ids: db-other, db-session")
   (log/close st))
 
+(deftest a-cold-process-folds-only-what-the-info-sidecar-does-not-hold
+  (def st (log/open (string tmp "/sidecar.wal")))
+  (files/import-transcript st "/x/side.jsonl" fixture)
+  (def key (string "catalog/info/" fixture-id))
+  # A cold fold keeps its state for the next process.
+  (def row (catalog/info st fixture-id))
+  (def kept (log/get-key st key))
+  (is= [catalog/info-sidecar-version (length (session/lines st fixture-id))] [(kept :version) (kept :consumed)])
+  (put st :catalog nil)
+  (is= row (catalog/info st fixture-id))
+  # The next process starts from the kept state and folds only the rows
+  # appended since: a kept count of 40 messages shows through.
+  (def unhex |(let [b @""] (loop [i :range [0 (length $) 2]] (buffer/push-byte b (scan-number (string/slice $ i (+ i 2)) 16))) b))
+  (def acc (unmarshal (unhex (kept :state))))
+  (put acc :message-count 40)
+  (log/put-key st key (merge kept {:state (string/join (map |(string/format "%02x" $) (marshal acc)))}))
+  (put st :catalog nil)
+  (session/append-line st fixture-id
+                       `{"type":"message","id":"00000006","parentId":"00000005","timestamp":"2026-10-01T10:00:06.000Z","message":{"role":"user","content":"more","timestamp":1790848806000}}`)
+  (is= 41 ((catalog/info st fixture-id) :messageCount))
+  # One whose last folded line is not the transcript's is a cold fold.
+  (log/put-key st key (merge (log/get-key st key) {:last-crc 0}))
+  (put st :catalog nil)
+  (is= 5 ((catalog/info st fixture-id) :messageCount))
+  (log/close st))
+
 (deftest a-fork-copies-the-branch-to-its-point
   (def st (log/open (string tmp "/fork.wal")))
   (files/import-transcript st "/x/s.jsonl" fixture)
