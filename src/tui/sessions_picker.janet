@@ -29,9 +29,6 @@
   (def first-message (string/join (filter |(not (empty? $)) (string/split " " (string/replace-all "\n" " " (or (row :firstMessage) "")))) " "))
   (cond (not (empty? name)) name (not (empty? first-message)) first-message (row :id)))
 
-(defn when-label "An ISO time as YYYY-MM-DD HH:MM." [iso]
-  (if (and (string? iso) (>= (length iso) 16)) (string (string/slice iso 0 10) " " (string/slice iso 11 16)) ""))
-
 (defn shown
   ```The rows picker `p` lists: its scope's (:folder keeps those of folder
   (p :cwd)), those matching its query.```
@@ -112,7 +109,13 @@
                                    [(width/clean (title-of r)) (if on :accent-bold :text)]
                                    ;(if (= (r :id) (p :current)) [["  (this session)" :dim]] [])
                                    ;(if (= (p :scope) :all) [["  " nil] [(width/clean (or (r :cwd) "")) :muted]] [])]
-                                  [[(string (or (r :messageCount) 0) " msgs  " (when-label (r :modified))) :dim]]))))
+                                  [[(string (or (r :messageCount) 0) " msgs  "
+                                            # The modified time as YYYY-MM-DD HH:MM.
+                                            (let [iso (r :modified)]
+                                              (if (and (string? iso) (>= (length iso) 16))
+                                                (string (string/slice iso 0 10) " " (string/slice iso 11 16))
+                                                "")))
+                                    :dim]]))))
   (array/push out
               (case (p :mode)
                 :rename [["Rename: " :accent] [(p :input) :text] ["▏" :accent]]

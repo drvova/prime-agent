@@ -24,16 +24,6 @@
   (map |{:label (string (if (= $ current) "(•) " "( ) ") $) :detail (descriptions $) :level $}
        (if (empty? available) ["off"] available)))
 
-(defn- apply-level [app level]
-  (screens/call app "session.set_effort" {:level level}
-                (fn [app ok r]
-                  (if ok
-                    (do (screens/count-use app :feature_effort_completed_count)
-                      (put-in app [:status :effort] (or (get r :level) "off"))
-                      (screens/notice app (string "thinking level: " (or (get r :level) "off"))))
-                    (do (screens/count-use app :feature_effort_failed_count)
-                      (screens/notice app (string "error: " r) :error))))))
-
 (screens/register "effort"
   (fn [app _]
     (def s @{:picked false})
@@ -44,7 +34,16 @@
                       (merge-into s (screens/picker
                                       {:title "Thinking level"
                                        :items (items (r :availableThinkingLevels) (r :thinkingLevel))
-                                       :on-pick (fn [app item] (put s :picked true) (apply-level app (item :level)))}))
+                                       :on-pick (fn [app item]
+                                                  (put s :picked true)
+                                                  (screens/call app "session.set_effort" {:level (item :level)}
+                                                                (fn [app ok r]
+                                                                  (if ok
+                                                                    (do (screens/count-use app :feature_effort_completed_count)
+                                                                      (put-in app [:status :effort] (or (get r :level) "off"))
+                                                                      (screens/notice app (string "thinking level: " (or (get r :level) "off"))))
+                                                                    (do (screens/count-use app :feature_effort_failed_count)
+                                                                      (screens/notice app (string "error: " r) :error))))))}))
                       (put s :error (string r)))))
     (merge-into s
       {:render (fn [self app w h]

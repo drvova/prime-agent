@@ -13,11 +13,6 @@
 (import ./commands :as commands)
 (import ./screens :as screens)
 
-(defn heartbeat?
-  "Whether job `j` is a live heartbeat (the user's or the agent's, active or paused)."
-  [j]
-  (and (index-of (j :source) ["heartbeat" "rlm_heartbeat"]) (index-of (j :status) ["active" "paused"])))
-
 (defn- one-line [s] (string/join (filter |(not (empty? $)) (string/split " " (string/replace-all "\n" " " (or s "")))) " "))
 
 (defn name-of
@@ -36,9 +31,12 @@
   (if (and (string? iso) (>= (length iso) 16)) (string (string/slice iso 0 10) " " (string/slice iso 11 16)) "—"))
 
 (defn sorted
-  "The live heartbeats among jobs `jobs`, the user's first, then oldest first."
+  ```The live heartbeats (the user's or the agent's, active or paused) among
+  jobs `jobs`, the user's first, then oldest first.```
   [jobs]
-  (sort-by |[(if (= ($ :source) "heartbeat") 0 1) (or ($ :createdAt) "")] (filter heartbeat? jobs)))
+  (sort-by |[(if (= ($ :source) "heartbeat") 0 1) (or ($ :createdAt) "")]
+           (filter |(and (index-of ($ :source) ["heartbeat" "rlm_heartbeat"]) (index-of ($ :status) ["active" "paused"]))
+                   jobs)))
 
 (defn make "A view over jobs `jobs`." [jobs] @{:jobs (sorted jobs) :query "" :selected 0 :detail nil :action 0})
 

@@ -50,46 +50,26 @@
   (def [i o] [(get c :input 0) (get c :output 0)])
   (if (and (zero? i) (zero? o)) "free" (string "$" (price-number i) "/$" (price-number o))))
 
-(defn clamp-level
-  ```The level `level` when `levels` holds it, else the nearest lower one it holds (else
-  its lowest); nil for a model without levels.```
-  [levels level]
-  (def order ["off" "minimal" "low" "medium" "high" "xhigh" "max"])
-  (cond
-    (empty? levels) nil
-    (index-of level levels) level
-    (let [i (or (index-of level order) 0)]
-      (or (last (filter |(< (index-of $ order) i) levels)) (first levels)))))
-
-(defn- configured? [p m] (truthy? (index-of (m :provider) (get p :configured []))))
-
-(defn- in-scope [p]
-  (def by-key (tabseq [m :in (p :models)] (key-of m) m))
-  (if (= (p :scope) :scoped)
-    (keep by-key (p :scoped))
-    (p :models)))
-
-(defn- query-rank
-  "How well model `m` matches the query words `words`: nil for no match, 0 the best."
-  [m q words]
-  (def hay (string/ascii-lower (string (m :provider) " " (m :id) " " (m :name))))
-  (when (all |(string/find $ hay) words)
-    (cond (= (string/ascii-lower (m :id)) q) 0
-          (string/has-prefix? q (string/ascii-lower (m :id))) 1
-          2)))
-
 (defn rows
   ```The picker's display rows: [{:header text} | {:model m}], the models in
   the order the list shows them, for state `p` ({:models :configured
   :favorites :recent :scoped :scope :sort :query}).```
   [p]
-  (def models (in-scope p))
+  (def models (if (= (p :scope) :scoped)
+                 (keep (tabseq [m :in (p :models)] (key-of m) m) (p :scoped))
+                 (p :models)))
   (def q (string/ascii-lower (string/trim (p :query))))
   (cond
     (not (empty? q))
     (let [words (filter |(not (empty? $)) (string/split " " q))
-          # Ties keep the list's order.
-          ranked (keep (fn [[i m]] (when-let [r (query-rank m q words)] [r i m])) (pairs models))]
+          # Every word must match the provider, id or name; the rank is 0 for
+          # the id itself, 1 for an id it starts, 2 for the rest; ties keep
+          # the list's order.
+          ranked (keep (fn [[i m]]
+                         (def id (string/ascii-lower (m :id)))
+                         (when (all |(string/find $ (string/ascii-lower (string (m :provider) " " (m :id) " " (m :name)))) words)
+                           [(cond (= id q) 0 (string/has-prefix? q id) 1 2) i m]))
+                       (pairs models))]
       (map |{:model ($ 2)} (sort-by |[($ 0) ($ 1)] ranked)))
     (= (p :scope) :scoped) (map |{:model $} models)
     (= (p :sort) :name) (map |{:model $} (sort-by |(string/ascii-lower ($ :name)) (array/slice models)))
@@ -123,11 +103,20 @@
   [p key]
   (put p :selected (or (find-index |(= (key-of $) key) (listed p)) 0)))
 
-(defn- select-current [p] (select-key p (p :current)))
-
-(defn- effort-of [p m]
-  (or (get-in p [:efforts (key-of m)])
-      (clamp-level (get m :thinkingLevels []) (p :level))))
+(defn- effort-of
+  ```Model `m`'s effort in picker `p`: the one picked for it, else the
+  session's level when `m` has it, else the nearest lower level it has (else
+  its lowest); nil for a model without levels.```
+  [p m]
+  (def levels (get m :thinkingLevels []))
+  (def level (p :level))
+  (def order ["off" "minimal" "low" "medium" "high" "xhigh" "max"])
+  (cond
+    (get-in p [:efforts (key-of m)]) (get-in p [:efforts (key-of m)])
+    (empty? levels) nil
+    (index-of level levels) level
+    (let [i (or (index-of level order) 0)]
+      (or (last (filter |(< (index-of $ order) i) levels)) (first levels)))))
 
 (defn make
   ```A picker over catalog answer `catalog` (session.model_catalog), its search
@@ -143,7 +132,7 @@
            :view :list :action 0
            :stats @{:chip_change_count 0 :sort_change_count 0 :action_menu_count 0 :favorite_toggle_count 0
                     :default_set_count 0 :effort_set_count 0 :details_count 0 :account_set_count 0}})
-  (select-current p)
+  (select-key p (p :current))
   p)
 
 (defn actions-of
@@ -197,12 +186,12 @@
     (unless (empty? (p :scoped))
       (put p :scope (if (= (p :scope) :scoped) :all :scoped))
       (update-in p [:stats :chip_change_count] inc)
-      (select-current p)
+      (select-key p (p :current))
       nil)
     (kb/bound? km "app.model.sort" k)
     (do (put p :sort (sorts (mod (inc (index-of (p :sort) sorts)) (length sorts))))
       (update-in p [:stats :sort_change_count] inc)
-      (select-current p)
+      (select-key p (p :current))
       nil)
     (and (or (empty? (p :query)) (p :navigated))
          (or (kb/bound? km "tui.editor.cursorLeft" k) (kb/bound? km "tui.editor.cursorRight" k))
@@ -223,16 +212,12 @@
     (when-let [m (selected-model p)]
       [:switch m (when (get-in p [:edited (key-of m)]) (effort-of p m))])
     (kb/bound? km "tui.select.cancel" k)
-    (if (empty? (p :query)) :close (do (put p :query "") (put p :navigated false) (select-current p) nil))
+    (if (empty? (p :query)) :close (do (put p :query "") (put p :navigated false) (select-key p (p :current)) nil))
     (= k "backspace")
     (do (put p :query (string/slice (p :query) 0 (max 0 (dec (length (p :query)))))) (put p :navigated false)
       (put p :selected 0) nil)
     (and (string? k) (= 1 (length (width/graphemes k))))
     (do (put p :query (string (p :query) k)) (put p :navigated false) (put p :selected 0) nil)))
-
-(defn- effort-cell [levels level]
-  (def i (index-of level levels))
-  [[(string (string/repeat "■" i) (string/repeat "□" (- (length levels) 1 i))) :accent] [(string " " level) :dim]])
 
 (defn render
   "Picker `p`'s lines at `w` x `h` (keymap hints from `app`)."
@@ -271,10 +256,16 @@
                                             (if (= key (p :current)) :success :warning)]
                                            [name (if on :accent-bold :text)]
                                            [(string/repeat " " (- name-w (width/str-width name))) nil]
-                                           ;(if level [["  " nil] ;(effort-cell (m :thinkingLevels) level)] [])]
+                                           ;(if level
+                                              (let [levels (m :thinkingLevels)
+                                                    i (index-of level levels)]
+                                                [["  " nil]
+                                                 [(string (string/repeat "■" i) (string/repeat "□" (- (length levels) 1 i))) :accent]
+                                                 [(string " " level) :dim]])
+                                              [])]
                                           [[(context-label (m :contextWindow)) :dim] ["  " nil]
                                            [(price-label m) :dim]
-                                           ;(if (configured? p m) [] [["  no key" :warning]])])))
+                                           ;(if (index-of (m :provider) (get p :configured [])) [] [["  no key" :warning]])])))
             (array/push out [[(string "  " (r :header)) :muted]]))))
       (array/push out (screens/footer app w [["move" "tui.select.up"] ["effort" "tui.editor.cursorLeft"]
                                              ["switch" "tui.select.confirm"] ["actions" "app.model.actions"]

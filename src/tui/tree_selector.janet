@@ -44,16 +44,6 @@
   {"app.tree.filter.default" "default" "app.tree.filter.noTools" "no-tools" "app.tree.filter.userOnly" "user-only"
    "app.tree.filter.labeledOnly" "labeled-only" "app.tree.filter.all" "all"})
 
-(defn shows?
-  "Whether filter `mode` shows node `n`."
-  [mode n]
-  (case mode
-    "all" true
-    "user-only" (= (n :kind) "user")
-    "labeled-only" (truthy? (n :label))
-    "no-tools" (not (index-of (n :kind) ["model" "thinking" "title" "label" "call" "tool"]))
-    (not (index-of (n :kind) ["model" "thinking" "title" "label" "call"]))))
-
 (defn flatten
   ```The tree's display rows [{:node :prefix :active}] for nodes `nodes` (file
   order) with leaf `leaf`, filter `mode` and search `query`. Walks the tree
@@ -67,7 +57,12 @@
     (set at (by-id (at :parentId))))
   (def q (string/ascii-lower query))
   (def shown (tabseq [n :in nodes
-                      :when (and (shows? mode n)
+                      :when (and (case mode
+                                   "all" true
+                                   "user-only" (= (n :kind) "user")
+                                   "labeled-only" (truthy? (n :label))
+                                   "no-tools" (not (index-of (n :kind) ["model" "thinking" "title" "label" "call" "tool"]))
+                                   (not (index-of (n :kind) ["model" "thinking" "title" "label" "call"])))
                                  (or (empty? q) (string/find q (string/ascii-lower (string (n :text) " " (or (n :label) ""))))))]
                (n :id) true))
   (defn shown-parent [n]
