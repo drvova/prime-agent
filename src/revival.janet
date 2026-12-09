@@ -22,15 +22,11 @@
 
 (import ./transcript :as transcript)
 
-(def update-restart-continuation-prompt
-  "The prompt a turn cut off by a deliberate daemon stop continues with in the next daemon."
-  "Prime Agent restarted after an update. Continue the interrupted task from the saved transcript and restored tool/kernel state. Inspect current state before retrying commands when needed.")
-
-(def turn-interrupted-custom-type "The custom type of the notice a continued turn opens with." "turn_interrupted")
-
 (def turn-interrupted-notice
-  "The notice a continued turn opens with."
-  "[turn-interrupted]\n\nThe daemon hosting this session restarted while your previous turn was running. Everything above was saved; a reply that was in flight was lost, and a tool call that was running was answered after the restart: one that only read files was run again, any other was not and its result says what is known of it (check what it changed before you repeat it). Continue the interrupted turn from where it stopped.")
+  ```The notice a continued turn opens with. The Rust text says a call that
+  only read files was run again; no call is run again here (each is
+  answered as of unknown outcome), so the notice says so.```
+  "[turn-interrupted]\n\nThe daemon hosting this session restarted while your previous turn was running. Everything above was saved; a reply that was in flight was lost, and a tool call that was running was answered after the restart: it was not run again, and its result says what is known of it (check what it changed before you repeat it). Continue the interrupted turn from where it stopped.")
 
 (defn transcript-evidence
   ```How far the turn picked up at `picked-up-ms` got in the transcript
