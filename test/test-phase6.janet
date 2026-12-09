@@ -33,6 +33,15 @@
   (is= "faux" (settings/assert-model-allowed s "faux"))
   (throws (settings/assert-model-allowed s "gpt-4.1") "not in allowedModels"))
 
+(deftest the-global-file-chooses-the-shell-bash-runs-on
+  (def dir (fresh-dir "shell-choice"))
+  (defn choice [text] (spit (string dir "/settings.json") text) (settings/shell-choice dir))
+  (is= [{:kind :builtin} {:kind :system :path "/bin/sh"} {:kind :system :path "/bin/bash"}
+        {:kind :builtin} {:kind :system :path "/bin/zsh"}]
+       [(choice "{}") (choice `{"shell": "system"}`) (choice `{"shellPath": "/bin/bash"}`)
+        (choice `{"shell": "builtin", "shellPath": "/bin/bash"}`) (choice `{"shell": "system", "shellPath": "/bin/zsh"}`)])
+  (throws (choice `{"shell": "fish"}`) "shell must be"))
+
 (deftest malformed-settings-name-the-file-and-field
   (def dir (fresh-dir "bad"))
   (spit (string dir "/settings.json") `{"maxSteps": "many"}`)

@@ -36,13 +36,15 @@
   (string buf))
 
 (defn read-line-raw
-  ```The next line of `in` as [text terminated?] (its newline left out), nil
-  at end of file. What follows the line stays in the input's buffer, read
-  from an offset, so a chunk of many lines is not copied per line.```
-  [in]
+  ```The next line of `in` as [text terminated?] (its newline, or the
+  one-byte `delim`, left out), nil at end of file. What follows the line
+  stays in the input's buffer, read from an offset, so a chunk of many
+  lines is not copied per line.```
+  [in &opt delim]
+  (def delim (or delim "\n"))
   (def buf (in :pending))
   (var pos (in :pos))
-  (var nl (string/find "\n" buf pos))
+  (var nl (string/find delim buf pos))
   (var eof false)
   (while (and (nil? nl) (not eof))
     (if-let [c ((in :read))]
@@ -53,7 +55,7 @@
           (buffer/clear buf) (buffer/push buf rest) (set pos 0))
         (def from (length buf))
         (buffer/push buf c)
-        (set nl (string/find "\n" buf from)))
+        (set nl (string/find delim buf from)))
       (set eof true)))
   (cond
     nl (let [line (string/slice buf pos nl)] (put in :pos (inc nl)) [line true])

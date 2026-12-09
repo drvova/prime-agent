@@ -13,16 +13,29 @@
 # A word is a tuple of parts, each [kind value quoted?]:
 #   [:text s false]  unquoted literal text (split, braces and globs apply)
 #   [:lit s true]    quoted literal text
-#   [:param name op arg quoted?]   arg is the source of a word, or nil
+#   [:param name op arg quoted? sub indirect?]   arg is the source of a word,
+#       or nil; sub the source of an array subscript, or nil; indirect? for ${!x}
 #   [:cmdsub source quoted?]   [:arith source quoted?]   [:tilde user false]
+#   [:procsub source direction false]   direction "<" or ">"
 
 (def max-source-bytes "The largest script the shell runs." (* 1024 1024))
 (def max-nesting "Brackets and compound commands nested deeper than this are refused." 3000)
 
 (def- reserved ["if" "then" "elif" "else" "fi" "while" "until" "for" "in" "do" "done" "case" "esac"
-                "{" "}" "!" "function"])
+                "{" "}" "!" "function" "[["])
 
-(defn- fail [p msg] (errorf "bash: syntax error: %s (line %d)" msg (inc (length (string/find-all "\n" (string/slice (p :src) 0 (min (p :pos) (length (p :src)))))))))
+(defn- line-of
+  "The line the parser is on, counted from the last position it was asked about."
+  [p]
+  (def [from line] (p :line-at))
+  (def to (min (p :pos) (length (p :src))))
+  (def n (if (>= to from)
+           (+ line (length (string/find-all "\n" (string/slice (p :src) from to))))
+           (inc (length (string/find-all "\n" (string/slice (p :src) 0 to))))))
+  (put p :line-at [to n])
+  n)
+
+(defn- fail [p msg] (errorf "bash: syntax error: %s (line %d)" msg (line-of p)))
 
 (defn- ch [p &opt off] (get (p :src) (+ (p :pos) (or off 0))))
 (defn- at? [p s] (= s (string/slice (p :src) (p :pos) (min (length (p :src)) (+ (p :pos) (length s))))))
@@ -66,6 +79,38 @@
 
 (var- parse-word-text nil)
 
+(def- param-name
+  "A parameter's name, its subscript's source (or nil) and where it ends."
+  (peg/compile ~(* (<- (+ (* (range "az" "AZ" "__") (any (range "az" "AZ" "09" "__"))) (some (range "09")) (set "?#@*$!-")))
+                   (+ (* "[" (<- (any (if-not "]" 1))) "]") (constant nil))
+                   ($))))
+
+(defn- ansi-c
+  "The text of a $'...' string's body: C escapes decoded."
+  [body]
+  (def out @"")
+  (var i 0)
+  (while (< i (length body))
+    (def c (body i))
+    (if (and (= c 92) (< (inc i) (length body)))
+      (let [e (body (inc i))]
+        (+= i 2)
+        (case e
+          110 (buffer/push out "\n") 116 (buffer/push out "\t") 114 (buffer/push out "\r")
+          97 (buffer/push out "\a") 98 (buffer/push out "\b") 101 (buffer/push out "\e") 69 (buffer/push out "\e")
+          102 (buffer/push out "\f") 118 (buffer/push out "\v") 92 (buffer/push out "\\")
+          39 (buffer/push out "'") 34 (buffer/push out "\"") 63 (buffer/push out "?")
+          120 (let [m (peg/match ~(<- (between 1 2 (range "09" "af" "AF"))) body i)]
+                (if m (do (buffer/push-byte out (scan-number (m 0) 16)) (+= i (length (m 0)))) (buffer/push out "\\x")))
+          99 (when (< i (length body)) (buffer/push-byte out (band (body i) 31)) (++ i))
+          (if (<= 48 e 55)
+            (let [m ((peg/match ~(<- (between 0 2 (range "07"))) body i) 0)]
+              (buffer/push-byte out (band 255 (scan-number (string (string/from-bytes e) m) 8)))
+              (+= i (length m)))
+            (buffer/push out "\\" (string/from-bytes e)))))
+      (do (buffer/push-byte out c) (++ i))))
+  (string out))
+
 (defn- parse-dollar
   "Parse after a `$`: a part, or [:lit \"$\"] when nothing follows that it starts."
   [p quoted]
@@ -92,14 +137,19 @@
       (def inner (string/slice (p :src) start (dec end)))
       (cond
         (and (string/has-prefix? "#" inner) (> (length inner) 1))
-        [:param (string/slice inner 1) :length nil quoted]
-        (let [m (peg/match ~(* (<- (+ (* (range "az" "AZ" "__") (any (range "az" "AZ" "09" "__"))) (some (range "09")) (set "?#@*$!-")))
-                               (<- (+ ":-" ":=" ":+" ":?" "##" "%%" "//" "-" "=" "+" "?" "#" "%" "/" ":" ""))
-                               (<- (any 1)))
-                           inner)]
-          (unless m (fail p (string "bad substitution: ${" inner "}")))
-          (def [name op arg] m)
-          [:param name (if (= op "") nil op) (if (= op "") nil arg) quoted])))
+        (let [m (or (peg/match param-name (string/slice inner 1)) (fail p (string "bad substitution: ${" inner "}")))]
+          (unless (= (m 2) (- (length inner) 1)) (fail p (string "bad substitution: ${" inner "}")))
+          [:param (m 0) :length nil quoted (m 1) false])
+        (let [indirect (and (string/has-prefix? "!" inner) (> (length inner) 1))
+              body (if indirect (string/slice inner 1) inner)
+              m (or (peg/match param-name body) (fail p (string "bad substitution: ${" inner "}")))
+              [name sub at] m
+              rest (string/slice body at)
+              opm (peg/match ~(* (<- (+ ":-" ":=" ":+" ":?" "##" "%%" "//" "/#" "/%" "^^" ",," "-" "=" "+" "?" "#" "%" "/" ":" "^" "," "")) (<- (any 1))) rest)
+              [op arg] opm]
+          (when (and (= op "") (not= arg "")) (fail p (string "bad substitution: ${" inner "}")))
+          (def [op arg] (case op "/#" ["/" (string "#" arg)] "/%" ["/" (string "%" arg)] [op arg]))
+          [:param name (if (= op "") nil op) (if (= op "") nil arg) quoted sub indirect])))
     (name-start? c)
     (let [start (p :pos)]
       (while (name-char? (ch p)) (++ (p :pos)))
@@ -136,20 +186,39 @@
       (do (buffer/push-byte buf c) (++ (p :pos)))))
   (flush))
 
+(defn- procsub-at? [p] (and (index-of (ch p) [60 62]) (= (ch p 1) 40)))
+
+(defn- parse-procsub [p]
+  (def dir (string/from-bytes (ch p)))
+  (def start (+= (p :pos) 2))
+  (def end (matching p "(" ")"))
+  (set (p :pos) end)
+  [:procsub (string/slice (p :src) start (dec end)) dir false])
+
 (defn- read-word
   "The word at the position (a tuple of parts), or nil at an operator or the end."
   [p]
   (skip-blanks p)
-  (when (meta? (ch p)) (break nil))
+  (when (and (meta? (ch p)) (not (procsub-at? p))) (break nil))
   (def parts @[])
   (def buf @"")
   (defn flush [] (unless (empty? buf) (array/push parts [:text (string buf) false]) (buffer/clear buf)))
   (when (and (= (ch p) 126) (let [n (ch p 1)] (or (meta? n) (= n 47))))
     (++ (p :pos))
     (array/push parts [:tilde "" false]))
-  (while (not (meta? (ch p)))
+  (while (or (not (meta? (ch p))) (procsub-at? p))
     (def c (ch p))
     (cond
+      (procsub-at? p) (do (flush) (array/push parts (parse-procsub p)))
+      (and (= c 36) (= (ch p 1) 39))
+      (let [end (do (var j (+ (p :pos) 2))
+                  (while (and (get (p :src) j) (not= (get (p :src) j) 39))
+                    (when (= (get (p :src) j) 92) (++ j))
+                    (++ j))
+                  (if (get (p :src) j) j (fail p "unterminated $'")))]
+        (flush)
+        (array/push parts [:lit (ansi-c (string/slice (p :src) (+ (p :pos) 2) end)) true])
+        (set (p :pos) (inc end)))
       (= c 39) (let [end (or (string/find "'" (p :src) (inc (p :pos))) (fail p "unterminated '"))]
                  (flush)
                  (array/push parts [:lit (string/slice (p :src) (inc (p :pos)) end) true])
@@ -190,6 +259,32 @@
 (defn- unquoted-literal [word]
   (when (all |(= ($ 0) :text) word) (string/join (map |($ 1) word))))
 
+(defn- assignment
+  ```The assignment word `w` makes, or nil: {:name :sub (a word, or nil)
+  :append (for +=) :value (a word)}. A subscript may hold expansions
+  (`a[$i]=x`).```
+  [w]
+  (def lead (get w 0))
+  (when (and lead (= (lead 0) :text))
+    (if-let [m (peg/match ~(* (<- (* (range "az" "AZ" "__") (any (range "az" "AZ" "09" "__"))))
+                              (+ (* "[" (<- (any (if-not "]" 1))) "]") (constant nil))
+                              (<- (? "+")) "=" ($)) (lead 1))]
+      (let [[name sub plus at] m]
+        {:name name :sub (when sub (parse-word-text sub)) :append (= plus "+")
+         :value (tuple ;(if (< at (length (lead 1))) [[:text (string/slice (lead 1) at) false]] []) ;(slice w 1))})
+      # name[ ...expansions... ]=value
+      (when-let [m (peg/match ~(* (<- (* (range "az" "AZ" "__") (any (range "az" "AZ" "09" "__")))) "[" (<- (any (if-not "]" 1))) -1) (lead 1))]
+        (def [name sub0] m)
+        (def k (find-index |(and (= ($ 0) :text) (peg/match ~(* (any (if-not "]" 1)) "]" (? "+") "=") ($ 1))) w))
+        (when k
+          (def t ((w k) 1))
+          (def close (string/find "]" t))
+          (def plus (= (get t (inc close)) 43))
+          (def after (+ close (if plus 3 2)))
+          {:name name :append plus
+           :sub (tuple ;(if (= sub0 "") [] [[:text sub0 false]]) ;(slice w 1 k) ;(if (pos? close) [[:text (string/slice t 0 close) false]] []))
+           :value (tuple ;(if (< after (length t)) [[:text (string/slice t after) false]] []) ;(slice w (inc k)))})))))
+
 (def- operators ["&&" "||" ";;" ";" "&" "|" "(" ")" "\n"])
 (def- redir-ops ["<<<" "<<-" "&>>" "<<" ">>" ">&" "<&" "&>" ">|" "<>" ">" "<"])
 
@@ -207,7 +302,8 @@
   (set (p :pos) i)
   (def op (find |(at? p $) redir-ops))
   (set (p :pos) saved)
-  (when op [fd op (+ i (length op))]))
+  (when (and op (not (and (index-of op ["<" ">"]) (nil? fd) (= (get (p :src) (+ i 1)) 40))))
+    [fd op (+ i (length op))]))
 
 (defn- peek-reserved [p]
   (skip-blanks p)
@@ -290,6 +386,85 @@
   (-- (p :depth))
   r)
 
+(defn- arith-text
+  "The text of `((...))` from just past its `((`, the position moved past `))`."
+  [p]
+  (def src (p :src))
+  (var depth 0)
+  (var i (p :pos))
+  (var end nil)
+  (while (nil? end)
+    (def c (get src i))
+    (cond
+      (nil? c) (fail p "unexpected end of file looking for `))`")
+      (= c 40) (++ depth)
+      (and (= c 41) (= depth 0) (= (get src (inc i)) 41)) (set end i)
+      (= c 41) (-- depth))
+    (++ i))
+  (def text (string/slice src (p :pos) end))
+  (set (p :pos) (+ end 2))
+  text)
+
+(def- cond-unary ["-a" "-b" "-c" "-d" "-e" "-f" "-g" "-h" "-k" "-p" "-r" "-s" "-t" "-u" "-w" "-x" "-G" "-L"
+                  "-N" "-O" "-S" "-z" "-n" "-o" "-v" "-R"])
+(def- cond-binary ["==" "=" "!=" "=~" "<" ">" "-eq" "-ne" "-lt" "-le" "-gt" "-ge" "-nt" "-ot" "-ef"])
+
+(defn- parse-cond
+  ```The expression of `[[ ... ]]`, its `[[` consumed: a tree of [:and l r],
+  [:or l r], [:not e], [:unary op word], [:binary op word word] and
+  [:word word]. The right side of `=~` is read as written, parentheses
+  and all; its quoted parts match literally.```
+  [p]
+  (def toks @[])
+  (var going true)
+  (while going
+    (skip-blanks p)
+    (while (= (ch p) 10) (++ (p :pos)) (skip-blanks p))
+    (cond
+      (and (at? p "]]") (meta? (ch p 2))) (do (+= (p :pos) 2) (set going false))
+      (nil? (ch p)) (fail p "unexpected end of file looking for `]]`")
+      (find |(at? p $) ["&&" "||"]) (let [o (find |(at? p $) ["&&" "||"])] (array/push toks [:op o]) (+= (p :pos) 2))
+      (index-of (ch p) [40 41]) (do (array/push toks [:op (string/from-bytes (ch p))]) (++ (p :pos)))
+      (and (index-of (ch p) [60 62]) (not (procsub-at? p)))
+      (do (array/push toks [:word [[:text (string/from-bytes (ch p)) false]]]) (++ (p :pos)))
+      (let [prev (last toks)]
+        (if (and prev (= (prev 0) :word) (= (literal (prev 1)) "=~"))
+          (let [start (p :pos)]
+            (var depth 0)
+            (while (let [c (ch p)] (and c (or (pos? depth) (not (index-of c [32 9 10])))
+                                        (not (and (= depth 0) (at? p "]]") (meta? (ch p 2))))))
+              (case (ch p)
+                40 (++ depth) 41 (-- depth)
+                92 (++ (p :pos))
+                39 (set (p :pos) (or (string/find "'" (p :src) (inc (p :pos))) (fail p "unterminated '")))
+                34 (do (++ (p :pos)) (while (and (ch p) (not= (ch p) 34)) (when (= (ch p) 92) (++ (p :pos))) (++ (p :pos)))))
+              (++ (p :pos)))
+            (array/push toks [:regex (parse-word-text (string/slice (p :src) start (p :pos)))]))
+          (array/push toks [:word (or (read-word p) (fail p "unexpected token in conditional expression"))])))))
+  (var pos 0)
+  (defn peek [&opt k] (get toks (+ pos (or k 0))))
+  (defn op? [o &opt k] (let [t (peek k)] (and t (= (t 0) :op) (= (t 1) o))))
+  (defn word-lit [k] (let [t (peek k)] (when (and t (= (t 0) :word)) (literal (t 1)))))
+  (var parse-or nil)
+  (defn primary []
+    (cond
+      (= (word-lit 0) "!") (do (++ pos) [:not (primary)])
+      (op? "(") (do (++ pos) (def e (parse-or)) (unless (op? ")") (fail p "expected `)` in a conditional")) (++ pos) e)
+      (and (index-of (word-lit 1) cond-binary) (peek 2))
+      (let [l ((peek) 1) o (word-lit 1) r ((peek 2) 1)] (+= pos 3) [:binary o l r])
+      (and (index-of (word-lit 0) cond-unary) (peek 1) (not (index-of (word-lit 2) cond-binary)) (= ((peek 1) 0) :word))
+      (let [o (word-lit 0) w ((peek 1) 1)] (+= pos 2) [:unary o w])
+      (and (peek) (= ((peek) 0) :word)) (let [w ((peek) 1)] (++ pos) [:word w])
+      (fail p "unexpected token in conditional expression")))
+  (defn parse-and []
+    (var e (primary))
+    (while (op? "&&") (++ pos) (set e [:and e (primary)]))
+    e)
+  (set parse-or (fn [] (var e (parse-and)) (while (op? "||") (++ pos) (set e [:or e (parse-and)])) e))
+  (def tree (parse-or))
+  (when (peek) (fail p "unexpected token in conditional expression"))
+  tree)
+
 (defn- parse-compound [p word]
   (case word
     "{" (do (read-word p)
@@ -325,7 +500,22 @@
               (def body (parse-list p ["done"]))
               (take-reserved p "done")
               {:type :until :cond c :body body})
+    "[[" (do (read-word p) {:type :cond :expr (parse-cond p)})
     "for" (do (read-word p)
+            (skip-blanks p)
+            (if (at? p "((")
+              (do
+                (+= (p :pos) 2)
+                (def parts (map string/trim (string/split ";" (arith-text p))))
+                (unless (= 3 (length parts)) (fail p "expected `((init; condition; step))`"))
+                (skip-blanks p)
+                (when (= (peek-op p) ";") (++ (p :pos)))
+                (skip-newlines p)
+                (take-reserved p "do")
+                (def body (parse-list p ["done"]))
+                (take-reserved p "done")
+                {:type :arith-for :init (parts 0) :cond (parts 1) :step (parts 2) :body body})
+              (do
             (def name (or (unquoted-literal (or (read-word p) [])) (fail p "expected a name after `for`")))
             (var words nil)
             (when (= (peek-op p) ";") (++ (p :pos)))
@@ -340,7 +530,7 @@
             (take-reserved p "do")
             (def body (parse-list p ["done"]))
             (take-reserved p "done")
-            {:type :for :name name :words words :body body})
+            {:type :for :name name :words words :body body})))
     "case" (do (read-word p)
              (def subject (or (read-word p) (fail p "expected a word after `case`")))
              (skip-newlines p)
@@ -373,6 +563,10 @@
         (fn []
           (def word (peek-reserved p))
           (cond
+            (and (= (peek-op p) "(") (at? p "(("))
+            (do (+= (p :pos) 2)
+              (def text (arith-text p))
+              {:type :arith :src text :redirs (parse-redirects p)})
             (= (peek-op p) "(")
             (do (++ (p :pos))
               (def body (parse-list p [] false true))
@@ -383,6 +577,7 @@
             (let [c (parse-compound p word)]
               (if (= (c :type) :function) c (merge c {:redirs (parse-redirects p)})))
             (do
+              (def line (line-of p))
               (def assigns @[])
               (def words @[])
               (def redirs @[])
@@ -392,12 +587,19 @@
                 (if-let [r (peek-redir p)]
                   (array/push redirs (parse-redirect p r))
                   (if-let [w (read-word p)]
-                    (let [lead (get-in w [0 1])
-                          eq (when (and (empty? words) (= (get-in w [0 0]) :text)) (string/find "=" lead))]
+                    (if-let [a (and (empty? words) (assignment w))]
+                      (if (and (= (get a :value) []) (= (ch p) 40))
+                        # name=( words ... )
+                        (do (++ (p :pos))
+                          (def items @[])
+                          (skip-newlines p)
+                          (while (not= (peek-op p) ")")
+                            (array/push items (or (read-word p) (fail p "expected `)` to end an array")))
+                            (skip-newlines p))
+                          (++ (p :pos))
+                          (array/push assigns (merge a {:array items})))
+                        (array/push assigns a))
                       (cond
-                        (and eq (pos? eq) (peg/match ~(* (range "az" "AZ" "__") (any (range "az" "AZ" "09" "__")) -1) (string/slice lead 0 eq)))
-                        (array/push assigns [(string/slice lead 0 eq)
-                                             (tuple [:text (string/slice lead (inc eq)) false] ;(slice w 1))])
                         # name() { ... } defines a function.
                         (and (empty? words) (empty? assigns) (at? p "()") (unquoted-literal w))
                         (do (+= (p :pos) 2) (skip-newlines p)
@@ -407,7 +609,7 @@
                     (set going false))))
               (when (and (not func) (empty? words) (empty? assigns) (empty? redirs))
                 (fail p (string "unexpected " (if-let [op (peek-op p)] (string "`" (string/replace "\n" "newline" op) "`") "end of file"))))
-              (or func {:type :simple :assigns assigns :words words :redirs redirs})))))))
+              (or func {:type :simple :assigns assigns :words words :redirs redirs :line line})))))))
 
 (defn- parse-pipeline [p]
   (var bang false)
@@ -420,6 +622,8 @@
   {:type :pipeline :bang bang :cmds cmds})
 
 (defn- parse-and-or [p]
+  (skip-blanks p)
+  (def line (line-of p))
   (def first-pipe (parse-pipeline p))
   (def rest @[])
   (while (index-of (peek-op p) ["&&" "||"])
@@ -427,7 +631,7 @@
     (+= (p :pos) 2)
     (skip-newlines p)
     (array/push rest [op (parse-pipeline p)]))
-  {:type :and-or :first first-pipe :rest rest})
+  {:type :and-or :first first-pipe :rest rest :line line})
 
 (set parse-list
      (fn [p ends &opt in-case in-subshell]
@@ -460,7 +664,7 @@
   [src]
   (when (> (length src) max-source-bytes)
     (errorf "bash: the script is %d bytes, over the %d the shell runs" (length src) max-source-bytes))
-  (def p @{:src src :pos 0 :heredocs @[] :depth 0})
+  (def p @{:src src :pos 0 :heredocs @[] :depth 0 :line-at [0 1]})
   (def items (parse-list p []))
   (when (< (p :pos) (length src)) (fail p (string "unexpected `" (string/from-bytes (ch p)) "`")))
   items)

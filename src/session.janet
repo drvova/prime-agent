@@ -201,6 +201,7 @@
                    :compact-keep-tokens (conf :compactionKeepTokens) :cell-timeout (conf :cellTimeout)
                    :max-steps (conf :maxSteps) :step-budget (conf :kernelCellStepBudget)
                    :orphan-journal journal :persistent-home (string (opts :dir) "/persistent-shells")
+                   :shell (settings/shell-choice (opts :dir))
                    :cost-limits (settings/cost-limits (opts :dir))
                    :read-cost-limits |(settings/cost-limits (opts :dir)) :spend-dir (opts :dir)}
                   opts {:scope scope :model (or (rec :model) (opts :model) (conf :defaultModel))

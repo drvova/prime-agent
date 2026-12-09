@@ -43,11 +43,12 @@
 (defn run
   ```Run `command` (a shell string) for `scope`. Options: :timeout (seconds),
   :stdin (string), :env (extra variables), :journal (the session's orphan
-  journal, where the program is recorded while it runs). Returns
+  journal, where the program is recorded while it runs), :program (the
+  shell program, /bin/sh by default). Returns
   {:exit code :stdout s :stderr s :timed-out bool :truncated bytes}.```
-  [scope command &named timeout stdin env journal]
+  [scope command &named timeout stdin env journal program]
   (def timeout (or timeout default-timeout))
-  (def script (string "cd -- " (sh-quote (scope :cwd)) " && exec /bin/sh -c " (sh-quote command)))
+  (def script (string "cd -- " (sh-quote (scope :cwd)) " && exec " (sh-quote (or program "/bin/sh")) " -c " (sh-quote command)))
   (def full-env (merge (scope :env) (or env {})
                        {:in (if stdin :pipe nil) :out :pipe :err :pipe}))
   (def setsid (if (os/stat "/usr/bin/setsid") ["/usr/bin/setsid"] []))

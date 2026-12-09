@@ -6,8 +6,8 @@
 # pa-shell's bounds (engine::LIMITS) hold: a word's brace expansions make at
 # most `max-brace-words` words, one expanded word or assignment is at most
 # `max-word-bytes`, and a command substitution's output at most
-# `max-cmdsub-bytes`; each is its command's failure, raised before the text
-# is built.
+# `max-cmdsub-bytes`; each is raised before the text is built and fails
+# the script's line it is on (the interpreter goes on with the next line).
 #
 # The interpreter's state `sh` gives what expansion reads: :vars (name ->
 # string, or an array for an indexed array), :args (the positional
@@ -15,6 +15,7 @@
 # which runs a command substitution.
 
 (import ./parse :as parse)
+(import ./vars :as vars)
 
 (def max-brace-words "Words one word's brace expansions may make." 1000000)
 (def max-word-bytes "Bytes of one expanded word or assignment." (* 32 1024 1024))
@@ -25,9 +26,12 @@
   [msg]
   (error @{:shell/error (string "bash: " msg)}))
 
-(defn- check-size [n what]
-  (when (> n max-word-bytes)
-    (shell-error (string what " would be " n " bytes, over the " max-word-bytes " a word may hold"))))
+(defn- limit-error
+  ```Raise an expansion past one of the bounds: it fails the script's line
+  it is on, and the script goes on with the next line.```
+  [msg]
+  (error @{:shell/error (string "bash: " msg) :shell/limit true}))
+
 
 # ------------------------------------------------------------------
 # Patterns
@@ -136,8 +140,11 @@
         (unless (last (last toks)) (shell-error (string text ": value too great for base")))
         (+= i (length text)))
       (or (<= 97 c 122) (<= 65 c 90) (= c 95))
-      (let [text ((peg/match ~(<- (* (range "az" "AZ" "__") (any (range "az" "AZ" "09" "__")))) src i) 0)]
-        (array/push toks [:var text]) (+= i (length text)))
+      (let [text ((peg/match ~(<- (* (range "az" "AZ" "__") (any (range "az" "AZ" "09" "__")))) src i) 0)
+            close (when (= (get src (+ i (length text))) 91) (string/find "]" src (+ i (length text))))]
+        (if close
+          (do (array/push toks [:var [text (string/slice src (+ i (length text) 1) close)]]) (set i (inc close)))
+          (do (array/push toks [:var text]) (+= i (length text)))))
       (= c 36) (++ i)
       (if-let [op (find |(= $ (string/slice src i (min (length src) (+ i (length $))))) ops)]
         (do (array/push toks [:op op]) (+= i (length op)))
@@ -154,14 +161,22 @@
   (var pos 0)
   (defn peek [] (get toks pos))
   (defn op? [o] (and (peek) (= ((peek) 0) :op) (= ((peek) 1) o)))
-  (defn var-value [name]
-    (def v (get-in sh [:vars name]))
-    (def s (if (indexed? v) (get v 0 "") (or v "")))
+  # A variable reference is a name, or [name subscript] for an element.
+  (defn key-of [[name sub]]
+    (if (= :assoc (get-in sh [:vars name :kind])) sub (arith sh sub)))
+  (defn var-value [ref]
+    (def s (or (if (tuple? ref) (vars/element (sh :vars) (ref 0) (key-of ref)) (vars/scalar (get-in sh [:vars ref]))) ""))
     (cond
       (= s "") 0
       (scan-number s) (int (scan-number s))
       (arith sh s)))
-  (defn assign [name v] (put (sh :vars) name (string v)) v)
+  (defn assign [ref v]
+    (if (tuple? ref)
+      (vars/put-element (sh :vars) (ref 0) (key-of ref) (string v))
+      (if (vars/array? (get-in sh [:vars ref]))
+        (vars/put-element (sh :vars) ref 0 (string v))
+        (put (sh :vars) ref (string v))))
+    v)
   (var expr nil)
   (def binary
     [["||"] ["&&"] ["|"] ["^"] ["&"] ["==" "!="] ["<" ">" "<=" ">="] ["<<" ">>"] ["+" "-"] ["*" "/" "%"]])
@@ -195,7 +210,7 @@
             (def rhs (expr))
             (assign name (if (= o "=") rhs (apply-op (string/slice o 0 -2) (var-value name) rhs))))
           (var-value name)))
-      (shell-error (string src ": syntax error: operand expected (error token is \"" (t 1) "\")"))))
+      (shell-error (string src ": syntax error: operand expected (error token is \"" (string (t 1)) "\")"))))
   (set unary
        (fn []
          (cond
@@ -266,7 +281,7 @@
           (def step (if (= step 0) 1 step))
           (def count (inc (math/floor (/ (math/abs (- to from)) step))))
           (when (> count max-brace-words)
-            (shell-error (string "brace expansion {" inner "} would make " count " words, over the " max-brace-words)))
+            (limit-error (string "brace expansion: " count " words is more than this shell expands (at most " max-brace-words " words and " max-word-bytes " bytes)")))
           (def width (if (and num (or (string/has-prefix? "0" a) (string/has-prefix? "-0" a)) (> (length a) 1)) (max (length a) (length b)) 0))
           (def out @[])
           (var x from)
@@ -305,33 +320,34 @@
       (each w result
         (array/concat out (braces w))
         (when (> (length out) max-brace-words)
-          (shell-error (string "brace expansion would make over " max-brace-words " words"))))
+          (limit-error (string "brace expansion: " (length out) " words is more than this shell expands (at most " max-brace-words " words and " max-word-bytes " bytes)"))))
       out)
     @[word]))
 
 # ------------------------------------------------------------------
 # Parameters
 
-(defn positional [sh] (sh :args))
-
-(defn- special [sh name]
+(defn- special
+  "The value of a parameter that is not an array element: nil when unset."
+  [sh name]
   (case name
     "?" (string (sh :status))
     "#" (string (length (sh :args)))
     "$" (string (sh :pid))
-    "!" (if-let [j (sh :last-job)] (string j) "")
+    "!" (if-let [j (sh :last-job)] ((sh :job-pid) sh j) "")
     "0" (or (sh :name) "bash")
     "-" (string (if (get-in sh [:opts :errexit]) "e" "") (if (get-in sh [:opts :nounset]) "u" "") "h")
-    "@" (string/join (sh :args) " ")
-    "*" (string/join (sh :args) (let [ifs (get-in sh [:vars "IFS"])] (if ifs (string/slice ifs 0 (min 1 (length ifs))) " ")))
     (if (peg/match ~(* (some (range "09")) -1) name)
       (get (sh :args) (dec (scan-number name)))
-      (let [v (get-in sh [:vars name])] (if (indexed? v) (get v 0) v)))))
+      (vars/scalar (get-in sh [:vars name])))))
 
 (defn param-value
-  "The value of parameter `name`, nil when unset."
+  "The value of parameter `name` (a string), nil when unset."
   [sh name]
-  (special sh name))
+  (case name
+    "@" (string/join (sh :args) " ")
+    "*" (string/join (sh :args) " ")
+    (special sh name)))
 
 (var- expand-segments nil)
 
@@ -339,7 +355,13 @@
   (compile-pattern (map (fn [[text kind]] [text (not= kind :q)]) (expand-segments sh (parse/word-of-text word-src)))))
 
 (defn- string-of [sh word-src]
-  (string/join (map |($ 0) (expand-segments sh (parse/word-of-text word-src)))))
+  (string/join (keep |($ 0) (expand-segments sh (parse/word-of-text word-src)))))
+
+(defn subscript-key
+  "The key a subscript's source names in array `name`: its text for an
+  associative array, its arithmetic value otherwise."
+  [sh name sub]
+  (if (= :assoc (get-in sh [:vars name :kind])) (string-of sh sub) (arith sh (string-of sh sub))))
 
 (defn- remove-affix [v toks op]
   (def n (length v))
@@ -377,42 +399,94 @@
   (when (< at n) (buffer/push out (string/slice v at)))
   (string out))
 
-(defn param
-  "The expansion of a [:param name op arg quoted] part as a string."
-  [sh part]
-  (def [_ name op arg] part)
-  (def v (special sh name))
-  (def set? (not (nil? v)))
-  (def null? (or (nil? v) (= v "")))
-  (defn unbound []
-    (when (and (get-in sh [:opts :nounset]) (not (index-of name ["@" "*"])))
-      (shell-error (string name ": unbound variable"))))
+(defn- change-case [v op arg]
+  (def toks (when (not= arg "") (compile-pattern [[arg true]])))
+  (defn hit [c] (or (nil? toks) (pattern-match? toks (string/from-bytes c))))
+  (defn up [c] (if (and (<= 97 c 122) (hit c)) (- c 32) c))
+  (defn down [c] (if (and (<= 65 c 90) (hit c)) (+ c 32) c))
   (case op
-    nil (do (unless set? (unbound)) (or v ""))
-    :length (if (index-of name ["@" "*"]) (string (length (sh :args)))
-              (do (unless set? (unbound)) (string (length (or v "")))))
-    ":-" (if null? (string-of sh arg) v)
-    "-" (if set? v (string-of sh arg))
-    ":=" (if null? (let [x (string-of sh arg)] (put (sh :vars) name x) x) v)
-    "=" (if set? v (let [x (string-of sh arg)] (put (sh :vars) name x) x))
-    ":+" (if null? "" (string-of sh arg))
-    "+" (if set? (string-of sh arg) "")
-    ":?" (if null? (shell-error (string name ": " (if (= arg "") "parameter null or not set" (string-of sh arg)))) v)
-    "?" (if set? v (shell-error (string name ": " (if (= arg "") "parameter not set" (string-of sh arg)))))
-    ":" (do (unless set? (unbound))
-          (def v (or v ""))
-          (def [o l] (let [parts (string/split ":" arg 0 2)] [(first parts) (get parts 1)]))
-          (var off (arith sh o))
-          (when (neg? off) (set off (max 0 (+ (length v) off))))
-          (set off (min off (length v)))
-          (def len (if l (arith sh l) (- (length v) off)))
-          (def end (if (neg? len) (+ (length v) len) (min (length v) (+ off len))))
-          (if (< end off) (shell-error (string l ": substring expression < 0")) (string/slice v off end)))
-    (do (unless set? (unbound))
-      (def v (or v ""))
-      (if (index-of op ["/" "//"])
-        (replace-pattern sh v op arg)
-        (remove-affix v (pattern-of sh arg) op)))))
+    "^^" (string/from-bytes ;(map up v))
+    ",," (string/from-bytes ;(map down v))
+    "^" (if (empty? v) v (string (string/from-bytes (up (v 0))) (string/slice v 1)))
+    "," (if (empty? v) v (string (string/from-bytes (down (v 0))) (string/slice v 1)))))
+
+(defn- substring [sh v arg]
+  (def [o l] (let [parts (string/split ":" arg 0 2)] [(first parts) (get parts 1)]))
+  (var off (arith sh o))
+  (when (neg? off) (set off (max 0 (+ (length v) off))))
+  (set off (min off (length v)))
+  (def len (if l (arith sh l) (- (length v) off)))
+  (def end (if (neg? len) (+ (length v) len) (min (length v) (+ off len))))
+  (if (< end off) (shell-error (string l ": substring expression < 0")) (string/slice v off end)))
+
+(defn- transform
+  "Apply a value-changing operator (patterns, case, substrings) to string `v`."
+  [sh v op arg]
+  (cond
+    (index-of op ["/" "//"]) (replace-pattern sh v op arg)
+    (index-of op ["^^" ",," "^" ","]) (change-case v op (string-of sh arg))
+    (= op ":") (substring sh v arg)
+    (remove-affix v (pattern-of sh arg) op)))
+
+(defn param
+  ```The expansion of a [:param name op arg quoted sub indirect] part: a
+  string, or {:list values :star bool} for "$@", "${a[@]}" and their kin.```
+  [sh part]
+  (def [_ name0 op arg _ sub0 indirect] part)
+  # ${!x} reads the variable x names; ${!a[@]} lists a's keys.
+  (def keys-wanted (and indirect (index-of sub0 ["@" "*"])))
+  (def [name sub]
+    (if (and indirect (not keys-wanted))
+      (let [target (or (special sh name0) "")
+            m (peg/match ~(* (<- (to (+ "[" -1))) (? (* "[" (<- (to "]")) "]"))) target)]
+        [(m 0) (get m 1)])
+      [name0 sub0]))
+  (def list-name (and (nil? sub) (index-of name ["@" "*"])))
+  (def list-sub (index-of sub ["@" "*"]))
+  (def star (or (= name "*") (= sub "*")))
+  (def items
+    (cond
+      keys-wanted (map string (if-let [a (get-in sh [:vars name])] (if (vars/array? a) (vars/keys-of a) @[0]) @[]))
+      list-name (sh :args)
+      list-sub (vars/values-of (get-in sh [:vars name]))))
+  (defn unbound []
+    (when (get-in sh [:opts :nounset])
+      (shell-error (string name (if sub (string "[" sub "]") "") ": unbound variable"))))
+  (if items
+    (case op
+      nil {:list items :star star}
+      :length (string (length items))
+      ":" (let [[o l] (let [parts (string/split ":" arg 0 2)] [(first parts) (get parts 1)])
+                off (arith sh o)
+                # ${@:n} counts $0 as 0.
+                off (if list-name (dec off) off)
+                start (if (neg? off) (max 0 (+ (length items) off)) (min (length items) (max 0 off)))
+                n (if l (arith sh l) (- (length items) start))]
+            {:list (slice items start (min (length items) (+ start (max 0 n)))) :star star})
+      ":-" (if (empty? items) (string-of sh arg) {:list items :star star})
+      "-" (if (empty? items) (string-of sh arg) {:list items :star star})
+      ":+" (if (empty? items) "" (string-of sh arg))
+      "+" (if (empty? items) "" (string-of sh arg))
+      {:list (map |(transform sh $ op arg) items) :star star})
+    (do
+      (def value (if sub (vars/element (sh :vars) name (subscript-key sh name sub)) (special sh name)))
+      (def set? (not (nil? value)))
+      (def null? (or (nil? value) (= value "")))
+      (defn put-value [x]
+        (if sub (vars/put-element (sh :vars) name (subscript-key sh name sub) x) (put (sh :vars) name x))
+        x)
+      (case op
+        nil (do (unless set? (unbound)) (or value ""))
+        :length (do (unless set? (unbound)) (string (length (or value ""))))
+        ":-" (if null? (string-of sh arg) value)
+        "-" (if set? value (string-of sh arg))
+        ":=" (if null? (put-value (string-of sh arg)) value)
+        "=" (if set? value (put-value (string-of sh arg)))
+        ":+" (if null? "" (string-of sh arg))
+        "+" (if set? (string-of sh arg) "")
+        ":?" (if null? (shell-error (string name ": " (if (= arg "") "parameter null or not set" (string-of sh arg)))) value)
+        "?" (if set? value (shell-error (string name ": " (if (= arg "") "parameter not set" (string-of sh arg)))))
+        (do (unless set? (unbound)) (transform sh (or value "") op arg))))))
 
 # ------------------------------------------------------------------
 # Words
@@ -420,37 +494,47 @@
 (defn- cmdsub [sh src]
   (def out ((sh :cmdsub) sh src))
   (when (> (length out) max-cmdsub-bytes)
-    (shell-error (string "command substitution output is over the " max-cmdsub-bytes " bytes it may hold")))
+    (limit-error (string "command substitution: the command wrote more than this shell captures (at most " max-cmdsub-bytes " bytes)")))
   (string/trimr out "\n"))
+
+(defn- ifs-first [sh]
+  (def ifs (get-in sh [:vars "IFS"]))
+  (if ifs (string/slice ifs 0 (min 1 (length ifs))) " "))
 
 (set expand-segments
      (fn [sh word &opt split-at]
        ```The segments [text kind] of a word: kind :q (quoted), :r (unquoted
        literal text) or :e (an unquoted expansion's text). With `split-at`, a
-       quoted "$@" breaks the word between parameters (a [nil :break]).```
+       list ("$@", "${a[@]}") breaks the word between its values (a [nil
+       :break]); without, it is joined.```
        (def segs @[])
        (var total 0)
+       (defn push [text k]
+         (+= total (length text))
+         (when (> total max-word-bytes)
+           (limit-error (string "expansion: a word of " total " bytes is longer than this shell expands (at most " max-word-bytes " bytes)")))
+         (array/push segs [text k]))
        (each part word
-         (def [kind val _ _ quoted] part)
-         (def q (if (index-of kind [:param]) quoted (part 2)))
-         (def [text k]
-           (case kind
-             :text [val :r]
-             :lit [val :q]
-             :tilde [(or (get-in sh [:vars "HOME"]) "~") :q]
-             :param (if (and split-at q (= val "@") (nil? (part 2)))
-                      (do (eachp [i a] (sh :args)
-                            (when (pos? i) (array/push segs [nil :break]))
-                            (array/push segs [a :q]))
-                        (when (empty? (sh :args)) (array/push segs [nil :empty-at]))
-                        [nil nil])
-                      [(param sh part) (if q :q :e)])
-             :cmdsub [(cmdsub sh val) (if (part 2) :q :e)]
-             :arith [(string (arith sh (string-of sh val))) (if (part 2) :q :e)]))
-         (when text
-           (+= total (length text))
-           (check-size total "an expanded word")
-           (array/push segs [text k])))
+         (case (part 0)
+           :text (push (part 1) :r)
+           :lit (push (part 1) :q)
+           :tilde (push (or (get-in sh [:vars "HOME"]) "~") :q)
+           :cmdsub (push (cmdsub sh (part 1)) (if (part 2) :q :e))
+           :arith (push (string (arith sh (string-of sh (part 1)))) (if (part 2) :q :e))
+           :procsub (push ((sh :procsub) sh (part 1) (part 2)) :q)
+           :param
+           (let [q (part 4) v (param sh part)]
+             (if (string? v)
+               (push v (if q :q :e))
+               (let [items (v :list) star (v :star)]
+                 (cond
+                   (not split-at) (push (string/join items (if star (ifs-first sh) " ")) (if q :q :e))
+                   (and q star) (push (string/join items (ifs-first sh)) :q)
+                   (do
+                     (eachp [i a] items
+                       (when (pos? i) (array/push segs [nil :break]))
+                       (push a (if q :q :e)))
+                     (when (empty? items) (array/push segs [nil :empty-at])))))))))
        segs))
 
 (defn word-string
@@ -469,7 +553,7 @@
   (defn end-field [] (when has (array/push fields cur)) (set cur @[]) (set has false))
   (each [text kind] segs
     (cond
-      (= kind :break) (do (set has true) (end-field) (set has true))
+      (= kind :break) (end-field)
       (= kind :empty-at) nil
       (= kind :e)
       (do (var start 0)
@@ -532,12 +616,20 @@
     (each bw (braces w)
       (each field (split-fields sh (expand-segments sh bw true))
         (def text (string/join (map |($ 0) field)))
-        (if-let [g (and (not (get-in sh [:opts :noglob]))
-                        (some (fn [[t k]] (and (not= k :q) (glob-chars? t))) field)
-                        (glob (sh :cwd) field))]
+        (def pattern? (and (not (get-in sh [:opts :noglob]))
+                           (some (fn [[t k]] (and (not= k :q) (glob-chars? t))) field)))
+        (if-let [g (and pattern? (glob (sh :cwd) field))]
           (array/concat out g)
-          (array/push out text)))))
+          # With `shopt -s nullglob` a pattern that matches nothing is dropped.
+          (unless (and pattern? (get-in sh [:shopts "nullglob"]))
+            (array/push out text))))))
   out)
+
+(defn arith-text
+  "The value of arithmetic source `src` after its parameters and command
+  substitutions are expanded, as (( )) and $(( )) read it."
+  [sh src]
+  (arith sh (string-of sh src)))
 
 (defn pattern
   "A word as a shell pattern (case items, [[ == ]]): its quoted parts literal."
@@ -549,3 +641,9 @@
   [sh hd]
   (def body (hd :body))
   (if (hd :quoted) (string/join (map |($ 1) body)) (word-string sh body)))
+
+(defn segments
+  "A word's expanded segments [text kind] without splitting (kind :q for
+  quoted text), as `[[ =~ ]]` reads its regex."
+  [sh word]
+  (keep |(when ($ 0) $) (expand-segments sh word)))

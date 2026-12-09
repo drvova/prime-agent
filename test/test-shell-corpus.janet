@@ -16,65 +16,6 @@
 (def pending
   "Cases the built-in shell does not pass yet, by name."
   @{
-    "variables and parameter expansion" true
-    "arithmetic" true
-    "loops" true
-    "arrays" true
-    "tests and pattern matching" true
-    "quoting and printf" true
-    "command substitution and subshells" true
-    "read and word splitting" true
-    "shell options" true
-    "cd and directory state" true
-    "traps" true
-    "file descriptors" true
-    "getopts" true
-    "an unknown command" true
-    "cat joins files and reports a missing one" true
-    "head prints headers for several files" true
-    "head on a missing file" true
-    "head stops reading an endless producer" true
-    "wc counts" true
-    "wc counts across a read buffer" true
-    "touch creates and keeps" true
-    "mkdir and rmdir" true
-    "rm removes files and trees" true
-    "cp copies files and trees" true
-    "mv renames and moves into directories" true
-    "realpath resolves" true
-    "ls lists names" true
-    "ls recurses" true
-    "ls long format" true
-    "ls sorts by size and time" true
-    "grep pattern syntaxes" true
-    "grep output forms" true
-    "grep context" true
-    "grep recursive" true
-    "grep reads input and pattern files" true
-    "grep binary files" true
-    "sort orders" true
-    "sort keys" true
-    "cut" true
-    "tr" true
-    "seq" true
-    "tac and yes" true
-    "sed substitutes" true
-    "sed addresses and deletes" true
-    "sed text commands" true
-    "sed hold space and multi-line" true
-    "sed edits in place" true
-    "sed reads input and script files" true
-    "find lists and filters" true
-    "find from the working directory" true
-    "find deletes" true
-    "xargs runs commands" true
-    "sleep, env, printenv, which, whoami, uname" true
-    "date formats" true
-    "pipelines of utilities" true
-    "redirections and here-documents" true
-    "process substitution and command substitution" true
-    "chmod sets and changes modes" true
-    "device paths belong to the command, not to the process" true
     "jq prints a value pretty, compact, raw and joined" true
     "jq -n, -s, -e, -S, --tab and --indent" true
     "jq binds --arg, --argjson, --slurpfile, --rawfile, --args and --jsonargs" true
@@ -84,8 +25,7 @@
     "jq computes numbers and prints them as jq does" true
     "jq dates, types, paths and assignments" true
     "jq exit codes for errors, missing files and halts" true
-    "jq edits objects as jq does" true
-    "a pipeline stage ends only its own shell, and a builtin whose reader has gone ends its shell" true})
+    "jq edits objects as jq does" true})
 
 (defn- cases []
   (seq [c :in (string/split "\n### " (slurp corpus-file))]
@@ -143,7 +83,7 @@
                                            (c :name) code printed (c :code) (c :output))))
     (when (os/getenv "SHELL_CORPUS_VERBOSE")
       (eprint (if same "PASS " "DIFF ") (c :name))
-      (unless same (eprint (last differing) "\n"))))
+      (unless same (eprintf "%s\n--- got exit %v:\n%s\n--- expected exit %v:\n%s\n" (c :script) code printed (c :code) (c :output)))))
   (is= @[] passing-pending)
   (is= @[] differing))
 

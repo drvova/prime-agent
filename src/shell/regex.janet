@@ -127,6 +127,25 @@
   [pat &named extended icase]
   (merge (parse pat extended) {:icase icase}))
 
+(defn compile-all
+  ```One matcher for any of `patterns`: :extended or :fixed syntax (else
+  basic), :icase, :word (a match neither preceded nor followed by a word
+  character, as grep -w) and :line (the whole line, as grep -x).```
+  [patterns &named extended fixed icase word line]
+  (var groups 0)
+  (def trees
+    (seq [p :in patterns]
+      (if fixed
+        [:seq (map |[:char $] p)]
+        (let [c (parse p extended)]
+          (set groups (max groups (c :groups)))
+          (c :tree)))))
+  (def tree (if (= 1 (length trees)) (first trees) [:alt trees]))
+  (def tree (cond line [:seq [[:bol] tree [:eol]]]
+                  word [:seq [[:not-word-before] tree [:not-word-after]]]
+                  tree))
+  {:tree tree :groups groups :icase icase})
+
 (defn- single-test
   "A test for one character when `node` matches exactly one, else nil."
   [node icase]
@@ -158,6 +177,8 @@
            :eol (and (or (= i (length s)) (= (get s i) 10)) (k i))
            :wstart (and (word-char? (get s i)) (not (word-char? (get s (dec i)))) (k i))
            :wend (and (not (word-char? (get s i))) (word-char? (get s (dec i))) (k i))
+           :not-word-before (and (not (word-char? (get s (dec i)))) (k i))
+           :not-word-after (and (not (word-char? (get s i))) (k i))
            :wbound (and (not= (word-char? (get s i)) (word-char? (get s (dec i)))) (k i))
            :backref (let [c (caps (node 1))]
                       (if (nil? c) false

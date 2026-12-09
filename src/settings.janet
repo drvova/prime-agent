@@ -18,6 +18,8 @@
    :catalogUrl [:maybe :string]
    :models [:maybe [:array :any]]
    :checkpoints [:maybe :boolean]
+   :shell [:maybe :string]
+   :shellPath [:maybe :string]
    :costLimits [:maybe {:perSession [:opt :number] :perDay [:opt :number]}]
    :mcpServers [:maybe [:map [:or {:command :string :args [:opt [:array :string]] :env [:opt [:map :string]]}
                                   {:url :string :headers [:opt [:map :string]]}]]]})
@@ -47,6 +49,20 @@
   (def project (if cwd (read-file (string cwd "/.prime-agent/settings.json")) {}))
   (def merged (merge defaults global project))
   (put (merge merged) :allowedModels (global :allowedModels)))
+
+(defn shell-choice
+  ```The shell `bash` runs on, from the global file only: {:kind :builtin},
+  or {:kind :system :path program} when `"shell": "system"` says so or
+  `shellPath` names a program (unless `"shell": "builtin"` says otherwise).
+  The system shell is `shellPath`, else /bin/sh.```
+  [dir]
+  (def global (read-file (string dir "/settings.json")))
+  (def path (global :shellPath))
+  (case (global :shell)
+    "builtin" {:kind :builtin}
+    "system" {:kind :system :path (or path "/bin/sh")}
+    nil (if path {:kind :system :path path} {:kind :builtin})
+    (errorf "settings: %s/settings.json: shell must be \"builtin\" or \"system\", not %q" dir (global :shell))))
 
 (defn cost-limits
   ```The spending caps, {:per-session dollars :per-day dollars}, read from the
