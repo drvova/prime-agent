@@ -49,6 +49,13 @@
               (error err))))
         (ev/take (q :reply))))))
 
+(defn cancel
+  ```Settle session `id`'s open question as "cancelled": its turn was aborted
+  or the session is stopping, and nothing is left to read the answer.```
+  [rt id]
+  (when-let [hub (get-in rt [:sessions id :hub])]
+    (settle rt id hub "cancelled" nil)))
+
 (defn attach
   "Attach connection `conn` to session `id`, taking its questions when `questions` is set."
   [rt conn id questions]

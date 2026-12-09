@@ -67,5 +67,28 @@
   (is (string/find `{:answer "yes" :status "timed_out"}` (tool-text rt "s2")) (tool-text rt "s2"))
   (runtime/shutdown rt))
 
+(deftest an-aborted-turn-cancels-its-open-question
+  # The question an aborted turn left open would block every later ask.
+  (def rt (runtime/make-runtime (string tmp "/d")))
+  (runtime/open-session rt "s1" {:create true :cwd tmp :model "faux"
+                                 # The aborted turn takes only its first step.
+                                 :script @[{:code `(ask "First?")`}
+                                           {:code `(ask "Second?")`} {:text "ok"}]})
+  (def sub (bus/subscribe (rt :bus) "agent/s1/stream"))
+  (def conn (rpc/make-conn (fn [_] nil)))
+  (call rt conn "session.attach" {:id "s1" :userQuestions true})
+  (runtime/prompt rt "s1" "go")
+  (def q1 (next-of-type sub "question_open"))
+  (runtime/abort rt "s1")
+  (is= {:type "question_closed" :questionId (q1 :questionId) :status "cancelled"}
+       (struct ;(kvs (next-of-type sub "question_closed")) :sequence nil))
+  (runtime/resume rt "s1")
+  (def t (runtime/prompt rt "s1" "again"))
+  (def q2 (next-of-type sub "question_open"))
+  (is= "Second?" (q2 :question))
+  (call rt conn "session.answer_question" {:id "s1" :questionId (q2 :questionId) :answer "yes"})
+  (is= "done" ((runtime/wait-task rt (t :id) 10) :status))
+  (runtime/shutdown rt))
+
 (os/execute ["rm" "-rf" tmp] :p)
 (report)

@@ -183,6 +183,7 @@
   [rt id]
   (def e (entry-of rt id))
   (def t (lanes/abort (e :lane)))
+  (interaction/cancel rt id)
   (agent/abort-retry (e :session))
   (try (worker/kernel-cancel-all (get-in e [:session :kernel])) ([_] nil))
   t)
@@ -234,6 +235,7 @@
   (when-let [e (get-in rt [:sessions id])]
     (put e :stopping true)
     (side-runs/stop-session rt id)
+    (interaction/cancel rt id)
     (lanes/stop (e :lane))
     (session/close (e :session))
     (put (rt :sessions) id nil)
