@@ -84,8 +84,9 @@
   ~(+ ,;(map (fn [p] (if (string? p) ~(set ,p) ~(range ,(p 1)))) parts)))
 
 (defn- pattern-peg
-  "A PEG grammar matching one brace-free pattern whole."
-  [pattern]
+  ```A PEG grammar matching one brace-free pattern whole; `any` is what `*` and
+  `?` may match (a byte, or a byte that is not `/`).```
+  [pattern any]
   (def toks (tokens pattern))
   (def n (length toks))
   (def rule |(keyword "r" $))
@@ -96,8 +97,8 @@
     (put grammar self
          (case (tok 0)
            :lit ~(* ,(tok 1) ,next)
-           :one ~(* (if-not "/" 1) ,next)
-           :star ~(+ ,next (* (if-not "/" 1) ,self))
+           :one ~(* ,any ,next)
+           :star ~(+ ,next (* ,any ,self))
            :rdir ~(+ ,next (* (some (if-not "/" 1)) "/" ,self))
            :rall ~(* (any 1) ,next)
            :class (let [members (class-peg (tok 2))]
@@ -109,11 +110,13 @@
 
 (defn compile
   ```A matcher for `pattern`: a function of a path that is true when the
-  pattern matches it whole. With :case-insensitive, letters match either case.
-  Raises on a malformed pattern ("glob <pattern>: ...").```
-  [pattern &named case-insensitive]
+  pattern matches it whole. With :case-insensitive, letters match either case;
+  with :literal-separator false, `*` and `?` match `/` too. Raises on a
+  malformed pattern ("glob <pattern>: ...").```
+  [pattern &named case-insensitive literal-separator]
   (def fold (if case-insensitive string/ascii-lower identity))
-  (def pegs (map |(peg/compile (pattern-peg $)) (expand-braces (fold pattern))))
+  (def any (if (= false literal-separator) 1 ~(if-not "/" 1)))
+  (def pegs (map |(peg/compile (pattern-peg $ any)) (expand-braces (fold pattern))))
   (fn [path]
     (def text (fold path))
     (truthy? (some |(peg/match $ text) pegs))))
