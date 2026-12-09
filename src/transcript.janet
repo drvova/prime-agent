@@ -133,9 +133,14 @@
       :tool {:role "toolResult" :toolCallId (m :id) :toolName "eval"
              :content [{:type "text" :text (m :text)}
                        ;(map |{:type "image" :data ($ :data) :mimeType ($ :mime)} (get m :images []))]
-             :isError false :timestamp ms}
+             :isError (truthy? (m :error)) :timestamp ms}
       nil))
-  (when message
+  (cond
+    # A harness row (:custom) is a custom_message, as the Rust release keeps its notices.
+    (and (= (m :role) :user) (m :custom))
+    {:type "custom_message" :id (entry :id) :parentId (or (entry :parent) :null)
+     :timestamp (iso-time ms) :customType (m :custom) :content (m :text) :display false}
+    message
     {:type "message" :id (entry :id) :parentId (or (entry :parent) :null)
      :timestamp (iso-time ms) :message message}))
 
@@ -166,6 +171,7 @@
            :model (m :model)
            :usage {:input (get usage :input 0) :output (get usage :output 0)}})
         "toolResult" {:role :tool :id (m :toolCallId) :text (content-text (m :content)) :entry-id id
+                      :error (when (= true (m :isError)) true)
                       :images (when (indexed? (m :content))
                                 (let [xs (keep |(when (= ($ :type) "image") {:data ($ :data) :mime ($ :mimeType)})
                                                (m :content))]
@@ -176,7 +182,7 @@
                            :text (bash-context-text (get m :command "") (get m :output ""))})
         nil))
     "custom_message" (let [text (content-text (row :content))]
-                       (unless (empty? text) {:role :user :text text :entry-id id}))
+                       (unless (empty? text) {:role :user :text text :entry-id id :custom (row :customType)}))
     "branch_summary" {:role :user :entry-id id
                       :text (string "[Summary of a branch the conversation left]\n" (get row :summary ""))}
     nil))

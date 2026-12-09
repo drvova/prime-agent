@@ -101,13 +101,16 @@
   (def events @[])
   (def s (agent/open-session
            {:scope (types/make-scope :cwd tmp) :compact-keep-tokens 50
-            # The faux window is 100000 tokens; a tiny threshold forces it.
-            :compact-threshold 0.0001 :on-event |(array/push events ($ :type))
+            # A 10,000-token window with nothing reserved: the threshold is
+            # its retention floor (2,051 tokens), which the prompt passes.
+            :model ((models/register {:id "faux-small" :provider :faux :context 10000 :max-output 100
+                                      :input-price 0 :output-price 0}) :id)
+            :compact-reserve-tokens 0 :compact-threshold 0.01 :on-event |(array/push events ($ :type))
             :script @[{:text "first answer"} {:text "SUMMARY-TEXT"} {:text "second answer"}]}))
   (defer (agent/close-session s)
     (agent/run-turn s big)
     (is= {:text "second answer" :steps 1 :stop :answered} (agent/run-turn s big))
-    (is= (string compaction/summary-prefix "SUMMARY-TEXT") (get-in s [:messages 0 :text]))
+    (is (string/has-prefix? (string compaction/summary-prefix "SUMMARY-TEXT\n\n<user-messages>") (get-in s [:messages 0 :text])))
     (is= [:user :assistant] (tuple/slice (map |($ :role) (slice (s :messages) 1))))
     (is (index-of :compaction events))))
 
@@ -126,7 +129,7 @@
   (defer (session/close s2)
     # The revived conversation is the compacted one, then the reset notice.
     (is= live (tuple/slice (map |($ :text) (slice (s2 :messages) 0 (length live)))))
-    (is= (string compaction/summary-prefix "SUM") (get-in s2 [:messages 0 :text]))))
+    (is (string/has-prefix? (string compaction/summary-prefix "SUM\n\n<user-messages>") (get-in s2 [:messages 0 :text])))))
 
 (deftest the-step-budget-setting-bounds-a-sessions-cells
   (def dir (fresh-dir "budget"))

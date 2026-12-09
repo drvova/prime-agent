@@ -29,6 +29,9 @@
       (string (string/trimr (get-in scope [:env "TMPDIR"] "/tmp") "/") "/prime-agent-spill/" (scope :session-id))))
 
 (defn close-session "End a session's kernel, and its children's." [s]
+  # A background summary still running ends with the session.
+  (when-let [b (s :background-compaction)]
+    (unless (get b :result) (ev/cancel (b :fiber) "session closed")))
   (family/close-children (s :family))
   (worker/close-kernel (s :kernel)))
 
@@ -38,8 +41,11 @@
   :max-steps, :step-budget (a cell's steps), :orphan-journal, :persistent-home, :shell (the `bash` shell, settings/shell-choice), :on-fact (fn [name props], the
   kernel's adoption facts), :auth-file, :on-event (fn [event]), :tool-modules, :host-handler, :skills
   and :notes (names and texts the prompt's tail lists), :auto-compact,
-  :compact-threshold (share of the context window), :compact-keep-tokens and
-  :on-compact (fn [cut summary], called before the conversation is replaced);
+  :compact-threshold (share of the context window; compaction/threshold
+  floors and caps it), :compact-keep-tokens, :compact-reserve-tokens,
+  :compact-background-percent (the background summary's start, off when nil)
+  and :on-compact (fn [cut summary carried], called before the conversation
+  is replaced; carried is engine/compaction-carry's state);
   :cost-limits {:per-session :per-day}, :read-cost-limits (fn [] limits),
   :spend-dir and :parent-meter for the spending caps (see engine/cost);
   :on-family (fn [kind data]) hears the sub-agent family's changes
@@ -69,7 +75,9 @@
            :on-event (get opts :on-event (fn [_] nil))
            :auto-compact (get opts :auto-compact true) :compact-threshold (get opts :compact-threshold 0.8)
            :compact-keep-tokens (get opts :compact-keep-tokens 20000)
-           :on-compact (get opts :on-compact (fn [_ _] nil))
+           :on-compact (get opts :on-compact (fn [_ _ _] nil))
+           :compact-reserve-tokens (opts :compact-reserve-tokens)
+           :compact-background-percent (opts :compact-background-percent)
            :spill-dir spill-dir :transcript-cap (get opts :transcript-cap spill/transcript-cap)
            :max-retries (get opts :max-retries 3) :retry-base (get opts :retry-base 1)
            :retry-abort @{:aborted false} :meter meter

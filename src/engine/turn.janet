@@ -7,6 +7,8 @@
 (import ../ai/providers :as providers)
 (import ../kernel/worker :as worker)
 (import ../compaction :as compaction)
+(import ./compaction-carry :as compaction-carry)
+(import ./compaction-files :as compaction-files)
 (import ../spill :as spill)
 (import ./retry :as retry)
 (import ./cost :as cost)
@@ -84,7 +86,13 @@
                                             :text retry/stream-drop-continuation})))
              (when-let [refusal (cost/admit (s :meter) |((s :on-event) {:type :notify :text $}))]
                (error refusal))
-             (def edited (context-edits/view (s :context-edits) (s :messages)))
+             # Only the newest re-read files row stays in the request view.
+             (def files-rows (filter |(= ($ :custom) compaction-files/custom-type) (s :messages)))
+             (def edited (context-edits/view (s :context-edits)
+                                             (if (> (length files-rows) 1)
+                                               (filter |(or (not= ($ :custom) compaction-files/custom-type) (= $ (last files-rows)))
+                                                       (s :messages))
+                                               (s :messages))))
              # The retry of a stream the loop guard cut carries the nudge, on
              # that one request only: it joins the last user or tool row.
              (def view
@@ -118,29 +126,107 @@
 
 (defn abort-retry "End a running turn's retry wait." [s] (put (s :retry-abort) :aborted true))
 
+(defn compaction-settings
+  "The session's compaction settings, as compaction/threshold reads them."
+  [s]
+  {:enabled (s :auto-compact) :threshold-percent (* 100 (s :compact-threshold))
+   :keep-recent-tokens (s :compact-keep-tokens) :reserve-tokens (s :compact-reserve-tokens)
+   :background-percent (s :compact-background-percent)})
+
+(defn- context-measure
+  "[tokens window max-output] of the session's live context."
+  [s]
+  (def model (models/find-model (s :model-id)))
+  [(compaction/estimate-tokens (s :messages) (s :system)) (get model :context 0)
+   (min (get model :max-output 32000) 32000)])
+
+(defn- drop-background
+  "Discard the session's background summary: a run still going is cancelled; one that finished bills the session."
+  [s]
+  (when-let [b (s :background-compaction)]
+    (put s :background-compaction nil)
+    (if-let [r (b :result)]
+      (when (r :ok) (cost/record (s :meter) (models/cost (models/find-model (s :model-id)) (get-in r [:value :usage] {}))))
+      (ev/cancel (b :fiber) "background compaction discarded"))
+    ((s :on-event) {:type :compaction :phase :background-discarded})))
+
+(defn- start-background
+  ```At a turn boundary past the soft threshold, start the summary of the
+  conversation's older part on its own task; the compaction that comes due
+  adopts it (`compact`). Nothing waits on it.```
+  [s]
+  (def [tokens window max-output] (context-measure s))
+  (when (and (nil? (s :background-compaction))
+             (compaction/background-due? tokens window max-output (compaction-settings s)))
+    (def msgs (s :messages))
+    (def cut (compaction/cut-point msgs (s :compact-keep-tokens)))
+    (when (pos? cut)
+      (def b @{:cut cut :head (msgs 0) :done (ev/chan 1)})
+      (def target (session-target s))
+      (put b :fiber (ev/go (fn []
+                             (def r (protect (compaction/summarize target (slice msgs 0 cut) :script (s :script))))
+                             (put b :result {:ok (r 0) :value (r 1)})
+                             (ev/give (b :done) true))
+                           nil (ev/chan 1)))
+      (put s :background-compaction b)
+      ((s :on-event) {:type :compaction :phase :background-start}))))
+
+(defn- adopt-background
+  ```The background summary the compaction now due takes, {:cut :summary
+  :usage}, or nil (it is then summarized in the foreground): none ran, the
+  conversation was compacted or replaced since it started, its run failed,
+  or the context it would leave is still past the soft threshold.```
+  [s]
+  (when-let [b (s :background-compaction)]
+    (unless (b :result) (ev/take (b :done)))
+    (def r (b :result))
+    (def msgs (s :messages))
+    (def [_ window max-output] (context-measure s))
+    (if (and (r :ok) (> (length msgs) (b :cut)) (= (msgs 0) (b :head))
+             (not (compaction/background-due?
+                    (compaction/estimate-tokens (compaction/compacted msgs (b :cut) (get-in r [:value :text])) (s :system))
+                    window max-output (compaction-settings s))))
+      (do (put s :background-compaction nil)
+        ((s :on-event) {:type :compaction :phase :background-used})
+        {:cut (b :cut) :text (get-in r [:value :text]) :usage (get-in r [:value :usage] {})})
+      (do (drop-background s) nil))))
+
 (defn compact
-  ```Replace the older part of the conversation with a summary. Returns
-  {:replaced n :kept n :summary text}, or nil when there is nothing to cut.```
+  ```Replace the older part of the conversation with a summary, followed by
+  what the compaction carries (engine/compaction-carry) and then by a fresh
+  view of the files the cut-away cells used last (engine/compaction-files).
+  Without instructions it adopts a background summary when one fits.
+  Returns {:replaced n :kept n :summary text}, or nil when there is nothing
+  to cut.```
   [s &named instructions]
   (def msgs (s :messages))
-  (def cut (compaction/cut-point msgs (s :compact-keep-tokens)))
+  (def adopted (if instructions (do (drop-background s) nil) (adopt-background s)))
+  (def cut (if adopted (adopted :cut) (compaction/cut-point msgs (s :compact-keep-tokens))))
   (when (pos? cut)
     ((s :on-event) {:type :compaction :phase :start})
-    (def r (compaction/summarize (session-target s) (slice msgs 0 cut)
-                                 :instructions instructions :script (s :script)))
+    (def r (or adopted
+               (compaction/summarize (session-target s) (slice msgs 0 cut)
+                                     :instructions instructions :script (s :script))))
     (update (s :usage) :input + (get-in r [:usage :input] 0))
     (update (s :usage) :output + (get-in r [:usage :output] 0))
-    (cost/record (s :meter) (models/cost (models/find-model (s :model-id)) (get r :usage {})))
-    ((s :on-compact) cut (r :text))
-    (put s :messages (compaction/compacted msgs cut (r :text)))
+    (def model (models/find-model (s :model-id)))
+    (cost/record (s :meter) (models/cost model (get r :usage {})))
+    (def carried (compaction-carry/carry (s :carried) (slice msgs 0 cut) (s :goal) (s :todos) (model :context)))
+    (def text (string (r :text) (compaction-carry/render carried)))
+    (put s :carried carried)
+    ((s :on-compact) cut text carried)
+    (put s :messages (compaction/compacted msgs cut text))
+    (when-let [files (compaction-files/row-text (compaction-files/recent-paths (slice msgs 0 cut) (slice msgs cut))
+                                                (get-in s [:scope :cwd]) (model :context))]
+      (array/push (s :messages) {:role :user :custom compaction-files/custom-type :text files}))
     # A digest the summary took away is delivered again at the new head.
     (when-let [state (s :harness-state)] (digest/deliver (s :messages) (state)))
     ((s :on-event) {:type :compaction :phase :end :replaced cut})
-    {:replaced cut :kept (- (length msgs) cut) :summary (r :text)}))
+    {:replaced cut :kept (- (length msgs) cut) :summary text}))
 
-(defn- over-threshold? [s]
-  (def window (get-in (models/find-model (s :model-id)) [:context]))
-  (> (compaction/estimate-tokens (s :messages) (s :system)) (* (s :compact-threshold) window)))
+(defn- compaction-due? [s]
+  (def [tokens window max-output] (context-measure s))
+  (compaction/should-compact? tokens window max-output (compaction-settings s)))
 
 (defn- run-cells
   ```Run a model message's cells, in order. Returns {:text :stop} when a cell
@@ -162,6 +248,8 @@
     (when (get guarded :stop) (set guard-stop true))
     (array/push (s :messages) {:role :tool :id (call :id)
                                :text (if guarded (guarded :text) text)
+                               # A failed cell is marked, for what a compaction carries.
+                               :error (when (= (r :status) :error) true)
                                # What attach-image loaded rides the cell's result.
                                :images (r :images)})
     (when-let [list (r :todo)]
@@ -210,7 +298,7 @@
   (try
     (while (and (not stop) (< steps (s :max-steps)))
       (++ steps)
-      (when (and (s :auto-compact) (over-threshold? s)) (compact s))
+      (when (compaction-due? s) (compact s))
       (def turn (request-with-retries s target {:system (s :system) :system-prefix-len (s :system-prefix-len) :script (s :script)
                                                 :thinking (s :thinking-level)}))
       (update (s :usage) :input + (get-in turn [:usage :input] 0))
@@ -281,4 +369,6 @@
                     (string "[refinement failed]\n\n" r))
                   "refinement_notice")
     ((s :on-event) (if ok {:type :refinement :result r} {:type :refinement :error (string r)})))
+  # The settled turn is the boundary where a background summary may start.
+  (start-background s)
   {:text (or final "") :steps steps :stop (or stop :step-limit) :autonomous autonomous-stop})
