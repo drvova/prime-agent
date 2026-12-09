@@ -200,10 +200,14 @@
               (def payload (case (e :kind)
                              :timer {:scheduled-for (e :scheduled-for) :fired-at (e :fired-at)}
                              :watch {:changed (e :changed) :removed (e :removed)}))
+              # A timer's last fire is kept, so a restart catches up from it
+              # instead of starting over (an `at` timer that fired stays done).
+              (when-let [_ (= (e :kind) :timer) kept (get-in reg [:sources (rec :name)])]
+                (save-source reg (table/to-struct (merge kept {:last-fired-ms (e :fired-at)}))))
               (fire reg (rec :name) payload nil)))
   (def stop
     (cond
-      (rec :timer) (sources/start-timer (rec :name) (rec :schedule) emit)
+      (rec :timer) (sources/start-timer (rec :name) (rec :schedule) emit :last-fired-ms (rec :last-fired-ms))
       (rec :watch) (sources/start-watch (rec :name) (rec :path) emit :interval (get-in rec [:watch :interval]))
       (rec :webhook) (when (reg :dir) (start-webhook reg rec))))
   (when stop (put (reg :running) (rec :name) stop)))
