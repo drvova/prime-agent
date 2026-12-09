@@ -643,9 +643,51 @@ Done, the foundation (branch `port/w10-core`): `src/tui.janet` is the entry
   (`app/stream-event`: its events held until its snapshot, then those past
   it folded; the old stream unsubscribed).
 
+Done, the pickers (branch `port/w10-pickers`): one module per screen, each
+registering its screen, slash command, keybindings and key actions at load
+(`screens/actions`, consulted before the editor):
+- `model_picker` (`/model [search]`, Ctrl+L): the catalog from
+  `session.model_catalog` grouped as favorites, recent and providers
+  (configured first), search ranked stably, Alt+S between the scoped
+  models and all, Alt+O sort, Tab actions (set default
+  through `settings.set_default_model`, favorite through
+  `settings.set_favorite_models`, effort), Alt+M / Shift+Alt+M cycle
+  (`session.cycle_model`); `effort_picker` (`/effort [level]`, the model's
+  levels from `session.settings`).
+- `sessions_picker` (`/resume`): the saved catalog (`sessions.summaries`,
+  now with `firstMessage`), this folder or all (Tab), search, resume, fork
+  (Ctrl+F), rename in place (Ctrl+R), delete with confirmation (Ctrl+X, the
+  daemon's new `session.delete`: stops it, cancels its jobs, drops its
+  transcript under its lease).
+- `heartbeats_picker` (`/heartbeats`): `schedules.list`'s heartbeats,
+  details, pause, resume and stop (`session.manage_heartbeat`).
+- `settings_menu` (`/settings`): General, Models and Agents tabs over
+  `session.settings`, the switches (`session.set_auto_compaction`,
+  `.set_auto_retry`, `.set_steering_mode`, `.set_follow_up_mode`,
+  `.set_transport`, `.set_effort`) and the daemon's new `session.set_setting`
+  for the menu's own settings keys (compaction threshold and strategy, tree
+  filter, refinements, web search provider, quiet startup).
+- `tree_selector` (`/tree`, `/fork`): the transcript tree from the new
+  `session.tree` (the active path marked, labels, the tree filter modes and
+  their keys), `session.navigate_tree` (aborts a running turn, moves the
+  leaf, the left prompt back in the editor), and the fork selector over
+  `session.fork_messages` into `session.fork {entryId}`; the old whole-session
+  copy is `/clone`. The attach snapshot follows the open session's leaf.
+- Telemetry: the model, effort, resume, tree and fork feature counters on
+  `tui exit`, `tui model picker closed` and `tui resume picker closed`.
+- Tests: `test/test-tui-pickers.janet` (pure: rows, grouping, keys,
+  rendering), `test/test-picker-commands.janet` (the daemon methods), and
+  `test/test-tui-pickers-tmux.janet` (one tmux test per screen, helper
+  `test/tui_tmux.janet`).
+
 Remains (W10): a forked session of a faux launch has no script (the
-daemon's `session.fork` passes none); the pickers (model, effort, sessions, heartbeats, config,
-settings), the agents view, bash view, context view, todo and question
+daemon's `session.fork` passes none); `fork {entryId}` makes a new session
+where pa-tui's replaces the session under its id; navigation without the
+branch summary or `restoreFiles`; tree folding and label editing; unlisted
+effort levels; the model picker's filter chips, details view and accounts;
+recent models recorded only by a cycle or a default; delete moves nothing
+to a trash; `tui rewinds used` and `tui toolbar pickers used`; settings rows
+beyond those the daemon reads; the agents view, bash view, context view, todo and question
 panels, the queue strip, crash and incident notices beyond the chat rows,
 reconnecting after the daemon's death, suspend (Ctrl+Z), clipboard and
 images, mouse selection and clicks, `@` fuzzy file search, selection in the
