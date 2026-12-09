@@ -1,0 +1,377 @@
+# The prompt editor (pa-tui `editor/`): multi-line text with a cursor, word
+# motions, the kill ring, undo, prompt history and pastes. Pure: every
+# function takes the editor table and changes it; the app decides which
+# action a key is (src/tui/keybindings.janet) and calls `act`.
+#
+# Text is kept as lines of clusters, so the cursor (:row, :col) counts
+# clusters and a wide or combined character is never split. A paste over 10
+# lines or 1000 characters is kept as an atomic `[paste #N +L lines]` marker
+# that the submitted text expands.
+
+(import ./width :as width)
+
+(def large-paste-lines "A paste over this many lines becomes a marker." 10)
+(def large-paste-chars "A paste over this many characters becomes a marker." 1000)
+(def history-limit "The most prompts the history keeps." 500)
+(def undo-limit "The most undo steps kept." 200)
+(def kill-ring-limit "The most kills the ring keeps." 30)
+
+(defn- split-lines [text]
+  (map |(map first (width/graphemes $)) (string/split "\n" text)))
+
+(defn make "An empty editor." []
+  @{:lines @[@[]] :row 0 :col 0 :goal nil
+    :history @[] :hindex nil :draft nil
+    :kills @[] :last nil :yanked nil
+    :undo @[] :redo @[]
+    :pastes @{} :paste-count 0})
+
+(defn text "The editor's text, paste markers as they show." [ed]
+  (string/join (map |(string/join $) (ed :lines)) "\n"))
+
+(defn empty-text? "Whether the editor holds no text." [ed]
+  (and (= 1 (length (ed :lines))) (empty? ((ed :lines) 0))))
+
+(defn- marker-pattern [id] (string "[paste #" id " "))
+
+(defn submit-text
+  "The text a submit sends: every paste marker replaced by its paste."
+  [ed]
+  (var t (text ed))
+  (eachp [id content] (ed :pastes)
+    (def start (string/find (marker-pattern id) t))
+    (when start
+      (def end (inc (string/find "]" t start)))
+      (set t (string (string/slice t 0 start) content (string/slice t end)))))
+  t)
+
+(defn- snapshot [ed] [(map array/slice (ed :lines)) (ed :row) (ed :col)])
+
+(defn- restore [ed [lines row col]]
+  (put ed :lines (map array/slice lines))
+  (put ed :row row)
+  (put ed :col col))
+
+(defn- push-undo
+  "Record the state before an edit; consecutive typing (`kind` :type) is one step."
+  [ed kind]
+  (unless (and (= kind :type) (= (ed :last) :type))
+    (array/push (ed :undo) (snapshot ed))
+    (when (> (length (ed :undo)) undo-limit) (array/remove (ed :undo) 0))
+    (array/clear (ed :redo))))
+
+(defn set-text
+  "Replace the text, cursor at its end."
+  [ed t]
+  (put ed :lines (split-lines t))
+  (put ed :row (dec (length (ed :lines))))
+  (put ed :col (length (last (ed :lines))))
+  (put ed :goal nil)
+  ed)
+
+(defn- line [ed] ((ed :lines) (ed :row)))
+
+(defn insert
+  "Insert text (it may hold newlines) at the cursor."
+  [ed t &opt kind]
+  (push-undo ed (or kind :type))
+  (def parts (split-lines t))
+  (def cur (line ed))
+  (def before (array/slice cur 0 (ed :col)))
+  (def after (array/slice cur (ed :col)))
+  (def lines (ed :lines))
+  (def row (ed :row))
+  (def new (map array/slice parts))
+  (put new 0 (array/concat before (new 0)))
+  (def last-i (dec (length new)))
+  (def col (length (new last-i)))
+  (put new last-i (array/concat (new last-i) after))
+  (array/remove lines row)
+  (array/insert lines row ;new)
+  (put ed :row (+ row last-i))
+  (put ed :col col)
+  (put ed :goal nil)
+  (put ed :hindex nil)
+  (put ed :last (or kind :type))
+  ed)
+
+(defn paste
+  ```Insert pasted text: line breaks to LF, other controls and escape
+  sequences dropped; a path pasted after a word character gets a space
+  before it; a large paste becomes a `[paste #N ...]` marker. A paste that
+  cleans to nothing changes nothing.```
+  [ed raw]
+  (var t (width/clean raw))
+  (unless (empty? t)
+    (def before (get (line ed) (dec (ed :col))))
+    (when (and before (index-of (t 0) [47 126 46])
+               (peg/match '(+ (range "az" "AZ" "09") "_") before))
+      (set t (string " " t)))
+    (def nlines (length (string/split "\n" t)))
+    (def nchars (length (width/graphemes t)))
+    (if (or (> nlines large-paste-lines) (> nchars large-paste-chars))
+      (let [id (inc (ed :paste-count))]
+        (put ed :paste-count id)
+        (put (ed :pastes) id t)
+        (insert ed (if (> nlines large-paste-lines)
+                     (string "[paste #" id " +" nlines " lines]")
+                     (string "[paste #" id " " nchars " chars]"))
+                :paste))
+      (insert ed t :paste)))
+  ed)
+
+(defn- class [g]
+  (cond (or (= g " ") (= g "\t")) :space
+        (and (= 1 (length g)) (peg/match '(set "!\"#$%&'()*+,-./:;<=>?@[\\]^`{|}~") g)) :punct
+        :word))
+
+(defn- marker-before
+  "The length in clusters of the paste marker ending at column `col` of `ln`, or nil."
+  [ed ln col]
+  (when (and (pos? col) (= "]" (ln (dec col))))
+    (def s (string/join (array/slice ln 0 col)))
+    (var found nil)
+    (eachk id (ed :pastes)
+      (when-let [start (string/find (marker-pattern id) s)]
+        (when (= (string/find "]" s start) (dec (length s)))
+          (set found (length (width/graphemes (string/slice s start)))))))
+    found))
+
+(defn- word-left-col [ed]
+  (def ln (line ed))
+  (var c (ed :col))
+  (while (and (pos? c) (= :space (class (ln (dec c))))) (-- c))
+  (if-let [m (marker-before ed ln c)]
+    (- c m)
+    (do
+      (when (pos? c)
+        (def k (class (ln (dec c))))
+        (while (and (pos? c) (= k (class (ln (dec c))))) (-- c)))
+      c)))
+
+(defn- word-right-col [ed]
+  (def ln (line ed))
+  (def n (length ln))
+  (var c (ed :col))
+  (while (and (< c n) (= :space (class (ln c)))) (++ c))
+  (when (< c n)
+    (def k (class (ln c)))
+    (while (and (< c n) (= k (class (ln c)))) (++ c)))
+  c)
+
+(defn- kill
+  "Delete columns [from, to) of the current line into the kill ring; `dir` :back prepends to a run of kills."
+  [ed from to dir]
+  (def ln (line ed))
+  (def killed (string/join (array/slice ln from to)))
+  (push-undo ed :kill)
+  (put ed :lines (let [ls (ed :lines)] (put ls (ed :row) (array/concat (array/slice ln 0 from) (array/slice ln to))) ls))
+  (put ed :col from)
+  (def ring (ed :kills))
+  (if (and (= (ed :last) :kill) (not (empty? ring)))
+    (put ring (dec (length ring)) (if (= dir :back) (string killed (last ring)) (string (last ring) killed)))
+    (do (array/push ring killed) (when (> (length ring) kill-ring-limit) (array/remove ring 0))))
+  (put ed :last :kill))
+
+(defn- join-lines
+  "Join line `row` with the one after it."
+  [ed row]
+  (def ls (ed :lines))
+  (push-undo ed :join)
+  (def col (length (ls row)))
+  (array/concat (ls row) (ls (inc row)))
+  (array/remove ls (inc row))
+  (put ed :row row)
+  (put ed :col col))
+
+(defn- history-move
+  "Step through the history: -1 older, 1 newer; past the newest, the draft returns."
+  [ed step]
+  (def h (ed :history))
+  (unless (empty? h)
+    (def at (ed :hindex))
+    (def next (if at (+ at step) (if (neg? step) (dec (length h)) nil)))
+    (cond
+      (nil? next) nil
+      (< next 0) nil
+      (>= next (length h)) (do (set-text ed (or (ed :draft) "")) (put ed :hindex nil) (put ed :draft nil))
+      (do (unless at (put ed :draft (text ed)))
+        (set-text ed (h next))
+        (put ed :hindex next)))))
+
+(defn history-add
+  "Remember a submitted prompt (a repeat of the newest is kept once)."
+  [ed t]
+  (def h (ed :history))
+  (unless (or (empty? (string/trim t)) (= t (last h)))
+    (array/push h t)
+    (when (> (length h) history-limit) (array/remove h 0)))
+  ed)
+
+(defn clear
+  "Empty the editor (its history, kills and undo kept)."
+  [ed]
+  (push-undo ed :clear)
+  (put ed :lines @[@[]])
+  (put ed :row 0)
+  (put ed :col 0)
+  (put ed :hindex nil)
+  (put ed :draft nil)
+  (put ed :last nil)
+  (table/clear (ed :pastes))
+  ed)
+
+(defn act
+  ```Perform the editing action `id` (a tui.editor.* or tui.input.newLine
+  keybinding id). Returns true when `id` is an editor action.```
+  [ed id]
+  (def ls (ed :lines))
+  (def ln (line ed))
+  (def row (ed :row))
+  (def col (ed :col))
+  (def last-row (dec (length ls)))
+  (def was (ed :last))
+  (put ed :last nil)
+  (def handled
+    (case id
+      "tui.editor.cursorLeft" (do (cond (pos? col) (put ed :col (dec col))
+                                        (pos? row) (do (put ed :row (dec row)) (put ed :col (length (ls (dec row))))))
+                                true)
+      "tui.editor.cursorRight" (do (cond (< col (length ln)) (put ed :col (inc col))
+                                         (< row last-row) (do (put ed :row (inc row)) (put ed :col 0)))
+                                 true)
+      "tui.editor.cursorUp" (if (pos? row)
+                              (do (def goal (or (ed :goal) col))
+                                (put ed :row (dec row)) (put ed :col (min goal (length (ls (dec row)))))
+                                (put ed :goal goal) true)
+                              (do (history-move ed -1) true))
+      "tui.editor.cursorDown" (if (< row last-row)
+                                (do (def goal (or (ed :goal) col))
+                                  (put ed :row (inc row)) (put ed :col (min goal (length (ls (inc row)))))
+                                  (put ed :goal goal) true)
+                                (do (history-move ed 1) true))
+      "tui.editor.cursorWordLeft" (do (if (and (zero? col) (pos? row))
+                                        (do (put ed :row (dec row)) (put ed :col (length (ls (dec row)))))
+                                        (put ed :col (word-left-col ed)))
+                                    true)
+      "tui.editor.cursorWordRight" (do (if (and (= col (length ln)) (< row last-row))
+                                         (do (put ed :row (inc row)) (put ed :col 0))
+                                         (put ed :col (word-right-col ed)))
+                                     true)
+      "tui.editor.cursorLineStart" (do (put ed :col 0) true)
+      "tui.editor.cursorLineEnd" (do (put ed :col (length ln)) true)
+      "tui.editor.cursorDocStart" (do (put ed :row 0) (put ed :col 0) true)
+      "tui.editor.cursorDocEnd" (do (put ed :row last-row) (put ed :col (length (ls last-row))) true)
+      "tui.editor.deleteCharBackward"
+      (do (cond
+            (marker-before ed ln col) (let [m (marker-before ed ln col)]
+                                        (push-undo ed :delete)
+                                        (put ls row (array/concat (array/slice ln 0 (- col m)) (array/slice ln col)))
+                                        (put ed :col (- col m)))
+            (pos? col) (do (push-undo ed :delete) (array/remove ln (dec col)) (put ed :col (dec col)))
+            (pos? row) (join-lines ed (dec row)))
+        true)
+      "tui.editor.deleteCharForward"
+      (do (cond (< col (length ln)) (do (push-undo ed :delete) (array/remove ln col))
+                (< row last-row) (join-lines ed row))
+        true)
+      "tui.editor.deleteWordBackward" (do (if (and (zero? col) (pos? row))
+                                            (join-lines ed (dec row))
+                                            (do (put ed :last was) (kill ed (word-left-col ed) col :back)))
+                                        true)
+      "tui.editor.deleteWordForward" (do (if (and (= col (length ln)) (< row last-row))
+                                           (join-lines ed row)
+                                           (do (put ed :last was) (kill ed col (word-right-col ed) :forward)))
+                                       true)
+      "tui.editor.deleteToLineStart" (do (if (and (zero? col) (pos? row))
+                                           (join-lines ed (dec row))
+                                           (do (put ed :last was) (kill ed 0 col :back)))
+                                       true)
+      "tui.editor.deleteToLineEnd" (do (if (and (= col (length ln)) (< row last-row))
+                                         (join-lines ed row)
+                                         (do (put ed :last was) (kill ed col (length ln) :forward)))
+                                     true)
+      "tui.editor.yank" (do (when-let [k (last (ed :kills))]
+                              (put ed :yank-before (snapshot ed))
+                              (insert ed k :yank))
+                          (put ed :last :yank)
+                          true)
+      "tui.editor.yankPop" (do (when (and (= was :yank) (> (length (ed :kills)) 1))
+                                 # The text the last yank put in gives way to the kill before it.
+                                 (def ring (ed :kills))
+                                 (array/insert ring 0 (array/pop ring))
+                                 (restore ed (ed :yank-before))
+                                 (insert ed (last ring) :yank))
+                               (put ed :last :yank)
+                               true)
+      "tui.editor.undo" (do (when-let [s (array/pop (ed :undo))]
+                              (array/push (ed :redo) (snapshot ed))
+                              (restore ed s))
+                          true)
+      "tui.editor.redo" (do (when-let [s (array/pop (ed :redo))]
+                              (array/push (ed :undo) (snapshot ed))
+                              (restore ed s))
+                          true)
+      "tui.editor.transposeChars" (do (when (and (pos? col) (>= (length ln) 2))
+                                        (push-undo ed :transpose)
+                                        (def c (if (= col (length ln)) (dec col) col))
+                                        (def a (ln (dec c)))
+                                        (put ln (dec c) (ln c))
+                                        (put ln c a)
+                                        (put ed :col (inc c)))
+                                      true)
+      "tui.input.newLine" (do (insert ed "\n" :newline) true)
+      false))
+  (unless (index-of id ["tui.editor.cursorUp" "tui.editor.cursorDown"]) (put ed :goal nil))
+  handled)
+
+(defn layout
+  ```The editor's visual rows at `width` columns: {:rows [text ...] :cursor
+  [row col]}, each logical line wrapped between clusters, the cursor at its
+  visual row and column.```
+  [ed width]
+  (def width (max 1 width))
+  (def rows @[])
+  (var cursor [0 0])
+  (eachp [r ln] (ed :lines)
+    (var buf @"")
+    (var w 0)
+    (def start-row (length rows))
+    (eachp [c g] ln
+      (when (and (= r (ed :row)) (= c (ed :col)))
+        (if (>= w width)
+          (set cursor [(inc (length rows)) 0])
+          (set cursor [(length rows) w])))
+      (def gw (width/str-width g))
+      (when (> (+ w gw) width)
+        (array/push rows (string buf))
+        (set buf @"")
+        (set w 0)
+        (when (and (= r (ed :row)) (= c (ed :col))) (set cursor [(length rows) 0])))
+      (buffer/push buf g)
+      (+= w gw))
+    (when (and (= r (ed :row)) (= (ed :col) (length ln)))
+      (if (>= w width)
+        (do (array/push rows (string buf)) (set buf @"") (set w 0) (set cursor [(length rows) 0]))
+        (set cursor [(length rows) w])))
+    (array/push rows (string buf)))
+  {:rows rows :cursor cursor})
+
+(defn token-at-cursor
+  ```The text before the cursor on its line back to the last space: the token
+  autocomplete completes, with its start column.```
+  [ed]
+  (def ln (line ed))
+  (var c (ed :col))
+  (while (and (pos? c) (not= " " (ln (dec c)))) (-- c))
+  [(string/join (array/slice ln c (ed :col))) c])
+
+(defn replace-token
+  "Replace columns [start, cursor) of the current line with `t` (a completion)."
+  [ed start t]
+  (push-undo ed :complete)
+  (def ln (line ed))
+  (put (ed :lines) (ed :row) (array/concat (array/slice ln 0 start) (map first (width/graphemes t)) (array/slice ln (ed :col))))
+  (put ed :col (+ start (length (width/graphemes t))))
+  (put ed :last nil)
+  ed)
