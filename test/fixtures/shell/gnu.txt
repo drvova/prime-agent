@@ -1,0 +1,385 @@
+### sed labels and branches
+printf 'a\nb\nc\n' | sed ':a;N;$!ba;s/\n/,/g'; printf 'aaa\n' | sed ':b;s/a/x/;tb'; printf 'ab\ncd\n' | sed 's/a/A/;Tskip;s/$/!/;:skip'; printf 'a\nb\n' | sed 's/a/x/;N;t lbl;s/^/no/;:lbl'; printf 'b\n' | sed 'b end; s/b/X/; :end'; printf 'b\n' | sed -n '/b/b skip
+p
+:skip
+s/b/Y/p'; printf 'x\n' | sed 'b nope'; echo "rc=$?"
+--- 0
+a,b,c
+xxx
+Ab!
+cd
+nox
+b
+b
+Y
+sed: can't find label for jump to `nope'
+rc=4
+### sed commands for files, listing and quitting
+printf 'a\tb\\c\001\n%s\n' "$(printf 'x%.0s' {1..80})" | sed -n 'l;l 0;l 10'; printf 'a\nb\n' | sed q5; echo "rc=$?"; printf 'a\nb\n' | sed '2Q3'; echo "rc=$?"; printf 'x\n' > r.txt; printf 'a\nb\n' | sed 'r r.txt'; printf 'l1\nl2\n' > R.txt; printf 'a\nb\nc\n' | sed 'R R.txt'; printf 'a\nb\n' | sed -n 'w out.txt'; cat out.txt; printf 'a\nb\n' | sed 's/a/A/w sw.txt'; cat sw.txt; printf 'a\nb\n' | sed -n 'W first.txt
+$p'; cat first.txt; printf 'a\nb\n' | sed 'z;s/^$/empty/'; printf 'a\n' | sed 'v;F'; printf 'a\n' | sed -n -l 5 'l'; printf 'a\nb\n' | sed '1e echo run'; printf 'echo hi\n' | sed 'e'; printf 'abc\n' | sed 's/.*/echo [&]/e'
+--- 0
+a\tb\\c\001$
+a\tb\\c\001$
+a\tb\\c\
+\001$
+xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\
+xxxxxxxxxxx$
+xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx$
+xxxxxxxxx\
+xxxxxxxxx\
+xxxxxxxxx\
+xxxxxxxxx\
+xxxxxxxxx\
+xxxxxxxxx\
+xxxxxxxxx\
+xxxxxxxxx\
+xxxxxxxx$
+a
+rc=5
+a
+rc=3
+a
+x
+b
+x
+a
+l1
+b
+l2
+c
+a
+b
+A
+b
+A
+b
+a
+b
+empty
+empty
+-
+a
+a$
+run
+a
+b
+hi
+[abc]
+### sed replacements, addresses and text
+echo hello world | sed 's/\w\+/\u&/g;s/o/\U&x\E!/'; echo hello | sed -E 's/(h)(e)/\U\1\l\2X/'; printf 'hello\n' | sed 's/\(l\+\)/[\U\1]/'; printf '1\n2\n3\n4\n' | sed '0,/[0-9]/s/^/>/'; printf '1\n2\n3\n4\n5\n' | sed -n '2,~4p'; printf 'a\nb\nc\n' | sed 'N;N;s/^/>/g;s/$/</g'; printf 'a\nb\nc\n' | sed 'N;N;s/^/>/Mg;s/$/</Mg'; printf 'abc\nxbz\n' | sed -n '/b/{s//B/;p}'; printf 'aaa\n' | sed 's/a/b/2g'; printf 'a.b.c\n' | sed 's/\./\n/2'; printf 'x\n' | sed 'a\
+one\
+two'; printf 'a\n' | sed 'a\  lead'; printf 'a\n' | sed '#n
+p'; printf 'a\n' | sed -n '/A/Ip'; printf 'a' | sed p; echo; printf 'a\nb\n' > f1; printf 'c\nd' > f2; sed p f2 f1; sed -s -n '$=' f1 f2; printf 'abc\n' | sed 'y/abc/\t\\x/'
+--- 0
+HellOX! World
+HeXllo
+he[LL]o
+>1
+2
+3
+4
+2
+3
+4
+>a
+b
+c<
+>a<
+>b<
+>c<
+aBc
+xBz
+abb
+a.b
+c
+x
+one
+two
+a
+  lead
+a
+a
+a
+a
+c
+c
+d
+d
+a
+a
+b
+b
+2
+2
+	\x
+### sed refuses a wrong script as gnu sed does
+echo x | sed 'k'; echo "rc=$?"; echo x | sed 's/x/y'; echo "rc=$?"; echo x | sed '}'; echo "rc=$?"; echo x | sed '{p'; echo "rc=$?"; echo x | sed 'y/ab/c/'; echo "rc=$?"; echo x | sed 's/a/b/q'; echo "rc=$?"; echo x | sed 'pq'; echo "rc=$?"; echo x | sed ':'; echo "rc=$?"; echo x | sed '1,'; echo "rc=$?"; echo x | sed 's//x/'; echo "rc=$?"; echo x | sed 's/a/b/0'; echo "rc=$?"
+--- 0
+sed: -e expression #1, char 1: unknown command: `k'
+rc=1
+sed: -e expression #1, char 5: unterminated `s' command
+rc=1
+sed: -e expression #1, char 1: unexpected `}'
+rc=1
+sed: -e expression #1, char 0: unmatched `{'
+rc=1
+sed: -e expression #1, char 7: strings for `y' command are different lengths
+rc=1
+sed: -e expression #1, char 7: unknown option to `s'
+rc=1
+sed: -e expression #1, char 2: extra characters after command
+rc=1
+sed: -e expression #1, char 1: ":" lacks a label
+rc=1
+sed: -e expression #1, char 2: unexpected `,'
+rc=1
+sed: -e expression #1, char 0: no previous regular expression
+rc=1
+sed: -e expression #1, char 7: number option to `s' command may not be zero
+rc=1
+### find runs commands with -exec and -execdir
+mkdir -p t/a t/b; touch t/a/x.txt t/a/y.log t/b/z.txt; find t -name '*.txt' -exec echo found {} \; | sort; find t -name '*.txt' -exec echo batch {} + | tr ' ' '\n' | sort; find t -name '*.txt' -execdir pwd \; | sed "s|$PWD|.|" | sort; find t -name '*.txt' -execdir echo {} + | sort; find t -name '*.txt' -exec echo pre-{}-post \; | sort; find . -maxdepth 0 -execdir echo {} \;; find t/a -maxdepth 0 -execdir echo {} \;; find t -name '*.txt' -exec false \; -print; echo "rc=$?"; find t -name '*.txt' -exec false {} +; echo "rc=$?"; find t -name z.txt -exec cat {} \; -exec echo after {} \;; find t/b -exec nosuchcmd {} \; ; echo "rc=$?"
+--- 0
+found t/a/x.txt
+found t/b/z.txt
+batch
+t/a/x.txt
+t/b/z.txt
+./t/a
+./t/b
+./x.txt
+./z.txt
+pre-t/a/x.txt-post
+pre-t/b/z.txt-post
+./.
+./a
+rc=0
+rc=1
+after t/b/z.txt
+find: 'nosuchcmd': No such file or directory
+find: 'nosuchcmd': No such file or directory
+rc=0
+### find refuses an -exec without its end and asks with -ok
+mkdir -p t/a; touch t/a/x.txt t/a/y.log; find t -exec; echo "rc=$?"; find t -exec echo {} ; echo "rc=$?"; find t -exec echo {} x +; echo "rc=$?"; find t -ok echo {} +; echo "rc=$?"; printf 'y\n' | find t/a -name 'x*' -ok echo ok {} \; ; printf 'n\n' | find t/a -name 'y*' -ok echo ok {} \; ; echo; printf 'y\n' | find t/a -name 'x*' -okdir echo {} \;; find t -name '*.log' -delete -o -print | sort
+--- 0
+find: missing argument to `-exec'
+rc=1
+find: missing argument to `-exec'
+rc=1
+find: missing argument to `-exec'
+rc=1
+find: missing argument to `-ok'
+rc=1
+< echo ... t/a/x.txt > ? ok t/a/x.txt
+< echo ... t/a/y.log > ? 
+< echo ... t/a/x.txt > ? ./x.txt
+t
+t/a
+t/a/x.txt
+### trap runs err where set -e would end the shell
+trap 'echo "err $?"' ERR; false; echo after; false || true; ! false; if false; then :; fi; while false; do :; done; true && false; echo "rc=$?"; f() { false; echo in-f; }; f; (exit 4); [[ 1 == 2 ]]; (( 0 )); g() { return 2; }; g; echo "rc=$?"; true | false; false | true; set -o pipefail; false | true; set +o pipefail; set -E; f; set -e; false; echo not-reached
+--- 1
+err 1
+after
+err 1
+rc=1
+in-f
+err 4
+err 1
+err 1
+err 2
+rc=2
+err 1
+err 1
+err 1
+in-f
+err 1
+### trap runs return and debug in the function that set them
+trap 'echo ret' RETURN; f() { echo f; }; f; g() { trap 'echo "gret $?"' RETURN; return 3; }; g; echo "after g $?"; f; echo 'echo src' > s.sh; . ./s.sh; trap -p; trap - RETURN; trap 'echo "dbg $BASH_COMMAND"' DEBUG; echo one; x=1; f; for i in 1; do :; done; trap - DEBUG; set -T; trap 'echo "ret $?"' RETURN; f; echo done
+--- 0
+f
+gret 0
+after g 3
+f
+src
+gret 0
+trap -- 'echo "gret $?"' RETURN
+dbg echo one
+one
+dbg x=1
+dbg f
+f
+dbg for i in 1
+dbg :
+dbg trap - DEBUG
+f
+ret 0
+done
+### trap lists and keeps signal handlers it never runs
+trap 'echo a' EXIT; trap 'echo b' INT TERM; trap '' HUP; trap 'x' ERR; trap - ERR; trap; echo ---; trap -p INT; trap - INT; trap -p; trap 'echo usr' USR1 sigint 15; trap -p SIGINT USR1 TERM; trap x FOO; echo "rc=$?"; trap x 99; echo "rc=$?"; trap -p FOO; echo "rc=$?"; trap echo; echo "rc=$?"; (trap 'echo inner' EXIT; echo sub); echo "$(trap -p EXIT)"; (trap -p HUP); trap -l | head -n 3; trap 'echo bye; exit 3' EXIT; exit 1
+--- 3
+trap -- 'echo a' EXIT
+trap -- '' SIGHUP
+trap -- 'echo b' SIGINT
+trap -- 'echo b' SIGTERM
+---
+trap -- 'echo b' SIGINT
+trap -- 'echo a' EXIT
+trap -- '' SIGHUP
+trap -- 'echo b' SIGTERM
+trap -- 'echo usr' SIGINT
+trap -- 'echo usr' SIGUSR1
+trap -- 'echo usr' SIGTERM
+bash: line 1: trap: FOO: invalid signal specification
+rc=1
+bash: line 1: trap: 99: invalid signal specification
+rc=1
+bash: line 1: trap: FOO: invalid signal specification
+rc=1
+trap: usage: trap [-lp] [[arg] signal_spec ...]
+rc=2
+sub
+inner
+trap -- 'echo a' EXIT
+trap -- '' SIGHUP
+ 1) SIGHUP	 2) SIGINT	 3) SIGQUIT	 4) SIGILL	 5) SIGTRAP
+ 6) SIGABRT	 7) SIGBUS	 8) SIGFPE	 9) SIGKILL	10) SIGUSR1
+11) SIGSEGV	12) SIGUSR2	13) SIGPIPE	14) SIGALRM	15) SIGTERM
+bye
+### jq destructuring alternatives try each pattern in turn
+jq -nc '[[3]] | .[] as [$a] ?// [$b] | if $a != null then error("err: \($a)") else {$a,$b} end'; jq -nc '{"a":1} | . as [$x] ?// {a:$x} | $x'; jq -nc '[1,[2]] | .[] as [$a] ?// $a | $a'; jq -nc '[1, {"b": 2}] | .[] as {$b} ?// $b | [$b]'; jq -nc '[[1]] | .[] as [$a] ?// [$b] | try error("x") catch "caught \(.)"'
+--- 0
+{"a":null,"b":3}
+1
+1
+2
+[1]
+[2]
+"caught x"
+### jq streams, sequences and line numbers
+printf '1\n2\n\n3' | jq -c '[., input_line_number]'; printf '{"a":\n1}\n[2]' | jq -c 'input_line_number'; jq -n 'input_line_number'; printf '\0361\n\0362\n' | jq -c --seq '. + 1'; echo '{"a":[1,{"b":2}],"c":[]} 3' | jq -c --stream .; echo '{"a":[1,{"b":2}]}' | jq -c --stream -n '[inputs]|length'; echo '{"a":[1,{"b":2}]}' | jq -c 'fromstream(tostream)'; jq -nc '[1|truncate_stream([[0],1],[[1,0],2],[[1,0]],[[1]])]'; echo '[1,[2,3]]' | jq -c --stream -n 'fromstream(inputs)'; echo '[1,[2,3]]' | jq -c --stream -n 'fromstream(1|truncate_stream(inputs))'
+--- 0
+[1,1]
+[2,2]
+[3,3]
+2
+2
+0
+2
+3
+[["a",0],1]
+[["a",1,"b"],2]
+[["a",1,"b"]]
+[["a",1]]
+[["c"],[]]
+[["c"]]
+[[],3]
+5
+{"a":[1,{"b":2}]}
+[[[0],2],[[0]]]
+[1,[2,3]]
+[2,3]
+### jq local time follows the shell's TZ
+TZ=America/New_York jq -nc '1700000000 | localtime, strflocaltime("%Y-%m-%d %H:%M:%S %Z %z"), (localtime|mktime), (gmtime|strflocaltime("%H %Z"))'; TZ=Asia/Kolkata jq -nc '1700000000 | localtime, strflocaltime("%H:%M %Z %z")'; TZ=Europe/Berlin jq -nc '1690000000 | strflocaltime("%F %T %Z %z"), (localtime|.[6,7])'; TZ=EST5EDT jq -nc '1690000000 | strflocaltime("%F %T %Z %z")'; TZ=XYZ-3 jq -nc '1690000000 | strflocaltime("%F %T %Z %z")'
+--- 0
+[2023,10,14,17,13,20,2,317]
+"2023-11-14 17:13:20 EST +0000"
+1699982000
+"22 EST"
+[2023,10,15,3,43,20,3,318]
+"03:43 IST +0000"
+"2023-07-22 06:26:40 CET +0000"
+6
+202
+"2023-07-22 00:26:40 EST +0000"
+"2023-07-22 07:26:40 XYZ +0000"
+### jq modules from the library path and home
+mkdir -p lib sub lib/dirmod; echo 'def inc: . + 1; def twice(f): f | f;' > lib/m.jq; echo 'def hello: "hi from sub";' > sub/s.jq; echo '{"k": 5}' > lib/data.json; echo 'module {name: "x"}; import "m" as m; include "n" {search: "./q"}; import "data" as $d; def go: m::inc | m::inc;' > lib/chain.jq; echo 'def f: "dirmod";' > lib/dirmod/dirmod.jq; jq -nc -L lib 'import "m" as m; 1 | m::inc, m::twice(m::inc)'; jq -nc -L lib 'include "m"; 1 | inc'; jq -nc -L lib 'import "data" as $d; $d, $d::d'; jq -nc -L . 'import "sub/s" as s; s::hello'; jq -nc 'import "nope" as n; 1'; echo "rc=$?"; echo 'def inc: . + 1;' > lib/n.jq; jq -nc -Llib 'import "chain" as c; 1 | c::go'; jq -nc 'import "m" as m {search: "./lib"}; 2 | m::inc'; jq -nc -L lib 'include "m"; def inc: . + 100; 1 | inc'; jq -nc -L lib 'import "dirmod" as d; d::f'; jq -c -L lib modulemeta <<< '"chain"'; echo 'def home: "home";' > "$HOME/.jq"; jq -nc 'home'; rm "$HOME/.jq"; mkdir "$HOME/.jq"; echo 'def h: "dir";' > "$HOME/.jq/h.jq"; jq -nc 'import "h" as h; h::h'
+--- 0
+2
+3
+2
+[{"k":5}]
+[{"k":5}]
+"hi from sub"
+jq: error: module not found: nope
+
+jq: 1 compile error
+rc=3
+jq: error: module not found: n
+
+jq: 1 compile error
+3
+101
+"dirmod"
+{"name":"x","deps":[{"as":"m","is_data":false,"relpath":"m"},{"search":"./q","is_data":false,"relpath":"n"},{"as":"d","is_data":true,"relpath":"data"}],"defs":["go/0"]}
+"home"
+"dir"
+### jq regexes look around, group without capturing and name their groups
+jq -nc '"price: $42, tax: $7" | [scan("(?<=\\$)\\d+")]'; jq -nc '"foobar foobaz" | [match("foo(?!bar)"; "g") | .offset]'; jq -nc '"abc123" | test("^(?=.*\\d)(?=.*[a-z])")'; jq -nc '"2023-11-14" | capture("(?<y>\\d+)-(?<m>\\d+)-(?:\\d+)")'; jq -nc '"aaa" | sub("a+?"; "X")'; jq -nc '"a.b.c" | [splits("(?<!^)\\.")]'; jq -nc '"line1\nline2" | test("1$")'; jq -nc '"x\n" | test("x$")'
+--- 0
+["42","7"]
+[7]
+true
+{"y":"2023","m":"11"}
+"Xaa"
+["a","b","c"]
+false
+true
+### find keeps each -exec's batch apart and runs an -execdir batch as its directory is left
+mkdir -p t/a t/b; touch t/a/x t/b/y; find t -name x -exec echo A {} + -exec echo B {} +; find t -execdir echo {} + | sort; find t -execdir echo [{}] +; echo "rc=$?"
+--- 0
+A t/a/x
+B t/a/x
+./a
+./b
+./t
+./x
+./y
+find: In '-execdir ... {} +' the '{}' must appear by itself, but you specified '[{}]'
+rc=1
+### trap runs err once for a compound command and debug for each round of a for
+trap 'echo "err $?"' ERR; { false; }; if true; then false; fi; case a in a) false;; esac; for i in 1; do false; done; while true; do false; break; done; (false); echo ---; trap - ERR; trap 'echo "dbg $BASH_COMMAND"' DEBUG; for i in a b; do :; done; for i in $NONE; do :; done; ((  1+1 )); (( 2 +
+3 )); trap - DEBUG
+--- 0
+err 1
+err 1
+err 1
+err 1
+err 1
+err 1
+---
+dbg for i in a b
+dbg :
+dbg for i in a b
+dbg :
+dbg ((  1+1 ))
+dbg (( 2 +
+3 ))
+dbg trap - DEBUG
+### sed ends a jump's label at a blank or a brace and a step range past its first line
+printf 'x1\nx2\nx3\n' | sed '/x2/{s//Y/;b};s/x/Z/'; printf 'x\n' | sed -n '{:a};s/x/y/;ta};p'; echo "rc=$?"; printf 'x\n' | sed -n 'b a ;:a
+p'; printf 'a\nb\nc\nd\ne\n' | sed -n '2,~2p'; printf 'a\nb\nc\n' | sed -n '2,~0p'; printf 'a\nb\nc\nd\n' | sed -n '1,~2p'; printf 'abc\n' | sed 's/b*/X/g'; printf 'baaac\n' | sed 's/a*/X/g'; printf 'abc\n' | sed 's/b*/X/2'
+--- 0
+Z1
+Y
+Z3
+sed: -e expression #1, char 15: unexpected `}'
+rc=1
+x
+b
+c
+d
+b
+a
+b
+XaXcX
+XbXcX
+aXc
+### jq strftime names the TZ's standard zone as strflocaltime does
+TZ=America/New_York jq -n '1700000000 | strftime("%Z %z %H")'; TZ=America/New_York jq -n '1690000000 | gmtime | strftime("%Z")'; TZ=Asia/Kolkata jq -n '0 | strftime("%Z")'; jq -n '0 | strftime("%Z")'
+--- 0
+"EST +0000 22"
+"EST"
+"IST"
+"UTC"

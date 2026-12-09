@@ -83,7 +83,14 @@
   (merge sh {:vars (vars/copy (sh :vars)) :exported (table/clone (sh :exported))
              :funcs (table/clone (sh :funcs)) :args (array/slice (sh :args))
              :opts (table/clone (sh :opts)) :shopts (table/clone (sh :shopts))
-             :locals (map table/clone (sh :locals)) :traps @{}
+             :locals (map table/clone (sh :locals))
+             # A subshell keeps ERR with errtrace and DEBUG and RETURN with
+             # functrace; it lists its parent's traps until it sets one.
+             :traps (tabseq [name :in ["ERR" "DEBUG" "RETURN"]
+                             :when (get-in sh [:opts (if (= name "ERR") :errtrace :functrace)])
+                             :when (get-in sh [:traps name])]
+                      name (get-in sh [:traps name]))
+             :shown-traps (table/clone (b/visible-traps sh)) :traps-set false
              :dirstack (array/slice (sh :dirstack))}))
 
 # ------------------------------------------------------------------
@@ -222,26 +229,72 @@
 (var- run-command nil)
 (var- run-argv nil)
 
+(defn- trap-source
+  ```Run trap `name`'s `action`. The shell's own error there (a syntax
+  error in the handler) is reported as bash names it ("bash: error trap:
+  ...") and the shell goes on.```
+  [sh name action io]
+  (try (run-source sh action io nil)
+    ([e fib] (if-let [m (shell-message e)]
+               (try (io/write (io 2) "bash: " (if (= name "ERR") "error" (string/ascii-lower name)) " trap: " (string/slice m 6) "\n") ([_] nil))
+               (propagate e fib)))))
+
+(defn- run-trap
+  ```Run the handler of trap `name` with `$?` at `status`, unless it is
+  unset, ignored ("") or a handler is already running; `$?` is `status`
+  again after it.```
+  [sh name io status]
+  (def action (get-in sh [:traps name]))
+  (unless (or (nil? action) (= action "") (sh :in-trap))
+    (put sh :in-trap true)
+    (put sh :status status)
+    (defer (put sh :in-trap false)
+      (trap-source sh name action io))
+    (put sh :status status)))
+
+(defn- debug-trap
+  "Run the DEBUG trap, with BASH_COMMAND `text`, before the command it names."
+  [sh text io]
+  (when (and (get-in sh [:traps "DEBUG"]) (not (sh :in-trap)))
+    (b/set-var sh "BASH_COMMAND" text)
+    (run-trap sh "DEBUG" io (sh :status))))
+
 (defn- call-function [sh body argv io]
   (when (> (sh :depth) max-call-depth)
     (ex/shell-error (string (argv 0) ": maximum function nesting level exceeded (" max-call-depth ")")))
   (def saved-args (sh :args))
   (def frame @{})
+  # A function does not see the ERR trap without errtrace, nor DEBUG and
+  # RETURN without functrace; one it sets stays set after it returns.
+  (def stashed (seq [name :in ["ERR" "DEBUG" "RETURN"]
+                     :unless (get-in sh [:opts (if (= name "ERR") :errtrace :functrace)])]
+                 [name (get-in sh [:traps name])]))
+  (each [name _] stashed (put (sh :traps) name nil))
   (put sh :args (array/slice argv 1))
   (array/push (sh :locals) frame)
   (put sh :depth (inc (sh :depth)))
   (defer (do (put sh :args saved-args)
            (array/pop (sh :locals))
            (put sh :depth (dec (sh :depth)))
-           (eachp [k [v e]] frame (put (sh :vars) k v) (put (sh :exported) k e)))
-    (try (run-command sh body io)
-      ([e fib] (if (b/control? e :return) (e :status) (propagate e fib))))))
+           (eachp [k [v e]] frame (put (sh :vars) k v) (put (sh :exported) k e))
+           (each [name old] stashed (when (nil? (get-in sh [:traps name])) (put (sh :traps) name old))))
+    (when (get-in sh [:opts :functrace]) (run-trap sh "DEBUG" io (sh :status)))
+    (def status (try (run-command sh body io)
+                  ([e fib] (if (b/control? e :return) (e :status) (propagate e fib)))))
+    (run-trap sh "RETURN" io (sh :status))
+    status))
+
+(def- builtins (table/clone b/table))
 
 (defn- run-utility [sh name argv io env]
   (def u {:name name :args (slice argv 1) :in (io 0) :out (io 1) :err (io 2) :cwd (sh :cwd)
           :env (fn [k] (or (get env k) (when (get-in sh [:exported k]) (vars/scalar (get-in sh [:vars k])))))
           :environment (fn [] (b/env-of sh env))
-          :run (fn [argv io] (run-argv (subshell sh) argv io {} true))
+          :run (fn [argv io &opt cwd]
+                 (def sub (subshell sh))
+                 (when cwd (put sub :cwd cwd) (b/set-var sub "PWD" cwd))
+                 (run-argv sub argv io {} true))
+          :command? (fn [n] (truthy? (or (get builtins n) (get utilities/table n) (find-program sh n))))
           :find-program (fn [n] (find-program sh n))
           :utility? (fn [n] (truthy? (get utilities/table n)))})
   (def handed
@@ -279,7 +332,6 @@
     (do (report sh (io 2) (string "bash: " name ": " (if (string/find "/" name) "No such file or directory" "command not found")))
       127)))
 
-(def- builtins (table/clone b/table))
 
 (set run-argv
   (fn [sh argv io env no-functions]
@@ -332,12 +384,31 @@
                (b/control? e :continue) (if (> (e :status) 1) (b/control :continue (dec (e :status))) :continue)
                (propagate e fib)))))
 
+(defn- outcome [sh f]
+  (try (f)
+    ([e fib] (cond
+               (b/control? e :exit) (e :status)
+               (b/control? e :return) (e :status)
+               (or (b/control? e :break) (b/control? e :continue)) (sh :status)
+               (propagate e fib)))))
+
+(defn- exit-trap
+  ```A shell (the script's, or a subshell) ends with `status`: its EXIT
+  trap runs once, with `$?` at it, and an `exit` there gives the status
+  the shell ends with.```
+  [sh io status]
+  (if-let [action (get-in sh [:traps "EXIT"])]
+    (do (put (sh :traps) "EXIT" nil)
+      (put sh :status status)
+      (outcome sh |(do (trap-source sh "EXIT" action io) status)))
+    status))
+
 (defn- run-compound [sh cmd io]
   (case (cmd :type)
     :group (run-list sh (cmd :body) io)
     :subshell (let [sub (subshell sh)]
-                (try (run-list sub (cmd :body) io)
-                  ([e fib] (if (b/control? e :exit) (e :status) (propagate e fib)))))
+                (exit-trap sub io (try (run-list sub (cmd :body) io)
+                                    ([e fib] (if (b/control? e :exit) (e :status) (propagate e fib))))))
     :if (do (var result nil)
           (each [c body] (cmd :clauses)
             (when (and (nil? result) (= 0 (in-cond sh |(run-list sh c io))))
@@ -354,6 +425,7 @@
            (var status 0)
            (each v items
              (when going
+               (debug-trap sh (cmd :text) io)
                (b/set-var sh (cmd :name) v)
                (when (= :break (loop-body sh (cmd :body) io)) (set going false))
                (set status (sh :status))))
@@ -389,6 +461,12 @@
     # cancellation lost the race with a program's end.
     (when (shared :stopped) (error "shell stopped"))
     (put sh :cur-err (io 2))
+    # The DEBUG trap runs before a simple command and a `((...))` (and
+    # before each round of a `for`, in run-compound).
+    (case (cmd :type)
+      :simple (debug-trap sh (cmd :text) io)
+      :arith (debug-trap sh (string "((" (cmd :src) "))") io)
+      nil)
     (try
       (case (cmd :type)
         :simple (run-simple sh cmd io)
@@ -454,8 +532,16 @@
       (set status (if final (run-pipeline sh pl io) (in-cond sh |(run-pipeline sh pl io))))
       (put sh :status status)
       (set ran-last (and final (not (pl :bang))))))
-  (when (and ran-last (not= status 0) (get-in sh [:opts :errexit]) (= 0 (sh :in-cond)))
-    (b/control :exit status))
+  # A failure that `set -e` would end the shell on runs the ERR trap first,
+  # unless the failure is a compound command's whose own last command ran
+  # it already (bash runs it for simple commands, subshells, `((...))` and
+  # `[[...]]`, not for a group, `if`, a loop or `case`).
+  (def last-cmds (get-in chain [(dec (length chain)) 1 :cmds]))
+  (when (and ran-last (not= status 0) (= 0 (sh :in-cond)))
+    (unless (and (= 1 (length last-cmds))
+                 (index-of ((last-cmds 0) :type) [:group :if :while :until :for :arith-for :case]))
+      (run-trap sh "ERR" io status))
+    (when (get-in sh [:opts :errexit]) (b/control :exit status)))
   status)
 
 (defn- start-job [sh item io]
@@ -541,7 +627,10 @@
                (def path (or (get argv 1) (ex/shell-error "source: filename argument required")))
                (def p (b/path-in sh path))
                (unless (os/stat p) (ex/shell-error (string path ": No such file or directory")))
-               (run-source sh (slurp p) io (when (> (length argv) 2) (slice argv 2))))
+               (def status (run-source sh (slurp p) io (when (> (length argv) 2) (slice argv 2))))
+               # A sourced file's end runs the RETURN trap, as a function's does.
+               (run-trap sh "RETURN" io (sh :status))
+               status)
     "." (fn [sh argv io] ((builtins "source") sh argv io))
     "eval" (fn [sh argv io] (run-source sh (string/join (slice argv 1) " ") io nil))
     "exec" (fn [sh argv io] (b/control :exit (run-argv sh (slice argv 1) io {} true)))
@@ -645,14 +734,6 @@
   [sh]
   (each n (sort (keys (get-in sh [:shared :jobs]))) (wait-job sh n)))
 
-(defn- outcome [sh f]
-  (try (f)
-    ([e fib] (cond
-               (b/control? e :exit) (e :status)
-               (b/control? e :return) (e :status)
-               (or (b/control? e :break) (b/control? e :continue)) (sh :status)
-               (propagate e fib)))))
-
 (defn run-script
   ```Run `src` on shell `sh` with streams `io` ({0 input 1 output 2 output});
   returns its exit status. A syntax error is status 2, reported on io 2. An
@@ -677,10 +758,4 @@
                          (do (put sh :status (e :status)) (set skip-line (item :line)))
                          (propagate e fib))))))
         (sh :status))
-      (def status (outcome sh run-lines))
-      (if-let [action (get-in sh [:traps "EXIT"])]
-        (do (put (sh :traps) "EXIT" nil)
-          (put sh :status status)
-          (def trapped (outcome sh |(do (run-source sh action io nil) status)))
-          trapped)
-        status))))
+      (exit-trap sh io (outcome sh run-lines)))))

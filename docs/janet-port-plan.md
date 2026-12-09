@@ -292,15 +292,58 @@ Status (branch `port/w4-tools4`):
   from `shell.md`'s "What `bash` is", adapted to the Janet shell.
   `pa-shell`'s corpus (`test/fixtures/shell/corpus.txt`, 90 cases, jq's
   included) replays in `test/test-shell-corpus.janet`.
-- Remains. `refine` and `better`, which need a turn-end hook in
-  `src/engine/` (a refinement pass on another model; `better`'s rewrite and
-  its acceptance checks); `web-read save:` (png/pdf capture through a
-  browser) and `web-automate`. In the shell: `sed` labels and branches,
-  `find -exec`, `trap` beyond `EXIT`, and jq's `--stream`, `--seq`,
-  `input_line_number`, `localtime`, `?//` and modules, which run on the
-  installed program; jq's regular expressions have no look-around.
-  (`umask`, `ulimit` and `suspend` are refused with pa-shell's words, as
-  they would change the shared process.)
+- Done (branch `port/w4-shell`), beyond what pa-shell had:
+  - `sed`: GNU sed's commands, labels and branches (`:`, `b`, `t`, `T`), the
+    `s` flags (`e`, `w file`, `m`, `M`, case conversion), `l`, `q`/`Q`
+    with codes, `r R w W e F z v`, `0,/re/`, `addr,~N`, and GNU's error
+    texts and exit codes (`-z` and `--debug` still go to the program).
+  - `find`: `-exec`, `-execdir` (`;` and `+`), `-ok`, `-okdir` and
+    `-delete`, their commands run on the shell that runs `find`.
+  - `trap`: `ERR`, `RETURN` and `DEBUG` as bash runs them (`set -E`,
+    `set -T`, `BASH_COMMAND`), `EXIT` in subshells, and signal handlers kept
+    and listed (`trap -p`, `trap -l`) but never run, as no signal reaches a
+    script.
+  - jq: `--stream` (with `tostream`, `fromstream`, `truncate_stream`),
+    `--seq`, `input_line_number`, `localtime`, `strflocaltime` and `%Z` from
+    the shell's `TZ` (`src/shell/timezone.janet`: TZif files and POSIX TZ
+    rules), `?//` destructuring alternatives, modules (`import`, `include`,
+    `-L`, a directive's `search`, `~/.jq` as a directory or a file,
+    `modulemeta`), and look-around, non-capturing and named groups and lazy
+    repeats in its regular expressions (`src/shell/regex.janet`'s `:perl`).
+  - Each recorded from bash 5.2, GNU sed 4.9, find 4.9 and jq 1.7 into
+    `test/fixtures/shell/gnu.txt`, replayed by `test/test-shell-corpus.janet`.
+  - `web-read :save` (`src/web_capture.janet`): a png of the viewport or a
+    pdf through the local Chrome or Chromium pa-core would find, run by its
+    own command line as a process group in the orphan journal; the write is
+    asked of the call policy as `web-read save` (privileged).
+    `test/test-web-capture.janet`.
+- Review (branch `port/w4-shell-review`), each fix with a case recorded
+  from the GNU tools in `gnu.txt` or a test in `test-shell-interp.janet`:
+  ERR ran twice for a failing group, `if`, loop or `case`; DEBUG ran once
+  per `for` (bash: each round) and re-spaced `((...))`; a trap handler that
+  did not parse raised out of the script (now reported as bash's "error
+  trap: ..."); two `-exec ... {} +` actions shared one batch, and
+  `-execdir +` now runs a directory's batch as find leaves it; sed's `b}`
+  read the brace as the label, `addr,~N` closed on its first line, and
+  `s/b*/X/g` matched empty right after a match; jq's `strftime` printed
+  `UTC` for `%Z` whatever `TZ` said.
+- Remains. In the shell: `sed -z`, sed's `\xHH`, `\oNNN` and `\dNNN`
+  escapes, jq's inline regex flags (`(?i)`), and the error text's
+  `(at <file>:<line>)` that jq adds to a runtime error; `jq --seq` reads
+  RS-separated input but does not abandon a text an RS cuts off (jq skips
+  it, with a warning at the end of input; the port fails with a parse
+  error); DEBUG before `[[...]]`, `case` and `for ((...))`'s three parts;
+  `$LINENO` (empty, so an ERR handler cannot name its line);
+  `find` lists a directory's entries in name order, not the directory's
+  order. On the web: what needs the browser's DevTools protocol, which the
+  port does not speak (no websocket client): `web-read :save` with
+  `:full-page`, `:marks`, `:landscape`, `:background` or `:init-script`
+  (each refused by name), the user's `web.crawl` identity and the session's
+  cookie jar in a capture, a capture's page title, and `web-automate`
+  (refused: with pa-core's words when no browser is installed, else saying
+  this build does not drive one). The `agent web crawls` telemetry counters
+  for captures have no emitter yet. (`umask`, `ulimit` and `suspend` are
+  refused with pa-shell's words, as they would change the shared process.)
 
 ### W5 — Session storage and lifecycle (session 15k, agent_state 1k, pa-log 2k)
 - Leases, the display transcript, the saved-session catalog and its cache,

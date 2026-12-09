@@ -108,7 +108,7 @@ printf '[%.0s' {1..10001} | jq .; echo "depth rc=$?"
 jq -n '"[" * 10001 | fromjson'; echo "fromjson rc=$?"
 jq -c 'def walk_all: .[]? | walk_all; [walk_all], ([.a[] | def up: if . < 5 then . + 1 | up else . end; up])' f.json; echo "recursion rc=$?"
 jq -n 'def f: 1 + f; f'; echo "endless rc=$?"
-jq --stream . f.json; echo "option rc=$?"```)
+jq -a . f.json; echo "option rc=$?"```)
   (is= [0 (string "jq: error: syntax error: unexpected end of the filter\njq: 1 compile error\nsyntax rc=3\n"
                   "jq: error: nosuch/1 is not defined\njq: error: $undefined is not defined\njq: 2 compile errors\nundefined rc=3\n"
                   "[1]\njq: parse error: Unfinished JSON term at line 2, column 0\ninput rc=5\n"
@@ -119,7 +119,7 @@ jq --stream . f.json; echo "option rc=$?"```)
                   (string/repeat "[" 37) "...')\nfromjson rc=5\n"
                   "[]\n[5,5]\nrecursion rc=0\n"
                   "jq: error: the filter's functions call each other more than 50000 deep\nendless rc=5\n"
-                  "jq: option --stream is not supported by Prime Agent's built-in jq, and no jq program is installed on this machine\noption rc=2\n")]
+                  "jq: option -a is not supported by Prime Agent's built-in jq, and no jq program is installed on this machine\noption rc=2\n")]
        (run script)))
 
 (deftest jq-hands-what-it-does-not-run-to-the-program-with-its-input
@@ -130,8 +130,8 @@ jq --stream . f.json; echo "option rc=$?"```)
   (os/mkdir programs)
   (spit (string programs "/jq") "#!/bin/sh\nread -r input\necho \"the program got: $* < $input\"\n")
   (os/chmod (string programs "/jq") 8r755)
-  (is= [0 "the program got: --stream -c . < [1]\nthe program got: -c input_line_number < [2]\n[5]\n"]
-       (run "echo '[1]' | jq --stream -c .\necho '[2]' | jq -c 'input_line_number'\necho '[4]' | jq -c 'map(. + 1)'"
+  (is= [0 "the program got: -a -c . < [1]\nthe program got: -c frexp < [2]\n[5]\n"]
+       (run "echo '[1]' | jq -a -c .\necho '[2]' | jq -c 'frexp'\necho '[4]' | jq -c 'map(. + 1)'"
             @{"PATH" programs} dir)))
 
 (deftest a-fault-in-a-utility-is-that-commands-failure
@@ -223,6 +223,17 @@ jq --stream . f.json; echo "option rc=$?"```)
   (def says ": not available in Prime Agent's built-in shell: it would change the process every session shares (run the script under a system shell with `bash -c` or `sh -c` instead)\n")
   (is= [0 (string "umask" says "rc=1\nulimit" says "rc=1\n")]
        (run "umask 077; echo rc=$?; ulimit -n; echo rc=$?")))
+
+(deftest a-trap-handler-that-does-not-parse-is-reported-and-the-script-goes-on
+  # bash names the trap ("bash: error trap: ...") and runs on; the handler's
+  # error never ends the script itself.
+  (def unterminated "syntax error: unterminated ' (line 1)\n")
+  (is= [3 (string "bash: error trap: " unterminated "after 1\n"
+                  "bash: debug trap: " unterminated "next\n"
+                  # DEBUG runs before the `trap - DEBUG` that removes it.
+                  "bash: debug trap: " unterminated
+                  "bash: exit trap: " unterminated)]
+       (run "trap \"echo it's\" ERR; false; echo after $?; trap - ERR\ntrap \"echo it's\" DEBUG; echo next; trap - DEBUG\ntrap \"echo it's\" EXIT; exit 3")))
 
 (deftest a-directory-is-not-copied-or-moved-into-itself
   (is= [0 (string "cp: cannot copy a directory, 'a', into itself, 'a/sub'\ncp=1\n"

@@ -9,10 +9,10 @@
 (import ../src/shell/interp :as interp)
 (import ../src/shell/streams :as streams)
 
-(def corpus-file (string (string/slice (dyn :current-file) 0 -24) "/fixtures/shell/corpus.txt"))
+(def fixtures (string (string/slice (dyn :current-file) 0 -24) "/fixtures/shell/"))
 
-(defn- cases []
-  (seq [c :in (string/split "\n### " (slurp corpus-file))]
+(defn- cases [file]
+  (seq [c :in (string/split "\n### " (slurp (string fixtures file)))]
     (def c (if (string/has-prefix? "### " c) (string/slice c 4) c))
     (def nl (string/find "\n" c))
     (def name (string/slice c 0 nl))
@@ -53,10 +53,12 @@
                 code)))
   [code (string (out :buf))])
 
-(deftest every-corpus-script-prints-what-bash-and-the-gnu-tools-print
+(defn- differences
+  "The cases of fixture `file` whose exit code or output differ."
+  [file]
   (def differing @[])
   (def only (os/getenv "SHELL_CORPUS_ONLY"))
-  (eachp [k c] (filter |(or (nil? only) (string/find only ($ :name))) (cases))
+  (eachp [k c] (filter |(or (nil? only) (string/find only ($ :name))) (cases file))
     (def [code printed] (try (run-case k c) ([e] [:raised (string e)])))
     (def same (and (= code (c :code)) (= printed (c :output))))
     (unless same
@@ -65,7 +67,18 @@
     (when (os/getenv "SHELL_CORPUS_VERBOSE")
       (eprint (if same "PASS " "DIFF ") (c :name))
       (unless same (eprintf "%s\n--- got exit %v:\n%s\n--- expected exit %v:\n%s\n" (c :script) code printed (c :code) (c :output)))))
-  (is= @[] differing))
+  differing)
+
+(deftest every-corpus-script-prints-what-bash-and-the-gnu-tools-print
+  (is= @[] (differences "corpus.txt")))
+
+# The cases this port adds past pa-shell's corpus, recorded the same way
+# (GNU bash 5.2, sed 4.9, findutils 4.9, jq 1.7): sed's labels, branches and
+# other commands, find's -exec family, trap's ERR, RETURN and DEBUG, and jq's
+# streams, sequences, local time, destructuring alternatives, modules and
+# look-around.
+(deftest every-added-script-prints-what-bash-and-the-gnu-tools-print
+  (is= @[] (differences "gnu.txt")))
 
 (remove-tree tmp)
 (report)

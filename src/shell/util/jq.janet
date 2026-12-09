@@ -2,17 +2,20 @@
 # jq 1.7's command line, printed values and exit codes (pa-shell
 # util/jq.rs).
 #
-# Options: -r -j -c -n -s -e -S -R -M -f, --tab, --indent N, --arg NAME
-# VALUE, --argjson NAME JSON, --slurpfile NAME FILE, --rawfile NAME FILE,
-# --args, --jsonargs, --unbuffered, and their long names. Anything else
-# (--stream, --seq, -a, -C, -L, ...) is the program's, as is a filter that
-# does not compile here when a jq program is installed (jq then says in
-# its own words whether the filter is wrong). Several input files are one
-# stream; `env` and `$ENV` are the shell's exported variables; `debug`,
-# `stderr` and errors go to the command's standard error; `halt` ends the
-# command. JSON nested deeper than 10,000 levels is refused wherever it is
-# read, and a filter longer than 16 KiB or nesting brackets deeper than 256
-# goes to the program. A long filter yields now and then, so a stop ends it.
+# Options: -r -j -c -n -s -e -S -R -M -f, -L DIR, --tab, --indent N, --arg
+# NAME VALUE, --argjson NAME JSON, --slurpfile NAME FILE, --rawfile NAME
+# FILE, --args, --jsonargs, --seq, --stream, --unbuffered, and their long
+# names. Anything else (-a, -C, --stream-errors, ...) is the program's, as
+# is a filter that does not compile here when a jq program is installed (jq
+# then says in its own words whether the filter is wrong). Several input
+# files are one stream; `env` and `$ENV` are the shell's exported
+# variables; `localtime` and `strflocaltime` read the shell's TZ; `import`
+# and `include` find modules in the directories -L names (~/.jq when none
+# does), and a ~/.jq file is included in every filter. `debug`, `stderr`
+# and errors go to the command's standard error; `halt` ends the command.
+# JSON nested deeper than 10,000 levels is refused wherever it is read, and
+# a filter longer than 16 KiB or nesting brackets deeper than 256 goes to
+# the program. A long filter yields now and then, so a stop ends it.
 
 (import ../streams :as io)
 (import ./invocation :as inv)
@@ -25,7 +28,7 @@
 
 (def- short-names
   {"r" "raw-output" "j" "join-output" "c" "compact-output" "n" "null-input" "s" "slurp"
-   "e" "exit-status" "S" "sort-keys" "R" "raw-input" "M" "monochrome-output" "f" "from-file"})
+   "e" "exit-status" "S" "sort-keys" "R" "raw-input" "M" "monochrome-output" "f" "from-file" "L" "library-path"})
 
 (defn jq
   "`jq [OPTIONS] [FILTER] [FILES...]`"
@@ -36,6 +39,7 @@
   (var filter nil)
   (def files @[])
   (def positionals @[])
+  (def library @[])
   (var options-ended false)
   (var misuse nil)
   (def args (u :args))
@@ -51,6 +55,8 @@
         (= positional :strings) (array/push positionals word)
         (array/push positionals [:json word]))
       (= word "--") (set options-ended true)
+      (and (string/has-prefix? "-L" word) (> (length word) 2))
+      (array/push library (string/slice word (if (string/has-prefix? "-L=" word) 3 2)))
       (each flag (if (string/has-prefix? "--" word)
                    [(string/slice word 2)]
                    (map |(or (short-names (string/from-bytes $)) (inv/unsupported (string "option -" (string/from-bytes $))))
@@ -68,6 +74,9 @@
           "tab" (put o :indent "\t")
           "monochrome-output" nil
           "unbuffered" nil
+          "seq" (put o :seq true)
+          "stream" (put o :stream true)
+          "library-path" (if-let [d (next-word)] (array/push library d) (set misuse "-L takes a parameter: (e.g. -L /search/path or -L/search/path)"))
           "indent" (let [w (next-word) k (and w (peg/match ~(* (number (some (range "09"))) -1) w))]
                      (cond
                        (nil? k) (set misuse "--indent takes a number")
@@ -101,12 +110,41 @@
             (index-of c [41 93 125]) (set depth (max 0 (dec depth)))))
     (when (> deepest filter-depth)
       (inv/unsupported (string "a filter that nests brackets more than " filter-depth " deep"))))
+  # Modules: the directories searched (jq's ~/.jq default when -L names
+  # none), and a source's [text dir file] there, or nil.
+  (def home ((u :env) "HOME"))
+  (defn expand-dir [d from]
+    (cond
+      (and home (or (= d "~") (string/has-prefix? "~/" d))) (string home (string/slice d 1))
+      (string/has-prefix? "/" d) d
+      (string from "/" d)))
+  (def search-dirs
+    (if (empty? library)
+      (let [d (and home (string home "/.jq"))] (if (and d (= :directory (os/stat d :mode))) [d] []))
+      (map |(expand-dir $ (u :cwd)) library)))
+  (defn locate [path ext search from]
+    (var found nil)
+    (def base (last (string/split "/" path)))
+    (each d (if search (map |(expand-dir $ from) search) search-dirs)
+      (each candidate [(string d "/" path ext) (string d "/" path "/" base ext)]
+        (when (and (nil? found) (= :file (os/stat candidate :mode)))
+          (when-let [text (try (slurp candidate) ([_] nil))]
+            (set found [(string text) (string/slice candidate 0 (last (string/find-all "/" candidate))) candidate])))))
+    found)
+  (def implicit
+    (when-let [p (and home (string home "/.jq"))]
+      (when (= :file (os/stat p :mode))
+        (when-let [text (try (slurp p) ([_] nil))] [(string text) home]))))
+  (var filter-env nil)
   # Compiled: the tree, or the faults that keep it from running.
   (def compiled
     (when source
       (try
-        (let [tree (parse/parse source)
-              faults (jq-eval/undefined tree [;(map |($ 1) named) "ARGS" "ENV" "__prog_args"])]
+        (let [program (parse/parse-program source)
+              tree (program :tree)
+              env (jq-eval/link (program :directives) locate (u :cwd) implicit)
+              faults (jq-eval/undefined tree [;(map |($ 1) named) "ARGS" "ENV" "__prog_args"] env)]
+          (set filter-env env)
           (if (empty? faults) tree faults))
         ([e f] (if-let [m (v/jq-error e)] @[m] (propagate e f))))))
   (when (and (array? compiled) ((u :find-program) "jq"))
@@ -164,25 +202,42 @@
               (array/push sources [:null (u :in)])
               (when-let [in (inv/open-input u f (fn [why] (inv/err u "jq: error: Could not open " f ": " why "\n") (set unopened true)))]
                 (array/push sources [f in]))))
-          (def ctx @{:filename :null :stderr |(inv/err u $)})
+          # The newlines read of the current input, for input_line_number.
+          (var lines @{:count 0})
+          (def ctx @{:filename :null :stderr |(inv/err u $) :tz ((u :env) "TZ")
+                     :line-number (fn [] (lines :count))
+                     :locate locate})
           (var at 0)
           (var current nil)
           (var broken false)
+          # With --stream, the events of the value read last, not yet given.
+          (def events @[])
+          (var events-at 0)
+          (def to-stream (when (o :stream) (parse/parse "tostream")))
           (defn next-value []
             (var out nil)
-            (while (and (nil? out) (not broken) (or current (< at (length sources))))
-              (unless current
-                (def [name in] (sources at))
-                (++ at)
-                (put ctx :filename name)
-                (set current (if (o :raw-input)
-                               (fn [] (when-let [[line] (io/read-line-raw in)] line))
-                               (v/reader |(io/read-chunk in)))))
-              (def got (try (current) ([e f] (set broken true) (propagate e f))))
-              (if (nil? got) (set current nil) (set out got)))
+            (while (and (nil? out) (not broken) (or (< events-at (length events)) current (< at (length sources))))
+              (if (< events-at (length events))
+                (do (set out (events events-at)) (++ events-at))
+                (do
+                  (unless current
+                    (def [name in] (sources at))
+                    (++ at)
+                    (put ctx :filename name)
+                    (set lines @{:count 0})
+                    (set current (if (o :raw-input)
+                                   (fn [] (when-let [[line] (io/read-line-raw in)] line))
+                                   (v/reader |(io/read-chunk in) :seq (o :seq) :lines lines))))
+                  (def got (try (current) ([e f] (set broken true) (propagate e f))))
+                  (cond
+                    (nil? got) (set current nil)
+                    to-stream (do (array/clear events) (set events-at 0)
+                                (jq-eval/run-filter to-stream got @{} @{:stderr |(inv/err u $)} |(array/push events $)))
+                    (set out got)))))
             out)
           (put ctx :next-input next-value)
           (defn print-value [x]
+            (when (o :seq) (inv/out u "\x1e"))
             (if (and (o :raw) (string? x))
               (inv/out u x)
               (inv/out u (v/write-value @"" x (o :indent) (o :sort))))
@@ -215,7 +270,8 @@
               (do
                 (set failure nil)
                 (try (jq-eval/run-filter compiled input vars ctx
-                                    (fn [x] (set last-truth (v/truthy x)) (print-value x)))
+                                    (fn [x] (set last-truth (v/truthy x)) (print-value x))
+                                    filter-env)
                   ([e f]
                     (cond
                       (v/jq-error e)

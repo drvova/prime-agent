@@ -91,6 +91,15 @@
                                  (if sub (bind sub val env input |(go (inc i) $)) (go (inc i) env)))))))
             (go 0 env))))
 
+(defn- pattern-names
+  "The variable names pattern `pat` binds."
+  [pat]
+  (case (pat 0)
+    :pvar [(pat 1)]
+    :parr (mapcat pattern-names (pat 1))
+    :pobj (mapcat (fn [[_ sub var-name]] [;(if var-name [var-name] []) ;(if sub (pattern-names sub) [])]) (pat 1))
+    :palt (mapcat pattern-names (pat 1))))
+
 (defn- paths-of
   "The paths `node` gives on `x`."
   [node env x]
@@ -281,7 +290,23 @@
                                                       (set state [p2 y])
                                                       (if extract (run extract benv p2 y emit) (emit p2 y)))))))))))
       :as (let [[_ src pat body] node]
-            (each-output src env x (fn [item] (bind pat item env x |(run body $ p x emit)))))
+            (if (= (pat 0) :palt)
+              # `?//`: every alternative's variables start null; an error in
+              # binding one, or in the body after it, tries the next, and the
+              # last one's error is the expression's.
+              (let [pats (pat 1)
+                    names (distinct (mapcat pattern-names pats))]
+                (each-output src env x
+                             (fn [item]
+                               (defn try-from [i]
+                                 (def nulls (child env))
+                                 (each name names (put nulls (string "$" name) :null))
+                                 (if (= i (dec (length pats)))
+                                   (bind (pats i) item nulls x |(run body $ p x emit))
+                                   (attempt (fn [out] (bind (pats i) item nulls x |(run body $ p x out)))
+                                            emit (fn [_] (try-from (inc i))))))
+                               (try-from 0))))
+              (each-output src env x (fn [item] (bind pat item env x |(run body $ p x emit))))))
       :var (let [name (node 1)
                  bound (get env (string "$" name))
                  val (if (nil? bound) (get-in (dyn :jq/ctx) [:vars name]) bound)]
@@ -345,6 +370,24 @@
                  (write-err (if (string? x) x (string (v/to-json x) "\n")))
                  (emit p x))
     "input_filename/0" (fn [args env p x emit] (value-only p x) (emit nil (get (dyn :jq/ctx) :filename)))
+    "input_line_number/0" (fn [args env p x emit] (value-only p x) (emit nil ((get (dyn :jq/ctx) :line-number))))
+    "modulemeta/0" (fn [args env p x emit]
+                     (value-only p x)
+                     (unless (string? x) (fail "modulemeta input module name must be a string"))
+                     (def locate (get (dyn :jq/ctx) :locate))
+                     (def [text] (or (and locate (locate x ".jq" nil nil)) (fail (string "module not found: " x))))
+                     (def m (parse/parse-module text))
+                     (defn meta-pairs [node]
+                       (var meta nil)
+                       (when node (each-output node env :null |(set meta $)))
+                       (if (v/obj? meta) (v/obj-pairs meta) []))
+                     (def deps (map |(v/make-obj [;(meta-pairs ($ :meta))
+                                                  ;(if (= ($ :kind) :import) [["as" (or ($ :name) ($ :data))]] [])
+                                                  ["is_data" (truthy? ($ :data))] ["relpath" ($ :path)]])
+                                    (m :directives)))
+                     (emit nil (v/make-obj [;(meta-pairs (m :meta))
+                                            ["deps" (tuple ;deps)]
+                                            ["defs" (tuple ;(map |(string ($ :name) "/" (length ($ :params))) (m :defs)))]])))
     "now/0" (fn [args env p x emit] (value-only p x) (emit nil (os/clock :realtime)))
     "halt/0" (fn [args env p x emit] (error @{:jq/halt 0}))
     "halt_error/1" (fn [args env p x emit]
@@ -446,6 +489,15 @@
   def rindex($i): indices($i) | .[-1:][0];
   def transpose: if . == [] then [] else . as $in | (map(length) | max) as $max
                  | [range(0; $max) as $j | [range(0; $in | length) as $i | $in[$i][$j]]] end;
+  def fromstream(f): { x: null, e: false } as $init
+      | foreach f as $i ($init;
+          if .e then $init else . end
+          | if $i | length == 2
+            then setpath(["e"]; $i[0] | length == 0) | setpath(["x"] + $i[0]; $i[1])
+            else setpath(["e"]; $i[0] | length == 1) end;
+          if .e then .x else empty end);
+  def truncate_stream(stream): . as $n | null | stream | . as $input
+      | if (.[0] | length) > $n then setpath([0]; .[0][$n:]) else empty end;
   def tostream: path(def r: (.[]? | r), .; r) as $p | getpath($p) | reduce path(.[]?) as $q ([$p, .]; [$p + $q]);
   def IN(s): any(s == .; .);
   def IN(src; s): any(src == s; .);
@@ -484,15 +536,76 @@
     env))
 
 # ------------------------------------------------------------------
+# Modules
+
+(def module-depth "How deep modules may import each other." 32)
+
+(var- run-filter-in nil)
+
+(defn link
+  ```The environment a program runs in: the builtins, then what its
+  `directives` (from parse/parse-program) import and include. `locate` (fn
+  [path ext search from] -> [text dir file] or nil) finds a module's source
+  (ext ".jq") or data (".json"): in the directories a directive's metadata
+  names when it has `search` (relative to `from`, the importing module's
+  directory; nil `search` means the library path). `implicit` is [text dir] of a module every program
+  includes first (jq's ~/.jq), or nil. A module that is not found, or that
+  imports itself, is a jq error.```
+  [directives locate from &opt implicit]
+  (defn search-of [d]
+    (def meta (when (d :meta)
+                (var found nil)
+                (run-filter-in (d :meta) :null @{} @{} |(set found $))
+                found))
+    (def s (when (v/obj? meta) (v/obj-get meta "search")))
+    (cond (string? s) [s] (tuple? s) (filter string? s) (and (v/obj? meta) (v/obj-has? meta "search")) [] nil))
+  (var load nil)
+  (defn module-env
+    "The environment a module's own definitions see, and those definitions."
+    [text dir file loading depth]
+    (when (> depth module-depth) (fail (string "modules import each other more than " module-depth " deep")))
+    (when (loading file) (fail (string "module imports itself: " file)))
+    (def m (parse/parse-module text))
+    (def menv (child root))
+    (load (m :directives) dir menv (merge loading {file true}) (inc depth))
+    (each d (m :defs)
+      (put menv (string (d :name) "/" (length (d :params))) {:params (d :params) :body (d :body) :env menv}))
+    [menv (map |(string ($ :name) "/" (length ($ :params))) (m :defs))])
+  (set load
+       (fn [directives from env loading depth]
+         (each d directives
+           (def path (d :path))
+           (defn missing [] (fail (string "module not found: " path "\n")))
+           (if (d :data)
+             (let [[text] (or (locate path ".json" (search-of d) from) (missing))
+                   next-value (v/reader (let [left @[text]] |(array/pop left)))
+                   values @[]]
+               (while (def x (next-value)) (array/push values x))
+               (put env (string "$" (d :data)) (tuple ;values))
+               (put env (string "$" (d :data) "::" (d :data)) (tuple ;values)))
+             (let [[text dir file] (or (locate path ".jq" (search-of d) from) (missing))
+                   [menv names] (module-env text dir file loading depth)]
+               (each k names
+                 (put env (if (= (d :kind) :include) k (string (d :name) "::" k)) (menv k))))))
+         env))
+  (def env (child root))
+  (when implicit
+    (def [menv names] (module-env (implicit 0) (implicit 1) "~/.jq" @{} 0))
+    (each k names (put env k (menv k))))
+  (load directives from env @{} 0))
+
+# ------------------------------------------------------------------
 # Checking names before a filter runs
 
 (defn undefined
   ```The names `node` uses that nothing defines, given the variables `vars`
-  the command binds: messages as jq words them ("f/1 is not defined",
-  "$x is not defined").```
-  [node vars]
+  the command binds and the environment `env` it runs in (the builtins by
+  default): messages as jq words them ("f/1 is not defined", "$x is not
+  defined").```
+  [node vars &opt env]
+  (def env (or env root))
   (def faults @[])
-  (defn known [scope k] (or (get scope k) (get root k)))
+  (defn known [scope k] (or (get scope k) (get env k)))
   (defn walk [n scope]
     (when (tuple? n)
       (case (n 0)
@@ -524,7 +637,8 @@
                   :pobj (each [k sub var-name] (pat 1)
                           (walk k scope)
                           (when var-name (put inner (string "$" var-name) true))
-                          (when sub (bind-names sub)))))
+                          (when sub (bind-names sub)))
+                  :palt (each q (pat 1) (bind-names q))))
               (bind-names (n pattern-node))
               (walk (n 1) scope)
               (case (n 0)
@@ -541,10 +655,15 @@
   ```Run the filter `node` on `x`: (emit value) for each output. `vars`
   binds the command's variables by name (seen by the builtins too, as
   `env` sees $ENV); `ctx` holds :next-input (fn [] value or nil),
-  :stderr (fn [text]) and :filename (which the caller keeps current).```
-  [node x vars ctx emit]
+  :stderr (fn [text]), :filename and :line-number (fn [] count), which the
+  caller keeps current, :tz, the command's TZ, and :locate, the module
+  finder `link` took (for `modulemeta`). `env` is what `link`
+  gave, the builtins by default.```
+  [node x vars ctx emit &opt env]
   (put ctx :steps 0)
   (put ctx :depth 0)
   (put ctx :vars vars)
   (with-dyns [:jq/ctx ctx]
-    (run node root nil x (fn [_ y] (emit y)))))
+    (run node (or env root) nil x (fn [_ y] (emit y)))))
+
+(set run-filter-in run-filter)
