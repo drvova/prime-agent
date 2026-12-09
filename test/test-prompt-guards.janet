@@ -82,6 +82,7 @@
 (def texts
   [;(map (fn [[n t]] [(string "prompt layer " n) t]) [["core" prompt/core-layer] ["primer" prompt/primer] ["rules" prompt/rules-layer]])
    ;(map |[(string "topic " ($ 0)) ($ 1)] api-help/topics)
+   ["the shell reference" api-help/shell-reference]
    ;(map |[(string "doc of " ($ :name)) ($ :doc)] tools)])
 
 (deftest the-reference-and-the-prompt-name-only-functions-the-kernel-has
@@ -110,5 +111,10 @@
   (each [_ text] (slice (a :layers) 0 3)
     (each marker ["/first/cwd" "s1" "working directory:" "Skills:" "Notes kept"]
       (is (not (string/find marker text)) marker))))
+
+(deftest the-shell-topic-ends-with-what-the-built-in-shell-is
+  (def page (api-help/reference tools "shell"))
+  (is (string/has-suffix? (string/trim api-help/shell-reference) page))
+  (is (string/find "(bash cmd" page)))
 
 (report)
