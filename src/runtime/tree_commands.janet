@@ -75,13 +75,10 @@
       (put labels (r :targetId) (let [l (r :label)] (when (and (string? l) (not (empty? l))) l)))))
   {:leaf leaf :nodes (map |(node $ labels) (filter transcript/entry? rows))})
 
-(defn- open-entry [rt id]
-  (or (get-in rt [:sessions id]) (errorf "session %s is not open" id)))
-
 (defn navigate
   "session.navigate_tree (see above)."
   [rt id target]
-  (def entry (open-entry rt id))
+  (def entry (or (get-in rt [:sessions id]) (errorf "session %s is not open" id)))
   (def s (entry :session))
   (def running (truthy? (get-in entry [:lane :running])))
   (when running (runtime/abort rt id))
@@ -108,4 +105,7 @@
     "session.navigate_tree" (fn [rt conn p] (navigate rt (need p :id) (need p :targetId)))
     "session.fork_messages"
     (fn [rt conn p]
-      {:messages (navigation/fork-messages (session/transcript-rows (rt :store) (need p :id)))})})
+      (def id (need p :id))
+      # An open session's messages not saved yet (a running turn's prompt) are listed too.
+      (when-let [entry (get-in rt [:sessions id])] (session/save-new-messages (rt :store) (entry :session)))
+      {:messages (navigation/fork-messages (session/transcript-rows (rt :store) id))})})

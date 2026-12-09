@@ -90,6 +90,17 @@
     (is= "second" (f :selectedText))
     (is= @["first" "one" session/kernel-reset-notice] (map |($ :text) (call "session.messages" {:id (f :id)})))))
 
+(deftest the-fork-list-holds-an-open-sessions-unsaved-prompt
+  (def dir (fresh-dir "fork-unsaved"))
+  (def rt (runtime/make-runtime dir))
+  (def call (caller rt))
+  (defer (runtime/shutdown rt)
+    (def sid ((call "session.create" {:cwd tmp :model "faux" :script [{:text "one"}]}) :id))
+    (prompt call rt sid "first")
+    # A running turn's prompt is in the session's messages before the turn saves it.
+    (array/push (get-in rt [:sessions sid :session :messages]) {:role :user :text "still running"})
+    (is= @["first" "still running"] (map |($ :text) ((call "session.fork_messages" {:id sid}) :messages)))))
+
 (deftest a-saved-session-is-deleted-with-its-jobs
   (def dir (fresh-dir "delete"))
   (def rt (runtime/make-runtime dir))
