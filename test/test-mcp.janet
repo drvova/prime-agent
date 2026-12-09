@@ -9,6 +9,7 @@
 (import ../src/std/http :as http)
 (import ../src/std/json :as json)
 (import ../src/std/sha256 :as sha256)
+(use ../src/std/deadline)
 (import ../src/runtime/runtime :as runtime)
 (import ../src/runtime/rpc :as rpc)
 (import ../src/runtime/bus :as bus)
@@ -151,6 +152,19 @@
     # The server hears the cancel before it answers the next request.
     (value (op m "call_tool" {:server "fixture" :tool "echo" :arguments {"message" "after"}}))
     (is= ["call hang" "cancelled 4" "call echo"] (slice (log-lines log) 4))))
+
+(deftest a-wait-for-a-busy-server-that-times-out-leaves-it-free
+  (def m (mcp/manager (scope) {:fixture (merge (stdio (string (fresh-dir) "/log")) {:callTimeoutMs 500})}))
+  (defer (mcp/close m)
+    (value (op m "list_tools" {:server "fixture"}))
+    (def held (ev/chan 1))
+    (ev/go (fn [] (ev/give held (op m "call_tool" {:server "fixture" :tool "hang"}))) nil (ev/chan 1))
+    # The background listing waits on the busy server and gives up first.
+    (is= [{:server "fixture" :error "Timeout: no tool listing within 50 ms"}]
+         (tuple ;(value (op m "status" {:servers ["fixture"] :timeout-ms 50}))))
+    (ev/take held)
+    (is= {:value "free"}
+         (within 10 |(struct :value ((op m "call_tool" {:server "fixture" :tool "echo" :arguments {"message" "free"}}) :value))))))
 
 (deftest a-server-that-dies-at-startup-shows-its-stderr-redacted
   (def log (string (fresh-dir) "/log"))

@@ -722,13 +722,16 @@
 
 (defn- with-server
   ```Run (f conn) on `name`'s open connection: a session's calls to one
-  server run one at a time. The lock is a one-slot channel, which parks the
-  fibers that wait on it (an `ev/lock` is a thread mutex: fibers of one
-  thread all pass it).```
+  server run one at a time. The lock is a one-slot channel holding its
+  token, which parks the fibers that wait on it (an `ev/lock` is a thread
+  mutex: fibers of one thread all pass it). A waiter takes the token: one
+  cancelled while it waits (a timed-out `within`) takes nothing, where a
+  cancelled `ev/give` would still leave its item and hold the lock for good.```
   [m name f]
-  (def lock (or (get-in m [:locks name]) (let [l (ev/chan 1)] (put (m :locks) name l) l)))
-  (ev/give lock true)
-  (defer (ev/take lock) (f (connect m name))))
+  (def lock (or (get-in m [:locks name])
+                (let [l (ev/chan 1)] (ev/give l true) (put (m :locks) name l) l)))
+  (ev/take lock)
+  (defer (ev/give lock true) (f (connect m name))))
 
 (set relist (fn [m server] (with-server m server tools-of)))
 
