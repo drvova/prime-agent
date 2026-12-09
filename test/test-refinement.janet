@@ -4,6 +4,7 @@
 # `refine` running once its turn has ended.
 (use ./harness)
 (import ../src/refinement :as refinement)
+(import ../src/engine/auto_refine :as auto-refine)
 (import ../src/log :as log)
 (import ../src/agent :as agent)
 (import ../src/types :as types)
@@ -122,5 +123,42 @@
     (is= ["Noted." "8080" "refinement_notice" 1 true]
          [(r :text) (get (log/get-key st "harness/memory/port") :text) (notice :custom) (length events)
           (string/has-prefix? "[refinement: refine_" (notice :text))])))
+
+(deftest the-auto-refine-gates-arm-a-review-by-turns-or-a-compaction
+  (is= nil (auto-refine/gates {:turnInterval 3}))
+  (is= {:turn-interval 1 :compact true :cooldown-ms 1200000 :every-turn false}
+       (auto-refine/gates {:enabled true :turnInterval 0}))
+  (def g (auto-refine/gates {:enabled true :turnInterval 2 :cooldownMs 1000}))
+  (def st (auto-refine/make-state))
+  (is= [nil :turns] [(auto-refine/due st g 0) (auto-refine/due st g 0)])
+  # Inside the cooldown after a review, a compaction waits; past it, it arms one.
+  (put st :last-review-at 0)
+  (put st :settled 0)
+  (auto-refine/note-compaction st)
+  (is= [nil :compaction] [(auto-refine/due st g 500) (auto-refine/due st g 1500)]))
+
+(deftest an-approved-review-runs-a-pass-after-the-turn
+  (def st (fresh))
+  (def events @[])
+  (def pass-request @{:text (json/encode-string {:summary "Keep tabs" :rationale "said twice"
+                                                 :edits [{:action "create" :kind "memory" :id "tabs" :title "Tabs" :content "use tabs"}]})})
+  (def s (agent/open-session
+           {:scope (types/make-scope :cwd tmp)
+            :harness-store st :auto-refine {:enabled true :everyTurn true}
+            :on-event |(when (= ($ :type) :refinement) (array/push events $))
+            :script @[{:text "Done."}
+                      {:text (json/encode-string {:shouldRefine true :rationale "a durable preference"})}
+                      pass-request
+                      {:text "Again."}
+                      {:text (json/encode-string {:shouldRefine false :rationale "noise"})}]}))
+  (defer (agent/close-session s)
+    (is= "Done." ((agent/run-turn s "always use tabs") :text))
+    (is= ["use tabs" "refinement_notice" 1]
+         [(get (log/get-key st "harness/memory/tabs") :text) ((last (s :messages)) :custom) (length events)])
+    # The pass is told why the review approved it.
+    (is (string/find "Automatic refine review triggered by turns." (get-in pass-request [:seen 0 :text])))
+    # A declined review runs no pass.
+    (agent/run-turn s "thanks")
+    (is= [1 "Again."] [(length events) ((last (s :messages)) :text)])))
 
 (report)

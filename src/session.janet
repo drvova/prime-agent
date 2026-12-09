@@ -300,6 +300,7 @@
                    :auxiliary-model (conf :auxiliaryModel) :agent-dir (opts :dir)
                    :model-allowlist (conf :model-allowlist)
                    :max-steps (conf :maxSteps) :step-budget (conf :kernelCellStepBudget)
+                   :auto-refine (conf :autoRefine)
                    :orphan-journal journal :persistent-home (string (opts :dir) "/persistent-shells")
                    :shell (settings/shell-choice (opts :dir))
                    :cost-limits (settings/cost-limits (opts :dir))
