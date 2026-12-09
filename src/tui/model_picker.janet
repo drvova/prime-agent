@@ -33,12 +33,16 @@
 (defn key-of "A model's provider/id key." [m] (string (m :provider) "/" (m :id)))
 
 (defn context-label
-  "A context window as the list shows it: 200k, 1M, 1.5M."
+  ```A context window as the list shows it (pa-tui `facts::context_cell`):
+  200k, 1M (within 0.05M of a whole million, so 1,048,576 too), 1.5M; an
+  unknown window is —.```
   [n]
-  (cond (nil? n) ""
-        (< n 1000000) (string (math/round (/ n 1000)) "k")
-        (= 0 (mod n 1000000)) (string (div n 1000000) "M")
-        (string/format "%.1fM" (/ n 1000000))))
+  (cond (or (nil? n) (zero? n)) "—"
+        (< n 1000000) (string (div (+ n 500) 1000) "k")
+        (let [m (/ n 1000000)]
+          (if (< (math/abs (- m (math/round m))) 0.05)
+            (string/format "%dM" (math/round m))
+            (string/format "%.1fM" m)))))
 
 (defn- price-number [x]
   (if (= x (math/floor x)) (string/format "%d" x) (string/format "%.2f" x)))

@@ -83,8 +83,10 @@
       (string/join lines "\n"))
   (is (find |(string/has-prefix? "  ★ claude-haiku" $) lines) (string/join lines "\n"))
   (is (find |(string/has-suffix? "200k  $3/$15  no key" (string/trimr $)) lines) (string/join lines "\n"))
-  (is= ["200k" "1M" "1.5M" "$0.30/$1.25"]
-       [(model-picker/context-label 200000) (model-picker/context-label 1000000) (model-picker/context-label 1500000)
+  # A binary million (1,048,576) is 1M, as pa-tui writes it; an unknown window is —.
+  (is= ["200k" "1M" "1M" "1.5M" "—" "$0.30/$1.25"]
+       [(model-picker/context-label 200000) (model-picker/context-label 1000000) (model-picker/context-label 1048576)
+        (model-picker/context-label 1500000) (model-picker/context-label nil)
         (model-picker/price-label {:cost {:input 0.3 :output 1.25}})]))
 
 (deftest the-effort-command-applies-a-level-or-opens-the-picker
