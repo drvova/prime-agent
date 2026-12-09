@@ -6,7 +6,8 @@
 # steer goes ahead of every queued prompt (behind earlier steers), and a
 # running turn takes the steers queued behind it at its next step
 # (`take-steers`: only those of its own trust, so an outside event's steer
-# never joins an owner's turn). `abort` cancels the running task and parks
+# never joins an owner's turn; one a step under the :steering-mode
+# "one-at-a-time"). `abort` cancels the running task and parks
 # the lane (nothing more starts until `resume`). Every status change is a
 # put under task/<id>, so after a restart `pending` finds the work a dead
 # daemon left: a task it was running is run again once, then settled as
@@ -86,8 +87,10 @@
   (if (nil? running)
     @[]
     (do
-      (def taken (filter |(and (= ($ :kind) "steer") (= (keyword ($ :trust)) (keyword (running :trust))))
-                         (lane :queue)))
+      (def matching (filter |(and (= ($ :kind) "steer") (= (keyword ($ :trust)) (keyword (running :trust))))
+                            (lane :queue)))
+      # The steering mode "one-at-a-time" hands the turn one steer per step.
+      (def taken (if (= (lane :steering-mode) "one-at-a-time") (take 1 matching) matching))
       (unless (empty? taken)
         (put lane :queue (filter |(not (index-of $ taken)) (lane :queue)))
         (each t taken (set-status lane t "done" {:result {:steered (running :id)}}))

@@ -15,6 +15,7 @@
 (import ./schedules :as schedules)
 (import ./wire :as wire)
 (import ./snapshot :as snapshot)
+(import ./switch_commands :as switch-commands)
 
 # ------------------------------------------------------------------
 # Line framing
@@ -77,7 +78,7 @@
     (fn [rt conn p] {:status (runtime/edit-queued rt (need p :id) (need p :list) (need p :index) (need p :expected)
                                                   (get p :edit {:action "delete"}))})})
 
-(merge-into methods schedules/methods wire/methods snapshot/methods)
+(merge-into methods schedules/methods wire/methods snapshot/methods switch-commands/methods)
 
 (defn dispatch
   "Answer one request on a connection; returns the response."

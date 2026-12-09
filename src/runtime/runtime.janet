@@ -142,6 +142,7 @@
     (def lane (lanes/make-lane store id runner
                                |(bus/publish (rt :bus) (string "agent/" id "/tasks") $ :durable true)
                                |(publish-stream rt stream-seq id {:type "queue_update" :queue $})))
+    (put lane :steering-mode (get (settings/load (rt :dir) ((s :scope) :cwd)) :steeringMode "all"))
     (lanes/start lane)
     (put entry :lane lane)
     (put (rt :sessions) id entry)

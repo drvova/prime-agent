@@ -1,0 +1,57 @@
+(use ./harness)
+(import ../src/runtime/runtime :as runtime)
+(import ../src/runtime/rpc :as rpc)
+(import ../src/runtime/switch_commands :as sc)
+(import ../src/ai/models :as models)
+(import ../src/std/json :as json)
+
+(def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-switch-" (os/time) (math/floor (* 1e6 (os/clock)))))
+(os/mkdir tmp)
+
+(defn call [rt method params]
+  (def r (rpc/dispatch rt (rpc/make-conn (fn [_] nil)) {:id 1 :method method :params params}))
+  (if (r :error) (error (r :error)) (r :result)))
+
+(deftest the-levels-a-model-takes
+  (is= [] (sc/supported-levels (models/find-model "faux")))
+  (is= @["off" "minimal" "low" "medium" "high"] (sc/supported-levels (models/find-model "claude-sonnet-5-5")))
+  (def m (find |(deep= (get $ :thinking-levels) {:off :null :xhigh "xhigh" :max "max"}) models/catalog))
+  (is= @["minimal" "low" "medium" "high" "xhigh" "max"] (sc/supported-levels m)))
+
+(deftest switches-step-the-session-and-write-the-settings
+  (def dir (string tmp "/a")) (os/mkdir dir)
+  (def rt (runtime/make-runtime dir))
+  (runtime/open-session rt "s1" {:create true :cwd tmp :model "claude-sonnet-5-5"
+                                 :env {"ANTHROPIC_API_KEY" "k"}})
+  (def s (get-in rt [:sessions "s1" :session]))
+  (call rt "session.set_scoped_models"
+        {:id "s1" :scopedModels [{:model {:provider "anthropic" :id "claude-sonnet-5-5"}}
+                                 {:model {:provider "anthropic" :id "claude-opus-5-5"} :thinkingLevel "high"}
+                                 {:model {:provider "nowhere" :id "x"}}]})
+  (is= {:model {:provider "anthropic" :id "claude-opus-5-5"} :thinkingLevel "high" :isScoped true}
+       (call rt "session.cycle_model" {:id "s1"}))
+  (is= ["claude-opus-5-5" :high] [(s :model-id) (s :thinking-level)])
+  (def written (json/decode (slurp (string dir "/settings.json"))))
+  (is= ["anthropic" "claude-opus-5-5"] [(written :defaultProvider) (written :defaultModel)])
+  # Backward from the second lands on the first; the level is clamped to it.
+  (is= "claude-sonnet-5-5" (get-in (call rt "session.cycle_model" {:id "s1" :direction "backward"}) [:model :id]))
+  (is= {:level "off"} (call rt "session.cycle_effort" {:id "s1"}))
+  (is= nil (s :thinking-level))
+  (is= {:level "high"} (call rt "session.set_effort" {:id "s1" :level "max"}))
+  (throws (call rt "session.set_effort" {:id "s1" :level "huge"}) "Invalid thinking level")
+  # The queue modes, auto-compaction and auto-retry: written, and the running session follows.
+  (throws (call rt "session.set_steering_mode" {:id "s1" :mode "some"})
+          `set_steering_mode requires mode "all" or "one-at-a-time"`)
+  (call rt "session.set_steering_mode" {:id "s1" :mode "one-at-a-time"})
+  (call rt "session.set_auto_compaction" {:id "s1" :enabled false})
+  (call rt "session.set_auto_retry" {:id "s1" :enabled false})
+  (call rt "session.set_transport" {:id "s1" :transport "websocket-cached"})
+  (def written (json/decode (slurp (string dir "/settings.json"))))
+  (is= ["one-at-a-time" false false "web-socket"]
+       [(written :steeringMode) (get-in written [:compaction :enabled]) (get-in written [:retry :enabled]) (written :transport)])
+  (is= ["one-at-a-time" false false]
+       [(get-in rt [:sessions "s1" :lane :steering-mode]) (s :auto-compact) (s :retry-enabled)])
+  (runtime/shutdown rt))
+
+(os/execute ["rm" "-rf" tmp] :p)
+(report)

@@ -49,7 +49,8 @@
   it is returned when it succeeded; a failure raises its error.```
   [s target request]
   (put (s :retry-abort) :aborted false)
-  (def policy (merge retry/default-policy {:max-retries (s :max-retries) :base-delay (s :retry-base)}))
+  (def policy (merge retry/default-policy {:max-retries (s :max-retries) :base-delay (s :retry-base)}
+                     (if (= false (s :retry-enabled)) {:enabled false} {})))
   (def r (retry/run-with-retry
            policy
            (fn [kind previous]
@@ -168,7 +169,8 @@
     (while (and (not stop) (< steps (s :max-steps)))
       (++ steps)
       (when (and (s :auto-compact) (over-threshold? s)) (compact s))
-      (def turn (request-with-retries s target {:system (s :system) :system-prefix-len (s :system-prefix-len) :script (s :script)}))
+      (def turn (request-with-retries s target {:system (s :system) :system-prefix-len (s :system-prefix-len) :script (s :script)
+                                                :thinking (s :thinking-level)}))
       (update (s :usage) :input + (get-in turn [:usage :input] 0))
       (update (s :usage) :output + (get-in turn [:usage :output] 0))
       (def budget-note (goals/charge (s :goal) (get turn :usage {}) (models/cost (target :model) (get turn :usage {}))))
