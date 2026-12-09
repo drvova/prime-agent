@@ -50,6 +50,8 @@
       (tmux "send-keys" "-t" session "hello" "Enter")
       (def s1 (wait-for "— answered"))
       (is (string/find "answer from faux" s1) s1)
+      # The daemon the TUI started is a kept one: its keeper owns the dir.
+      (is (os/stat (string dir "/daemon-keeper.owner")) "the TUI's daemon has no keeper")
       (is (string/find "▸ eval" s1) s1)
       # Raw mode: the typed line appears once, as the prompt draws it.
       (is (= 1 (length (string/find-all "> hello" s1))) s1)

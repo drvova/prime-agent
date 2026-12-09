@@ -43,8 +43,9 @@
   (def attempt (fn [] (try (daemon/connect dir) ([_] nil))))
   (or (attempt)
       (do
-        # A kept launch: the process started is the daemon's keeper.
-        (os/spawn [(or (dyn *executable*) "janet") (self-path) "--mode" "daemon" "--agent-dir" dir] :pd
+        # A kept launch: the process started is the daemon's keeper (the
+        # environment reaches it only with the :e flag).
+        (os/spawn [(or (dyn *executable*) "janet") (self-path) "--mode" "daemon" "--agent-dir" dir] :pde
                   (merge env {keeper/keeper-env "1"}))
         # Wait for the daemon's port file and a successful hello.
         (var c nil)

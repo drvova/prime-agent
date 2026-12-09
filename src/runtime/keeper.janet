@@ -10,7 +10,8 @@
 #
 # - A deliberate end is not restarted: the daemon exits 0 on a shutdown and
 #   a signal drain. A stop that escalates to a kill leaves a stop intent
-#   first (`record-stop-intent`), which belongs to the lifetime it was
+#   first (the time in epoch ms in <dir>/daemon-stop-intent; nothing in
+#   this port escalates a stop yet), which belongs to the lifetime it was
 #   recorded in: one recorded before the daemon started is a leftover.
 # - One keeper per agent dir: a keeper records itself as the owner when it
 #   starts (<dir>/daemon-keeper.owner); one that finds another owner
@@ -49,11 +50,6 @@
     {:give-up true :consecutive consecutive}
     {:restart true :consecutive consecutive
      :backoff (min (pol :max-backoff) (* (pol :initial-backoff) (math/pow 2 (min 16 (dec consecutive)))))}))
-
-(defn record-stop-intent
-  "Record that the daemon of agent dir `dir` is being stopped on purpose (before a kill)."
-  [dir]
-  (spit (string dir "/" stop-intent-file) (string (now-ms))))
 
 (defn stop-intended?
   "Whether the stop intent at `path` was recorded for the lifetime born at `born` (epoch ms) or later."
