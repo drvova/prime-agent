@@ -21,6 +21,7 @@
 (import ../src/std/json :as json)
 (import ../src/std/deadline :as deadline)
 (import ../src/runtime/daemon :as daemon)
+(import ../src/tui/theme :as theme)
 
 (def root (let [f (dyn :current-file)
                 abs (if (string/has-prefix? "/" f) f (string (os/cwd) "/" f))]
@@ -29,7 +30,6 @@
 (def janet (or (dyn *executable*) "janet"))
 
 (def first-paint-needle "Prime Agent")
-(def ready-needle "\e[1;36m> ")
 
 (def budgets
   "Each scenario's budget: the most its median may take, in seconds."
@@ -60,7 +60,10 @@
   (:close err-file)
   (def seen @"")
   (def marks @{})
-  (def needles {:first-paint first-paint-needle :ready ready-needle})
+  # Ready is the prompt line, painted in the default theme's prompt role
+  # for the terminal `env` describes.
+  (def prompt-sgr ((from-pairs ((theme/load nil nil env) 0)) :prompt))
+  (def needles {:first-paint first-paint-needle :ready (string "\e[" prompt-sgr "m> ")})
   (def done (ev/chan 1))
   (ev/go (fn []
            (while (def chunk (ev/read (p :out) 4096))
