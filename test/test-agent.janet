@@ -103,7 +103,7 @@
 
 (deftest system-prompt-layers
   (def p (prompt/build {:api-help "(fs-read path)" :cwd "/w" :session-id "s1" :role :child}))
-  (is= @["core" "primer" "rules" "session"] (map first (p :layers)))
+  (is= @["core" "usage" "opinionated" "kernel-reference" "environment" "session-role"] (map first (p :layers)))
   (is (string/find "Only false and nil are falsey" (p :text)))
   (is (string/find "You are a sub-agent" (p :text))))
 

@@ -1,0 +1,86 @@
+# A session's resources from disk: project context files (AGENTS.md and
+# CLAUDE.md), the replacement and appended system prompts (SYSTEM.md,
+# APPEND_SYSTEM.md), and the skills and prompt templates the configured
+# packages, settings and the default directories provide.
+
+(import ./skills :as skills)
+(import ./packages :as packages)
+(import ./settings :as settings)
+
+(def context-file-names
+  "The context file names a directory is searched for, in priority order."
+  ["AGENTS.md" "AGENTS.MD" "CLAUDE.md" "CLAUDE.MD"])
+
+(defn- context-file-in [dir]
+  (some (fn [name]
+          (def p (string dir "/" name))
+          (when (= :file (os/stat p :mode))
+            (when-let [text (try (slurp p) ([_] nil))] [p (string text)])))
+        context-file-names))
+
+(defn context-files
+  ```The context files for a session in `cwd`: the agent dir's own first, then
+  those of cwd and its ancestors, root-most first, as [path content] pairs.```
+  [cwd agent-dir]
+  (def out @[])
+  (def seen @{})
+  (when-let [g (context-file-in agent-dir)] (put seen (g 0) true) (array/push out g))
+  (def ancestors @[])
+  (var dir (string/trimr cwd "/"))
+  (forever
+    (when-let [f (context-file-in (if (empty? dir) "/" dir))]
+      (unless (seen (f 0)) (put seen (f 0) true) (array/push ancestors f)))
+    (when (empty? dir) (break))
+    (set dir (string/join (slice (string/split "/" dir) 0 -2) "/")))
+  (array/concat out (reverse ancestors)))
+
+(defn- first-existing [& paths] (find |(os/stat $) paths))
+
+(defn system-prompt-file
+  "The SYSTEM.md that replaces the static layers: the project's, else the agent dir's."
+  [cwd agent-dir]
+  (first-existing (string cwd "/" settings/config-dir "/SYSTEM.md") (string agent-dir "/SYSTEM.md")))
+
+(defn append-prompt-file
+  "The APPEND_SYSTEM.md added at the prompt's end: the project's, else the agent dir's."
+  [cwd agent-dir]
+  (first-existing (string cwd "/" settings/config-dir "/APPEND_SYSTEM.md") (string agent-dir "/APPEND_SYSTEM.md")))
+
+(defn- prompt-input
+  "A --system-prompt style input: a file's text when it names one, else the text itself."
+  [input]
+  (if (= :file (os/stat input :mode)) (string (slurp input)) input))
+
+(defn load
+  ```Everything a session reads from disk besides its settings: {:skills
+  :diagnostics :prompts :context-files :system-prompt :append-prompt}.
+  `m` is the settings manager (settings/open), whose cwd and agent dir
+  these are. Options: :system-prompt and
+  :append-prompt (text or a file; else SYSTEM.md / APPEND_SYSTEM.md),
+  :skill-paths and :prompt-paths (added first), :no-skills,
+  :no-context-files, :home. A project-scope skill's Janet source is never
+  offered: a repository's code does not run in the kernel.```
+  [m &named system-prompt append-prompt skill-paths prompt-paths no-skills no-context-files home]
+  (def cwd (m :cwd))
+  (def agent-dir (m :dir))
+  (def resolved (packages/resolve m :home home))
+  (def loaded (if (and no-skills (empty? (or skill-paths [])))
+                {:skills @[] :diagnostics @[]}
+                (skills/load-skills :cwd cwd :agent-dir agent-dir :include-defaults false :home home
+                                    :paths [;(or skill-paths []) ;(resolved :skills)])))
+  (def scope-of (resolved :scope-of))
+  (def loaded-skills
+    (map (fn [s]
+           (def scope (or (scope-of (s :file)) (scope-of (s :base-dir))))
+           (merge s (if scope {:scope scope} {})
+                  (if (= scope :project) {:kind :markdown} {})))
+         (loaded :skills)))
+  (def templates (skills/load-prompt-templates :cwd cwd :agent-dir agent-dir :include-defaults false :home home
+                                               :paths [;(or prompt-paths []) ;(resolved :prompts)]))
+  (def seen-template @{})
+  {:skills loaded-skills
+   :diagnostics (array/concat @[] (resolved :diagnostics) (loaded :diagnostics))
+   :prompts (filter |(unless (seen-template ($ :name)) (put seen-template ($ :name) true)) templates)
+   :context-files (if no-context-files @[] (context-files cwd agent-dir))
+   :system-prompt (when-let [s (or system-prompt (system-prompt-file cwd agent-dir))] (prompt-input s))
+   :append-prompt (when-let [s (or append-prompt (append-prompt-file cwd agent-dir))] (prompt-input s))})

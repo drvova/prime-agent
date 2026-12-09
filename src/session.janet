@@ -26,6 +26,9 @@
 (import ./transcript :as transcript)
 (import ./navigation :as navigation)
 (import ./ai/models :as models)
+(import ./resources :as resources)
+(import ./skills :as skills)
+(import ./model_prompts :as model-prompts)
 
 (def kernel-reset-notice
   "The note a revived session's model gets once."
@@ -174,6 +177,14 @@
 # ------------------------------------------------------------------
 # Opening, running and reviving
 
+(defn- load-disk-skills
+  "Evaluate each Janet-source skill's files in a kernel; returns [{:name :status :error}]."
+  [k disk-skills]
+  (seq [skill :in disk-skills :when (= :janet (skill :kind))]
+    (def text (string/join (map |(string (slurp $)) (skills/janet-source-files (skill :base-dir))) "\n"))
+    (def r (worker/kernel-eval k text :timeout 30))
+    {:name (skill :name) :status (r :status) :error (r :error)}))
+
 (defn open
   ```Open a saved session (creating it when :create is set) under its lease:
   a fresh kernel, the transcript's messages, the stored skills loaded, and
@@ -196,6 +207,9 @@
   (def reaped (orphans/reap journal))
   (def scope (types/make-scope :cwd (rec :cwd) :env (get opts :env {}) :session-id id))
   (def servers (mcp/connect-all (mcp/manager scope (conf :mcpServers))))
+  (def model-id (or (rec :model) (opts :model) (conf :defaultModel)))
+  (def res (resources/load (settings/open (opts :dir) :cwd (rec :cwd)) :home (get (get opts :env {}) "HOME" "")))
+  (def extras (model-prompts/resolve model-id (opts :dir)))
   (def s (agent/open-session
            (merge {:auto-compact (conf :autoCompaction) :compact-threshold (conf :compactionThreshold)
                    :compact-keep-tokens (conf :compactionKeepTokens) :cell-timeout (conf :cellTimeout)
@@ -203,7 +217,7 @@
                    :orphan-journal journal :persistent-home (string (opts :dir) "/persistent-shells")
                    :cost-limits (settings/cost-limits (opts :dir))
                    :read-cost-limits |(settings/cost-limits (opts :dir)) :spend-dir (opts :dir)}
-                  opts {:scope scope :model (or (rec :model) (opts :model) (conf :defaultModel))
+                  opts {:scope scope :model model-id
                         :spill-dir (string (opts :dir) "/spill/" id)
                         :auth-file (string (opts :dir) "/auth.json")
                         :host-handler (fn [call payload]
@@ -214,6 +228,9 @@
                                         (if (= r :unhandled) (errorf "unknown host call %s" call) r))
                         :skills (map |($ :name) (continual/entries store "skill"))
                         :notes (map |($ :text) (continual/entries store "prompt"))
+                        :disk-skills (res :skills) :context-files (res :context-files)
+                        :custom-prompt (res :system-prompt) :append-prompt (res :append-prompt)
+                        :model-extras (extras :extras)
                         :harness-state |(mapcat |(continual/entries store $) continual/kinds)})))
   (put s :id id)
   (put s :lease held)
@@ -237,7 +254,13 @@
          (put s :leaf id-of)
          # The compacted conversation is cut + 1 shorter, and all of it is saved.
          (put s :saved (inc (- (length msgs) cut)))))
-  (put s :skill-loads (continual/load-skills store (s :kernel)))
+  (put s :skill-loads (array/concat (continual/load-skills store (s :kernel))
+                                    (load-disk-skills (s :kernel) (res :skills))))
+  (put s :resource-diagnostics (res :diagnostics))
+  (put s :prompt-templates (res :prompts))
+  (unless (empty? (extras :errors))
+    (put s :model-prompt-errors (extras :errors))
+    ((s :on-event) {:type :notify :text (model-prompts/error-text (extras :errors))}))
   (def rows (transcript-rows store id))
   (def history (take-up-branch s rows (transcript/leaf rows)))
   (unless (empty? history)

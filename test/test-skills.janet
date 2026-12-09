@@ -2,6 +2,9 @@
 (use ./harness)
 (import ../src/skills :as skills)
 (import ../src/std/yaml :as yaml)
+(import ../src/session :as session)
+(import ../src/kernel/worker :as worker)
+(import ../src/log :as log)
 
 (def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-skills-" (os/time) (math/floor (* 1e6 (os/clock)))))
 (os/mkdir tmp)
@@ -164,6 +167,20 @@
        (map |[($ :name) ($ :description) ($ :argument-hint) ($ :source)] ts))
   (is= "Fix lint and also types now" (skills/expand-prompt-template "/fix lint types" ts))
   (is= "/unknown x" (skills/expand-prompt-template "/unknown x" ts)))
+
+(deftest a-session-loads-a-users-janet-skill-and-lists-it-in-its-prompt
+  (def dir (fresh))
+  (def proj (fresh))
+  (write-skill (mkdirs (string dir "/skills")) "greet" "Greets people")
+  (spit (string dir "/skills/greet/skill.janet") "(defn greet [who] (string \"hello \" who))")
+  (spit (string proj "/AGENTS.md") "Project rules here")
+  (def st (log/open (string dir "/agent.wal")))
+  (def s (session/open st "g1" {:dir dir :create true :cwd proj :model "faux"}))
+  (defer (session/close s)
+    (is= [{:name "greet" :status :ok :error nil}] (tuple ;(filter |(= "greet" ($ :name)) (s :skill-loads))))
+    (is= `"hello you"` ((worker/kernel-eval (s :kernel) `(greet "you")`) :value))
+    (is (string/find "<name>greet</name>\n    <type>janet</type>" (s :system)))
+    (is (string/find "Project rules here" (s :system)))))
 
 (os/execute ["rm" "-rf" tmp] :p)
 (report)

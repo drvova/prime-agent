@@ -1,6 +1,9 @@
 # The model-prompts rule map, from pa_core::prompts::model_prompts's tests.
 (use ./harness)
 (import ../src/model_prompts :as mp)
+(import ../src/prompt :as prompt)
+(import ../src/prompt_command :as prompt-command)
+(import ../src/std/json :as json)
 
 (def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-prompts-" (os/time) (math/floor (* 1e6 (os/clock)))))
 (os/mkdir tmp)
@@ -113,6 +116,48 @@ files = ["a.md"]
          ["anthropic/claude-sonnet-4" nil]
          ["deepseek-ai/janus-pro" nil]]
     (is= [selector {:extras extras :errors []}] [selector (mp/resolve selector empty-dir)])))
+
+# system_prompt.rs and prompt_command.rs
+
+(def base-info {:api-help "(fs-read path)" :cwd "/w" :session-id "s1" :role :root})
+
+(deftest the-default-prompt-is-layered-with-the-static-prefix-first
+  (def p (prompt/build (merge base-info {:model-extras "EXTRA" :append-prompt "APPENDED"
+                                         :context-files [["/w/AGENTS.md" "Project rules"]]})))
+  (is= @[["core" :static] ["usage" :static] ["opinionated" :static] ["model-prompts" :static]
+         ["project-context" :dynamic] ["kernel-reference" :dynamic] ["environment" :dynamic]
+         ["session-role" :dynamic] ["appended-prompt" :dynamic]]
+       (map |[($ :name) ($ :kind)] (p :segments)))
+  (is= (string/join (map |($ :text) (filter |(= :static ($ :kind)) (p :segments))) "\n\n")
+       (string/slice (p :text) 0 (p :cached-prefix-len)))
+  (is (string/find "# Project Context\n\nProject-specific instructions and guidelines:\n\n## /w/AGENTS.md\n\nProject rules" (p :text)))
+  (is (string/find "Working directory: /w\nConversation log: not persisted" (p :text)))
+  (is (string/find "Recursive agent depth: 0 (root)" (p :text)))
+  (is (string/has-suffix? "APPENDED" (p :text))))
+
+(deftest a-custom-prompt-replaces-the-layers-and-keeps-the-tail
+  (def p (prompt/build (merge base-info {:custom-prompt "CUSTOM" :model-extras "EXTRA" :role :child})))
+  (is= @["custom" "kernel-reference" "environment" "session-role"] (map |($ :name) (p :segments)))
+  (is= 6 (p :cached-prefix-len))
+  (is (string/has-prefix? "CUSTOM\n\nKernel reference:" (p :text)))
+  (is (string/find "Recursive agent depth: 1 (not root)\nYou are a sub-agent" (p :text))))
+
+(deftest the-prompt-command-reports-the-breakdown
+  (is= {:model "mock/mock-1" :cwd "/w" :json true} (prompt-command/parse-args ["--model" "mock/mock-1" "--json" "--cwd" "/w"]))
+  (throws (prompt-command/parse-args ["--bogus"]) "unknown option \"--bogus\"")
+  (throws (prompt-command/parse-args ["--model"]) "--model requires a value")
+  (def agent (fresh))
+  (def proj (fresh))
+  (def [built errors] (prompt-command/assemble proj agent "z-ai/glm-5.3"))
+  (is= [] errors)
+  (is (string/has-prefix? "You are Prime Agent" (built :text)))
+  (each s (built :segments)
+    (def at (string/find (s :text) (built :text)))
+    (is= [(s :name) (= :static (s :kind))] [(s :name) (< at (built :cached-prefix-len))]))
+  (is (string/find "cached prefix: " (prompt/breakdown-text built)))
+  (def j (json/decode (json/encode (prompt/breakdown-json built))))
+  (is= (built :cached-prefix-len) (j :cachedPrefixLen))
+  (is= ["core" "static" "prompts/layers/core.md"] (let [s (first (j :segments))] [(s :name) (s :kind) (s :source)])))
 
 (os/execute ["rm" "-rf" tmp] :p)
 (report)

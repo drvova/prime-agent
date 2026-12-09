@@ -160,7 +160,7 @@
     (while (and (not stop) (< steps (s :max-steps)))
       (++ steps)
       (when (and (s :auto-compact) (over-threshold? s)) (compact s))
-      (def turn (request-with-retries s target {:system (s :system) :script (s :script)}))
+      (def turn (request-with-retries s target {:system (s :system) :system-prefix-len (s :system-prefix-len) :script (s :script)}))
       (update (s :usage) :input + (get-in turn [:usage :input] 0))
       (update (s :usage) :output + (get-in turn [:usage :output] 0))
       (def budget-note (goals/charge (s :goal) (get turn :usage {}) (models/cost (target :model) (get turn :usage {}))))

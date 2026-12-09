@@ -6,10 +6,10 @@
 
 (import ./std/yaml :as yaml)
 (import ./std/gitignore :as gitignore)
+(import ./settings :as settings)
 
 (def max-name-length 64)
 (def max-description-length 1024)
-(def config-dir ".prime/agent")
 
 (defn- normalize-newlines [text]
   (def t (string text))
@@ -178,7 +178,7 @@
                                 :path (s :file) :name (s :name) :winner winner :loser (s :file)})
         (do (put seen rp true) (put winners (s :name) (s :file)) (array/push skills s)))))
   (def user-dir (string agent-dir "/skills"))
-  (def project-dir (string cwd "/" config-dir "/skills"))
+  (def project-dir (string cwd "/" settings/config-dir "/skills"))
   (when include-defaults
     (each [dir source] [[user-dir "user"] [project-dir "project"]]
       (def r (load-skills-from-dir dir source))
@@ -315,7 +315,7 @@
           (when-let [t (load-template p source)] (array/push out t))))))
   (when include-defaults
     (from-dir (string agent-dir "/prompts") :user)
-    (from-dir (string cwd "/" config-dir "/prompts") :project))
+    (from-dir (string cwd "/" settings/config-dir "/prompts") :project))
   (each raw (or paths [])
     (def p (let [e (expand-home raw (or home ""))] (if (string/has-prefix? "/" e) e (string cwd "/" e))))
     (cond (dir? p) (from-dir p :temporary)
