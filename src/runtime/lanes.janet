@@ -13,6 +13,12 @@
 # daemon left: a task it was running is run again once, then settled as
 # failed.
 #
+# Under the :follow-up-mode "all" a follow-up that starts takes every
+# follow-up queued behind it of its own trust into its one turn (the task
+# the runner gets carries their texts, oldest first, as :texts); the tasks
+# it took settle with its outcome. Under "one-at-a-time" (the default) each
+# follow-up runs as its own turn.
+#
 # The queue view (`view`) is the lane's waiting tasks as two rows lists,
 # "steering" and "followUp"; `edit` changes one row of it, addressed by its
 # list, index and the text the client saw there (pa-runtime's queue_edit):
@@ -166,9 +172,18 @@
        (ev/go (fn []
                 (forever
                   (while (or (lane :parked) (empty? (lane :queue))) (ev/take (lane :wake)))
-                  (def task (set-status lane (first (lane :queue)) "running"
-                                        {:attempts (inc (get (first (lane :queue)) :attempts 0))}))
+                  (def lead (first (lane :queue)))
                   (array/remove (lane :queue) 0)
+                  (def joined (if (and (= (lead :kind) "follow-up") (= (lane :follow-up-mode) "all"))
+                                (filter |(and (= ($ :kind) "follow-up") (= (keyword ($ :trust)) (keyword (lead :trust))))
+                                        (lane :queue))
+                                @[]))
+                  (unless (empty? joined)
+                    (put lane :queue (filter |(not (index-of $ joined)) (lane :queue))))
+                  (each t joined (set-status lane t "running" {:batched (lead :id)}))
+                  (def task (set-status lane lead "running"
+                                        (merge {:attempts (inc (get lead :attempts 0))}
+                                               (if (empty? joined) {} {:texts [(lead :text) ;(map |($ :text) joined)]}))))
                   (def done (ev/chan 1))
                   (def f (ev/go (fn []
                                   (def r (try [:ok ((lane :runner) task)] ([err] [:error err])))
@@ -178,10 +193,11 @@
                   (queue-changed lane)
                   (def outcome (ev/take done))
                   (put lane :running nil)
-                  (match outcome
-                    [:ok r] (set-status lane task "done" {:result r})
-                    [:error e] (set-status lane task "failed" {:error (string e)})
-                    [:aborted] (set-status lane task "aborted"))
+                  (each t [task ;joined]
+                    (match outcome
+                      [:ok r] (set-status lane t "done" {:result r})
+                      [:error e] (set-status lane t "failed" {:error (string e)})
+                      [:aborted] (set-status lane t "aborted")))
                   (queue-changed lane)))
               nil (ev/chan 1))))
 

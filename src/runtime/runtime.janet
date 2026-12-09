@@ -136,8 +136,11 @@
         (def untrusted (= (keyword (task :trust)) :untrusted))
         (put s :take-steers |(lanes/take-steers (entry :lane)))
         (def started (os/clock :monotonic))
-        (def [ok r] (protect (session/turn store s (if untrusted (untrusted-prompt (task :source) (task :text)) (task :text))
-                                           :trust (when untrusted :untrusted))))
+        (def texts (map |(if untrusted (untrusted-prompt (task :source) $) $) (get task :texts [(task :text)])))
+        # Follow-ups batched into this turn (follow-up mode "all"): each is
+        # its own user row, the newest the turn's prompt.
+        (each text (slice texts 0 -2) (array/push (s :messages) {:role :user :text text}))
+        (def [ok r] (protect (session/turn store s (last texts) :trust (when untrusted :untrusted))))
         (defn run-completed [outcome &opt result]
           (tm/track (rt :telemetry) "agent run completed"
                     (session-events/run-completed id :outcome outcome :kind (task :kind)
@@ -165,7 +168,9 @@
     (def lane (lanes/make-lane store id runner
                                |(bus/publish (rt :bus) (string "agent/" id "/tasks") $ :durable true)
                                |(publish-stream rt id {:type "queue_update" :queue $})))
-    (put lane :steering-mode (get (settings/load (rt :dir) ((s :scope) :cwd)) :steeringMode "all"))
+    (def conf (settings/load (rt :dir) ((s :scope) :cwd)))
+    (put lane :steering-mode (get conf :steeringMode "all"))
+    (put lane :follow-up-mode (get conf :followUpMode "one-at-a-time"))
     (lanes/start lane)
     (put entry :lane lane)
     (put (rt :sessions) id entry)
