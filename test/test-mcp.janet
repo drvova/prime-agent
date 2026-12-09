@@ -141,6 +141,14 @@
   (is (string/has-suffix? " Stderr tail:\nwarming up\nfixture: cannot open [REDACTED]" e) e)
   (is (not (string/find log e))))
 
+(deftest a-write-to-a-server-that-is-gone-is-an-error-not-sigpipe
+  # A server that exits before the client's first write (the race above can
+  # go either way) leaves a pipe with no reader: the write fails, and this
+  # process lives on.
+  (def p (os/spawn ["/bin/true"] :p {:in :pipe}))
+  (os/proc-wait p)
+  (throws (ev/write (p :in) "{}\n") "Broken pipe"))
+
 (deftest a-server-that-never-answers-times-out-at-startup
   (def log (string (fresh-dir) "/log"))
   (def m (mcp/manager (scope) {:fixture (merge (stdio log "mute") {:startupTimeoutMs 400})}))

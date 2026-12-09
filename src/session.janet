@@ -126,6 +126,22 @@
   (take-up-branch s rows (point :leaf))
   point)
 
+(defn rename
+  ```Name session `id`: a `session_info` entry under its leaf, as the Rust
+  release writes one. `s` is the session when it is open (its leaf moves to
+  the new entry); a saved one's leaf is its transcript's. Returns the name.```
+  [store id name &opt s]
+  (unless (record store id) (errorf "no saved session %s" id))
+  (def rows (transcript-rows store id))
+  (def taken (if s (s :entry-ids) (tabseq [r :in rows :when (transcript/entry? r)] (r :id) true)))
+  (def entry (transcript/new-entry-id taken))
+  (append-line store id (transcript/line {:type "session_info" :id entry
+                                          :parentId (if s (s :leaf) (transcript/leaf rows))
+                                          :timestamp (transcript/iso-time (transcript/now-ms)) :name name}))
+  (put taken entry true)
+  (when s (put s :leaf entry))
+  name)
+
 (defn fork-transcript
   ```A new session `new-id` holding the branch of session `id` up to a fork
   point: with :entry-id, by the fork rules (`position` "at" keeps the entry;

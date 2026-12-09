@@ -600,6 +600,25 @@ cancels its open question; the TUI's daemon launch passes its environment
   status, doctor, shutdown; self-update and installer integration.
 - Verifier: `prime-agent --help` and each command's help match the Rust
   release's; the command tests ported.
+- Done (`src/cli/`, `test/test-cli-commands.janet`): top-level and
+  per-command help in the Rust layout and wording, removed-command and typo
+  suggestions (Rust thresholds), global flags rotated behind the command;
+  `list`, `sessions`, `stop`, `rename`, `send`, `schedule list/add/cancel`
+  and `attach` against the daemon (`sessions.summaries`, `session.rename`,
+  `session.send`, waking a saved session); `status`, `doctor --fix` (an
+  orphan port file) and `shutdown` (confirmation off a terminal, `--force`,
+  `--json`), which replace the old `status`/`shutdown` modes; `mcp
+  add/list/get/remove`, `package install/remove/list/update`, `telemetry`,
+  `model list`, `login`/`logout`, `export-jsonl`, `import-sessions`,
+  `prompt`; `-c/--continue` in print mode and the TUI.
+- Remains: `update`/self-update and installer integration (needs Janet
+  releases, W13); `incident`, `config` (its TUI), `reuse`, session HTML
+  export; the `--no-session`, `--system-prompt`, provider and thinking
+  flags; sign-in for providers other than Anthropic; telemetry delivery
+  (W12; the switch is stored, no sink); `shutdown` cannot force-kill a
+  daemon that does not answer (it is not a group leader, so the command
+  reports the failure instead of signalling); the `sessions` table is the
+  simplified one (no attached-client count, no daemon version column).
 
 ### W12 — Telemetry and performance (pa-telemetry 7k, pa-perf 6k, usage 1k)
 - The versioned event schema with every adoption event, sinks and delivery
