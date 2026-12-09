@@ -53,9 +53,9 @@
   (put ed :col col))
 
 (defn- push-undo
-  "Record the state before an edit; consecutive typing (`kind` :type) is one step."
+  "Record the state before an edit; consecutive typing (`kind` :type) is one step, and :within records nothing (the edit is part of one already recorded)."
   [ed kind]
-  (unless (and (= kind :type) (= (ed :last) :type))
+  (unless (or (= kind :within) (and (= kind :type) (= (ed :last) :type)))
     (array/push (ed :undo) (snapshot ed))
     (when (> (length (ed :undo)) undo-limit) (array/remove (ed :undo) 0))
     (array/clear (ed :redo))))
@@ -300,8 +300,9 @@
                                  # The text the last yank put in gives way to the kill before it.
                                  (def ring (ed :kills))
                                  (array/insert ring 0 (array/pop ring))
+                                 (push-undo ed :yank)
                                  (restore ed (ed :yank-before))
-                                 (insert ed (last ring) :yank))
+                                 (insert ed (last ring) :within))
                                (put ed :last :yank)
                                true)
       "tui.editor.undo" (do (when-let [s (array/pop (ed :undo))]

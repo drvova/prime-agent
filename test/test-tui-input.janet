@@ -1,0 +1,202 @@
+# The TUI's input side: key decoding, the keybinding table, the editor,
+# autocomplete, the external editor, screens and what keys do to the app.
+(use ./harness)
+(import ../src/tui/keys :as keys)
+(import ../src/tui/keybindings :as kb)
+(import ../src/tui/editor :as editor)
+(import ../src/tui/autocomplete :as autocomplete)
+(import ../src/tui/external_editor :as external-editor)
+(import ../src/tui/screens :as screens)
+(import ../src/tui/app :as app)
+
+(def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-tui-input-" (os/time) (math/floor (* 1e6 (os/clock)))))
+(os/mkdir tmp)
+
+(deftest keys-decode-named-keys-modifiers-pastes-and-mouse
+  (def d (keys/decoder))
+  (is= @["up" "a" "é" "enter" "delete" "ctrl+c" "backspace" "ctrl+right" "shift+enter" "shift+enter"
+         "alt+b" "shift+tab" "ctrl+j" "ctrl+-" {:mouse :wheel-up :x 2 :y 3 :button 64} {:paste "hi\nthere"} "escape"]
+       (keys/decode d "\e[Aaé\r\e[3~\x03\x7f\e[1;5C\e[13;2u\e[27;2;13~\eb\e[Z\n\x1f\e[<64;3;4M\e[200~hi\nthere\e[201~\e"))
+  # A sequence or a character cut between two reads waits for the rest.
+  (is= @[] (keys/decode d "\e[1;"))
+  (is= @["alt+left"] (keys/decode d "3D"))
+  (is= @[] (keys/decode d "\xE6\x97"))
+  (is= @["日"] (keys/decode d "\xA5"))
+  (is= @[] (keys/decode d "\e[200~abc"))
+  (is= @[] (keys/decode d "def\e[20"))
+  (is= @[{:paste "abcdef"} "z"] (keys/decode d "1~z")))
+
+(deftest keybindings-are-one-table-a-user-file-rebinds
+  (is= @["ctrl+shift+left" "pageup" " " "L" "escape"]
+       (map kb/canonical ["Shift+Ctrl+Left" "pageUp" "space" "shift+l" "Esc"]))
+  (def user (kb/parse-user `{"app.editor.external": "ctrl+e", "tui.editor.undo": [], "app.exit": 3}`))
+  (is= @["app.exit"] (user :dropped))
+  (def km (kb/keymap (user :overrides)))
+  (is (kb/bound? km "app.editor.external" "ctrl+e"))
+  (is (not (kb/bound? km "app.editor.external" "ctrl+g")))
+  (is= nil (kb/hint km "tui.editor.undo"))
+  # Both actions on a key are kept, in the table's order.
+  (is= @["tui.editor.cursorLineEnd" "app.editor.external"] (get-in km [:by-key "ctrl+e"]))
+  (is= "Ctrl+Shift+Down" (kb/hint (kb/keymap) "tui.viewport.follow")))
+
+(defn- act [ed & ids] (each id ids (editor/act ed id)) ed)
+
+(deftest the-editor-moves-by-words-kills-yanks-and-undoes
+  (def ed (editor/make))
+  (editor/insert ed "hello, wide world")
+  (act ed "tui.editor.cursorWordLeft")
+  (is= 12 (ed :col))
+  (act ed "tui.editor.cursorWordLeft" "tui.editor.cursorWordLeft")
+  (is= 5 (ed :col))
+  (act ed "tui.editor.cursorWordRight")
+  (is= 6 (ed :col))
+  # Kills in a row are one ring entry; a yank brings it back, yank-pop the one before.
+  (act ed "tui.editor.cursorLineEnd" "tui.editor.deleteWordBackward" "tui.editor.deleteWordBackward")
+  (is= "hello, " (editor/text ed))
+  (act ed "tui.editor.cursorLineStart" "tui.editor.deleteToLineEnd")
+  (is= "" (editor/text ed))
+  (act ed "tui.editor.yank")
+  (is= "hello, " (editor/text ed))
+  (act ed "tui.editor.yankPop")
+  (is= "wide world" (editor/text ed))
+  (act ed "tui.editor.undo")
+  (is= "hello, " (editor/text ed))
+  (act ed "tui.editor.redo")
+  (is= "wide world" (editor/text ed))
+  (act ed "tui.editor.transposeChars")
+  (is= "wide wordl" (editor/text ed)))
+
+(deftest the-editor-spans-lines-and-recalls-history-with-the-draft
+  (def ed (editor/make))
+  (editor/insert ed "one")
+  (act ed "tui.input.newLine")
+  (editor/insert ed "two")
+  (is= "one\ntwo" (editor/text ed))
+  (act ed "tui.editor.cursorUp")
+  (is= [0 3] [(ed :row) (ed :col)])
+  (act ed "tui.editor.cursorDown" "tui.editor.cursorLineStart" "tui.editor.deleteCharBackward")
+  (is= "onetwo" (editor/text ed))
+  (is= [0 3] [(ed :row) (ed :col)])
+  # Wrapped at the width, the cursor sits on its visual row.
+  (is= {:rows @["one" "two"] :cursor [1 0]} (editor/layout ed 3))
+  (editor/history-add ed "first")
+  (editor/history-add ed "second")
+  (editor/set-text ed "draft")
+  (act ed "tui.editor.cursorUp")
+  (is= "second" (editor/text ed))
+  (act ed "tui.editor.cursorUp" "tui.editor.cursorUp")
+  (is= "first" (editor/text ed))
+  (act ed "tui.editor.cursorDown" "tui.editor.cursorDown")
+  (is= "draft" (editor/text ed)))
+
+(deftest a-large-paste-is-one-marker-the-submit-expands
+  (def ed (editor/make))
+  (editor/insert ed "see")
+  (editor/paste ed "/tmp/x")
+  (is= "see /tmp/x" (editor/text ed))
+  (def big (string/join (map string (range 12)) "\n"))
+  (editor/paste ed big)
+  (is= "see /tmp/x[paste #1 +12 lines]" (editor/text ed))
+  (is= (string "see /tmp/x" big) (editor/submit-text ed))
+  # The marker goes whole with one backspace; controls in a paste are dropped.
+  (act ed "tui.editor.deleteCharBackward")
+  (is= "see /tmp/x" (editor/text ed))
+  (editor/paste ed "\e[31m!\x07")
+  (is= "see /tmp/x!" (editor/text ed)))
+
+(deftest autocomplete-lists-commands-and-paths
+  (is= @["/compact" "/checkpoints"] (map |($ :label) (autocomplete/slash "/c")))
+  (is= nil (autocomplete/slash "c"))
+  (os/mkdir (string tmp "/proj"))
+  (os/mkdir (string tmp "/proj/src"))
+  (spit (string tmp "/proj/setup.txt") "")
+  (spit (string tmp "/proj/.secret") "")
+  (is= @[{:label "setup.txt" :value "setup.txt" :detail nil} {:label "src/" :value "src/" :detail nil}]
+       (autocomplete/paths "s" (string tmp "/proj") nil))
+  (is= @[".secret"] (map |($ :value) (autocomplete/paths "." (string tmp "/proj") nil)))
+  (is= @["~/proj/src/"] (map |($ :value) (autocomplete/paths "~/proj/sr" "/" tmp)))
+  (is= "ab" (autocomplete/common-prefix ["abc" "abd"])))
+
+(deftest the-external-editor-hands-over-the-draft-and-takes-it-back
+  (is= "vi" (external-editor/command {"VISUAL" "" "EDITOR" "vi"}))
+  (is= nil (external-editor/command {}))
+  (def script (string tmp "/ed.sh"))
+  (spit script "#!/bin/sh\ncat \"$1\" > \"$1.seen\"\nprintf 'saved\\n\\n' > \"$1\"\n")
+  (os/chmod script 8r755)
+  (def dir (string tmp "/drafts"))
+  (os/mkdir dir)
+  (is= "saved\n" (external-editor/edit script "the draft" :tmpdir dir))
+  # The draft reached the editor; only the editor's own file is left, the temp one removed.
+  (def left (os/dir dir))
+  (is= 1 (length left))
+  (is= "the draft" (string (slurp (string dir "/" (first left)))))
+  (def failing (string tmp "/fail.sh"))
+  (spit failing "#!/bin/sh\nexit 3\n")
+  (os/chmod failing 8r755)
+  (is= nil (external-editor/edit failing "kept" :tmpdir dir)))
+
+(defn- press [a & ks] (each k ks (app/key a k)) a)
+
+(deftest keys-submit-prompts-and-commands-and-complete-slash-words
+  (def a (app/make {:cwd tmp :model "faux" :env {}}))
+  # Typed before the daemon answers, a prompt waits for the attach.
+  (press a "h" "i" "enter")
+  (is= @[] (app/take-effects a))
+  (app/attach a "s1" {:model "faux" :thinkingLevel "off"})
+  (is= @[[:call "session.usage" {} :usage] [:prompt "hi"]] (app/take-effects a))
+  (is (a :running))
+  # Enter on a partly typed command takes the suggestion; on a whole one it runs.
+  (press a "/" "u" "s" "enter")
+  (is= "/usage " (editor/text (a :editor)))
+  (press a "backspace" "enter")
+  (is= @[[:track "agent command used" {:command_name "usage"}] [:call "session.usage" {} {:command "usage"}]]
+       (app/take-effects a))
+  (is= 1 (get-in a [:counters :tui_slash_accept_count]))
+  # The reply shows in the chat; a fork follows the new session.
+  (app/reply a {:command "fork"} true {:id "s2"})
+  (is= "s2" (a :sid))
+  (is= @[[:subscribe "s2"]] (app/take-effects a)))
+
+(deftest ctrl-c-aborts-a-turn-clears-the-draft-then-exits-on-a-second-press
+  (def a (app/make {:cwd tmp :model "faux" :env {}}))
+  (app/attach a "s1" {:model "faux" :isStreaming true})
+  (app/take-effects a)
+  (press a "ctrl+c")
+  (is= @[[:abort]] (app/take-effects a))
+  (app/event a {:type "turn_end" :stop "aborted"})
+  (app/take-effects a)
+  (press a "x" "ctrl+c")
+  (is= "" (editor/text (a :editor)))
+  (press a "ctrl+c")
+  (is (a :exit-armed))
+  (press a "a" "backspace" "ctrl+c")
+  (is= @[] (app/take-effects a))
+  (press a "ctrl+c")
+  (is= @[[:quit "ctrl_c_twice"]] (app/take-effects a))
+  (press a "ctrl+d")
+  (is= @[[:quit "ctrl_d"]] (app/take-effects a))
+  (press a "ctrl+g")
+  (is= @[[:external-editor]] (app/take-effects a)))
+
+(deftest screens-register-open-filter-pick-and-close
+  (def a (app/make {:cwd tmp :model "faux" :env {}}))
+  (var picked nil)
+  (screens/register "test-picker"
+                    (fn [_ arg] (screens/picker {:title arg :items [{:label "alpha"} {:label "beta" :detail "second"}]
+                                                 :on-pick (fn [_ item] (set picked (item :label)))})))
+  (screens/open a "test-picker" "Pick one")
+  (defn shown [] (let [s (screens/top a)] (map |(string/join (map first $)) ((s :render) s a 40 6))))
+  (is= @["Pick one  type to filter" "› alpha" "  beta   second" "↑↓ move · Enter select · Esc close"] (shown))
+  (press a "s" "e" "c")
+  (is= @["Pick one  sec" "› beta  second" "↑↓ move · Enter select · Esc close"] (shown))
+  (press a "enter")
+  (is= "beta" picked)
+  (is= nil (screens/top a))
+  # /help is a registered screen: Escape closes it.
+  (press a "?")
+  (is= "help" ((screens/top a) :name))
+  (press a "escape")
+  (is= nil (screens/top a))
+  (is= 2 (get-in a [:counters :tui_menu_open_count])))
+
+(report)
