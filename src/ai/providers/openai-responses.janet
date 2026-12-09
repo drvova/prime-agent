@@ -42,7 +42,7 @@
         (each t (get m :thinking [])
           (when-let [item (try (json/decode (get t :signature "")) ([_] nil))]
             (when (dictionary? item)
-              (array/push out (if (= (model :provider) :xai) (put (merge item) :status nil) item)))))
+              (array/push out (if (= (model :provider) :xai) (table/to-struct (put (merge item) :status nil)) item)))))
         (unless (empty? (get m :text ""))
           (array/push out {:type "message" :role "assistant" :status "completed"
                            :id (string "msg_" msg-index)
@@ -80,9 +80,10 @@
           copilot (= (model :provider) :github-copilot)
           xai (if (= (model :provider) :xai) {:include ["reasoning.encrypted_content"]} {})]
       (if (= level :off)
-        (merge (if (or copilot (= :null (get-in model [:thinking-levels :off]))) {}
-                 {:reasoning {:effort (get-in model [:thinking-levels :off] "none")}})
-               xai)
+        (table/to-struct
+          (merge (if (or copilot (= :null (get-in model [:thinking-levels :off]))) {}
+                   {:reasoning {:effort (get-in model [:thinking-levels :off] "none")}})
+                 xai))
         {:reasoning {:effort (turn/thinking-name model level) :summary "auto"}
          :include ["reasoning.encrypted_content"]}))
     {}))

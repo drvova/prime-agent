@@ -33,9 +33,9 @@
 (defn uses-thinking-levels?
   "Whether a model takes `thinkingLevel` (Gemini 1 and 2 take a token budget)."
   [model]
-  (not (matches? ~(* "gemini-" (set "12") (? (* "." (some :d))) (+ "-" -1)) (model :id))))
+  (not (matches? ~(* "gemini-" (set "12") (? (* "." (some (range "09")))) (+ "-" -1)) (model :id))))
 
-(defn- gemini3-pro? [id] (matches? ~(* "gemini-3" (? (* "." (some :d))) "-pro") id))
+(defn- gemini3-pro? [id] (matches? ~(* "gemini-3" (? (* "." (some (range "09")))) "-pro") id))
 (defn- gemma4? [id] (let [l (string/ascii-lower id)] (truthy? (or (string/find "gemma-4" l) (string/find "gemma4" l)))))
 
 (defn requires-tool-call-id?
@@ -44,7 +44,7 @@
   (or (string/has-prefix? "claude-" id) (string/has-prefix? "gpt-oss-" id)))
 
 (defn- gemini-major [id]
-  (def m (peg/match ~(* "gemini" (? "-live") "-" (capture (some :d))) (string/ascii-lower id)))
+  (def m (peg/match ~(* "gemini" (? "-live") "-" (capture (some (range "09")))) (string/ascii-lower id)))
   (when m (scan-number (m 0))))
 
 (defn- multimodal-function-response? [id]
@@ -114,7 +114,7 @@
 
 (defn- valid-signature? [s]
   (and (string? s) (not (empty? s)) (zero? (% (length s) 4))
-       (truthy? (peg/match ~(* (some (+ :w (set "+/="))) -1) s))))
+       (truthy? (peg/match ~(* (some (+ (range "az" "AZ" "09") (set "+/="))) -1) s))))
 
 (defn- image-parts [m]
   (map |{:inlineData {:mimeType ($ :mime) :data ($ :data)}} (get m :images [])))
@@ -268,7 +268,7 @@
   (def path (if-let [i (string/find "://" base)]
               (let [rest (string/slice base (+ i 3))] (if-let [j (string/find "/" rest)] (string/slice rest j) ""))
               base))
-  (truthy? (find |(peg/match ~(* "v" (some (+ :d (set "be"))) -1) $) (string/split "/" path))))
+  (truthy? (find |(peg/match ~(* "v" (some (+ (range "09") (set "be"))) -1) $) (string/split "/" path))))
 
 (defn vertex-url
   "The Vertex streaming URL of a model, from its base URL or the scope's project and location."
