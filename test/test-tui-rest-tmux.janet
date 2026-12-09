@@ -112,6 +112,27 @@
                                                      "\e[<0;" (+ x 11) ";" y "m"))
         (is= "across these" (wait-until |(let [b ((t :tmux) "show-buffer")] (unless (empty? b) b))))))
 
+    (deftest the-tree-saves-a-label-and-folds-its-root
+      (def t (launch "tree-label" [{:text "the answer"}]))
+      (defer ((t :stop))
+        ((t :wait-for) "faux:off")
+        (type-in t "hi" "Enter")
+        ((t :wait-for) "— answered")
+        (type-in t "/tree" "Enter")
+        ((t :wait-for) "Session tree")
+        (type-in t "L")
+        ((t :wait-for) "label: ")
+        (type-in t "mark" "Enter")
+        ((t :wait-for) "[mark]")
+        # Under the all filter the root folds whole: Ctrl+Left climbs to it, then folds it.
+        (type-in t "C-a" "C-Left" "C-Left")
+        (is (string/find "⊞" ((t :wait-for) "⊞")))
+        (type-in t "Escape")
+        ((t :wait-gone) "Session tree")
+        # Saved: the tree read again shows it.
+        (type-in t "/tree" "Enter")
+        (is (string/find "[mark]" ((t :wait-for) "[mark]")))))
+
     (deftest ctrl-z-suspends-to-the-shell-and-fg-brings-the-window-back
       (def t (launch "suspend" [{:text "ok"}] :job-control true))
       (defer ((t :stop))

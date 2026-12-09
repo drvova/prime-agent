@@ -90,6 +90,27 @@
     (is= "second" (f :selectedText))
     (is= @["first" "one" session/kernel-reset-notice] (map |($ :text) (call "session.messages" {:id (f :id)})))))
 
+(deftest a-label-names-an-entry-under-the-leaf-and-a-blank-one-removes-it
+  (def dir (fresh-dir "label"))
+  (def rt (runtime/make-runtime dir))
+  (def call (caller rt))
+  (defer (runtime/shutdown rt)
+    (def sid ((call "session.create" {:cwd tmp :model "faux" :script [{:text "one"} {:text "two"}]}) :id))
+    (prompt call rt sid "first")
+    (def u1 (get-in (call "session.tree" {:id sid}) [:nodes 0 :id]))
+    (is= {:session sid :entry u1 :label "start"} (call "session.label" {:id sid :entry u1 :label " start "}))
+    (def t (call "session.tree" {:id sid}))
+    (def row (last (t :nodes)))
+    (is= ["label" "[label: start]" (row :id)] [(row :kind) (row :text) (t :leaf)])
+    (is= "start" (get-in t [:nodes 0 :label]))
+    (is (string? (get-in t [:nodes 0 :labelTime])))
+    # The next turn grows under the label entry; a blank label removes it.
+    (prompt call rt sid "second")
+    (is= (row :id) ((find |(= ($ :text) "second") ((call "session.tree" {:id sid}) :nodes)) :parentId))
+    (call "session.label" {:id sid :entry u1 :label ""})
+    (is= nil (get-in (call "session.tree" {:id sid}) [:nodes 0 :label]))
+    (throws (call "session.label" {:id sid :entry "nope" :label "x"}) "the session has no entry nope")))
+
 (deftest the-fork-list-holds-an-open-sessions-unsaved-prompt
   (def dir (fresh-dir "fork-unsaved"))
   (def rt (runtime/make-runtime dir))

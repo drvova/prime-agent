@@ -10,7 +10,13 @@
 # entries and no tool-only assistant messages), no-tools (and no tool
 # results), user-only, labeled-only, all; an entry the filter hides passes
 # its children to its nearest shown ancestor. Typing searches the entries'
-# text and labels. Enter moves the session there (`session.navigate_tree`):
+# text and labels. A branch's first entry (or a root with entries under it)
+# folds: Ctrl+Left folds it (its connector shows ⊞, a root a ⊞ marker), or,
+# on an entry that does not fold, moves up to the start of its branch
+# segment; Ctrl+Right unfolds it or moves down to the next branch point.
+# Shift+L edits the selected entry's label in an input under the tree
+# (Enter saves it with `session.label`, an empty one removes it, Esc
+# leaves it); Shift+T shows each label's time. Enter moves the session there (`session.navigate_tree`):
 # a user message is re-entered (the leaf goes to its parent and its text
 # comes back to the editor), any other entry becomes the leaf; the chat is
 # then read again from the session's snapshot.
@@ -27,9 +33,14 @@
 (import ./commands :as commands)
 (import ./editor :as editor)
 (import ./screens :as screens)
+(import ./notices :as notices)
 
 (kb/define "app.session.tree" [] "Open the session tree")
 (kb/define "app.session.fork" [] "Fork the session at one of its messages")
+(kb/define "app.tree.foldOrUp" ["ctrl+left" "alt+left"] "Fold tree branch or move up")
+(kb/define "app.tree.unfoldOrDown" ["ctrl+right" "alt+right"] "Unfold tree branch or move down")
+(kb/define "app.tree.editLabel" ["shift+l"] "Edit tree label")
+(kb/define "app.tree.toggleLabelTimestamp" ["shift+t"] "Toggle tree label timestamps")
 (kb/define "app.tree.filter.default" ["ctrl+d"] "Tree filter: default view")
 (kb/define "app.tree.filter.noTools" ["ctrl+t"] "Tree filter: hide tool results")
 (kb/define "app.tree.filter.userOnly" ["ctrl+u"] "Tree filter: user messages only")
@@ -45,10 +56,14 @@
    "app.tree.filter.labeledOnly" "labeled-only" "app.tree.filter.all" "all"})
 
 (defn flatten
-  ```The tree's display rows [{:node :prefix :active}] for nodes `nodes` (file
-  order) with leaf `leaf`, filter `mode` and search `query`. Walks the tree
-  with a stack of its own, so a long session never deepens the call stack.```
-  [nodes leaf mode query]
+  ```The tree's display rows [{:node :prefix :active :parent :kids :foldable
+  :folded}] for nodes `nodes` (file order) with leaf `leaf`, filter `mode`,
+  search `query` and the ids in table `folded` folded (their descendants
+  left out). :parent is the nearest shown ancestor's id, :kids the shown
+  children's ids. Walks the tree with a stack of its own, so a long session
+  never deepens the call stack.```
+  [nodes leaf mode query &opt folded]
+  (default folded {})
   (def by-id (tabseq [n :in nodes] (n :id) n))
   (def active @{})
   (var at (by-id leaf))
@@ -73,10 +88,16 @@
       (set p (by-id (p :parentId))))
     (when (and p (shown (p :id))) (p :id)))
   (def children @{})
+  (def parent-of @{})
   (each n nodes
     (when (shown (n :id))
       (def k (or (shown-parent n) :root))
+      (put parent-of (n :id) k)
       (put children k (array/push (get children k @[]) n))))
+  # A root with children, or a branch point's child with children, folds.
+  (defn foldable? [id]
+    (and (not (empty? (get children id [])))
+         (let [p (parent-of id)] (or (= p :root) (> (length (children p)) 1)))))
   (def out @[])
   # Each stack item: [node gutter connector].
   (def stack @[])
@@ -87,26 +108,62 @@
   (push-children (get children :root @[]) "")
   (while (not (empty? stack))
     (def [n gutter connector] (array/pop stack))
-    (array/push out {:node n :prefix (string gutter connector) :active (truthy? (active (n :id)))})
-    (push-children (get children (n :id) @[])
-                   (string gutter (case connector "├─ " "│  " "└─ " "   " ""))))
+    (def id (n :id))
+    (def p (parent-of id))
+    (def fold (foldable? id))
+    (array/push out {:node n :prefix (string gutter connector) :active (truthy? (active id))
+                     :parent (when (not= p :root) p) :kids (map |($ :id) (get children id []))
+                     :foldable fold :folded (truthy? (and fold (folded id)))})
+    (unless (and fold (folded id))
+      (push-children (get children id @[])
+                     (string gutter (case connector "├─ " "│  " "└─ " "   " "")))))
   out)
 
 (defn make
   "A selector over tree answer `t` (session.tree)."
   [t]
   (def v @{:nodes (t :nodes) :leaf (t :leaf) :mode (if (index-of (t :filterMode) modes) (t :filterMode) "default")
-           :query "" :selected 0})
+           :query "" :selected 0 :folded @{} :label-times false :label-edit nil})
   (def rows (flatten (v :nodes) (v :leaf) (v :mode) ""))
   (put v :selected (or (find-index |(= (get-in $ [:node :id]) (v :leaf)) rows)
                        (last (keep |(when (($ 1) :active) ($ 0)) (pairs rows)))
                        (max 0 (dec (length rows)))))
   v)
 
-(defn rows-of "Selector `v`'s display rows." [v] (flatten (v :nodes) (v :leaf) (v :mode) (v :query)))
+(defn rows-of "Selector `v`'s display rows." [v] (flatten (v :nodes) (v :leaf) (v :mode) (v :query) (v :folded)))
+
+(defn set-label
+  "Show label `label` (nil: none) on entry `id` of selector `v`, set at ISO time `at`."
+  [v id label at]
+  (put v :nodes (map |(if (= ($ :id) id) (merge $ {:label label :labelTime (when label at)}) $) (v :nodes))))
+
+(defn- segment-start
+  ```The row index fold-or-up (`dir` :up) or unfold-or-down (:down) moves to
+  from row `at` of `rows`: up, the start of the branch segment above it
+  (else the root); down, the first child of the next branch point (else the
+  chain's end).```
+  [rows at dir]
+  (def pos (tabseq [[i r] :pairs rows] (get-in r [:node :id]) i))
+  (def by-id (tabseq [r :in rows] (get-in r [:node :id]) r))
+  (var cur (get-in rows [at :node :id]))
+  (var result nil)
+  (if (= dir :down)
+    (while (nil? result)
+      (def kids (get-in by-id [cur :kids] []))
+      (cond
+        (empty? kids) (set result (get pos cur at))
+        (> (length kids) 1) (set result (get pos (kids 0) at))
+        (set cur (kids 0))))
+    (while (nil? result)
+      (def p (get-in by-id [cur :parent]))
+      (cond
+        (nil? p) (set result (get pos cur at))
+        (and (> (length (get-in by-id [p :kids] [])) 1) (< (get pos cur at) at)) (set result (pos cur))
+        (set cur p))))
+  result)
 
 (defn apply-key
-  "One key on selector `v`: :close, [:navigate entry-id], or nil."
+  "One key on selector `v`: :close, [:navigate entry-id], [:label entry-id label], or nil."
   [v km k]
   (def rows (rows-of v))
   (def n (length rows))
@@ -114,11 +171,45 @@
   (defn set-mode [m]
     (def id (get-in rows [(v :selected) :node :id]))
     (put v :mode m)
+    (table/clear (v :folded))
     (def now (rows-of v))
     (put v :selected (or (find-index |(= (get-in $ [:node :id]) id) now) (max 0 (min (v :selected) (dec (length now))))))
     nil)
   (def filter-id (find |(kb/bound? km $ k) (keys mode-keys)))
+  (def sel (get rows (v :selected)))
+  (def edit (v :label-edit))
   (cond
+    edit
+    (cond
+      (kb/bound? km "tui.select.confirm" k)
+      (let [t (string/trim (editor/text (edit :field)))]
+        (put v :label-edit nil)
+        [:label (edit :id) (when (not (empty? t)) t)])
+      (kb/bound? km "tui.select.cancel" k) (do (put v :label-edit nil) nil)
+      (and (dictionary? k) (k :paste)) (do (editor/paste (edit :field) (k :paste)) nil)
+      (and (string? k) (= 1 (length (width/graphemes k)))) (do (editor/insert (edit :field) k) nil)
+      (string? k) (do (each id (get-in km [:by-key k] [])
+                          (when (and (string/has-prefix? "tui.editor." id) (editor/act (edit :field) id)) (break)))
+                      nil))
+    (kb/bound? km "app.tree.editLabel" k)
+    (when sel
+      (def field (editor/make))
+      (editor/set-text field (or (get-in sel [:node :label]) ""))
+      (put v :label-edit @{:id (get-in sel [:node :id]) :field field})
+      nil)
+    (kb/bound? km "app.tree.toggleLabelTimestamp" k) (do (update v :label-times not) nil)
+    (kb/bound? km "app.tree.foldOrUp" k)
+    (when sel
+      (if (and (sel :foldable) (not (sel :folded)))
+        (put-in v [:folded (get-in sel [:node :id])] true)
+        (put v :selected (segment-start rows (v :selected) :up)))
+      nil)
+    (kb/bound? km "app.tree.unfoldOrDown" k)
+    (when sel
+      (if (sel :folded)
+        (put-in v [:folded (get-in sel [:node :id])] nil)
+        (put v :selected (segment-start rows (v :selected) :down)))
+      nil)
     (kb/bound? km "tui.select.cancel" k) (if (empty? (v :query)) :close (do (put v :query "") (set-mode (v :mode))))
     (kb/bound? km "tui.select.confirm" k) (when-let [r (get rows (v :selected))] [:navigate (get-in r [:node :id])])
     filter-id (set-mode (mode-keys filter-id))
@@ -139,7 +230,9 @@
   (def rows (rows-of v))
   (def out @[[["Session tree" :accent-bold] [(string "  filter: " (v :mode)) :dim]
               ;(if (empty? (v :query)) [["  type to search" :dim]] [["  " nil] [(v :query) :text]])]])
-  (def room (max 1 (- h 2)))
+  (def edit (v :label-edit))
+  (def room (max 1 (- h (if edit 4 2))))
+  (def today (os/date (os/time)))
   (def start (screens/window-start (length rows) (v :selected) room))
   (if (empty? rows)
     (array/push out [["  no entry shows under this filter" :dim]])
@@ -147,10 +240,27 @@
       (def r (rows i))
       (def nd (r :node))
       (def on (= i (v :selected)))
+      # The connector's dash marks a fold: ⊟ folds, ⊞ is folded; a folded
+      # entry without a connector shows a ⊞ marker.
+      (def prefix (r :prefix))
+      (def connected (or (string/has-suffix? "├─ " prefix) (string/has-suffix? "└─ " prefix)))
+      (def mark (cond (r :folded) "⊞" (r :foldable) "⊟" "─"))
+      # A label's time: today's as HH:MM, this year's M/D HH:MM, else YY/M/D HH:MM.
+      (def at (when (and (v :label-times) (nd :label) (string? (nd :labelTime)) (>= (length (nd :labelTime)) 16))
+                (def t (nd :labelTime))
+                (def [y mo d] (map scan-number [(string/slice t 0 4) (string/slice t 5 7) (string/slice t 8 10)]))
+                (def hm (string/slice t 11 16))
+                (cond
+                  (and (= y (today :year)) (= mo (inc (today :month))) (= d (inc (today :month-day)))) hm
+                  (= y (today :year)) (string mo "/" d " " hm)
+                  (string/format "%02d/%d/%d %s" (% y 100) mo d hm))))
       (array/push out (width/truncate-line
-                        [[(if on "› " "  ") :accent] [(r :prefix) :border]
+                        [[(if on "› " "  ") :accent]
+                         [(if connected (string (string/slice prefix 0 -5) mark " ") prefix) :border]
+                         ;(if (and (r :folded) (not connected)) [["⊞ " :accent]] [])
                          [(if (r :active) "• " "  ") :accent]
                          ;(if (nd :label) [[(string "[" (width/clean (nd :label)) "] ") :warning]] [])
+                         ;(if at [[(string at " ") :muted]] [])
                          ;(case (nd :kind)
                             "user" [["user: " :accent]]
                             "assistant" [["assistant: " :success]]
@@ -158,8 +268,15 @@
                          [(width/clean (nd :text)) (if on :accent-bold (get kind-roles (nd :kind) :text))]
                          ;(if (= (nd :id) (v :leaf)) [[" (current)" :dim]] [])]
                         w))))
-  (array/push out (screens/footer app w [["move" "tui.select.up"] ["go there" "tui.select.confirm"]
-                                         ["filter" "app.tree.filter.cycleForward"] ["close" "tui.select.cancel"]]))
+  (if edit
+    (let [lay (editor/layout (edit :field) (max 1 (- w 9)))]
+      (array/push out [[(string "Label for " (string/slice (edit :id) 0 (min 8 (length (edit :id))))) :accent-bold]
+                       ["  empty removes it" :dim]])
+      (array/push out [["label: " :accent] [(last (lay :rows)) :text] ["▏" :accent]])
+      (array/push out (screens/footer app w [["save" "tui.select.confirm"] ["back" "tui.select.cancel"]])))
+    (array/push out (screens/footer app w [["move" "tui.select.up"] ["go there" "tui.select.confirm"]
+                                           ["fold" "app.tree.foldOrUp"] ["label" "app.tree.editLabel"]
+                                           ["filter" "app.tree.filter.cycleForward"] ["close" "tui.select.cancel"]])))
   out)
 
 (defn- after-move
@@ -184,6 +301,14 @@
               (if-let [v (self :view)]
                 (match (apply-key v (app :keymap) k)
                   :close :close
+                  [:label id label]
+                  (do
+                    (screens/call app "session.label" {:entry id :label label}
+                                  (fn [app ok r]
+                                    (if ok
+                                      (set-label v id label (notices/iso-time (* 1000 (os/time))))
+                                      (screens/notice app (string "error: " r) :error))))
+                    nil)
                   [:navigate id]
                   (do
                     (put self :moved true)

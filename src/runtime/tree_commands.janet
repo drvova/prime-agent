@@ -8,12 +8,15 @@
 #     calls tools), tool, compaction, branch_summary,
 #     model, thinking, title, label, custom or the row's own type; :text is
 #     the entry's one-line summary (at most `summary-chars` characters), and
-#     :label the newest label a `label` entry gave it.
+#     :label the newest label a `label` entry gave it, :labelTime its time.
 #   session.navigate_tree {id targetId}  the open session's leaf moves onto
 #     the entry (a user or custom message is re-entered: the leaf goes to its
 #     parent and its text comes back as :editorText). A running turn is
 #     aborted first and the lane resumed after the move. Answers {:cancelled
 #     false :editorText}; the target being the leaf already, {:cancelled false}.
+#   session.label {id entry label}  a `label` entry naming the entry (a
+#     missing or blank label removes it), under the leaf, which moves to it.
+#     Answers {:session :entry :label}.
 #   session.fork_messages {id}  the fork selector's list: {:messages
 #     [{:entryId :text}]}, the user messages with text, in file order.
 #
@@ -64,7 +67,8 @@
       "custom_message" ["custom" (string "[" (get row :customType "custom") "]: "
                                          (transcript/content-text (row :content) " "))]
       [(string (row :type)) (string "[" (row :type) "]")]))
-  {:id (row :id) :parentId (row :parentId) :kind kind :text (one-line text) :label (labels (row :id))})
+  (def [label at] (get labels (row :id) []))
+  {:id (row :id) :parentId (row :parentId) :kind kind :text (one-line text) :label label :labelTime at})
 
 (defn tree
   "session.tree (see above) over a session's transcript rows and its leaf."
@@ -72,7 +76,7 @@
   (def labels @{})
   (each r rows
     (when (and (= (r :type) "label") (string? (r :targetId)))
-      (put labels (r :targetId) (let [l (r :label)] (when (and (string? l) (not (empty? l))) l)))))
+      (put labels (r :targetId) (let [l (r :label)] (when (and (string? l) (not (empty? l))) [l (r :timestamp)])))))
   {:leaf leaf :nodes (map |(node $ labels) (filter transcript/entry? rows))})
 
 (defn navigate
@@ -91,6 +95,26 @@
 
 (defn- need [p k] (or (get p k) (errorf "missing parameter %s" k)))
 
+(defn label
+  ```session.label (see above): a `label` entry under session `id`'s leaf
+  naming entry `target` (an empty or nil `text` removes its label); an open
+  session's leaf moves to it.```
+  [rt id target text]
+  (def s (get-in rt [:sessions id :session]))
+  (when s (session/save-new-messages (rt :store) s))
+  (unless (session/record (rt :store) id) (errorf "no saved session %s" id))
+  (def rows (session/transcript-rows (rt :store) id))
+  (def taken (if s (s :entry-ids) (tabseq [r :in rows :when (transcript/entry? r)] (r :id) true)))
+  (unless (taken target) (errorf "the session has no entry %s" target))
+  (def text (when (and (string? text) (not (empty? (string/trim text)))) (string/trim text)))
+  (def entry (transcript/new-entry-id taken))
+  (session/append-line (rt :store) id
+                       (transcript/line {:type "label" :id entry :parentId (if s (s :leaf) (transcript/leaf rows))
+                                         :timestamp (transcript/iso-time (transcript/now-ms)) :targetId target :label text}))
+  (put taken entry true)
+  (when s (put s :leaf entry))
+  {:session id :entry target :label text})
+
 (def methods
   "The tree methods."
   @{"session.tree"
@@ -103,6 +127,7 @@
       (merge (tree rows (if entry (get-in entry [:session :leaf]) (transcript/leaf rows)))
              {:filterMode (settings/tree-filter-mode (settings/open (rt :dir) :cwd (rec :cwd)))}))
     "session.navigate_tree" (fn [rt conn p] (navigate rt (need p :id) (need p :targetId)))
+    "session.label" (fn [rt conn p] (label rt (or (p :session) (need p :id)) (need p :entry) (p :label)))
     "session.fork_messages"
     (fn [rt conn p]
       (def id (need p :id))

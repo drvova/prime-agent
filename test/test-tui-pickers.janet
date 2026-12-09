@@ -219,7 +219,7 @@
   (is= "all" (v :mode))
   (is= [:navigate "u3"] (press tree-selector/apply-key v "enter"))
   (def lines (texts (tree-selector/render v @{:keymap km} 80 20)))
-  (is (index-of "› └─ • user: second try" lines) (string/join lines "\n"))
+  (is (index-of "› └⊟ • user: second try" lines) (string/join lines "\n"))
   (is (index-of "  │    [good] assistant: it is 3" lines) (string/join lines "\n")))
 
 (defn- attached [] (def a (app/make {:cwd "/w" :model "faux" :env {}})) (app/attach a "s1" {:model "faux"}) (app/take-effects a) a)

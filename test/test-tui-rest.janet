@@ -13,6 +13,8 @@
 (import ../src/tui/clipboard :as clipboard)
 (import ../src/tui/mouse :as mouse)
 (import ../src/tui/theme :as theme)
+(import ../src/tui/tree_selector :as tree-selector)
+(import ../src/tui/keybindings :as kb)
 
 (def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-tui-rest-" (os/time) (math/floor (* 1e6 (os/clock)))))
 (os/mkdir tmp)
@@ -238,5 +240,65 @@
   (is (string/find "Continues with no in 12s" (frame-text a 80 24)))
   (put a :now-ms 99999)
   (is (string/find "Continues with no in 1s" (frame-text a 80 24))))
+
+# ------------------------------------------------------------------
+# The tree's folds and labels
+
+# u1 -> a1 -> {u2 -> a2, u3 -> a3}
+(def- tree-nodes
+  [{:id "u1" :parentId :null :kind "user" :text "hello"}
+   {:id "a1" :parentId "u1" :kind "assistant" :text "hi"}
+   {:id "u2" :parentId "a1" :kind "user" :text "first"}
+   {:id "a2" :parentId "u2" :kind "assistant" :text "one"}
+   {:id "u3" :parentId "a1" :kind "user" :text "second"}
+   {:id "a3" :parentId "u3" :kind "assistant" :text "two"}])
+
+(defn- tree-texts [v] (map |(string/trimr (string/join (map first $))) (tree-selector/render v @{:keymap (kb/keymap)} 60 20)))
+(defn- tree-key [v & ks] (var r nil) (each k ks (set r (tree-selector/apply-key v (kb/keymap) k))) r)
+(defn- selected-id [v] (get-in (tree-selector/rows-of v) [(v :selected) :node :id]))
+
+(deftest the-tree-folds-a-branch-and-moves-between-branch-segments
+  (def v (tree-selector/make {:nodes tree-nodes :leaf "a2" :filterMode "all"}))
+  (is= "a2" (selected-id v))
+  # a2 does not fold: Ctrl+Left moves up to its segment's start, u2, which folds.
+  (tree-key v "ctrl+left")
+  (is= "u2" (selected-id v))
+  (tree-key v "ctrl+left")
+  (is= @["u1" "a1" "u2" "u3" "a3"] (map |(get-in $ [:node :id]) (tree-selector/rows-of v)))
+  (def lines (tree-texts v))
+  (is (index-of "› ├⊞ • user: first" lines) (string/join lines "\n"))
+  (is (index-of "  └⊟   user: second" lines) (string/join lines "\n"))
+  # Ctrl+Right unfolds it, then moves down its chain to the end.
+  (tree-key v "ctrl+right")
+  (is= 6 (length (tree-selector/rows-of v)))
+  (tree-key v "ctrl+right")
+  (is= "a2" (selected-id v))
+  # The root folds whole; a filter change clears the folds.
+  (tree-key v "up" "up" "up" "ctrl+left")
+  (is= ["u1" @["u1"]] [(selected-id v) (map |(get-in $ [:node :id]) (tree-selector/rows-of v))])
+  (is (index-of "› ⊞ • user: hello" (tree-texts v)))
+  (tree-key v "ctrl+o")
+  (is= @{} (v :folded)))
+
+(deftest shift-l-edits-a-label-the-daemon-saves-and-shift-t-shows-its-time
+  (def a (attached))
+  (screens/open a "tree")
+  (def [[_ method _ tag]] (app/take-effects a))
+  (is= "session.tree" method)
+  (app/reply a tag true {:nodes tree-nodes :leaf "a3" :filterMode "all"})
+  # Shift+L opens the input on the selected entry's label; Esc leaves it.
+  (press a "L")
+  (is (string/find "label: " (frame-text a 60 20)))
+  (press a "escape")
+  (is (not (string/find "label: " (frame-text a 60 20))))
+  (press a "L" "o" "k" "enter")
+  (def [[_ m2 p2 tag2]] (app/take-effects a))
+  (is= ["session.label" {:entry "a3" :label "ok"}] [m2 p2])
+  (app/reply a tag2 true {:session "s1" :entry "a3" :label "ok"})
+  (is (string/find "[ok] assistant: two" (frame-text a 60 20)))
+  # Shift+T shows the label's time (today's as HH:MM).
+  (press a "T")
+  (def d (os/date (os/time)))
+  (is (string/find (string/format "[ok] %02d:%02d assistant: two" (d :hours) (d :minutes)) (frame-text a 60 20))))
 
 (report)
