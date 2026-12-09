@@ -687,6 +687,15 @@ own module under `src/tui/`:
   on a card, an image's placeholder, a daemon death's notice), on the shared
   launcher `test/tui_tmux.janet`.
 
+Chrome review (branch `port/w10-chrome-review`): a daemon client's event
+channel now closes with its connection (`daemon/connect`), so a window whose
+daemon shut down leaves and prints the shut-down text (before, it stayed up
+on a dead connection; `a-window-whose-daemon-shuts-down-leaves-saying-so`);
+only the user ping (`agent-send to: "user"`, a `notify` event marked `ping`
+by the engine) raises the attention signal, not a budget warning or a
+model-prompt error; single-use helpers in `mouse`, `notices`, `clipboard`
+and `images` folded into their callers.
+
 Remains (chrome slice): reconnecting after the daemon's death (and the
 fault a reconnect finds on its session, `session_last_crash`), the update
 notices (the daemon announces no closing and W11 has no update yet), the

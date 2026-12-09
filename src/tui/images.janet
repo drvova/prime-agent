@@ -42,29 +42,24 @@
 (def- alphabet "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/")
 (def- digit (tabseq [i :range [0 64]] (alphabet i) i))
 
-(defn decode-prefix
-  "The first bytes (at most `n`) the base64 text `b64` encodes."
-  [b64 n]
-  (def out @"")
-  (var acc 0)
-  (var bits 0)
-  (var i 0)
-  (while (and (< i (length b64)) (< (length out) n))
-    (when-let [v (digit (b64 i))]
-      (set acc (band 0xFFFFFF (bor (blshift acc 6) v)))
-      (+= bits 6)
-      (when (>= bits 8)
-        (-= bits 8)
-        (buffer/push-byte out (band 0xFF (brshift acc bits)))))
-    (++ i))
-  out)
-
 (defn dimensions
   ```An image's [width height] in pixels from its header (PNG, GIF, JPEG),
   read from the start of its base64 `data`; nil when the header does not
   say.```
   [data]
-  (def b (decode-prefix data 65536))
+  # The header: the first 64 KiB the base64 text encodes.
+  (def b @"")
+  (var acc 0)
+  (var bits 0)
+  (var i 0)
+  (while (and (< i (length data)) (< (length b) 65536))
+    (when-let [v (digit (data i))]
+      (set acc (band 0xFFFFFF (bor (blshift acc 6) v)))
+      (+= bits 6)
+      (when (>= bits 8)
+        (-= bits 8)
+        (buffer/push-byte b (band 0xFF (brshift acc bits)))))
+    (++ i))
   (defn be16 [i] (+ (* 256 (b i)) (b (inc i))))
   (defn be32 [i] (+ (* 65536 (be16 i)) (be16 (+ i 2))))
   (cond
@@ -94,14 +89,6 @@
     [(max 1 (math/floor (/ (* cols max-rows) rows))) max-rows]
     [cols rows]))
 
-(defn label
-  "The placeholder text for image `img` ({:mimeType :data :widthPx :heightPx})."
-  [img]
-  (def [w h] (or (when (and (img :widthPx) (img :heightPx)) [(img :widthPx) (img :heightPx)])
-                 (when (not (empty? (or (img :data) ""))) (dimensions (img :data)))
-                 [nil nil]))
-  (string "[image " (or (img :mimeType) "?") (if w (string " " w "×" h) "") "]"))
-
 (defn lines
   ```Image `img`'s chat lines at `w` columns under protocol `proto` (nil:
   the placeholder): the reserved rows, the first carrying the placement.
@@ -114,7 +101,11 @@
   (if (and size (pos? (size 0)) (pos? (size 1)))
     (let [[cols rows] (cells (size 0) (size 1) (max 1 w))]
       [@[["" {:image img :cols cols :rows rows}]] ;(seq [_ :range [1 rows]] @[])])
-    [@[[(label img) :dim]]]))
+    # The placeholder names the image and, where it is known, its size.
+    (let [[pw ph] (or (when (and (img :widthPx) (img :heightPx)) [(img :widthPx) (img :heightPx)])
+                      (when (not (empty? (or (img :data) ""))) (dimensions (img :data)))
+                      [nil nil])]
+      [@[[(string "[image " (or (img :mimeType) "?") (if pw (string " " pw "×" ph) "") "]") :dim]]])))
 
 (defn placement
   "The placement a chat line carries ({:image :cols :rows}), or nil."
@@ -142,11 +133,6 @@
 (defn kitty-delete "Remove image `id`'s placement, keeping its data." [id]
   (string "\e_Ga=d,d=i,i=" id ",p=1,q=2\e\\"))
 
-(defn iterm2-inline
-  "The iTerm2 inline image of `b64` over `cols` x `rows` cells at the cursor."
-  [b64 cols rows]
-  (string "\e]1337;File=inline=1;width=" cols ";height=" rows ";preserveAspectRatio=1:" b64 "\a"))
-
 (defn draw
   ```The bytes that turn the drawn placements `prev` into `next` (each
   {:row :col :image :cols :rows}) under protocol `proto`; `state` keeps the
@@ -171,5 +157,7 @@
                    (put ids img (state :next-id))
                    (buffer/push out (kitty-transmit (ids img) (img :data))))
                  (buffer/push out (kitty-place (ids img) (p :cols) (p :rows))))
-        :iterm2 (buffer/push out (iterm2-inline (img :data) (p :cols) (p :rows))))))
+        # iTerm2's inline image over cols x rows cells at the cursor.
+        :iterm2 (buffer/push out "\e]1337;File=inline=1;width=" (string (p :cols)) ";height=" (string (p :rows))
+                             ";preserveAspectRatio=1:" (img :data) "\a"))))
   (if (empty? out) "" (string "\e7" out "\e8")))

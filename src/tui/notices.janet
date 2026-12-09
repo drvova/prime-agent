@@ -17,31 +17,25 @@
   (string/format "%04d-%02d-%02dT%02d:%02d:%02d.%03dZ" (d :year) (inc (d :month)) (inc (d :month-day))
                  (d :hours) (d :minutes) (d :seconds) (mod (math/floor ms) 1000)))
 
-(defn crash-reason
-  ```One line saying what a session went down with: the fault's kind and its
-  own message (the stream's `session_crashed` payload, or a snapshot's
-  `lastCrash` record).```
-  [crash]
-  (def what (case (crash :kind)
-              "daemon_restart" "interrupted by a daemon restart"
-              "stuck" "stopped (stuck)"
-              (string "crashed (" (or (crash :kind) "kernel") ")")))
-  (string "Session " what ": " (or (crash :message) (crash :error) "no reason given")))
-
 (defn fault-row
   ```The chat row for one session fault event on the stream (`session_crashed`,
   `session_recovered`, `session_failed`): [text role], nil for another event.```
   [d]
   (case (d :type)
-    "session_crashed" [(string (crash-reason d) " — the session is being rebuilt from its transcript.") :error]
+    "session_crashed"
+    [(string "Session "
+             (case (d :kind)
+               "daemon_restart" "interrupted by a daemon restart"
+               "stuck" "stopped (stuck)"
+               (string "crashed (" (or (d :kind) "kernel") ")"))
+             ": " (or (d :message) (d :error) "no reason given")
+             " — the session is being rebuilt from its transcript.")
+     :error]
     "session_recovered" ["Session recovered — it was rebuilt from its transcript and is ready; the kernel's definitions are gone." :success]
     "session_failed" [(string "Session failed — it went down " (or (d :failures) "several") " times in a row and was not "
                               "started again. The transcript is saved; reopen the session with prime-agent --session.")
                       :error]
     nil))
-
-(defn- signal-name [n]
-  (case n 6 " (SIGABRT)" 7 " (SIGBUS)" 9 " (SIGKILL)" 11 " (SIGSEGV)" 15 " (SIGTERM)" ""))
 
 (defn daemon-death-row
   ```The row for the death the connected daemon was started after (the
@@ -54,7 +48,9 @@
     (def code (rec :exitCode))
     # The keeper's status is the process's: 128 + n for a death by signal n.
     (def how (cond
-               (and (number? code) (> code 128)) (string "was killed by signal " (- code 128) (signal-name (- code 128)))
+               (and (number? code) (> code 128)) (string "was killed by signal " (- code 128)
+                                                                 (case (- code 128) 6 " (SIGABRT)" 7 " (SIGBUS)" 9 " (SIGKILL)"
+                                                                   11 " (SIGSEGV)" 15 " (SIGTERM)" ""))
                (number? code) (string "exited with status " code)
                "ended without a status"))
     (def after (if (rec :gaveUp)

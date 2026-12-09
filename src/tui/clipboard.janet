@@ -30,15 +30,12 @@
     (buffer/push-byte out (if (< (+ i 2) n) (alphabet (band 63 v)) 61)))
   (string out))
 
-(defn carries?
-  "Whether `text` fits the cap, by its length alone (base64 is 4 characters per 3 bytes, rounded up)."
-  [text]
-  (<= (* 4 (math/ceil (/ (length text) 3))) max-encoded-length))
-
 (defn osc52
-  "The OSC 52 clipboard request for `text`, or nil when it is over the cap."
+  ```The OSC 52 clipboard request for `text`, or nil when it is over the cap
+  (judged by its length alone: base64 is 4 characters per 3 bytes, rounded
+  up).```
   [text]
-  (when (carries? text) (string "\e]52;c;" (base64 text) "\a")))
+  (when (<= (* 4 (math/ceil (/ (length text) 3))) max-encoded-length) (string "\e]52;c;" (base64 text) "\a")))
 
 (defn copy
   ```Request a clipboard write of `text` from `app`: the request rides the
