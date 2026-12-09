@@ -231,7 +231,8 @@
                                                 (get-in s [:scope :cwd]) (model :context))]
       (array/push (s :messages) {:role :user :custom compaction-files/custom-type :text files}))
     # A digest the summary took away is delivered again at the new head.
-    (when-let [state (s :harness-state)] (digest/deliver (s :messages) (state)))
+    (when-let [state (s :harness-state)]
+      (digest/deliver (s :messages) (state) (digest/query-terms (s :goal) (s :messages) nil)))
     ((s :on-event) {:type :compaction :phase :end :replaced cut})
     {:replaced cut :kept (- (length msgs) cut) :summary text}))
 
@@ -287,7 +288,8 @@
   [s user-text]
   (def bind (worker/kernel-eval (s :kernel) (string "(def prompt " (string/format "%j" user-text) ") nil")))
   (unless (= (bind :status) :ok) (errorf "agent: could not bind the prompt: %s" (bind :error)))
-  (when-let [state (s :harness-state)] (digest/deliver (s :messages) (state)))
+  (when-let [state (s :harness-state)]
+    (digest/deliver (s :messages) (state) (digest/query-terms (s :goal) (s :messages) user-text)))
   # Rows owed since the last turn (an acceptance round's record) come first.
   (when-let [owed (s :owed-rows)]
     (array/concat (s :messages) owed)

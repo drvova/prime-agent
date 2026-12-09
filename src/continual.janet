@@ -12,6 +12,7 @@
 (import ./log :as log)
 (import ./kernel/worker :as worker)
 (import ./reuse :as reuse)
+(import ./harness_ranking :as ranking)
 
 (def kinds "Entry kinds." ["skill" "memory" "prompt" "refinement"])
 
@@ -20,7 +21,8 @@
 (defn handle
   ```Answer a kernel host call against `store`, or return :unhandled.
   Calls: harness.put {:kind :name :text}, harness.get, harness.delete,
-  harness.query {:kind :view}; :view "reuse" answers the reuse ledger's rows
+  harness.query {:kind :view :query :limit}; a :query answers the entries
+  ranked by it (src/harness_ranking.janet), :view "reuse" the reuse ledger's rows
   (src/reuse.janet) as `session-id` sees them. `note` (fn [event keys]), when given, hears what the
   call did to the entries for the reuse ledger: :created, :used or :forget.```
   [store call payload &opt note session-id]
@@ -44,10 +46,19 @@
     "harness.query" (let [prefix (if (payload :kind) (key-of (check-kind (payload :kind)) "") "harness/")
                           keys (log/keys-with-prefix store prefix)
                           found (map |(log/get-key store $) keys)]
-                      (case (payload :view)
-                        nil (do (note :used keys) found)
-                        "reuse" (reuse/report store found session-id)
-                        (errorf "harness: unknown view %v" (payload :view))))
+                      (cond
+                        (payload :query)
+                        (let [limit (get payload :limit ranking/search-limit)]
+                          (unless (and (int? limit) (pos? limit)) (error "harness: limit must be a positive integer"))
+                          (when (payload :view) (error "harness: a query takes no view"))
+                          (def ranked (ranking/search found (payload :query) limit))
+                          (note :used (map |(key-of ($ :kind) ($ :name)) ranked))
+                          ranked)
+                        (payload :limit) (error "harness: :limit goes with a query")
+                        (case (payload :view)
+                          nil (do (note :used keys) found)
+                          "reuse" (reuse/report store found session-id)
+                          (errorf "harness: unknown view %v" (payload :view)))))
     :unhandled))
 
 (defn entries
@@ -82,9 +93,14 @@
   ((ctx :host-call) "harness.delete" {:kind kind :name name}))
 
 (def-tool harness-query
-  ```Entries (all, or of :kind) as [{:kind :name :text :at} ...]. With :view
-  "reuse", each entry's reuse instead: its standing ("new", "unused",
+  ```Entries (all, or of :kind) as [{:kind :name :text :at} ...]. With a
+  `query`, the entries matching its words, best first, at most :limit
+  (default 10): a word counts more in more of an entry's title, text and
+  name, and a word few entries hold outweighs one most of them hold. With
+  :view "reuse", each entry's reuse instead: its standing ("new", "unused",
   "used-once", "reused") and how many later sessions were offered and used it.```
   {:effect :read}
-  [&named kind [:maybe [:enum "skill" "memory" "prompt" "refinement"]] view [:maybe [:enum "reuse"]]]
-  ((ctx :host-call) "harness.query" {:kind kind :view view}))
+  [&opt query [:maybe :string]
+   &named kind [:maybe [:enum "skill" "memory" "prompt" "refinement"]] view [:maybe [:enum "reuse"]]
+   limit [:maybe :integer]]
+  ((ctx :host-call) "harness.query" {:kind kind :view view :query query :limit limit}))

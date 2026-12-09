@@ -10,6 +10,7 @@
 # keeps nothing is sent nothing.
 
 (import ./context-edits :as context-edits)
+(import ../harness_ranking :as ranking)
 
 (def prefix "The text before a digest's body."
   "[harness-digest]\n\nThe persistent memories produced across this session so far:\n\n<harness_state>\n")
@@ -18,26 +19,53 @@
 
 (def- kind-order ["prompt" "memory" "skill" "refinement"])
 (def- line-chars 160)
+(def- refinement-limit 10)
+
+(defn- entry-line [e]
+  (def first-line (or (first (string/split "\n" (string/trim (e :text)))) ""))
+  (string "- [" (e :name) "] "
+          (if (> (length first-line) line-chars)
+            (string (string/slice first-line 0 line-chars) "...")
+            first-line)))
 
 (defn render
-  "The digest's body for `entries` ([{:kind :name :text} ...])."
-  [entries]
+  ```The digest's body for `entries` ([{:kind :name :text} ...]). Each kind
+  shows its first three entries (harness_ranking's order: by relevance to
+  `terms`, {term weight}, when given) and counts the rest; refinements show
+  their ten newest.```
+  [entries &opt terms]
   (if (empty? entries)
     "# Continual Harness State\n\nNo saved harness entries yet."
     (let [lines @["# Continual Harness State" ""
                   "The entries below are compact summaries; read one whole with (harness-get kind name) when detail matters."]]
       (each kind kind-order
-        (def of-kind (sort-by |($ :name) (filter |(= ($ :kind) kind) entries)))
+        (def of-kind (filter |(= ($ :kind) kind) entries))
         (unless (empty? of-kind)
           (array/push lines "" (string kind ": " (length of-kind)))
-          (each e of-kind
-            (def first-line (or (first (string/split "\n" (string/trim (e :text)))) ""))
-            (array/push lines
-                        (string "- [" (e :name) "] "
-                                (if (> (length first-line) line-chars)
-                                  (string (string/slice first-line 0 line-chars) "...")
-                                  first-line))))))
+          (if (= kind "refinement")
+            (let [newest (reverse (take refinement-limit (reverse (sort-by |[(get $ :at 0) ($ :name)] (array ;of-kind)))))]
+              (each e newest (array/push lines (entry-line e)))
+              (when (> (length of-kind) refinement-limit)
+                (array/push lines (string "- +" (- (length of-kind) refinement-limit) " older refinement events"))))
+            (let [limit ranking/digest-entry-limit]
+              (when (and terms (not (empty? terms)) (> (length of-kind) limit))
+                (array/push lines "(entries ranked by relevance to the current task; see (harness-query query))"))
+              (each e (take limit (ranking/ranked of-kind terms)) (array/push lines (entry-line e)))
+              (when (> (length of-kind) limit)
+                (array/push lines (string "- +" (- (length of-kind) limit) " more " kind " entries")))))))
       (string/join lines "\n"))))
+
+(defn query-terms
+  ```The digest's relevance terms for `messages` and the prompt `user-text`
+  about to join them (nil at a compaction): the active goal's objective, then the newest user and
+  assistant texts.```
+  [goal messages user-text]
+  (def recent (if user-text @[user-text] @[]))
+  (loop [i :down-to [(dec (length messages)) 0] :while (< (length recent) 4)]
+    (def m (messages i))
+    (when (and (index-of (m :role) [:user :assistant]) (nil? (m :custom)) (string? (m :text)))
+      (array/push recent (m :text))))
+  (ranking/digest-terms (when (= (get goal :status) "active") (goal :objective)) recent))
 
 (defn fingerprint
   "The fingerprint of the state `entries` hold: their kinds, names and texts."
@@ -57,12 +85,13 @@
 (defn deliver
   ```Push the digest of `entries` onto `messages` when its state differs from
   the newest digest there; an empty state is news only once a digest was
-  delivered. Returns the pushed row, or nil.```
-  [messages entries]
+  delivered. `terms` order each kind's entries; they are not part of the
+  state. Returns the pushed row, or nil.```
+  [messages entries &opt terms]
   (def f (fingerprint entries))
   (def latest (latest-fingerprint messages))
   (unless (or (= f latest) (and (nil? latest) (empty? entries)))
-    (def body (render entries))
+    (def body (render entries terms))
     (def row {:role :user :text (string prefix body suffix) :custom custom-type
               :digest body :fingerprint f})
     (array/push messages row)
