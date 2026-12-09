@@ -89,10 +89,10 @@
 (deftest properties-are-primitives-only
   (def m (mock-sink))
   (def c (tm/client :sinks [m] :install-id "i" :batch-size 1 :flush-interval 60))
-  (tm/track c "shapes" {:s "v" :n 42 :b true :null :null :buffer @"text" :list [1] :deep {:a {:b 1}}
+  (tm/track c "shapes" {:s "v" :n 42 :b true :f false :null :null :buffer @"text" :list [1] :deep {:a {:b 1}}
                         :map {:daemon_ready 120}})
   (is (wait-until |(= 1 (length (names m)))))
-  (is= {"s" "v" "n" 42 "b" true "null" :null "map" {"daemon_ready" 120}}
+  (is= {"s" "v" "n" 42 "b" true "f" false "null" :null "map" {"daemon_ready" 120}}
        (table/to-struct (get-in (events m) [0 :properties])))
   (tm/shutdown c))
 
@@ -281,6 +281,11 @@
   (def [named _] (catalog/sanitize "kernel deprecated alias used" {"alias" (string/repeat "é" 40)}))
   (is= 64 (length (named "alias")))
   (is= [{"anything" "kept"} 0] (catalog/sanitize "a future event" {"anything" "kept"})))
+
+(deftest sanitize-keeps-a-false-boolean
+  # Regression: a false boolean read as "no value" and was dropped.
+  (is= [{"exit_reason" "ctrl_d" "turn_active" false} 0]
+       (catalog/sanitize "tui exit" {"exit_reason" "ctrl_d" "turn_active" false})))
 
 (deftest uuid-shape-string-caps-and-primitive-maps
   (is (catalog/uuid? uuid))

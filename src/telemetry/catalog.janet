@@ -2038,11 +2038,11 @@
     (do
       (var adjusted 0)
       (def out @{})
+      # A normalized value is nil when it is dropped (false is a value).
       (eachp [k v] properties
-        (if-let [base (base-by-key k)]
-          (if-let [n (normalize base v)] (put out k n) (++ adjusted))
-          (if-let [pr ((r :by-key) k)
-                   n (normalize pr v)]
-            (do (unless (deep= n v) (++ adjusted)) (put out k n))
-            (++ adjusted))))
+        (def rule (or (base-by-key k) ((r :by-key) k)))
+        (def n (when rule (normalize rule v)))
+        (if (nil? n)
+          (++ adjusted)
+          (do (unless (or (base-by-key k) (deep= n v)) (++ adjusted)) (put out k n))))
       [(table/to-struct out) adjusted])))

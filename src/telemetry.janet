@@ -63,7 +63,8 @@
     (do
       (def out @{})
       (eachp [k v] (or props {})
-        (when-let [x (property-value v)] (put out (string k) x)))
+        (def x (property-value v))
+        (unless (nil? x) (put out (string k) x)))
       (def inbox (c :inbox))
       (array/push inbox {:id (install-id/uuid-v4) :name (string name) :timestamp-ms (now-ms)
                          :properties (table/to-struct out)})
