@@ -94,15 +94,31 @@
   (def sh (interp/new-shell (scope :cwd) (merge (scope :env) (or env {}))
                             :journal journal :log |(types/scope-log scope :warn $0 $1)))
   (types/scope-log scope :debug "builtin shell run" {:command command})
+  # The script runs on a fiber of its own. A deadline, or a cancel of the
+  # caller (a stopped cell), stops the shell first and only then cancels
+  # that fiber, so a utility it is in sees the stop rather than an error it
+  # could take for its own fault, and the script ends there.
+  (def done (ev/chan 1))
+  (def script
+    (ev/go (fn []
+             (ev/give done (try [:ok (if (get-in sh [:shared :stopped])
+                                       -1
+                                       (interp/run-script sh command {0 (if stdin (streams/input-of-string stdin) (streams/no-input))
+                                                                      1 out 2 err}))]
+                             ([e f] [:error e f]))))))
+  (var ended false)
   (var timed-out false)
   (def status
-    (defer (interp/stop sh)
-      (try
-        (ev/with-deadline (or timeout default-timeout)
-          (interp/run-script sh command {0 (if stdin (streams/input-of-string stdin) (streams/no-input)) 1 out 2 err}))
-        ([e f]
-          (unless (= e "deadline expired") (propagate e f))
-          (set timed-out true)
-          -1))))
+    (defer (do (interp/stop sh)
+             (unless ended
+               (unless (= :new (fiber/status script)) (ev/cancel script "shell stopped"))
+               (ev/take done)))
+      (def [kind v f] (try (ev/with-deadline (or timeout default-timeout) (ev/take done))
+                        ([e f]
+                          (unless (= e "deadline expired") (propagate e f))
+                          (set timed-out true)
+                          [:ok -1])))
+      (unless timed-out (set ended true))
+      (if (= kind :error) (propagate v f) v)))
   {:exit status :stdout (string (out :buf)) :stderr (string (err :buf))
    :timed-out timed-out :truncated (+ (out :dropped) (err :dropped))})

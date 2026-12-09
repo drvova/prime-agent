@@ -10,6 +10,8 @@
 (import ../src/shell/interp :as interp)
 (import ../src/shell/streams :as streams)
 (import ../src/shell/utilities :as utilities)
+(import ../src/shell :as shell)
+(import ../src/types :as types)
 
 (def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-shell-interp-" (os/time) "-" (math/floor (* 1e6 (os/clock)))))
 (os/mkdir tmp)
@@ -181,6 +183,26 @@ jq --stream . f.json; echo "option rc=$?"```)
   (os/proc-wait p)
   (os/proc-close p)
   (is= ["killed\nstarted\n" ""] [(string out) (string (or err ""))]))
+
+(deftest a-timeout-or-a-cancel-ends-bash-even-inside-a-utility
+  # The deadline and a stopped cell cancel the fiber `bash` runs on; the
+  # utility it is in must not take that for its own fault, or the loop
+  # around it would go on with nothing left to end it.
+  (def scope (types/make-scope :cwd (fresh-dir) :env @{"PATH" "/nonexistent-bin"}))
+  (def script "touch started; while :; do jq -n 'last(range(100000000))'; done; echo not-reached")
+  # Each runs on a fiber of its own, so the test's deadline is not the
+  # one a swallowing utility could take for its fault.
+  (def timed-ch (ev/chan 1))
+  (ev/go (fn [] (ev/give timed-ch (shell/run-builtin scope script :timeout 0.5))))
+  (def timed (ev/with-deadline 60 (ev/take timed-ch)))
+  (os/rm (string (scope :cwd) "/started"))
+  (def ended (ev/chan 1))
+  (def cell (ev/go (fn [] (ev/give ended (try (shell/run-builtin scope script) ([e] [:error e]))))))
+  # Cancelled once the loop has begun, so inside jq.
+  (ev/with-deadline 60 (while (not (os/stat (string (scope :cwd) "/started"))) (ev/sleep 0.01)))
+  (ev/cancel cell "cell stopped")
+  (is= [{:exit -1 :stdout "" :stderr "" :timed-out true :truncated 0} [:error "cell stopped"]]
+       [timed (ev/with-deadline 60 (ev/take ended))]))
 
 (deftest an-expansion-past-the-limits-fails-its-line-and-the-script-goes-on
   (is= [0 (string "bash: brace expansion: 2000000 words is more than this shell expands (at most 1000000 words and 33554432 bytes)\n"
