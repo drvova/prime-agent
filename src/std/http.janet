@@ -6,9 +6,11 @@
 # and test doubles are interchangeable:
 #   {:read (fn [n buf] ...) :write (fn [bytes] ...) :close (fn [] ...)}
 
+(import ./natives :as natives)
+
 (def- tls-module
   (delay
-    (def path (string (or (os/getenv "PRIME_AGENT_NATIVE") "build") "/tls.so"))
+    (def path (string (natives/native-dir) "/tls.so"))
     (try (native path)
       ([err] (errorf "http: TLS shim not available at %s (%s); build it with `make janet-native`"
                      path err)))))

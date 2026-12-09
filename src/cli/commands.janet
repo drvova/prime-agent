@@ -147,6 +147,11 @@
   modes to run. `env` and `cwd` are the launch environment and directory;
   :interactive says whether standard input is a terminal.```
   [args &named env cwd interactive]
+  # Installers from before the kernel was built in run the release binary
+  # with this one flag after extracting it; nothing is left to prepare.
+  (when (and (= 1 (length args)) (= (first args) "--prime-agent-bootstrap"))
+    (print "kernel: built in, nothing to prepare")
+    (break [:done 0]))
   (def args (rotate-global-flags args))
   (when (= (first args) "help")
     (when-let [path (help-path args 1)]
