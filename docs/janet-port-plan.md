@@ -208,6 +208,11 @@ that closes it. Sizes are the Rust non-test lines it covers.
     `-mistral`, `-variants`, `test/test-oauth-subscriptions.janet`,
     `test/test-live-catalog.janet` (shared helpers in
     `test/provider_fixtures.janet`).
+  - Review fixes: the CLI's paste channel closes at the end of standard
+    input, so an interactive sign-in's prompt (Copilot's domain) ends as
+    cancelled instead of waiting forever; the tmux tests, which clear
+    `PI_OFFLINE` for telemetry, point their daemons' `catalogUrl` at a
+    loopback server, so no test fetches the published catalog.
 - Remains:
   - Providers: the Codex websocket transport (`previous_response_id`
     continuation), the Gemini context cache, Bedrock (SigV4 or the bearer
@@ -220,6 +225,10 @@ that closes it. Sizes are the Rust non-test lines it covers.
   - The session side of the loop guard (`pa-core` `session_engine/loop_guard`:
     retry a `repetition_loop` once with the nudge; today the error is not
     retried) and wiring the quota fetchers into a `/usage` view.
+  - The xAI and Copilot device flows count their deadline in the waits
+    they make (so a scripted sleep runs a whole flow), not in wall time as
+    the Rust flows do: a slow token endpoint stretches the poll past the
+    code's lifetime until the endpoint answers `expired_token`.
   - The live per-provider tests behind an env flag; the Rust detector's
     linear-work test (the Janet guard is linear by construction but
     unmeasured).
