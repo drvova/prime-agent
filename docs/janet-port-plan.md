@@ -582,6 +582,10 @@ Status (branch `port/w6-mcp`):
     folds cached by line count) and the plan quota cards (fetched together,
     each bounded, cached 5 min, 30 s after a failure), served by the
     daemon's `usage` method.
+- Review (branch `port/w12-telemetry-review`): a NaN or infinite property is
+  null (it had killed the worker as it sized a batch); a false boolean is
+  kept (track and sanitize had dropped it as no value); `agent command used`
+  names the command the TUI parsed, checked in test/test-tui-tmux.janet.
 - Remains:
   - The full run-metrics properties of `agent run completed` and `agent
     session ended` (tool counts, token buckets; with W3's turn metrics) and
