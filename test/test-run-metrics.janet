@@ -47,6 +47,13 @@
                                         :end_reason :error_subtype]]
                           k (r k)))))
 
+(deftest a-failed-cell-counts-as-a-tool-error
+  (def m (run-metrics/start 0))
+  (run-metrics/note m {:type :result :id "c1" :result {:status :error :error "boom"}} 0.25)
+  (run-metrics/note m {:type :result :id "c2" :result {:status :ok :value "1"}} 0.5)
+  (is= [2 1 500] (let [r (run-metrics/finish m :outcome "success" :stop :answered :final-text "x")]
+                   [(r :tool_call_count) (r :tool_error_count) (r :eval_cell_duration_ms)])))
+
 (deftest an-empty-final-answer-ends-as-empty
   (def m (run-metrics/start 0))
   (run-metrics/note m {:type :model-request :usage {:input 1 :output 0 :cache-read 0 :cache-write 0} :seconds 0} 0)
