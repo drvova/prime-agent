@@ -699,15 +699,6 @@ for a Rust release sharing the file; `session.delete` drops the session's record
 transcript only: its other records (lane tasks, sub-agent rows and their
 sessions, event subscriptions, the trace outbox) stay in the store.
 
-Remains (W10): a forked session of a faux launch has no script (the
-daemon's `session.fork` passes none); `fork {entryId}` makes a new session
-where pa-tui's replaces the session under its id; navigation without the
-branch summary or `restoreFiles`; tree folding and label editing; unlisted
-effort levels; the model picker's filter chips, details view and accounts;
-recent models recorded only by a cycle or a default; delete moves nothing
-to a trash; `tui rewinds used` and `tui toolbar pickers used`; settings rows
-beyond those the daemon reads; the agents view, bash view, context view, todo and question
-panels, the queue strip, crash and incident notices beyond the chat rows,
 Done, the views (branch `port/w10-views`), each a module of `src/tui/` that
 registers its screen, command and keys as it loads (the app imports them):
 - `todo_panel` (the todo tray docked above the editor: glyphs, phases,
@@ -755,20 +746,86 @@ registers its screen, command and keys as it loads (the app imports them):
   declines; a fork detaches the session left behind (its questions no
   longer wait on this client) and closes its question panel. Tested: a `!`
   command during a turn is steered into it.
+Done, notices and input chrome (branch `port/w10-chrome`), each concern its
+own module under `src/tui/`:
+- `notices`: pa-tui's crash rows for `session_crashed`/`recovered`/`failed`
+  (the runtime's stream events now carry `kind`, `message` and `failures`),
+  each reported as `tui crash notice` by kind; the keeper's death record on
+  the daemon's welcome (`lastDeath`) shown by a window that opens within 24 h
+  of it (`daemon_death`); the first-run row when the session's model has no
+  credential stored or in the environment (checked by the composition root
+  on the connecting fiber, after first paint, never refreshing a sign-in);
+  the shut-down text printed when the daemon's connection goes away.
+- `keybindings`: the Rust defaults' Super keys; a user binding takes a
+  default key from an action on its own surface (the takeover, `:takeovers`
+  on the keymap), named in one launch row and in /keys, reported as `tui
+  keybinding takeovers`. `shortcuts`: the `?` overview (groups of the
+  effective keys, two columns on a wide pane, a typed key closes it and
+  starts the message; `tui shortcut overlay opened`) and `/keys` (alias
+  `/hotkeys`): every action, its keys or "(unbound)", and what was taken.
+- `clipboard`: `/copy` sends the last reply as an OSC 52 request (cap
+  100,000 encoded bytes) on the next frame's write (the run loop's
+  `[:terminal bytes]` effect); a command's `{:local f}` runs `f` on the app.
+- `attention`: `terminal.notifyOnTurnEnd` (bell or OSC 9 notification) for
+  a turn end or a question while the terminal reports it is unfocused
+  (focus reports ?1004 asked only then; `{:focus bool}` keys); a kernel
+  `notify` pings (OSC 9 with `terminal.showTerminalProgress`, else the
+  bell); `tui unfocused signal`.
+- `mouse`: SGR reports with modifiers, drags and motion; a plain click (press
+  and release on one row, no drag) expands or collapses an eval card, puts
+  the caret under it in the editor (`editor/place`), or outside an open
+  screen closes it; `terminal.fullscreenMouse` decides whether the mouse is
+  asked for (?1002 and ?1006). `tui blocks toggled` at exit.
+- `images`: an `attach-image` result's images ride the live `result` event;
+  under `terminal.showImages` the kitty (PNG) or iTerm2 protocol draws them
+  over rows the chat reserves (placements collected by the layout, drawn by
+  the run loop after the cells, kitty transmitting once by id), detected
+  from the environment (never under a multiplexer;
+  `PRIME_AGENT_IMAGE_PROTOCOL` pins it); else, and for the snapshot's elided
+  images, a `[image <mime> <w>×<h>]` placeholder. `tui inline images
+  rendered` at exit.
+- Tests: `test/test-tui-chrome.janet` (pure) and
+  `test/test-tui-chrome-tmux.janet` (tmux's buffer receiving /copy, the
+  overview, /keys and a takeover, the bell of an unfocused window, a click
+  on a card, an image's placeholder, a daemon death's notice), on the shared
+  launcher `test/tui_tmux.janet`.
 
-Remains (W10): a forked session of a faux launch has no script (the
-daemon's `session.fork` passes none); the pickers (model, effort, sessions, heartbeats, config,
-settings); of the views: the agents view's saved-session catalog (open,
-resume, rename, delete, reply, search, scopes), `bash_output` streaming of
-a running `!` command (the card shows the output at its end), a `!` pane
-inside `/btw` and `/btw` follow-ups, the question panel's forms, decks,
-notes and timeout countdown, an open question re-shown after a reattach
-(the snapshot names only its id), the context view's cache and compaction
-history and subagent rows, and the bash view's lazy tail paging; the queue strip, crash and incident notices beyond the chat rows,
-reconnecting after the daemon's death, suspend (Ctrl+Z), clipboard and
-images, mouse selection and clicks, `@` fuzzy file search, selection in the
-editor, the follow-up key, prompt stash and history search, themes beyond
-the built-in palette, and pa-tui's inbound goldens on the Janet wire.
+Chrome review (branch `port/w10-chrome-review`): a daemon client's event
+channel now closes with its connection (`daemon/connect`), so a window whose
+daemon shut down leaves and prints the shut-down text (before, it stayed up
+on a dead connection; `a-window-whose-daemon-shuts-down-leaves-saying-so`);
+only the user ping (`agent-send to: "user"`, a `notify` event marked `ping`
+by the engine) raises the attention signal, not a budget warning or a
+model-prompt error; single-use helpers in `mouse`, `notices`, `clipboard`
+and `images` folded into their callers.
+
+Remains (chrome slice): reconnecting after the daemon's death (and the
+fault a reconnect finds on its session, `session_last_crash`), the update
+notices (the daemon announces no closing and W11 has no update yet), the
+first-run login flow itself, incident notices from the daemon's log (no
+Janet incident classifier), the half-block and sixel image fallbacks (need a
+PNG decoder), the terminal's pixel cell size, mouse selection and copy of a
+selection, click targets inside a picker, a clipboard helper program
+(`wl-copy`, `xclip`, tmux's own buffer) beside OSC 52, suspend (Ctrl+Z), and
+the keybinding ids of screens not yet ported.
+
+Remains (W10): pickers: a forked session of a faux launch has no script (the
+daemon's `session.fork` passes none); `fork {entryId}` makes a new session
+where pa-tui's replaces the session under its id; navigation without the
+branch summary or `restoreFiles`; tree folding and label editing; unlisted
+effort levels; the model picker's filter chips, details view and accounts;
+recent models recorded only by a cycle or a default; delete moves nothing
+to a trash; `tui rewinds used` and `tui toolbar pickers used`; settings rows
+beyond those the daemon reads. Views: the agents view's saved-session
+catalog (open, resume, rename, delete, reply, search, scopes), `bash_output`
+streaming of a running `!` command, a `!` pane inside `/btw` and `/btw`
+follow-ups, the question panel's forms, decks, notes and timeout countdown,
+an open question re-shown after a reattach, the context view's cache and
+compaction history and subagent rows, the bash view's lazy tail paging, and
+the queue strip. Chrome: as its own list above. Everywhere: `@` fuzzy file
+search, selection in the editor, the follow-up key, prompt stash and history
+search, themes beyond the built-in palette, and pa-tui's inbound goldens on
+the Janet wire.
 
 ### W11 — CLI commands (pa-cli 29k, update 7k)
 - Every `prime-agent` command and flag kept: sessions, list, stop, rename,

@@ -20,10 +20,10 @@
     ["tui.editor.cursorRight" ["right" "ctrl+f"] "Move cursor right"]
     ["tui.editor.cursorWordLeft" ["alt+left" "ctrl+left" "alt+b"] "Move cursor word left"]
     ["tui.editor.cursorWordRight" ["alt+right" "ctrl+right" "alt+f"] "Move cursor word right"]
-    ["tui.editor.cursorLineStart" ["home" "ctrl+a"] "Move to line start"]
-    ["tui.editor.cursorLineEnd" ["end" "ctrl+e"] "Move to line end"]
-    ["tui.editor.cursorDocStart" ["ctrl+home"] "Move to start of text"]
-    ["tui.editor.cursorDocEnd" ["ctrl+end"] "Move to end of text"]
+    ["tui.editor.cursorLineStart" ["home" "ctrl+a" "super+left"] "Move to line start"]
+    ["tui.editor.cursorLineEnd" ["end" "ctrl+e" "super+right"] "Move to line end"]
+    ["tui.editor.cursorDocStart" ["ctrl+home" "super+home" "super+up"] "Move to start of text"]
+    ["tui.editor.cursorDocEnd" ["ctrl+end" "super+end" "super+down"] "Move to end of text"]
     ["tui.editor.deleteCharBackward" ["backspace"] "Delete character backward"]
     ["tui.editor.deleteCharForward" ["delete" "ctrl+d"] "Delete character forward"]
     ["tui.editor.deleteWordBackward" ["ctrl+w" "alt+backspace"] "Delete word backward"]
@@ -32,8 +32,8 @@
     ["tui.editor.deleteToLineEnd" ["ctrl+k"] "Delete to line end"]
     ["tui.editor.yank" ["ctrl+y"] "Yank"]
     ["tui.editor.yankPop" ["alt+y"] "Yank pop"]
-    ["tui.editor.undo" ["ctrl+-"] "Undo"]
-    ["tui.editor.redo" ["ctrl+shift+z"] "Redo"]
+    ["tui.editor.undo" ["ctrl+-" "super+z"] "Undo"]
+    ["tui.editor.redo" ["ctrl+shift+z" "super+shift+z"] "Redo"]
     ["tui.editor.transposeChars" ["ctrl+t"] "Swap the characters around the cursor"]
     ["tui.input.newLine" ["shift+enter" "ctrl+j"] "Insert newline"]
     ["tui.input.submit" ["enter"] "Submit input"]
@@ -57,11 +57,21 @@
     ["app.tools.expand" ["ctrl+o"] "Show every row of cell results, or collapse them again"]])
 
 (defn define
-  "Add action `id` with its default `keys` and `doc` to the table (an existing id is replaced)."
-  [id keys doc]
+  ```Add action `id` with its default `keys` and `doc` to the table (an
+  existing id is replaced). `surface` (default: from the id, see
+  `surface-of`) is where its keys are read: a user binding takes a default
+  key only from an action on its own surface.```
+  [id keys doc &opt surface]
+  (def d (if surface [id keys doc surface] [id keys doc]))
   (if-let [i (find-index |(= ($ 0) id) definitions)]
-    (put definitions i [id keys doc])
-    (array/push definitions [id keys doc])))
+    (put definitions i d)
+    (array/push definitions d)))
+
+(defn surface-of
+  ```Where definition `d`'s keys are read: its own fourth element, else :list
+  for a list's (tui.select.*) and :chat for every other.```
+  [d]
+  (or (get d 3) (if (string/has-prefix? "tui.select." (d 0)) :list :chat)))
 
 (def- modifier-order ["ctrl" "alt" "shift" "super"])
 (def- base-aliases {"esc" "escape" "return" "enter" "del" "delete" "pgup" "pageup" "pgdn" "pagedown"
@@ -86,16 +96,38 @@
 
 (defn keymap
   ```The effective bindings: the definitions' defaults with `overrides`
-  ({id [keys]}, from `parse-user`) in place of theirs. Returns
-  {:by-action {id [keys]} :by-key {key [ids in definition order]}}.```
+  ({id [keys]}, from `parse-user`) in place of theirs. A key the user binds
+  to an action that is another action's default on the same surface is
+  taken from that action (pa-tui's takeover). Returns {:by-action {id
+  [keys]} :by-key {key [ids in definition order]} :takeovers [{:key :action
+  :taken-by [ids]}]}.```
   [&opt overrides]
+  (def overrides (or overrides {}))
+  (def by-id (tabseq [d :in definitions] (d 0) d))
+  # The keys each user binding adds beyond its own defaults, with its surface.
+  (def claims @[])
+  (each [id d] (sort (pairs by-id))
+    (when-let [ks (get overrides id)]
+      (def own (map canonical (d 1)))
+      (each k (filter truthy? (map canonical ks))
+        (unless (index-of k own) (array/push claims [k (surface-of d) id])))))
   (def by-action @{})
   (def by-key @{})
-  (each [id keys _] definitions
-    (def ks (filter truthy? (map canonical (get overrides id keys))))
+  (def takeovers @[])
+  (each d definitions
+    (def id (d 0))
+    (def ks (if-let [user (get overrides id)]
+              (filter truthy? (map canonical user))
+              (seq [k :in (filter truthy? (map canonical (d 1)))
+                    :let [taken-by (distinct (seq [[ck surface claimant] :in claims
+                                                   :when (and (= ck k) (= surface (surface-of d)))]
+                                               claimant))]
+                    :when (or (empty? taken-by)
+                              (do (array/push takeovers {:key k :action id :taken-by taken-by}) false))]
+                k)))
     (put by-action id ks)
     (each k ks (put by-key k (array/push (get by-key k @[]) id))))
-  {:by-action by-action :by-key by-key})
+  {:by-action by-action :by-key by-key :takeovers takeovers})
 
 (defn parse-user
   ```A user's keybindings file text as overrides: each id maps to a key
@@ -139,3 +171,34 @@
   "The first key of action `id` as a hint label, or nil when it is unbound."
   [km id]
   (when-let [k (first (get-in km [:by-action id] []))] (key-label k)))
+
+(defn- doc-of [id]
+  (if-let [d (find |(= ($ 0) id) definitions)] (d 2) id))
+
+(defn takeover-lines
+  ```The takeovers of keymap `km` as the lines /keys shows, one per default
+  key and the user bindings that took it, in key order: [label text].```
+  [km]
+  (def groups @{})
+  (each t (km :takeovers)
+    (def k [(t :key) (tuple ;(t :taken-by))])
+    (put groups k (array/push (get groups k @[]) (t :action))))
+  (seq [[[k taken-by] actions] :in (sort (pairs groups))]
+    (def label (key-label k))
+    (def lost (map |(let [left (get-in km [:by-action $] [])]
+                      (if (empty? left) (string (doc-of $) " has no key")
+                        (string (doc-of $) " keeps " (string/join (map key-label left) "/"))))
+                   actions))
+    [label (string label " → " (string/join (map doc-of taken-by) " and ") " (yours); " (string/join lost "; "))]))
+
+(defn takeover-notice
+  ```The one row a launch shows for the takeovers of keymap `km`: the line
+  itself, or the keys with a pointer to /keys when there are several; nil
+  when there are none.```
+  [km]
+  (def lines (takeover-lines km))
+  (case (length lines)
+    0 nil
+    1 (string "Your keybindings.json takes a default key: " ((lines 0) 1))
+    (string "Your keybindings.json takes " (length lines) " default keys (" (string/join (map first lines) ", ")
+            "); /keys lists what each replaced")))

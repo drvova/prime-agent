@@ -6,7 +6,9 @@
 #   :splash     {:cwd :model}              the brand header a chat starts with
 #   :user       {:text}                    a prompt
 #   :assistant  {:text :streaming}         a reply's text, markdown
-#   :call       {:id :code :result}        an eval cell and its result
+#   :call       {:id :code :result :open}  an eval cell and its result (its
+#                                          images, src/tui/images.janet; :open
+#                                          when a click expanded it)
 #   :notice     {:text :role}              a status row (turn end, retry, crash...)
 #   :bash       {:command :excluded :running :output :exit-code :cancelled
 #                :truncated}               a user's `!` command (bash_card)
@@ -17,10 +19,15 @@
 (import ./markdown :as markdown)
 (import ./highlight :as highlight)
 (import ./bash_card :as bash-card)
+(import ./notices :as notices)
+(import ./images :as images)
 
 (def collapsed-result-lines "A cell result's rows shown while the view is collapsed." 12)
 
-(defn make "An empty chat." [] @{:entries @[] :scroll 0 :expanded false :unseen 0 :seen-n 0 :seen-last 0})
+(defn make
+  "An empty chat; its cells' images draw with protocol `image-protocol` (nil: placeholders)."
+  [&opt image-protocol]
+  @{:entries @[] :scroll 0 :expanded false :unseen 0 :seen-n 0 :seen-last 0 :image-protocol image-protocol})
 
 (defn add
   "Append an entry (a table with :kind) and return it."
@@ -32,6 +39,12 @@
   entry)
 
 (defn- touch [entry] (update entry :version inc) entry)
+
+(defn toggle-open
+  "Expand a cell's card to every row of its result, or collapse it again (a click)."
+  [entry]
+  (update entry :open not)
+  (touch entry))
 
 (defn notice
   "Append a status row in theme role `role`."
@@ -55,10 +68,11 @@
                (do (put e :text (string (e :text) (d :delta))) (touch e))
                (add chat @{:kind :assistant :text (d :delta) :streaming true})))
     "call" (do (end-stream chat) (add chat @{:kind :call :id (d :id) :code (d :code)}))
-    "result" (if-let [e (find-call chat (d :id))]
-               (do (put e :result {:status (d :status) :value (d :value) :error (d :error) :output (d :output)}) (touch e))
-               (add chat @{:kind :call :id (d :id) :code "" :result {:status (d :status) :value (d :value)
-                                                                    :error (d :error) :output (d :output)}}))
+    "result" (let [r {:status (d :status) :value (d :value) :error (d :error) :output (d :output)
+                      :images (map |(table ;(kvs $)) (or (d :images) [])) :image-protocol (chat :image-protocol)}]
+               (if-let [e (find-call chat (d :id))]
+                 (do (put e :result r) (touch e))
+                 (add chat @{:kind :call :id (d :id) :code "" :result r})))
     "turn_end" (do (end-stream chat)
                  (if-let [err (d :error)]
                    (notice chat (string "✖ the turn failed: " err) :error)
@@ -66,9 +80,9 @@
     "retry" (notice chat (string/format "retrying (attempt %d in %.1fs): %s" (d :attempt) (d :delay) (d :error)) :warning)
     "notify" (notice chat (string "◆ " (d :text)) :notice)
     "compaction" (when (= (d :phase) "end") (notice chat (string "(compacted " (d :replaced) " earlier messages)") :dim))
-    "session_crashed" (notice chat (string "✖ the session's kernel crashed: " (d :error)) :error-bold)
-    "session_recovered" (notice chat "the session was rebuilt with a fresh kernel; its definitions are gone" :success)
-    "session_failed" (notice chat "✖ the session kept crashing and was closed" :error-bold)
+    "session_crashed" (notice chat ;(notices/fault-row d))
+    "session_recovered" (notice chat ;(notices/fault-row d))
+    "session_failed" (notice chat ;(notices/fault-row d))
     "bash_start" (add chat @{:kind :bash :command (d :command) :excluded (d :excluded) :running true})
     "bash_end" (let [e (find |(and (= ($ :kind) :bash) ($ :running) (= ($ :command) (d :command))) (reverse (chat :entries)))
                      card (or e (add chat @{:kind :bash :command (d :command) :excluded (d :excluded)}))]
@@ -100,7 +114,11 @@
                           (def code (get-in b [:arguments :code]))
                           (add chat @{:kind :call :id (b :id) :code (if (string? code) code "")})))))
       "toolResult" (when-let [e (find-call chat (m :toolCallId))]
-                     (put e :result {:status (if (m :isError) "error" "ok") :output (content-text (m :content))})
+                     (put e :result {:status (if (m :isError) "error" "ok") :output (content-text (m :content))
+                                     :images (if (indexed? (m :content))
+                                               (seq [b :in (m :content) :when (= (b :type) "image")] (table ;(kvs b)))
+                                               [])
+                                     :image-protocol (chat :image-protocol)})
                      (touch e))
       "bashExecution" (add chat @{:kind :bash :command (m :command) :excluded (m :excludeFromContext)
                                   :output (m :output) :exit-code (m :exitCode) :cancelled (m :cancelled)
@@ -121,6 +139,7 @@
     :user (indent-lines (width/wrap-text (width/clean (entry :text)) (- w 2) :user) "› ")
     :assistant (markdown/render (entry :text) w)
     :call (let [code (string/trimr (width/clean (or (entry :code) "")))
+                expanded (or expanded (entry :open))
                 code-lines (mapcat |(width/wrap-line $ (- w 2)) (highlight/highlight code "janet"))]
             [[["▸ eval" :call-title]]
              ;(indent-lines (if (empty? code) [] code-lines) "  ")
@@ -130,9 +149,10 @@
                       body (string/trimr (width/clean (string (or (r :output) "") (or (r :value) (r :error) ""))))
                       rows (width/wrap-text body (- w 2) tone)
                       cut (- (length rows) collapsed-result-lines)]
-                  (indent-lines (if (or expanded (<= cut 0)) rows
-                                  [;(take collapsed-result-lines rows)
-                                   [[(string "… " cut " more lines (Ctrl+O shows all)") :dim]]])
+                  (indent-lines [;(if (or expanded (<= cut 0)) rows
+                                    [;(take collapsed-result-lines rows)
+                                     [[(string "… " cut " more lines (Ctrl+O shows all)") :dim]]])
+                                 ;(mapcat |(images/lines $ (- w 2) (r :image-protocol)) (or (r :images) []))]
                                 "  "))
                 [[["  …" :dim]]])])
     :notice (width/wrap-text (width/clean (entry :text)) w (entry :role))
@@ -153,7 +173,8 @@
   ```The `h` rows of the chat at `w` columns that the window shows, its
   scroll offset (rows up from the end) clamped to the history. Entries are
   separated by one blank row, and only entries the window reaches are
-  rendered. Returns {:lines :at-top}.```
+  rendered. Returns {:lines :at-top :owners}, :owners the entry each line
+  belongs to (nil for a separator).```
   [chat w h]
   (def entries (chat :entries))
   (def n (length entries))
@@ -173,17 +194,20 @@
   (put chat :seen-last (if (pos? n) (length (lines-of (last entries) w expanded)) 0))
   (def want (+ h (chat :scroll)))
   (def rows @[])
+  (def owners @[])
   (var i (dec n))
   (while (and (>= i 0) (< (length rows) want))
     (def ls (lines-of (entries i) w expanded))
-    (unless (empty? rows) (array/insert rows 0 @[]))
+    (unless (empty? rows) (array/insert rows 0 @[]) (array/insert owners 0 nil))
     (array/insert rows 0 ;ls)
+    (array/insert owners 0 ;(array/new-filled (length ls) (entries i)))
     (-- i))
   (def at-top (< i 0))
   (when (and at-top (< (length rows) want))
     (put chat :scroll (max 0 (- (length rows) h))))
   (def end (- (length rows) (chat :scroll)))
-  {:lines (array/slice rows (max 0 (- end h)) (max 0 end)) :at-top (and at-top (<= (- end h) 0))})
+  {:lines (array/slice rows (max 0 (- end h)) (max 0 end)) :at-top (and at-top (<= (- end h) 0))
+   :owners (array/slice owners (max 0 (- end h)) (max 0 end))})
 
 (defn scroll
   "Scroll the window by `n` rows (positive: back into the history); 0 rows back follows the end again."

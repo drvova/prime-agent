@@ -94,7 +94,7 @@
                                     :limit (payload :limit) :grep (payload :grep))
                  "output.keep" (string spill/handle-prefix (spill/spill spill-dir (payload :text)))
                  "agent.notify"
-                 (do ((s :on-event) {:type :notify :text (payload :text)}) true)
+                 (do ((s :on-event) {:type :notify :text (payload :text) :ping true}) true)
                  "context.edit" (context-edits/serve s payload)
                  "goal" (goals/serve s payload judge-with)
                  "refine.status" {:pending (truthy? (s :pending-refine))}

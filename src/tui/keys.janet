@@ -7,7 +7,10 @@
 #     alt, shift, super ("enter", "ctrl+c", "alt+b", "ctrl+left",
 #     "shift+tab", "pageup", "f2"); keybinding specs name keys the same way
 #   - a paste: {:paste text}, from the bracketed-paste markers
-#   - a mouse report: {:mouse :wheel-up|:wheel-down|:press|:release :x :y}
+#   - a mouse report: {:mouse :wheel-up|:wheel-down|:press|:release|:drag|:move
+#     :x :y :button} (0-based cell; :button the base SGR code; :shift :alt
+#     :ctrl when held)
+#   - a focus report: {:focus true|false}
 #
 # Decoding is incremental: a sequence cut between two reads waits for the
 # rest, except a lone ESC at the end of a read, which is the escape key.
@@ -90,10 +93,18 @@
                       (= params "200") (if (= final "~") (put d :paste @"") nil)
                       # An SGR mouse report: ESC [ < button ; x ; y M (press) or m (release).
                       (string/has-prefix? "<" params)
+                      # The low bits carry shift (4), alt (8), ctrl (16) and motion (32).
                       (when (or (= final "M") (= final "m"))
-                        (def [b x y] (map scan-number (string/split ";" (string/slice params 1))))
-                        (array/push out {:mouse (cond (= b 64) :wheel-up (= b 65) :wheel-down (= final "m") :release :press)
-                                         :x (dec (or x 1)) :y (dec (or y 1)) :button b}))
+                        (def [raw x y] (map |(or (scan-number $) 0) (string/split ";" (string/slice params 1))))
+                        (def b (band raw (bnot 0x3C)))
+                        (def motion (pos? (band raw 32)))
+                        (def m @{:mouse (cond (= b 64) :wheel-up (= b 65) :wheel-down
+                                              (and motion (= b 3)) :move motion :drag
+                                              (= final "m") :release :press)
+                                 :x (max 0 (dec (or x 1))) :y (max 0 (dec (or y 1))) :button b})
+                        (each [bit name] [[4 :shift] [8 :alt] [16 :ctrl]]
+                          (when (pos? (band raw bit)) (put m name true)))
+                        (array/push out (table/to-struct m)))
                       (let [nums (map |(or (scan-number $) 1) (string/split ";" (if (empty? params) "1" params)))
                             k (case final
                                 "~" (if (= (nums 0) 27)
@@ -101,9 +112,9 @@
                                       (when-let [k (tilde-keys (nums 0))] (with-mods k (get nums 1))))
                                 "u" (codepoint-key (nums 0) (get nums 1))
                                 "Z" (with-mods "tab" 2)
-                                # Focus reports carry no key.
-                                "I" nil
-                                "O" nil
+                                # Focus reports (mode ?1004).
+                                "I" {:focus true}
+                                "O" {:focus false}
                                 (when-let [k (letter-keys final)] (with-mods k (get nums 1))))]
                         (when k (array/push out k))))
                     (set i (inc j)))))
