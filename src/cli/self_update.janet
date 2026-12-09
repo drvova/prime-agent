@@ -290,13 +290,19 @@
   ```Publish the checked `stage` as releases/<version>-<platform>-<sha256>/ and
   activate it: .activation-state first (the current and previous targets),
   then bin/previous and bin/prime-agent. Returns the replaced version's
-  executable.```
+  executable. A release directory of that name already there (the running
+  release, on a forced reinstall) is never replaced: the new one takes the
+  next free .<n> suffix the layout allows.```
   [inst stage version plat sha source]
-  (def name (string version "-" plat "-" sha))
+  (def base (string version "-" plat "-" sha))
+  (var name base)
+  (var n 0)
+  (while (os/lstat (string (inst :root) "/releases/" name))
+    (++ n)
+    (set name (string base "." n)))
   (def dir (string (inst :root) "/releases/" name))
   (spit (string stage "/.archive-sha256") (string sha "\n"))
   (spit (string stage "/.install-source") (string source "\n"))
-  (when (os/stat dir) (os/execute ["rm" "-rf" dir] :p))
   (os/rename stage dir)
   (def current (os/readlink (string (inst :root) "/bin/prime-agent")))
   (spit (string (inst :root) "/.activation-state") (string (link-target name) "\n" current "\n"))

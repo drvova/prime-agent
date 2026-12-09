@@ -105,6 +105,31 @@
     (is (string/find "Rolled back to 0.0.1" (back :out)))
     (is= "0.0.1" (version-of launcher))))
 
+(deftest a-forced-reinstall-into-a-managed-root-keeps-the-running-release
+  # The release directory a forced reinstall of the active version would
+  # take is the running one: it gets a suffix of its own instead, and the
+  # running release stays whole as the rollback target.
+  (def home (rf/tmpdir "update-managed-force"))
+  (def releases @{"0.0.1" (rf/fake-archive home "0.0.1")})
+  (def root (string home "/managed"))
+  (def old-name (string "0.0.1-" rf/plat "-" (rf/sha256-hex (releases "0.0.1"))))
+  (def old-dir (string root "/releases/" old-name))
+  (each d [root (string root "/bin") (string root "/releases") old-dir] (os/mkdir d))
+  (spit (string root "/.managed") "prime-agent-native-v1\n")
+  (assert (zero? ((rf/run ["tar" "-xzf" (releases "0.0.1") "-C" old-dir]) :code)))
+  (spit (string old-dir "/.install-source") "kept\n")
+  (os/symlink (string "../releases/" old-name "/prime-agent") (string root "/bin/prime-agent"))
+  (def c (rf/channel "0.0.1" releases))
+  (defer (:close (c :server))
+    (is= 0 ((update (string old-dir "/prime-agent") c "--force") :code))
+    (is= {:launcher (string "../releases/" old-name ".1/prime-agent")
+          :previous (string "../releases/" old-name "/prime-agent")
+          :kept "kept\n"}
+         {:launcher (os/readlink (string root "/bin/prime-agent"))
+          :previous (os/readlink (string root "/bin/previous"))
+          :kept (string (slurp (string old-dir "/.install-source")))})
+    (is= "0.0.1" (version-of (string root "/bin/prime-agent")))))
+
 (deftest a-binary-no-installer-owns-is-not-replaced
   (def home (rf/tmpdir "update-unowned"))
   (def c (rf/channel "99.0.0" @{"99.0.0" (rf/fake-archive home "99.0.0")}))
