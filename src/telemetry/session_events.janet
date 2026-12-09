@@ -44,15 +44,20 @@
 
 (defn run-completed
   ```The `agent run completed` properties of one run of session `id`: its
-  outcome ("success" or "error"), how long it took, the trigger (the task
-  kind), and, for a finished run, its steps and stop reason.```
-  [id &named outcome duration-ms kind model provider steps stop]
-  (def props @{:session_id (session-uuid id) :outcome outcome :duration_ms (math/round duration-ms)
-               :run_id (install-id/uuid-v4)
-               :trigger (if (= kind "prompt") "prompt" "continuation")
-               :terminal_outcome (if (= outcome "success") "success" "error")
-               :model_category (model-category model)
-               :provider_category (provider-category provider)})
+  outcome ("success", "error" or "aborted"), how long it took, the trigger
+  (the task kind), for a finished run its steps and stop reason, and the
+  run's harness metrics (`telemetry/run_metrics` `finish`).```
+  [id &named outcome duration-ms kind model provider steps stop metrics]
+  (def props (merge (or metrics {})
+                    {:session_id (session-uuid id) :outcome outcome :duration_ms (math/round duration-ms)
+                     :run_id (install-id/uuid-v4)
+                     :trigger (if (= kind "prompt") "prompt" "continuation")
+                     :terminal_outcome (case outcome "success" "success" "aborted" "cancelled" "error")
+                     :model_category (model-category model)
+                     :provider_category (provider-category provider)}))
   (when steps (put props :turn_count steps))
-  (put props :stop_reason (if stop (stop-reason stop) (if (= outcome "error") "error" "unknown")))
+  (put props :stop_reason (cond stop (stop-reason stop)
+                                (= outcome "aborted") "aborted"
+                                (= outcome "error") "error"
+                                "unknown"))
   (table/to-struct props))
