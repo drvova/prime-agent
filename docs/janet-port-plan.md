@@ -594,6 +594,55 @@ cancels its open question; the TUI's daemon launch passes its environment
   plus pa-tui's inbound goldens, translated to the Janet wire, replayed
   through the Janet client.
 
+Done, the foundation (branch `port/w10-core`): `src/tui.janet` is the entry
+(`tui/run`, the run loop) and documents the extension points at its top;
+`src/tui/` holds one module per concern:
+- `width` (clusters, wide and zero-width characters, flags and emoji
+  modifiers, the clean-up of escape sequences and controls, truncation,
+  word wrapping of styled spans), `theme` (role names to SGR), `screen`
+  (the screen model; a frame is diffed against what the terminal shows,
+  sent in one write inside the synchronized-output bracket, nothing written
+  when nothing changed, the cursor re-sent only when it moved; a resize
+  repaints, through `tty/on-resize` in `csrc/tty.c`, a SIGWINCH self-pipe).
+- `keys` (incremental decoding: CSI and SS3 keys with modifiers, CSI u and
+  modifyOtherKeys, Alt prefixes, bracketed paste, SGR mouse wheel),
+  `keybindings` (the one table of action ids with pa-tui's ids and
+  defaults; `keybindings.json` in the agent dir overrides it, malformed
+  entries dropped and named in the chat).
+- `editor` (multi-line text in clusters, word motions, the kill ring with
+  yank and yank-pop, undo and redo, transpose, history with the draft kept,
+  pastes cleaned, a large paste as an atomic `[paste #N +L lines]` marker
+  the submit expands), `autocomplete` (slash commands live, paths on Tab),
+  `external_editor` ($VISUAL/$EDITOR on an exclusive 0600 temp file,
+  Ctrl+G).
+- `highlight` (a plain lexer per language family), `markdown` (headings,
+  paragraphs, fenced code, nested lists, quotes, rules, tables; bold,
+  italic, strike-through, code, links), `chat` (rows from the stream's wire
+  events and the attach snapshot's messages, per-entry render cache, the
+  scrollback window that keeps its place as rows arrive, long cell results
+  cut until Ctrl+O), `status` (the top bar with the spend, the tray with the
+  context gauge, `tokens/window %`, the thinking glyph and `model:effort`,
+  shrinking in pa-tui's order), `commands` (the one slash-command table),
+  `screens` (the one screen registry, a filtered picker, the /help screen),
+  `app` (state; keys, events and replies queue effects the run loop
+  performs on fibers of their own) and `layout` (the frame).
+- A prompt typed before the daemon answers waits and runs once attached;
+  `session.snapshot` now carries the session's `thinkingLevel` and `name`.
+- The exit event carries the run's counters (scrolls, slash accepts,
+  menus opened and searched, external-editor uses).
+- Tests: `test/test-tui-render.janet` and `test/test-tui-input.janet`
+  (pure), and `test/test-tui-tmux.janet` (a tmux server and agent dir per
+  test: the chat, the editor with completions and the external editor,
+  scrollback).
+
+Remains (W10): the pickers (model, effort, sessions, heartbeats, config,
+settings), the agents view, bash view, context view, todo and question
+panels, the queue strip, crash and incident notices beyond the chat rows,
+reconnecting after the daemon's death, suspend (Ctrl+Z), clipboard and
+images, mouse selection and clicks, `@` fuzzy file search, selection in the
+editor, the follow-up key, prompt stash and history search, themes beyond
+the built-in palette, and pa-tui's inbound goldens on the Janet wire.
+
 ### W11 — CLI commands (pa-cli 29k, update 7k)
 - Every `prime-agent` command and flag kept: sessions, list, stop, rename,
   send, schedule, mcp, package, config, login flows, export/import, prompt,

@@ -25,7 +25,7 @@
     ["tui.editor.cursorDocStart" ["ctrl+home"] "Move to start of text"]
     ["tui.editor.cursorDocEnd" ["ctrl+end"] "Move to end of text"]
     ["tui.editor.deleteCharBackward" ["backspace"] "Delete character backward"]
-    ["tui.editor.deleteCharForward" ["delete"] "Delete character forward"]
+    ["tui.editor.deleteCharForward" ["delete" "ctrl+d"] "Delete character forward"]
     ["tui.editor.deleteWordBackward" ["ctrl+w" "alt+backspace"] "Delete word backward"]
     ["tui.editor.deleteWordForward" ["alt+d" "alt+delete"] "Delete word forward"]
     ["tui.editor.deleteToLineStart" ["ctrl+u"] "Delete to line start"]

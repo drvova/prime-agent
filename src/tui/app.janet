@@ -156,8 +156,7 @@
   (def st (app :status))
   (cond
     (not ok) (chat/notice c (string "error: " r) :error)
-    (= tag :usage) (do (put st :cost (get r :cost))
-                     (when-let [w (get r :contextWindow)] (put st :window w)))
+    (= tag :usage) (put st :cost (get r :cost))
     (= tag :effort) (when r (put st :effort (r :level)))
     (= tag :silent) nil
     (dictionary? tag)

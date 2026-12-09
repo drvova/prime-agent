@@ -84,6 +84,14 @@
   (write enter-modes)
   (paint)
   (def inbox (ev/chan 256))
+  # Every fiber the TUI starts reports its end here: an error in one ends the
+  # TUI with that error instead of leaving it waiting for what never comes.
+  (def tasks (ev/chan 64))
+  (ev/go (fn []
+           (forever
+             (def [status f] (ev/take tasks))
+             (when (= status :error) (ev/give inbox [:task-failed (fiber/last-value f)]))))
+         nil (ev/chan 1))
   (var client nil)
   # The daemon: connect, open or create the session, follow its stream, attach.
   (ev/go (fn []
@@ -116,7 +124,7 @@
                      (def e (ev/take (c :events)))
                      (unless e (ev/give inbox [:closed]) (break))
                      (ev/give inbox [:event e])))))))
-         nil (ev/chan 1))
+         nil tasks)
   # Keys.
   (def input (os/open "/dev/stdin" :r))
   (ev/go (fn []
@@ -125,23 +133,22 @@
              (def bytes (ev/read input 4096))
              (unless bytes (ev/give inbox [:eof]) (break))
              (ev/give inbox [:keys (keys/decode d bytes)])))
-         nil (ev/chan 1))
+         nil tasks)
   # Resizes.
   (when (and tty-lib raw?)
     (def [rd wr] (os/pipe))
     ((tty-lib "on-resize") wr)
-    (ev/go (fn [] (while (ev/read rd 64) (ev/give inbox [:resize]))) nil (ev/chan 1)))
+    (ev/go (fn [] (while (ev/read rd 64) (ev/give inbox [:resize]))) nil tasks))
   (var quit nil)
   (var failure nil)
   (var attach-seq 0)
-  (def call-fiber-sup (ev/chan 64))
   (defn call-async [method params tag]
     (def c client)
     (def sid (a :sid))
     (ev/go (fn []
              (def [ok r] (protect ((c :call) method (merge params {:id sid}))))
              (ev/give inbox [:reply tag ok r]))
-           nil call-fiber-sup))
+           nil tasks))
   (defn perform [e]
     (match e
       [:call method params tag] (when client (call-async method params tag))
@@ -154,7 +161,7 @@
                                                  ((c :call) "session.resume" {:id sid}))))
                           (ev/give inbox [:reply :silent ok r])
                           (ev/give inbox [:aborted]))
-                        nil call-fiber-sup))
+                        nil tasks))
       [:subscribe sid] (call-async "subscribe" {:topic (string "agent/" sid "/stream")} :silent)
       [:external-editor]
       (if-let [cmd (external-editor/command (or (info :env) {}))]
@@ -184,6 +191,7 @@
                                 (set attach-seq (get snap :lastEventSequence 0))
                                 (app/attach a sid snap))
       [:connect-failed err] (do (set failure err) (set quit "daemon_closed"))
+      [:task-failed err] (do (set failure err) (set quit "daemon_closed"))
       [:closed] (set quit "daemon_closed")
       [:eof] (set quit "daemon_closed")
       [:resize] (set shown nil))

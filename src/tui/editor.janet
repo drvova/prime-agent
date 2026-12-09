@@ -271,10 +271,12 @@
             (pos? col) (do (push-undo ed :delete) (array/remove ln (dec col)) (put ed :col (dec col)))
             (pos? row) (join-lines ed (dec row)))
         true)
+      # At the very end there is nothing to delete: the key is left to the
+      # next action bound to it (Ctrl+D exits on an empty prompt).
       "tui.editor.deleteCharForward"
-      (do (cond (< col (length ln)) (do (push-undo ed :delete) (array/remove ln col))
-                (< row last-row) (join-lines ed row))
-        true)
+      (cond (< col (length ln)) (do (push-undo ed :delete) (array/remove ln col) true)
+            (< row last-row) (do (join-lines ed row) true)
+            false)
       "tui.editor.deleteWordBackward" (do (if (and (zero? col) (pos? row))
                                             (join-lines ed (dec row))
                                             (do (put ed :last was) (kill ed (word-left-col ed) col :back)))
