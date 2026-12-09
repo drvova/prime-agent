@@ -43,6 +43,7 @@
 # The chrome's screens and commands (/keys, the ? overview, /copy) register as they load.
 (import ./shortcuts)
 (import ./clipboard)
+(import ./autonomous_command)
 
 (defn make
   ```A fresh app for launch `info` ({:cwd :model :env :agent-dir :terminal},

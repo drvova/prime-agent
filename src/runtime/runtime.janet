@@ -16,6 +16,7 @@
 (import ../agent :as agent)
 (import ../settings :as settings)
 (import ../checkpoints :as checkpoints)
+(import ../autonomous :as autonomous)
 (import ../telemetry :as tm)
 (import ../kernel/facts :as facts)
 (import ./bus :as bus)
@@ -401,6 +402,17 @@
   "Compact a session's conversation now (see agent/compact)."
   [rt id &opt focus]
   (agent/compact (session-of rt id) :instructions focus))
+
+(defn autonomous-command
+  ```Apply `/autonomous <args>` (on with its budget flags, off, or status) to
+  session `id`'s autonomous run and keep its `autonomous_status` row in the
+  transcript, shown to the user; returns the row {:custom :text :details}.```
+  [rt id args]
+  (def s (session-of rt id))
+  (def row (autonomous/command (s :autonomous) (or args "")))
+  (array/push (s :messages) {:role :user :custom (row :custom) :text (row :text) :details (row :details) :display true})
+  (session/save-new-messages (rt :store) s)
+  row)
 
 (defn checkpoint-list "A session's workspace checkpoints." [rt id]
   (checkpoints/list-checkpoints (rt :dir) ((session-of rt id) :scope)))

@@ -89,6 +89,7 @@
     "session.children" (fn [rt conn p] (runtime/children rt (need p :id)))
     "session.usage" (fn [rt conn p] (runtime/usage rt (need p :id)))
     "session.compact" (fn [rt conn p] (or (runtime/compact rt (need p :id) (p :focus)) {:replaced 0}))
+    "session.autonomous" (fn [rt conn p] (runtime/autonomous-command rt (need p :id) (p :args)))
     "session.checkpoints" (fn [rt conn p] (runtime/checkpoint-list rt (need p :id)))
     "session.restore" (fn [rt conn p] (runtime/checkpoint-restore rt (need p :id) (need p :checkpoint)))
     "crashes.list" (fn [rt conn p] (runtime/crashes rt))

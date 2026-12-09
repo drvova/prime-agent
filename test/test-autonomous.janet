@@ -7,6 +7,11 @@
 (import ../src/agent :as agent)
 (import ../src/types :as types)
 (import ../src/shell :as shell)
+(import ../src/session :as session)
+(import ../src/runtime/runtime :as runtime)
+(import ../src/runtime/rpc :as rpc)
+(import ../src/tui/commands :as commands)
+(import ../src/tui/autonomous_command)
 
 (def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-autonomous-" (os/time) (math/floor (* 1e6 (os/clock)))))
 (os/mkdir tmp)
@@ -196,5 +201,26 @@
          [(r :text) (r :steps) (r :stop) (get-in r [:autonomous :reason]) (length users)
           (length events) (get-in r [:autonomous :status :continuationsUsed])])
     (is (string/has-prefix? "[autonomous-continuation: gate-failed]" (users 1)))))
+
+(deftest the-autonomous-command-keeps-its-status-row-in-the-transcript
+  (def dir (string tmp "/daemon"))
+  (os/mkdir dir)
+  (def rt (runtime/make-runtime dir))
+  (defn call [method params]
+    (def r (rpc/dispatch rt (rpc/make-conn (fn [_] nil)) {:id 1 :method method :params params}))
+    (when (r :error) (error (r :error)))
+    (r :result))
+  (defer (runtime/shutdown rt)
+    (def sid ((call "session.create" {:cwd tmp :model "faux" :script []}) :id))
+    # The TUI's /autonomous is the daemon's session.autonomous over its arguments.
+    (def action (commands/parse "/autonomous on --max-turns 5"))
+    (is= {:name "autonomous" :method "session.autonomous" :params {:args "on --max-turns 5"}} action)
+    (def row (call (action :method) (merge (action :params) {:id sid})))
+    (is= ["autonomous_status" true 5] [(row :custom) (get-in row [:details :enabled]) (get-in row [:details :limits :maxTurns])])
+    (is (string/has-prefix? "[autonomous-status: on]" (commands/render-answer "autonomous" row)))
+    (def kept (last (session/load-messages (rt :store) sid)))
+    (is= ["autonomous_status" true (row :text) 5]
+         [(kept :custom) (kept :display) (kept :text) (get-in kept [:details :limits :maxTurns])])
+    (throws (call "session.autonomous" {:id sid :args "sideways"}) "Usage: /autonomous")))
 
 (report)

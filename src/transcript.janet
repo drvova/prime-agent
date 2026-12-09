@@ -136,10 +136,12 @@
              :isError (truthy? (m :error)) :timestamp ms}
       nil))
   (cond
-    # A harness row (:custom) is a custom_message, as the Rust release keeps its notices.
+    # A harness row (:custom) is a custom_message, as the Rust release keeps its
+    # notices; :display marks one the user's views show, :details its data.
     (and (= (m :role) :user) (m :custom))
     {:type "custom_message" :id (entry :id) :parentId (or (entry :parent) :null)
-     :timestamp (iso-time ms) :customType (m :custom) :content (m :text) :display false}
+     :timestamp (iso-time ms) :customType (m :custom) :content (m :text) :display (truthy? (m :display))
+     :details (m :details)}
     message
     {:type "message" :id (entry :id) :parentId (or (entry :parent) :null)
      :timestamp (iso-time ms) :message message}))
@@ -182,7 +184,8 @@
                            :text (bash-context-text (get m :command "") (get m :output ""))})
         nil))
     "custom_message" (let [text (content-text (row :content))]
-                       (unless (empty? text) {:role :user :text text :entry-id id :custom (row :customType)}))
+                       (unless (empty? text) {:role :user :text text :entry-id id :custom (row :customType)
+                                              :display (when (row :display) true) :details (row :details)}))
     "branch_summary" {:role :user :entry-id id
                       :text (string "[Summary of a branch the conversation left]\n" (get row :summary ""))}
     nil))
