@@ -1,0 +1,135 @@
+# The pickers and settings screens in a real terminal: tmux runs
+# `prime-agent` (test/tui_tmux.janet), the test types into it and waits for
+# what each screen should show.
+(use ./harness)
+(use ./tui_tmux)
+
+(defn- tray "The screen's last non-empty row (the tray)." [s] (last (string/split "\n" (string/trimr s))))
+
+(if (tmux-missing?)
+  # Skipped, not failed: tmux is what these tests drive.
+  (print "  skip pickers-in-tmux: tmux is not installed")
+  (do
+    (deftest the-model-and-effort-pickers-switch-the-session
+      (def t (launch "model" []))
+      (defer ((t :stop))
+        ((t :wait-for) "> ")
+        (type-in t "/model" "Enter")
+        (def s1 ((t :wait-for) "Select model"))
+        (is (string/find "● faux" ((t :wait-for) "● faux")) s1)
+        (type-in t "haiku-5")
+        (is (string/find "claude-haiku-5-5" ((t :wait-gone) "● faux")))
+        (type-in t "Enter")
+        (def s2 ((t :wait-for) "model: claude-haiku-5-5"))
+        (is (string/find "claude-haiku-5-5" (tray s2)) s2)
+        (is (not (string/find "Select model" s2)) s2)
+        # /effort lists the new model's levels, the current one marked.
+        (type-in t "/effort" "Enter")
+        (def s3 ((t :wait-for) "( ) high"))
+        (is (string/find "(•) off" s3) s3)
+        (type-in t "hi" "Enter")
+        (def s4 ((t :wait-for) "thinking level: high"))
+        (is (string/find "claude-haiku-5-5:high" (tray s4)) s4)
+        # Ctrl+L opens the picker again, Escape closes it.
+        (type-in t "C-l")
+        ((t :wait-for) "Select model")
+        (type-in t "Escape")
+        (is (not (string/find "Select model" ((t :wait-gone) "Select model"))))))
+
+    (deftest the-sessions-picker-renames-resumes-and-deletes
+      (def t (launch "sessions" [{:text "first answer"}]))
+      (defer ((t :stop))
+        ((t :wait-for) "> ")
+        (type-in t "hello there" "Enter")
+        ((t :wait-for) "— answered")
+        # A copy of the session to have two.
+        (type-in t "/clone" "Enter")
+        ((t :wait-for) "now in")
+        (type-in t "/resume" "Enter")
+        (def s1 ((t :wait-for) "(this session)"))
+        (is (string/find "Resume a session  this folder · 2" s1) s1)
+        (is (string/find "  ● hello there  " s1) s1)
+        # Rename the highlighted (newest: this one) in place.
+        (type-in t "C-r")
+        ((t :wait-for) "Rename:")
+        (type-in t "copy one" "Enter")
+        (def s2 ((t :wait-for) "copy one"))
+        (is (string/find "copy one  (this session)" s2) s2)
+        (is (string/find "copy one" (first (string/split "\n" s2))) s2)
+        # Resume the other one.
+        (type-in t "Down" "Enter")
+        (def s3 ((t :wait-gone) "Resume a session"))
+        (is (string/find "first answer" s3) s3)
+        # Delete the copy from there.
+        (type-in t "/resume" "Enter")
+        ((t :wait-for) "copy one")
+        (type-in t "Up" "C-x")
+        ((t :wait-for) "Delete \"copy one\"? y/n")
+        (type-in t "y")
+        (def s4 ((t :wait-gone) "copy one"))
+        (is (string/find "this folder · 1" s4) s4)))
+
+    (deftest the-heartbeats-view-pauses-a-heartbeat
+      (def t (launch "heartbeats"
+                     [{:code `(event-define "build watch" :kind "heartbeat" :prompt "check the build" :timer {:every "1h"})`}
+                      {:text "watching"}]))
+      (defer ((t :stop))
+        ((t :wait-for) "> ")
+        (type-in t "watch the build" "Enter")
+        ((t :wait-for) "— answered")
+        (type-in t "/heartbeats" "Enter")
+        (def s1 ((t :wait-for) "every 1h"))
+        (is (string/find "› ● build watch" s1) s1)
+        (type-in t "Enter")
+        (def s2 ((t :wait-for) "Created by: the agent"))
+        (is (string/find "› Pause" s2) s2)
+        (type-in t "Enter")
+        (def s3 ((t :wait-for) "‖ build watch"))
+        (is (string/find "paused" s3) s3)))
+
+    (deftest the-settings-menu-switches-a-setting
+      (def t (launch "settings" []))
+      (defer ((t :stop))
+        ((t :wait-for) "> ")
+        (type-in t "/settings" "Enter")
+        (def s1 ((t :wait-for) "Auto-compact"))
+        (is (string/find "1 General" s1) s1)
+        (type-in t "Enter")
+        ((t :wait-for) "Auto-compact: off, now")
+        (type-in t "3" "Enter")
+        (def s2 ((t :wait-for) "Tree filter: labeled-only"))
+        (is (string/find "the next time /tree opens" s2) s2)
+        (def saved (slurp (string (t :dir) "/settings.json")))
+        (is (string/find "\"treeFilterMode\": \"labeled-only\"" saved) saved)))
+
+    (deftest the-tree-moves-back-and-the-fork-selector-forks
+      (def t (launch "tree" [{:text "answer one"} {:text "answer two"}]))
+      (defer ((t :stop))
+        ((t :wait-for) "> ")
+        (type-in t "first question" "Enter")
+        ((t :wait-for) "answer one")
+        (type-in t "second question" "Enter")
+        ((t :wait-for) "answer two")
+        # The tree opens on the user messages, the leaf's prompt selected.
+        (type-in t "/tree" "Enter")
+        (def s1 ((t :wait-for) "Session tree"))
+        (is (string/find "› • user: second question" ((t :wait-for) "user: second question")) s1)
+        (type-in t "Enter")
+        # The second prompt is re-entered: back in the editor, gone from the chat.
+        (def s2 ((t :wait-gone) "answer two"))
+        (is (string/find "> second question" s2) s2)
+        (is (string/find "answer one" s2) s2)
+        (type-in t "C-u")
+        ((t :wait-gone) "> second question")
+        # /fork continues in a new session from before the newest prompt,
+        # that prompt back in the editor.
+        (type-in t "/fork" "Enter")
+        (def s3 ((t :wait-for) "Fork from a message"))
+        (is (string/find "› second question" s3) s3)
+        (type-in t "Enter")
+        (def s4 ((t :wait-for) "now in"))
+        (is (string/find "> second question" s4) s4)
+        (is (string/find "answer one" s4) s4)
+        (is (not (string/find "answer two" s4)) s4)))))
+
+(report)
