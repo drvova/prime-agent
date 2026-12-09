@@ -21,6 +21,7 @@
 (import ./side_runs :as side-runs)
 (import ./subagents :as subagents)
 (import ./agent_commands :as agent-commands)
+(import ./tree_commands :as tree-commands)
 (import ../usage_report :as usage-report)
 (import ../transcript :as transcript)
 (import ../types :as types)
@@ -71,10 +72,12 @@
     "session.set_model" (fn [rt conn p] (runtime/set-model rt (need p :id) (need p :model)))
     "session.set_mcp_servers"
     (fn [rt conn p] (runtime/set-mcp-servers rt (need p :id) (p :owner) (get p :servers [])))
+    # With entryId, the copy ends at that entry (position "at" keeps it; else
+    # it is before that user message, whose text comes back as selectedText).
     "session.fork" (fn [rt conn p]
-                     (def new-id (runtime/fork rt (need p :id) (p :new_id)))
-                     (runtime/open-session rt new-id {:env (get p :env {})})
-                     {:id new-id})
+                     (def f (runtime/fork rt (need p :id) (p :new_id) :entry-id (p :entryId) :position (p :position)))
+                     (runtime/open-session rt (f :id) {:env (get p :env {})})
+                     {:id (f :id) :selectedText (f :selected-text)})
     "session.children" (fn [rt conn p] (runtime/children rt (need p :id)))
     "session.usage" (fn [rt conn p] (runtime/usage rt (need p :id)))
     "session.compact" (fn [rt conn p] (or (runtime/compact rt (need p :id) (p :focus)) {:replaced 0}))
@@ -95,6 +98,7 @@
 (merge-into methods schedules/methods wire/methods snapshot/methods switch-commands/methods kernel-activity/methods
             interaction/methods side-runs/methods subagents/methods)
 (merge-into methods agent-commands/methods)
+(merge-into methods tree-commands/methods)
 
 (defn dispatch
   "Answer one request on a connection; returns the response."

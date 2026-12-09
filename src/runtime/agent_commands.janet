@@ -1,7 +1,8 @@
 # The daemon's side of the agent commands (`prime-agent list`, `sessions`,
-# `rename`, `send`, `export-jsonl`, `import-sessions`): the session summaries
-# in the shape the Rust release's `sessions.list` rows have, a rename, a
-# message delivered to a session (a saved one woken for it), and the store's
+# `rename`, `send`, `export-jsonl`, `import-sessions`, and the TUI's sessions
+# picker): the session summaries in the shape the Rust release's
+# `sessions.list` rows have, a rename, a delete, a message delivered to a
+# session (a saved one woken for it), and the store's
 # JSONL export and import, which only the store's one writer may run.
 # `methods` is merged into the RPC's table.
 
@@ -9,6 +10,8 @@
 (import ../catalog :as catalog)
 (import ../session_files :as session-files)
 (import ../ai/models :as models)
+(import ../cron/store :as cron-store)
+(import ../cron/jobs :as cron-jobs)
 (import ./runtime :as runtime)
 
 (defn- need [p k] (or (get p k) (errorf "missing parameter %s" k)))
@@ -38,7 +41,7 @@
    :activity (if running "working" "idle")
    :statusLabel (when (and entry (entry :failed)) "failed")
    :isSessionActive (truthy? entry) :isStreaming running :isCompacting false
-   :attachedClients 0 :messageCount (info :messageCount)
+   :attachedClients 0 :messageCount (info :messageCount) :firstMessage (info :firstMessage)
    :unfinishedActionCount (length queue)
    :modified (info :modified) :model (model-of info rec) :usage (info :usage)
    :sessionActions {:queuedCount (length queue)
@@ -60,6 +63,17 @@
       (when (empty? name) (error "a session name cannot be empty"))
       (session/rename (rt :store) id name (get-in rt [:sessions id :session]))
       {:session id :name name})
+    # A saved session deleted: closed first when this daemon holds it open,
+    # its scheduled jobs cancelled, its record and transcript removed.
+    "session.delete"
+    (fn [rt conn p]
+      (def id (need p :id))
+      (unless (session/record (rt :store) id) (errorf "no saved session %s" id))
+      (runtime/stop-session rt id)
+      (when-let [sch (rt :schedules)]
+        (cron-store/cancel-jobs-for-session (sch :store) {:activeSessionId id} (cron-jobs/now-ms)))
+      (session/delete (rt :store) (rt :dir) id)
+      {:session id :deleted true})
     "session.send"
     (fn [rt conn p]
       (def id (need p :id))

@@ -306,10 +306,13 @@
   r)
 
 (defn fork
-  "A new session holding a copy of `id`'s conversation; returns the new id."
-  [rt id &opt new-id]
+  ```A new session holding a copy of `id`'s conversation (with :entry-id, up
+  to that entry by the fork rules of session/fork-transcript); returns
+  {:id :selected-text}.```
+  [rt id &opt new-id &named entry-id position]
   (def new-id (or new-id (string "session_" (string/join (map |(string/format "%02x" $) (os/cryptorand 8))))))
-  ((session/fork-transcript (rt :store) id new-id) :id))
+  (when-let [e (get-in rt [:sessions id])] (session/save-new-messages (rt :store) (e :session)))
+  (session/fork-transcript (rt :store) id new-id :entry-id entry-id :position position))
 
 (defn children
   "The roster of a session's sub-agents."

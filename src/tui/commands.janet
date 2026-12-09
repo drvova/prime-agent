@@ -28,13 +28,9 @@
 
 (define "help" {:usage "/help" :doc "list the commands and keys" :to (fn [_ _] {:screen "help"})})
 (define "quit" {:usage "/quit" :doc "leave (the session keeps running in the daemon)" :to (fn [_ _] {:local :quit})})
-(define "model" {:usage "/model <id>" :doc "switch this session's model"
-                 :to (fn [args _] (or (need "model" args "a model id")
-                                      {:method "session.set_model" :params {:model (first args)}}))
-                 :render |(string "model: " $)})
-(define "fork" {:usage "/fork" :doc "continue in a copy of this session"
-                :to (fn [_ _] {:method "session.fork" :params {}})
-                :render |(string "now in " ($ :id))})
+(define "clone" {:usage "/clone" :doc "continue in a copy of this whole session"
+                 :to (fn [_ _] {:method "session.fork" :params {}})
+                 :render |(string "now in " ($ :id))})
 (define "agents" {:usage "/agents" :doc "this session's sub-agents"
                   :to (fn [_ _] {:method "session.children" :params {}})
                   :render |(if (empty? $) "no sub-agents"

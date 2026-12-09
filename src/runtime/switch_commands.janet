@@ -22,6 +22,20 @@
 #
 # A model or level change is a `model_changed` event on the session's
 # stream. Not ported: service tiers (no Janet provider sends one).
+#
+# What the TUI's pickers and settings menu read and write beside them:
+#
+#   session.model_catalog {id}  the /model picker's catalog: {:models [{:provider
+#     :id :ref :name :contextWindow :maxTokens :reasoning :input :cost
+#     :thinkingLevels}] :configuredProviders :current :thinkingLevel
+#     :recentModels :favoriteModels :scopedModels :defaultModel}; a model's
+#     :ref is what session.set_model takes for it
+#   settings.set_default_model {provider model}  the default for new sessions
+#   settings.set_favorite_models {favorites}     the favorites (provider/id keys)
+#   session.settings {id}  the values the /settings menu's rows show (and the
+#     web search providers it offers)
+#   session.set_setting {id path value}  one of `menu-settings`, written to the
+#     global file (the session's next turn or the next daemon reads it)
 
 (import ../settings :as settings)
 (import ../switches :as switches)
@@ -78,6 +92,13 @@
             (has-key p))
           models/catalog))
 
+(defn- model-ref
+  "What session.set_model takes for catalog entry `model`: its id, with its provider when two providers share it."
+  [model]
+  (if (= ((models/find-model (model :id)) :provider) (model :provider))
+    (model :id)
+    (string (model :provider) "/" (model :id))))
+
 (defn cycle-model
   "session.cycle_model (see above)."
   [rt id direction]
@@ -89,16 +110,61 @@
   (when-let [next (switches/next-candidate candidates [(string (running :provider)) (running :id)]
                                            (if (= direction "backward") :backward :forward))]
     (def model (next :model))
-    # A catalog id two providers share is named with its provider.
-    (runtime/set-model rt id (if (= ((models/find-model (model :id)) :provider) (model :provider))
-                               (model :id)
-                               (string (model :provider) "/" (model :id))))
+    (runtime/set-model rt id (model-ref model))
     (def level (set-level s model (or (next :thinking-level) (level-of s))))
     (def m (settings/open (rt :dir) :cwd ((s :scope) :cwd)))
     (settings/set-default-model-and-provider m (string (model :provider)) (model :id))
     (announce rt id s)
     {:model {:provider (string (model :provider)) :id (model :id)} :thinkingLevel level
      :isScoped (not (empty? scoped))}))
+
+(defn model-catalog
+  "session.model_catalog (see above)."
+  [rt id]
+  (def entry (entry-of rt id))
+  (def s (entry :session))
+  (def m (settings/open (rt :dir) :cwd ((s :scope) :cwd)))
+  (def running (models/find-model (s :model-id)))
+  (def default-provider (settings/get-setting m "defaultProvider"))
+  (def default-model (settings/get-setting m "defaultModel"))
+  {:models (map |{:provider (string ($ :provider)) :id ($ :id) :ref (model-ref $) :name (or ($ :name) ($ :id))
+                  :contextWindow ($ :context) :maxTokens ($ :max-output) :reasoning (truthy? ($ :reasoning))
+                  :input (or ($ :input) ["text"]) :cost {:input ($ :input-price) :output ($ :output-price)}
+                  :thinkingLevels (supported-levels $)}
+                models/catalog)
+   # The faux provider needs no key.
+   :configuredProviders ["faux" ;(distinct (map |(string ($ :provider)) (available-models (s :scope) (s :auth-file))))]
+   :current {:provider (string (running :provider)) :id (running :id)}
+   :thinkingLevel (level-of s)
+   :recentModels (or (settings/get-setting m "recentModels") [])
+   :favoriteModels (or (settings/get-setting m "favoriteModels") [])
+   :scopedModels (map |(string (get-in $ [:model :provider]) "/" (get-in $ [:model :id])) (get entry :scoped-models []))
+   :defaultModel (when (and default-provider default-model) (string default-provider "/" default-model))})
+
+(def menu-settings
+  "The settings session.set_setting writes (the /settings menu's rows that are no live switch)."
+  ["compaction.thresholdPercent" "compaction.strategy" "treeFilterMode" "harnessRefinements"
+   "webSearchProvider" "quietStartup"])
+
+(defn session-settings
+  "session.settings (see above)."
+  [rt id]
+  (def s ((entry-of rt id) :session))
+  (def m (settings/open (rt :dir) :cwd ((s :scope) :cwd)))
+  {:autoCompaction (settings/get-setting m "compaction.enabled")
+   :autoRetry (settings/get-setting m "retry.enabled")
+   :steeringMode (settings/get-setting m "steeringMode")
+   :followUpMode (settings/get-setting m "followUpMode")
+   :transport (settings/get-setting m "transport")
+   :thinkingLevel (level-of s)
+   :availableThinkingLevels (supported-levels (models/find-model (s :model-id)))
+   :compactionThreshold (settings/compaction-threshold-percent m)
+   :compactionStrategy (settings/get-setting m "compaction.strategy")
+   :treeFilterMode (settings/tree-filter-mode m)
+   :harnessRefinements (settings/get-setting m "harnessRefinements")
+   :webSearchProvider (settings/get-setting m "webSearchProvider")
+   :webSearchProviders settings/web-search-providers
+   :quietStartup (settings/get-setting m "quietStartup")})
 
 (defn- write-setting [rt id path v]
   (def s ((entry-of rt id) :session))
@@ -150,6 +216,25 @@
     (fn [rt conn p]
       (def on (truthy? (p :enabled)))
       (put (write-setting rt (need p :id) "compaction.enabled" on) :auto-compact on)
+      nil)
+    "session.model_catalog" (fn [rt conn p] (model-catalog rt (need p :id)))
+    "settings.set_default_model"
+    (fn [rt conn p]
+      (settings/set-default-model-and-provider (settings/open (rt :dir)) (need p :provider) (need p :model))
+      nil)
+    "settings.set_favorite_models"
+    (fn [rt conn p]
+      (def favorites (need p :favorites))
+      (unless (and (indexed? favorites) (all string? favorites))
+        (error "set_favorite_models requires a favorites array of provider/id keys"))
+      (settings/set-global (settings/open (rt :dir)) "favoriteModels" (tuple/slice favorites))
+      nil)
+    "session.settings" (fn [rt conn p] (session-settings rt (need p :id)))
+    "session.set_setting"
+    (fn [rt conn p]
+      (def path (need p :path))
+      (unless (index-of path menu-settings) (errorf "session.set_setting: %s is not a menu setting" path))
+      (write-setting rt (need p :id) path (p :value))
       nil)
     "session.set_auto_retry"
     (fn [rt conn p]

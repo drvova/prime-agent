@@ -19,6 +19,12 @@
 #   status           the top bar and the tray (model, effort, context, spend)
 #   commands         THE slash-command table
 #   screens          THE screen registry (overlays and pickers), the picker
+#   model_picker     /model: the catalog, scope, sort, effort, favorites
+#   effort_picker    /effort: the thinking level
+#   sessions_picker  /resume: resume, fork, rename, delete saved sessions
+#   heartbeats_picker /heartbeats: pause, resume, stop a heartbeat
+#   settings_menu    /settings: the daemon's setting switches
+#   tree_selector    /tree (navigate the session tree), /fork (fork selector)
 #   app              the state and what keys, events and replies do to it
 #   layout           where everything goes on a frame
 #
@@ -26,7 +32,12 @@
 #   - A screen (overlay or picker): `(screens/register "name" (fn [app arg]
 #     screen))` in src/tui/screens.janet or a module of its own imported
 #     by it; open it from a command (`{:screen "name"}`) or a key
-#     (`screens/open`). `screens/picker` builds a filtered list.
+#     (`screens/open`). `screens/picker` builds a filtered list. A screen
+#     module is imported by src/tui/app.janet (it cannot import app); it
+#     reaches the daemon with `screens/call` (the answer comes back to its
+#     own function) and the run loop with `screens/effect`.
+#   - A chat-context key a screen module owns: `kb/define` its action and
+#     put its handler in `screens/actions` (app/key consults it).
 #   - A key: add the action to `keybindings/definitions` (or call
 #     `keybindings/define`) and handle its id in `app/handle-action` (chat
 #     context) or in the screen's :key; never match a raw key, so the
@@ -145,7 +156,8 @@
     (def c client)
     (def sid (a :sid))
     (ev/go (fn []
-             (def [ok r] (protect ((c :call) method (merge params {:id sid}))))
+             # A call that names a session (the sessions picker's) keeps it.
+             (def [ok r] (protect ((c :call) method (merge {:id sid} params))))
              (ev/give inbox [:reply tag ok r]))
            nil tasks))
   (defn perform [e]
@@ -164,7 +176,9 @@
       [:switch sid] (let [c client
                           old (a :sid)]
                       (ev/go (fn []
-                               (def [ok r] (protect (do ((c :call) "unsubscribe" {:topic (string "agent/" old "/stream")})
+                               # A saved session (one the sessions picker resumes) is opened first.
+                               (def [ok r] (protect (do ((c :call) "session.open" {:id sid :env (info :env)})
+                                                      ((c :call) "unsubscribe" {:topic (string "agent/" old "/stream")})
                                                       ((c :call) "subscribe" {:topic (string "agent/" sid "/stream")})
                                                       ((c :call) "session.snapshot" {:id sid :shape "attach"}))))
                                (ev/give inbox (if ok [:connected c sid r] [:reply :silent ok r])))

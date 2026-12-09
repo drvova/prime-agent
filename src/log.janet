@@ -1,5 +1,5 @@
-# A crash-safe append-only store: streams (append, read in order) and keys
-# (put, get, delete), all kept as records in one write-ahead log file.
+# A crash-safe append-only store: streams (append, read in order, drop) and
+# keys (put, get, delete), all kept as records in one write-ahead log file.
 #
 # Record framing:  "R" <8 hex length> <8 hex CRC-32> <JSON payload> "\n"
 # Every write is appended through an O_SYNC descriptor, so a write that
@@ -77,6 +77,7 @@
                (array/push (get-in st [:streams (rec :s)]) (rec :v)))
     "put" (put (st :keys) (rec :k) (rec :v))
     "del" (put (st :keys) (rec :k) nil)
+    "drop" (put (st :streams) (rec :s) nil)
     (errorf "log: unknown record op %v" (rec :op))))
 
 (defn open
@@ -123,6 +124,12 @@
 (defn put-key "Set key `k` to `value`." [st k value] (write-record st {:op "put" :k k :v value}) value)
 (defn get-key "The value of key `k`, or `dflt`." [st k &opt dflt] (get-in st [:keys k] dflt))
 (defn delete-key "Remove key `k`." [st k] (write-record st {:op "del" :k k}) nil)
+
+(defn drop-stream
+  "Remove stream `s` and every value in it (compaction then leaves it out)."
+  [st s]
+  (write-record st {:op "drop" :s s})
+  nil)
 
 (defn keys-with-prefix
   "Keys starting with `prefix`, sorted."

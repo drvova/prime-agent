@@ -22,6 +22,14 @@
 (import ./screens :as screens)
 (import ./autocomplete :as autocomplete)
 (import ./width :as width)
+# The pickers and settings screens: each registers its screens, slash
+# commands and chat-context key actions as it loads.
+(import ./model_picker)
+(import ./effort_picker)
+(import ./sessions_picker)
+(import ./heartbeats_picker)
+(import ./settings_menu)
+(import ./tree_selector)
 
 (defn make
   ```A fresh app for launch `info` ({:cwd :model :env :agent-dir}) with
@@ -143,9 +151,11 @@
   far, its model, effort, usage, whether a turn is running and the last
   stream event it holds). Attaching the session a switch (a fork) named
   starts its chat over from the snapshot, then folds the events held
-  meanwhile that the snapshot does not hold.```
+  meanwhile that the snapshot does not hold (a switch to the same session,
+  after a tree move, re-reads it the same way).```
   [app sid snap]
   (def switched (= sid (app :switching)))
+  (def moved (not= sid (app :sid)))
   (when switched
     (put app :chat (chat/make))
     (chat/add (app :chat) @{:kind :splash :cwd (get-in app [:info :cwd]) :model (get-in app [:info :model])}))
@@ -161,7 +171,7 @@
   (put app :todos (snap :todos))
   (when-let [rows (snap :messages)] (chat/load-messages (app :chat) rows))
   (when switched
-    (chat/notice (app :chat) (string "now in " sid) :text)
+    (when moved (chat/notice (app :chat) (string "now in " sid) :text))
     (put app :switching nil)
     (each d (app :held) (stream-event app {:event (stream-of sid) :data d}))
     (array/clear (app :held)))
@@ -172,11 +182,13 @@
 
 (defn reply
   ```A daemon call's answer: `tag` is the call's, `ok` whether it answered
-  or raised, `r` the answer or the error.```
+  or raised, `r` the answer or the error. A tag with :on-reply (a screen's
+  call, screens/call) hands all three to that function instead.```
   [app tag ok r]
   (def c (app :chat))
   (def st (app :status))
   (cond
+    (and (dictionary? tag) (tag :on-reply)) ((tag :on-reply) app ok r)
     (not ok) (chat/notice c (string "error: " r) :error)
     (= tag :usage) (put st :cost (get r :cost))
     (= tag :effort) (when r (put st :effort (r :level)))
@@ -184,9 +196,8 @@
     (dictionary? tag)
     (let [name (tag :command)]
       (case name
-        "fork" (do (put app :switching (r :id)) (effect app :switch (r :id)))
+        "clone" (screens/switch-to app (r :id))
         "abort" (do (put app :running false) (effect app :call "session.resume" {} :silent))
-        "model" (put st :model r)
         nil)
       (chat/notice c (commands/render-answer name r) :text)))
   app)
@@ -251,9 +262,11 @@
             "tui.viewport.pageDown" (do (scroll-by app (- page)) true)
             "tui.viewport.top" (do (scroll-by app 1000000) true)
             "tui.viewport.follow" (do (chat/scroll (app :chat) (- (get-in app [:chat :scroll]))) true)
-            (if (or (string/has-prefix? "tui.editor." id) (= id "tui.input.newLine"))
-              (editor/act ed id)
-              false))
+            (if-let [f (screens/actions id)]
+              (f app)
+              (if (or (string/has-prefix? "tui.editor." id) (= id "tui.input.newLine"))
+                (editor/act ed id)
+                false)))
           (set done true) (break)))
       # A typed character no action took goes into the editor.
       (when (and (not done) (string? k) (= 1 (length (width/graphemes k))))

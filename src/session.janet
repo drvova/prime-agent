@@ -142,6 +142,18 @@
   (when s (put s :leaf entry))
   name)
 
+(defn delete
+  ```Delete saved session `id` of agent dir `dir`: its record and its
+  transcript. Raises while another process holds its lease (the daemon
+  closes a session it holds first).```
+  [store dir id]
+  (def rec (or (record store id) (errorf "no saved session %s" id)))
+  (lease/release (lease/acquire dir (rec :locator) id))
+  (log/delete-key store (string "session/" id))
+  (log/drop-stream store (string "jsonl/" id))
+  (when-let [c (store :catalog)] (put (c :folds) id nil))
+  id)
+
 (defn fork-transcript
   ```A new session `new-id` holding the branch of session `id` up to a fork
   point: with :entry-id, by the fork rules (`position` "at" keeps the entry;

@@ -27,7 +27,8 @@
   (def entry (get-in rt [:sessions id]))
   (unless (or entry (session/record (rt :store) id)) (errorf "no saved session %s" id))
   (when entry (session/save-new-messages (rt :store) (entry :session)))
-  (display/rows (session/transcript-rows (rt :store) id)))
+  # An open session's leaf is where its tree moves (session.navigate_tree) put it.
+  (display/rows (session/transcript-rows (rt :store) id) (when entry (get-in entry [:session :leaf]))))
 
 (defn state
   "A session's state as a client reads it."

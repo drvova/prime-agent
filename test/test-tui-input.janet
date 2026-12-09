@@ -157,7 +157,7 @@
   # the old session's are dropped.
   (app/stream-event a {:event "agent/s1/stream" :data {:type "turn_end" :stop "answered" :sequence 40}})
   (app/take-effects a)
-  (app/reply a {:command "fork"} true {:id "s2"})
+  (app/reply a {:command "clone"} true {:id "s2"})
   (is= @[[:switch "s2"]] (app/take-effects a))
   (app/stream-event a {:event "agent/s2/stream" :data {:type "text" :delta "held " :sequence 1}})
   (app/stream-event a {:event "agent/s2/stream" :data {:type "text" :delta "after" :sequence 2}})

@@ -80,6 +80,8 @@
     (cond
       (and (empty? ordered) (= base "space")) " "
       (and (deep= ordered @["shift"]) (= 1 (length base))) (string/ascii-upper base)
+      # Alt+Shift with a letter arrives as the Alt prefix and the upper-case letter.
+      (and (deep= ordered @["alt" "shift"]) (= 1 (length base))) (string "alt+" (string/ascii-upper base))
       (string ;(map |(string $ "+") ordered) base))))
 
 (defn keymap

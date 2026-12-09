@@ -6,16 +6,72 @@
 #   :key    (fn [self app key] outcome)  :close closes it, :pass lets the
 #                                        app handle the key, anything else
 #                                        means the screen took it
+#   :on-close (fn [self app])            optional: runs as it closes
 # The open screens are a stack on the app (:screens); the top one takes
 # every key first. `register` is the one place a screen is named, so a
 # command ({:screen name}) or a key opens it with `open`.
+#
+# A screen reaches the daemon and the run loop through the app's effects:
+# `call` sends a daemon call whose answer comes back to its own function
+# (never through the chat), `effect` queues any other effect (see
+# src/tui/app.janet), `switch-to` follows another session, `count-use`
+# bumps a counter `tui exit` carries.
 
 (import ./width :as width)
 (import ./keybindings :as kb)
 (import ./commands :as commands)
 (import ./editor :as editor)
+(import ./chat :as chat)
 
 (def registry "Screen name -> (fn [app arg] screen)." @{})
+
+(def actions
+  ```Keybinding action id -> (fn [app] taken?): what a screen module's key does
+  in the chat (no screen open), consulted by app/key for an id it does not
+  handle itself; nil or false leaves the key to the next action bound to it.```
+  @{})
+
+(defn effect "Queue effect `e` for the run loop." [app & e] (array/push (app :effects) (tuple ;e)))
+
+(defn call
+  ```Send daemon call `method` with `params` (the session id is added);
+  `on-reply` gets (app ok answer) when it answers.```
+  [app method params on-reply]
+  (effect app :call method params {:on-reply on-reply}))
+
+(defn notice "Show `text` in the chat as a notice (role `kind`, default :text)." [app text &opt kind]
+  (chat/notice (app :chat) text (or kind :text)))
+
+(defn count-use "Bump counter `key` of the run's exit event." [app key]
+  (update-in app [:counters key] |(inc (or $ 0))))
+
+(defn switch-to
+  ```Follow session `sid` from now on (its own stream and snapshot, src/tui.janet's
+  :switch); the same session again re-reads its snapshot.```
+  [app sid]
+  (put app :switching sid)
+  (effect app :switch sid))
+
+(defn spread
+  "A line of `left` spans and `right` spans at `w` columns: `right` flush with the edge, `left` cut first."
+  [w left right]
+  (def rw (width/line-width right))
+  (def l (width/truncate-line left (max 0 (- w rw 1))))
+  (width/truncate-line [;l [(string/repeat " " (max 1 (- w (width/line-width l) rw))) nil] ;right] w))
+
+(defn footer
+  ```A screen's key hint line: `items` are [verb action-id] pairs (shown
+  with the action's first key, left out when it has none) or plain strings.```
+  [app w items]
+  (def parts (keep |(if (string? $) $
+                      (when-let [k (kb/hint (app :keymap) ($ 1))] (string k " " ($ 0))))
+                   items))
+  [[(width/truncate (string/join parts " · ") w) :dim]])
+
+(defn window-start
+  "The first of `rows` visible rows that keeps item `sel` of `n` near the middle."
+  [n sel rows]
+  (max 0 (min (- sel (div rows 2)) (- n rows))))
 
 (defn register
   "Name a screen: `make` builds it from the app and the opening argument."
@@ -27,11 +83,14 @@
   [app name &opt arg]
   (def make (or (registry name) (errorf "no screen named %v" name)))
   (array/push (app :screens) (merge (make app arg) {:name name}))
-  (update-in app [:counters :tui_menu_open_count] |(inc (or $ 0))))
+  (count-use app :tui_menu_open_count))
 
 (defn top "The screen taking keys, or nil." [app] (last (app :screens)))
 
-(defn close "Close the top screen." [app] (array/pop (app :screens)))
+(defn close "Close the top screen (its :on-close runs)." [app]
+  (def s (array/pop (app :screens)))
+  (when-let [f (get s :on-close)] (f s app))
+  s)
 
 (defn key
   "Hand `k` to the top screen; returns true when the screen took it."
@@ -46,7 +105,9 @@
 # ------------------------------------------------------------------
 # The picker: a filtered, scrolling list.
 
-(defn- matches [items query]
+(defn matches
+  "The items whose :label or :detail holds `query` (case-insensitive)."
+  [items query]
   (def q (string/ascii-lower query))
   (if (empty? q) items
     (filter |(string/find q (string/ascii-lower (string ($ :label) " " (or ($ :detail) "")))) items)))
@@ -62,7 +123,7 @@
              (def shown (matches (self :items) (self :query)))
              (def sel (self :selected))
              (def rows (max 1 (- h 3)))
-             (def first-row (max 0 (min (- sel (div rows 2)) (- (length shown) rows))))
+             (def first-row (window-start (length shown) sel rows))
              (def label-w (min (div w 2) (max 0 ;(map |(width/str-width ($ :label)) shown))))
              (def out @[[[(self :title) :accent-bold]
                          ;(if (empty? (self :query)) [["  type to filter" :dim]] [["  " nil] [(self :query) :text]])]])

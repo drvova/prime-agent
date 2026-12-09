@@ -147,7 +147,7 @@
   (is= {:method "session.compact" :params {:focus "the API names"} :name "compact"} (commands/parse "/compact the API names"))
   (is= {:local :quit :name "quit"} (commands/parse "/quit"))
   (is (string/find "unknown command /nope" ((commands/parse "/nope") :error)))
-  (is= "now in s2" (commands/render-answer "fork" {:id "s2"}))
+  (is= "now in s2" (commands/render-answer "clone" {:id "s2"}))
   (is (string/find "/restore" (commands/help-text))))
 
 (report)
