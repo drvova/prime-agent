@@ -1,0 +1,85 @@
+# The daemon methods the TUI's views read and drive: the user's `!` commands
+# (runtime/user_bash), the agents view's controls (runtime/agent_controls)
+# and the context window's breakdown (runtime/context_breakdown).
+(use ./harness)
+(import ../src/runtime/runtime :as runtime)
+(import ../src/runtime/rpc :as rpc)
+(import ../src/runtime/bus :as bus)
+(import ../src/session :as session)
+(import ../src/std/json :as json)
+
+(def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-view-methods-" (os/time) (math/floor (* 1e6 (os/clock)))))
+(os/mkdir tmp)
+
+(defn call [rt method params]
+  (def r (rpc/dispatch rt (rpc/make-conn (fn [_] nil)) {:id 1 :method method :params params}))
+  (if (r :error) (error (r :error)) (r :result)))
+
+(defn- next-of [sub type]
+  (ev/with-deadline 10
+    (var d nil)
+    (while (not= type (get d :type)) (set d ((ev/take (sub :chan)) :data)))
+    d))
+
+(deftest a-bang-command-runs-on-the-stream-and-joins-the-context
+  (def rt (runtime/make-runtime (string tmp "/a")))
+  (runtime/open-session rt "s1" {:create true :cwd tmp :model "faux" :script @[{:text "seen it"}]})
+  (def sub (bus/subscribe (rt :bus) "agent/s1/stream"))
+  (throws (call rt "session.bash" {:id "s1" :command "  "}) "a command cannot be empty")
+  (is= {:started true} (call rt "session.bash" {:id "s1" :command "echo hi; exit 3"}))
+  (is= "echo hi; exit 3" ((next-of sub "bash_start") :command))
+  (def end (next-of sub "bash_end"))
+  (is= [3 "hi\n" false false] [(end :exitCode) (end :output) (end :cancelled) (end :truncated)])
+  # `!!` stays out of the model's context; both rows are in the transcript.
+  (call rt "session.bash" {:id "s1" :command "echo secret" :excludeFromContext true})
+  (next-of sub "bash_end")
+  (def texts (map |($ :text) (filter |(= ($ :role) :user) (get-in rt [:sessions "s1" :session :messages]))))
+  (is= @["Ran `echo hi; exit 3`\nhi\n"] texts)
+  (def rows (filter |(= "bashExecution" (get-in $ [:message :role])) (session/transcript-rows (rt :store) "s1")))
+  (is= @[["echo hi; exit 3" false] ["echo secret" true]]
+       (map |[(get-in $ [:message :command]) (get-in $ [:message :excludeFromContext])] rows))
+  # A reopened session reads the same context back.
+  (runtime/stop-session rt "s1")
+  (runtime/open-session rt "s1" {:script @[{:text "ok"}]})
+  (is= "Ran `echo hi; exit 3`\nhi\n"
+       (get-in rt [:sessions "s1" :session :messages 0 :text]))
+  # One command at a time; an abort kills it.
+  (call rt "session.bash" {:id "s1" :command "sleep 30"})
+  (throws (call rt "session.bash" {:id "s1" :command "echo 2"}) "A bash command is already running in this session")
+  (is= {:aborted true} (call rt "session.abort_bash" {:id "s1"}))
+  (is= [true nil] (let [e (next-of sub "bash_end")] [(e :cancelled) (e :exitCode)]))
+  (is= {:aborted false} (call rt "session.abort_bash" {:id "s1"}))
+  (runtime/shutdown rt))
+
+(deftest paused-messages-are-refused-and-a-child-is-cancelled
+  (def rt (runtime/make-runtime (string tmp "/b")))
+  (runtime/open-session rt "p1" {:create true :cwd tmp :model "faux"
+                                 :env {"PRIME_AGENT_FAUX_CHILD_SCRIPT" (json/encode-string [{:code `(while true (+ 1 1))`}])}
+                                 :script @[{:code `(rlm-spawn "spin" :background true :name "spinner")`} {:text "spawned"}]})
+  (runtime/wait-task rt ((runtime/prompt rt "p1" "go") :id) 10)
+  (is= {:paused false} (call rt "agent_messages" {:id "p1"}))
+  (is= {:paused true} (call rt "agent_messages.pause" {:id "p1"}))
+  (throws (call rt "session.send" {:id "p1" :message "hello"}) "Agent messaging is paused")
+  (is= {:paused false} (call rt "agent_messages.resume" {:id "p1"}))
+  (is= "sent" ((call rt "session.send" {:id "p1" :message "hello"}) :deliveryStatus))
+  (def [child] (call rt "session.children" {:id "p1"}))
+  (is= "running" (child :status))
+  (throws (call rt "session.cancel_child" {:id "p1"}) "childId is required")
+  (is= ["spinner" "cancelled"] (let [r (call rt "session.cancel_child" {:id "p1" :childId (child :id)})] [(r :name) (r :status)]))
+  (runtime/shutdown rt))
+
+(deftest the-context-breakdown-counts-what-fills-the-context
+  (def rt (runtime/make-runtime (string tmp "/c")))
+  (runtime/open-session rt "s1" {:create true :cwd tmp :model "faux" :script @[{:code "(+ 1 2)"} {:text "three"}]})
+  (runtime/wait-task rt ((runtime/prompt rt "s1" "add") :id) 10)
+  (def b (call rt "session.context_breakdown" {:id "s1"}))
+  (is= ["faux" 4 true] [(b :model) (b :messages) (b :autoCompact)])
+  (def c (b :categories))
+  # Each category's estimate rounds up on its own.
+  (is (<= (b :tokens) (+ (c :system) (c :user) (c :assistant) (c :results)) (+ (b :tokens) 4)) b)
+  (is (pos? (c :results)) c)
+  (is= {:enabled true :dropped @[] :notes {}} (b :edits))
+  (runtime/shutdown rt))
+
+(os/execute ["rm" "-rf" tmp] :p)
+(report)

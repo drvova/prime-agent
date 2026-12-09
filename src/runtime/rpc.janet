@@ -21,6 +21,9 @@
 (import ./side_runs :as side-runs)
 (import ./subagents :as subagents)
 (import ./agent_commands :as agent-commands)
+(import ./agent_controls :as agent-controls)
+(import ./user_bash :as user-bash)
+(import ./context_breakdown :as context-breakdown)
 (import ../usage_report :as usage-report)
 (import ../transcript :as transcript)
 (import ../types :as types)
@@ -95,6 +98,7 @@
 (merge-into methods schedules/methods wire/methods snapshot/methods switch-commands/methods kernel-activity/methods
             interaction/methods side-runs/methods subagents/methods)
 (merge-into methods agent-commands/methods)
+(merge-into methods agent-controls/methods user-bash/methods context-breakdown/methods)
 
 (defn dispatch
   "Answer one request on a connection; returns the response."

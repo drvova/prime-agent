@@ -139,6 +139,11 @@
     {:type "message" :id (entry :id) :parentId (or (entry :parent) :null)
      :timestamp (iso-time ms) :message message}))
 
+(defn bash-context-text
+  "How a user's `!` command (a `bashExecution` row) reads in the model's context."
+  [command output]
+  (string "Ran `" command "`\n" output))
+
 (defn row-message
   ```The Janet conversation message a row stands for (carrying :entry-id),
   or nil for a row the model does not see.```
@@ -165,8 +170,10 @@
                                 (let [xs (keep |(when (= ($ :type) "image") {:data ($ :data) :mime ($ :mimeType)})
                                                (m :content))]
                                   (unless (empty? xs) (tuple/slice xs))))}
-        "bashExecution" {:role :user :entry-id id
-                         :text (string "Ran `" (get m :command "") "`\n" (get m :output ""))}
+        # A `!!` command's row stays out of the model's context.
+        "bashExecution" (unless (m :excludeFromContext)
+                          {:role :user :entry-id id
+                           :text (bash-context-text (get m :command "") (get m :output ""))})
         nil))
     "custom_message" (let [text (content-text (row :content))]
                        (unless (empty? text) {:role :user :text text :entry-id id}))
