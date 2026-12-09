@@ -539,7 +539,9 @@
     # Listed again in the background, so the next cell is told of the change.
     "notifications/tools/list_changed"
     (do (put (u :stale) server true)
-      (ev/go (fn [] (protect (relist m server))) nil (ev/chan 1)))
+      (ev/go (fn [] (try (relist m server)
+                         ([err] (log m :warn "mcp: a relist failed" {:server server :error (failure-message err)}))))
+             nil (ev/chan 1)))
     nil))
 
 (defn- update-lines [m]
