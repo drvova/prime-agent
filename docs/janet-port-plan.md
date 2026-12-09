@@ -531,6 +531,51 @@ Status (branch `port/w6-mcp`):
 - Verifier: `runtime_daemon_e2e`'s scenarios rewritten against the Janet
   daemon.
 
+Done (branch `port/w9-runtime`):
+- The wire (`src/runtime/wire.janet`, `bus.janet`): one bus sequence over
+  every durable topic; `subscribe` with `since` "now", `{after}` or `{tail}`,
+  replay then `backfilled{through_seq}` with no gap or duplicate, a lagging
+  connection caught up from the store; live-only stream topics; a client
+  publishes only on `agent/<id>/input`; the welcome names `lastSeq`.
+- Attach and pages (`snapshot.janet`): `session.snapshot` "state" and
+  "attach" (50 rows, image elision, `lastEventSequence`, the queue), and
+  `transcript.page`, never cut at a tool result.
+- The trust gate (`src/kernel/call_classes.janet`, `policy.janet`): one class
+  per kernel function, per-task trust on the kernel, the untrusted, read-only
+  (local or web with domains) and worktree reaches with the Rust refusal
+  texts; an untrusted task's prompt is wrapped as `<untrusted-event>`.
+- Lanes: steers taken by a running turn of the same trust (one at a time
+  under `steeringMode`), the queue view (`queue_update`), and
+  `session.mutate_queued_message` (delete, move, replace) addressed by the
+  row the client saw.
+- The subagent ledger (`subagents.janet`): spawn, settle and traffic rows;
+  a reopened parent's children come back settled; `runtime.roster` and
+  `runtime.traffic` and their live feeds.
+- Side questions (`side_runs.janet`, /btw), outside the history, aborted with
+  their connection and the session's stop.
+- The setting switches (`switch_commands.janet`), the interaction hub
+  (`interaction.janet`, the kernel's `ask`), the kernel-activity and
+  persistent-shell methods (`kernel_activity.janet`).
+- The keeper (`keeper.janet`): a kept launch restarts an abnormal end from
+  0.25 s doubling to 30 s, gives up after five deaths without a 30 s
+  lifetime, honours a stop intent, records each death and hands it to the
+  next daemon's welcome (`lastDeath`).
+- Tests: `test-wire`, `test-trust`, `test-subagents`, `test-side-runs`,
+  `test-interaction`, `test-switch-commands`, `test-kernel-activity`,
+  `test-keeper`, and `test-runtime-daemon-e2e` (steers, follow-ups, queue
+  edits, abort and resume, reconnect replay, the death handed on).
+
+Remains:
+- `/better` and `session.record_better_outcome`; service tiers.
+- The ledger's display files; a reopened child revived running rather than
+  settled as interrupted; `rlm-spawn` passing `domains:` to a web worker.
+- The follow-up mode "all" batching several follow-ups into one turn.
+- Webhook sources delivering untrusted tasks (the event sources have no
+  webhooks yet).
+- The keeper stopping its daemon when the keeper itself is signalled, and
+  `status`/`doctor` reading the death log.
+- A per-session stream sequence on events published outside the stream.
+
 ### W10 — Terminal UI (pa-tui 128k)
 - Full parity (D4): chat view with markdown and code, the editor (history,
   autocomplete, external editor), pickers (model, effort, sessions,
