@@ -628,7 +628,13 @@ cancels its open question; the TUI's daemon launch passes its environment
 (`:pde`), so the keeper runs.
 
 Review fixes (branch `port/w9-e2e-review`): a webhook's `auth.json` entry
-has Rust's type `webhook_secret` (it was `webhook`).
+has Rust's type `webhook_secret` (it was `webhook`); keeper.rs's
+never-signalled scenario is ported (`shutdown --force` leaves a pid the
+lease names without a start identity alone). Still open from keeper.rs: a
+daemon stopped while it boots, one that dies at every start given up on
+over the wire, and a wedged lock holder reaped by the next daemon. A
+revived session runs its queued steers ahead of the continuation prompt
+(Rust queues the continuation at the front).
 
 ### W10 — Terminal UI (pa-tui 128k)
 - Full parity (D4): chat view with markdown and code, the editor (history,
