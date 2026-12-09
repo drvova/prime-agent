@@ -686,7 +686,9 @@ listed (`the-fork-list-holds-an-open-sessions-unsaved-prompt`); a kept
 change of the compaction threshold, the harness refinements or the web
 search provider in `/settings` sends its adoption event (`autocompact
 threshold changed`, `harness refinements changed`, `web search provider
-changed`, as pa-cli's settings client does); the Alt+M / Shift+Alt+M cycle
+changed`, as pa-cli's settings client does); the model list writes a
+1,048,576-token window as 1M and an unknown one as — (pa-tui
+`context_cell`); the Alt+M / Shift+Alt+M cycle
 keys are tested; the screens' single-use helpers are folded into their
 callers. Found and left: the `/settings` rows for quiet startup, the
 compaction strategy, the harness refinements and the web search provider
