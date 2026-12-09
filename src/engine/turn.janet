@@ -19,6 +19,7 @@
 (import ./context-thinning :as context-thinning)
 (import ./auxiliary-model :as auxiliary)
 (import ./better :as better)
+(import ./image-budget :as image-budget)
 (import ./boundary :as boundary)
 (import ./digest :as digest)
 (import ./loop-guard :as loop-guard)
@@ -99,7 +100,10 @@
                                         (s :messages))
                                       (get (models/find-model (s :model-id)) :context 0)
                                       (s :thinning) (s :spill-dir)))
-             (def edited (context-edits/view (s :context-edits) (thinned :messages)))
+             # The images the request's provider takes, newest first.
+             (def [edited _]
+               (image-budget/view (context-edits/view (s :context-edits) (thinned :messages))
+                                  (get (models/find-model (s :model-id)) :api) (s :images-max-in-context)))
              # The retry of a stream the loop guard cut carries the nudge, on
              # that one request only: it joins the last user or tool row.
              (def view

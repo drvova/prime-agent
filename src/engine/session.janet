@@ -54,7 +54,13 @@
   (engine/family);
   :todo-eager and :todo-reminders-max (engine/todos); :goal-backoff-base
   (seconds, engine/goals); :context-thinning is the `contextThinning`
-  block (engine/context-thinning, off unless enabled); :context-edits false
+  block (engine/context-thinning, off unless enabled);
+  :images-max-in-context caps a request's images (engine/image-budget);
+  :auxiliary-model and :model-allowlist pick the model one-off passes run on
+  (engine/auxiliary-model); :agent-dir keeps `better`'s learning and
+  :on-checks-failed (fn [notice]) takes a failed acceptance round
+  (engine/better);
+  :context-edits false
   turns context-edit off; :harness-state (fn [] entries) is the continual
   harness's state the digest renders (engine/digest), none without it;
   :mcp-prompt is the MCP servers' part of the prompt's tail;
@@ -90,6 +96,8 @@
            :context-edits (context-edits/make-edits (opts :context-edits))
            # The request view's thinning of aged results (a `contextThinning` block).
            :thinning (context-thinning/resolve (opts :context-thinning))
+           # `images.maxInContext`: the most images one request carries (engine/image-budget).
+           :images-max-in-context (opts :images-max-in-context)
            # Custom transcript entries owed to the saved session (context edits).
            :custom-entries @[]
            :goal (goals/make-goal) :goal-backoff-base (opts :goal-backoff-base)
