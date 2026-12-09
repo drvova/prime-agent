@@ -287,31 +287,47 @@
 # Kernel functions
 
 (def-tool event-define
-  ```Define, or redefine, what fires in this session under `name`. With
-  :kind "source" (the default) a source this session owns: a bus source
-  with :schema, a JSON object schema its payloads are checked against
+  ```Define, or redefine, what fires in this session under `name`; :remove
+  true removes it. :kind says what:
+  "source" (the default): a source this session owns: a bus source with
+  :schema, a JSON object schema its payloads are checked against
   ({:type "object" :properties {:env {:type "string"}} :required ["env"]});
   or a timer, :timer {:every "5m"} ({:cron "0 9 * * 1-5"}, {:at
   "2026-12-01T09:00"}, UTC), publishing {:scheduled-for :fired-at}; or a
   watch, :watch {:path "src"}, publishing {:changed :removed} as files
-  change. Returns the source's record. :kind "subscription" subscribes this
-  session to the source `name`: each matching event starts a turn reading
-  "[agent-message from event <name>]", the event id, :prompt (required)
-  and the payload as JSON. :filter is a struct of payload keys and the
-  values they must equal; :delivery-mode "follow_up" (default: after a
-  running turn) or "steer" (into it); :label names it. :remove true removes
-  the source `name` and every subscription to it, or with :kind
-  "subscription" the subscription whose id is `name`. A session owns at most
-  32 sources and 64 subscriptions.```
+  change. Returns the source's record; removing it removes every
+  subscription to it.
+  "subscription": subscribes this session to the source `name`: each
+  matching event starts a turn reading "[agent-message from event <name>]",
+  the event id, :prompt (required) and the payload as JSON. :filter is a
+  struct of payload keys and the values they must equal; :delivery-mode
+  "follow_up" (default: after a running turn) or "steer" (into it); :label
+  names it. Removed by its id as `name`. A session owns at most 32 sources
+  and 64 subscriptions.
+  "schedule": run :prompt as a new turn per :timer, exactly one of
+  {:at "in 30m" | ISO time | seconds}, {:every "30m" | seconds} or
+  {:cron "0 9 * * 1-5" | "@daily"} (UTC); a job already named `name` is
+  cancelled first. At most 10 live jobs per session; a recurring one fires
+  at most every 5 minutes. Kept by the daemon (a run without one raises).
+  "heartbeat": a recurring prompt of yours ({:every "5m"} by default) that
+  creates or updates the heartbeat `name`; :delivery-mode "steer" (the
+  default) or "follow_up"; :status "pause" or "resume".
+  A schedule or heartbeat returns its job {:id :prompt :kind :schedule
+  :status :next_run_at :last_run_at :run_count :label :last_error
+  :created_at}.```
   {:effect :state}
-  [name :string &named kind [:maybe [:enum "source" "subscription"]] schema [:maybe :any]
+  [name :string &named kind [:maybe [:enum "source" "subscription" "schedule" "heartbeat"]] schema [:maybe :any]
    description [:maybe :string] timer [:maybe :any] watch [:maybe :any] prompt [:maybe :string]
-   filter [:maybe :any] delivery-mode [:maybe :string] label [:maybe :string] remove [:boolean false]]
-  (when (and remove (or schema description timer watch prompt filter delivery-mode label))
+   filter [:maybe :any] delivery-mode [:maybe [:enum "steer" "follow_up"]] label [:maybe :string]
+   status [:maybe [:enum "pause" "resume"]] remove [:boolean false]]
+  (when (and remove (or schema description timer watch prompt filter delivery-mode label status))
     (error "event-define: :remove takes only :kind"))
-  ((ctx :host-call) "event.define"
-                    {:name name :kind kind :schema schema :description description :timer timer :watch watch
-                     :prompt prompt :filter filter :delivery-mode delivery-mode :label label :remove remove}))
+  (if (index-of kind ["schedule" "heartbeat"])
+    ((ctx :host-call) (string "cron." kind)
+                      {:name name :prompt prompt :timer timer :delivery-mode delivery-mode :status status :remove remove})
+    ((ctx :host-call) "event.define"
+                      {:name name :kind kind :schema schema :description description :timer timer :watch watch
+                       :prompt prompt :filter filter :delivery-mode delivery-mode :label label :remove remove})))
 
 (def-tool event-publish
   ```Publish one event of a bus source this session owns: {:event-id
@@ -324,7 +340,12 @@
   ((ctx :host-call) "event.publish" {:source source :payload payload}))
 
 (def-tool event-list
-  "Every source on the bus and this session's subscriptions: {:sources :subscriptions}."
+  ```Without :kind, every source on the bus and this session's
+  subscriptions: {:sources :subscriptions}. :kind "schedule": this session's
+  scheduled jobs, soonest first; :kind "heartbeat": its heartbeats
+  ({:heartbeats [...]}); live ones unless :include-inactive.```
   {:effect :read}
-  []
-  ((ctx :host-call) "event.list" {}))
+  [&named kind [:maybe [:enum "schedule" "heartbeat"]] include-inactive [:boolean false]]
+  (if kind
+    ((ctx :host-call) "cron.list" {:kind kind :include-inactive include-inactive})
+    ((ctx :host-call) "event.list" {})))

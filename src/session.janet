@@ -17,6 +17,8 @@
 (import ./agent :as agent)
 (import ./kernel/worker :as worker)
 (import ./continual :as continual)
+(import ./reuse :as reuse)
+(import ./agent_traces :as agent-traces)
 (import ./compaction :as compaction)
 (import ./settings :as settings)
 (import ./kernel/orphan_journal :as orphans)
@@ -206,6 +208,14 @@
   (def model-id (or (rec :model) (opts :model) (conf :defaultModel)))
   (def res (resources/load (settings/open (opts :dir) :cwd (rec :cwd)) :home (get (get opts :env {}) "HOME" "")))
   (def extras (model-prompts/resolve model-id (opts :dir)))
+  # The reuse ledger hears what this session does with the harness entries;
+  # every entry is offered to it (its prompt, digest or kernel carries it).
+  (defn note-reuse [event keys]
+    (if (= event :forget)
+      (reuse/forget store keys)
+      (reuse/record store event keys id (rec :cwd))))
+  (reuse/import-file store (string (opts :dir) "/reuse/ledger.json"))
+  (note-reuse :offered (log/keys-with-prefix store "harness/"))
   (def s (agent/open-session
            (merge {:auto-compact (conf :autoCompaction) :compact-threshold (conf :compactionThreshold)
                    :compact-keep-tokens (conf :compactionKeepTokens) :cell-timeout (conf :cellTimeout)
@@ -217,13 +227,15 @@
                   opts {:scope scope :model model-id
                         :spill-dir (string (opts :dir) "/spill/" id)
                         :auth-file (string (opts :dir) "/auth.json")
+                        :harness-store store
                         :host-handler (fn [call payload]
-                                        (var r (continual/handle store call payload))
+                                        (var r (continual/handle store call payload note-reuse id))
                                         (when (= r :unhandled) (set r (mcp/handle servers call payload)))
                                         (when (= r :unhandled) (set r (checkpoints/handle (opts :dir) scope call payload)))
                                         (when (= r :unhandled) (set r (history-call store call payload)))
-                                        # The embedder's own calls (the runtime's events).
-                                        (when (and (= r :unhandled) (opts :host-calls)) (set r ((opts :host-calls) call payload)))
+                                        # Host calls the runtime serves (the daemon's scheduled jobs).
+                                        (when (and (= r :unhandled) (opts :runtime-host-call))
+                                          (set r ((opts :runtime-host-call) call payload)))
                                         (if (= r :unhandled) (errorf "unknown host call %s" call) r))
                         :kernel-extra (merge (get opts :kernel-extra {}) {:mcp-kept (mcp/kept servers)})
                         :mcp-prompt (mcp/prompt-section servers)
@@ -277,7 +289,8 @@
     # A workspace that cannot be recorded still runs its turn.
     (try (checkpoints/record dir (s :scope) (string "before: " (string/slice text 0 (min 60 (length text)))))
       ([err] (types/scope-log (s :scope) :warn "checkpoint not recorded" {:error (string err)}))))
-  (defer (save-new-messages store s)
+  # The saved rows are offered to trace delivery, which never holds the turn.
+  (defer (do (save-new-messages store s) (agent-traces/note store (s :id) (s :scope)))
     (agent/run-turn s text)))
 
 (defn close "Close a session's kernel, its MCP servers, and release its lease." [s]

@@ -437,6 +437,92 @@ Status (branch `port/w6-mcp`):
   autonomous runs, refinement passes, the reuse ledger, trace upload.
 - Verifier: the cron store tests; a daemon restart that fires a due job
   once.
+- Done (branch `port/w8-scheduling`):
+  - `src/schedule.janet`: the schedule grammar and evaluator (durations,
+    instants, cron with aliases, `every`/`at`), checked against the Rust
+    golden rows (`test/fixtures/cron/schedule-golden.jsonl`).
+  - `src/cron/`: the job shape and due rule (`jobs`), the store with its
+    claim and catch-up rule, dispatch records, interrupted-dispatch recovery
+    and the Rust `scheduled-jobs.json` import (`store`), heartbeats and the
+    model's heartbeats (`heartbeats`), kernel-scheduled jobs (`repl_schedule`),
+    the heartbeat command rules (`heartbeat_commands`), the timer loop with
+    failure backoff (`scheduler`), the kernel host calls (`host`) and
+    `event-define`/`event-list` (`tools`, kinds `schedule` and `heartbeat`).
+  - `src/runtime/schedules.janet`: the daemon fires due jobs and heartbeats
+    as turns on the session's lane (opening a held session, deferring a busy
+    one, cancelling a deleted session's jobs), withdraws a heartbeat's queued
+    fire, and answers `schedules.list`, `schedule.add`, `schedule.cancel`
+    and `session.{heartbeat,set_heartbeat,update_heartbeat,manage_heartbeat}`.
+  - `src/reuse.janet`: the reuse ledger (created/offered/used, standings,
+    bounds, the Rust `reuse/ledger.json` import), fed by the harness calls
+    and a session's open; `(harness-query :view "reuse")` reads it.
+  - `src/autonomous.janet` (branch `port/w8-sched2`): the run state with
+    its limits and usage accounting, the quality gates (the gate lane, a
+    failed gate not rerun over an unchanged git snapshot, the snapshot
+    probes' hook and transport overrides), the driver the turn loop consults
+    after each settled reply (`:autonomous` and `:gate-runner` on
+    `agent/open-session`; a stop is the result's `:autonomous` and an
+    `:autonomous-stop` event), and `/autonomous` (arguments, the status
+    block, `command`).
+  - `src/refinement.janet`: refinement passes. Proposals parsed from the
+    reply (direct, fenced or sliced, truncation diagnosed), edits validated
+    and applied to the harness entries, an entry changed while the model
+    planned refused, a pass recorded as harness kind `"refinement"` (its
+    notice as `:text`, the Rust result shape as `:result`), rollback of a
+    recorded pass, the request fitted to the window, the auto-refine review
+    gate, and the kernel's `refine` (`:instructions`, `:rollback`,
+    `:status`, `:plan-only`), run once the turn has ended (`:harness-store`
+    on `agent/open-session`; a `refinement_notice` row and a `:refinement`
+    event).
+  - `src/agent_traces.janet`: trace uploads. The credential order, the
+    endpoint (`PRIME_AGENT_TRACES_BASE_URL`), retries with jitter and a
+    503's Retry-After, the cursor (`agent-traces/outbox/<id>`, the
+    transcript's bytes and lines), the trace context of a subagent, the git
+    context walk, the preview, the trace log, and continuous delivery: a
+    session's save calls `note`, which only records the session; the
+    store's delivery fiber debounces, keeps one upload a minute per session
+    and retries transient failures. `agentTraces.enabled` joined the
+    settings schema.
+  - Tests: `test-schedule`, `test-cron-store`, `test-cron-scheduler`,
+    `test-cron-runtime` (a restart fires a due job exactly once; a claim a
+    dying daemon held is released, not run again), `test-reuse`,
+    `test-autonomous`, `test-refinement`, `test-agent-traces`
+    (`delivery-never-holds-a-sessions-turn`: a traces endpoint that never
+    answers does not delay the turn that scheduled the upload).
+- Remains:
+  - Autonomous: the subagent keep-alive valve and the RLM-work hold, the
+    threshold arm's held continuation, persisting `autonomous_status` rows,
+    and wiring `/autonomous` and the `--autonomous-*` flags into the TUI and
+    CLI (W11).
+  - Refinement: the ranking module (query terms, IDF, the digest's ranked
+    entries and `harness-query` with a query), the auto-refine trigger
+    (when the review gate runs), resuming the turn after a pass, the
+    local/global stores and `subagent` entries (the Janet harness is one
+    store with kinds prompt, memory, skill, refinement), and telling the
+    reuse ledger about entries a pass writes.
+  - Traces: the `/traces` command family (status, login, upload, the
+    upload-all sweep with its shared adaptive rate gate), re-arming a
+    delivery that was disabled when consent is later given (a later save
+    re-notes it), and the outbox's mutation locks (the daemon is the one
+    writer).
+  - The reuse ledger's skill tracking for file skills (`note_read`,
+    `note_write`, `/skill:` expansion) and the CLI `reuse` report and prune
+    (W11).
+  - The stopped-on-purpose no-wake rule, publishing `agent/<id>/schedules`,
+    subagent heartbeats, `event-define` for sources and subscriptions
+    (W4/W9), the CLI `schedule` commands (W11); `src/sources.janet` timers
+    still use their own grammar instead of `src/schedule.janet`; session
+    file paths are compared as given (no `resolve_path` normalization) when
+    jobs are rebound.
+  - Not ported by design: the Rust per-session artifact partitions and the
+    cross-process lock-directory tests (the daemon is the agent store's one
+    writer).
+- Review (branch `port/w8-sched2-review`): overlapping opens of one session
+  (a due job's wake beside a revival or a client's open) now share one open
+  instead of failing the job on the session lease (`runtime/open-session`);
+  a stopped scheduler cancels its pending timer so it no longer holds the
+  process open; a gate that cannot start keeps its error as the failure's
+  output.
 
 ### W9 — Runtime daemon parity (pa-runtime 43k, pa-sources 2k)
 - The Janet wire (D1): frames, topics, replay after a sequence, the trust gate with its classes, subagent ledger and display

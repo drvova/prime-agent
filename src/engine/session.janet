@@ -11,6 +11,7 @@
 (import ./goals :as goals)
 (import ./context-edits :as context-edits)
 (import ../ai/models :as models)
+(import ../autonomous :as autonomous)
 
 (def- here
   (let [f (dyn :current-file)] (if (string/has-prefix? "/" f) f (string (os/cwd) "/" f))))
@@ -20,7 +21,7 @@
   "Modules whose def-tools every session binds."
   [(string src-dir "/tools") (string src-dir "/engine/family") (string src-dir "/engine/todos") (string src-dir "/engine/goals") (string src-dir "/engine/context-edits") (string src-dir "/continual") (string src-dir "/web") (string src-dir "/mcp")
    (string src-dir "/checkpoints") (string src-dir "/worktree") (string src-dir "/history")
-   (string src-dir "/kernel/persistent_shells") (string src-dir "/attach") (string src-dir "/rizin") (string src-dir "/events")])
+   (string src-dir "/kernel/persistent_shells") (string src-dir "/attach") (string src-dir "/rizin") (string src-dir "/events") (string src-dir "/refinement")])
 
 (defn- spill-dir-of [opts scope]
   (or (opts :spill-dir)
@@ -43,7 +44,12 @@
   :todo-eager and :todo-reminders-max (engine/todos); :context-edits false
   turns context-edit off; :harness-state (fn [] entries) is the continual
   harness's state the digest renders (engine/digest), none without it;
-  :mcp-prompt is the MCP servers' part of the prompt's tail.```
+  :mcp-prompt is the MCP servers' part of the prompt's tail;
+  :autonomous is the autonomous run's configuration (off without it; see
+  src/autonomous.janet) and :gate-runner its gate runner (the shell's in the
+  session's directory without it); :harness-store is the agent store whose
+  continual harness a `refine` pass edits (none without it).```
+
   [opts]
   (def scope (or (opts :scope) (error "agent: a session needs a scope")))
   (def model-id (or (opts :model) "faux"))
@@ -67,7 +73,10 @@
                                                           :turn-end-max (opts :todo-reminders-max))
            :context-edits (context-edits/make-edits (opts :context-edits))
            :goal (goals/make-goal)
-           :harness-state (opts :harness-state)})
+           :harness-state (opts :harness-state)
+           :autonomous (autonomous/make-state (opts :autonomous))
+           :gate-runner (or (opts :gate-runner) (autonomous/shell-runner scope))
+           :harness-store (opts :harness-store)})
   (defn judge-with [objective]
     (def target (turn/session-target s))
     (def v (goals/judge target (s :system) (s :messages) objective :script (s :script)))
@@ -84,6 +93,10 @@
                  (do ((s :on-event) {:type :notify :text (payload :text)}) true)
                  "context.edit" (context-edits/serve s payload)
                  "goal" (goals/serve s payload judge-with)
+                 "refine.status" {:pending (truthy? (s :pending-refine))}
+                 "refine.run" (if (s :harness-store)
+                                (do (put s :pending-refine payload) {:scheduled true})
+                                {:scheduled false :reason "this session keeps no harness store"})
                  (if (opts :host-handler)
                    ((opts :host-handler) call payload)
                    (errorf "unknown host call %s" call)))))

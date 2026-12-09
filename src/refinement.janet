@@ -1,0 +1,435 @@
+# Refinement passes (ported from pa-core refinement): another model reads
+# the conversation and proposes small Create/Update/Delete edits to the
+# continual harness (src/continual.janet), which are validated and applied,
+# and the pass is recorded as a harness entry of kind "refinement".
+#
+# A pass is planned (a rollback of an earlier pass, or one capped model
+# request), then applied against the store as it is after the request: an
+# edit whose entry changed while the model planned is refused, never
+# overwritten. The harness store is the agent's one store, so the Rust
+# release's local/global scopes are one scope here.
+#
+# The record (harness/refinement/<id>) is {:kind "refinement" :name id :text
+# notice :result result}: :text is the notice the digest and the session read,
+# :result the pass in the Rust result's shape ({:id :summary :rationale
+# :expectedOutcome :appliedEdits [...] :rollbackOf}), which a rollback reverts.
+#
+# The model call is a seam: `ask` is (fn [system user max-tokens] {:text
+# :stop}), :stop :length meaning the reply was cut off at its output limit.
+
+(use ./dsl)
+(import ./log :as log)
+(import ./schedule :as schedule)
+(import ./std/json :as json)
+
+(def kinds "The kinds a refinement edits." ["prompt" "memory" "skill"])
+(def actions "What an edit does." ["create" "update" "delete"])
+(def max-output-tokens "The refiner's output cap." 32000)
+(def review-max-output-tokens "The auto-refine review's output cap." 4096)
+(def- context-overhead-tokens 1024)
+(def- overview-limit 40)
+(def- snippet-chars 240)
+(def- history-limit 20)
+(def- conversation-chars 80000)
+(def- review-conversation-chars 40000)
+(def- notice-content-chars 140)
+
+(def truncated-json-error
+  "The error of a reply cut off mid-JSON."
+  "the model stopped before completing its JSON object. This usually means the output budget was exhausted; retry with a smaller request.")
+
+(def system-prompt
+  "The refiner's system prompt."
+  ```You are Prime Agent's /refine continual harness subsystem.
+
+Your job is to improve the editable continual harness state from the current trajectory.
+This is similar in spirit to context compaction, but instead of summarizing the
+conversation you emit precise Create, Update, or Delete edits to reusable state.
+The continual harness is the persistent, editable set of prompt notes, memories,
+and skills that lets Prime Agent improve reusable behavior outside the token history.
+
+Continual harness components:
+- prompt: supplemental prompt notes only. The base system prompt is immutable and MUST NOT be rewritten.
+- memory: durable facts, decisions, failures, preferences, and outcomes.
+- skill: Janet source the kernel loads into every new session; define functions the model can call from an `eval` cell.
+
+Use memory for declarative facts and preferences, skill for repeatable procedures, and prompt for
+narrow behavioral policy addendums. Create or update the smallest relevant component.
+
+Use the trajectory, current continual harness state, and prior refinement history. Prefer
+small evidence-backed edits. If prior refinements caused issues, rollback or
+replace the faulty editable entries. Never edit source files directly. Output
+JSON only with this exact shape:
+
+{
+  "summary": "one sentence",
+  "rationale": "why these edits are justified by trajectory evidence",
+  "expectedOutcome": "what should improve and how to validate it",
+  "edits": [
+    {
+      "action": "create|update|delete",
+      "kind": "prompt|memory|skill",
+      "id": "stable id for update/delete, optional for create",
+      "title": "required for create/update except delete",
+      "content": "required for create/update except delete",
+      "path": "optional grouping path",
+      "reason": "why this edit is useful"
+    }
+  ]
+}```)
+
+(def review-system-prompt
+  "The automatic review gate's system prompt."
+  ```You are Prime Agent's automatic /refine review gate.
+
+Decide whether this checkpoint should run /refine. Approve when the trajectory contains evidence useful to future turns.
+Reject one-off noise, unsupported hypotheses, and transient tool outputs.
+
+Return JSON only:
+{
+  "shouldRefine": true|false,
+  "rationale": "short reason",
+  "instructions": "optional concise instructions for /refine if shouldRefine is true"
+}```)
+
+(defn- now-ms [] (math/floor (* 1000 (os/clock :realtime))))
+
+(defn new-id
+  "A refinement id: refine_<the ISO time's first 17 digits>."
+  []
+  (string "refine_" (string/slice (string/join (peg/match ~(any (+ (<- (range "09")) 1)) (schedule/iso (now-ms)))) 0 17)))
+
+# ------------------------------------------------------------------
+# Proposals
+
+(defn incomplete-json?
+  "Whether JSON text ends mid-value (an open string, object or array): a truncated reply."
+  [text]
+  (var depth 0)
+  (var in-string false)
+  (var escaped false)
+  (each c text
+    (cond
+      escaped (set escaped false)
+      in-string (cond (= c (chr "\\")) (set escaped true) (= c (chr `"`)) (set in-string false))
+      (= c (chr `"`)) (set in-string true)
+      (index-of c [(chr "{") (chr "[")]) (++ depth)
+      (index-of c [(chr "}") (chr "]")]) (-- depth)))
+  (or in-string (pos? depth)))
+
+(defn- parse-candidate [text]
+  (def [ok v] (protect (json/decode text)))
+  (cond
+    ok v
+    (incomplete-json? text) (error truncated-json-error)
+    (errorf "the model did not return valid JSON: %s" v)))
+
+(defn extract-json-object
+  "The JSON value of a reply: the whole text, a fenced block, or the braces sliced out of prose."
+  [text]
+  (def t (string/trim text))
+  (def fence (string/find "```" t))
+  (def open (string/find "{" t))
+  (def close (last (string/find-all "}" t)))
+  (cond
+    (and (string/has-prefix? "{" t) (string/has-suffix? "}" t)) (parse-candidate t)
+    (and fence (let [after (string/triml (string/triml (string/slice t (+ fence 3)) "json"))]
+                 (string/find "```" after)))
+    (let [after (string/triml (let [a (string/slice t (+ fence 3))]
+                                (if (string/has-prefix? "json" a) (string/slice a 4) a)))]
+      (parse-candidate (string/trim (string/slice after 0 (string/find "```" after)))))
+    (and open close (> close open))
+    (let [[ok v] (protect (json/decode (string/slice t open (inc close))))]
+      (if ok v (parse-candidate (string/slice t open))))
+    (incomplete-json? t) (error truncated-json-error)
+    (error "Refiner did not return a JSON object")))
+
+(defn parse-proposal
+  ```A model reply as a proposal {:summary :rationale :expectedOutcome :edits};
+  the edits keep invalid fields for the apply step to refuse.```
+  [text]
+  (def v (extract-json-object text))
+  (unless (dictionary? v) (error "Refiner JSON must be an object"))
+  (defn text-of [k fallback] (let [x (v k)] (if (string? x) x fallback)))
+  {:summary (text-of :summary "Refined continual harness state")
+   :rationale (text-of :rationale "")
+   :expectedOutcome (text-of :expectedOutcome "")
+   :edits (filter dictionary? (let [e (v :edits)] (if (indexed? e) e [])))})
+
+(defn slug
+  "An id from a title: lowercase letters and digits joined by underscores, at most 80 characters."
+  [raw fallback]
+  (def out @"")
+  (each c (string/ascii-lower (string/trim raw))
+    (if (or (<= 97 c 122) (<= 48 c 57))
+      (buffer/push-byte out c)
+      (unless (string/has-suffix? "_" out) (buffer/push out "_"))))
+  (def s (string/slice (string/trim (string out) "_") 0 (min 80 (length (string/trim (string out) "_")))))
+  (if (empty? s) fallback s))
+
+(defn validate-edit
+  "Why `edit` cannot be applied, or nil."
+  [edit id]
+  (def action (edit :action))
+  (def kind (edit :kind))
+  (cond
+    (not (index-of action actions)) "unsupported action"
+    (not (index-of kind kinds)) "unsupported kind"
+    (and (= kind "prompt") (= id "base_system_prompt")) "base system prompt is not editable"
+    (and (not= action "create") (not (string? (edit :id)))) (string action " requires id")
+    (and (not= action "delete") (not (and (string? (edit :title)) (string? (edit :content)))))
+    (string action " requires title and content")
+    nil))
+
+(defn- key-of [kind id] (string "harness/" kind "/" id))
+
+(defn snapshot
+  "The entries of the kinds a refinement edits, by store key."
+  [store]
+  (def out @{})
+  (each kind kinds
+    (each k (log/keys-with-prefix store (string "harness/" kind "/"))
+      (put out k (log/get-key store k))))
+  out)
+
+(defn apply-proposal
+  ```Apply `proposal` to `store`: each valid edit writes or removes its entry.
+  `baseline` (a `snapshot` taken before planning) refuses an edit whose entry
+  changed since. Records the pass as harness/refinement/<id> and returns the
+  result.```
+  [store proposal id &named baseline rollback-of]
+  (def at (schedule/iso (now-ms)))
+  (def modified @{})
+  (def rows
+    (map (fn [edit]
+           (def computed (or (edit :id)
+                             (when (= (edit :action) "create")
+                               (slug (or (edit :title) (or (edit :kind) "memory")) (or (edit :kind) "memory")))))
+           (def id* (string (or computed "")))
+           (def row @{:action (if (index-of (edit :action) actions) (edit :action) "create")
+                      :kind (if (index-of (edit :kind) kinds) (edit :kind) "memory")
+                      :id id* :title (edit :title) :content (edit :content) :path (edit :path)
+                      :reason (edit :reason) :applied false})
+           (if-let [problem (validate-edit edit computed)]
+             (put row :error problem)
+             (let [k (key-of (edit :kind) id*)
+                   before (log/get-key store k)]
+               (put row :before before)
+               (cond
+                 (and baseline (not (modified k)) (not (deep= before (baseline k))))
+                 (put row :error "entry changed during refinement planning")
+                 (= (edit :action) "delete")
+                 (if before
+                   (do (log/delete-key store k) (put modified k true) (put row :applied true))
+                   (put row :error "entry not found"))
+                 (and (= (edit :action) "create") before) (put row :error "entry already exists")
+                 (and (= (edit :action) "update") (nil? before)) (put row :error "entry not found")
+                 (let [after {:kind (edit :kind) :name id* :title (edit :title) :text (edit :content)
+                              :path (or (edit :path) (get before :path) "general") :source "refine"
+                              :created_at (get before :created_at at) :updated_at at
+                              :version (inc (get before :version 0)) :at (os/time)}]
+                   (log/put-key store k after)
+                   (put modified k true)
+                   (merge-into row {:after after :applied true})))))
+           (table/to-struct row))
+         (proposal :edits)))
+  (def result {:id id :summary (proposal :summary) :rationale (proposal :rationale)
+               :expectedOutcome (proposal :expectedOutcome) :appliedEdits rows :rollbackOf rollback-of
+               :created_at at})
+  (def changes (map |(string ($ :action) " " ($ :kind) ":" ($ :id)) (filter |($ :applied) rows)))
+  (def first-line (string (proposal :summary) (if (empty? changes) "" (string " (" (string/join changes ", ") ")"))))
+  (log/put-key store (key-of "refinement" id)
+               {:kind "refinement" :name id :at (os/time) :result result
+                :text (string first-line "\nEvidence: " (proposal :rationale)
+                              "\nExpected outcome: " (proposal :expectedOutcome))})
+  result)
+
+(defn history
+  "The recorded passes' results, oldest first (ids sort by time)."
+  [store]
+  (seq [k :in (log/keys-with-prefix store "harness/refinement/")
+        :let [r (get (log/get-key store k) :result)]
+        :when r]
+    r))
+
+(defn rollback-proposal
+  "The proposal that reverts the applied edits of `target` (a recorded result)."
+  [target]
+  (def reason (string "Rollback " (target :id)))
+  {:summary (string "Rollback refinement " (target :id))
+   :rationale (string "Restores continual harness state snapshots from refinement " (target :id) ".")
+   :expectedOutcome "Faulty refinement edits are reverted."
+   :edits (seq [e :in (reverse (target :appliedEdits))
+                :when (and (e :applied) (or (e :before) (e :after)))]
+            (if-let [b (e :before)]
+              {:action (if (e :after) "update" "create") :kind (e :kind) :id (e :id)
+               :title (or (b :title) (b :name)) :content (b :text) :path (b :path) :reason reason}
+              {:action "delete" :kind (e :kind) :id (e :id) :reason reason}))})
+
+(defn- compact-text [text n]
+  (def t (string/join (filter |(not (empty? $)) (string/split " " (string/replace-all "\n" " " (string/replace-all "\t" " " (or text ""))))) " "))
+  (if (<= (length t) n) t (string (string/slice t 0 (- n 3)) "...")))
+
+(defn notice-body
+  "The notice of a result: its summary, then one line per applied edit."
+  [result]
+  (string/join
+    [(compact-text (result :summary) notice-content-chars)
+     ;(seq [e :in (result :appliedEdits) :when (e :applied)
+            :let [entry (or (e :after) (e :before))]]
+        (string "- " (e :action) " " (e :kind) " [" (e :id) "] " (or (get entry :title) (e :id)) ": "
+                (compact-text (get entry :text "") notice-content-chars)))]
+    "\n"))
+
+# ------------------------------------------------------------------
+# Planning
+
+(defn overview
+  "The harness state section of the refiner's prompt: per kind, its count and first entries."
+  [store]
+  (def lines @[])
+  (each kind kinds
+    (def ks (log/keys-with-prefix store (string "harness/" kind "/")))
+    (array/push lines (string kind ": " (length ks)))
+    (each k (take overview-limit ks)
+      (def e (log/get-key store k))
+      (array/push lines (string "- [" (e :name) "] " (or (e :title) (e :name)) " (" (get e :path "general")
+                                ", v" (get e :version 1) "): "
+                                (let [c (compact-text (e :text) (inc (length (or (e :text) ""))))]
+                                  (string/slice c 0 (min snippet-chars (length c)))))))
+    (when (> (length ks) overview-limit)
+      (array/push lines (string "- +" (- (length ks) overview-limit) " more " kind " entries"))))
+  (string/join lines "\n"))
+
+(defn history-text
+  "The refinement history section of the refiner's prompt: the last 20 passes."
+  [results]
+  (if (empty? results)
+    "No prior refinement history."
+    (string/join
+      (map (fn [r]
+             (string "[" (r :id) "]" (if (r :rollbackOf) (string " rollbackOf=" (r :rollbackOf)) "") " " (r :summary) "\n"
+                     (string/join (map |(string (if ($ :applied) "applied" "failed") " " ($ :action) " " ($ :kind) ":" ($ :id))
+                                       (r :appliedEdits)) ", ")
+                     "\nExpected outcome: " (r :expectedOutcome)))
+           (array/slice results (max 0 (- (length results) history-limit))))
+      "\n\n")))
+
+(defn conversation-text
+  "The conversation the refiner reviews, its last `cap` characters."
+  [messages cap]
+  (def text (string/join (map (fn [m] (string "[" (m :role) "]: " (get m :text ""))) messages) "\n\n"))
+  (if (<= (length text) cap) text (string/slice text (- (length text) cap))))
+
+(defn fit-request
+  ```Fit a request to `model` ({:context :max-output}): the prompt `build`
+  makes of the conversation is cut from its front (by bisection) until it
+  fits with `system` and room for output. Returns [max-tokens prompt].```
+  [model system conversation build reserve]
+  (def window (model :context))
+  (def system-reserve (+ (length system) context-overhead-tokens))
+  (def budget (- window (min (model :max-output) reserve (div window 2))))
+  (var prompt (build conversation))
+  (when (and (> (+ system-reserve (length prompt)) budget) (not (empty? conversation)))
+    (defn of-length [n]
+      (build (string "[Earlier conversation omitted to fit the model context.]\n"
+                     (string/slice conversation (- (length conversation) n)))))
+    (var low 0)
+    (var high (length conversation))
+    (while (< low high)
+      (def mid (math/ceil (/ (+ low high) 2)))
+      (if (<= (+ system-reserve (length (of-length mid))) budget) (set low mid) (set high (dec mid))))
+    (set prompt (of-length low)))
+  (def max-tokens (min (model :max-output) (- window (+ system-reserve (length prompt)))))
+  (when (<= max-tokens 0)
+    (error "Refinement prompt leaves no room for output in the model's context window; retry with a smaller request."))
+  [max-tokens prompt])
+
+(defn- reply-text [reply max-tokens failure]
+  (when (= (reply :stop) :length)
+    (errorf "%s: the model hit its output limit (%d tokens)" failure max-tokens))
+  (get reply :text ""))
+
+(defn plan
+  ```Plan a pass without changing the store: a rollback of `:rollback` (a
+  recorded pass's id), or the refiner's proposal over `messages`, focused by
+  `:instructions`. `model` is the session's {:context :max-output}. Returns
+  {:proposal :id :rollback-of}.```
+  [store messages model ask &named instructions rollback]
+  (def id (new-id))
+  (def past (history store))
+  (if rollback
+    (let [target (or (find |(= ($ :id) rollback) past) (errorf "Refinement %s not found" rollback))]
+      {:proposal (rollback-proposal target) :id id :rollback-of rollback})
+    (let [state (overview store)
+          hist (history-text past)
+          build (fn [conversation]
+                  (string/join
+                    [(string "<current_harness_state>\n" state "\n</current_harness_state>")
+                     (string "<refinement_history>\n" hist "\n</refinement_history>")
+                     (string "<conversation>\n" conversation "\n</conversation>")
+                     ;(if instructions [(string "<user_refine_instructions>\n" instructions "\n</user_refine_instructions>")] [])
+                     "Return only JSON edits. If no useful edit is justified, return an empty edits array with a rationale."]
+                    "\n\n"))
+          [max-tokens prompt] (fit-request model system-prompt (conversation-text messages conversation-chars)
+                                           build max-output-tokens)
+          reply (ask system-prompt prompt (min max-tokens max-output-tokens))]
+      {:proposal (parse-proposal (reply-text reply max-tokens "Refinement failed")) :id id})))
+
+(defn run
+  ```One pass: plan it, then apply it to the store as it is now (refusing
+  edits to entries that changed meanwhile). Returns the recorded result.```
+  [store messages model ask &named instructions rollback]
+  (def baseline (snapshot store))
+  (def p (plan store messages model ask :instructions instructions :rollback rollback))
+  (apply-proposal store (p :proposal) (p :id) :baseline baseline :rollback-of (p :rollback-of)))
+
+(defn review
+  ```The automatic review gate: whether this checkpoint (`reason`, after
+  `turns` model turns since the last review) should run a pass. Returns
+  {:should-refine :rationale :instructions}.```
+  [store messages model ask reason turns]
+  (def state (overview store))
+  (def hist (history-text (history store)))
+  (def [max-tokens prompt]
+    (fit-request model review-system-prompt (conversation-text messages review-conversation-chars)
+                 (fn [conversation]
+                   (string/join
+                     [(string "<trigger>\n" reason "; " turns " assistant turns since last auto-refine review\n</trigger>")
+                      (string "<current_harness_state>\n" state "\n</current_harness_state>")
+                      (string "<refinement_history>\n" hist "\n</refinement_history>")
+                      (string "<conversation>\n" conversation "\n</conversation>")
+                      "Return shouldRefine=true when the trajectory contains evidence useful to future turns."]
+                     "\n\n"))
+                 review-max-output-tokens))
+  (def v (extract-json-object (reply-text (ask review-system-prompt prompt (min max-tokens review-max-output-tokens))
+                                          max-tokens "Auto-refine review failed")))
+  {:should-refine (= true (get v :shouldRefine))
+   :rationale (let [r (get v :rationale)] (if (string? r) r "No rationale provided."))
+   :instructions (let [i (get v :instructions)] (when (string? i) i))})
+
+# ------------------------------------------------------------------
+# The kernel function
+
+(def-tool refine
+  ```Schedule a refinement for when the turn ends: another model reads the
+  conversation and applies small, evidence-backed edits to the harness,
+  recorded as a "refinement" entry; :instructions focus it on one
+  observation. Returns {:scheduled true} or {:scheduled false :reason r};
+  calling again before the turn ends only updates the instructions.
+  :rollback names an earlier pass to revert instead. With :plan-only nothing
+  is scheduled: a suggested diagnose, update, validate plan for the
+  observation :instructions. With :status nothing is scheduled
+  either: {:pending bool}.```
+  {:effect :state}
+  [&named instructions [:maybe :string] status [:maybe :boolean] plan-only [:maybe :boolean]
+   rollback [:maybe :string]]
+  (cond
+    (and status (or instructions plan-only rollback)) (error "refine: :status takes no instructions, :plan-only or :rollback")
+    status ((ctx :host-call) "refine.status" {})
+    plan-only (if (string? instructions)
+                [(string "Diagnose the repeated failure or opportunity: " instructions)
+                 "Update the smallest useful prompt note, memory item, or skill."
+                 "Run the next action with the changed harness state, then record the outcome."]
+                (error "refine: :plan-only needs the observation as its instructions"))
+    ((ctx :host-call) "refine.run" {:instructions instructions :rollback rollback})))
