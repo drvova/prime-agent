@@ -7,6 +7,7 @@
 (import ./runtime/runtime :as runtime)
 (import ./runtime/rpc :as rpc)
 (import ./runtime/daemon :as daemon)
+(import ./runtime/keeper :as keeper)
 (import ./kernel/worker :as worker)
 (import ./tui :as tui)
 (import ./prompt_command :as prompt-command)
@@ -42,7 +43,9 @@
   (def attempt (fn [] (try (daemon/connect dir) ([_] nil))))
   (or (attempt)
       (do
-        (os/spawn [(or (dyn *executable*) "janet") (self-path) "--mode" "daemon" "--agent-dir" dir] :pd env)
+        # A kept launch: the process started is the daemon's keeper.
+        (os/spawn [(or (dyn *executable*) "janet") (self-path) "--mode" "daemon" "--agent-dir" dir] :pd
+                  (merge env {keeper/keeper-env "1"}))
         # Wait for the daemon's port file and a successful hello.
         (var c nil)
         (def deadline (+ (os/clock :monotonic) 10))
@@ -80,12 +83,14 @@
           (do (print (get-in done [:result :text])) 0)
           (do (eprint "prime-agent: " (or (done :error) (done :status))) 1))))
     "daemon"
-    (let [d (daemon/start dir :launch-env env)
-          stopped (ev/chan 1)]
-      (os/sigaction :term (fn [] ((d :stop)) (ev/give stopped true)) true)
-      (os/sigaction :int (fn [] ((d :stop)) (ev/give stopped true)) true)
-      (while (not (d :stopped)) (ev/sleep 0.2))
-      0)
+    (if (get env keeper/keeper-env)
+      (keeper/run dir [(or (dyn *executable*) "janet") (self-path) "--mode" "daemon" "--agent-dir" dir] env)
+      (let [d (daemon/start dir :launch-env env)
+            stopped (ev/chan 1)]
+        (os/sigaction :term (fn [] ((d :stop)) (ev/give stopped true)) true)
+        (os/sigaction :int (fn [] ((d :stop)) (ev/give stopped true)) true)
+        (while (not (d :stopped)) (ev/sleep 0.2))
+        0))
     "rpc"
     (let [rt (runtime/make-runtime dir :launch-env env)]
       (rpc/run-stdio rt (os/open "/dev/stdin" :r) (os/open "/dev/stdout" :w))

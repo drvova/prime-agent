@@ -212,13 +212,16 @@
              (forever
                (def ev (ev/take (c :events)))
                (unless ev (break))
+               # The subscription's backfilled marker carries no event, and
+               # the queue view's updates draw nothing here.
                (def d (ev :data))
-               (when (= (d :type) "turn_end") (set running false))
-               # While a turn streams, output continues where it is; at the
-               # prompt, the prompt line is cleared first and drawn again after.
-               (def text (string/replace-all "\n" "\r\n" (render-event d)))
-               (paint (if (and (not running) (not= (d :type) "turn_end")) (string "\r" esc "2K" text) text))
-               (unless running (paint (render-input ed))))))
+               (unless (or (nil? d) (= (d :type) "queue_update"))
+                 (when (= (d :type) "turn_end") (set running false))
+                 # While a turn streams, output continues where it is; at the
+                 # prompt, the prompt line is cleared first and drawn again after.
+                 (def text (string/replace-all "\n" "\r\n" (render-event d)))
+                 (paint (if (and (not running) (not= (d :type) "turn_end")) (string "\r" esc "2K" text) text))
+                 (unless running (paint (render-input ed)))))))
          nil (ev/chan 1))
   (def conn (ev/take client-ch))
   (unless conn

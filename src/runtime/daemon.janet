@@ -21,13 +21,16 @@
   ```Start a daemon for agent dir `dir`. Returns @{:runtime :server :port
   :stop}. Options: :port (0 picks one), :launch-env. A client's hello
   {"method":"hello","params":{"token","name"}} is answered by the welcome
-  {:daemon :protocol :lastSeq}.```
+  {:daemon :protocol :lastSeq}, with :lastDeath when the keeper started
+  this daemon after a death (src/runtime/keeper.janet).```
   [dir &named port launch-env]
   (unless (os/stat dir) (os/mkdir dir))
   (def lease (lease/acquire dir (string dir "/daemon") "daemon"))
   (def rt (runtime/make-runtime dir :launch-env launch-env))
   (def secret (token))
   (def d @{:runtime rt :lease lease})
+  (def last-death (when-let [rec (get (or launch-env {}) "PRIME_AGENT_DAEMON_DEATH")]
+                    (try (json/decode rec) ([_] nil))))
   (defn handle-conn [stream]
     (def next-line (rpc/line-reader stream))
     (def lock (ev/lock))
@@ -37,7 +40,8 @@
       (do
         # The welcome names the store's newest durable event: a client
         # subscribes after it, or after the last sequence it saw before.
-        (send {:id (hello :id) :result {:daemon "prime-agent" :protocol 2 :lastSeq (bus/last-seq (rt :bus))}})
+        (send {:id (hello :id) :result {:daemon "prime-agent" :protocol 2 :lastSeq (bus/last-seq (rt :bus))
+                                         :lastDeath last-death}})
         (rpc/serve-lines rt next-line send
                          (fn [conn req]
                            (when (= (req :method) "daemon.shutdown")
