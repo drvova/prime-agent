@@ -7,6 +7,7 @@
 (import ../src/runtime/bus :as bus)
 (import ../src/session :as session)
 (import ../src/std/json :as json)
+(import ../src/types :as types)
 
 (def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-view-methods-" (os/time) (math/floor (* 1e6 (os/clock)))))
 (os/mkdir tmp)
@@ -79,6 +80,15 @@
   (is (<= (b :tokens) (+ (c :system) (c :user) (c :assistant) (c :results)) (+ (b :tokens) 4)) b)
   (is (pos? (c :results)) c)
   (is= {:enabled true :dropped @[] :notes {}} (b :edits))
+  (runtime/shutdown rt))
+
+(deftest a-launch-environment-from-the-wire-is-read-by-name
+  # JSON objects decode with keyword keys; the session scope's names are
+  # strings (a faux child's script, PRIME_AGENT_FAUX_CHILD_SCRIPT, is read so).
+  (def rt (runtime/make-runtime (string tmp "/d")))
+  (def params (json/decode (json/encode {:cwd tmp :model "faux" :env {"GREETING" "hi"}})))
+  (def id ((call rt "session.create" params) :id))
+  (is= "hi" (types/scope-getenv (get-in rt [:sessions id :session :scope]) "GREETING"))
   (runtime/shutdown rt))
 
 (os/execute ["rm" "-rf" tmp] :p)

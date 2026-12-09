@@ -83,6 +83,9 @@
                               ;(if (r :task) [[(string "  " (width/clean (r :task))) :text]] [])]
                             w)))
         (def sel (get rows (self :selected)))
+        # The selected agent's outcome, once it settled.
+        (when-let [e (get sel :error)] (array/push out (width/truncate-line @[["  ✖ " :error] [(width/clean e) :error]] w)))
+        (when-let [r (get sel :result)] (array/push out (width/truncate-line @[["  → " :success] [(width/clean (string r)) :text]] w)))
         (def traffic (filter |(or (nil? sel) (= (sel :id) root) (= ($ :from) (sel :id)) (= ($ :to) (sel :id)))
                              (or (app :traffic) [])))
         (unless (empty? traffic)

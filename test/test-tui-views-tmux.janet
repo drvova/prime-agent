@@ -112,7 +112,8 @@
         (type-in t "Escape")))
 
     (deftest the-agents-view-follows-a-child-and-cancels-it
-      (def child (json/encode [{:code `(while true (+ 1 1))`}]))
+      # The child waits on its parent (a busy loop would run into the step budget).
+      (def child (json/encode [{:code `(agent-receive :timeout 600)`}]))
       (def t (launch "agents" [{:code `(rlm-spawn "spin forever" :background true :name "spinner")`} {:text "spawned"}]
                      :env [(string "PRIME_AGENT_FAUX_CHILD_SCRIPT='" child "'")]))
       (defer ((t :stop))
@@ -122,7 +123,9 @@
         (type-in t "/agents" "Enter")
         (def s1 ((t :wait-for) "spinner  running"))
         (has s1 "1 running")
-        (type-in t "Down" "c")
+        (type-in t "Down")
+        (has ((t :wait-for) "›     ● spinner") "spinner  running")
+        (type-in t "c")
         (has ((t :wait-for) "spinner  cancelled") "0 running")
         (type-in t "p")
         ((t :wait-for) "messages paused")))))
