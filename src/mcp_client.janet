@@ -40,6 +40,7 @@
 (import ./auth :as auth)
 (import ./mcp :as mcp)
 (import ./mcp_oauth :as mcp-oauth)
+(import ./mcp_transforms :as transforms)
 
 # A stdio server that exits before reading its input leaves a pipe with no
 # reader; a write to it must be that server's "closed its connection" error,
@@ -63,7 +64,7 @@
 (def- kind-names
   {:credentials "CredentialsUnavailable" :startup "StartupError" :not-declared "NotDeclared"
    :excluded "Excluded" :timeout "Timeout" :tool "ToolError" :protocol "ProtocolError"
-   :invalid "InvalidRequest" :host "HostError"})
+   :invalid "InvalidRequest" :host "HostError" :transform "TransformError"})
 
 (defn- fail [kind & parts] (error @{:mcp-failure kind :message (string ;parts)}))
 (defn- failure-kind [err] (when (table? err) (err :mcp-failure)))
@@ -628,11 +629,14 @@
       (fail :invalid "MCP server '" name "' " key " must be positive milliseconds")))
   (def startup (seconds :startupTimeoutMs default-startup-timeout))
   (def call-timeout (seconds :callTimeoutMs default-call-timeout))
+  (def [valid result-transforms] (protect (transforms/configured name config)))
+  (unless valid (fail :invalid result-transforms))
   (def on-notice |(hear m name $))
   (def t (if (= (config :type) "http")
            (http-transport name config (settings :bearer) on-notice (m :open) |(log m $0 $1 $2))
            (stdio-transport name config (settings :launch) on-notice)))
-  (def conn @{:server name :settings settings :transport t :call-timeout call-timeout :tools @[]})
+  (def conn @{:server name :settings settings :transport t :call-timeout call-timeout :tools @[]
+              :transforms result-transforms})
   (def [done r] (protect (within startup
                  (fn []
                    (def hello (request conn "initialize"
@@ -723,10 +727,11 @@
 
 (defn- call-tool
   ```Call `tool` and return its structured content when it has any, else its
-  text, else its content blocks. A schema that lists its properties and opens
-  no other door is the whole of what the tool reads: an argument outside it
-  is refused before the call is sent.```
-  [conn tool arguments]
+  text, else its content blocks, reshaped by the server's result transforms
+  unless `raw` asks for it as returned. A schema that lists its properties
+  and opens no other door is the whole of what the tool reads: an argument
+  outside it is refused before the call is sent.```
+  [conn tool arguments raw]
   (def schema ((tool-of conn tool) :inputSchema))
   (def props (schema :properties))
   (def extra (schema :additionalProperties))
@@ -746,11 +751,16 @@
   (def text (unless (empty? texts) (string/join texts "\n")))
   (when (= true (get r :isError)) (fail :tool (or text "the MCP tool returned an error")))
   (def structured (get r :structuredContent))
-  (cond
-    (and structured (not= structured :null)) structured
-    text text
-    (and (indexed? content) (not (empty? content))) content
-    r))
+  (def returned
+    (cond
+      (and structured (not= structured :null)) structured
+      text text
+      (and (indexed? content) (not (empty? content))) content
+      r))
+  (if (or raw (empty? (conn :transforms)))
+    returned
+    (let [[ok v] (protect (transforms/apply-transforms (conn :transforms) returned))]
+      (if ok v (fail :transform "MCP server '" (conn :server) "' tool '" tool "': result transform " v)))))
 
 (defn- named [payload key]
   (def v (get payload key))
@@ -804,7 +814,7 @@
     "describe_tool" (let [tool (named payload :tool)] (with-server m (named payload :server) |(tool-of $ tool)))
     "call_tool"
     (let [tool (named payload :tool) arguments (get payload :arguments {})]
-      (with-server m (named payload :server) |(call-tool $ tool arguments)))
+      (with-server m (named payload :server) |(call-tool $ tool arguments (payload :raw))))
     "list_resources" (listing "resources/list" :resources)
     "list_resource_templates" (listing "resources/templates/list" :resourceTemplates)
     "list_prompts" (listing "prompts/list" :prompts)

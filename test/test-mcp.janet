@@ -5,6 +5,7 @@
 (import ../src/auth :as auth)
 (import ../src/mcp_client :as mcp)
 (import ../src/mcp_oauth :as mcp-oauth)
+(import ../src/mcp_transforms :as transforms)
 (import ../src/std/http :as http)
 (import ../src/std/json :as json)
 (import ../src/runtime/runtime :as runtime)
@@ -374,6 +375,32 @@
     (is= before (length (filter |(= ($ 1) "/token") (f :seen))))))
 
 # ------------------------------------------------------------------
+# Result transforms
+
+(deftest each-built-in-reshapes-the-result-and-a-bad-spec-or-pointer-is-an-error
+  (def pipeline (transforms/configured "files" {:resultTransforms ["parse-json" {:pick "/page"} "html-to-markdown" {:maxChars 22}]}))
+  (defn run [ts v] (try [:ok (transforms/apply-transforms ts v)] ([err] [:err err])))
+  (is= [[:ok "# Title\n\nSome **bold**\n[5 more characters cut by {\"maxChars\": 22}]"]
+        [:ok "short"]
+        [:err `{"pick": "/page"} found no value at "/page"`]
+        [:ok "not json"]]
+       [(run pipeline `{"page": "<h1>Title</h1><p>Some <b>bold</b> text</p>"}`)
+        (run pipeline {:page "short"})
+        (run pipeline `{"other": 1}`)
+        (run (transforms/configured "files" {:resultTransforms ["parse-json"]}) "not json")])
+  (throws (transforms/configured "files" {:resultTransforms ["parse-json" "to-yaml"]})
+          `MCP server 'files' resultTransforms: unknown transform "to-yaml"; the built-ins are "parse-json", "html-to-markdown", {"pick": "/json/pointer"} and {"maxChars": N}`))
+
+(deftest a-servers-result-transforms-apply-unless-the-call-asks-for-the-raw-result
+  (def m (mcp/manager (scope) {:fixture (merge (stdio (string (fresh-dir) "/log"))
+                                               {:resultTransforms ["parse-json" {:pick "/1"}]})}))
+  (defer (mcp/close m)
+    (is= [2 "[1,2]" `MCP server 'fixture' tool 'shape': result transform {"pick": "/1"} found no value at "/1"`]
+         [(value (op m "call_tool" {:server "fixture" :tool "echo" :arguments {"message" "[1,2]"}}))
+          (value (op m "call_tool" {:server "fixture" :tool "echo" :arguments {"message" "[1,2]"} :raw true}))
+          ((op m "call_tool" {:server "fixture" :tool "shape"}) :error)])))
+
+# ------------------------------------------------------------------
 # The kept catalog and the prompt
 
 (deftest the-catalog-keeps-tools-and-instructions-under-their-settings
@@ -445,7 +472,7 @@
                      [`(map |($ :name) (mcp-list "fixture"))`
                       `(fixture/echo :message "ab")`
                       `(fixture/echo :mesage "ab")`
-                      `(mcp-call "fixture" "echo" {:message "c"})`
+                      `(mcp-call "fixture" "echo" {:message "c"} :raw true)`
                       `(mcp-list "fixture" :kind "resources" :tool "echo")`
                       `(mcp-list :kind "connections")`
                       `(mcp-reload "fixture" :login true)`]))
