@@ -37,6 +37,8 @@
 (import ./engine/goals :as goals)
 (import ./engine/context-edits :as context-edits)
 
+(def mcp-settle-seconds "How long the background listing waits on each MCP server." 10)
+
 (def kernel-reset-notice
   "The note a revived session's model gets once."
   "[harness] This session was restored from its transcript with a fresh kernel: definitions from earlier cells are gone; define again what you still need.")
@@ -332,8 +334,10 @@
                                         (if (= r :unhandled) (errorf "unknown host call %s" call) r))
                         :kernel-extra (merge (get opts :kernel-extra {}) {:mcp-kept (mcp/kept servers)})
                         :mcp-prompt (mcp/prompt-section servers mcp-docs)
+                        :before-cell (fn [] {:mcp (mcp/between-cells servers)})
                         :child-extra (fn [] {:kernel-extra {:mcp-kept (tuple/slice (servers :changes))}
-                                             :mcp-prompt (mcp/prompt-section servers mcp-docs)})
+                                             :mcp-prompt (mcp/prompt-section servers mcp-docs)
+                                             :before-cell (fn [] {:mcp (mcp/between-cells servers)})})
                         :project-card (project-card/render card (string (opts :dir) "/spill/" id))
                         :host (prompt/current-host)
                         :skills (map |($ :name) (continual/entries store "skill"))
@@ -355,6 +359,9 @@
   (put s :key-overrides (when-let [o (opts :key-overrides)] (tabseq [[p k] :pairs o] (string p) k)))
   (put s :mcp servers)
   (put s :mcp-prompt-docs mcp-docs)
+  # The configured servers open and list in the background: nothing waits on
+  # it, and a cell that reaches a server first joins its open.
+  (put s :mcp-settle (ev/go (fn [] (protect (mcp/settle servers mcp-settle-seconds))) nil (ev/chan 1)))
   (put s :checkpoints (when (and (conf :checkpoints) (not (opts :kept-nowhere))) (opts :dir)))
   (put s :on-compact
        (fn [cut summary carried]
@@ -435,4 +442,5 @@
 (defn close "Close a session's kernel, its MCP servers, and release its lease." [s]
   (agent/close-session s)
   (mcp/close (s :mcp))
+  (ev/cancel (s :mcp-settle) "session closed")
   (lease/release (s :lease)))

@@ -125,6 +125,22 @@
     (is= ["fixture" :define] (slice (first (r :namespaces)) 0 2))
     (is (find |(= ($ :name) "added") (get-in r [:namespaces 0 2])))))
 
+(deftest a-changed-tool-list-is-relisted-in-the-background-and-told-between-cells
+  (def m (mcp/manager (scope) {:fixture (stdio (string (fresh-dir) "/log"))}))
+  (defer (mcp/close m)
+    (is= {:changes [] :notice nil} (mcp/between-cells m))
+    (is= @[{:server "fixture" :tools @["echo" "pid" "fail" "hang" "shape" "ask" "secret"]}]
+         (map |{:server ($ :server) :tools (map (fn [t] (t :name)) ($ :tools))} (mcp/settle m 10)))
+    (def mounted (mcp/between-cells m))
+    (is (string/has-prefix? "[mcp] fixture is mounted" (mounted :notice)) (mounted :notice))
+    (is= nil ((mcp/between-cells m) :notice))
+    (value (op m "call_tool" {:server "fixture" :tool "echo" :arguments {"message" "relist"}}))
+    # No call follows: the server's notice alone has the tools listed again.
+    (wait-for 10 |(= 2 (length (m :changes))))
+    (def relisted (mcp/between-cells m))
+    (is (string/has-prefix? "[mcp] fixture changed its tools" (relisted :notice)) (relisted :notice))
+    (is (find |(= ($ :name) "added") (get-in relisted [:changes 1 2])))))
+
 (deftest a-call-past-its-time-is-cancelled
   (def log (string (fresh-dir) "/log"))
   (def m (mcp/manager (scope) {:fixture (merge (stdio log) {:callTimeoutMs 300})}))
@@ -512,6 +528,22 @@
   (is (string/find "[mcp] fixture is no longer configured" (later 2)) (later 2))
   (is (string/find "fixture/echo: MCP server 'fixture' is no longer configured" (later 3)) (later 3)))
 
+(deftest a-server-the-background-listing-mounts-is-told-by-the-next-cell
+  (def dir (fresh-dir))
+  (spit (string dir "/settings.json")
+        (json/encode {:mcpServers {:fixture (stdio (string dir "/log"))}}))
+  (def st (log/open (string dir "/agent-k6.wal")))
+  (def s (session/open st "k6" {:dir dir :create true :cwd tmp :model "faux"
+                                :env {"PATH" (os/getenv "PATH")}
+                                :script @[{:code `(+ 1 2)`} {:code `(fixture/echo :message "x")`} {:text "done"}]}))
+  (defer (session/close s)
+    (wait-for 10 |(= 1 (length ((s :mcp) :changes))))
+    (session/turn st s "go")
+    (def results (map |($ :text) (filter |(= ($ :role) :tool) (s :messages))))
+    (is (string/has-prefix? "[mcp] fixture is mounted: call its tools as functions from the next cell" (results 0)) (results 0))
+    (is (string/has-suffix? "3" (results 0)) (results 0))
+    (is= `"x"` (results 1))))
+
 (deftest a-server-a-child-mounts-is-defined-in-its-parent-too
   # A child's kernel shares its parent's MCP client: the namespace the
   # child's call mounts reaches the parent's kernel at its next MCP call.
@@ -524,7 +556,7 @@
                                `(mcp-list :kind "connections")`
                                `(fixture/echo :message "parent")`]
                      {"PRIME_AGENT_FAUX_CHILD_SCRIPT" (json/encode child)}))
-  (is= `"child done"` (results 0))
+  (is (string/has-suffix? `"child done"` (results 0)) (results 0))
   (is (string/find `"connected"` (results 1)) (results 1))
   (is= `"parent"` (results 2)))
 

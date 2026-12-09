@@ -156,6 +156,19 @@
   (apply-changes ctx kept)
   (put (ctx :kernel) :mcp-seen (length kept)))
 
+(defn before-cell
+  ```Apply what the MCP client says changed since this kernel's last cell
+  (`pre`'s :mcp, mcp_client's between-cells: a server a background listing
+  mounted or relisted, a resource that changed) and answer the `[mcp]` lines
+  the cell prints first.```
+  [ctx pre]
+  (when-let [m (pre :mcp)]
+    (def k (ctx :kernel))
+    (def changes (m :changes))
+    (apply-changes ctx (tuple/slice changes (min (get k :mcp-seen 0) (length changes))))
+    (put k :mcp-seen (length changes))
+    (m :notice)))
+
 # ------------------------------------------------------------------
 # Kernel tools
 

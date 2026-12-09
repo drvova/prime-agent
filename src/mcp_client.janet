@@ -515,6 +515,9 @@
 
 # --- Notifications and the lines they leave for the next cell
 
+# List a server's tools again (defined with the connections below).
+(var- relist nil)
+
 (defn- hear [m server msg]
   (def u (m :updates))
   (def full (>= (u :queued) max-waiting))
@@ -531,7 +534,10 @@
     (unless (get-in u [:waiting server :listed])
       (if full (update u :dropped inc)
         (do (update u :queued inc) (put (waiting) :listed true))))
-    "notifications/tools/list_changed" (put (u :stale) server true)
+    # Listed again in the background, so the next cell is told of the change.
+    "notifications/tools/list_changed"
+    (do (put (u :stale) server true)
+      (ev/go (fn [] (protect (relist m server))) nil (ev/chan 1)))
     nil))
 
 (defn- update-lines [m]
@@ -692,9 +698,12 @@
         # A server opened again forgot its subscriptions.
         (put (get-in m [:updates :subscribed]) name nil)
         (put (get-in m [:updates :stale]) name nil)
+        (when (m :closed) (fail :host "the session's MCP client is closed"))
         (def [ok c] (protect (open-connection m name settings)))
         (put (m :errors) name (unless ok (failure-message c)))
         (unless ok (error c))
+        # A session closed while the server started does not keep it.
+        (when (m :closed) (((c :transport) :close)) (fail :host "the session's MCP client is closed"))
         (put (m :conns) name c)
         (tools-of c))))
   (def conn (get-in m [:conns name]))
@@ -710,10 +719,16 @@
   conn)
 
 (defn- with-server
-  "Run (f conn) on `name`'s open connection: a session's calls to one server run one at a time."
+  ```Run (f conn) on `name`'s open connection: a session's calls to one
+  server run one at a time. The lock is a one-slot channel, which parks the
+  fibers that wait on it (an `ev/lock` is a thread mutex: fibers of one
+  thread all pass it).```
   [m name f]
-  (def lock (or (get-in m [:locks name]) (let [l (ev/lock)] (put (m :locks) name l) l)))
-  (ev/with-lock lock (f (connect m name))))
+  (def lock (or (get-in m [:locks name]) (let [l (ev/chan 1)] (put (m :locks) name l) l)))
+  (ev/give lock true)
+  (defer (ev/take lock) (f (connect m name))))
+
+(set relist (fn [m server] (with-server m server tools-of)))
 
 (defn- tool-of [conn tool]
   (def d (find |(= ($ :name) tool) (conn :tools)))
@@ -985,5 +1000,25 @@
                         (if (> (length text) instructions-shown) (string (string/slice text 0 instructions-shown) "…") text)))))
       (string/join lines "\n"))))
 
-(defn close "Stop every server." [m]
+(defn between-cells
+  ```What a kernel's next cell is sent with (src/mcp.janet's before-cell):
+  {:changes the whole namespace log :notice the [mcp] lines waiting}; the
+  lines then count as told.```
+  [m]
+  (def lines [;(m :lines) ;(update-lines m)])
+  (array/clear (m :lines))
+  {:changes (tuple/slice (m :changes)) :notice (unless (empty? lines) (string/join lines))})
+
+(defn settle
+  ```Open and list every enabled server, each within `secs` (the background
+  listing a session starts with, so tool discovery is warm by its first
+  turn; a cell that reaches a server first joins its open): the status rows,
+  [{:server :tools} or {:server :error}].```
+  [m secs]
+  (dispatch m "status" {:servers (enabled-servers m) :timeout-ms (math/round (* 1000 secs))}))
+
+(defn close
+  "Stop every server; nothing opens one afterwards."
+  [m]
+  (put m :closed true)
   (each name (keys (m :conns)) (close-server m name)))

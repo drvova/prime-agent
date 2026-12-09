@@ -64,8 +64,10 @@
   turns context-edit off; :harness-state (fn [] entries) is the continual
   harness's state the digest renders (engine/digest), none without it;
   :mcp-prompt is the MCP servers' part of the prompt's tail;
-  :child-extra (fn [] {:kernel-extra :mcp-prompt}) is what each child's
-  kernel starts with and its prompt names (the MCP namespaces defined so far);
+  :child-extra (fn [] {:kernel-extra :mcp-prompt :before-cell}) is what each
+  child's kernel starts with, its prompt names (the MCP namespaces defined so
+  far) and each of its cells is sent with; :before-cell (fn [] data) is what
+  each cell of the session's kernel is sent with (worker/open-kernel);
   :project-card, :host and :todo-eager are prompt lines (src/prompt.janet);
   :autonomous is the autonomous run's configuration (off without it; see
   src/autonomous.janet) and :gate-runner its gate runner (the shell's in the
@@ -142,7 +144,7 @@
   (def k (worker/open-kernel {:scope scope :policy (opts :policy) :depth (opts :depth)
                               :step-budget (opts :step-budget) :output-store true :on-fact (opts :on-fact)
                               :orphan-journal (opts :orphan-journal) :persistent-home (opts :persistent-home)
-                              :shell (opts :shell) :model model-id
+                              :shell (opts :shell) :model model-id :before-cell (opts :before-cell)
                               :host-handler (fn [call payload]
                                               (def r (family/family-call ops fam scope outer call payload))
                                               (if (= r :unhandled) (outer call payload) r))

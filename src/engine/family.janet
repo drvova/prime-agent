@@ -80,6 +80,7 @@
   (def extra (if-let [f (fam :child-extra)] (f) {}))
   (def s ((ops :open) {:scope scope :model (p :model) :depth depth :role :child
                        :kernel-extra (extra :kernel-extra) :mcp-prompt (extra :mcp-prompt)
+                       :before-cell (extra :before-cell)
                        :child-extra (fam :child-extra)
                        :policy (merge (p :policy) {:reach reach} (if wt {:root (wt :path)} {}))
                        :tool-modules (p :tool-modules) :host-handler handler
