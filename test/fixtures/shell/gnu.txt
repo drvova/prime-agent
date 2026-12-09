@@ -357,3 +357,22 @@ dbg ((  1+1 ))
 dbg (( 2 +
 3 ))
 dbg trap - DEBUG
+### sed ends a jump's label at a blank or a brace and a step range past its first line
+printf 'x1\nx2\nx3\n' | sed '/x2/{s//Y/;b};s/x/Z/'; printf 'x\n' | sed -n '{:a};s/x/y/;ta};p'; echo "rc=$?"; printf 'x\n' | sed -n 'b a ;:a
+p'; printf 'a\nb\nc\nd\ne\n' | sed -n '2,~2p'; printf 'a\nb\nc\n' | sed -n '2,~0p'; printf 'a\nb\nc\nd\n' | sed -n '1,~2p'; printf 'abc\n' | sed 's/b*/X/g'; printf 'baaac\n' | sed 's/a*/X/g'; printf 'abc\n' | sed 's/b*/X/2'
+--- 0
+Z1
+Y
+Z3
+sed: -e expression #1, char 15: unexpected `}'
+rc=1
+x
+b
+c
+d
+b
+a
+b
+XaXcX
+XbXcX
+aXc

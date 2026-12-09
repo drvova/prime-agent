@@ -89,11 +89,13 @@
         (do (when-let [e (get text (inc i))] (buffer/push-byte buf e)) (+= i 2))
         (do (buffer/push-byte buf (peek)) (++ i))))
     (string buf))
-  (defn label-arg []
-    # A label runs to the end of the line or a `;`.
+  (defn label-arg [ends]
+    # A label runs to the end of the line or one of the bytes `ends`: GNU
+    # sed ends `:`'s at `;` and `}`, and a jump's at a blank too, so
+    # `/x/{s//y/;b}` closes its block.
     (skip-blanks)
     (def start i)
-    (while (and (peek) (not (index-of (peek) [10 59]))) (++ i))
+    (while (and (peek) (not= (peek) 10) (not (index-of (peek) ends))) (++ i))
     (string/trimr (string/slice text start i)))
   (defn file-arg []
     (skip-blanks)
@@ -169,7 +171,7 @@
              (while (and (peek) (not= (peek) 10)) (++ i))
              (put ins :cmd :comment))
         58 (do (when (ins :a1) (bad ": doesn't want any addresses" i))
-             (def name (label-arg))
+             (def name (label-arg [59 125]))
              (when (empty? name) (bad "\":\" lacks a label" i))
              (when (= (peek) 59) (++ i))
              (put labels name (length out))
@@ -219,9 +221,9 @@
         97 (do (put ins :cmd :a) (put ins :text (text-arg)))
         105 (do (put ins :cmd :i) (put ins :text (text-arg)))
         99 (do (put ins :cmd :c) (put ins :text (text-arg)))
-        98 (do (put ins :cmd :b) (put ins :label (label-arg)) (end-command))
-        116 (do (put ins :cmd :t) (put ins :label (label-arg)) (end-command))
-        84 (do (put ins :cmd :T) (put ins :label (label-arg)) (end-command))
+        98 (do (put ins :cmd :b) (put ins :label (label-arg [59 125 32 9])) (end-command))
+        116 (do (put ins :cmd :t) (put ins :label (label-arg [59 125 32 9])) (end-command))
+        84 (do (put ins :cmd :T) (put ins :label (label-arg [59 125 32 9])) (end-command))
         114 (do (put ins :cmd :r) (put ins :file (file-arg)))
         82 (do (put ins :cmd :R) (put ins :file (file-arg)))
         119 (do (put ins :cmd :w) (put ins :file (file-arg)))
@@ -233,7 +235,7 @@
         108 (do (put ins :cmd :l) (skip-blanks) (put ins :width (number)) (end-command))
         113 (do (put ins :cmd :q) (skip-blanks) (put ins :code (number)) (end-command))
         81 (do (put ins :cmd :Q) (skip-blanks) (put ins :code (number)) (end-command))
-        118 (do (put ins :cmd :comment) (label-arg) (end-command))
+        118 (do (put ins :cmd :comment) (label-arg [59]) (end-command))
         (let [cmd (get {100 :d 68 :D 112 :p 80 :P 61 := 110 :n 78 :N 104 :h 72 :H 103 :g 71 :G 120 :x 122 :z 70 :F} c)]
           (unless cmd (bad (string "unknown command: `" (string/from-bytes c) "'") i))
           (put ins :cmd cmd)
@@ -256,10 +258,18 @@
   [ins rx ps]
   (def out @"")
   (var at 0) (var count 0) (var changed false) (var going true)
+  # Where the last non-empty match ended: an empty match there is not a
+  # match (`s/b*/X/g` on abc is XaXcX).
+  (var last-end nil)
   (while (and going (<= at (length ps)))
     (def m (re/find rx ps at))
-    (if (nil? m)
+    (cond
+      (nil? m)
       (set going false)
+      (and (= (m :start) (m :end) last-end))
+      (do (when (< at (length ps)) (buffer/push-byte out (ps at)))
+        (set last-end nil)
+        (++ at))
       (do
         (++ count)
         (def take (if (ins :nth) (>= count (ins :nth)) true))
@@ -287,7 +297,7 @@
           (buffer/push out (string/slice ps (m :start) (m :end))))
         (if (= (m :end) (m :start))
           (do (when (< (m :end) (length ps)) (buffer/push-byte out (ps (m :end)))) (set at (inc (m :end))))
-          (set at (m :end)))
+          (do (set at (m :end)) (set last-end at)))
         (when (and take (not (ins :global))) (set going false)))))
   (when (< at (length ps)) (buffer/push out (string/slice ps at)))
   [(string out) changed])
@@ -387,7 +397,9 @@
           (when (case (a2 0)
                   :line (<= (a2 1) ln)
                   :plus (= 0 (a2 1))
-                  :mult (or (<= (a2 1) 0) (= 0 (% ln (a2 1))))
+                  # GNU sed looks for the multiple from the next line on:
+                  # 2,~2 is lines 2 to 4.
+                  :mult (<= (a2 1) 0)
                   false)
             (put ins :active false))
           true)
