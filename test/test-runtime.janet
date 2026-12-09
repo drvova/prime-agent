@@ -24,7 +24,7 @@
   (bus/publish b "other" {:n 4})
   (is= [1 2] (tuple/slice (map |(get-in $ [:data :n]) [(ev/take (sub :chan)) (ev/take (sub :chan))])))
   (is= 1 (sub :dropped))
-  (is= [{:topic "agent/a/tasks" :seq 1 :data {:n 1}}] (tuple/slice (bus/replay b "agent/a/tasks"))))
+  (is= [{:topic "agent/a/tasks" :seq 1 :data {:n 1} :trust :owner}] (tuple/slice (bus/replay b "agent/a/tasks"))))
 
 (deftest lanes-order-steer-abort-and-pending
   (def st (log/open (string tmp "/lanes.wal")))
@@ -68,7 +68,13 @@
     (def t (call "session.prompt" {:id sid :text "answer?"}))
     (def done (call "task.wait" {:id (t :id) :timeout 10}))
     (is= ["done" "42"] [(done :status) (get-in done [:result :text])])
-    (def types (seq [_ :range [0 5]] (get-in (ev/take (c :events)) [:data :type])))
+    # The stream's turn events, behind the subscription's backfilled marker;
+    # the queue view's updates ride the same stream.
+    (is= "backfilled" ((ev/take (c :events)) :event))
+    (def types @[])
+    (while (not= "turn_end" (last types))
+      (def t (get-in (ev/take (c :events)) [:data :type]))
+      (unless (= t "queue_update") (array/push types t)))
     (is= @["text" "call" "result" "text" "turn_end"] types)
     (is= ["user" "assistant" "tool" "assistant"] (tuple/slice (map |($ :role) (call "session.messages" {:id sid}))))
     (throws (call "session.prompt" {:id "nope" :text "x"}) "no open session nope")

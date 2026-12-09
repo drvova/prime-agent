@@ -1,23 +1,33 @@
 # Task lanes: one ordered queue of work per session, kept in the store.
 #
-# A task is {:id :session :kind :text :status} with kind "prompt",
-# "follow-up" or "steer" and status "queued" "running" "done" "failed"
-# "aborted". A lane runs one task at a time through its runner; a steer goes
-# to the front of the queue. `abort` cancels the running task and parks the
-# lane (nothing more starts until `resume`). Every status change is a put
-# under task/<id>, so after a restart `pending` finds the work a dead daemon
-# left: a task it was running is run again once, then settled as failed.
+# A task is {:id :session :kind :text :status :trust :source} with kind
+# "prompt", "follow-up" or "steer" and status "queued" "running" "done"
+# "failed" "aborted". A lane runs one task at a time through its runner; a
+# steer goes ahead of every queued prompt (behind earlier steers), and a
+# running turn takes the steers queued behind it at its next step
+# (`take-steers`: only those of its own trust, so an outside event's steer
+# never joins an owner's turn). `abort` cancels the running task and parks
+# the lane (nothing more starts until `resume`). Every status change is a
+# put under task/<id>, so after a restart `pending` finds the work a dead
+# daemon left: a task it was running is run again once, then settled as
+# failed.
+#
+# The queue view (`view`) is the lane's waiting tasks as two rows lists,
+# "steering" and "followUp"; `edit` changes one row of it, addressed by its
+# list, index and the text the client saw there (pa-runtime's queue_edit):
+# delete, move by `direction` within its list, or replace its text (and move
+# it to the other list). An edit that finds another row there is rejected.
 
 (import ../log :as log)
 (import ../types :as types)
 
 (defn make-lane
   ```A lane for session `sid`. `runner` is (fn [task] result-data); `on-change`
-  is called with each task as its status changes.```
-  [store sid runner &opt on-change]
-  (def lane @{:store store :sid sid :runner runner :queue @[] :running nil :parked false
-              :on-change (or on-change (fn [_] nil)) :wake (ev/chan 1)})
-  lane)
+  is called with each task as its status changes, `on-queue` with the queue
+  view after every change of what waits.```
+  [store sid runner &opt on-change on-queue]
+  @{:store store :sid sid :runner runner :queue @[] :running nil :parked false
+    :on-change (or on-change (fn [_] nil)) :on-queue (or on-queue (fn [_] nil)) :wake (ev/chan 1)})
 
 (defn- save [lane task]
   (log/put-key (lane :store) (string "task/" (task :id)) task)
@@ -29,20 +39,66 @@
 
 (defn- poke [lane] (unless (ev/full (lane :wake)) (ev/give (lane :wake) true)))
 
+(defn view
+  "The queue view: {:steering [text ...] :followUp [text ...] :running bool :parked bool}."
+  [lane]
+  (def q (lane :queue))
+  {:steering (map |($ :text) (filter |(= ($ :kind) "steer") q))
+   :followUp (map |($ :text) (filter |(not= ($ :kind) "steer") q))
+   :running (truthy? (lane :running)) :parked (lane :parked)})
+
+(defn- queue-changed [lane] ((lane :on-queue) (view lane)))
+
+(defn- place [lane task]
+  (def q (lane :queue))
+  (if (= (task :kind) "steer")
+    (array/insert q (or (find-index |(not= ($ :kind) "steer") q) (length q)) task)
+    (array/push q task)))
+
 (defn submit
-  "Queue work; returns the task. A steer goes ahead of everything queued."
-  [lane kind text &named id attempts]
+  ```Queue work; returns the task. A steer goes ahead of every queued
+  prompt. Options: :id and :attempts (a revived task), :trust (default
+  :owner) and :source (who sent it).```
+  [lane kind text &named id attempts trust source]
   (unless (index-of kind ["prompt" "follow-up" "steer"]) (errorf "lane: unknown task kind %v" kind))
   (def task (save lane {:id (or id (types/new-id "task")) :session (lane :sid) :kind kind :text text
-                        :status "queued" :attempts (or attempts 0) :at (os/time)}))
-  (if (= kind "steer") (array/insert (lane :queue) 0 task) (array/push (lane :queue) task))
+                        :status "queued" :attempts (or attempts 0) :at (os/time)
+                        :trust (or trust :owner) :source source}))
+  (place lane task)
+  (queue-changed lane)
   (poke lane)
   task)
+
+(defn admission
+  "How a task just submitted to `lane` was admitted: \"parked\", \"steered\" or \"queued\"."
+  [lane task]
+  (cond
+    (lane :parked) "parked"
+    (and (= (task :kind) "steer") (lane :running)) "steered"
+    "queued"))
+
+(defn take-steers
+  ```The texts of the steers queued behind the running task that share its
+  trust, taken out of the lane (each settled as done, steered into the
+  running turn).```
+  [lane]
+  (def running (get-in lane [:running 0]))
+  (if (nil? running)
+    @[]
+    (do
+      (def taken (filter |(and (= ($ :kind) "steer") (= (keyword ($ :trust)) (keyword (running :trust))))
+                         (lane :queue)))
+      (unless (empty? taken)
+        (put lane :queue (filter |(not (index-of $ taken)) (lane :queue)))
+        (each t taken (set-status lane t "done" {:result {:steered (running :id)}}))
+        (queue-changed lane))
+      (map |($ :text) taken))))
 
 (defn abort
   "Stop the running task and park the lane. Returns the aborted task or nil."
   [lane]
   (put lane :parked true)
+  (queue-changed lane)
   (when-let [[task f done] (lane :running)]
     (ev/cancel f "aborted")
     (unless (ev/full done) (ev/give done [:aborted]))
@@ -50,6 +106,7 @@
 
 (defn resume "Unpark a lane." [lane]
   (put lane :parked false)
+  (queue-changed lane)
   (poke lane))
 
 (defn withdraw
@@ -58,7 +115,44 @@
   (when-let [i (find-index |(= ($ :id) id) (lane :queue))]
     (def t ((lane :queue) i))
     (array/remove (lane :queue) i)
+    (queue-changed lane)
     (set-status lane t "aborted")))
+
+(defn edit
+  ```Apply `change` to row `index` of `list` ("steering" or "followUp") in
+  the queue view when that row shows `expected`. `change` is {:action
+  "delete"}, {:action "move" :direction n} or {:action "replace" :text t
+  :list l} (l optional: the list it moves to). Returns "applied" or
+  "rejected"; an applied edit resumes a parked lane.```
+  [lane list index expected change]
+  (def steer? (case list "steering" true "followUp" false (errorf "queue edit: unknown list %v" list)))
+  (def rows (filter |(= steer? (= ($ :kind) "steer")) (lane :queue)))
+  (def task (get rows index))
+  (if (or (nil? task) (not= (task :text) expected))
+    "rejected"
+    (do
+      (def q (lane :queue))
+      (case (change :action)
+        "delete" (do (array/remove q (index-of task q)) (set-status lane task "aborted"))
+        "move" (let [other (get rows (+ index (or (change :direction) 0)))]
+                 (when (and other (not= other task) (>= (+ index (change :direction)) 0))
+                   (def i (index-of task q))
+                   (def j (index-of other q))
+                   (put q i other)
+                   (put q j task)))
+        "replace" (let [to (get change :list list)
+                        kind (case to "steering" "steer" "followUp" (if (= (task :kind) "steer") "follow-up" (task :kind))
+                               (errorf "queue edit: unknown list %v" to))
+                        new (save lane (merge task {:text (or (change :text) (error "queue edit: replace needs its text"))
+                                                    :kind kind}))]
+                    (if (= to list)
+                      (put q (index-of task q) new)
+                      (do (array/remove q (index-of task q)) (place lane new))))
+        (errorf "queue edit: unknown action %v" (change :action)))
+      (put lane :parked false)
+      (queue-changed lane)
+      (poke lane)
+      "applied")))
 
 (defn start
   "Run the lane's tasks in order on a background fiber. Returns the fiber."
@@ -76,12 +170,14 @@
                                   (unless (ev/full done) (ev/give done r)))
                                 nil (ev/chan 1)))
                   (put lane :running [task f done])
+                  (queue-changed lane)
                   (def outcome (ev/take done))
                   (put lane :running nil)
                   (match outcome
                     [:ok r] (set-status lane task "done" {:result r})
                     [:error e] (set-status lane task "failed" {:error (string e)})
-                    [:aborted] (set-status lane task "aborted"))))
+                    [:aborted] (set-status lane task "aborted"))
+                  (queue-changed lane)))
               nil (ev/chan 1))))
 
 (defn pending

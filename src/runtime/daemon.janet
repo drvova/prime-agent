@@ -13,6 +13,7 @@
 (import ./runtime :as runtime)
 (import ./rpc :as rpc)
 (import ./schedules :as schedules)
+(import ./bus :as bus)
 
 (defn- token [] (string/join (map |(string/format "%02x" $) (os/cryptorand 24))))
 
@@ -32,12 +33,15 @@
     (def hello (try (json/decode (or (next-line) "")) ([_] nil)))
     (if (and hello (= (hello :method) "hello") (= (get-in hello [:params :token]) secret))
       (do
-        (send {:id (hello :id) :result {:daemon "prime-agent" :protocol 1}})
+        # The welcome names the store's newest durable event: a client
+        # subscribes after it, or after the last sequence it saw before.
+        (send {:id (hello :id) :result {:daemon "prime-agent" :protocol 2 :lastSeq (bus/last-seq (rt :bus))}})
         (rpc/serve-lines rt next-line send
                          (fn [conn req]
                            (when (= (req :method) "daemon.shutdown")
                              (ev/go (fn [] (ev/sleep 0.05) ((d :stop))))
-                             {:id (req :id) :result true}))))
+                             {:id (req :id) :result true}))
+                         (get-in hello [:params :name] "client")))
       (send {:id nil :error "unauthorized"}))
     (try (ev/close stream) ([_] nil)))
   (def server (net/listen "127.0.0.1" (string (or port 0))))

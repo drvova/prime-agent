@@ -1,0 +1,68 @@
+# What a client reads to attach to a session (pa-runtime's
+# `daemon/handlers/attach.rs`, on the Janet wire): `session.snapshot` in two
+# shapes and `transcript.page`.
+#
+#   state   {:sessionId :cwd :model :open :isStreaming :queue :usage :todos
+#            :lastEventSequence :lastCrash}
+#   attach  the state, plus the newest page of the display transcript
+#           (src/display_transcript.janet) as :messages [{:entryId
+#           :message}], image payloads elided, and :hasMore
+#
+# An attach subscribes to the session's topics first, holds their events
+# until the snapshot answers, and drops the stream events whose :sequence is
+# at or below its :lastEventSequence: the snapshot holds them. An open
+# session's unsaved messages are saved before the rows are read, so a
+# running turn's steps are in the snapshot. `transcript.page` serves the
+# page before an entry id (older rows), cut where a page may start.
+
+(import ../log :as log)
+(import ../session :as session)
+(import ../display_transcript :as display)
+(import ./lanes :as lanes)
+
+(def attach-rows "Display rows an attach snapshot carries." 50)
+
+(defn- rows-of [rt id]
+  (def entry (get-in rt [:sessions id]))
+  (unless (or entry (session/record (rt :store) id)) (errorf "no saved session %s" id))
+  (when entry (session/save-new-messages (rt :store) (entry :session)))
+  (display/rows (session/transcript-rows (rt :store) id)))
+
+(defn state
+  "A session's state as a client reads it."
+  [rt id]
+  (def rec (or (session/record (rt :store) id) (errorf "no saved session %s" id)))
+  (def entry (get-in rt [:sessions id]))
+  (def s (when entry (entry :session)))
+  {:sessionId id :cwd (rec :cwd) :model (if s (s :model-id) (rec :model)) :open (truthy? entry)
+   :isStreaming (truthy? (and entry (get-in entry [:lane :running])))
+   :queue (when entry (lanes/view (entry :lane)))
+   :failed (truthy? (and entry (entry :failed)))
+   :usage (when s (table/to-struct (s :usage)))
+   :todos (when s (tuple/slice (s :todos)))
+   :lastEventSequence (if entry (get-in entry [:stream-seq :n]) 0)
+   :lastCrash (last (filter |(= ($ :session) id) (log/read-stream (rt :store) "crashes")))})
+
+(defn snapshot
+  "session.snapshot: shape \"state\" or \"attach\" (default)."
+  [rt id shape]
+  (case shape
+    "state" (state rt id)
+    "attach" (let [st (state rt id)
+                   pg (display/page (rows-of rt id) :limit attach-rows)
+                   msgs (display/elide-image-payloads (map |($ :message) (pg :rows)))]
+               (merge st {:messages (map (fn [r m] {:entryId (r :entryId) :message m}) (pg :rows) msgs)
+                          :hasMore (pg :has-more)}))
+    (errorf "session.snapshot: unknown shape %v (shapes: attach, state)" shape)))
+
+(defn transcript-page
+  "transcript.page: the display rows before entry `before`, at most `limit`."
+  [rt id before limit]
+  (def pg (display/page (rows-of rt id) :before before :limit limit))
+  {:messages (pg :rows) :hasMore (pg :has-more)})
+
+(def methods
+  "The attach methods."
+  @{"session.snapshot" (fn [rt conn p] (snapshot rt (or (p :id) (error "missing parameter id")) (get p :shape "attach")))
+    "transcript.page" (fn [rt conn p]
+                        (transcript-page rt (or (p :id) (error "missing parameter id")) (p :before) (p :limit)))})

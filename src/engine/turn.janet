@@ -160,7 +160,8 @@
   (var steps 0)
   (var autonomous-stop nil)
   # An untrusted turn may not ask the user, so it is never reminded.
-  (def reminder (unless (= (get-in s [:scope :trust]) :untrusted) (s :todo-reminder)))
+  (def reminder (unless (or (= (get-in s [:scope :trust]) :untrusted) (= (s :turn-trust) :untrusted))
+                   (s :todo-reminder)))
   (when reminder (todos/run-started reminder (s :todos)))
   (defn push-context [text kind] (array/push (s :messages) {:role :user :text text :custom kind}))
   (try
@@ -191,6 +192,9 @@
             (set final m)
             (set stop :end-turn))
           (when budget-note (push-context budget-note "goal_context"))
+          # Steers queued while the cells ran join the turn before its next step.
+          (when-let [take (and (not stop) (s :take-steers))]
+            (each text (take) (array/push (s :messages) {:role :user :text text})))
           (when-let [c (boundary/take-compaction s)]
             (def done (compact s :instructions (c :instructions)))
             (push-context (if done (string "(Compacted: " (done :replaced) " earlier messages summarized.)")

@@ -52,11 +52,22 @@
 
 (defn- stream-topic [id] (string "agent/" id "/stream"))
 
+(defn untrusted-prompt
+  "An untrusted task's prompt as the model reads it."
+  [source text]
+  (string "<untrusted-event source=\"" (or source "unknown") "\">" text "</untrusted-event>"))
+
+(defn- publish-stream
+  ```Publish `data` on a session's live stream, numbered by the session's own
+  event sequence (an attach drops what its snapshot already holds).```
+  [rt counter id data]
+  (bus/publish (rt :bus) (stream-topic id) (merge data {:sequence ((update counter :n inc) :n)})))
+
 (defn- record-crash [rt id err]
   (def rec {:session id :at (os/time) :error (string err) :kind "kernel"})
   (log/append (rt :store) "crashes" rec)
   (bus/publish (rt :bus) (string "agent/" id "/crashed") rec :durable true)
-  (bus/publish (rt :bus) (stream-topic id) {:type "session_crashed" :error (string err)}))
+  (publish-stream rt (get-in rt [:sessions id :stream-seq] @{:n 0}) id {:type "session_crashed" :error (string err)}))
 
 (defn- rebuild
   ```A crashed session's self-heal: close what is left of it and open it again
@@ -69,12 +80,12 @@
   (if (> n crash-give-up)
     (do (put entry :failed true)
       (bus/publish (rt :bus) (string "agent/" id "/failed") {:crashes n} :durable true)
-      (bus/publish (rt :bus) (stream-topic id) {:type "session_failed"}))
+      (publish-stream rt (entry :stream-seq) id {:type "session_failed"}))
     (do
       (ev/sleep (min 30 (* (rt :crash-backoff) (math/pow 2 (dec n)))))
       (put entry :session (session/open (rt :store) id (entry :opts)))
       (bus/publish (rt :bus) (string "agent/" id "/recovered") {:crashes n} :durable true)
-      (bus/publish (rt :bus) (stream-topic id) {:type "session_recovered"}))))
+      (publish-stream rt (entry :stream-seq) id {:type "session_recovered"}))))
 
 (defn open-session
   ```Open (or create) session `id` in the runtime. Options: :cwd :model
@@ -94,6 +105,7 @@
   (defer (do (put-in rt [:opening id] nil) (each ch waiters (ev/give ch true)))
     (def store (rt :store))
     (def revived (not (nil? (session/record store id))))
+    (def stream-seq @{:n 0})
     (def sopts (merge opts {:dir (rt :dir)
                             :on-fact |(facts/emit (rt :telemetry) $0 $1)
                             # The runtime's host calls: the daemon's scheduled jobs, then events.
@@ -103,16 +115,19 @@
                                                    (events/handle (rt :events) id (get-in rt [:sessions id :session :scope]) call payload)
                                                    r))
                             :on-event (let [build (wire/make-builder)]
-                                        |(when-let [w (build $)] (bus/publish (rt :bus) (stream-topic id) w)))}))
+                                        |(when-let [w (build $)] (publish-stream rt stream-seq id w)))}))
     (def s (session/open store id sopts))
-    (def entry @{:id id :session s :crashes 0
+    (def entry @{:id id :session s :crashes 0 :stream-seq stream-seq
                  # A rebuild reopens the saved session, never creates it.
                  :opts (put (merge sopts) :create nil)})
     (def runner
       (fn [task]
         (when (entry :failed) (errorf "session %s failed after repeated crashes" id))
         (def s (entry :session))
-        (def [ok r] (protect (session/turn store s (task :text))))
+        (def untrusted (= (keyword (task :trust)) :untrusted))
+        (put s :take-steers |(lanes/take-steers (entry :lane)))
+        (def [ok r] (protect (session/turn store s (if untrusted (untrusted-prompt (task :source) (task :text)) (task :text))
+                                           :trust (when untrusted :untrusted))))
         (unless ok
           # A dead kernel is a crash: the turn fails with the reason and is not
           # run again; the session is rebuilt for the next one.
@@ -122,10 +137,11 @@
           (error r))
         (put entry :crashes 0)
         (tm/emit (rt :telemetry) turn-finished {:steps (r :steps) :stop (string (r :stop))})
-        (bus/publish (rt :bus) (stream-topic id) {:type "turn_end" :text (r :text) :stop (string (r :stop))})
+        (publish-stream rt stream-seq id {:type "turn_end" :text (r :text) :stop (string (r :stop))})
         {:text (r :text) :stop (string (r :stop)) :steps (r :steps)}))
     (def lane (lanes/make-lane store id runner
-                               |(bus/publish (rt :bus) (string "agent/" id "/tasks") $ :durable true)))
+                               |(bus/publish (rt :bus) (string "agent/" id "/tasks") $ :durable true)
+                               |(publish-stream rt stream-seq id {:type "queue_update" :queue $})))
     (lanes/start lane)
     (put entry :lane lane)
     (put (rt :sessions) id entry)
@@ -137,9 +153,21 @@
   (or (get-in rt [:sessions id]) (errorf "no open session %s" id)))
 
 (defn prompt
-  "Queue a prompt (kind \"prompt\", \"follow-up\" or \"steer\"); returns the task."
-  [rt id text &opt kind]
-  (lanes/submit ((entry-of rt id) :lane) (or kind "prompt") text))
+  ```Queue a prompt (kind "prompt", "follow-up" or "steer"); returns the
+  task. Options: :trust (:untrusted runs its turn behind the trust gate,
+  its text wrapped as an <untrusted-event>) and :source.```
+  [rt id text &opt kind &named trust source]
+  (lanes/submit ((entry-of rt id) :lane) (or kind "prompt") text :trust trust :source source))
+
+(defn submit-input
+  ```An input on agent/<id>/input: stored as a durable event, then queued as a
+  task in the session. Returns {:seq :task :admission}.```
+  [rt id text &named kind source trust]
+  (def e (entry-of rt id))
+  (def ev (bus/publish (rt :bus) (string "agent/" id "/input") {:text text :kind (or kind "prompt")}
+                       :durable true :trust (or trust :owner) :source source))
+  (def t (lanes/submit (e :lane) (or kind "prompt") text :trust (or trust :owner) :source source))
+  {:seq (ev :seq) :task (t :id) :admission (lanes/admission (e :lane) t)})
 
 (defn abort
   "Abort the running turn (its cells too) and park the session's lane."
@@ -151,15 +179,23 @@
   t)
 
 (set deliver-event
-     (fn [rt id text mode]
+     (fn [rt id text mode &opt trust source]
        (if (or (get-in rt [:sessions id]) (session/record (rt :store) id))
          (do
            # A saved session that is not open is woken for its event.
            (open-session rt id {})
-           (prompt rt id text (if (= mode "steer") "steer" "follow-up")))
+           (prompt rt id text (if (= mode "steer") "steer" "follow-up") :trust trust :source source))
          :gone)))
 
 (defn resume "Unpark a session's lane." [rt id] (lanes/resume ((entry-of rt id) :lane)) true)
+
+(defn queue-view "A session's queue view (lanes/view)." [rt id] (lanes/view ((entry-of rt id) :lane)))
+
+(defn edit-queued
+  ```Edit row `index` of `list` in a session's queue view, when it shows
+  `expected` (lanes/edit): "applied" or "rejected".```
+  [rt id list index expected change]
+  (lanes/edit ((entry-of rt id) :lane) list index expected change))
 
 (defn messages
   "A session's conversation as wire data."
@@ -203,7 +239,8 @@
     (unless (empty? work)
       (def e (open-session rt (rec :id) (or opts {})))
       (each t work
-        (lanes/submit (e :lane) (t :kind) (t :text) :id (t :id) :attempts (t :attempts)))
+        (lanes/submit (e :lane) (t :kind) (t :text) :id (t :id) :attempts (t :attempts)
+                      :trust (keyword (get t :trust "owner")) :source (t :source)))
       (array/push ids (rec :id))))
   ids)
 

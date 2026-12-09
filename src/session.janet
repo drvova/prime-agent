@@ -283,15 +283,24 @@
   s)
 
 (defn turn
-  "Run a user turn and save the transcript (also when the turn fails)."
-  [store s text]
+  ```Run a user turn and save the transcript (also when the turn fails).
+  With :trust :untrusted the turn's calls pass the trust gate's untrusted
+  set (src/kernel/policy.janet); the session's own policy returns after it.```
+  [store s text &named trust]
   (when-let [dir (s :checkpoints)]
     # A workspace that cannot be recorded still runs its turn.
     (try (checkpoints/record dir (s :scope) (string "before: " (string/slice text 0 (min 60 (length text)))))
       ([err] (types/scope-log (s :scope) :warn "checkpoint not recorded" {:error (string err)}))))
   # The saved rows are offered to trace delivery, which never holds the turn.
   (defer (do (save-new-messages store s) (agent-traces/note store (s :id) (s :scope)))
-    (agent/run-turn s text)))
+    (if (= (keyword trust) :untrusted)
+      (do
+        (worker/kernel-set-trust (s :kernel) :untrusted)
+        (put s :turn-trust :untrusted)
+        (defer (do (put s :turn-trust nil)
+                 (when (get-in s [:kernel :open]) (worker/kernel-set-trust (s :kernel) nil)))
+          (agent/run-turn s text)))
+      (agent/run-turn s text))))
 
 (defn close "Close a session's kernel, its MCP servers, and release its lease." [s]
   (agent/close-session s)

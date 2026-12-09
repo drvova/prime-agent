@@ -150,11 +150,11 @@
   (is (string/find "api-help: pass a topic or :search, not both" ((run `(api-help "cells" :search "x")`) :error))))
 
 (deftest policy-reaches
-  (def p (policy/policy-fn {:reach :read-only}))
-  (is= true (p {:tool "fs-read" :effect :read :call "(fs-read)"}))
-  (is= "refused for a read-only worker: (bash)" (p {:tool "bash" :effect :exec :call "(bash)"}))
-  (is= "refused for a web worker: (fs-read)"
-       ((policy/policy-fn {:reach :web}) {:tool "fs-read" :effect :read :call "(fs-read)"})))
+  (def p (policy/policy-fn {:reach :read-only :cwd "/work/a"}))
+  (is= true (p {:tool "fs-read" :effect :read :args ["n.txt"] :call "(fs-read \"n.txt\")"}))
+  (is= "refused for a read-only worker: (bash)" (p {:tool "bash" :effect :exec :args [] :call "(bash)"}))
+  (is= "refused for a read-only worker: (fs-read)"
+       ((policy/policy-fn {:reach :web}) {:tool "fs-read" :effect :read :args ["n.txt"] :call "(fs-read)"})))
 
 (w/close-kernel k)
 (report)

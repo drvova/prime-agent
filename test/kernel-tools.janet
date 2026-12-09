@@ -4,7 +4,7 @@
 
 (def-tool where-am-i
   "The session's working directory."
-  {:effect :read}
+  {:effect :pure}
   []
   ((ctx :scope) :cwd))
 

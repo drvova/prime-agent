@@ -13,6 +13,8 @@
 (import ./runtime :as runtime)
 (import ./bus :as bus)
 (import ./schedules :as schedules)
+(import ./wire :as wire)
+(import ./snapshot :as snapshot)
 
 # ------------------------------------------------------------------
 # Line framing
@@ -35,17 +37,6 @@
   (def v (get params k))
   (when (nil? v) (errorf "missing parameter %s" k))
   v)
-
-(defn- forward-subscription [rt conn pattern after]
-  (def sub (bus/subscribe (rt :bus) pattern))
-  (array/push (conn :subs) sub)
-  (when after
-    (each ev (bus/replay (rt :bus) pattern after) ((conn :send) {:event (ev :topic) :seq (ev :seq) :data (ev :data)})))
-  (ev/go (fn []
-           (while (def ev (ev/take (sub :chan)))
-             ((conn :send) {:event (ev :topic) :seq (ev :seq) :data (ev :data)})))
-         nil (ev/chan 1))
-  true)
 
 (def methods
   "Method name -> (fn [rt conn params] result)."
@@ -81,9 +72,12 @@
     "session.checkpoints" (fn [rt conn p] (runtime/checkpoint-list rt (need p :id)))
     "session.restore" (fn [rt conn p] (runtime/checkpoint-restore rt (need p :id) (need p :checkpoint)))
     "crashes.list" (fn [rt conn p] (runtime/crashes rt))
-    "subscribe" (fn [rt conn p] (forward-subscription rt conn (need p :topic) (p :after)))})
+    "session.queue" (fn [rt conn p] (runtime/queue-view rt (need p :id)))
+    "session.mutate_queued_message"
+    (fn [rt conn p] {:status (runtime/edit-queued rt (need p :id) (need p :list) (need p :index) (need p :expected)
+                                                  (get p :edit {:action "delete"}))})})
 
-(merge-into methods schedules/methods)
+(merge-into methods schedules/methods wire/methods snapshot/methods)
 
 (defn dispatch
   "Answer one request on a connection; returns the response."
@@ -97,19 +91,19 @@
   (merge {:id (req :id)} body))
 
 (defn make-conn
-  "A connection's state: how to send to it and its subscriptions."
-  [send]
-  @{:send send :subs @[]})
+  ```A connection's state: how to send to it, its hello name and its
+  subscriptions (id -> subscription).```
+  [send &opt name]
+  @{:send send :subs @{} :name (or name "client")})
 
-(defn close-conn [rt conn]
-  (each s (conn :subs) (bus/unsubscribe (rt :bus) s)))
+(defn close-conn [rt conn] (wire/close rt conn))
 
 (defn serve-lines
   ```Read requests from `next-line` and answer them via `send`, each on its own
   fiber (a long call does not hold up the next). `on-request` may intercept
   one (returning a response) before dispatch. Returns at end of input.```
-  [rt next-line send &opt on-request]
-  (def conn (make-conn send))
+  [rt next-line send &opt on-request name]
+  (def conn (make-conn send name))
   (while (def line (next-line))
     (unless (empty? (string/trim line))
       (def req (try (json/decode line) ([err] {:bad (string err)})))

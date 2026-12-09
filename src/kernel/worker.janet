@@ -67,6 +67,10 @@
     (def r (try (ev/take ch) ([err] (put tickets t nil) (error err))))
     (put tickets t nil)
     (if (r :error) (error (r :error)) (r :value)))
+  # The trust gate: the session's own policy, with the running task's trust
+  # set over it per turn (:set-trust); untrusted reads stay under its cwd.
+  (def base-policy (merge {:cwd (scope :cwd)} (or (msg :policy) {})))
+  (def gate @{:fn ((S policy "policy-fn") base-policy)})
   (def ctx {:scope (table/to-struct scope) :kernel K :depth (or (msg :depth) 0)
             :host-call host-call
             :model (msg :model) :extra (or (msg :extra) {})
@@ -76,7 +80,7 @@
             :persistent-home (msg :persistent-home) :shell (msg :shell)
             # Facts for adoption telemetry: counts only, and never waited on.
             :fact (fn [name props] (ev/give out-ch {:op :fact :fact name :props props}))
-            :policy ((S policy "policy-fn") (or (msg :policy) {}))})
+            :policy (fn [call] ((gate :fn) call))})
   (each [name m] [['def-agent (S dsl "def-agent")] ['def-skill (S dsl "def-skill")]]
     (put env name @{:value m :macro true}))
   (def bind (S dsl "bind-tool"))
@@ -133,6 +137,10 @@
              nil (ev/chan 1))
       :cancel-all
       (do (each c (values (K :jobs)) (stop-cell c (or (m :reason) "aborted")))
+        (reply (m :rid) {:status :ok}))
+      :set-trust
+      (do (put gate :fn ((S policy "policy-fn")
+                          (if (m :trust) (merge base-policy {:trust (m :trust)}) base-policy)))
         (reply (m :rid) {:status :ok}))
       :host-reply
       (when-let [ch (tickets (m :ticket))] (ev/give ch m))
@@ -246,6 +254,12 @@
   "Wait for a job (at most `timeout` seconds) and return its summary."
   [k id &opt timeout]
   (request k {:op :wait :id id :timeout timeout}))
+
+(defn kernel-set-trust
+  ```Set the trust the kernel's calls are admitted by: :untrusted for an
+  untrusted task's turn, nil to return to the session's own policy.```
+  [k trust]
+  (request k {:op :set-trust :trust trust}))
 
 (defn kernel-test-crash
   "Kill the kernel thread (only a kernel opened with {:extra {:test-seams true}})."

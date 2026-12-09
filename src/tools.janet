@@ -271,6 +271,6 @@
          :trust ((ctx :scope) :trust) :depth (get ctx :depth 0)}
     "step-budget"
     (scheduler/step-budget (ctx :kernel) value
-                           |((ctx :policy) {:tool "session-info" :effect :state :args args
+                           |((ctx :policy) {:tool "session-info step-budget" :effect :state :args args
                                             :call (string/format "(session-info \"step-budget\" %q)" value)}))
     (errorf "session-info: unknown section %j (sections: step-budget)" section)))
