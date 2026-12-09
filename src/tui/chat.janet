@@ -56,7 +56,10 @@
                (do (put e :result {:status (d :status) :value (d :value) :error (d :error) :output (d :output)}) (touch e))
                (add chat @{:kind :call :id (d :id) :code "" :result {:status (d :status) :value (d :value)
                                                                     :error (d :error) :output (d :output)}}))
-    "turn_end" (do (end-stream chat) (notice chat (string "— " (d :stop)) :dim))
+    "turn_end" (do (end-stream chat)
+                 (if-let [err (d :error)]
+                   (notice chat (string "✖ the turn failed: " err) :error)
+                   (notice chat (string "— " (d :stop)) :dim)))
     "retry" (notice chat (string/format "retrying (attempt %d in %.1fs): %s" (d :attempt) (d :delay) (d :error)) :warning)
     "notify" (notice chat (string "◆ " (d :text)) :notice)
     "compaction" (when (= (d :phase) "end") (notice chat (string "(compacted " (d :replaced) " earlier messages)") :dim))

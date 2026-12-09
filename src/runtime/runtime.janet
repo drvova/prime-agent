@@ -149,6 +149,10 @@
           (when (get-in s [:kernel :crashed])
             (record-crash rt id r)
             (ev/go (fn [] (rebuild rt entry)) nil (ev/chan 1)))
+          # The stream's clients see the run end with its reason, never a
+          # turn left running (a provider refusing the first request leaves
+          # no other event).
+          (publish-stream rt stream-seq id {:type "turn_end" :stop "error" :error (string r)})
           (error r))
         (put entry :crashes 0)
         (run-completed "success" r)

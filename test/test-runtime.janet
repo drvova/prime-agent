@@ -81,6 +81,25 @@
     (throws (call "bogus" {}) "unknown method bogus")
     ((c :close))))
 
+(deftest a-failed-run-ends-on-the-stream-with-its-reason
+  (def dir (fresh-dir "dfail"))
+  (def d (daemon/start dir))
+  (defer ((d :stop))
+    (def c (daemon/connect dir))
+    (def call (c :call))
+    # A faux model out of turns refuses the first request, before any row.
+    (def {:id sid} (call "session.create" {:cwd tmp :model "faux" :script []}))
+    (call "subscribe" {:topic (string "agent/" sid "/stream")})
+    (def t (call "session.prompt" {:id sid :text "anyone?"}))
+    (is= "failed" ((call "task.wait" {:id (t :id) :timeout 10}) :status))
+    (var end nil)
+    (ev/with-deadline 10
+      (while (nil? end)
+        (def data ((ev/take (c :events)) :data))
+        (when (= "turn_end" (get data :type)) (set end data))))
+    (is= {:type "turn_end" :stop "error" :error "provider: the faux script is exhausted" :sequence (end :sequence)} end)
+    ((c :close))))
+
 (deftest one-daemon-per-agent-dir
   (def dir (fresh-dir "d2"))
   (def d (daemon/start dir))

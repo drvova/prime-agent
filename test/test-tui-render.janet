@@ -88,6 +88,9 @@
   (chat/apply-event c {:type "turn_end" :stop "answered"})
   (chat/apply-event c {:type "queue_update" :queue []})
   (is= @["Hello" "" "▸ eval" "  (+ 1 2)" "  3" "" "— answered"] (texts ((chat/view c 40 20) :lines)))
+  # A run that failed ends with its reason, in the error tone.
+  (chat/apply-event c {:type "turn_end" :stop "error" :error "provider: no key"})
+  (is= [["✖ the turn failed: provider: no key" :error]] (tuple/slice (last ((chat/view c 40 20) :lines))))
   (def r (chat/make))
   (chat/load-messages r [{:message {:role "user" :content "hi"}}
                          {:message {:role "assistant" :content [{:type "text" :text "ok"}
