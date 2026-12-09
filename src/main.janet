@@ -2,39 +2,29 @@
 # working directory and environment once, as the launch environment, and
 # hands them to the modes as data; nothing below it reads process state.
 
-(import ./std/cli :as cli)
 (import ./std/json :as json)
 (import ./runtime/runtime :as runtime)
 (import ./runtime/rpc :as rpc)
 (import ./runtime/daemon :as daemon)
 (import ./runtime/keeper :as keeper)
+(import ./runtime/bus :as bus)
 (import ./std/natives :as natives)
 (import ./tui :as tui)
 (import ./catalog :as catalog)
+(import ./session :as session)
 (import ./transcript :as transcript)
+(import ./autonomous :as autonomous)
 (import ./cli/commands :as commands)
 (import ./cli/registry :as registry)
+(import ./cli/args :as args)
+(import ./cli/launch :as launch)
 (import ./telemetry :as tm)
 (import ./settings :as settings)
 (import ./auth :as auth)
 (import ./ai/models :as models)
 (import ./tui/notices :as notices)
 
-(def spec
-  {:name "prime-agent"
-   :options {:mode {:kind :string :short "m" :default "text"
-                    :choices ["text" "tui" "print" "daemon" "rpc" "acp"]}
-             :print {:kind :flag :short "p"}
-             :model {:kind :string}
-             :cwd {:kind :string}
-             :agent-dir {:kind :string}
-             :session {:kind :string}
-             :resume {:kind :string :short "r"}
-             :continue {:kind :flag :short "c"}
-             :script {:kind :string}
-             :version {:kind :flag :short "v"}
-             :help {:kind :flag :short "h"}}
-   :positional [{:name :prompt :many true}]})
+(defn- new-session-id [] (string "session_" (string/join (map |(string/format "%02x" $) (os/cryptorand 8)))))
 
 (defn- previous-session
   "The id of the newest of `rows` ({:id :cwd :modified}) in `cwd`, or nil."
@@ -71,46 +61,90 @@
           (set c (attempt)))
         (or c (errorf "the daemon for %s did not start" dir)))))
 
+
+(defn- print-run
+  ```A print (or json) run: the session chosen, forked or created, each
+  prompt a turn in order, then the last answer on stdout (json: every
+  stream event as a JSON line as it comes, after the session's header).
+  --no-session keeps the run's store in a scratch directory, removed after.
+  Returns the exit code.```
+  [p &named dir env cwd json-mode prompts model]
+  (def scratch (when (p :no-session)
+                 (string (get env "TMPDIR" "/tmp") "/prime-agent-no-session-"
+                         (string/join (map |(string/format "%02x" $) (os/cryptorand 6))))))
+  (when scratch (os/mkdir scratch))
+  (def rt (runtime/make-runtime dir :launch-env env :execution-mode (if json-mode "json" "print")
+                                :store-path (when scratch (string scratch "/agent.wal"))))
+  (defer (do (runtime/shutdown rt)
+           (when scratch (each f (os/dir scratch) (os/rm (string scratch "/" f))) (os/rmdir scratch)))
+    (def rows (map |{:id ($ :id) :path ($ :locator) :cwd ($ :cwd)} (session/list-sessions (rt :store))))
+    (def chosen (when-let [sel (or (p :session) (p :resume) (p :fork))]
+                  (if (p :session) sel (launch/find-session rows sel cwd))))
+    (def id (cond
+              (p :fork) ((runtime/fork rt chosen) :id)
+              chosen chosen
+              (or (when (p :continue) (previous-session ((catalog/page (rt :store)) :rows) cwd))
+                  (new-session-id))))
+    (def entry (runtime/open-session rt id {:create true :cwd cwd :model model :env env :script (load-script p)
+                                            :launch (launch/launch-options p cwd env)
+                                            :key-overrides (launch/key-overrides p model)}))
+    (def ch (when json-mode
+              (print (json/encode (first (session/transcript-rows (rt :store) id))))
+              ((bus/subscribe (rt :bus) (string "agent/" id "/stream")) :chan)))
+    (def printer (when ch (ev/go (fn [] (forever (print (json/encode ((ev/take ch) :data))))) nil (ev/chan 1))))
+    (var code 0)
+    (var last-text nil)
+    (each text prompts
+      (when (zero? code)
+        (def done (runtime/wait-task rt ((runtime/prompt rt id text) :id) 3600))
+        (if (= (done :status) "done")
+          (set last-text (get-in done [:result :text]))
+          (do (eprint "prime-agent: " (or (done :error) (done :status))) (set code 1)))))
+    (when printer
+      (ev/cancel printer "done")
+      (while (pos? (ev/count ch)) (print (json/encode ((ev/take ch) :data)))))
+    (when (and (zero? code) last-text (not json-mode)) (print last-text))
+    # The autonomous contract holds in both output modes.
+    (when-let [run (get-in entry [:session :autonomous])
+               failure (autonomous/exit-stderr run (autonomous/now-ms))]
+      (eprint failure)
+      (set code 1))
+    code))
+
 (defn run
   "Run the command with `args` (without the program name). Returns an exit code."
   [args &named env cwd]
   (def env (or env (os/environ)))
   (def cwd (or cwd (os/cwd)))
-  (def routed (commands/handle args :env env :cwd cwd
-                               :interactive (truthy? (os/isatty stdin))))
+  (def stdin-tty (truthy? (os/isatty stdin)))
+  (def routed (commands/handle args :env env :cwd cwd :interactive stdin-tty))
   (when (= :done (first routed)) (break (routed 1)))
-  (def opts (try (cli/parse spec (routed 1))
-              ([err] (eprint "Error: " err "\nRun \"prime-agent --help\" for usage.") (break 2))))
-  (when (opts :help) (print (registry/top-level-help)) (break 0))
-  (when (opts :version) (print registry/version) (break 0))
-  (def dir (commands/agent-dir (opts :agent-dir) env))
-  (def chosen (or (opts :session) (opts :resume)))
-  (def mode (cond (opts :print) "print"
-                  (and (index-of (opts :mode) ["text" "tui"]) (not (empty? (opts :prompt))) (not chosen)) "print"
-                  (= (opts :mode) "text") "tui"
-                  (opts :mode)))
-  (def session-cwd (or (opts :cwd) cwd))
+  (def p (args/parse (routed 1)))
+  (unless (empty? (p :diagnostics))
+    (each d (p :diagnostics) (eprint "Error: " d))
+    (break 1))
+  (when (p :version) (print registry/version) (break 0))
+  (when (p :help) (print (registry/top-level-help)) (break 0))
+  (def dir (commands/agent-dir (p :agent-dir) env))
+  (def mode (launch/app-mode p stdin-tty))
+  (when-let [refused (launch/check p mode dir env)]
+    (eprint "Error: " refused)
+    (break 1))
+  (def session-cwd (if-let [c (p :cwd)] (if (string/has-prefix? "/" c) c (string cwd "/" c)) cwd))
+  (when (and (p :cwd) (not= :directory (os/stat session-cwd :mode)))
+    (eprint "Error: Cannot use cwd " session-cwd ": ENOENT: no such file or directory, chdir '" cwd "' -> '" session-cwd "'")
+    (break 1))
+  # --offline holds for everything this run starts.
+  (def env (if (p :offline) (merge env {"PI_OFFLINE" "1"}) env))
+  (def [model-ok model] (protect (launch/model-ref p)))
+  (unless model-ok (eprint "Error: " model) (break 1))
   (case mode
-    "print"
-    (let [rt (runtime/make-runtime dir :launch-env env :execution-mode "print")
-          id (or chosen
-                 (when (opts :continue) (previous-session ((catalog/page (rt :store)) :rows) session-cwd))
-                 (string "session_" (string/join (map |(string/format "%02x" $) (os/cryptorand 8)))))]
-      (defer (runtime/shutdown rt)
-        (runtime/open-session rt id {:create true :cwd session-cwd :model (opts :model) :env env
-                                     :script (load-script opts)})
-        (def t (runtime/prompt rt id (string/join (opts :prompt) " ")))
-        (def done (runtime/wait-task rt (t :id) 3600))
-        (if (= (done :status) "done")
-          (do (print (get-in done [:result :text])) 0)
-          (do (eprint "prime-agent: " (or (done :error) (done :status))) 1))))
     "daemon"
     (if (get env keeper/keeper-env)
       (keeper/run dir [;(launch-command) "--mode" "daemon" "--agent-dir" dir] env)
-      (let [d (daemon/start dir :launch-env env)
-            stopped (ev/chan 1)]
-        (os/sigaction :term (fn [] ((d :stop)) (ev/give stopped true)) true)
-        (os/sigaction :int (fn [] ((d :stop)) (ev/give stopped true)) true)
+      (let [d (daemon/start dir :launch-env env)]
+        (os/sigaction :term (fn [] ((d :stop))) true)
+        (os/sigaction :int (fn [] ((d :stop))) true)
         (while (not (d :stopped)) (ev/sleep 0.2))
         0))
     "rpc"
@@ -123,12 +157,19 @@
       (rpc/run-acp rt (os/open "/dev/stdin" :r) (os/open "/dev/stdout" :w) :launch-env env)
       (runtime/shutdown rt)
       0)
-    "tui"
-    (let [tty-env (try (native (string (natives/native-dir) "/tty.so")) ([_] nil))]
-      # The TUI reads :session once connected, so --continue resolves the
-      # previous session after the first paint, on the connecting fiber.
+    "interactive"
+    (let [tty-env (try (native (string (natives/native-dir) "/tty.so")) ([_] nil))
+          [files-ok files] (protect (launch/file-text (p :file-args) session-cwd))]
+      (unless files-ok (eprint files) (break 1))
+      # The TUI reads :session once connected, so --continue and --resume
+      # resolve the session after the first paint, on the connecting fiber.
       (def conf (settings/open dir :cwd session-cwd))
-      (def info @{:cwd session-cwd :model (opts :model) :session chosen :env env :script (load-script opts) :agent-dir dir
+      (def info @{:cwd session-cwd :model model :session (p :session) :env env :script (load-script p) :agent-dir dir
+                  :launch (launch/launch-options p session-cwd env)
+                  :key-overrides (launch/key-overrides p model)
+                  :initial-prompts (launch/prompts (p :messages) files nil)
+                  # A bare --resume (and `agents`) opens the sessions picker.
+                  :open-screen (when (p :resume-bare) "sessions")
                   :telemetry (tm/build-client dir env "interactive")
                   :terminal (tabseq [k :in [:showImages :fullscreenMouse :notifyOnTurnEnd :showTerminalProgress]]
                               k (settings/get-setting conf (string "terminal." k)))
@@ -145,8 +186,18 @@
                                   (notices/onboarding-row model-id (string (m :provider)) vars)))})
       (tui/run (fn []
                  (def c (ensure-daemon dir env))
-                 (when (and (opts :continue) (not chosen))
-                   (put info :session (previous-session (((c :call) "sessions.summaries" {}) :sessions) session-cwd)))
+                 (when-let [_ (or (p :continue) (p :resume) (p :fork))
+                            _ (nil? (p :session))
+                            rows (((c :call) "sessions.summaries" {}) :sessions)]
+                   (def picked (cond
+                                 (p :continue) (previous-session rows session-cwd)
+                                 (launch/find-session rows (or (p :resume) (p :fork)) session-cwd)))
+                   (put info :session (if (p :fork) (((c :call) "session.fork" {:id picked}) :id) picked)))
                  c)
                info
-               :tty-lib (when tty-env (fn [name] (get-in tty-env [(symbol name) :value])))))))
+               :tty-lib (when tty-env (fn [name] (get-in tty-env [(symbol name) :value])))))
+    # print and json
+    (let [[files-ok files] (protect (launch/file-text (p :file-args) session-cwd))]
+      (unless files-ok (eprint files) (break 1))
+      (print-run p :dir dir :env env :cwd session-cwd :json-mode (= mode "json") :model model
+                 :prompts (launch/prompts (p :messages) files (launch/read-piped-stdin env))))))

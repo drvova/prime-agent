@@ -56,7 +56,8 @@
   @{"session.create"
     (fn [rt conn p]
       (def id (or (p :id) (string "session_" (string/join (map |(string/format "%02x" $) (os/cryptorand 8))))))
-      (runtime/open-session rt id {:create true :cwd (need p :cwd) :model (p :model)
+      (runtime/open-session rt id {:create true :cwd (need p :cwd) :model (p :model) :launch (p :launch)
+                                   :key-overrides (p :keyOverrides)
                                    :env (get p :env {}) :script (when (p :script) (array ;(p :script)))})
       {:id id})
     "session.open"

@@ -37,7 +37,7 @@
   (def running (truthy? (and lane (lane :running))))
   (def archived (= "archived" (get-in info [:state :status])))
   {:id id :sessionId id :activeSessionId (when entry id) :sessionName (info :name)
-   :cwd (info :cwd) :open (truthy? entry)
+   :cwd (info :cwd) :path (rec :locator) :open (truthy? entry)
    :lifecycle (cond archived "archived" entry "resident" "saved")
    :activity (if running "working" "idle")
    :statusLabel (when (and entry (entry :failed)) "failed")

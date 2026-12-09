@@ -72,13 +72,17 @@
 (import ./tui/notices :as notices)
 (import ./tui/images :as images)
 (import ./tui/attention :as attention)
+(import ./tui/screens :as screens)
 
 (defn run
   ```Run the TUI. `connect` returns a daemon client (called on a background
   fiber after first paint); `info` is {:cwd :model :session :env :script
-  :agent-dir :telemetry}, :telemetry the launch's telemetry client (never
-  waited on while the TUI starts or runs; given a bounded last delivery at
-  exit).```
+  :agent-dir :telemetry :launch :key-overrides :initial-prompts
+  :open-screen}, :telemetry the launch's telemetry client (never waited on
+  while the TUI starts or runs; given a bounded last delivery at exit),
+  :launch and :key-overrides what a created session is given (the CLI's
+  flags), :initial-prompts the prompts sent once attached and :open-screen
+  a screen opened then (a bare --resume's sessions picker).```
   [connect info &named tty-lib]
   (def started (os/clock :monotonic))
   (def telemetry (info :telemetry))
@@ -91,6 +95,7 @@
   (def overrides (if (info :agent-dir) (kb/load-user (info :agent-dir)) {:overrides {} :dropped []}))
   (def km (kb/keymap (overrides :overrides)))
   (def a (app/make info km))
+  (array/concat (a :pending) (get info :initial-prompts []))
   (unless (empty? (overrides :dropped))
     (chat/notice (a :chat) (string "keybindings.json: ignored " (string/join (overrides :dropped) ", ")) :warning))
   (when-let [t (kb/takeover-notice km)]
@@ -148,7 +153,8 @@
                              (let [sid (if (info :session)
                                          ((call "session.open" {:id (info :session) :env (info :env)}) :id)
                                          ((call "session.create" {:cwd (info :cwd) :model (info :model) :env (info :env)
-                                                                  :script (info :script)}) :id))]
+                                                                  :script (info :script) :launch (info :launch)
+                                                                  :keyOverrides (info :key-overrides)}) :id))]
                                (call "subscribe" {:topic (string "agent/" sid "/stream")})
                                [sid (call "session.snapshot" {:id sid :shape "attach"})]))]
                (if (not ok2)
@@ -252,8 +258,10 @@
                    row (notices/daemon-death-row rec (math/floor (* 1000 (os/clock :realtime))))]
           (show row)
           (track "tui crash notice" {:kind "daemon_death"}))
+        (def first-attach (nil? client))
         (set client c)
-        (app/attach a sid snap))
+        (app/attach a sid snap)
+        (when-let [_ first-attach name (info :open-screen)] (screens/open a name)))
       [:notice row] (show row)
       [:connect-failed err] (do (set failure err) (set quit "daemon_closed"))
       [:task-failed err] (do (set failure err) (set quit "daemon_closed"))

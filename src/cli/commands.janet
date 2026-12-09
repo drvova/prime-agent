@@ -18,11 +18,16 @@
 (import ../prompt_command :as prompt-command)
 (import ../runtime/rpc :as rpc)
 
-(def value-flags "Global flags that take the next argument as their value."
-  ["--mode" "--model" "--cwd" "--agent-dir" "--script" "--session" "-m"])
+(def value-flags "Global flags that take the next argument as their value (pa-cli `global_flags.rs`, and the port's own)."
+  ["--mode" "--daemon-socket" "--provider" "--model" "--api-key" "--cwd" "--system-prompt"
+   "--append-system-prompt" "--fork" "--session-dir" "--models" "--thinking" "--skill" "--prompt-template"
+   "--theme" "--autonomous-gate" "--autonomous-gate-retries" "--autonomous-gate-timeout-ms"
+   "--autonomous-max-continuations" "--autonomous-max-turns" "--autonomous-max-tokens"
+   "--autonomous-timeout-ms" "--agent-dir" "--script" "--session"])
 
 (def boolean-flags "Global flags that take no value."
-  ["--help" "-h" "--version" "-v" "--continue" "-c" "--print" "-p"])
+  ["--help" "-h" "--version" "-v" "--continue" "-c" "--print" "-p" "--no-session" "--no-skills"
+   "--no-prompt-templates" "--no-themes" "--no-context-files" "--autonomous" "--verbose" "--offline"])
 
 (defn agent-dir
   "The agent dir: the --agent-dir flag's, else $PRIME_AGENT_DIR, else ~/.prime-agent."
@@ -186,6 +191,10 @@
     (case command
       # `help` naming no command is a message, as in the Rust release.
       "help" (break [:continue args])
+      # The agents view: the TUI opened on its sessions picker.
+      "agents" (if (some |(not (string/has-prefix? "-" $)) rest)
+                 (report/fail "Usage: prime-agent agents")
+                 (break [:continue ["--resume" "" ;rest ;(if dir-flag ["--agent-dir" dir-flag] [])]]))
       "list" (agents/run "list" rest dir)
       "sessions" (agents/run "sessions" rest dir)
       "stop" (if (operands-ok? rest 1 1 "stop") (agents/run "kill" rest dir) 1)

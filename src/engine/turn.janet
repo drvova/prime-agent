@@ -19,10 +19,10 @@
 (import ../refinement :as refinement)
 
 (defn session-target
-  "How the session reaches its model: with its agent dir's stored credentials when it has them."
+  "How the session reaches its model: with its agent dir's stored credentials when it has them, a key its launch gave (:key-overrides, provider -> key) first."
   [s]
   (if-let [path (s :auth-file)]
-    (auth/target (s :scope) path (s :model-id))
+    (auth/target (s :scope) path (s :model-id) :overrides (s :key-overrides))
     (models/target (s :scope) (s :model-id))))
 
 (def inline-prompt-bytes "Prompts up to this size are also sent inline." 8000)
