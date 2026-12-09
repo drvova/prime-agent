@@ -13,6 +13,7 @@
 (import ./runtime :as runtime)
 (import ./bus :as bus)
 (import ./schedules :as schedules)
+(import ./agent_commands :as agent-commands)
 
 # ------------------------------------------------------------------
 # Line framing
@@ -84,6 +85,7 @@
     "subscribe" (fn [rt conn p] (forward-subscription rt conn (need p :topic) (p :after)))})
 
 (merge-into methods schedules/methods)
+(merge-into methods agent-commands/methods)
 
 (defn dispatch
   "Answer one request on a connection; returns the response."
