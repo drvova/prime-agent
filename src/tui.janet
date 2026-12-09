@@ -77,6 +77,7 @@
 (import ./tui/reconnect :as reconnect)
 (import ./telemetry/platform :as platform)
 (import ./lease :as lease)
+(import ./tui/autocomplete :as autocomplete)
 (import ./kernel/processes :as processes)
 
 (defn run
@@ -294,6 +295,13 @@
         (write enter-modes)
         (set shown nil)
         (update-in a [:counters :tui_suspend_count] |(inc (or $ 0))))
+      # The folder's `@` file index, walked on a thread of its own.
+      [:index-files cwd]
+      (ev/go (fn []
+               (def ch (ev/thread-chan 1))
+               (ev/thread (fn [] (ev/give ch (autocomplete/file-index cwd))))
+               (ev/give inbox [:file-index (ev/take ch)]))
+             nil tasks)
       [:terminal bytes] (buffer/push extra bytes)
       [:quit reason] (set quit reason)
       [:track name props] (track name props)))
@@ -335,7 +343,8 @@
       [:reconnect-expired] (do (set failure reconnect/expiry-note) (set quit reconnect/expiry-reason))
       [:eof] (set quit "daemon_closed")
       [:resize] (set shown nil)
-      [:tick] nil)
+      [:tick] nil
+      [:file-index entries] (app/file-index a entries))
     (each e (app/take-effects a) (perform e)))
   (defer (do (write leave-modes) (when raw? ((tty-lib "restore") 0)))
     (while (not quit)

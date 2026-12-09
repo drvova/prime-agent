@@ -10,6 +10,8 @@
 #                              stream, take its snapshot, `attach` it
 #   [:external-editor]         hand the terminal to $VISUAL/$EDITOR
 #   [:suspend]                 hand the terminal back to the shell, stopped (Ctrl+Z)
+#   [:index-files cwd]         build the folder's `@` file index off the paint path;
+#                              it comes back to `file-index`
 #   [:quit reason]             leave (`tui exit`'s exit_reason)
 #   [:track name props]        a telemetry event, handed to the worker
 #
@@ -80,11 +82,28 @@
   [app]
   (def ed (app :editor))
   (def [word start] (editor/token-at-cursor ed))
-  (def items (when (and (= 1 (length (ed :lines))) (zero? start)) (autocomplete/slash word)))
+  # An `@` word is a fuzzy file search over the folder's index, built once
+  # off the paint path (the run loop's :index-files).
+  (def mention (string/has-prefix? "@" word))
+  (when (and mention (nil? (app :file-index)) (not (app :indexing)))
+    (put app :indexing true)
+    (effect app :index-files (get-in app [:info :cwd])))
+  (def items (cond
+               mention (when-let [idx (app :file-index)] (autocomplete/mentions word idx))
+               (and (= 1 (length (ed :lines))) (zero? start)) (autocomplete/slash word)))
   (cond
-    items (put app :complete {:kind :slash :start 0 :items items
-                              :selected (min (get-in app [:complete :selected] 0) (dec (length items)))})
-    (= :slash (get-in app [:complete :kind])) (put app :complete nil)))
+    (and items (not (empty? items)))
+    (put app :complete {:kind (if mention :mention :slash) :start start :items items
+                        :selected (min (get-in app [:complete :selected] 0) (dec (length items)))})
+    (index-of (get-in app [:complete :kind]) [:slash :mention]) (put app :complete nil)))
+
+(defn file-index
+  "The folder's file index arrived (`entries`, autocomplete/file-index): an `@` word being typed lists its matches."
+  [app entries]
+  (put app :file-index entries)
+  (put app :indexing nil)
+  (complete-live app)
+  app)
 
 (defn- path-complete [app]
   (def ed (app :editor))
@@ -351,10 +370,11 @@
     (let [{:start start :items items :selected sel} complete
           item (items sel)]
       (editor/replace-token (app :editor) start (item :value))
-      (count-use app :tui_slash_accept_count)
+      (count-use app (if (= (complete :kind) :mention) :tui_mention_pill_count :tui_slash_accept_count))
       (put app :complete nil)
       # A directory completes to itself and lists what is inside it next.
-      (when (and (= (complete :kind) :path) (string/has-suffix? "/" (item :value))) (path-complete app)))
+      (when (string/has-suffix? "/" (item :value))
+        (case (complete :kind) :path (path-complete app) :mention (complete-live app))))
     (do
       # The keybinding actions bound to `k`, in the chat (no screen open);
       # the first that applies here takes the key.

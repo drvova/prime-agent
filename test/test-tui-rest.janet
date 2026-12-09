@@ -5,6 +5,8 @@
 (import ../src/tui/reconnect :as reconnect)
 (import ../src/tui/layout :as layout)
 (import ../src/tui/screens :as screens)
+(import ../src/tui/autocomplete :as autocomplete)
+(import ../src/tui/editor :as editor)
 
 (def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-tui-rest-" (os/time) (math/floor (* 1e6 (os/clock)))))
 (os/mkdir tmp)
@@ -75,6 +77,38 @@
   (app/stream-event a {:event "agent/s1/crashed" :sub "faults/crashed" :seq 9 :data {:kind "kernel" :error "again"}})
   (is= ["Session crashed (kernel): boom — the session is being rebuilt from its transcript." :error] (last (notices a)))
   (is= 9 (a :last-seq)))
+
+# ------------------------------------------------------------------
+# `@` file mentions
+
+(deftest fuzzy-scores-rank-consecutive-and-word-start-matches-first
+  (is= [nil true true true]
+       [(autocomplete/fuzzy-score "xyz" "main.janet")
+        (< (autocomplete/fuzzy-score "main" "src/main.janet") (autocomplete/fuzzy-score "main" "src/m_a_i_n.janet"))
+        (< (autocomplete/fuzzy-score "app" "app") (autocomplete/fuzzy-score "app" "apps"))
+        # Letters and digits swapped still match, a little lower.
+        (= (+ 5 (autocomplete/fuzzy-score "2fa" "2fa.md")) (autocomplete/fuzzy-score "fa2" "2fa.md"))]))
+
+(deftest an-at-word-searches-the-folders-index-built-off-the-paint-path
+  (def root (string tmp "/mention"))
+  (each d ["" "/src" "/src/tui" "/.git" "/node_modules"] (os/mkdir (string root d)))
+  (each f ["/src/main.janet" "/src/tui/app.janet" "/.git/HEAD" "/node_modules/x.js" "/.env" "/README.md"]
+    (spit (string root f) ""))
+  (is= @[".env" "README.md" "src/" "src/main.janet" "src/tui/" "src/tui/app.janet"] (autocomplete/file-index root))
+  (def a (attached {:cwd root}))
+  (press a "s" "e" "e" " " "@")
+  (is= @[[:index-files root]] (app/take-effects a))
+  (press a "m" "a")
+  (app/file-index a (autocomplete/file-index root))
+  (is= @["src/main.janet"] (map |($ :label) (get-in a [:complete :items])))
+  (press a "tab")
+  (is= "see @src/main.janet " (editor/text (a :editor)))
+  # A directory completes to itself and lists what is inside it.
+  (press a "@" "t" "u")
+  (is= "src/tui/" ((first (get-in a [:complete :items])) :label))
+  (press a "tab")
+  (is= @["src/tui/app.janet"] (map |($ :label) (get-in a [:complete :items])))
+  (is= 2 (get-in a [:counters :tui_mention_pill_count])))
 
 # ------------------------------------------------------------------
 # The question panel

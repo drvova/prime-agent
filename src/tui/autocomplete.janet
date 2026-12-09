@@ -1,7 +1,8 @@
 # Autocomplete (pa-tui `autocomplete.rs`, `editor/autocomplete.rs`): slash
-# commands while the first word of the prompt is one, and paths for the
-# word at the cursor on Tab. A suggestion list is {:kind :slash|:path :start
-# col :items [{:label :detail :value}] :selected i}; accepting one replaces
+# commands while the first word of the prompt is one, `@` file mentions
+# (fuzzy, below) while the word at the cursor starts with `@`, and paths for
+# the word at the cursor on Tab. A suggestion list is {:kind
+# :slash|:mention|:path :start col :items [{:label :detail :value}] :selected i}; accepting one replaces
 # the word from :start to the cursor with the item's :value.
 
 (import ./commands :as commands)
@@ -55,3 +56,94 @@
         (while (and (< i (length p)) (< i (length x)) (= (p i) (x i))) (++ i))
         (set p (string/slice p 0 i)))
       p)))
+
+# ------------------------------------------------------------------
+# `@` file mentions (pa-tui `fuzzy.rs`, `autocomplete/fuzzy_file_search.rs`,
+# `autocomplete/file_index.rs`): the word at the cursor starting with `@`
+# is a fuzzy query over the files and directories under the session's
+# folder. The folder is indexed once, off the paint path (the run loop
+# builds it on a thread of its own with `file-index`), then every
+# keystroke ranks the index.
+
+(def index-cap "The most entries the file index holds; a larger tree is cut there." 50000)
+(def mention-limit "The most `@` suggestions listed." 20)
+(def- pruned "Directories a walk never enters." {".git" true "node_modules" true})
+
+(defn file-index
+  ```The files and directories under `cwd`, relative, directories ending in
+  "/", sorted; hidden ones included, `.git` and `node_modules` pruned,
+  symbolic links not followed, at most `index-cap`.```
+  [cwd]
+  (def out @[])
+  (def queue @[""])
+  (while (and (not (empty? queue)) (< (length out) index-cap))
+    (def rel (array/pop queue))
+    (def dir (if (empty? rel) cwd (string cwd "/" rel)))
+    (each e (sort (try (os/dir dir) ([_] @[])))
+      (when (>= (length out) index-cap) (break))
+      (def path (string rel e))
+      (if (= :directory (os/lstat (string dir "/" e) :mode))
+        (unless (pruned e)
+          (array/push out (string path "/"))
+          (array/insert queue 0 (string path "/")))
+        (array/push out path))))
+  (sort out))
+
+(defn- match-query
+  "Score an ordered-subsequence match of `q` in `t` (lower-case strings; lower is better), or nil."
+  [q t]
+  (cond
+    (empty? q) 0
+    (> (length q) (length t)) nil
+    (do
+      (var qi 0)
+      (var score 0)
+      (var last-i nil)
+      (var run 0)
+      (for i 0 (length t)
+        (when (and (< qi (length q)) (= (t i) (q qi)))
+          (if (and last-i (= last-i (dec i)))
+            (do (++ run) (-= score (* run 5)))
+            (do (set run 0) (when last-i (+= score (* 2 (- i last-i 1))))))
+          (when (or (zero? i) (index-of (t (dec i)) (string/bytes " \t-_./:"))) (-= score 10))
+          (+= score (* i 0.1))
+          (set last-i i)
+          (++ qi)))
+      (when (= qi (length q))
+        (if (= q t) (- score 100) score)))))
+
+(defn fuzzy-score
+  ```How well `query` matches `text` (lower is better), or nil when it does
+  not: every character of the query in order, case-insensitive; consecutive
+  and word-start matches rank better, gaps worse. A query of letters and
+  digits also matches with the two groups swapped, ranked a little lower.```
+  [query text]
+  (def q (string/ascii-lower query))
+  (def t (string/ascii-lower text))
+  (or (match-query q t)
+      (let [letters (string/from-bytes ;(filter |(<= 97 $ 122) q))
+            digits (string/from-bytes ;(filter |(<= 48 $ 57) q))]
+        (when (and (not (empty? letters)) (not (empty? digits)) (= (length q) (+ (length letters) (length digits))))
+          (when-let [s (match-query (if (<= 97 (q 0) 122) (string digits letters) (string letters digits)) t)]
+            (+ s 5))))))
+
+(defn mentions
+  ```The `@` suggestions for `word` ("@src/ma") from index `entries`: a
+  query with a `/` searches inside the directory before its last `/` (the
+  rest fuzzy against what is under it), one without, the whole index;
+  ranked by score, then by length, then by name; at most `mention-limit`.
+  Accepting a file inserts `@path ` and a directory `@dir/`, which lists
+  what is inside it next.```
+  [word entries]
+  (when (string/has-prefix? "@" word)
+    (def query (string/slice word 1))
+    (def cut (if-let [i (last (string/find-all "/" query))] (inc i) 0))
+    (def dir (string/slice query 0 cut))
+    (def rest (string/slice query cut))
+    (def scored (seq [e :in entries
+                      :when (and (string/has-prefix? dir e) (not= dir e))
+                      :let [s (fuzzy-score rest (string/slice e cut))]
+                      :when s]
+                  [s (length e) e]))
+    (map (fn [[_ _ e]] {:label e :value (string "@" e (if (string/has-suffix? "/" e) "" " "))})
+         (take mention-limit (sort scored)))))

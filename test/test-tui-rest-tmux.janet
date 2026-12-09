@@ -45,6 +45,16 @@
         (def s2 ((t :wait-for) "✓ exit 0"))
         (is (string/find "reattached-ok" s2) (string "the command did not run: " s2))))
 
+    (deftest an-at-word-lists-the-folders-files-and-tab-takes-one
+      (def t (launch "mention" [{:text "ok"}]))
+      (defer ((t :stop))
+        ((t :wait-for) "faux:off")
+        (type-in t "read @tui_tmu")
+        (def s ((t :wait-for) "› test/tui_tmux.janet"))
+        (is (string/find "› test/tui_tmux.janet" s) s)
+        (type-in t "Tab")
+        (is (string/find "> read @test/tui_tmux.janet" ((t :wait-for) "> read @test/tui_tmux.janet")))))
+
     (deftest ctrl-z-suspends-to-the-shell-and-fg-brings-the-window-back
       (def t (launch "suspend" [{:text "ok"}] :job-control true))
       (defer ((t :stop))
