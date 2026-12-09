@@ -680,6 +680,16 @@ registers its screen, command and keys as it loads (the app imports them):
   (the daemon methods), `test/test-tui-views-tmux.janet` (a tmux server per
   test: todo tray and question, `/btw` and `!`, bash and context views,
   agents view with a cancelled child).
+- Review (`port/w10-views-review`): a session stopped while its `!`
+  command runs no longer appends the killed command's row (its lifetime
+  has ended); a command that fails to run (not an abort) is no longer
+  reported as cancelled: it ends with exitCode null, the error as its
+  output, and a log line, and its card says "failed to run"; Ctrl+C
+  (`app.clear`) stops a running `!` command (`session.abort_bash`, which
+  nothing in the TUI called); a free-text question's hint says Esc
+  declines; a fork detaches the session left behind (its questions no
+  longer wait on this client) and closes its question panel. Tested: a `!`
+  command during a turn is steered into it.
 
 Remains (W10): a forked session of a faux launch has no script (the
 daemon's `session.fork` passes none); the pickers (model, effort, sessions, heartbeats, config,
