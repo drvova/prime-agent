@@ -32,8 +32,9 @@ collapses the Rust host / Chez kernel split into one language. Phases:
 - Telemetry is fire-and-forget: `track` never waits; a hanging sink cannot
   delay a caller (`a-hanging-sink-never-delays-a-caller-and-the-worker-bounds-it`)
   nor any launch path: daemon boot, session create, the TUI's first paint
-  and ready prompt (test/test-telemetry-launch.janet). Properties are
-  primitives only.
+  and ready prompt, a print or json run's answer, the rpc and acp modes'
+  first replies, a daemon command's answer
+  (test/test-telemetry-launch.janet). Properties are primitives only.
 - Crash-safe durable state, transcripts as the recovery source, session
   leases, self-heal with backoff (phase 4/5).
 - No Python is shipped or started; no third-party Janet packages.
