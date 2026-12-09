@@ -224,6 +224,12 @@ jq --stream . f.json; echo "option rc=$?"```)
   (is= [0 (string "umask" says "rc=1\nulimit" says "rc=1\n")]
        (run "umask 077; echo rc=$?; ulimit -n; echo rc=$?")))
 
+(deftest a-directory-is-not-copied-or-moved-into-itself
+  (is= [0 (string "cp: cannot copy a directory, 'a', into itself, 'a/sub'\ncp=1\n"
+                  "mv: cannot move 'a' to a subdirectory of itself, 'a/sub/a'\nmv=1\n"
+                  "a\na/f\n")]
+       (run "mkdir a; touch a/f; cp -r a a/sub; echo cp=$?; mkdir a/sub; mv a a/sub; echo mv=$?; rmdir a/sub; find a | sort")))
+
 (deftest an-expansion-past-the-limits-fails-its-line-and-the-script-goes-on
   (is= [0 (string "bash: brace expansion: 2000000 words is more than this shell expands (at most 1000000 words and 33554432 bytes)\n"
                   "rc=1\n"

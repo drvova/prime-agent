@@ -288,6 +288,18 @@
   (def sa (os/stat a)) (def sb (os/stat b))
   (and sa sb (= (sa :dev) (sb :dev)) (= (sa :inode) (sb :inode))))
 
+(defn- into-itself?
+  ```Whether directory `from` would be copied or moved into itself: the
+  target `to` is it or lies under it (else the copy would recurse into
+  what it just made until the path grew too long).```
+  [from to]
+  (when (= :directory (os/lstat from :mode))
+    (def src (os/realpath from))
+    (def dst (if-let [dir (try (os/realpath (parent-of to)) ([_] nil))]
+               (string dir "/" (last (string/split "/" (string/trimr to "/"))))
+               to))
+    (or (= dst src) (string/has-prefix? (string src "/") dst))))
+
 (defn cp
   "`cp [-r] [-R] [-f] SOURCE... DESTINATION`"
   [u]
@@ -304,6 +316,7 @@
                    (nil? (os/lstat from)) (string "cp: cannot stat " (quoted s) ": No such file or directory")
                    (and (= :directory (os/stat from :mode)) (not recursive)) (string "cp: -r not specified; omitting directory " (quoted s))
                    (same-file? from full) (string "cp: " (quoted s) " and " (quoted shown) " are the same file")
+                   (into-itself? from full) (string "cp: cannot copy a directory, " (quoted s) ", into itself, " (quoted shown))
                    (do (copy-tree from full) nil)))
         (when msg (inv/err u msg "\n") (set status 1)))
       status)))
@@ -322,6 +335,7 @@
         (def msg (cond
                    (nil? (os/lstat from)) (string "mv: cannot stat " (quoted s) ": No such file or directory")
                    (same-file? from full) (string "mv: " (quoted s) " and " (quoted shown) " are the same file")
+                   (into-itself? from full) (string "mv: cannot move " (quoted s) " to a subdirectory of itself, " (quoted shown))
                    (try (do (os/rename from full) nil)
                      ([_] (try (do (copy-tree from full) (remove-tree from) nil)
                             ([e] (string "mv: cannot move " (quoted s) " to " (quoted shown) ": " e)))))))
