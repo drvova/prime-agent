@@ -609,6 +609,9 @@ Status (branch `port/w6-mcp`):
   - `src/sources.janet` timers run on `src/schedule.janet` (options exactly
     one of :every/:cron/:at, tz UTC only) with the store's catch-up rule and
     a clock seam (`test-timer-source`, ported from pa-sources timer/tests.rs).
+    A kept timer source records its last fire (`:last-fired-ms`) and a
+    restart catches up from it, so an `at` timer that fired stays done
+    (review fix, `a-fired-at-timer-stays-done-after-a-restart`).
   - Scheduled jobs compare session files as resolved paths
     (`store/resolve-path`) when they are rebound or cancelled.
   - The subagent keep-alive valve: the Rust release defines its text and
@@ -626,8 +629,7 @@ Status (branch `port/w6-mcp`):
   - The reuse ledger's skill tracking for file skills (`note_read` on
     `fs-read` of a SKILL.md, `note_write`, `/skill:` expansion): the kernel's
     file tools need a host notice for it (W4).
-  - The stopped-on-purpose no-wake rule, subagent heartbeats,
-    `event-define` passing a timer's last fire for catch-up (W9), the CLI
+  - The stopped-on-purpose no-wake rule, subagent heartbeats, the CLI
     `schedule` commands (W11).
   - Not ported by design: the Rust per-session artifact partitions and the
     cross-process lock-directory tests (the daemon is the agent store's one
