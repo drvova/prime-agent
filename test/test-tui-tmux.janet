@@ -144,6 +144,21 @@
         (is (string/find "row 1\n" s3) s3)
         (type-in t "C-S-Down")
         (def s4 ((t :wait-gone) "to follow"))
-        (is (string/find "— answered" s4) s4)))))
+        (is (string/find "— answered" s4) s4)))
+
+    (deftest a-resize-repaints-the-frame-at-the-new-size
+      (def t (launch "resize" [{:text "sized"}] :cols 100 :rows 30))
+      (defer ((t :stop))
+        ((t :wait-for) "> ")
+        (type-in t "go" "Enter")
+        ((t :wait-for) "— answered")
+        # The resize pipe's write end outlives any collection: the shrunk
+        # terminal is painted again, its tray (cut off by the shrink) back on
+        # the last row.
+        ((t :tmux) "resize-window" "-t" "pa" "-x" "60" "-y" "16")
+        (def s ((t :wait-for) "faux:off"))
+        (def rows (string/split "\n" (string/trimr s)))
+        (is (= 16 (length rows)) s)
+        (is (string/find "faux:off" (last rows)) s)))))
 
 (report)

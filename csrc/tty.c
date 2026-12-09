@@ -53,8 +53,12 @@ static Janet cfun_size(int32_t argc, Janet *argv) {
     return janet_wrap_tuple(janet_tuple_n(pair, 2));
 }
 
-/* The write end of the pipe the resize handler signals; -1 until set. */
+/* The write end of the pipe the resize handler signals; -1 until set. The
+ * stream is a GC root while it is registered: collected, it would close the
+ * fd under the handler, which would then write into whatever reused it. */
 static volatile sig_atomic_t winch_fd = -1;
+static Janet winch_stream;
+static int have_winch_stream = 0;
 
 static void on_winch(int sig) {
     (void)sig;
@@ -72,6 +76,10 @@ static Janet cfun_on_resize(int32_t argc, Janet *argv) {
     int fd = (int)stream->handle;
     int flags = fcntl(fd, F_GETFL, 0);
     if (flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) != 0) janet_panic("tty: could not make the resize pipe non-blocking");
+    if (have_winch_stream) janet_gcunroot(winch_stream);
+    winch_stream = argv[0];
+    janet_gcroot(winch_stream);
+    have_winch_stream = 1;
     winch_fd = fd;
     struct sigaction sa;
     memset(&sa, 0, sizeof(sa));
