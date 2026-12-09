@@ -142,17 +142,32 @@
 (defn- cancelled [job now]
   (amend job :status "cancelled" :nextRunAt nil :updatedAt (schedule/iso now)))
 
+(defn resolve-path
+  ```A path made absolute and lexically clean, as the Rust store compares
+  session files: "." parts dropped, ".." taking off the part before it,
+  rooted at "/". Links are not followed.```
+  [path]
+  (def parts @[])
+  (each part (string/split "/" (or path ""))
+    (case part
+      "" nil
+      "." nil
+      ".." (array/pop parts)
+      (array/push parts part)))
+  (string "/" (string/join parts "/")))
+
 (defn rebind-session-jobs
   ```Bind jobs stored for a session file to a live session (`binding`
   {:activeSessionId :sessionId :sessionFile :cwd}) on restore, or move a
   live session's jobs to a new file; returns the jobs rebound.```
   [st binding]
+  (def target (resolve-path (binding :sessionFile)))
   (update-jobs st (fn [job]
-                    (when (or (= (job :activeSessionId) (binding :activeSessionId))
-                              (= (job :sessionFile) (binding :sessionFile)))
+                    (def same-file (= (resolve-path (job :sessionFile)) target))
+                    (when (or (= (job :activeSessionId) (binding :activeSessionId)) same-file)
                       (unless (and (= (job :activeSessionId) (binding :activeSessionId))
                                    (= (job :sessionId) (binding :sessionId))
-                                   (= (job :sessionFile) (binding :sessionFile))
+                                   same-file
                                    (= (job :cwd) (binding :cwd)))
                         (amend job ;(kvs binding)))))))
 
@@ -162,8 +177,9 @@
   [st filter now]
   (update-jobs st (fn [job]
                     (when (and (jobs/live? job)
-                               (some |(and (filter $) (= (filter $) (job $)))
-                                     [:activeSessionId :sessionId :sessionFile]))
+                               (or (some |(and (filter $) (= (filter $) (job $))) [:activeSessionId :sessionId])
+                                   (and (filter :sessionFile)
+                                        (= (resolve-path (filter :sessionFile)) (resolve-path (job :sessionFile))))))
                       (cancelled job now)))))
 
 (defn cancel
