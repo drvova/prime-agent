@@ -18,6 +18,7 @@
 (import ./kernel/worker :as worker)
 (import ./continual :as continual)
 (import ./reuse :as reuse)
+(import ./agent_traces :as agent-traces)
 (import ./compaction :as compaction)
 (import ./settings :as settings)
 (import ./kernel/orphan_journal :as orphans)
@@ -266,7 +267,8 @@
     # A workspace that cannot be recorded still runs its turn.
     (try (checkpoints/record dir (s :scope) (string "before: " (string/slice text 0 (min 60 (length text)))))
       ([err] (types/scope-log (s :scope) :warn "checkpoint not recorded" {:error (string err)}))))
-  (defer (save-new-messages store s)
+  # The saved rows are offered to trace delivery, which never holds the turn.
+  (defer (do (save-new-messages store s) (agent-traces/note store (s :id) (s :scope)))
     (agent/run-turn s text)))
 
 (defn close "Close a session's kernel, its MCP servers, and release its lease." [s]

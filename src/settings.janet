@@ -19,6 +19,7 @@
    :models [:maybe [:array :any]]
    :checkpoints [:maybe :boolean]
    :costLimits [:maybe {:perSession [:opt :number] :perDay [:opt :number]}]
+   :agentTraces [:maybe {:enabled [:opt :boolean]}]
    :mcpServers [:maybe [:map [:or {:command :string :args [:opt [:array :string]] :env [:opt [:map :string]]}
                                   {:url :string :headers [:opt [:map :string]]}]]]})
 
