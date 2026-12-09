@@ -58,6 +58,9 @@
       (def w (args i))
       (cond
         (= w ";") (set end i)
+        (and (= w "+") (> (- i start) 1) (not= (args (dec i)) "{}") (string/find "{}" (args (dec i))))
+        (error @{:find/usage (string "In '" a " ... {} +' the '{}' must appear by itself, but you specified '"
+                                     (args (dec i)) "'")})
         (and (= w "+") (> (- i start) 1) (= (args (dec i)) "{}") (not (string/has-prefix? "-ok" a)))
         (do (set end (dec i)) (set batch true)))
       (++ i))
@@ -77,14 +80,19 @@
            (string "./" (if cut (string/slice shown (inc cut)) shown))])
         [nil (e :shown)]))
     (if batch
-      (fn [e]
-        (def [cwd p] (place e))
-        (def b (or (find |(= ($ 1) cwd) batches)
-                   (last (array/push batches @[words cwd @[] 0]))))
-        (when (> (+ (b 3) (length p) 1) batch-bytes) (run-batch b))
-        (array/push (b 2) p)
-        (put b 3 (+ (b 3) (length p) 1))
-        true)
+      # This action's batches by directory (:here: the shell's). As GNU
+      # find does, -execdir runs a directory's batch once an entry of
+      # another directory comes.
+      (let [mine @{}]
+        (fn [e]
+          (def [cwd p] (place e))
+          (when in-dir (eachp [_ b] mine (unless (= (b 1) cwd) (run-batch b))))
+          (def b (or (get mine (or cwd :here))
+                     (let [b @[words cwd @[] 0]] (put mine (or cwd :here) b) (array/push batches b) b)))
+          (when (> (+ (b 3) (length p) 1) batch-bytes) (run-batch b))
+          (array/push (b 2) p)
+          (put b 3 (+ (b 3) (length p) 1))
+          true))
       (fn [e]
         (def [cwd p] (place e))
         (cond

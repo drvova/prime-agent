@@ -326,3 +326,34 @@ true
 ["a","b","c"]
 false
 true
+### find keeps each -exec's batch apart and runs an -execdir batch as its directory is left
+mkdir -p t/a t/b; touch t/a/x t/b/y; find t -name x -exec echo A {} + -exec echo B {} +; find t -execdir echo {} + | sort; find t -execdir echo [{}] +; echo "rc=$?"
+--- 0
+A t/a/x
+B t/a/x
+./a
+./b
+./t
+./x
+./y
+find: In '-execdir ... {} +' the '{}' must appear by itself, but you specified '[{}]'
+rc=1
+### trap runs err once for a compound command and debug for each round of a for
+trap 'echo "err $?"' ERR; { false; }; if true; then false; fi; case a in a) false;; esac; for i in 1; do false; done; while true; do false; break; done; (false); echo ---; trap - ERR; trap 'echo "dbg $BASH_COMMAND"' DEBUG; for i in a b; do :; done; for i in $NONE; do :; done; ((  1+1 )); (( 2 +
+3 )); trap - DEBUG
+--- 0
+err 1
+err 1
+err 1
+err 1
+err 1
+err 1
+---
+dbg for i in a b
+dbg :
+dbg for i in a b
+dbg :
+dbg ((  1+1 ))
+dbg (( 2 +
+3 ))
+dbg trap - DEBUG

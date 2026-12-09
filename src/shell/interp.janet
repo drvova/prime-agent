@@ -229,6 +229,16 @@
 (var- run-command nil)
 (var- run-argv nil)
 
+(defn- trap-source
+  ```Run trap `name`'s `action`. The shell's own error there (a syntax
+  error in the handler) is reported as bash names it ("bash: error trap:
+  ...") and the shell goes on.```
+  [sh name action io]
+  (try (run-source sh action io nil)
+    ([e fib] (if-let [m (shell-message e)]
+               (try (io/write (io 2) "bash: " (if (= name "ERR") "error" (string/ascii-lower name)) " trap: " (string/slice m 6) "\n") ([_] nil))
+               (propagate e fib)))))
+
 (defn- run-trap
   ```Run the handler of trap `name` with `$?` at `status`, unless it is
   unset, ignored ("") or a handler is already running; `$?` is `status`
@@ -239,8 +249,15 @@
     (put sh :in-trap true)
     (put sh :status status)
     (defer (put sh :in-trap false)
-      (run-source sh action io nil))
+      (trap-source sh name action io))
     (put sh :status status)))
+
+(defn- debug-trap
+  "Run the DEBUG trap, with BASH_COMMAND `text`, before the command it names."
+  [sh text io]
+  (when (and (get-in sh [:traps "DEBUG"]) (not (sh :in-trap)))
+    (b/set-var sh "BASH_COMMAND" text)
+    (run-trap sh "DEBUG" io (sh :status))))
 
 (defn- call-function [sh body argv io]
   (when (> (sh :depth) max-call-depth)
@@ -383,7 +400,7 @@
   (if-let [action (get-in sh [:traps "EXIT"])]
     (do (put (sh :traps) "EXIT" nil)
       (put sh :status status)
-      (outcome sh |(do (run-source sh action io nil) status)))
+      (outcome sh |(do (trap-source sh "EXIT" action io) status)))
     status))
 
 (defn- run-compound [sh cmd io]
@@ -408,6 +425,7 @@
            (var status 0)
            (each v items
              (when going
+               (debug-trap sh (cmd :text) io)
                (b/set-var sh (cmd :name) v)
                (when (= :break (loop-body sh (cmd :body) io)) (set going false))
                (set status (sh :status))))
@@ -443,12 +461,12 @@
     # cancellation lost the race with a program's end.
     (when (shared :stopped) (error "shell stopped"))
     (put sh :cur-err (io 2))
-    # The DEBUG trap runs before a simple command, a `for` and a `((...))`,
-    # with BASH_COMMAND the command's text.
-    (when (and (get-in sh [:traps "DEBUG"]) (not (sh :in-trap)))
-      (when-let [text (case (cmd :type) :simple (cmd :text) :for (cmd :text) :arith (string "(( " (cmd :src) " ))"))]
-        (b/set-var sh "BASH_COMMAND" text)
-        (run-trap sh "DEBUG" io (sh :status))))
+    # The DEBUG trap runs before a simple command and a `((...))` (and
+    # before each round of a `for`, in run-compound).
+    (case (cmd :type)
+      :simple (debug-trap sh (cmd :text) io)
+      :arith (debug-trap sh (string "((" (cmd :src) "))") io)
+      nil)
     (try
       (case (cmd :type)
         :simple (run-simple sh cmd io)
@@ -514,9 +532,15 @@
       (set status (if final (run-pipeline sh pl io) (in-cond sh |(run-pipeline sh pl io))))
       (put sh :status status)
       (set ran-last (and final (not (pl :bang))))))
-  # A failure that `set -e` would end the shell on runs the ERR trap first.
+  # A failure that `set -e` would end the shell on runs the ERR trap first,
+  # unless the failure is a compound command's whose own last command ran
+  # it already (bash runs it for simple commands, subshells, `((...))` and
+  # `[[...]]`, not for a group, `if`, a loop or `case`).
+  (def last-cmds (get-in chain [(dec (length chain)) 1 :cmds]))
   (when (and ran-last (not= status 0) (= 0 (sh :in-cond)))
-    (run-trap sh "ERR" io status)
+    (unless (and (= 1 (length last-cmds))
+                 (index-of ((last-cmds 0) :type) [:group :if :while :until :for :arith-for :case]))
+      (run-trap sh "ERR" io status))
     (when (get-in sh [:opts :errexit]) (b/control :exit status)))
   status)
 

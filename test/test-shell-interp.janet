@@ -224,6 +224,17 @@ jq -a . f.json; echo "option rc=$?"```)
   (is= [0 (string "umask" says "rc=1\nulimit" says "rc=1\n")]
        (run "umask 077; echo rc=$?; ulimit -n; echo rc=$?")))
 
+(deftest a-trap-handler-that-does-not-parse-is-reported-and-the-script-goes-on
+  # bash names the trap ("bash: error trap: ...") and runs on; the handler's
+  # error never ends the script itself.
+  (def unterminated "syntax error: unterminated ' (line 1)\n")
+  (is= [3 (string "bash: error trap: " unterminated "after 1\n"
+                  "bash: debug trap: " unterminated "next\n"
+                  # DEBUG runs before the `trap - DEBUG` that removes it.
+                  "bash: debug trap: " unterminated
+                  "bash: exit trap: " unterminated)]
+       (run "trap \"echo it's\" ERR; false; echo after $?; trap - ERR\ntrap \"echo it's\" DEBUG; echo next; trap - DEBUG\ntrap \"echo it's\" EXIT; exit 3")))
+
 (deftest a-directory-is-not-copied-or-moved-into-itself
   (is= [0 (string "cp: cannot copy a directory, 'a', into itself, 'a/sub'\ncp=1\n"
                   "mv: cannot move 'a' to a subdirectory of itself, 'a/sub/a'\nmv=1\n"
