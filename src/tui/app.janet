@@ -31,7 +31,7 @@
   @{:info info :keymap (or km (kb/keymap)) :chat c :editor (editor/make)
     :status @{:name nil :model (info :model)} :screens @[] :complete nil
     :connected false :running false :sid nil :queue nil :todos nil :question nil
-    :effects @[] :counters @{} :exit-armed false})
+    :effects @[] :counters @{} :exit-armed false :pending @[]})
 
 (defn- effect [app & e] (array/push (app :effects) (tuple ;e)))
 
@@ -43,6 +43,71 @@
   (def es (array/slice (app :effects)))
   (array/clear (app :effects))
   es)
+
+# ------------------------------------------------------------------
+# Keys
+
+(defn- complete-live
+  "Keep the slash-command list in step with the editor: shown while the
+  first word of a one-line prompt is a slash word with the cursor in it."
+  [app]
+  (def ed (app :editor))
+  (def [word start] (editor/token-at-cursor ed))
+  (def items (when (and (= 1 (length (ed :lines))) (zero? start)) (autocomplete/slash word)))
+  (cond
+    items (put app :complete {:kind :slash :start 0 :items items
+                              :selected (min (get-in app [:complete :selected] 0) (dec (length items)))})
+    (= :slash (get-in app [:complete :kind])) (put app :complete nil)))
+
+(defn- accept-completion [app]
+  (def {:start start :items items :selected sel} (app :complete))
+  (def item (items sel))
+  (editor/replace-token (app :editor) start (item :value))
+  (count-use app :tui_slash_accept_count)
+  (put app :complete nil)
+  # A directory completes to itself and lists what is inside it next time.
+  item)
+
+(defn- path-complete [app]
+  (def ed (app :editor))
+  (def [word start] (editor/token-at-cursor ed))
+  (def info (app :info))
+  (def items (autocomplete/paths word (info :cwd) (get-in info [:env "HOME"])))
+  (case (length items)
+    0 nil
+    1 (do (editor/replace-token ed start ((items 0) :value)) (put app :complete nil))
+    (let [prefix (autocomplete/common-prefix (map |($ :value) items))]
+      (when (> (length prefix) (length word)) (editor/replace-token ed start prefix))
+      (put app :complete {:kind :path :start start :items items :selected 0}))))
+
+(defn- run-text
+  "Run a submitted line: a slash command, else a prompt to the session."
+  [app text]
+  (def c (commands/parse (string/trim text)))
+  (when (and c (not (c :error))) (effect app :track "agent command used" {:command_name (c :name)}))
+  (cond
+    (nil? c) (do (chat/add (app :chat) @{:kind :user :text text})
+               (chat/scroll (app :chat) (- (get-in app [:chat :scroll])))
+               (put app :running true)
+               (effect app :prompt text))
+    (c :error) (chat/notice (app :chat) (c :error) :error)
+    (= (c :local) :quit) (effect app :quit "session_request")
+    (c :screen) (screens/open app (c :screen) (c :arg))
+    (c :method) (effect app :call (c :method) (c :params) {:command (c :name)})))
+
+(defn submit
+  ```Send what the editor holds. Before the daemon answers, a submitted line
+  waits and runs, in order, once the session is attached.```
+  [app]
+  (def ed (app :editor))
+  (def text (editor/submit-text ed))
+  (unless (empty? (string/trim text))
+    (editor/history-add ed (editor/text ed))
+    (editor/clear ed)
+    (put app :complete nil)
+    (if (app :connected)
+      (run-text app text)
+      (array/push (app :pending) text))))
 
 # ------------------------------------------------------------------
 # The daemon side
@@ -62,6 +127,8 @@
   (put app :todos (snap :todos))
   (when-let [rows (snap :messages)] (chat/load-messages (app :chat) rows))
   (effect app :call "session.usage" {} :usage)
+  (each text (app :pending) (run-text app text))
+  (array/clear (app :pending))
   app)
 
 (defn event
@@ -102,67 +169,6 @@
         nil)
       (chat/notice c (commands/render-answer name r) :text)))
   app)
-
-# ------------------------------------------------------------------
-# Keys
-
-(defn- complete-live
-  "Keep the slash-command list in step with the editor: shown while the
-  first word of a one-line prompt is a slash word with the cursor in it."
-  [app]
-  (def ed (app :editor))
-  (def [word start] (editor/token-at-cursor ed))
-  (def items (when (and (= 1 (length (ed :lines))) (zero? start)) (autocomplete/slash word)))
-  (cond
-    items (put app :complete {:kind :slash :start 0 :items items
-                              :selected (min (get-in app [:complete :selected] 0) (dec (length items)))})
-    (= :slash (get-in app [:complete :kind])) (put app :complete nil)))
-
-(defn- accept-completion [app]
-  (def {:start start :items items :selected sel} (app :complete))
-  (def item (items sel))
-  (editor/replace-token (app :editor) start (item :value))
-  (count-use app :tui_slash_accept_count)
-  (put app :complete nil)
-  # A directory completes to itself and lists what is inside it next time.
-  item)
-
-(defn- path-complete [app]
-  (def ed (app :editor))
-  (def [word start] (editor/token-at-cursor ed))
-  (def info (app :info))
-  (def items (autocomplete/paths word (info :cwd) (get-in info [:env "HOME"])))
-  (case (length items)
-    0 nil
-    1 (do (editor/replace-token ed start ((items 0) :value)) (put app :complete nil))
-    (let [prefix (autocomplete/common-prefix (map |($ :value) items))]
-      (when (> (length prefix) (length word)) (editor/replace-token ed start prefix))
-      (put app :complete {:kind :path :start start :items items :selected 0}))))
-
-(defn submit
-  "Send what the editor holds: a slash command runs, anything else is a prompt."
-  [app]
-  (def ed (app :editor))
-  (def text (editor/submit-text ed))
-  (unless (empty? (string/trim text))
-    (editor/history-add ed (editor/text ed))
-    (editor/clear ed)
-    (put app :complete nil)
-    (def c (commands/parse (string/trim text)))
-    (when (and c (not (c :error))) (effect app :track "agent command used" {:command_name (c :name)}))
-    (cond
-      (nil? c) (if (app :connected)
-                 (do (chat/add (app :chat) @{:kind :user :text text})
-                   (chat/scroll (app :chat) (- (get-in app [:chat :scroll])))
-                   (put app :running true)
-                   (effect app :prompt text))
-                 (chat/notice (app :chat) "still connecting to the daemon; the prompt was not sent" :warning))
-      (c :error) (chat/notice (app :chat) (c :error) :error)
-      (= (c :local) :quit) (effect app :quit "session_request")
-      (c :screen) (screens/open app (c :screen) (c :arg))
-      (c :method) (if (app :connected)
-                    (effect app :call (c :method) (c :params) {:command (c :name)})
-                    (chat/notice (app :chat) "still connecting to the daemon" :warning)))))
 
 (defn- scroll-by [app n]
   (chat/scroll (app :chat) n)

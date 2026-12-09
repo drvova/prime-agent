@@ -31,6 +31,13 @@
     (set s (screen)))
   s)
 
+(defn wait-for-gone
+  "Wait (at most 20 s) until the screen no longer shows `text`."
+  [text]
+  (def deadline (+ (os/clock :monotonic) 20))
+  (while (and (string/find text (screen)) (< (os/clock :monotonic) deadline))
+    (ev/sleep 0.05)))
+
 (defn alive? [] (= 0 (os/execute ["tmux" "-S" socket "has-session" "-t" session] :p {:out null :err null})))
 
 (if (not= 0 (os/execute ["sh" "-c" "command -v tmux"] :p {:out null}))
@@ -53,8 +60,10 @@
       # The daemon the TUI started is a kept one: its keeper owns the dir.
       (is (os/stat (string dir "/daemon-keeper.owner")) "the TUI's daemon has no keeper")
       (is (string/find "▸ eval" s1) s1)
-      # Raw mode: the typed line appears once, as the prompt draws it.
-      (is (= 1 (length (string/find-all "> hello" s1))) s1)
+      # Raw mode: the typed line appears once, as the chat's prompt row
+      # (the editor is empty again after the submit).
+      (is (= 1 (length (string/find-all "hello" s1))) s1)
+      (is (string/find "› hello" s1) s1)
       (tmux "send-keys" "-t" session "/usage" "Enter")
       (def s2 (wait-for "0 in, 0 out on faux"))
       (is (string/find "0 in, 0 out on faux" s2) s2)
@@ -62,7 +71,10 @@
       (is (string/find "unknown command /nope" (wait-for "unknown command")))
       # A space after the slash still names the command it runs.
       (tmux "send-keys" "-t" session "/ help" "Enter")
+      # /help opens the commands and keys screen; Escape closes it.
       (wait-for "/checkpoints")
+      (tmux "send-keys" "-t" session "Escape")
+      (wait-for-gone "Commands and keys")
       (tmux "send-keys" "-t" session "/quit" "Enter")
       (def deadline (+ (os/clock :monotonic) 10))
       (while (and (alive?) (< (os/clock :monotonic) deadline)) (ev/sleep 0.05))

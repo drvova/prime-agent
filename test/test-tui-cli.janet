@@ -1,39 +1,9 @@
 (use ./harness)
-(import ../src/tui :as tui)
 (import ../src/std/json :as json)
 
 (def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-cli-" (os/time) (math/floor (* 1e6 (os/clock)))))
 (os/mkdir tmp)
 (def bin (string (os/cwd) "/bin/prime-agent"))
-
-(defn type-keys [ed keys]
-  (var e ed) (var last nil)
-  (each k keys (def [e2 a] (tui/edit e k)) (set e e2) (set last a))
-  [e last])
-
-(deftest keys-decode-escapes-controls-and-utf8
-  (is= [:up "a" "é" :enter :delete :ctrl-c :backspace]
-       (tuple/slice (tui/decode-keys "\e[Aaé\r\e[3~\x03\x7f"))))
-
-(deftest editor-edits-submits-and-recalls-history
-  (def [e1 a1] (type-keys (tui/editor) ["h" "i" :left "x" :end "!"]))
-  (is= "hxi!" (tui/editor-text e1))
-  (is= nil a1)
-  (def [e2 a2] (tui/edit e1 :enter))
-  (is= [:submit "hxi!"] a2)
-  (is= "" (tui/editor-text e2))
-  (def [e3 _] (type-keys e2 [:up]))
-  (is= "hxi!" (tui/editor-text e3))
-  (is= 4 (e3 :cursor))
-  (def [e4 _] (type-keys (tui/editor) ["a" " " "b" "c" :ctrl-w]))
-  (is= "a " (tui/editor-text e4))
-  (is= :quit (last (tui/edit (tui/editor) :ctrl-d))))
-
-(deftest stream-events-render
-  (is= "hi" (tui/render-event {:type "text" :delta "hi"}))
-  (is (string/find "(+ 1 2)" (tui/render-event {:type "call" :code "(+ 1 2)"})))
-  (is (string/find "3" (tui/render-event {:type "result" :status "ok" :value "3"})))
-  (is= "" (tui/render-event {:type "unknown"})))
 
 (defn run-cli [args env &opt stdin]
   (def p (os/spawn [(or (dyn *executable*) "janet") bin ;args] :pe (merge (os/environ) env {:out :pipe :err :pipe}

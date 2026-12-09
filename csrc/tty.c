@@ -4,11 +4,15 @@
  *   (tty/raw fd)      -> nil     ; saves the current mode first
  *   (tty/restore fd)  -> nil     ; restores the saved mode
  *   (tty/size fd)     -> [cols rows] or nil
+ *   (tty/on-resize w) -> nil     ; SIGWINCH writes one byte to stream w
  */
 #include <janet.h>
 #include <termios.h>
 #include <unistd.h>
 #include <sys/ioctl.h>
+#include <signal.h>
+#include <fcntl.h>
+#include <string.h>
 
 static struct termios saved;
 static int have_saved = 0;
@@ -49,11 +53,41 @@ static Janet cfun_size(int32_t argc, Janet *argv) {
     return janet_wrap_tuple(janet_tuple_n(pair, 2));
 }
 
+/* The write end of the pipe the resize handler signals; -1 until set. */
+static volatile sig_atomic_t winch_fd = -1;
+
+static void on_winch(int sig) {
+    (void)sig;
+    if (winch_fd >= 0) {
+        char b = 1;
+        /* A full pipe already holds a pending resize: the byte can go. */
+        ssize_t r = write(winch_fd, &b, 1);
+        (void)r;
+    }
+}
+
+static Janet cfun_on_resize(int32_t argc, Janet *argv) {
+    janet_fixarity(argc, 1);
+    JanetStream *stream = janet_getabstract(argv, 0, &janet_stream_type);
+    int fd = (int)stream->handle;
+    int flags = fcntl(fd, F_GETFL, 0);
+    if (flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) != 0) janet_panic("tty: could not make the resize pipe non-blocking");
+    winch_fd = fd;
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = on_winch;
+    sa.sa_flags = SA_RESTART;
+    sigemptyset(&sa.sa_mask);
+    if (sigaction(SIGWINCH, &sa, NULL) != 0) janet_panic("tty: could not watch for resizes");
+    return janet_wrap_nil();
+}
+
 static const JanetReg cfuns[] = {
     {"isatty", cfun_isatty, "(tty/isatty fd)\n\nWhether fd is a terminal."},
     {"raw", cfun_raw, "(tty/raw fd)\n\nPut the terminal in raw mode, saving its mode."},
     {"restore", cfun_restore, "(tty/restore fd)\n\nRestore the saved terminal mode."},
     {"size", cfun_size, "(tty/size fd)\n\nThe terminal's [cols rows], or nil."},
+    {"on-resize", cfun_on_resize, "(tty/on-resize stream)\n\nWrite one byte to stream (a pipe's write end) on every SIGWINCH."},
     {NULL, NULL, NULL}
 };
 

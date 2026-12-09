@@ -1,295 +1,203 @@
-# The terminal UI: a daemon client that renders a session's stream.
+# The terminal UI (pa-tui): a daemon client that renders a session from its
+# stream's wire events. It never links the session engine; it speaks the
+# daemon's wire (src/runtime/wire.janet, rpc.janet), attaches with
+# `session.snapshot` (src/runtime/snapshot.janet) and follows
+# `agent/<id>/stream`.
 #
-# The pieces that decide what to show are pure (key decoding, the line
-# editor, event rendering) and tested as such; `run` wires them to the
-# terminal and the daemon. First paint never waits on the network: the frame
-# is drawn before the daemon connection is made, on its own fiber.
+# Modules (src/tui/), each owning one concern:
+#   width            column widths, clusters, clean-up, truncation, wrapping
+#   theme            role names -> SGR parameters (everything paints a role)
+#   screen           the screen model and its diff against the terminal
+#   keys             terminal bytes -> keys, pastes and mouse reports
+#   keybindings      THE keybinding table: action id -> default keys
+#   editor           the multi-line prompt editor
+#   autocomplete     slash-command and path suggestions
+#   external_editor  the $VISUAL/$EDITOR handoff
+#   highlight        the plain code highlighter
+#   markdown         markdown -> styled lines
+#   chat             the chat's rows from wire events, and its window
+#   status           the top bar and the tray (model, effort, context, spend)
+#   commands         THE slash-command table
+#   screens          THE screen registry (overlays and pickers), the picker
+#   app              the state and what keys, events and replies do to it
+#   layout           where everything goes on a frame
+#
+# Extension points:
+#   - A screen (overlay or picker): `(screens/register "name" (fn [app arg]
+#     screen))` in src/tui/screens.janet or a module of its own imported
+#     by it; open it from a command (`{:screen "name"}`) or a key
+#     (`screens/open`). `screens/picker` builds a filtered list.
+#   - A key: add the action to `keybindings/definitions` (or call
+#     `keybindings/define`) and handle its id in `app/handle-action` (chat
+#     context) or in the screen's :key; never match a raw key, so the
+#     user's keybindings.json rebinds it everywhere.
+#   - A slash command: `commands/define`; its :to returns a daemon call, a
+#     local action or a screen to open, its :render formats the answer.
+#   - A stream event: fold it in `chat/apply-event` (rows) and `app/event`
+#     (state).
+#
+# Paint latency: the first frame is drawn before the daemon is connected
+# (on its own fiber), and nothing a frame waits on touches the network, the
+# disk or telemetry: daemon calls run on fibers of their own and come back
+# as messages.
 
-(import ./std/json :as json)
 (import ./telemetry :as tm)
+(import ./tui/keys :as keys)
+(import ./tui/keybindings :as kb)
+(import ./tui/screen :as screen)
+(import ./tui/layout :as layout)
+(import ./tui/app :as app)
+(import ./tui/chat :as chat)
+(import ./tui/editor :as editor)
+(import ./tui/external_editor :as external-editor)
 
-(def esc "\e[")
-(defn- sgr [code text] (string esc code "m" text esc "0m"))
-
-# ------------------------------------------------------------------
-# Keys
-
-(defn decode-keys
-  ```Split raw terminal input into keys: a character string, or one of
-  :enter :backspace :left :right :up :down :home :end :delete :ctrl-c
-  :ctrl-d :ctrl-u :ctrl-a :ctrl-e :ctrl-w :tab :escape.```
-  [bytes]
-  (def out @[])
-  (var i 0)
-  (def n (length bytes))
-  (while (< i n)
-    (def b (bytes i))
-    (cond
-      (and (= b 27) (< (inc i) n) (= (bytes (inc i)) 91) (< (+ i 2) n))
-      (let [c (bytes (+ i 2))]
-        (array/push out (case c 65 :up 66 :down 67 :right 68 :left 72 :home 70 :end
-                          51 (do (++ i) :delete) :escape))
-        (+= i 3))
-      (= b 27) (do (array/push out :escape) (++ i))
-      (or (= b 13) (= b 10)) (do (array/push out :enter) (++ i))
-      (or (= b 127) (= b 8)) (do (array/push out :backspace) (++ i))
-      (= b 3) (do (array/push out :ctrl-c) (++ i))
-      (= b 4) (do (array/push out :ctrl-d) (++ i))
-      (= b 21) (do (array/push out :ctrl-u) (++ i))
-      (= b 1) (do (array/push out :ctrl-a) (++ i))
-      (= b 5) (do (array/push out :ctrl-e) (++ i))
-      (= b 23) (do (array/push out :ctrl-w) (++ i))
-      (= b 9) (do (array/push out :tab) (++ i))
-      (< b 32) (++ i)
-      # A UTF-8 sequence stays one character.
-      (let [len (cond (< b 0x80) 1 (< b 0xE0) 2 (< b 0xF0) 3 4)]
-        (array/push out (string/slice bytes i (min n (+ i len))))
-        (+= i len))))
-  out)
-
-# ------------------------------------------------------------------
-# Line editor (cursor counted in characters)
-
-(defn editor "An empty editor." [] {:chars [] :cursor 0 :history [] :hpos nil})
-
-(defn editor-text "The editor's line." [ed] (string/join (ed :chars)))
-
-(defn edit
-  ```Apply a key. Returns [editor action] where action is nil, [:submit text],
-  :interrupt (ctrl-c) or :quit (ctrl-d on an empty line).```
-  [ed key]
-  (def cs (ed :chars))
-  (def c (ed :cursor))
-  (defn edited [chars cursor] (merge ed {:chars chars :cursor cursor}))
-  (if (string? key)
-    [(edited [;(slice cs 0 c) key ;(slice cs c)] (inc c)) nil]
-    (case key
-      :enter [(merge ed {:chars [] :cursor 0 :hpos nil
-                         :history (if (empty? cs) (ed :history) [;(ed :history) (editor-text ed)])})
-              [:submit (editor-text ed)]]
-      :backspace [(if (pos? c) (edited [;(slice cs 0 (dec c)) ;(slice cs c)] (dec c)) ed) nil]
-      :delete [(if (< c (length cs)) (edited [;(slice cs 0 c) ;(slice cs (inc c))] c) ed) nil]
-      :left [(edited cs (max 0 (dec c))) nil]
-      :right [(edited cs (min (length cs) (inc c))) nil]
-      :home [(edited cs 0) nil]
-      :ctrl-a [(edited cs 0) nil]
-      :end [(edited cs (length cs)) nil]
-      :ctrl-e [(edited cs (length cs)) nil]
-      :ctrl-u [(edited (slice cs c) 0) nil]
-      :ctrl-w (let [start (do (var j c)
-                            (while (and (pos? j) (= (cs (dec j)) " ")) (-- j))
-                            (while (and (pos? j) (not= (cs (dec j)) " ")) (-- j))
-                            j)]
-                [(edited [;(slice cs 0 start) ;(slice cs c)] start) nil])
-      :up (let [h (ed :history)
-                pos (max 0 (dec (or (ed :hpos) (length h))))]
-            (if (empty? h) [ed nil]
-              (let [chars (tuple/slice (decode-keys (h pos)))]
-                [(merge ed {:chars chars :cursor (length chars) :hpos pos}) nil])))
-      :down [(merge ed {:chars [] :cursor 0 :hpos nil}) nil]
-      :ctrl-c [ed :interrupt]
-      :ctrl-d [ed (if (empty? cs) :quit nil)]
-      [ed nil])))
-
-(defn render-input
-  "The prompt line: clear it, draw the text, place the cursor."
-  [ed]
-  (string "\r" esc "2K" (sgr "1;36" "> ") (editor-text ed)
-          "\r" esc (+ 2 (ed :cursor)) "C"))
-
-# ------------------------------------------------------------------
-# Stream events
-
-(defn- indent [text] (string/replace-all "\n" "\n  " text))
-
-(defn render-event
-  "The text a stream event adds to the transcript area."
-  [d]
-  (case (d :type)
-    "text" (d :delta)
-    "call" (string "\n" (sgr "2;33" (string "▸ eval\n  " (indent (d :code)))) "\n")
-    "result" (let [body (string (or (d :output) "") (or (d :value) (d :error) ""))
-                   ok (= (d :status) "ok")]
-               (string (sgr (if ok "2;32" "2;31") (string "  " (indent (string/trimr body)))) "\n"))
-    "turn_end" (string "\n" (sgr "2" (string "— " (d :stop))) "\n")
-    "retry" (string (sgr "33" (string/format "  retrying (attempt %d in %.1fs): %s" (d :attempt) (d :delay) (d :error))) "\n")
-    "notify" (string (sgr "1;35" (string "◆ " (d :text))) "\n")
-    "compaction" (if (= (d :phase) "end") (string (sgr "2" (string "  (compacted " (d :replaced) " earlier messages)")) "\n") "")
-    "session_crashed" (string (sgr "1;31" (string "✖ the session's kernel crashed: " (d :error))) "\n")
-    "session_recovered" (string (sgr "32" "  the session was rebuilt with a fresh kernel; its definitions are gone") "\n")
-    "session_failed" (string (sgr "1;31" "✖ the session kept crashing and was closed") "\n")
-    ""))
-
-(defn header
-  "The first frame: what is running and how to leave."
-  [info]
-  (string esc "2J" esc "H" (sgr "1" "Prime Agent") "  " (sgr "2" (string (info :cwd) " · " (info :model)))
-          "\n" (sgr "2" "Enter sends · /help lists commands · Ctrl-C aborts a turn · Ctrl-D quits") "\n\n"))
-
-# ------------------------------------------------------------------
-# Slash commands
-
-(def commands
-  "Slash commands: name -> [usage, doc]."
-  {"help" ["/help" "list the commands"]
-   "quit" ["/quit" "leave (the session keeps running in the daemon)"]
-   "model" ["/model <id>" "switch this session's model"]
-   "fork" ["/fork" "continue in a copy of this session"]
-   "agents" ["/agents" "this session's sub-agents"]
-   "usage" ["/usage" "tokens used and their cost"]
-   "compact" ["/compact [focus]" "summarize the older conversation now"]
-   "checkpoints" ["/checkpoints" "workspace checkpoints, newest first"]
-   "restore" ["/restore <id>" "put the workspace back as a checkpoint recorded it"]
-   "abort" ["/abort" "stop the running turn"]})
-
-(defn command
-  ```Read a line as a slash command: nil when it is not one, else
-  {:local :quit|:help :name n}, {:method m :params p :name n} or {:error text}.```
-  [text]
-  (when (string/has-prefix? "/" text)
-    (def [name & args] (filter |(not= $ "") (string/split " " (string/slice text 1))))
-    (def rest (string/join args " "))
-    (defn need [what] (if (empty? args) {:error (string "/" name " needs " what)} nil))
-    (case name
-      "help" {:local :help :name name}
-      "quit" {:local :quit :name name}
-      "model" (or (need "a model id") {:method "session.set_model" :params {:model (first args)} :name name})
-      "fork" {:method "session.fork" :params {} :name name}
-      "agents" {:method "session.children" :params {} :name name}
-      "usage" {:method "session.usage" :params {} :name name}
-      "compact" {:method "session.compact" :params (if (empty? args) {} {:focus rest}) :name name}
-      "checkpoints" {:method "session.checkpoints" :params {} :name name}
-      "restore" (or (need "a checkpoint id") {:method "session.restore" :params {:checkpoint (first args)} :name name})
-      "abort" {:method "session.abort" :params {} :name name}
-      {:error (string "unknown command /" name "; /help lists them")})))
-
-(defn help-text "The /help text." []
-  (string/join (map |(string/format "  %-18s %s" ((commands $) 0) ((commands $) 1)) (sort (keys commands))) "\n"))
-
-(defn render-result
-  "The text a command's result shows."
-  [name r]
-  (case name
-    "model" (string "model: " r)
-    "fork" (string "now in " (r :id))
-    "agents" (if (empty? r) "no sub-agents"
-               (string/join (map |(string/format "  %s  %s  %s" ($ :id) ($ :status) (or ($ :name) "")) r) "\n"))
-    "usage" (string/format "%d in, %d out on %s ($%.4f)" (get r :input 0) (get r :output 0) (r :model) (get r :cost 0))
-    "compact" (string "compacted " (get r :replaced 0) " messages")
-    "checkpoints" (if (empty? r) "no checkpoints"
-                    (string/join (map |(string/format "  %s  %s" (string/slice ($ :id) 0 12) ($ :label)) r) "\n"))
-    "restore" (string/format "restored %d files, removed %d; /restore %s undoes it"
-                             (r :restored) (length (r :removed)) (string/slice (r :undo) 0 12))
-    "abort" "aborted"
-    (string/format "%q" r)))
-
-# ------------------------------------------------------------------
-# The terminal loop
+(def- enter-modes "\e[?1049h\e[?2004h\e[?1000h\e[?1006h")
+(def- leave-modes "\e[?1000l\e[?1006l\e[?2004l\e[?25h\e[?1049l")
 
 (defn run
   ```Run the TUI. `connect` returns a daemon client (called on a background
   fiber after first paint); `info` is {:cwd :model :session :env :script
-  :telemetry}, :telemetry the launch's telemetry client (never waited on
-  while the TUI starts or runs; given a bounded last delivery at exit).```
+  :agent-dir :telemetry}, :telemetry the launch's telemetry client (never
+  waited on while the TUI starts or runs; given a bounded last delivery at
+  exit).```
   [connect info &named tty-lib]
   (def started (os/clock :monotonic))
   (def telemetry (info :telemetry))
   (defn track [name props] (when telemetry (tm/track telemetry name props)))
   (defn ms-since [t] (math/round (* 1000 (- (os/clock :monotonic) t))))
-  (def tty-fd 0)
   (def out stdout)
-  (defn paint [s] (file/write out s) (file/flush out))
-  (paint (header info))
-  (def raw? (and tty-lib ((tty-lib "isatty") tty-fd)))
-  (when raw? ((tty-lib "raw") tty-fd))
-  (var ed (editor))
-  (var running false)
-  (def client-ch (ev/chan 1))
+  (defn write [s] (unless (empty? s) (file/write out s) (file/flush out)))
+  (def raw? (and tty-lib ((tty-lib "isatty") 0)))
+  (defn size [] (or (and tty-lib ((tty-lib "isatty") 1) ((tty-lib "size") 1)) [80 24]))
+  (def overrides (if (info :agent-dir) (kb/load-user (info :agent-dir)) {:overrides {} :dropped []}))
+  (def a (app/make info (kb/keymap (overrides :overrides))))
+  (unless (empty? (overrides :dropped))
+    (chat/notice (a :chat) (string "keybindings.json: ignored " (string/join (overrides :dropped) ", ")) :warning))
+  (var shown nil)
+  (defn paint []
+    (def [cols rows] (size))
+    (def next (layout/frame a cols rows))
+    (write (screen/diff shown next))
+    (set shown next))
+  # First paint: before raw mode settles and before any connection.
+  (when raw? ((tty-lib "raw") 0))
+  (write enter-modes)
+  (paint)
+  (def inbox (ev/chan 256))
+  (var client nil)
+  # The daemon: connect, open or create the session, follow its stream, attach.
   (ev/go (fn []
-           (def c (try (connect) ([err] (paint (string "\r\n" (sgr "31" (string "error: " err)) "\r\n")) nil)))
-           (unless c (ev/give client-ch nil))
-           (when c
-             (def call (c :call))
-             (def attach-started (os/clock :monotonic))
-             (def sid (if (info :session)
-                        ((call "session.open" {:id (info :session) :env (info :env)}) :id)
-                        ((call "session.create" {:cwd (info :cwd) :model (info :model) :env (info :env)
-                                                 :script (info :script)}) :id)))
-             (call "subscribe" {:topic (string "agent/" sid "/stream")})
-             # The launch's startup events, handed to the worker: nothing here waits on delivery.
-             (def kind (if (info :session) "resumed" "cold"))
-             (track "agent startup stage" {:stage "session_attach" :outcome "completed" :startup_kind kind
-                                           :duration_ms (ms-since attach-started) :timing_scope "system_work"})
-             (track "startup" {:duration_ms (ms-since started) :phase_timings {:daemon_ready (ms-since started)}
-                               :execution_mode "interactive"})
-             (track "agent startup stage" {:stage "ui_ready" :outcome "completed" :startup_kind kind
-                                           :duration_ms (ms-since started) :timing_scope "system_work"})
-             (when telemetry (tm/flush-now telemetry))
-             (ev/give client-ch [c sid])
-             (forever
-               (def ev (ev/take (c :events)))
-               (unless ev (break))
-               # The subscription's backfilled marker carries no event, and
-               # the queue view's updates draw nothing here.
-               (def d (ev :data))
-               (unless (or (nil? d) (= (d :type) "queue_update"))
-                 (when (= (d :type) "turn_end") (set running false))
-                 # While a turn streams, output continues where it is; at the
-                 # prompt, the prompt line is cleared first and drawn again after.
-                 (def text (string/replace-all "\n" "\r\n" (render-event d)))
-                 (paint (if (and (not running) (not= (d :type) "turn_end")) (string "\r" esc "2K" text) text))
-                 (unless running (paint (render-input ed)))))))
+           (def [ok c] (protect (connect)))
+           (if (not ok)
+             (ev/give inbox [:connect-failed c])
+             (let [call (c :call)
+                   attach-started (os/clock :monotonic)
+                   [ok2 r] (protect
+                             (let [sid (if (info :session)
+                                         ((call "session.open" {:id (info :session) :env (info :env)}) :id)
+                                         ((call "session.create" {:cwd (info :cwd) :model (info :model) :env (info :env)
+                                                                  :script (info :script)}) :id))]
+                               (call "subscribe" {:topic (string "agent/" sid "/stream")})
+                               [sid (call "session.snapshot" {:id sid :shape "attach"})]))]
+               (if (not ok2)
+                 (ev/give inbox [:connect-failed r])
+                 (do
+                   # The launch's startup events, handed to the worker: nothing here waits on delivery.
+                   (def kind (if (info :session) "resumed" "cold"))
+                   (track "agent startup stage" {:stage "session_attach" :outcome "completed" :startup_kind kind
+                                                 :duration_ms (ms-since attach-started) :timing_scope "system_work"})
+                   (track "startup" {:duration_ms (ms-since started) :phase_timings {:daemon_ready (ms-since started)}
+                                     :execution_mode "interactive"})
+                   (track "agent startup stage" {:stage "ui_ready" :outcome "completed" :startup_kind kind
+                                                 :duration_ms (ms-since started) :timing_scope "system_work"})
+                   (when telemetry (tm/flush-now telemetry))
+                   (ev/give inbox [:connected c (r 0) (r 1)])
+                   (forever
+                     (def e (ev/take (c :events)))
+                     (unless e (ev/give inbox [:closed]) (break))
+                     (ev/give inbox [:event e])))))))
          nil (ev/chan 1))
-  (def conn (ev/take client-ch))
-  (unless conn
-    (when raw? ((tty-lib "restore") tty-fd))
-    (when telemetry (tm/shutdown telemetry 1))
-    (break 1))
-  (def client (conn 0))
-  (var sid (conn 1))
-  (paint (render-input ed))
+  # Keys.
   (def input (os/open "/dev/stdin" :r))
-  (var quit false)
-  (var exit-reason "daemon_closed")
-  (defer (when raw? ((tty-lib "restore") tty-fd))
+  (ev/go (fn []
+           (def d (keys/decoder))
+           (forever
+             (def bytes (ev/read input 4096))
+             (unless bytes (ev/give inbox [:eof]) (break))
+             (ev/give inbox [:keys (keys/decode d bytes)])))
+         nil (ev/chan 1))
+  # Resizes.
+  (when (and tty-lib raw?)
+    (def [rd wr] (os/pipe))
+    ((tty-lib "on-resize") wr)
+    (ev/go (fn [] (while (ev/read rd 64) (ev/give inbox [:resize]))) nil (ev/chan 1)))
+  (var quit nil)
+  (var failure nil)
+  (var attach-seq 0)
+  (def call-fiber-sup (ev/chan 64))
+  (defn call-async [method params tag]
+    (def c client)
+    (def sid (a :sid))
+    (ev/go (fn []
+             (def [ok r] (protect ((c :call) method (merge params {:id sid}))))
+             (ev/give inbox [:reply tag ok r]))
+           nil call-fiber-sup))
+  (defn perform [e]
+    (match e
+      [:call method params tag] (when client (call-async method params tag))
+      [:prompt text] (call-async "session.prompt" {:text text} :silent)
+      [:abort] (when client
+                 (def c client)
+                 (def sid (a :sid))
+                 (ev/go (fn []
+                          (def [ok r] (protect (do ((c :call) "session.abort" {:id sid})
+                                                 ((c :call) "session.resume" {:id sid}))))
+                          (ev/give inbox [:reply :silent ok r])
+                          (ev/give inbox [:aborted]))
+                        nil call-fiber-sup))
+      [:subscribe sid] (call-async "subscribe" {:topic (string "agent/" sid "/stream")} :silent)
+      [:external-editor]
+      (if-let [cmd (external-editor/command (or (info :env) {}))]
+        (do
+          (write leave-modes)
+          (when raw? ((tty-lib "restore") 0))
+          (def [ok r] (protect (external-editor/edit cmd (editor/text (a :editor)) :env (info :env))))
+          (when raw? ((tty-lib "raw") 0))
+          (write enter-modes)
+          (set shown nil)
+          (update-in a [:counters :tui_external_editor_count] |(inc (or $ 0)))
+          (cond (not ok) (chat/notice (a :chat) (string "external editor: " r) :error)
+                (string? r) (editor/set-text (a :editor) r)))
+        (chat/notice (a :chat) "no external editor: set $VISUAL or $EDITOR" :warning))
+      [:quit reason] (set quit reason)
+      [:track name props] (track name props)))
+  (defn handle [msg]
+    (match msg
+      [:keys ks] (each k ks (app/key a k))
+      [:event e] (let [d (e :data)]
+                   # The subscription's backfilled marker carries no event; the
+                   # snapshot already holds what its sequence covers.
+                   (when (and d (> (get d :sequence 1000000000) attach-seq)) (app/event a d)))
+      [:reply tag ok r] (app/reply a tag ok r)
+      [:aborted] (put a :running false)
+      [:connected c sid snap] (do (set client c)
+                                (set attach-seq (get snap :lastEventSequence 0))
+                                (app/attach a sid snap))
+      [:connect-failed err] (do (set failure err) (set quit "daemon_closed"))
+      [:closed] (set quit "daemon_closed")
+      [:eof] (set quit "daemon_closed")
+      [:resize] (set shown nil))
+    (each e (app/take-effects a) (perform e)))
+  (defer (do (write leave-modes) (when raw? ((tty-lib "restore") 0)))
     (while (not quit)
-      (def bytes (ev/read input 1024))
-      (unless bytes (break))
-      (each key (decode-keys bytes)
-        (def [ed2 action] (edit ed key))
-        (set ed ed2)
-        (match action
-          [:submit text]
-          (unless (empty? (string/trim text))
-            (paint "\r\n")
-            (def c (command text))
-            (when (and c (not (c :error))) (track "agent command used" {:command_name (c :name)}))
-            (defn show [t] (paint (string (string/replace-all "\n" "\r\n" t) "\r\n")))
-            (cond
-              (nil? c) (do (set running true) ((client :call) "session.prompt" {:id sid :text text}))
-              (c :error) (show (sgr "31" (c :error)))
-              (= (c :local) :quit) (do (set exit-reason "session_request") (set quit true))
-              (= (c :local) :help) (show (help-text))
-              (let [[ok r] (protect ((client :call) (c :method) (merge (c :params) {:id sid})))]
-                (if ok
-                  (do
-                    (when (= (c :name) "fork")
-                      (set sid (r :id))
-                      ((client :call) "subscribe" {:topic (string "agent/" sid "/stream")}))
-                    (when (= (c :name) "abort") ((client :call) "session.resume" {:id sid}) (set running false))
-                    (show (render-result (c :name) r)))
-                  (show (sgr "31" (string "error: " r)))))))
-          :interrupt (if running
-                       (do ((client :call) "session.abort" {:id sid})
-                         ((client :call) "session.resume" {:id sid})
-                         (set running false))
-                       (do (set exit-reason "ctrl_c_twice") (set quit true)))
-          :quit (do (set exit-reason "ctrl_d") (set quit true))
-          nil)
-        (unless running (paint (render-input ed)))))
-    (paint "\r\n")
-    ((client :close))
-    (track "tui exit" {:exit_reason exit-reason :turn_active running})
-    # The screen is already left: the last delivery is bounded, never a hang.
-    (when telemetry (tm/shutdown telemetry 1)))
-  0)
+      (handle (ev/take inbox))
+      # Everything already waiting is handled before the next frame.
+      (while (and (not quit) (pos? (ev/count inbox))) (handle (ev/take inbox)))
+      (paint)))
+  (when client ((client :close)))
+  (when failure (eprint "error: " failure))
+  # The counters of what this run used ride its exit event.
+  (track "tui exit" (table/to-struct (merge (a :counters) {:exit_reason quit :turn_active (a :running)})))
+  # The screen is already left: the last delivery is bounded, never a hang.
+  (when telemetry (tm/shutdown telemetry 1))
+  (if (a :connected) 0 1))

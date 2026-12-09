@@ -118,7 +118,7 @@
     (let [tty-env (try (native (string (worker/native-dir) "/tty.so")) ([_] nil))]
       # The TUI reads :session once connected, so --continue resolves the
       # previous session after the first paint, on the connecting fiber.
-      (def info @{:cwd session-cwd :model (opts :model) :session chosen :env env :script (load-script opts)
+      (def info @{:cwd session-cwd :model (opts :model) :session chosen :env env :script (load-script opts) :agent-dir dir
                   :telemetry (tm/build-client dir env "interactive")})
       (tui/run (fn []
                  (def c (ensure-daemon dir env))

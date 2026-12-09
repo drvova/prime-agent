@@ -2,6 +2,9 @@
 # `app.editor.external` (Ctrl+G) hands the terminal to `$VISUAL`/`$EDITOR`
 # on a temp file seeded with the draft and takes the saved text back.
 
+# This process's drafts: a random tag and a counter, so two drafts (of this
+# process or another) never share a name.
+(def- tag (string/join (map |(string/format "%02x" $) (os/cryptorand 4))))
 (var- drafts 0)
 
 (defn command
@@ -19,7 +22,7 @@
   is created exclusively, never over an existing path, and removed after.```
   [cmd text &named tmpdir env]
   (++ drafts)
-  (def path (string (or tmpdir (os/getenv "TMPDIR") "/tmp") "/prime-agent-editor-" (os/getpid) "-" drafts ".md"))
+  (def path (string (or tmpdir (os/getenv "TMPDIR") "/tmp") "/prime-agent-editor-" tag "-" drafts ".md"))
   (def f (os/open path :wce 8r600))
   (defer (os/rm path)
     (defer (:close f) (:write f text))

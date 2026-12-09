@@ -65,7 +65,8 @@
   (when (string/has-prefix? "/" text)
     (def [name & args] (filter |(not= $ "") (string/split " " (string/slice text 1))))
     (if-let [spec (registry name)]
-      (table/to-struct (merge ((spec :to) args (string/join args " ")) {:name name}))
+      (let [action ((spec :to) args (string/join args " "))]
+        (if (action :error) action (table/to-struct (merge action {:name name}))))
       {:error (string "unknown command /" (or name "") "; /help lists them")})))
 
 (defn render-answer

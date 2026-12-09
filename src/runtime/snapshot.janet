@@ -2,8 +2,8 @@
 # `daemon/handlers/attach.rs`, on the Janet wire): `session.snapshot` in two
 # shapes and `transcript.page`.
 #
-#   state   {:sessionId :cwd :model :open :isStreaming :queue :usage :todos
-#            :lastEventSequence :lastCrash}
+#   state   {:sessionId :cwd :model :thinkingLevel :name :open :isStreaming
+#            :queue :usage :todos :lastEventSequence :lastCrash}
 #   attach  the state, plus the newest page of the display transcript
 #           (src/display_transcript.janet) as :messages [{:entryId
 #           :message}], image payloads elided, and :hasMore
@@ -18,6 +18,7 @@
 (import ../log :as log)
 (import ../session :as session)
 (import ../display_transcript :as display)
+(import ../catalog :as catalog)
 (import ./lanes :as lanes)
 
 (def attach-rows "Display rows an attach snapshot carries." 50)
@@ -34,7 +35,10 @@
   (def rec (or (session/record (rt :store) id) (errorf "no saved session %s" id)))
   (def entry (get-in rt [:sessions id]))
   (def s (when entry (entry :session)))
+  (def info (catalog/info (rt :store) id))
   {:sessionId id :cwd (rec :cwd) :model (if s (s :model-id) (rec :model)) :open (truthy? entry)
+   :name (info :name)
+   :thinkingLevel (if s (if-let [l (s :thinking-level)] (string l) "off") (info :thinkingLevel))
    :isStreaming (truthy? (and entry (get-in entry [:lane :running])))
    :queue (when entry (lanes/view (entry :lane)))
    :failed (truthy? (and entry (entry :failed)))
