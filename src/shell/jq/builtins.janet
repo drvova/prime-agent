@@ -212,7 +212,7 @@
   (reduce (fn [x p] (if (empty? p) :null (delpath x p))) t (reverse (v/sort-values paths))))
 
 # ------------------------------------------------------------------
-# Regular expressions (Oniguruma's syntax as far as src/shell/regex goes)
+# Regular expressions (Oniguruma's syntax as far as src/shell/regex's :perl goes)
 
 (defn- compile-re [re flags]
   (unless (string? re) (fail (string (show re) " cannot be matched, as it is not a string")))
@@ -220,7 +220,7 @@
   (unless (string? flags) (fail (string (show flags) " is not a string")))
   (each c flags (unless (index-of c (string/bytes "gimnpslx")) (fail (string flags " is not a valid modifier string"))))
   (def pat (if (string/find "x" flags) (string/join (peg/match ~(any (+ (* "\\" (<- 1)) (set " \t\n") (<- 1))) re)) re))
-  [(try (regex/compile pat :extended true :icase (truthy? (string/find "i" flags)))
+  [(try (regex/compile pat :perl true :icase (truthy? (string/find "i" flags)))
      ([e] (fail (string re " (at offset 0) is not a valid regex: " e))))
    (truthy? (string/find "g" flags)) (truthy? (string/find "n" flags))])
 

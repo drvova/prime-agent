@@ -2,10 +2,15 @@
 # (BRE: \( \) \{ \} \| \+ \? are the operators) and extended (ERE) syntax,
 # bracket expressions with ranges and [:class:] names, anchors, \< \> \b
 # word boundaries, \w \W \s \S \d escapes, back-references and
-# case-insensitive matching. A backtracking matcher; a repeat of one
-# character, class or `.` is matched by counting, so a long line does not
-# recurse per character. Alternation is leftmost-first, as pa-shell's regex
-# crate is, not POSIX's leftmost-longest.
+# case-insensitive matching. `^` and `$` hold at the text's ends only, or
+# at every line's with :multiline (sed's M flag). With :perl (jq's
+# Oniguruma regexes) an ERE also takes `(?:...)`, named groups
+# `(?<name>...)`, look-ahead `(?=...)` `(?!...)`, look-behind `(?<=...)`
+# `(?<!...)`, lazy repeats (`*?` `+?` `??` `{n,m}?`) and `\A` `\z` `\Z`,
+# and `$` also holds before a final newline, as Perl's does. A backtracking
+# matcher; a repeat of one character, class or `.` is matched by counting,
+# so a long line does not recurse per character. Alternation is
+# leftmost-first, as pa-shell's regex crate is, not POSIX's leftmost-longest.
 
 (def- classes
   {"alpha" |(or (<= 97 $ 122) (<= 65 $ 90)) "digit" |(<= 48 $ 57)
@@ -43,8 +48,8 @@
   [[:class negated tests] (inc i)])
 
 (defn- parse
-  "The syntax tree of `pat`; `ere` selects extended syntax."
-  [pat ere]
+  "The syntax tree of `pat`; `ere` selects extended syntax, `perl` jq's additions to it."
+  [pat ere &opt perl]
   (var i 0)
   (var ngroups 0)
   (def names @{})
@@ -60,26 +65,42 @@
     (def c (pat i))
     (cond
       (op? "(") (do (+= i (op-len))
-                  # In ERE, `(?:...)` groups without capturing and
-                  # `(?<name>...)` captures under a name (jq's regexes).
-                  (def named (when (and ere (= (get pat i) 63) (= (get pat (inc i)) 60))
+                  # With perl, `(?:...)` groups without capturing,
+                  # `(?<name>...)` captures under a name, and `(?=` `(?!`
+                  # `(?<=` `(?<!` look around (jq's regexes).
+                  (def ext (when (and perl (= (get pat i) 63))
+                             (def two (string/slice pat (inc i) (min n (+ i 3))))
+                             (cond
+                               (string/has-prefix? ":" two) (do (+= i 2) :plain)
+                               (string/has-prefix? "=" two) (do (+= i 2) :ahead)
+                               (string/has-prefix? "!" two) (do (+= i 2) :not-ahead)
+                               (= "<=" two) (do (+= i 3) :behind)
+                               (= "<!" two) (do (+= i 3) :not-behind)
+                               (string/has-prefix? "<" two) :named
+                               (error "regex: unknown group (?"))))
+                  (def named (when (= ext :named)
                                (def close (or (string/find ">" pat i) (error "regex: unterminated group name")))
                                (def name (string/slice pat (+ i 2) close))
                                (set i (inc close))
                                name))
-                  (def plain (when (and ere (not named) (= (get pat i) 63) (= (get pat (inc i)) 58)) (+= i 2) true))
-                  (def g (unless plain (++ ngroups)))
+                  (def g (when (index-of ext [nil :named]) (++ ngroups)))
                   (when named (put names g named))
                   (def inner (parse-alt))
                   (unless (op? ")") (error "regex: unmatched ("))
                   (+= i (op-len))
-                  (if plain inner [:group g inner]))
+                  (case ext
+                    :plain inner
+                    :ahead [:look true false inner]
+                    :not-ahead [:look false false inner]
+                    :behind [:look true true inner]
+                    :not-behind [:look false true inner]
+                    [:group g inner]))
       (= c 46) (do (++ i) [:any])
       (= c 91) (let [[node next] (parse-bracket pat (inc i))] (set i next) node)
       (and (= c 94) (= i 0)) (do (++ i) [:bol])
       (and (= c 94) ere) (do (++ i) [:bol])
       (and (= c 36) (or ere (= i (dec n)) (and (not ere) (= (get pat (inc i)) 92) (index-of (get pat (+ i 2)) [41 124]))))
-      (do (++ i) [:eol])
+      (do (++ i) (if perl [:end-or-final-newline] [:eol]))
       (= c 92)
       (let [e (get pat (inc i))]
         (+= i 2)
@@ -91,6 +112,9 @@
           (= e 115) [:class false [(classes "space")]] (= e 83) [:class true [(classes "space")]]
           (= e 100) [:class false [(classes "digit")]] (= e 68) [:class true [(classes "digit")]]
           (= e 110) [:char 10] (= e 116) [:char 9]
+          (and perl (= e 65)) [:start]
+          (and perl (= e 122)) [:end]
+          (and perl (= e 90)) [:end-or-final-newline]
           [:char e]))
       (do (++ i) [:char c])))
   (defn parse-quant [atom]
@@ -113,7 +137,11 @@
           (unless lo (errorf "regex: bad interval {%s}" body))
           (set i (+ end (length close)))
           (set node [:repeat node lo hi]))
-        (set going false)))
+        (set going false))
+      # A `?` after a repeat makes it lazy (perl).
+      (when (and going perl (= (get node 0) :repeat) (= (get pat i) 63) (not (get node 4)))
+        (++ i)
+        (set node [:repeat (node 1) (node 2) (node 3) true])))
     node)
   (defn parse-seq []
     (def items @[])
@@ -133,9 +161,10 @@
 
 (defn compile
   ```Compile a POSIX regular expression: :extended for ERE (else BRE), :icase
-  to ignore case. Raises "regex: ..." for a malformed pattern.```
-  [pat &named extended icase]
-  (merge (parse pat extended) {:icase icase}))
+  to ignore case, :multiline for `^` and `$` at every line, :perl for jq's
+  additions to ERE. Raises "regex: ..." for a malformed pattern.```
+  [pat &named extended icase multiline perl]
+  (merge (parse pat (or extended perl) perl) {:icase icase :multiline multiline}))
 
 (defn compile-all
   ```One matcher for any of `patterns`: :extended or :fixed syntax (else
@@ -172,6 +201,7 @@
   "Whether the tree matches `s` at `i`; `k` continues with the end position."
   [re s i caps]
   (def icase (re :icase))
+  (def multiline (re :multiline))
   (var m nil)
   (set m
        (fn [node i k]
@@ -183,8 +213,23 @@
            :group (let [g (node 1) old (caps g)]
                     (or (m (node 2) i (fn [e] (def prev (caps g)) (put caps g [i e]) (or (k e) (do (put caps g prev) false))))
                         (do (put caps g old) false)))
-           :bol (and (or (= i 0) (= (get s (dec i)) 10)) (k i))
-           :eol (and (or (= i (length s)) (= (get s i) 10)) (k i))
+           :bol (and (or (= i 0) (and multiline (= (get s (dec i)) 10))) (k i))
+           :eol (and (or (= i (length s)) (and multiline (= (get s i) 10))) (k i))
+           :start (and (= i 0) (k i))
+           :end (and (= i (length s)) (k i))
+           :end-or-final-newline (and (or (= i (length s)) (and (= i (dec (length s))) (= (get s i) 10)))
+                                      (k i))
+           # Look-ahead matches from here; look-behind from any earlier
+           # start that ends here.
+           :look (let [[_ want behind inner] node
+                       hit (if behind
+                             (do (var j i) (var found false)
+                               (while (and (not found) (>= j 0))
+                                 (set found (m inner j |(= $ i)))
+                                 (-- j))
+                               found)
+                             (m inner i (fn [_] true)))]
+                   (and (= want (truthy? hit)) (k i)))
            :wstart (and (word-char? (get s i)) (not (word-char? (get s (dec i)))) (k i))
            :wend (and (not (word-char? (get s i))) (word-char? (get s (dec i))) (k i))
            :not-word-before (and (not (word-char? (get s (dec i)))) (k i))
@@ -197,20 +242,23 @@
                                (if icase (= (string/ascii-lower sub) (string/ascii-lower (string/slice s i e)))
                                  (= sub (string/slice s i e)))
                                (k e)))))
-           :repeat (let [[_ inner lo hi] node]
+           :repeat (let [[_ inner lo hi lazy] node]
                      (if-let [t (single-test inner icase)]
-                       # Count how far one character repeats, then back off.
+                       # Count how far one character repeats, then back off
+                       # (or, lazy, go forward from the fewest).
                        (do (var n 0)
                          (while (and (or (nil? hi) (< n hi)) (< (+ i n) (length s)) (t (s (+ i n)))) (++ n))
                          (var ok false)
-                         (var j n)
-                         (while (and (not ok) (>= j lo)) (set ok (k (+ i j))) (-- j))
+                         (if lazy
+                           (do (var j lo) (while (and (not ok) (<= j n)) (set ok (k (+ i j))) (++ j)))
+                           (do (var j n) (while (and (not ok) (>= j lo)) (set ok (k (+ i j))) (-- j))))
                          ok)
                        (do
                          (defn rep [count at]
-                           (or (and (or (nil? hi) (< count hi))
-                                    (m inner at (fn [e] (and (> e at) (rep (inc count) e)))))
-                               (and (>= count lo) (k at))))
+                           (defn more [] (and (or (nil? hi) (< count hi))
+                                              (m inner at (fn [e] (and (> e at) (rep (inc count) e))))))
+                           (defn enough [] (and (>= count lo) (k at)))
+                           (if lazy (or (enough) (more)) (or (more) (enough))))
                          (rep 0 i))))
            (let [t (single-test node icase)]
              (and (< i (length s)) (t (s i)) (k (inc i)))))))

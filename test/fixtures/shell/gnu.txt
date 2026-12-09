@@ -1,0 +1,139 @@
+### sed labels and branches
+printf 'a\nb\nc\n' | sed ':a;N;$!ba;s/\n/,/g'; printf 'aaa\n' | sed ':b;s/a/x/;tb'; printf 'ab\ncd\n' | sed 's/a/A/;Tskip;s/$/!/;:skip'; printf 'a\nb\n' | sed 's/a/x/;N;t lbl;s/^/no/;:lbl'; printf 'b\n' | sed 'b end; s/b/X/; :end'; printf 'b\n' | sed -n '/b/b skip
+p
+:skip
+s/b/Y/p'; printf 'x\n' | sed 'b nope'; echo "rc=$?"
+--- 0
+a,b,c
+xxx
+Ab!
+cd
+nox
+b
+b
+Y
+sed: can't find label for jump to `nope'
+rc=4
+### sed commands for files, listing and quitting
+printf 'a\tb\\c\001\n%s\n' "$(printf 'x%.0s' {1..80})" | sed -n 'l;l 0;l 10'; printf 'a\nb\n' | sed q5; echo "rc=$?"; printf 'a\nb\n' | sed '2Q3'; echo "rc=$?"; printf 'x\n' > r.txt; printf 'a\nb\n' | sed 'r r.txt'; printf 'l1\nl2\n' > R.txt; printf 'a\nb\nc\n' | sed 'R R.txt'; printf 'a\nb\n' | sed -n 'w out.txt'; cat out.txt; printf 'a\nb\n' | sed 's/a/A/w sw.txt'; cat sw.txt; printf 'a\nb\n' | sed -n 'W first.txt
+$p'; cat first.txt; printf 'a\nb\n' | sed 'z;s/^$/empty/'; printf 'a\n' | sed 'v;F'; printf 'a\n' | sed -n -l 5 'l'; printf 'a\nb\n' | sed '1e echo run'; printf 'echo hi\n' | sed 'e'; printf 'abc\n' | sed 's/.*/echo [&]/e'
+--- 0
+a\tb\\c\001$
+a\tb\\c\001$
+a\tb\\c\
+\001$
+xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\
+xxxxxxxxxxx$
+xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx$
+xxxxxxxxx\
+xxxxxxxxx\
+xxxxxxxxx\
+xxxxxxxxx\
+xxxxxxxxx\
+xxxxxxxxx\
+xxxxxxxxx\
+xxxxxxxxx\
+xxxxxxxx$
+a
+rc=5
+a
+rc=3
+a
+x
+b
+x
+a
+l1
+b
+l2
+c
+a
+b
+A
+b
+A
+b
+a
+b
+empty
+empty
+-
+a
+a$
+run
+a
+b
+hi
+[abc]
+### sed replacements, addresses and text
+echo hello world | sed 's/\w\+/\u&/g;s/o/\U&x\E!/'; echo hello | sed -E 's/(h)(e)/\U\1\l\2X/'; printf 'hello\n' | sed 's/\(l\+\)/[\U\1]/'; printf '1\n2\n3\n4\n' | sed '0,/[0-9]/s/^/>/'; printf '1\n2\n3\n4\n5\n' | sed -n '2,~4p'; printf 'a\nb\nc\n' | sed 'N;N;s/^/>/g;s/$/</g'; printf 'a\nb\nc\n' | sed 'N;N;s/^/>/Mg;s/$/</Mg'; printf 'abc\nxbz\n' | sed -n '/b/{s//B/;p}'; printf 'aaa\n' | sed 's/a/b/2g'; printf 'a.b.c\n' | sed 's/\./\n/2'; printf 'x\n' | sed 'a\
+one\
+two'; printf 'a\n' | sed 'a\  lead'; printf 'a\n' | sed '#n
+p'; printf 'a\n' | sed -n '/A/Ip'; printf 'a' | sed p; echo; printf 'a\nb\n' > f1; printf 'c\nd' > f2; sed p f2 f1; sed -s -n '$=' f1 f2; printf 'abc\n' | sed 'y/abc/\t\\x/'
+--- 0
+HellOX! World
+HeXllo
+he[LL]o
+>1
+2
+3
+4
+2
+3
+4
+>a
+b
+c<
+>a<
+>b<
+>c<
+aBc
+xBz
+abb
+a.b
+c
+x
+one
+two
+a
+  lead
+a
+a
+a
+a
+c
+c
+d
+d
+a
+a
+b
+b
+2
+2
+	\x
+### sed refuses a wrong script as gnu sed does
+echo x | sed 'k'; echo "rc=$?"; echo x | sed 's/x/y'; echo "rc=$?"; echo x | sed '}'; echo "rc=$?"; echo x | sed '{p'; echo "rc=$?"; echo x | sed 'y/ab/c/'; echo "rc=$?"; echo x | sed 's/a/b/q'; echo "rc=$?"; echo x | sed 'pq'; echo "rc=$?"; echo x | sed ':'; echo "rc=$?"; echo x | sed '1,'; echo "rc=$?"; echo x | sed 's//x/'; echo "rc=$?"; echo x | sed 's/a/b/0'; echo "rc=$?"
+--- 0
+sed: -e expression #1, char 1: unknown command: `k'
+rc=1
+sed: -e expression #1, char 5: unterminated `s' command
+rc=1
+sed: -e expression #1, char 1: unexpected `}'
+rc=1
+sed: -e expression #1, char 0: unmatched `{'
+rc=1
+sed: -e expression #1, char 7: strings for `y' command are different lengths
+rc=1
+sed: -e expression #1, char 7: unknown option to `s'
+rc=1
+sed: -e expression #1, char 2: extra characters after command
+rc=1
+sed: -e expression #1, char 1: ":" lacks a label
+rc=1
+sed: -e expression #1, char 2: unexpected `,'
+rc=1
+sed: -e expression #1, char 0: no previous regular expression
+rc=1
+sed: -e expression #1, char 7: number option to `s' command may not be zero
+rc=1
