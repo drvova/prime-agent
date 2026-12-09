@@ -17,7 +17,7 @@
 
 (def collapsed-result-lines "A cell result's rows shown while the view is collapsed." 12)
 
-(defn make "An empty chat." [] @{:entries @[] :scroll 0 :expanded false :unseen 0})
+(defn make "An empty chat." [] @{:entries @[] :scroll 0 :expanded false :unseen 0 :seen-n 0 :seen-last 0})
 
 (defn add
   "Append an entry (a table with :kind) and return it."
@@ -140,11 +140,27 @@
   separated by one blank row, and only entries the window reaches are
   rendered. Returns {:lines :at-top}.```
   [chat w h]
+  (def entries (chat :entries))
+  (def n (length entries))
+  (def expanded (chat :expanded))
+  # A window scrolled back keeps its place: what was added below it since
+  # the last view (new entries, a reply that grew) moves the offset with it.
+  (when (and (pos? (chat :scroll)) (= w (chat :seen-w)) (= expanded (chat :seen-expanded)))
+    (def seen (chat :seen-n))
+    (var delta 0)
+    (when (pos? seen)
+      (+= delta (- (length (lines-of (entries (dec seen)) w expanded)) (chat :seen-last))))
+    (for j seen n (+= delta (inc (length (lines-of (entries j) w expanded)))))
+    (update chat :scroll + delta))
+  (put chat :seen-w w)
+  (put chat :seen-expanded expanded)
+  (put chat :seen-n n)
+  (put chat :seen-last (if (pos? n) (length (lines-of (last entries) w expanded)) 0))
   (def want (+ h (chat :scroll)))
   (def rows @[])
-  (var i (dec (length (chat :entries))))
+  (var i (dec n))
   (while (and (>= i 0) (< (length rows) want))
-    (def ls (lines-of ((chat :entries) i) w (chat :expanded)))
+    (def ls (lines-of (entries i) w expanded))
     (unless (empty? rows) (array/insert rows 0 @[]))
     (array/insert rows 0 ;ls)
     (-- i))
