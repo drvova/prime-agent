@@ -24,8 +24,7 @@
 (import ../mcp_client :as mcp)
 (import ../events :as events)
 
-(tm/defevent session-created {:model :string :revived :boolean})
-(tm/defevent turn-finished {:steps :number :stop :string})
+(import ../telemetry/session_events :as session-events)
 
 (def crash-backoff "Seconds before the first rebuild after a crash; doubled each time, at most 30." 0.25)
 (def crash-give-up "Crashes in a row after which a session is closed as failed." 5)
@@ -33,9 +32,10 @@
 (var- deliver-event "A subscription's turn (set below, once prompt exists)." nil)
 
 (defn make-runtime
-  ```A runtime over the agent dir `dir`. Options: :telemetry-sink (fn [batch]);
-  telemetry is off when the launch environment sets DO_NOT_TRACK.```
-  [dir &named telemetry-sink launch-env]
+  ```A runtime over the agent dir `dir`. Options: :launch-env; :execution-mode
+  (its telemetry's, default "daemon"); :telemetry-sinks (in place of the
+  product's, see telemetry/build-client).```
+  [dir &named telemetry-sinks launch-env execution-mode]
   (unless (os/stat dir) (os/mkdir dir))
   (def store (log/open (string dir "/agent.wal")))
   (def env (or launch-env {}))
@@ -43,8 +43,7 @@
   (when-let [url (get (settings/load dir) :catalogUrl)]
     (ev/go (fn [] (try (models/refresh url env) ([_] nil))) nil (ev/chan 1)))
   (def rt @{:dir dir :store store :bus (bus/make-bus store) :sessions @{} :crash-backoff crash-backoff
-            :telemetry (tm/emitter (or telemetry-sink (fn [_] nil))
-                                   :disabled (truthy? (get env "DO_NOT_TRACK")))})
+            :telemetry (tm/build-client dir env (or execution-mode "daemon") :sinks telemetry-sinks)})
   # Event sources and subscriptions: kept timers and watches run again.
   (put rt :events (events/make-registry store (rt :bus) (fn [sid text mode] (deliver-event rt sid text mode))))
   (events/start-all (rt :events))
@@ -94,8 +93,9 @@
   (defer (do (put-in rt [:opening id] nil) (each ch waiters (ev/give ch true)))
     (def store (rt :store))
     (def revived (not (nil? (session/record store id))))
+    (def counts @{})
     (def sopts (merge opts {:dir (rt :dir)
-                            :on-fact |(facts/emit (rt :telemetry) $0 $1)
+                            :on-fact |(facts/note counts $0 $1)
                             # The runtime's host calls: the daemon's scheduled jobs, then events.
                             :runtime-host-call (fn [call payload]
                                                  (def r (if-let [h (rt :host-calls)] (h id call payload) :unhandled))
@@ -105,15 +105,23 @@
                             :on-event (let [build (wire/make-builder)]
                                         |(when-let [w (build $)] (bus/publish (rt :bus) (stream-topic id) w)))}))
     (def s (session/open store id sopts))
-    (def entry @{:id id :session s :crashes 0
+    (def entry @{:id id :session s :crashes 0 :capability-counts counts :opened-at (os/clock :monotonic)
                  # A rebuild reopens the saved session, never creates it.
                  :opts (put (merge sopts) :create nil)})
     (def runner
       (fn [task]
         (when (entry :failed) (errorf "session %s failed after repeated crashes" id))
         (def s (entry :session))
+        (def started (os/clock :monotonic))
         (def [ok r] (protect (session/turn store s (task :text))))
+        (defn run-completed [outcome &opt result]
+          (tm/track (rt :telemetry) "agent run completed"
+                    (session-events/run-completed id :outcome outcome :kind (task :kind)
+                                                  :duration-ms (* 1000 (- (os/clock :monotonic) started))
+                                                  :model (s :model-id) :provider (get (try (models/find-model (s :model-id)) ([_] nil)) :provider)
+                                                  :steps (get result :steps) :stop (get result :stop))))
         (unless ok
+          (run-completed "error")
           # A dead kernel is a crash: the turn fails with the reason and is not
           # run again; the session is rebuilt for the next one.
           (when (get-in s [:kernel :crashed])
@@ -121,7 +129,7 @@
             (ev/go (fn [] (rebuild rt entry)) nil (ev/chan 1)))
           (error r))
         (put entry :crashes 0)
-        (tm/emit (rt :telemetry) turn-finished {:steps (r :steps) :stop (string (r :stop))})
+        (run-completed "success" r)
         (bus/publish (rt :bus) (stream-topic id) {:type "turn_end" :text (r :text) :stop (string (r :stop))})
         {:text (r :text) :stop (string (r :stop)) :steps (r :steps)}))
     (def lane (lanes/make-lane store id runner
@@ -129,7 +137,7 @@
     (lanes/start lane)
     (put entry :lane lane)
     (put (rt :sessions) id entry)
-    (tm/emit (rt :telemetry) session-created {:model (s :model-id) :revived revived})
+    (unless revived (tm/track (rt :telemetry) "agent started" {:session_id (session-events/session-uuid id)}))
     (bus/publish (rt :bus) "runtime/sessions" {:event "opened" :id id} :durable true)
     entry))
 
@@ -188,6 +196,13 @@
   [rt id]
   (when-let [e (get-in rt [:sessions id])]
     (lanes/stop (e :lane))
+    # The session's end: its capability events around `agent session ended`.
+    (def sid (session-events/session-uuid id))
+    (def ended (facts/capability-events (e :capability-counts) sid))
+    (each [name props] (ended :before) (tm/track (rt :telemetry) name props))
+    (tm/track (rt :telemetry) "agent session ended"
+              {:session_id sid :duration_ms (math/round (* 1000 (- (os/clock :monotonic) (e :opened-at))))})
+    (each [name props] (ended :after) (tm/track (rt :telemetry) name props))
     (session/close (e :session))
     (put (rt :sessions) id nil)
     (bus/publish (rt :bus) "runtime/sessions" {:event "stopped" :id id} :durable true))
@@ -271,5 +286,6 @@
   (events/stop-all (rt :events))
   (each id (keys (rt :sessions)) (stop-session rt id))
   (bus/close-all (rt :bus))
-  (tm/stop (rt :telemetry))
+  # What the worker holds gets one last, bounded delivery.
+  (tm/shutdown (rt :telemetry))
   (log/close (rt :store)))

@@ -90,7 +90,7 @@
                                       :status "running" :attempts 1 :at (os/time)})
   (lanes/stop (e :lane))
   (session/close (e :session))
-  (tm/stop (rt :telemetry))
+  (tm/shutdown (rt :telemetry))
   (log/close (rt :store))
   (def stale (lease/lease-directory dir (string dir "/sessions/s1.jsonl")))
   (os/mkdir stale)
@@ -130,19 +130,33 @@
   (ev/close aw)
   (runtime/shutdown rt2))
 
-(deftest a-kernel-fact-reaches-the-telemetry-sink
-  (def sunk (ev/chan 16))
-  (def rt (runtime/make-runtime (fresh-dir "facts") :telemetry-sink (fn [batch] (each e batch (ev/give sunk e)))))
+(defn- filter-props
+  "An event's own properties, without the platform ones."
+  [props]
+  (tabseq [[k v] :pairs props :when (or (= k "session_id") (string/has-prefix? "readonly_" k))] k v))
+
+(deftest a-sessions-telemetry-reaches-its-sinks-with-its-kernel-facts-counted
+  (def sunk (ev/chan 64))
+  (def sink {:name "test" :send (fn [_ events] (each e events (ev/give sunk e)) :sent)})
+  (def rt (runtime/make-runtime (fresh-dir "facts") :telemetry-sinks [sink]))
   (spit (string tmp "/fact-note.txt") "x\n")
   (runtime/open-session rt "f1" {:create true :cwd tmp :model "faux"
                                  :script @[{:code `(bash "cat fact-note.txt")`} {:text "done"}]})
   (def t (runtime/prompt rt "f1" "go"))
   (runtime/wait-task rt (t :id) 10)
-  (def seen (ev/with-deadline 10
-              (var e (ev/take sunk))
-              (while (not= (e :event) "kernel command cache lookup") (set e (ev/take sunk)))
-              e))
-  (is= {:source "bash" :hit false} (seen :props))
+  (runtime/stop-session rt "f1")
+  (tm/flush (rt :telemetry))
+  (def seen @{})
+  (while (pos? (ev/count sunk)) (let [e (ev/take sunk)] (put seen (e :name) (e :properties))))
+  (def sid (get-in seen ["agent started" "session_id"]))
+  (is (string? sid))
+  (is= {"session_id" sid "outcome" "success" "trigger" "prompt" "stop_reason" "stop" "turn_count" 2}
+       (table/to-struct (tabseq [k :in ["session_id" "outcome" "trigger" "stop_reason" "turn_count"]]
+                          k (get-in seen ["agent run completed" k]))))
+  (is= {"session_id" sid "readonly_cache_hit_count" 0 "readonly_cache_miss_count" 1
+        "readonly_cache_fs_read_hit_count" 0 "readonly_cache_fs_read_miss_count" 0}
+       (table/to-struct (filter-props (seen "agent readonly cache"))))
+  (is (number? (get-in seen ["agent session ended" "duration_ms"])))
   (runtime/shutdown rt))
 
 (os/execute ["rm" "-rf" tmp] :p)
