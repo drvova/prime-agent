@@ -215,6 +215,7 @@
                   opts {:scope scope :model (or (rec :model) (opts :model) (conf :defaultModel))
                         :spill-dir (string (opts :dir) "/spill/" id)
                         :auth-file (string (opts :dir) "/auth.json")
+                        :harness-store store
                         :host-handler (fn [call payload]
                                         (var r (continual/handle store call payload note-reuse id))
                                         (when (= r :unhandled) (set r (mcp/handle servers call payload)))

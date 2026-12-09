@@ -1,0 +1,115 @@
+# Refinement passes (ported from pa-core refinement/{planner,executor,mod}.rs):
+# proposal parsing, edit validation and application, the planning-race
+# refusal, rollback, request fitting, the review gate, and a session's
+# `refine` running once its turn has ended.
+(use ./harness)
+(import ../src/refinement :as refinement)
+(import ../src/log :as log)
+(import ../src/agent :as agent)
+(import ../src/types :as types)
+(import ../src/std/json :as json)
+
+(def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-refinement-" (os/time) (math/floor (* 1e6 (os/clock)))))
+(os/mkdir tmp)
+(var n 0)
+(defn fresh [] (log/open (string tmp "/s" (++ n) ".wal")))
+(defn memory-edit [action id &opt title content] {:action action :kind "memory" :id id :title title :content content})
+(defn proposal [& edits] {:summary "s" :rationale "r" :expectedOutcome "o" :edits edits})
+(defn outcomes [result] (map |[($ :id) ($ :applied) ($ :error)] (result :appliedEdits)))
+
+(deftest replies-parse-and-truncation-is-diagnosed
+  (is= @["ok" "fenced" "sliced" "Refined continual harness state"]
+       (map |((refinement/parse-proposal $) :summary)
+            [`{"summary":"ok","edits":[]}` "```json\n{\"summary\":\"fenced\"}\n```"
+             "Here you go:\n{\"summary\":\"sliced\"}\nAll set." `{"edits":[1,{"action":"create"}]}`]))
+  (is= [refinement/truncated-json-error "Refiner did not return a JSON object" "Refiner did not return a JSON object"
+        @[{:action "create"}]]
+       [(throws (refinement/parse-proposal `{"summary":"cut","edits":[{"action":"cre`))
+        (throws (refinement/parse-proposal "no json here"))
+        (throws (refinement/parse-proposal "[1]"))
+        ((refinement/parse-proposal `{"edits":[1,{"action":"create"}]}`) :edits)]))
+
+(deftest edits-are-validated
+  (is= @["unsupported action" "unsupported kind" "base system prompt is not editable" "update requires id"
+         "create requires title and content" nil]
+       (map |(refinement/validate-edit $ ($ :id))
+            [{:kind "memory"} {:action "create" :kind "subagent"}
+             {:action "update" :kind "prompt" :id "base_system_prompt" :title "t" :content "c"}
+             {:action "update" :kind "memory" :title "t" :content "c"}
+             {:action "create" :kind "memory" :title "t"}
+             {:action "delete" :kind "memory" :id "m"}])))
+
+(deftest a-proposal-applies-and-is-recorded-then-rolled-back
+  (def st (fresh))
+  (log/put-key st "harness/memory/old" {:kind "memory" :name "old" :text "stale"})
+  (def r (refinement/apply-proposal st (proposal {:action "create" :kind "memory" :title "Dev Port!" :content "8080"}
+                                                 (memory-edit "update" "old" "Old" "fresh")
+                                                 (memory-edit "delete" "missing")
+                                                 (memory-edit "create" "old" "x" "y"))
+                                    "refine_1"))
+  (def created (log/get-key st "harness/memory/dev_port"))
+  (def updated (log/get-key st "harness/memory/old"))
+  (def recorded (log/get-key st "harness/refinement/refine_1"))
+  (is= [@[["dev_port" true nil] ["old" true nil] ["missing" false "entry not found"] ["old" false "entry already exists"]]
+        ["8080" "refine" 1 "fresh" 1 "general"]
+        "s (create memory:dev_port, update memory:old)\nEvidence: r\nExpected outcome: o"
+        "s\n- create memory [dev_port] Dev Port!: 8080\n- update memory [old] Old: fresh"]
+       [(outcomes r) [(created :text) (created :source) (created :version) (updated :text) (updated :version) (updated :path)]
+        (recorded :text) (refinement/notice-body r)])
+  (def back (refinement/run st [] {:context 100000 :max-output 4096} (fn [&] (error "no model call for a rollback"))
+                            :rollback "refine_1"))
+  (is= [@[["old" true nil] ["dev_port" true nil]] nil "stale" "refine_1" 2]
+       [(outcomes back) (log/get-key st "harness/memory/dev_port") (get (log/get-key st "harness/memory/old") :text)
+        (back :rollbackOf) (length (refinement/history st))])
+  (throws (refinement/run st [] {:context 100000 :max-output 4096} (fn [&] nil) :rollback "refine_none")
+          "Refinement refine_none not found"))
+
+(deftest an-entry-changed-while-planning-is-not-overwritten
+  (def st (fresh))
+  (log/put-key st "harness/memory/m" {:kind "memory" :name "m" :text "before"})
+  (def ask (fn [_ _ _]
+             (log/put-key st "harness/memory/m" {:kind "memory" :name "m" :text "changed by the session"})
+             {:text (json/encode-string {:summary "s" :edits [{:action "update" :kind "memory" :id "m" :title "M" :content "refined"}
+                                                             {:action "create" :kind "memory" :id "n" :title "N" :content "new"}]})
+              :stop :stop}))
+  (def r (refinement/run st [{:role :user :text "hi"}] {:context 100000 :max-output 4096} ask))
+  (is= [@[["m" false "entry changed during refinement planning"] ["n" true nil]] "changed by the session"]
+       [(outcomes r) (get (log/get-key st "harness/memory/m") :text)]))
+
+(deftest a-request-is-fitted-to-the-window-from-the-front
+  (def conversation (string/repeat "x" 5000))
+  (def [max-tokens prompt] (refinement/fit-request {:context 4000 :max-output 1000} "sys" conversation
+                                                   |(string "<c>" $ "</c>") 32000))
+  (is= [true true true]
+       [(string/has-prefix? "<c>[Earlier conversation omitted" prompt)
+        (<= (+ 3 1024 (length prompt)) (- 4000 1000))
+        (= max-tokens (min 1000 (- 4000 (+ 3 1024 (length prompt)))))])
+  (throws (refinement/fit-request {:context 1000 :max-output 1000} (string/repeat "s" 2000) "" |$ 100)
+          "leaves no room for output")
+  (throws (refinement/plan (fresh) [] {:context 100000 :max-output 4096} (fn [_ _ _] {:text "{" :stop :length}))
+          "Refinement failed: the model hit its output limit"))
+
+(deftest the-review-gate-reads-its-verdict
+  (def ask (fn [system _ _] {:text `{"shouldRefine": true, "instructions": "note the port"}` :stop :stop}))
+  (is= {:should-refine true :rationale "No rationale provided." :instructions "note the port"}
+       (refinement/review (fresh) [] {:context 100000 :max-output 4096} ask "compaction" 3)))
+
+(deftest a-session-refines-once-its-turn-ends
+  (def st (fresh))
+  (def events @[])
+  (def s (agent/open-session
+           {:scope (types/make-scope :cwd tmp)
+            :harness-store st
+            :on-event |(when (= ($ :type) :refinement) (array/push events $))
+            :script @[{:code `(refine :instructions "remember the port")`}
+                      {:text "Noted."}
+                      {:text (json/encode-string {:summary "Keep the port" :rationale "the user said so"
+                                                  :edits [{:action "create" :kind "memory" :id "port" :title "Port" :content "8080"}]})}]}))
+  (defer (agent/close-session s)
+    (def r (agent/run-turn s "the dev port is 8080"))
+    (def notice (last (s :messages)))
+    (is= ["Noted." "8080" "refinement_notice" 1 true]
+         [(r :text) (get (log/get-key st "harness/memory/port") :text) (notice :custom) (length events)
+          (string/has-prefix? "[refinement: refine_" (notice :text))])))
+
+(report)

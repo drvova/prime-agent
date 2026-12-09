@@ -16,6 +16,7 @@
 (import ./boundary :as boundary)
 (import ./digest :as digest)
 (import ../autonomous :as autonomous)
+(import ../refinement :as refinement)
 
 (defn session-target
   "How the session reaches its model: with its agent dir's stored credentials when it has them."
@@ -203,8 +204,25 @@
                   ((s :on-event) {:type :autonomous-stop :reason (follow :reason) :status (follow :status)}))
           :inactive nil)))
     ([err fib]
-      # An aborted turn drops the compaction it scheduled.
+      # An aborted turn drops the compaction and the refinement it scheduled.
       (put s :pending-compaction nil)
+      (put s :pending-refine nil)
       (goals/fail (s :goal) (string err))
       (propagate err fib)))
+  # A refinement a cell scheduled runs once the turn has ended; its notice
+  # (or its failure) is the conversation's next row.
+  (when-let [req (s :pending-refine)]
+    (put s :pending-refine nil)
+    (defn ask [system user max-tokens]
+      (def t (providers/stream-turn target {:system system :max-tokens max-tokens :script (s :script)
+                                            :messages [{:role :user :text user}]}))
+      (cost/record (s :meter) (models/cost (target :model) (get t :usage {})))
+      {:text (get-in t [:message :text] "") :stop (t :stop)})
+    (def [ok r] (protect (refinement/run (s :harness-store) (s :messages) (target :model) ask
+                                         :instructions (req :instructions) :rollback (req :rollback))))
+    (push-context (if ok
+                    (string "[refinement: " (r :id) "]\n\n" (refinement/notice-body r))
+                    (string "[refinement failed]\n\n" r))
+                  "refinement_notice")
+    ((s :on-event) (if ok {:type :refinement :result r} {:type :refinement :error (string r)})))
   {:text (or final "") :steps steps :stop (or stop :step-limit) :autonomous autonomous-stop})
