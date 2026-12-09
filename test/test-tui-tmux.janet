@@ -41,7 +41,7 @@
     (def script (string tmp "/script.json"))
     (spit script (json/encode [{:code "(+ 40 2)"} {:text "answer from faux"}]))
     (tmux "new-session" "-d" "-s" session "-x" "120" "-y" "40"
-          (string "env PRIME_AGENT_DIR=" dir " " janet-bin " " (os/cwd) "/bin/prime-agent"
+          (string "env PRIME_AGENT_DIR=" dir " PRIME_AGENT_TELEMETRY=1 " janet-bin " " (os/cwd) "/bin/prime-agent"
                   " --model faux --script " script))
     (defer (do (when (alive?) (tmux "kill-server"))
              (os/execute [janet-bin "bin/prime-agent" "--mode" "shutdown"] :pe
@@ -58,9 +58,21 @@
       (is (string/find "0 in, 0 out on faux" s2) s2)
       (tmux "send-keys" "-t" session "/nope" "Enter")
       (is (string/find "unknown command /nope" (wait-for "unknown command")))
+      # A space after the slash still names the command it runs.
+      (tmux "send-keys" "-t" session "/ help" "Enter")
+      (wait-for "/checkpoints")
       (tmux "send-keys" "-t" session "/quit" "Enter")
       (def deadline (+ (os/clock :monotonic) 10))
       (while (and (alive?) (< (os/clock :monotonic) deadline)) (ev/sleep 0.05))
-      (is (not (alive?)) "the TUI did not exit on /quit"))))
+      (is (not (alive?)) "the TUI did not exit on /quit")
+      # Its exit delivered its events to the local mirror: the commands it
+      # ran by name (never their arguments or an unknown one), then its exit.
+      (def tracked (seq [line :in (string/split "\n" (slurp (string dir "/telemetry.jsonl")))
+                         :when (not (empty? line)) :let [e (json/decode line)]
+                         :when (index-of (e :name) ["agent command used" "tui exit"])]
+                     [(e :name) (get-in e [:properties :command_name] (get-in e [:properties :exit_reason]))]))
+      (is= @[["agent command used" "usage"] ["agent command used" "help"] ["agent command used" "quit"]
+             ["tui exit" "session_request"]]
+           tracked))))
 
 (report)

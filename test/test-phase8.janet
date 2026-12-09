@@ -145,7 +145,7 @@
   (is= {:method "session.set_model" :params {:model "faux"} :name "model"} (tui/command "/model faux"))
   (is= {:error "/model needs a model id"} (tui/command "/model"))
   (is= {:method "session.compact" :params {:focus "the API names"} :name "compact"} (tui/command "/compact the API names"))
-  (is= {:local :quit} (tui/command "/quit"))
+  (is= {:local :quit :name "quit"} (tui/command "/quit"))
   (is (string/find "unknown command /nope" ((tui/command "/nope") :error)))
   (is= "now in s2" (tui/render-result "fork" {:id "s2"}))
   (is (string/find "/restore" (tui/help-text))))

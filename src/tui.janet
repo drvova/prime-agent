@@ -144,15 +144,15 @@
 
 (defn command
   ```Read a line as a slash command: nil when it is not one, else
-  {:local :quit|:help}, {:method m :params p :name n} or {:error text}.```
+  {:local :quit|:help :name n}, {:method m :params p :name n} or {:error text}.```
   [text]
   (when (string/has-prefix? "/" text)
     (def [name & args] (filter |(not= $ "") (string/split " " (string/slice text 1))))
     (def rest (string/join args " "))
     (defn need [what] (if (empty? args) {:error (string "/" name " needs " what)} nil))
     (case name
-      "help" {:local :help}
-      "quit" {:local :quit}
+      "help" {:local :help :name name}
+      "quit" {:local :quit :name name}
       "model" (or (need "a model id") {:method "session.set_model" :params {:model (first args)} :name name})
       "fork" {:method "session.fork" :params {} :name name}
       "agents" {:method "session.children" :params {} :name name}
@@ -260,7 +260,7 @@
           (unless (empty? (string/trim text))
             (paint "\r\n")
             (def c (command text))
-            (when (and c (not (c :error))) (track "agent command used" {:command_name (first (string/split " " (string/slice text 1)))}))
+            (when (and c (not (c :error))) (track "agent command used" {:command_name (c :name)}))
             (defn show [t] (paint (string (string/replace-all "\n" "\r\n" t) "\r\n")))
             (cond
               (nil? c) (do (set running true) ((client :call) "session.prompt" {:id sid :text text}))
