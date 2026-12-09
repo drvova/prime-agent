@@ -43,7 +43,7 @@
    :activity (if running "working" "idle")
    :statusLabel (when (and entry (entry :failed)) "failed")
    :isSessionActive (truthy? entry) :isStreaming running :isCompacting false
-   :attachedClients 0 :messageCount (info :messageCount) :firstMessage (info :firstMessage)
+   :attachedClients (length (get-in entry [:hub :clients] {})) :messageCount (info :messageCount) :firstMessage (info :firstMessage)
    :unfinishedActionCount (length queue)
    :modified (info :modified) :model (model-of info rec) :usage (info :usage)
    :sessionActions {:queuedCount (length queue)

@@ -50,3 +50,19 @@
   "Whether any process of the group led by `pid` still runs."
   [pid]
   (signal-group pid "0"))
+
+(defn signal-process
+  ```Send `signal` ("TERM", "KILL" or "0") to the one process `pid`, only
+  while its start identity is still `identity` (from `start-id`, or a
+  lease's processStartId): a recycled pid is left alone. For a program that
+  leads no group of its own, such as a daemon a keeper started. True when it
+  was delivered. As in `signal-group`, the pid follows `--` and a pid of 1
+  or less is refused.```
+  [pid signal identity]
+  (unless (and (int? pid) (> pid 1)) (errorf "signal-process: %v is not a program's pid" pid))
+  (when (and identity (= identity (start-id pid)))
+    (def p (os/spawn ["/bin/kill" (string "-" signal) "--" (string pid)] :p {:out :pipe :err :pipe}))
+    (ev/read (p :err) :all)
+    (def code (os/proc-wait p))
+    (os/proc-close p)
+    (zero? code)))

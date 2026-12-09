@@ -21,6 +21,7 @@
 (import ../src/log :as log)
 (import ../src/session :as session)
 (import ../src/runtime/daemon :as daemon)
+(import ../src/telemetry/platform :as platform)
 
 (def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-cli-cmd-" (os/time) "-" (math/floor (* 1e6 (os/clock)))))
 (os/mkdir tmp)
@@ -524,8 +525,11 @@
     (is= 0 (listed :code))
     (is (string/find (string/slice sid (- (length sid) 12)) (listed :out)) (listed :out))
     (is= {:code 0 :out (string "Renamed " sid " to worker\n") :err ""} (run-cli ["rename" (string/slice sid -7) "worker"] dir))
+    ((c :call) "session.attach" {:id sid})
     (def rows ((json/decode ((run-cli ["list" "--json"] dir) :out)) :sessions))
-    (is= ["worker" true "resident"] [((first rows) :sessionName) ((first rows) :open) ((first rows) :lifecycle)])
+    (is= ["worker" true "resident" 1]
+         [((first rows) :sessionName) ((first rows) :open) ((first rows) :lifecycle) ((first rows) :attachedClients)])
+    ((c :call) "session.detach" {:id sid})
     (is= {:code 0 :out "Sent to worker\n" :err ""} (run-cli ["send" "worker" "hello" "there"] dir))
     (wait-for |(= 1 (length (filter |(= ($ :role) "assistant") ((c :call) "session.messages" {:id sid})))) "the sent turn")
     (is= "hello there" ((first ((c :call) "session.messages" {:id sid})) :text))
@@ -540,7 +544,7 @@
     (def ops (run-cli ["sessions"] dir))
     (is (string/has-prefix? "name    status  activity  last heard  error  usage\nworker  idle" (ops :out)) (ops :out))
     (def status (run-cli ["status"] dir))
-    (is (string/find "  current  1  " (status :out)) (status :out))
+    (is (string/find (string "  " platform/version "  current  1  ") (status :out)) (status :out))
     (def out (string tmp "/exported"))
     (is= {:code 0 :out (string "Exported 1 session file(s) to " out " (0 already there, 0 failed).\n") :err ""}
          (run-cli ["export-jsonl" "--session" sid "--out" out] dir))
@@ -556,6 +560,23 @@
     (def stopped (run-cli ["shutdown" "--force"] dir))
     (is= 0 (stopped :code))
     (is (string/has-prefix? (string "stopped " dir "/daemon.port: stopped the runtime daemon (pid ") (stopped :out)) (stopped :out))
+    (is= {:code 0 :out "No background services found.\n" :err ""} (run-cli ["status"] dir))))
+
+(deftest shutdown-force-kills-a-daemon-that-does-not-answer
+  # A process holding the daemon's lease beside a port nothing answers on.
+  (def dir (string tmp "/unreachable"))
+  (os/mkdir dir)
+  (def ready (string dir "/ready"))
+  (def holder (os/spawn [(or (dyn *executable*) "janet") "-e"
+                         (string/format "(import ./src/lease :as lease) (lease/acquire %j %j \"daemon\") (spit %j \"1\") (spit %j \"\") (ev/sleep 600)"
+                                        dir (string dir "/daemon") (string dir "/daemon.port") ready)]
+                    :p {:out :pipe :err :pipe}))
+  (defer (os/proc-close holder)
+    (wait-for |(os/stat ready) "the lease holder")
+    (def pid (holder :pid))
+    (is= {:code 0 :out (string "stopped " dir "/daemon.port: killed unreachable background service (pid " pid ")\n") :err ""}
+         (run-cli ["shutdown" "--force"] dir))
+    (os/proc-wait holder)
     (is= {:code 0 :out "No background services found.\n" :err ""} (run-cli ["status"] dir))))
 
 (report)
