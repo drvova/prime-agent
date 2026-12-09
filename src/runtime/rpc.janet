@@ -28,6 +28,7 @@
 (import ../usage_report :as usage-report)
 (import ../transcript :as transcript)
 (import ../types :as types)
+(import ../events :as events)
 
 # ------------------------------------------------------------------
 # Line framing
@@ -100,7 +101,7 @@
 
 (merge-into methods schedules/methods wire/methods snapshot/methods switch-commands/methods kernel-activity/methods
             interaction/methods side-runs/methods subagents/methods)
-(merge-into methods agent-commands/methods)
+(merge-into methods agent-commands/methods events/methods)
 (merge-into methods tree-commands/methods agent-controls/methods user-bash/methods context-breakdown/methods)
 
 (defn dispatch

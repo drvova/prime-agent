@@ -14,9 +14,19 @@
 # receive what it publishes itself.
 #
 # The kernel functions reach the registry through host calls; the runtime
-# owns it (`make-registry`, `handle`). Not ported: webhooks, which wait for
-# the runtime's per-turn trust gate (W9), and the schedule and heartbeat
-# kinds (W8).
+# owns it (`make-registry`, `handle`); the schedule and heartbeat kinds are
+# the daemon's scheduled jobs (src/runtime/schedules.janet).
+#
+# A webhook source (`:webhook {:path "/ci"}`) listens on loopback only, for
+# POSTs carrying `Authorization: Bearer <token>`. Its token is generated
+# when it is defined, kept in the agent dir's auth.json as the entry
+# `webhook:<name>` (a shape no provider list reads), and shown once, in the
+# defining call's answer; its record names its port, path, body limit and
+# that entry, never the secret, and removing the source deletes it. Started
+# again it takes its own port when free and records a new one otherwise.
+# Every event it publishes is untrusted: the turn it starts runs behind the
+# trust gate, its prompt wrapped as an <untrusted-event>. A runtime that
+# keeps nothing (a print run) refuses one.
 
 (use ./dsl)
 (import ./log :as log)
@@ -24,12 +34,14 @@
 (import ./sources :as sources)
 (import ./std/json :as json)
 (import ./runtime/bus :as bus)
+(import ./auth :as auth)
 
 (def max-sources "Sources one session owns at most, of every kind." 32)
 (def max-subscriptions "Subscriptions one session holds at most." 64)
 (def max-schema-bytes "The largest schema, as JSON." (* 16 1024))
 (def max-payload-bytes "The largest payload, as JSON." (* 8 1024))
 (def max-prompt-chars "The longest subscription prompt." 4000)
+(def webhook-body-limit "The largest body a webhook takes, in bytes." (* 256 1024))
 
 (def- name-peg (peg/compile ~(* (range "az") (between 0 63 (+ (range "az" "09") (set "._-"))) -1)))
 
@@ -99,19 +111,16 @@
 
 (defn make-registry
   ```The event registry over the agent `store` and the runtime's `bus`.
-  `deliver` (fn [session-id text delivery-mode]) starts a subscriber's turn
-  and returns :gone when the session no longer exists (its subscription is
-  then dropped); it is called on its own fiber, so a slow delivery never
-  holds the publisher, and a failed one is published on
-  source/<name>/error.```
-  [store bus deliver]
-  @{:store store :bus bus :deliver deliver :running @{}
+  `deliver` (fn [session-id text delivery-mode trust source]) starts a
+  subscriber's turn and returns :gone when the session no longer exists
+  (its subscription is then dropped); it is called on its own fiber, so a
+  slow delivery never holds the publisher, and a failed one is published on
+  source/<name>/error. Options: :dir, the agent dir whose auth.json keeps
+  webhook tokens (without one, webhooks are refused).```
+  [store bus deliver &named dir]
+  @{:store store :bus bus :deliver deliver :running @{} :dir dir
     :sources (tabseq [k :in (log/keys-with-prefix store "events/source/")] (string/slice k 14) (log/get-key store k))
     :subs (tabseq [k :in (log/keys-with-prefix store "events/sub/")] (string/slice k 11) (log/get-key store k))})
-
-(defn- save-source [reg rec]
-  (put (reg :sources) (rec :name) rec)
-  (log/put-key (reg :store) (string "events/source/" (rec :name)) rec))
 
 (defn- save-sub [reg rec]
   (put (reg :subs) (rec :id) rec)
@@ -126,7 +135,7 @@
   ```Deliver an event of source `name` to each subscription that matches it,
   except those of `from` (the publishing session). Returns the event id and
   the subscriptions it goes to.```
-  [reg name payload from]
+  [reg name payload from &opt trust]
   (def id (types/new-id "event"))
   (when-let [b (reg :bus)]
     (bus/publish b (string "source/" name "/published") {:event-id id :source name :payload payload}))
@@ -136,7 +145,8 @@
     |(string "[agent-message from event " name "] " id "\n" ($ :prompt) "\n" (json/encode-string payload)))
   (each sub targets
     (ev/go (fn []
-             (def [ok r] (protect ((reg :deliver) (sub :session) (text-of sub) (sub :delivery-mode))))
+             (def [ok r] (protect ((reg :deliver) (sub :session) (text-of sub) (sub :delivery-mode)
+                                                  (or trust :owner) name)))
              (cond
                # A subscription whose session no longer exists is dropped.
                (= r :gone) (do (put (reg :subs) (sub :id) nil)
@@ -149,8 +159,41 @@
            nil (ev/chan 1)))
   {:event-id id :matched (length targets)})
 
+(defn- secret-entry [name] (string "webhook:" name))
+
+(defn- webhook-payload
+  "A webhook body as an event payload: its JSON object, else {:body text}."
+  [body]
+  (def text (string (or body "")))
+  (def decoded (try (json/decode text) ([_] nil)))
+  (if (dictionary? decoded) decoded {:body text}))
+
+(defn- save-source [reg rec]
+  (put (reg :sources) (rec :name) rec)
+  (log/put-key (reg :store) (string "events/source/" (rec :name)) rec))
+
+(defn- start-webhook
+  ```Listen for a webhook source: on its recorded port when free, else on a
+  new one, recorded. Returns its stop function.```
+  [reg rec]
+  (def hook (rec :webhook))
+  (def token (get-in (auth/load (auth/auth-path (reg :dir))) [(secret-entry (rec :name)) "token"]))
+  (unless token (errorf "the webhook %s has no token in auth.json (define it again)" (rec :name)))
+  (def emit |(fire reg (rec :name) (webhook-payload ($ :body)) nil :untrusted))
+  (defn listen [port] (sources/start-webhook (rec :name) (hook :path) token emit :port port :body-limit (hook :body-limit)))
+  # Janet's listener sets SO_REUSEPORT, so a port another listener holds
+  # would be shared: one that answers a connect is taken.
+  (defn taken? [port] (try (do (:close (net/connect "127.0.0.1" (string port))) true) ([_] false)))
+  (def w (if-let [port (hook :port)]
+           (if (taken? port) (listen 0) (try (listen port) ([_] (listen 0))))
+           (listen 0)))
+  (unless (= (w :port) (hook :port))
+    (save-source reg (table/to-struct (merge rec {:webhook (merge hook {:port (w :port)
+                                                                         :url (string "http://127.0.0.1:" (w :port) (hook :path))})}))))
+  (w :stop))
+
 (defn- start-source
-  "Start a timer or watch source's own events (a bus source has none to start)."
+  "Start a timer, watch or webhook source's own events (a bus source has none to start)."
   [reg rec]
   (def emit (fn [e]
               (def payload (case (e :kind)
@@ -160,7 +203,8 @@
   (def stop
     (cond
       (rec :timer) (sources/start-timer (rec :name) (rec :schedule) emit)
-      (rec :watch) (sources/start-watch (rec :name) (rec :path) emit :interval (get-in rec [:watch :interval]))))
+      (rec :watch) (sources/start-watch (rec :name) (rec :path) emit :interval (get-in rec [:watch :interval]))
+      (rec :webhook) (when (reg :dir) (start-webhook reg rec))))
   (when stop (put (reg :running) (rec :name) stop)))
 
 (defn- stop-source [reg name]
@@ -191,30 +235,41 @@
   (def name (p :name))
   (def old (get-in reg [:sources name]))
   (when (and old (not= (old :owner) sid)) (errorf "the source %s belongs to another session" name))
-  (when (and (p :timer) (p :watch)) (error "give at most one of :timer and :watch"))
-  (when (and old (or (old :timer) (old :watch) (p :timer) (p :watch)))
+  (when (> (count truthy? [(p :timer) (p :watch) (p :webhook)]) 1) (error "give at most one of :timer, :watch and :webhook"))
+  (when (and old (or (old :timer) (old :watch) (old :webhook) (p :timer) (p :watch) (p :webhook)))
     (errorf "the source %s is a %s: remove it first (:remove true) to define it again" name
-            (cond (old :timer) "timer" (old :watch) "watch" "bus source")))
+            (cond (old :timer) "timer" (old :watch) "watch" (old :webhook) "webhook" "bus source")))
+  (when (and (p :webhook) (nil? (reg :dir)))
+    (error "a webhook needs the daemon: this run keeps nothing, so it cannot listen for one"))
   (unless old
     (when (>= (count |(= ($ :owner) sid) (values (reg :sources))) max-sources)
       (errorf "this session owns %d sources, the most it may" max-sources)))
-  (def own-events (or (p :timer) (p :watch)))
-  (when (and own-events (p :schema)) (error "a timer or a watch publishes its own payloads: give no :schema"))
+  (def own-events (or (p :timer) (p :watch) (p :webhook)))
+  (when (and own-events (p :schema)) (error "a timer, a watch or a webhook publishes its own payloads: give no :schema"))
   (unless own-events (check-schema (p :schema)))
   (def path (when-let [w (p :watch)]
               (unless (and (dictionary? w) (string? (w :path))) (error ":watch is {:path \"dir\"}"))
               (def full (types/scope-path scope (w :path)))
               (unless (os/stat full) (errorf ":watch path %s does not exist" (w :path)))
               full))
+  (def hook (when-let [w (p :webhook)]
+              (unless (and (dictionary? w) (string? (w :path)) (string/has-prefix? "/" (w :path)))
+                (error ":webhook is {:path \"/route\"}, a path starting with /"))
+              {:path (w :path) :body-limit webhook-body-limit :auth ["token"] :secret (secret-entry name)}))
+  # The token is generated here and shown once, in this call's answer.
+  (def token (when hook (string/join (map |(string/format "%02x" $) (os/cryptorand 24)))))
+  (when token
+    (auth/set-credential (auth/auth-path (reg :dir)) (secret-entry name) {:type "webhook" :token token}))
   (def rec (table/to-struct
              @{:name name :description (or (p :description) (get old :description) "")
                :schema (p :schema) :owner sid :defined-at (get old :defined-at (now-ms))
                :published-count (get old :published-count 0)
                :timer (p :timer) :schedule (when (p :timer) (timer-schedule (p :timer)))
-               :watch (p :watch) :path path}))
+               :watch (p :watch) :path path :webhook hook}))
   (save-source reg rec)
   (start-source reg rec)
-  rec)
+  (def started (get-in reg [:sources name]))
+  (if token (merge started {:token token}) started))
 
 (defn- define-subscription [reg sid p]
   (def src (or (get-in reg [:sources (p :name)]) (errorf "no source %s: define it first" (p :name))))
@@ -245,6 +300,7 @@
     (let [src (or (get-in reg [:sources (p :name)]) (errorf "no source %s" (p :name)))]
       (unless (= (src :owner) sid) (errorf "the source %s belongs to another session" (p :name)))
       (stop-source reg (src :name))
+      (when (src :webhook) (auth/remove-credential (auth/auth-path (reg :dir)) (secret-entry (src :name))))
       (put (reg :sources) (src :name) nil)
       (log/delete-key (reg :store) (string "events/source/" (src :name)))
       (def gone (filter |(= ($ :source) (src :name)) (values (reg :subs))))
@@ -270,7 +326,7 @@
     "event.publish"
     (let [src (or (get-in reg [:sources (p :source)]) (errorf "no source %s" (p :source)))]
       (unless (= (src :owner) sid) (errorf "the source %s belongs to another session" (p :source)))
-      (when (or (src :timer) (src :watch)) (errorf "the source %s publishes its own events" (p :source)))
+      (when (or (src :timer) (src :watch) (src :webhook)) (errorf "the source %s publishes its own events" (p :source)))
       (def payload (p :payload))
       (when (> (length (json/encode-string payload)) max-payload-bytes)
         (errorf "the payload is over %d bytes as JSON" max-payload-bytes))
@@ -282,6 +338,16 @@
     {:sources (sort-by |($ :name) (values (reg :sources)))
      :subscriptions (sort-by |($ :created-at) (filter |(= ($ :session) sid) (values (reg :subs))))}
     :unhandled))
+
+(def methods
+  ```The wire's event queries: "sources" (every source, with :running
+  whether it listens or ticks now) and "subscriptions" (every
+  subscription).```
+  @{"sources" (fn [rt conn p]
+                (def reg (rt :events))
+                {:sources (map |(merge $ {:running (truthy? (get-in reg [:running ($ :name)]))})
+                               (sort-by |($ :name) (values (reg :sources))))})
+    "subscriptions" (fn [rt conn p] {:subscriptions (sort-by |($ :created-at) (values ((rt :events) :subs)))})})
 
 # ------------------------------------------------------------------
 # Kernel functions
@@ -295,8 +361,11 @@
   or a timer, :timer {:every "5m"} ({:cron "0 9 * * 1-5"}, {:at
   "2026-12-01T09:00"}, UTC), publishing {:scheduled-for :fired-at}; or a
   watch, :watch {:path "src"}, publishing {:changed :removed} as files
-  change. Returns the source's record; removing it removes every
-  subscription to it.
+  change; or a webhook, :webhook {:path "/ci"}, listening on loopback for
+  POSTs with `Authorization: Bearer <token>`, publishing the JSON body
+  (else {:body text}); its events are untrusted, so the turns they start
+  are too. Returns the source's record (a webhook's :url, and its :token,
+  shown only here); removing it removes every subscription to it.
   "subscription": subscribes this session to the source `name`: each
   matching event starts a turn reading "[agent-message from event <name>]",
   the event id, :prompt (required) and the payload as JSON. :filter is a
@@ -317,16 +386,16 @@
   :created_at}.```
   {:effect :state}
   [name :string &named kind [:maybe [:enum "source" "subscription" "schedule" "heartbeat"]] schema [:maybe :any]
-   description [:maybe :string] timer [:maybe :any] watch [:maybe :any] prompt [:maybe :string]
+   description [:maybe :string] timer [:maybe :any] watch [:maybe :any] webhook [:maybe :any] prompt [:maybe :string]
    filter [:maybe :any] delivery-mode [:maybe [:enum "steer" "follow_up"]] label [:maybe :string]
    status [:maybe [:enum "pause" "resume"]] remove [:boolean false]]
-  (when (and remove (or schema description timer watch prompt filter delivery-mode label status))
+  (when (and remove (or schema description timer watch webhook prompt filter delivery-mode label status))
     (error "event-define: :remove takes only :kind"))
   (if (index-of kind ["schedule" "heartbeat"])
     ((ctx :host-call) (string "cron." kind)
                       {:name name :prompt prompt :timer timer :delivery-mode delivery-mode :status status :remove remove})
     ((ctx :host-call) "event.define"
-                      {:name name :kind kind :schema schema :description description :timer timer :watch watch
+                      {:name name :kind kind :schema schema :description description :timer timer :watch watch :webhook webhook
                        :prompt prompt :filter filter :delivery-mode delivery-mode :label label :remove remove})))
 
 (def-tool event-publish

@@ -49,7 +49,10 @@
             :launch-env env
             :telemetry (tm/build-client dir env (or execution-mode "daemon") :sinks telemetry-sinks)})
   # Event sources and subscriptions: kept timers and watches run again.
-  (put rt :events (events/make-registry store (rt :bus) (fn [sid text mode] (deliver-event rt sid text mode))))
+  # A print run keeps nothing, so it listens for no webhook (no :dir).
+  (put rt :events (events/make-registry store (rt :bus)
+                                        (fn [sid text mode trust source] (deliver-event rt sid text mode trust source))
+                                        :dir (unless (= execution-mode "print") dir)))
   (events/start-all (rt :events))
   rt)
 

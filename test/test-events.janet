@@ -1,4 +1,5 @@
 (use ./harness)
+(import ../src/auth :as auth)
 (import ../src/events :as events)
 (import ../src/log :as log)
 (import ../src/types :as types)
@@ -20,7 +21,7 @@
 
 (def store (log/open (string tmp "/events.wal")))
 (def delivered @[])
-(def reg (events/make-registry store nil (fn [sid text mode] (array/push delivered [sid text mode]) true)))
+(def reg (events/make-registry store nil (fn [sid text mode &] (array/push delivered [sid text mode]) true)))
 (def scope (types/make-scope :cwd tmp))
 (defn call [sid name p] (events/handle reg sid scope name p))
 (defn settle [n] (ev/with-deadline 5 (while (< (length delivered) n) (ev/sleep 0.005))))
@@ -56,6 +57,29 @@
   (is= {:removed (mine :id)} (call "a" "event.define" {:name (mine :id) :kind "subscription" :remove true}))
   (is= {:removed "deploy.done" :subscriptions-removed 1} (call "a" "event.define" {:name "deploy.done" :remove true}))
   (is= {:sources @[] :subscriptions @[]} (call "b" "event.list" {})))
+
+(deftest a-webhook-keeps-its-token-in-auth-json-and-takes-a-new-port-when-its-own-is-taken
+  (def dir (string tmp "/hooks"))
+  (os/mkdir dir)
+  (def hooks (events/make-registry store nil (fn [&] true) :dir dir))
+  (throws (call "a" "event.define" {:name "ci" :webhook {:path "/ci"}}) "a webhook needs the daemon")
+  (def defined (events/handle hooks "a" scope "event.define" {:name "ci" :webhook {:path "/ci"}}))
+  (def entry (get (auth/load (auth/auth-path dir)) "webhook:ci"))
+  (is= {"type" "webhook" "token" (defined :token)} entry)
+  (is (nil? (get-in hooks [:sources "ci" :token])))
+  (def port (get-in hooks [:sources "ci" :webhook :port]))
+  # Started again while its port is held, it listens on a new one, recorded.
+  (events/stop-all hooks)
+  (def holder (net/listen "127.0.0.1" (string port)))
+  (defer (:close holder)
+    (def again (events/make-registry store nil (fn [&] true) :dir dir))
+    (events/start-all again)
+    (def moved (get-in again [:sources "ci" :webhook]))
+    (is (not= port (moved :port)))
+    (is= (string "http://127.0.0.1:" (moved :port) "/ci") (moved :url))
+    (is= {:removed "ci" :subscriptions-removed 0} (events/handle again "a" scope "event.define" {:name "ci" :remove true}))
+    (is= nil (get (auth/load (auth/auth-path dir)) "webhook:ci"))
+    (events/stop-all again)))
 
 # ------------------------------------------------------------------
 # Through the runtime: kernels define, subscribe and publish
