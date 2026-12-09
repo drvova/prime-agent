@@ -317,8 +317,23 @@ Status (branch `port/w4-tools4`):
     own command line as a process group in the orphan journal; the write is
     asked of the call policy as `web-read save` (privileged).
     `test/test-web-capture.janet`.
-- Remains. In the shell: `sed -z`, jq's inline regex flags (`(?i)`), and
-  the error text's `(at <file>:<line>)` that jq adds to a runtime error;
+- Review (branch `port/w4-shell-review`), each fix with a case recorded
+  from the GNU tools in `gnu.txt` or a test in `test-shell-interp.janet`:
+  ERR ran twice for a failing group, `if`, loop or `case`; DEBUG ran once
+  per `for` (bash: each round) and re-spaced `((...))`; a trap handler that
+  did not parse raised out of the script (now reported as bash's "error
+  trap: ..."); two `-exec ... {} +` actions shared one batch, and
+  `-execdir +` now runs a directory's batch as find leaves it; sed's `b}`
+  read the brace as the label, `addr,~N` closed on its first line, and
+  `s/b*/X/g` matched empty right after a match; jq's `strftime` printed
+  `UTC` for `%Z` whatever `TZ` said.
+- Remains. In the shell: `sed -z`, sed's `\xHH`, `\oNNN` and `\dNNN`
+  escapes, jq's inline regex flags (`(?i)`), and the error text's
+  `(at <file>:<line>)` that jq adds to a runtime error; `jq --seq` reads
+  RS-separated input but does not abandon a text an RS cuts off (jq skips
+  it, with a warning at the end of input; the port fails with a parse
+  error); DEBUG before `[[...]]`, `case` and `for ((...))`'s three parts;
+  `$LINENO` (empty, so an ERR handler cannot name its line);
   `find` lists a directory's entries in name order, not the directory's
   order. On the web: what needs the browser's DevTools protocol, which the
   port does not speak (no websocket client): `web-read :save` with
