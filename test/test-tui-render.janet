@@ -156,6 +156,7 @@
   (app/key a "backspace")
   (app/key a "/")
   (app/key a "u")
-  (is= "› /usage  tokens used and their cost" (screen/row-text (layout/frame a 60 8) 3)))
+  (app/key a "s")
+  (is= "› /usage  tokens used and their cost" (screen/row-text (layout/frame a 60 8) 4)))
 
 (report)

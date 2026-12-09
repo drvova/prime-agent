@@ -1,0 +1,114 @@
+# What the TUI's pickers ask of the daemon, over the wire's method table:
+# the model catalog and the settings switches beside it, the session tree
+# and its moves, a fork at an entry, and a saved session's delete.
+(use ./harness)
+(import ../src/session :as session)
+(import ../src/log :as log)
+(import ../src/runtime/runtime :as runtime)
+(import ../src/runtime/rpc :as rpc)
+(import ../src/runtime/schedules :as schedules)
+(import ../src/cron/store :as store)
+(import ../src/std/json :as json)
+
+(def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-pickers-" (os/time) (math/floor (* 1e6 (os/clock)))))
+(os/mkdir tmp)
+(defn fresh-dir [name] (def d (string tmp "/" name)) (os/mkdir d) d)
+
+(defn- caller [rt]
+  (def conn (rpc/make-conn (fn [_] nil)))
+  (fn [method params]
+    (def r (rpc/dispatch rt conn {:id 1 :method method :params params}))
+    (when (r :error) (error (r :error)))
+    (r :result)))
+
+(defn- prompt [call rt id text]
+  (runtime/wait-task rt ((call "session.prompt" {:id id :text text}) :id) 10))
+
+(deftest the-model-catalog-and-the-settings-switches-read-and-write
+  (def dir (fresh-dir "catalog"))
+  (spit (string dir "/settings.json") (json/encode {:recentModels ["faux/faux"]}))
+  (def rt (runtime/make-runtime dir))
+  (def call (caller rt))
+  (defer (runtime/shutdown rt)
+    (def sid ((call "session.create" {:cwd tmp :model "faux" :script []}) :id))
+    (def c (call "session.model_catalog" {:id sid}))
+    (is= @[{:provider "faux" :id "faux"} "off" ["faux/faux"] [] []]
+         (map |(if (indexed? $) (tuple/slice $) $) [(c :current) (c :thinkingLevel) (c :recentModels) (c :favoriteModels) (c :scopedModels)]))
+    # Faux needs no key; a model's :ref is what set_model takes.
+    (is (index-of "faux" (c :configuredProviders)))
+    (def sonnet (find |(= ($ :id) "claude-sonnet-5-5") (c :models)))
+    (is= ["anthropic" "claude-sonnet-5-5" 200000 true {:input 3 :output 15}]
+         [(sonnet :provider) (sonnet :ref) (sonnet :contextWindow) (sonnet :reasoning) (sonnet :cost)])
+    (is= "high" (last (sonnet :thinkingLevels)))
+    (call "settings.set_favorite_models" {:favorites ["anthropic/claude-sonnet-5-5"]})
+    (call "settings.set_default_model" {:provider "anthropic" :model "claude-haiku-5-5"})
+    (def c2 (call "session.model_catalog" {:id sid}))
+    (is= [["anthropic/claude-sonnet-5-5"] "anthropic/claude-haiku-5-5"] [(tuple/slice (c2 :favoriteModels)) (c2 :defaultModel)])
+    (throws (call "settings.set_favorite_models" {:favorites "x"}) "requires a favorites array")
+    # The settings menu's read, and a write of a row that is no live switch.
+    (def s (call "session.settings" {:id sid}))
+    (is= [true true "all" "one-at-a-time" "auto" "off" [] 95 "user-only"]
+         [(s :autoCompaction) (s :autoRetry) (s :steeringMode) (s :followUpMode) (s :transport) (s :thinkingLevel)
+          (s :availableThinkingLevels) (s :compactionThreshold) (s :treeFilterMode)])
+    (call "session.set_setting" {:id sid :path "treeFilterMode" :value "all"})
+    (call "session.set_transport" {:id sid :transport "websocket"})
+    (is= ["all" "web-socket"] [((call "session.settings" {:id sid}) :treeFilterMode)
+                                ((call "session.settings" {:id sid}) :transport)])
+    (throws (call "session.set_setting" {:id sid :path "shellPath" :value "/bin/zsh"}) "shellPath is not a menu setting")
+    (throws (call "session.set_setting" {:id sid :path "compaction.thresholdPercent" :value "lots"}) "not a valid value")))
+
+(deftest the-tree-moves-the-leaf-and-the-snapshot-follows
+  (def dir (fresh-dir "tree"))
+  (def rt (runtime/make-runtime dir))
+  (def call (caller rt))
+  (defer (runtime/shutdown rt)
+    (def sid ((call "session.create" {:cwd tmp :model "faux" :script [{:text "one"} {:code "(+ 1 2)"} {:text "two"}
+                                                                       {:text "again"}]}) :id))
+    (prompt call rt sid "first")
+    (prompt call rt sid "second")
+    (def t (call "session.tree" {:id sid}))
+    (is= "user-only" (t :filterMode))
+    (is= @[["user" "first"] ["assistant" "one"] ["user" "second"] ["call" "[eval: (+ 1 2)]"] ["tool" "[eval] 3"]
+           ["assistant" "two"]]
+         (map |[($ :kind) ($ :text)] (t :nodes)))
+    (def [u1 a1 u2] (map |($ :id) (t :nodes)))
+    (is= (get-in t [:nodes 5 :id]) (t :leaf))
+    (is= {:messages @[{:entryId u1 :text "first"} {:entryId u2 :text "second"}]} (call "session.fork_messages" {:id sid}))
+    # Re-entering the second prompt: the leaf goes to its parent, its text comes back.
+    (is= {:cancelled false :editorText "second"} (call "session.navigate_tree" {:id sid :targetId u2}))
+    (is= a1 ((call "session.tree" {:id sid}) :leaf))
+    (is= @["first" "one"] (map |(let [c (get-in $ [:message :content])] (if (string? c) c ((first c) :text)))
+                               ((call "session.snapshot" {:id sid}) :messages)))
+    # The next prompt grows a branch from there.
+    (prompt call rt sid "other")
+    (def t2 (call "session.tree" {:id sid}))
+    (is= a1 ((find |(= ($ :text) "other") (t2 :nodes)) :parentId))
+    (is= {:cancelled false} (call "session.navigate_tree" {:id sid :targetId (t2 :leaf)}))
+    (throws (call "session.navigate_tree" {:id sid :targetId "nope"}) "Entry nope not found")
+    # A fork before the second prompt: a new session with what came before it.
+    (def f (call "session.fork" {:id sid :entryId u2 :position "before"}))
+    (is= "second" (f :selectedText))
+    (is= @["first" "one" session/kernel-reset-notice] (map |($ :text) (call "session.messages" {:id (f :id)})))))
+
+(deftest a-saved-session-is-deleted-with-its-jobs
+  (def dir (fresh-dir "delete"))
+  (def rt (runtime/make-runtime dir))
+  (def sch (schedules/start rt))
+  (def call (caller rt))
+  (defer (do (schedules/stop sch) (runtime/shutdown rt))
+    (def sid ((call "session.create" {:cwd tmp :model "faux" :script [{:text "ok"}]}) :id))
+    (prompt call rt sid "hello")
+    (call "schedule.add" {:id sid :schedule "every 10m" :prompt "ping"})
+    (def keep ((call "session.create" {:cwd tmp :model "faux" :script []}) :id))
+    (is= {:session sid :deleted true} (call "session.delete" {:id sid}))
+    (is= @[keep] (map |($ :id) ((call "sessions.summaries" {}) :sessions)))
+    (is= nil (session/record (rt :store) sid))
+    (is (empty? (log/read-stream (rt :store) (string "jsonl/" sid))))
+    (is= @["cancelled"] (map |($ :status) (filter |(= ($ :activeSessionId) sid) (store/read-jobs (sch :store)))))
+    (throws (call "session.delete" {:id sid}) (string "no saved session " sid))
+    # The store reopens without it.
+    (def again (log/open (string dir "/agent.wal")))
+    (is= nil (get-in again [:streams (string "jsonl/" sid)]))
+    (log/close again)))
+
+(report)
