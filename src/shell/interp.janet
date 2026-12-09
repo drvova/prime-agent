@@ -467,8 +467,10 @@
   (def sub (subshell sh))
   (put sub :pid n)
   (put job :fiber (spawn-fiber sh (fn []
-                    (put job :status (try (run-and-or sub (merge item {:background false}) (merge io {0 (io/no-input)}))
-                                       ([e] (if (b/control? e :exit) (e :status) 1))))
+                    (def status (try (run-and-or sub (merge item {:background false}) (merge io {0 (io/no-input)}))
+                                  ([e] (if (b/control? e :exit) (e :status) 1))))
+                    # A `kill` already gave the job its status (143).
+                    (unless (job :status) (put job :status status))
                     (ev/give (job :done) :done))))
   (put sh :last-job n)
   0)
@@ -565,22 +567,36 @@
     # `$$`, `$!` and a job's pid are job numbers, so `kill` never hands one to
     # the system: `kill $$` and `kill 0` end the script, a job number (or
     # `%n`) cancels that job, and only a program this script started is
-    # signalled. Anything else is refused.
+    # signalled. Anything else is refused. Signal 0 only asks whether the
+    # target is still there, and a job that has ended keeps its status.
     "kill" (fn [sh argv io]
-             (def targets (filter |(not (string/has-prefix? "-" $)) (slice argv 1)))
-             (when (and (> (length argv) 2) (= (argv 1) "-s")) (array/remove targets 0))
+             (def words (slice argv 1))
+             (def first-word (get words 0 ""))
+             (def [spec at] (cond
+                              (index-of first-word ["-s" "-n"]) [(get words 1) 2]
+                              (= first-word "--") [nil 1]
+                              (and (string/has-prefix? "-" first-word) (> (length first-word) 1)) [(string/slice first-word 1) 1]
+                              [nil 0]))
+             (def probe (= spec "0"))
+             (def targets (slice words at))
              (when (empty? targets) (ex/shell-error "kill: usage: kill [-s sigspec | -signum] pid | jobspec ..."))
              (var status 0)
+             (defn gone [t] (io/write (io 2) "bash: kill: (" t ") - No such process\n") (set status 1))
              (each t targets
                (def n (scan-number (string/triml t "%")))
                (def job (when n (get-in sh [:shared :jobs n])))
                (cond
                  (nil? n) (do (io/write (io 2) "bash: kill: " t ": arguments must be process or job IDs\n") (set status 1))
-                 (or (= n 0) (= n (sh :pid))) (b/control :exit 143)
-                 job (do (when-let [f (job :fiber)] (cancel-fiber sh f "killed"))
-                       (put job :status 143))
-                 (get-in sh [:shared :children n]) (kill-group n)
-                 (do (io/write (io 2) "bash: kill: (" t ") - No such process\n") (set status 1))))
+                 (or (= n 0) (= n (sh :pid))) (unless probe (b/control :exit 143))
+                 job (cond
+                       (job :status) (when probe (gone t))
+                       probe nil
+                       (do (when-let [f (job :fiber)] (cancel-fiber sh f "killed"))
+                         (put job :status 143)))
+                 (get-in sh [:shared :children n]) (if probe
+                                                     (unless (processes/group-alive? n) (gone t))
+                                                     (kill-group n))
+                 (gone t)))
              status)
     "wait" (fn [sh argv io]
              (if (> (length argv) 1)

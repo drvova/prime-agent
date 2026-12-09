@@ -204,6 +204,21 @@ jq --stream . f.json; echo "option rc=$?"```)
   (is= [{:exit -1 :stdout "" :stderr "" :timed-out true :truncated 0} [:error "cell stopped"]]
        [timed (ev/with-deadline 60 (ev/take ended))]))
 
+(deftest kill-0-only-asks-and-an-ended-job-keeps-its-status
+  # `kill -0` probes a job without ending it (and is how the script waits
+  # here for a job's end); `kill` of a job that already ended leaves its
+  # status to `wait`; a killed job's status stays 143 however late `wait`
+  # asks; `kill -0 $$` does not end the script.
+  (is= [0 (string "probe=0\nwaited=0\nbash: kill: (2) - No such process\nafter=1\n"
+                  "kill=0\nrc=3\n"
+                  "killed rc=143\n"
+                  "self=0\n")]
+       (run (string "sleep 0.3 & kill -0 $!; echo \"probe=$?\"; wait $!; echo \"waited=$?\"; kill -0 2; echo \"after=$?\"\n"
+                    "(exit 3) & while kill -0 $! 2>/dev/null; do sleep 0.01; done\n"
+                    "kill $!; echo \"kill=$?\"; wait $!; echo \"rc=$?\"\n"
+                    "sleep 5 & sleep 0.05; kill $!; sleep 0.05; wait $!; echo \"killed rc=$?\"\n"
+                    "kill -0 $$; echo \"self=$?\""))))
+
 (deftest an-expansion-past-the-limits-fails-its-line-and-the-script-goes-on
   (is= [0 (string "bash: brace expansion: 2000000 words is more than this shell expands (at most 1000000 words and 33554432 bytes)\n"
                   "rc=1\n"
