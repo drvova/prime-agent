@@ -220,6 +220,12 @@
     (def notices (filter |(= :notify ($ :type)) events))
     (is= 1 (length notices))
     (is (string/has-prefix? "[model-prompt-error]" ((first notices) :text)))
+    # The transcript keeps it as a display-only row the model's context never holds.
+    (session/save-new-messages st s)
+    (is= @[["model_prompt_error" true ((first notices) :text)]]
+         (map |[($ :customType) ($ :display) ($ :content)]
+              (filter |(= "custom_message" ($ :type)) (session/transcript-rows st "g2"))))
+    (is= @[] (session/load-messages st "g2"))
     # The cache-stable prefix is the static layers, ending before the dynamic tail.
     (def prefix (string/slice (s :system) 0 (s :system-prefix-len)))
     (is (string/find "Only false and nil are falsey" prefix))

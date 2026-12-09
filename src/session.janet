@@ -107,7 +107,8 @@
       (put msgs i (struct ;(kvs m) :entry-id id))))
   (put s :saved (length msgs))
   # The engine's state rows: each context edit, and the goal's state when it
-  # changed, as custom entries the model's context never holds.
+  # changed, as custom entries the model's context never holds; an entry
+  # with :content is a display-only notice row the user reads.
   (def owed (array/slice (get s :custom-entries [])))
   (when-let [entries (s :custom-entries)] (array/clear entries))
   (when-let [g (s :goal)]
@@ -117,9 +118,12 @@
       (put s :goal-saved goal-state)))
   (each e owed
     (def id (transcript/new-entry-id (s :entry-ids)))
-    (append-line store (s :id) (transcript/line {:type "custom" :id id :parentId (s :leaf)
-                                                 :timestamp (transcript/iso-time (transcript/now-ms))
-                                                 :customType (e :customType) :data (e :data)}))
+    (def at (transcript/iso-time (transcript/now-ms)))
+    (append-line store (s :id) (transcript/line (if (e :content)
+                                                  {:type "custom_message" :id id :parentId (s :leaf) :timestamp at
+                                                   :customType (e :customType) :content (e :content) :display true}
+                                                  {:type "custom" :id id :parentId (s :leaf) :timestamp at
+                                                   :customType (e :customType) :data (e :data)})))
     (put (s :entry-ids) id true)
     (put s :leaf id))
   (- (length msgs) from))
@@ -400,7 +404,10 @@
   (put s :note-reuse note-reuse)
   (unless (empty? (extras :errors))
     (put s :model-prompt-errors (extras :errors))
-    ((s :on-event) {:type :notify :text (model-prompts/error-text (extras :errors))}))
+    ((s :on-event) {:type :notify :text (model-prompts/error-text (extras :errors))})
+    # The transcript keeps it as a display-only row, saved with the session's next rows.
+    (array/push (s :custom-entries) {:customType model-prompts/error-custom-type
+                                     :content (model-prompts/error-text (extras :errors))}))
   # A new session's reasoning level and goal, as its launch asked.
   (unless known
     (when-let [level (launch :thinking)]
