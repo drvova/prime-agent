@@ -76,6 +76,8 @@
 (import ./tui/screens :as screens)
 (import ./tui/reconnect :as reconnect)
 (import ./telemetry/platform :as platform)
+(import ./lease :as lease)
+(import ./kernel/processes :as processes)
 
 (defn run
   ```Run the TUI. `connect` returns a daemon client (called on a background
@@ -279,6 +281,19 @@
           (cond (not ok) (chat/notice (a :chat) (string "external editor: " r) :error)
                 (string? r) (editor/set-text (a :editor) r)))
         (chat/notice (a :chat) "no external editor: set $VISUAL or $EDITOR" :warning))
+      # Ctrl+Z (pa-tui `suspend.rs`): the terminal goes back to the shell as
+      # it was, the process stops itself; SIGCONT continues it here, and the
+      # modes and the whole frame come back.
+      [:suspend]
+      (do
+        (write leave-modes)
+        (when raw? ((tty-lib "restore") 0))
+        (def me (lease/own-pid))
+        (processes/signal-process me (processes/start-id me) "TSTP")
+        (when raw? ((tty-lib "raw") 0))
+        (write enter-modes)
+        (set shown nil)
+        (update-in a [:counters :tui_suspend_count] |(inc (or $ 0))))
       [:terminal bytes] (buffer/push extra bytes)
       [:quit reason] (set quit reason)
       [:track name props] (track name props)))

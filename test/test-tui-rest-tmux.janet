@@ -43,6 +43,23 @@
         (is (string/find "first answer" s1) (string "the chat was not re-read: " s1))
         (type-in t "!echo reattached-ok" "Enter")
         (def s2 ((t :wait-for) "✓ exit 0"))
-        (is (string/find "reattached-ok" s2) (string "the command did not run: " s2))))))
+        (is (string/find "reattached-ok" s2) (string "the command did not run: " s2))))
+
+    (deftest ctrl-z-suspends-to-the-shell-and-fg-brings-the-window-back
+      (def t (launch "suspend" [{:text "ok"}] :job-control true))
+      (defer ((t :stop))
+        ((t :wait-for) "faux:off")
+        (type-in t "draft")
+        ((t :wait-for) "> draft")
+        (type-in t "C-z")
+        # The shell has the terminal back, as it was: its prompt, no frame.
+        (def s1 ((t :wait-for) "Stopped"))
+        (is (not (string/find "faux:off" s1)) s1)
+        (type-in t "fg" "Enter")
+        # The whole frame is back, the draft kept, and the keys reach it.
+        (def s2 ((t :wait-for) "faux:off"))
+        (is (string/find "> draft" s2) s2)
+        (type-in t "!")
+        (is (string/find "> draft!" ((t :wait-for) "> draft!")))))))
 
 (report)

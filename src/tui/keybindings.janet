@@ -52,6 +52,7 @@
     ["app.input.clear" ["escape"] "Interrupt response or clear prompt"]
     ["app.exit" ["ctrl+d"] "Exit when editor is empty"]
     ["app.editor.external" ["ctrl+g"] "Open external editor"]
+    ["app.suspend" ["ctrl+z"] "Suspend to background"]
     ["app.shortcuts.open" ["?"] "Show the shortcut overview (on an empty prompt)"]
     ["app.thinking.cycle" ["shift+tab"] "Cycle thinking level"]
     ["app.tools.expand" ["ctrl+o"] "Show every row of cell results, or collapse them again"]])

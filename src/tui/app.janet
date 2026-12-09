@@ -9,6 +9,7 @@
 #   [:switch sid]              follow session `sid` instead: subscribe to its
 #                              stream, take its snapshot, `attach` it
 #   [:external-editor]         hand the terminal to $VISUAL/$EDITOR
+#   [:suspend]                 hand the terminal back to the shell, stopped (Ctrl+Z)
 #   [:quit reason]             leave (`tui exit`'s exit_reason)
 #   [:track name props]        a telemetry event, handed to the worker
 #
@@ -375,6 +376,7 @@
             "app.input.clear" (do (if (app :running) (effect app :abort) (editor/clear ed)) true)
             "app.exit" (if (editor/empty-text? ed) (do (effect app :quit "ctrl_d") true) false)
             "app.editor.external" (do (effect app :external-editor) true)
+            "app.suspend" (do (effect app :suspend) true)
             "app.shortcuts.open" (if (editor/empty-text? ed) (do (screens/open app "shortcuts") true) false)
             "app.thinking.cycle" (do (when (app :connected) (effect app :call "session.cycle_effort" {} :effort)) true)
             "app.tools.expand" (do (update (app :chat) :expanded not) true)
