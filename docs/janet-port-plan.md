@@ -893,7 +893,18 @@ the Janet wire.
   packages); `session export` reads a transcript without the Rust
   session manager's repair and version migration, and its data carries no
   system prompt, tools or pre-rendered tool HTML (as the Rust CLI's file
-  export); sign-in for providers other than Anthropic.
+  export); sign-in for providers other than Anthropic; `--model` is
+  matched exactly against the catalog, not by pa-core's
+  `resolve_cli_model` (patterns, a `:<level>` suffix, a custom model id for
+  a known `--provider` with its warning): an unknown one is the run's
+  error.
+- Review (branch `port/w11-cli-review`): a print run whose `--resume`,
+  `--fork` or model cannot be opened reports one `Error:` line (it printed
+  a stack trace); a `--no-session` run records no workspace checkpoints
+  (it wrote a shadow repository of the cwd under the agent dir); an
+  unknown `--provider` is worded as the Rust resolver's and matched
+  without case; `reuse prune` removes a link inside a skill's directory
+  without following it (it emptied the link's target, then failed).
 
 ### W12 — Telemetry and performance (pa-telemetry 7k, pa-perf 6k, usage 1k)
 - The versioned event schema with every adoption event, sinks and delivery
