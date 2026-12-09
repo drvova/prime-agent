@@ -479,7 +479,12 @@ Status (branch `port/w6-mcp`):
 - Remains: the plugin catalog kind (`mcp-list :kind "catalog"`, the
   built-in and remote service catalog with its hourly refresh); one stdio
   server pool shared between sessions (Rust's
-  `two_kernels_share_one_stdio_server`).
+  `two_kernels_share_one_stdio_server`); the background listing lists the
+  servers one after another, where Rust's `tool_listing` lists them at
+  once, and its per-server limit (10 s) stops a server still starting
+  under a longer `startupTimeoutMs`, so the first cell opens it again; the
+  `[mcp]` lines between cells are the client's, so a child's cell can take
+  a line its parent's next cell would have shown.
 
 ### W7 — Settings, skills, packages, resources (settings 5k, skills 2k, packages 5k, resources 1k, prompts 2k)
 - The full settings schema and switches, model-prompts TOML rule map, skill
