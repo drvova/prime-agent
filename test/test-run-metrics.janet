@@ -6,6 +6,8 @@
 (import ../src/telemetry/run_metrics :as run-metrics)
 (import ../src/runtime/runtime :as runtime)
 (import ../src/telemetry :as tm)
+(import ../src/runtime/rpc :as rpc)
+(import ../src/runtime/bus :as bus)
 
 (def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-runmetrics-" (os/time) (math/floor (* 1e6 (os/clock)))))
 (os/mkdir tmp)
@@ -83,6 +85,35 @@
         "model_call_count" 3 "input_tokens" 13 "output_tokens" 9 "total_tokens" 52 "terminal_outcome" "success"}
        (pick ended ["prompt_count" "run_count" "successful_run_count" "failed_run_count" "tool_call_count"
                     "model_call_count" "input_tokens" "output_tokens" "total_tokens" "terminal_outcome"]))
+  (runtime/shutdown rt))
+
+(deftest an-aborted-run-ends-cancelled-and-counts-as-aborted
+  # The aborted run is the catalog's `cancelled`, never an error.
+  (def sunk (ev/chan 64))
+  (def sink {:name "test" :send (fn [_ events] (each e events (ev/give sunk e)) :sent)})
+  (def dir (string tmp "/abort"))
+  (os/mkdir dir)
+  (def rt (runtime/make-runtime dir :telemetry-sinks [sink]))
+  (runtime/open-session rt "a1" {:create true :cwd tmp :model "faux"
+                                 :script @[{:code `(ask "Proceed?")`} {:text "ok"}]})
+  (def sub (bus/subscribe (rt :bus) "agent/a1/stream"))
+  (rpc/dispatch rt (rpc/make-conn (fn [_] nil)) {:id 1 :method "session.attach" :params {:id "a1" :userQuestions true}})
+  (runtime/prompt rt "a1" "go")
+  # The run is under way once its question is open.
+  (ev/with-deadline 10
+    (while (not= "question_open" (get-in (ev/take (sub :chan)) [:data :type]))))
+  (runtime/abort rt "a1")
+  (runtime/stop-session rt "a1")
+  (tm/flush (rt :telemetry))
+  (def seen @{})
+  (while (pos? (ev/count sunk))
+    (def e (ev/take sunk))
+    (put seen (e :name) (e :properties)))
+  (defn pick [props ks] (table/to-struct (tabseq [k :in ks] k (props k))))
+  (is= {"outcome" "aborted" "terminal_outcome" "cancelled" "stop_reason" "aborted" "end_reason" "aborted"}
+       (pick (seen "agent run completed") ["outcome" "terminal_outcome" "stop_reason" "end_reason"]))
+  (is= {"run_count" 1 "aborted_run_count" 1 "failed_run_count" 0 "successful_run_count" 0}
+       (pick (seen "agent session ended") ["run_count" "aborted_run_count" "failed_run_count" "successful_run_count"]))
   (runtime/shutdown rt))
 
 (os/execute ["rm" "-rf" tmp] :p)

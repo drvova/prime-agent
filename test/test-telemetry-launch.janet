@@ -21,8 +21,9 @@
 
 (defn hanging-endpoint
   ```A loopback endpoint that reads every request and never answers. Returns
-  {:url :received (fn [needle] true once a request held needle, within 10 s)
-  :close}.```
+  {:url :mark (fn [] where the bytes received so far end) :received (fn
+  [needle &opt from] true once a request held needle past mark `from`, within
+  10 s) :close}.```
   []
   (def seen @"")
   (def got (ev/chan 64))
@@ -37,11 +38,12 @@
              ([_] nil)))
          nil (ev/chan 1))
   {:url (string "http://127.0.0.1:" (in (net/localname server) 1) "/events")
-   :received (fn [needle]
+   :mark (fn [] (length seen))
+   :received (fn [needle &opt from]
                (def deadline (+ (os/clock :monotonic) 10))
-               (while (and (not (string/find needle seen)) (< (os/clock :monotonic) deadline))
+               (while (and (not (string/find needle seen (or from 0))) (< (os/clock :monotonic) deadline))
                  (try (ev/with-deadline 0.5 (ev/take got)) ([_] nil)))
-               (truthy? (string/find needle seen)))
+               (truthy? (string/find needle seen (or from 0))))
    :close (fn [] (:close server))})
 
 (def endpoint (hanging-endpoint))
@@ -141,8 +143,10 @@
   process still exits within its bounded last delivery.```
   [what event run]
   (def base (run quiet-env))
+  # Only what this launch sent counts: an earlier test's batch holds the same event.
+  (def from ((endpoint :mark)))
   (def hang (run hanging-env))
-  (is ((endpoint :received) (string/format "%j" event)) (string what ": the endpoint received no " event))
+  (is ((endpoint :received) (string/format "%j" event) from) (string what ": the endpoint received no " event))
   (for i 0 (length (base :marks))
     (is (< (- ((hang :marks) i) ((base :marks) i)) 1)
         (string/format "%s: mark %d at %.3f s with the hanging sink, %.3f s without"
@@ -178,9 +182,10 @@
 (deftest a-hanging-sink-never-delays-a-daemon-commands-answer
   # The daemon boots under the hanging sink; a daemon command answers while its delivery hangs.
   (def dir (fresh-dir "commands"))
+  (def from ((endpoint :mark)))
   (def d (daemon/start dir :launch-env hanging-env))
   (defer ((d :stop))
-    (is ((endpoint :received) "worker_adoption"))
+    (is ((endpoint :received) "worker_adoption" from))
     (def r (launch ["sessions"] dir hanging-env ["No"]))
     (is (< (first (r :marks)) 3) (string/format "the command answered at %.3f s" (first (r :marks))))
     (is= 0 (r :code))))
