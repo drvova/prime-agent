@@ -1146,6 +1146,19 @@ the Janet wire.
     table with 100,000 `(put t x (string x))` takes about 7 s, while a
     million-step loop takes 0.26 s and mapping 100,000 numbers 0.04 s;
     `kernel-compute` keeps its table at 10,000 entries.
+  - Not yet on `agent run completed` (Rust's run half carries them): the
+    per-tool `tool_<name>_*`/`mcp_tool_*` aggregates, `model_latency_p50_ms`,
+    `retry_wait_ms`, `tool_duration_ms`, `max_stream_gap_ms`,
+    `first_reasoning_ms`, the loop-guard, stub/idle/native compaction,
+    continuation and cache-prefix-break counts, `run_index` and
+    `error_category`; `agent session ended`'s auth strategy counts.
+  - `usage.quotas` reads the runtime's launch environment, as the daemon's
+    `usage` method does, not the calling session's scope.
+  - Review (`port/w12-perf-review`): tests for an aborted run's
+    `aborted`/`cancelled` outcome and totals, a failed cell's tool error,
+    and a runtime session's per-day cap reading the agent dir's saved
+    spend; the launch guards now count only the delivery their own launch
+    sent (each had been satisfied by an earlier test's batch).
 
 ### W13 — Cutover
 - Install and upgrade path, release archives, CI on the port, the Rust
