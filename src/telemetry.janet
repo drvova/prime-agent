@@ -37,12 +37,19 @@
 
 (defn- now-ms [] (math/floor (* 1000 (os/clock :realtime))))
 
+(defn- wire-value
+  # A primitive as it can be written: a number with no JSON form (NaN, an
+  # infinity) is null, as serde_json makes it; the catalog then drops it
+  # where the property is not nullable.
+  [x]
+  (if (and (number? x) (or (nan? x) (= x math/inf) (= x math/-inf))) :null x))
+
 (defn- property-value
   "A property value as it may ride an event, or nil when it may not."
   [v]
-  (cond (catalog/primitive? v) v
+  (cond (catalog/primitive? v) (wire-value v)
         (and (dictionary? v) (all catalog/primitive? (values v)))
-        (table/to-struct (tabseq [[k x] :pairs v] (string k) x))))
+        (table/to-struct (tabseq [[k x] :pairs v] (string k) (wire-value x)))))
 
 (defn- wake [c] (unless (ev/full (c :wake)) (ev/give (c :wake) true)))
 

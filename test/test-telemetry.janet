@@ -96,6 +96,17 @@
        (table/to-struct (get-in (events m) [0 :properties])))
   (tm/shutdown c))
 
+(deftest a-number-with-no-json-form-is-null-and-the-worker-goes-on
+  # Regression: a NaN or an infinity once killed the worker as it sized the
+  # batch (no JDN or JSON form), silently dropping every later event.
+  (def m (mock-sink))
+  (def c (tm/client :sinks [m] :install-id "i" :batch-size 1 :flush-interval 60))
+  (tm/track c "odd numbers" {:nan math/nan :inf math/inf :map {:neg math/-inf}})
+  (tm/track c "after")
+  (is (wait-until |(= ["odd numbers" "after"] (names m))))
+  (is= {"nan" :null "inf" :null "map" {"neg" :null}} (table/to-struct (get-in (events m) [0 :properties])))
+  (tm/shutdown c))
+
 (deftest the-queue-cap-drops-the-oldest-per-sink
   (def m (mock-sink))
   (def c (tm/client :sinks [m] :install-id "i" :batch-size 1000 :flush-interval 60 :queue-capacity 4))
