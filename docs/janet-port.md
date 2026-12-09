@@ -29,8 +29,10 @@ collapses the Rust host / Chez kernel split into one language. Phases:
   rest parameter is exempt.
 - Cells are confined to a whitelist; runaway cells are stoppable; per-cell
   bounds on stack, time and steps (phase 2).
-- Telemetry is fire-and-forget: `emit` never waits; a hanging sink cannot
-  delay a caller (`telemetry-never-waits-on-a-hanging-sink`). Properties are
+- Telemetry is fire-and-forget: `track` never waits; a hanging sink cannot
+  delay a caller (`a-hanging-sink-never-delays-a-caller-and-the-worker-bounds-it`)
+  nor any launch path: daemon boot, session create, the TUI's first paint
+  and ready prompt (test/test-telemetry-launch.janet). Properties are
   primitives only.
 - Crash-safe durable state, transcripts as the recovery source, session
   leases, self-heal with backoff (phase 4/5).
