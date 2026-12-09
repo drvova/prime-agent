@@ -78,5 +78,17 @@
        (map |($ :text) (answered :seen)))
   (runtime/shutdown rt))
 
+(deftest a-transient-failure-is-retried-without-the-failed-attempts-text
+  (def rt (runtime/make-runtime (string tmp "/d")))
+  (runtime/open-session rt "s1" {:create true :cwd tmp :model "faux"
+                                 :script @[{:text "it is gr" :error "provider: http://faux returned 503: busy"}
+                                           {:text "it is blue"}]})
+  (def sub (bus/subscribe (rt :bus) "agent/s1/side_question"))
+  (def conn (rpc/make-conn (fn [_] nil)))
+  (call rt conn "session.start_side_question" {:id "s1" :sideQuestionId "q1" :question "what colour?"})
+  # The retried attempt's partial answers start over: none repeats the failed one's text.
+  (is= @["" "it is gr" "" "it is blue" "it is blue"] (map |($ :answer) (events-until-terminal sub)))
+  (runtime/shutdown rt))
+
 (os/execute ["rm" "-rf" tmp] :p)
 (report)

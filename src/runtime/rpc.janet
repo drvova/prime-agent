@@ -17,7 +17,6 @@
 (import ./snapshot :as snapshot)
 (import ./switch_commands :as switch-commands)
 (import ./kernel_activity :as kernel-activity)
-(import ./kernel_activity :as kernel-activity)
 (import ./interaction :as interaction)
 (import ./side_runs :as side-runs)
 (import ./subagents :as subagents)

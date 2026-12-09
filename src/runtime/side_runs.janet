@@ -59,8 +59,9 @@
 
 (defn- answer-question
   ```Ask the session's model `question` over a copy of its conversation, after
-  the thread's `previous` {:question :answer} exchanges; `on-text` hears each
-  delta. A call to a tool is answered that tools are off (at most
+  the thread's `previous` {:question :answer} exchanges; `on-text` hears the
+  answer streamed so far after each delta (and after a failed attempt's text
+  is withdrawn). A call to a tool is answered that tools are off (at most
   `max-side-turns` model turns); a transient provider failure is retried
   `max-side-retries` times. The usage bills the session.```
   [s question previous on-text]
@@ -71,19 +72,28 @@
                 {:role :assistant :text (t :answer) :calls []}))
   (array/push messages {:role :user :text (side-question-prompt question (empty? previous))})
   (var answer nil)
+  # The thread's streamed text so far, every turn's together.
+  (def text @"")
   (var turns 0)
   (var retries 0)
   (while (nil? answer)
+    (def attempt-start (length text))
     (def [ok r] (protect (providers/stream-turn target {:system (s :system) :script (s :script) :thinking (s :thinking-level)
                                                         :messages messages}
-                                                |(when (= ($ :type) :text) (on-text ($ :delta))))))
+                                                |(when (= ($ :type) :text)
+                                                   (buffer/push text ($ :delta))
+                                                   (on-text (string text))))))
     (def failure (unless ok (retry/failure-of (string r))))
     (cond
       (and (not ok) failure (< retries max-side-retries) (not (retry/permanent-kind? (failure :kind) retries (failure :status))))
-      (let [delay (retry/retry-delay (inc retries) (failure :retry-after) retry/default-policy)]
+      # Not `delay`: a local of that name is still Janet's `delay` macro in call position.
+      (let [wait (retry/retry-delay (inc retries) (failure :retry-after) retry/default-policy)]
         (++ retries)
-        (when (delay :exceeds-cap) (error r))
-        (ev/sleep (delay :wait)))
+        (when (wait :exceeds-cap) (error r))
+        # The failed attempt's partial answer is withdrawn before the retry streams.
+        (buffer/popn text (- (length text) attempt-start))
+        (on-text (string text))
+        (ev/sleep (wait :wait)))
       (not ok) (error r)
       (do
         (def usage (get r :usage {}))
@@ -125,9 +135,10 @@
                                    :progress |(emit rt id run $ "running") :cancelled |(run :aborted))
                         :rewrite)
                       (answer-question s question (get p :previousTurns [])
-                                       (fn [delta]
-                                         (buffer/push (run :answer) delta)
-                                         (emit rt id run (string (run :answer)) "running"))))))
+                                       (fn [so-far]
+                                         (buffer/clear (run :answer))
+                                         (buffer/push (run :answer) so-far)
+                                         (emit rt id run so-far "running"))))))
                 # An aborted run was settled by its abort.
                 (unless (run :aborted)
                   (put runs qid nil)
