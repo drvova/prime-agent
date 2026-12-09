@@ -202,6 +202,13 @@
   (press a "ctrl+shift+z")
   (is= "alpha b" (editor/text ed)))
 
+(deftest a-newline-replaces-the-selection
+  (def a (attached))
+  (def ed (a :editor))
+  (editor/set-text ed "alpha beta")
+  (press a "alt+shift+left" "shift+enter")
+  (is= "alpha \n" (editor/text ed)))
+
 (deftest a-drag-in-the-chat-selects-its-text-and-the-release-copies-it
   (def a (attached))
   (chat/add (a :chat) @{:kind :notice :text "alpha beta" :role :text})

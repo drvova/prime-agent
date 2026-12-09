@@ -396,7 +396,8 @@
   keybinding id). A select action moves the cursor and keeps the anchor
   where the selection began (Up on the first line, Down on the last, go to
   its start or end rather than through the history); a deletion with a
-  selection deletes it; any other action ends the selection. Returns true
+  selection deletes it, and a newline replaces it; any other action ends
+  the selection. Returns true
   when `id` is an editor action.```
   [ed id]
   (def move (select-moves id))
@@ -416,7 +417,8 @@
       (put ed :anchor anchor)
       true)
     (and (index-of id deletions) (selection ed)) (delete-selection ed)
-    (do (put ed :anchor nil) (edit ed id))))
+    # A newline, as typing does, replaces a selection (its insert takes it out).
+    (do (unless (= id "tui.input.newLine") (put ed :anchor nil)) (edit ed id))))
 
 (defn layout
   ```The editor's visual rows at `width` columns: {:rows [text ...] :spans
