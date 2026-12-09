@@ -673,6 +673,9 @@ registers its screen, command and keys as it loads (the app imports them):
   messaging is paused") and `session.cancel_child`
   (`src/runtime/agent_controls.janet`), `session.context_breakdown`
   (`src/runtime/context_breakdown.janet`).
+- Fix: a session scope's environment names are strings even when it came
+  over the wire (JSON decodes keyword keys), so a TUI launch's
+  `PRIME_AGENT_FAUX_CHILD_SCRIPT` (and every `scope-getenv`) reads it.
 - Tests: `test/test-tui-views.janet` (pure), `test/test-view-methods.janet`
   (the daemon methods), `test/test-tui-views-tmux.janet` (a tmux server per
   test: todo tray and question, `/btw` and `!`, bash and context views,
