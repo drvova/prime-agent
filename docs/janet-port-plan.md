@@ -938,33 +938,102 @@ by the engine) raises the attention signal, not a budget warning or a
 model-prompt error; single-use helpers in `mouse`, `notices`, `clipboard`
 and `images` folded into their callers.
 
-Remains (chrome slice): reconnecting after the daemon's death (and the
-fault a reconnect finds on its session, `session_last_crash`), the update
-notices (the daemon announces no closing and W11 has no update yet), the
-first-run login flow itself, incident notices from the daemon's log (no
-Janet incident classifier), the half-block and sixel image fallbacks (need a
-PNG decoder), the terminal's pixel cell size, mouse selection and copy of a
-selection, click targets inside a picker, a clipboard helper program
-(`wl-copy`, `xclip`, tmux's own buffer) beside OSC 52, suspend (Ctrl+Z), and
-the keybinding ids of screens not yet ported.
+Done, the remaining items (branch `port/w10-rest`), each concern its own
+module under `src/tui/` where it is new:
+- `reconnect`: a window whose daemon connection ends without an announced
+  stop (`system/closing`) keeps its state and recovers: "the daemon
+  connection closed — reconnecting…" (the rule reads `reconnecting…`),
+  `daemon/connect` polled with a backoff doubling from 1 s to 10 s for at
+  most 600 s, a daemon started once when none answers and no keeper owns the
+  agent dir (the keeper's restart is waited for), then `session.open`, the
+  stream, the snapshot and `app/reattach`: the chat rebuilt, the banner
+  (`Daemon reconnected`, or `Daemon restarted (vX) - reconnected` with a
+  newer-version warning), the daemon's death row and the crash the reattach
+  finds on its session (`lastCrash` within 15 min: "Session interrupted by
+  a daemon restart: …", `tui crash notice` kind `session_last_crash`), the
+  stored fault topics replayed after the last stored event the window saw,
+  and what was typed meanwhile sent. Past the window it quits with
+  `daemon_reconnect_failed`.
+- The open question rides the attach's answer (`session.attach` returns
+  `{openQuestion question}`; `question_open` carries `default`, `timeout`
+  and `expiresAt`), so a (re)attached window shows it; a timed question
+  counts down ("Continues with <default> in Ns", a 1 s tick while open).
+- Ctrl+Z (`app.suspend`) leaves the terminal modes, restores the tty and
+  stops the process group through `src/kernel/processes.janet`; `fg`
+  re-enters raw mode and repaints whole (`tui_suspend_count`).
+- `@` mentions (`autocomplete`): a word starting with `@` lists the
+  folder's files, fuzzy-ranked as pa-tui's `fuzzy.rs` (consecutive and
+  word-start bonuses), scoped to the folder the query names; the index is
+  built once per launch off the paint path (`ev/thread`, `.git` and
+  `node_modules` pruned, capped at 50,000 entries); a folder pick lists it
+  (`tui_mention_pill_count`).
+- `queue_strip` (the steers and follow-ups waiting behind the running turn,
+  `⌎ Steering:`/`⌎ Follow-up:`, four rows then `+N more queued`), Alt+Enter
+  (`app.message.followUp`) queues a follow-up, `prompt_stash` (Ctrl+S
+  stashes the draft, the next submit brings it back; `tui_prompt_stash_count`)
+  and `history_search` (Ctrl+R: a picker over the prompt history, newest
+  first, matching every typed word).
+- `bash_output`: a running `!` command's output streams on the session's
+  stream (`src/shell.janet` `run :on-output`; at most 1 MiB streamed), the
+  card keeps a 64 KiB tail, and a cancelled command keeps what it printed.
+- Selection: Shift+arrows, word and line selections and select-all in the
+  editor (`editor/selection`, painted in the `selected` role; typing or a
+  deletion replaces it); Ctrl+Shift+C / Ctrl+X copy and cut, Ctrl+C copies
+  a selection before it clears; a press-drag-release in the chat selects its
+  text, highlighted until the next press, and the release copies it over
+  OSC 52 (`tui_selection_count`).
+- Tree folding and labels (`tree_selector`): Ctrl+Left folds a root or a
+  branch point's child (⊟/⊞ in its connector) or climbs to its segment's
+  start, Ctrl+Right unfolds or goes down to the next branch point; Shift+L
+  edits the selected entry's label (the daemon's new `session.label`, a
+  `label` entry under the leaf; a blank label removes it), Shift+T shows the
+  label times (`session.tree` nodes carry `labelTime`).
+- Theme files (`theme`): the `theme` setting names a built-in (prime, the
+  default; dark; light: the product's theme files) or `<agent dir>/themes/
+  <name>.json`; vars and colors resolve to 24-bit SGR, or to the 256-color
+  cube on a limited terminal (pa-tui's `detect_color_mode` and
+  `rgb_to_256`); an unknown or broken one falls back to prime. The file is
+  read before the first paint; `/settings` has the Theme row, which saves the
+  setting (`session.set_setting "theme"`, `session.settings` answers it) and
+  repaints at once.
+- pa-tui's inbound goldens: `test/test-tui-goldens.janet` translates each of
+  the five recorded streams (`crates/pa-tui/tests/goldens/inbound/`) to the
+  Janet wire and replays it through the app; the frame holds the
+  conversation pa-tui's frame shows and matches the committed Janet frame
+  (`test/goldens/tui-inbound/`, BLESS=1). Found: a cell card glued printed
+  output to its value ("4242"); the value now starts its own line.
+- Tests: `test/test-tui-rest.janet` (pure) and `test/test-tui-rest-tmux.janet`
+  (a window reattaching after its daemon is SIGKILLed, `@` search, the strip
+  with the stash and history search, a streaming `!` command, selection and
+  a drag copied into tmux's buffer, a saved label and a folded root, a theme
+  switch seen in the pane's colors, Ctrl+Z and `fg`), with
+  `test/test-picker-commands.janet` (`session.label`) and
+  `test/test-tui-goldens.janet`.
 
-Remains (W10): pickers: a forked session of a faux launch has no script (the
+Remains (W10): an announced stop (`system/closing`, a deliberate
+shutdown or an update) still leaves the window at once, where pa-tui waits
+up to 60 s for the successor; a session revived by the restarted daemon has
+no faux script (W9: the script is not kept), so the reconnect test sends a
+`!` command rather than a prompt; the `@` index reads no `.gitignore` and
+lists no image attachments; the update notices, the first-run login flow,
+incident notices from the daemon's log, the half-block and sixel image
+fallbacks, the terminal's pixel cell size, click targets inside a picker, a
+clipboard helper program beside OSC 52, and the keybinding ids of screens not
+yet ported. Pickers: a forked session of a faux launch has no script (the
 daemon's `session.fork` passes none); `fork {entryId}` makes a new session
 where pa-tui's replaces the session under its id; navigation without the
-branch summary or `restoreFiles`; tree folding and label editing; unlisted
-effort levels; the model picker's filter chips, details view and accounts;
-recent models recorded only by a cycle or a default; delete moves nothing
-to a trash; `tui rewinds used` and `tui toolbar pickers used`; settings rows
-beyond those the daemon reads. Views: the agents view's saved-session
-catalog (open, resume, rename, delete, reply, search, scopes), `bash_output`
-streaming of a running `!` command, a `!` pane inside `/btw` and `/btw`
-follow-ups, the question panel's forms, decks, notes and timeout countdown,
-an open question re-shown after a reattach, the context view's cache and
-compaction history and subagent rows, the bash view's lazy tail paging, and
-the queue strip. Chrome: as its own list above. Everywhere: `@` fuzzy file
-search, selection in the editor, the follow-up key, prompt stash and history
-search, themes beyond the built-in palette, and pa-tui's inbound goldens on
-the Janet wire.
+branch summary or `restoreFiles`; unlisted effort levels; the model picker's
+filter chips, details view and accounts; recent models recorded only by a
+cycle or a default; delete moves nothing to a trash; `tui rewinds used` and
+`tui toolbar pickers used`; settings rows beyond those the daemon reads (the
+theme row lists the themes without a live preview while moving). Views: the
+agents view's saved-session catalog (open, resume, rename, delete, reply,
+search, scopes), a `!` pane inside `/btw` and `/btw` follow-ups, the question
+panel's forms, decks and notes (they need the kernel's `ask` to take a list
+of questions, and `question`/`choice`), the context view's cache and
+compaction history and subagent rows, and the bash view's lazy tail paging.
+The selection keeps no selection inside screens and does not scroll the chat
+while dragging past its edge.
 
 ### W11 — CLI commands (pa-cli 29k, update 7k)
 - Every `prime-agent` command and flag kept: sessions, list, stop, rename,
