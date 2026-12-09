@@ -152,10 +152,20 @@
   (is= @[[:track "agent command used" {:command_name "usage"}] [:call "session.usage" {} {:command "usage"}]]
        (app/take-effects a))
   (is= 1 (get-in a [:counters :tui_slash_accept_count]))
-  # The reply shows in the chat; a fork follows the new session.
+  # A fork follows the new session: its stream's events, numbered from its
+  # own start, are held until its snapshot and kept past what that holds;
+  # the old session's are dropped.
+  (app/stream-event a {:event "agent/s1/stream" :data {:type "turn_end" :stop "answered" :sequence 40}})
+  (app/take-effects a)
   (app/reply a {:command "fork"} true {:id "s2"})
-  (is= "s2" (a :sid))
-  (is= @[[:subscribe "s2"]] (app/take-effects a)))
+  (is= @[[:switch "s2"]] (app/take-effects a))
+  (app/stream-event a {:event "agent/s2/stream" :data {:type "text" :delta "held " :sequence 1}})
+  (app/stream-event a {:event "agent/s2/stream" :data {:type "text" :delta "after" :sequence 2}})
+  (app/attach a "s2" {:model "faux" :lastEventSequence 1 :messages [{:message {:role "user" :content "copied"}}]})
+  (app/stream-event a {:event "agent/s1/stream" :data {:type "text" :delta "old" :sequence 41}})
+  (app/stream-event a {:event "agent/s2/stream" :data {:type "text" :delta " more" :sequence 3}})
+  (is= [:splash :user :notice :assistant] (tuple/slice (map |($ :kind) (get-in a [:chat :entries]))))
+  (is= ["copied" "now in s2" "after more"] (tuple/slice (map |($ :text) (array/slice (get-in a [:chat :entries]) 1)))))
 
 (deftest ctrl-c-aborts-a-turn-clears-the-draft-then-exits-on-a-second-press
   (def a (app/make {:cwd tmp :model "faux" :env {}}))

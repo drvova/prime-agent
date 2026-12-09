@@ -6,7 +6,8 @@
 #   [:call method params tag]  a daemon call; its answer comes back to `reply`
 #   [:prompt text]             send a prompt to the session
 #   [:abort]                   abort the running turn (and resume the lane)
-#   [:subscribe sid]           follow another session's stream
+#   [:switch sid]              follow session `sid` instead: subscribe to its
+#                              stream, take its snapshot, `attach` it
 #   [:external-editor]         hand the terminal to $VISUAL/$EDITOR
 #   [:quit reason]             leave (`tui exit`'s exit_reason)
 #   [:track name props]        a telemetry event, handed to the worker
@@ -30,7 +31,7 @@
   (chat/add c @{:kind :splash :cwd (info :cwd) :model (info :model)})
   @{:info info :keymap (or km (kb/keymap)) :chat c :editor (editor/make)
     :status @{:name nil :model (info :model)} :screens @[] :complete nil
-    :connected false :running false :sid nil :queue nil :todos nil :question nil
+    :connected false :running false :sid nil :attach-seq 0 :switching nil :held @[] :queue nil :todos nil :question nil
     :effects @[] :counters @{} :exit-armed false :pending @[]})
 
 (defn- effect [app & e] (array/push (app :effects) (tuple ;e)))
@@ -103,25 +104,6 @@
 # ------------------------------------------------------------------
 # The daemon side
 
-(defn attach
-  ```The session is connected: `snap` is its attach snapshot (the rows so
-  far, its model, effort, usage and whether a turn is running).```
-  [app sid snap]
-  (put app :connected true)
-  (put app :sid sid)
-  (def st (app :status))
-  (put st :name (or (get snap :name) (get-in app [:info :name])))
-  (when (snap :model) (put st :model (snap :model)))
-  (when (snap :thinkingLevel) (put st :effort (snap :thinkingLevel)))
-  (put app :running (truthy? (snap :isStreaming)))
-  (put app :queue (snap :queue))
-  (put app :todos (snap :todos))
-  (when-let [rows (snap :messages)] (chat/load-messages (app :chat) rows))
-  (effect app :call "session.usage" {} :usage)
-  (each text (app :pending) (run-text app text))
-  (array/clear (app :pending))
-  app)
-
 (defn event
   "Fold one stream event's wire payload into the app."
   [app d]
@@ -139,6 +121,55 @@
     nil)
   app)
 
+(defn- stream-of [sid] (string "agent/" sid "/stream"))
+
+(defn stream-event
+  ```One event from the daemon's connection ({:event topic :data payload}):
+  the attached session's stream events past what its snapshot holds are
+  folded in (an event the session does not number, the interaction hub's
+  question, always is); those of a session being switched to are held until its
+  snapshot; anything else (another session's, the subscription's backfilled
+  marker) is dropped.```
+  [app e]
+  (def d (e :data))
+  (cond
+    (nil? d) nil
+    (and (app :switching) (= (e :event) (stream-of (app :switching)))) (array/push (app :held) d)
+    (and (= (e :event) (stream-of (app :sid))) (> (get d :sequence math/inf) (app :attach-seq))) (event app d))
+  app)
+
+(defn attach
+  ```The session is connected: `snap` is its attach snapshot (the rows so
+  far, its model, effort, usage, whether a turn is running and the last
+  stream event it holds). Attaching the session a switch (a fork) named
+  starts its chat over from the snapshot, then folds the events held
+  meanwhile that the snapshot does not hold.```
+  [app sid snap]
+  (def switched (= sid (app :switching)))
+  (when switched
+    (put app :chat (chat/make))
+    (chat/add (app :chat) @{:kind :splash :cwd (get-in app [:info :cwd]) :model (get-in app [:info :model])}))
+  (put app :connected true)
+  (put app :sid sid)
+  (put app :attach-seq (get snap :lastEventSequence 0))
+  (def st (app :status))
+  (put st :name (or (get snap :name) (get-in app [:info :name])))
+  (when (snap :model) (put st :model (snap :model)))
+  (when (snap :thinkingLevel) (put st :effort (snap :thinkingLevel)))
+  (put app :running (truthy? (snap :isStreaming)))
+  (put app :queue (snap :queue))
+  (put app :todos (snap :todos))
+  (when-let [rows (snap :messages)] (chat/load-messages (app :chat) rows))
+  (when switched
+    (chat/notice (app :chat) (string "now in " sid) :text)
+    (put app :switching nil)
+    (each d (app :held) (stream-event app {:event (stream-of sid) :data d}))
+    (array/clear (app :held)))
+  (effect app :call "session.usage" {} :usage)
+  (each text (app :pending) (run-text app text))
+  (array/clear (app :pending))
+  app)
+
 (defn reply
   ```A daemon call's answer: `tag` is the call's, `ok` whether it answered
   or raised, `r` the answer or the error.```
@@ -153,7 +184,7 @@
     (dictionary? tag)
     (let [name (tag :command)]
       (case name
-        "fork" (do (put app :sid (r :id)) (effect app :subscribe (r :id)))
+        "fork" (do (put app :switching (r :id)) (effect app :switch (r :id)))
         "abort" (do (put app :running false) (effect app :call "session.resume" {} :silent))
         "model" (put st :model r)
         nil)

@@ -141,7 +141,6 @@
     (ev/go (fn [] (while (ev/read rd 64) (ev/give inbox [:resize]))) nil tasks))
   (var quit nil)
   (var failure nil)
-  (var attach-seq 0)
   (defn call-async [method params tag]
     (def c client)
     (def sid (a :sid))
@@ -162,7 +161,14 @@
                           (ev/give inbox [:reply :silent ok r])
                           (ev/give inbox [:aborted]))
                         nil tasks))
-      [:subscribe sid] (call-async "subscribe" {:topic (string "agent/" sid "/stream")} :silent)
+      [:switch sid] (let [c client
+                          old (a :sid)]
+                      (ev/go (fn []
+                               (def [ok r] (protect (do ((c :call) "unsubscribe" {:topic (string "agent/" old "/stream")})
+                                                      ((c :call) "subscribe" {:topic (string "agent/" sid "/stream")})
+                                                      ((c :call) "session.snapshot" {:id sid :shape "attach"}))))
+                               (ev/give inbox (if ok [:connected c sid r] [:reply :silent ok r])))
+                             nil tasks))
       [:external-editor]
       (if-let [cmd (external-editor/command (or (info :env) {}))]
         (do
@@ -181,15 +187,10 @@
   (defn handle [msg]
     (match msg
       [:keys ks] (each k ks (app/key a k))
-      [:event e] (let [d (e :data)]
-                   # The subscription's backfilled marker carries no event; the
-                   # snapshot already holds what its sequence covers.
-                   (when (and d (> (get d :sequence 1000000000) attach-seq)) (app/event a d)))
+      [:event e] (app/stream-event a e)
       [:reply tag ok r] (app/reply a tag ok r)
       [:aborted] (put a :running false)
-      [:connected c sid snap] (do (set client c)
-                                (set attach-seq (get snap :lastEventSequence 0))
-                                (app/attach a sid snap))
+      [:connected c sid snap] (do (set client c) (app/attach a sid snap))
       [:connect-failed err] (do (set failure err) (set quit "daemon_closed"))
       [:task-failed err] (do (set failure err) (set quit "daemon_closed"))
       [:closed] (set quit "daemon_closed")
