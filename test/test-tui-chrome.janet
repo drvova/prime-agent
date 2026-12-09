@@ -89,7 +89,8 @@
   (is= @[["Composer" @[["Enter" "send"] ["/" "commands"] ["Tab" "complete a path"] ["Ctrl+G" "edit in $EDITOR"]]]
         ["Transcript" @[["PageUp/PageDown" "scroll a page"] ["Ctrl+Shift+Down" "follow new output"]
                         ["Ctrl+O" "more or less detail"]]]
-        ["Panels" @[["F3" "cycle the effort"]]]
+        ["Panels" @[["Ctrl+L" "pick a model"] ["F3" "cycle the effort"] ["Alt+X" "context window"]
+                    ["Alt+A" "focus the activity dock"] ["Alt+T" "expand the todo list"]]]
         ["Session" @[["Esc" "stop the turn"] ["Ctrl+C" "clear; twice: exit"]]]]
        (map tuple/slice sheet))
   (is= @[["wheel" "scroll"] ["click" "open a cell, place the caret"]]

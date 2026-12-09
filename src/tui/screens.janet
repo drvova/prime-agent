@@ -37,10 +37,12 @@
 (defn effect "Queue effect `e` for the run loop." [app & e] (array/push (app :effects) (tuple ;e)))
 
 (defn call
-  ```Send daemon call `method` with `params` (the session id is added);
-  `on-reply` gets (app ok answer) when it answers.```
-  [app method params on-reply]
-  (effect app :call method params {:on-reply on-reply}))
+  ```Queue daemon call `method` with `params` (the app's [:call] effect; the
+  session id is added). `answer` is either a function, which gets (app ok
+  answer) when it answers, or a tag {:screen name ...}, whose answer goes to
+  that open screen's :reply (fn [self app tag ok r]).```
+  [app method params answer]
+  (effect app :call method params (if (function? answer) {:on-reply answer} answer)))
 
 (defn notice "Show `text` in the chat as a notice (role `kind`, default :text)." [app text &opt kind]
   (chat/notice (app :chat) text (or kind :text)))
@@ -105,14 +107,6 @@
   (array/concat (app :screens) keep))
 
 (defn named "The open screen named `name`, or nil." [app name] (find |(= ($ :name) name) (app :screens)))
-
-(defn call
-  ```Queue a daemon call from a screen (the app's [:call] effect; the session
-  id is added). Its answer comes back to the app's `reply` with `tag`; a
-  tag {:screen name ...} goes to that open screen's :reply (fn [self app
-  tag ok r]).```
-  [app method params tag]
-  (array/push (app :effects) [:call method params tag]))
 
 (defn key
   "Hand `k` to the top screen; returns true when the screen took it."

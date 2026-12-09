@@ -106,7 +106,7 @@
   (is= "see /tmp/x!" (editor/text ed)))
 
 (deftest autocomplete-lists-commands-and-paths
-  (is= ["/clone" "/compact" "/checkpoints" "/copy"] (take 4 (map |($ :label) (autocomplete/slash "/c"))))
+  (is= ["/clone" "/compact" "/checkpoints" "/context"] (take 4 (map |($ :label) (autocomplete/slash "/c"))))
   (is= nil (autocomplete/slash "c"))
   (os/mkdir (string tmp "/proj"))
   (os/mkdir (string tmp "/proj/src"))
