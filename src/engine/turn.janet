@@ -16,6 +16,7 @@
 (import ./todos :as todos)
 (import ./goals :as goals)
 (import ./context-edits :as context-edits)
+(import ./context-thinning :as context-thinning)
 (import ./boundary :as boundary)
 (import ./digest :as digest)
 (import ./loop-guard :as loop-guard)
@@ -89,11 +90,14 @@
                (error refusal))
              # Only the newest re-read files row stays in the request view.
              (def files-rows (filter |(= ($ :custom) compaction-files/custom-type) (s :messages)))
-             (def edited (context-edits/view (s :context-edits)
-                                             (if (> (length files-rows) 1)
-                                               (filter |(or (not= ($ :custom) compaction-files/custom-type) (= $ (last files-rows)))
-                                                       (s :messages))
-                                               (s :messages))))
+             (def thinned
+               (context-thinning/thin (if (> (length files-rows) 1)
+                                        (filter |(or (not= ($ :custom) compaction-files/custom-type) (= $ (last files-rows)))
+                                                (s :messages))
+                                        (s :messages))
+                                      (get (models/find-model (s :model-id)) :context 0)
+                                      (s :thinning) (s :spill-dir)))
+             (def edited (context-edits/view (s :context-edits) (thinned :messages)))
              # The retry of a stream the loop guard cut carries the nudge, on
              # that one request only: it joins the last user or tool row.
              (def view

@@ -267,6 +267,7 @@
                    :compact-keep-tokens (conf :compactionKeepTokens) :cell-timeout (conf :cellTimeout)
                    :compact-reserve-tokens (get-in conf [:compaction :reserveTokens])
                    :compact-background-percent (settings/compaction-background-percent {:merged conf})
+                   :context-thinning (conf :contextThinning)
                    :max-steps (conf :maxSteps) :step-budget (conf :kernelCellStepBudget)
                    :orphan-journal journal :persistent-home (string (opts :dir) "/persistent-shells")
                    :shell (settings/shell-choice (opts :dir))

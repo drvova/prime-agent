@@ -10,6 +10,7 @@
 (import ./todos :as todos)
 (import ./goals :as goals)
 (import ./context-edits :as context-edits)
+(import ./context-thinning :as context-thinning)
 (import ../ai/models :as models)
 (import ../autonomous :as autonomous)
 
@@ -51,7 +52,8 @@
   :on-family (fn [kind data]) hears the sub-agent family's changes
   (engine/family);
   :todo-eager and :todo-reminders-max (engine/todos); :goal-backoff-base
-  (seconds, engine/goals); :context-edits false
+  (seconds, engine/goals); :context-thinning is the `contextThinning`
+  block (engine/context-thinning, off unless enabled); :context-edits false
   turns context-edit off; :harness-state (fn [] entries) is the continual
   harness's state the digest renders (engine/digest), none without it;
   :mcp-prompt is the MCP servers' part of the prompt's tail;
@@ -85,6 +87,8 @@
                                                           :eager (opts :todo-eager)
                                                           :turn-end-max (opts :todo-reminders-max))
            :context-edits (context-edits/make-edits (opts :context-edits))
+           # The request view's thinning of aged results (a `contextThinning` block).
+           :thinning (context-thinning/resolve (opts :context-thinning))
            # Custom transcript entries owed to the saved session (context edits).
            :custom-entries @[]
            :goal (goals/make-goal) :goal-backoff-base (opts :goal-backoff-base)

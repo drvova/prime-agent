@@ -14,7 +14,9 @@
 (def store-cap "Bytes one session's store keeps before evicting." (* 64 1024 1024))
 (def handle-prefix "Every handle starts with this." "out:")
 
-(defn- id-of [text]
+(defn id-of
+  "The id a text is stored under: its content's hash, so the same text always has the same handle."
+  [text]
   # Two independent 32-bit checksums: the text and its reverse.
   (def a (% (log/crc32 text) 0x10000000))
   (def b (% (log/crc32 (string/reverse text)) 0x10000000))
@@ -92,3 +94,9 @@
                  "\n")
     (let [from (max 0 (dec (or start 1)))]
       (string/join (slice lines (min from (length lines)) (min (length lines) (+ from (or limit 200)))) "\n"))))
+
+(defn thinned-marker
+  "The pointer a request view's thinned copy of `text` carries in place of its middle."
+  [text chars]
+  (string/format "[%s%s · %s chars · %s lines · thinned from this request; output-read reads it whole]"
+                 handle-prefix (id-of text) (group chars) (group (line-count text))))

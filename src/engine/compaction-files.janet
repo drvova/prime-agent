@@ -22,7 +22,7 @@
   [window]
   (* max-files (min max-file-tokens (math/floor (/ (carry/sizing-window window) file-window-divisor)))))
 
-(defn- cell-files
+(defn cell-files
   "The literal paths one cell's code reads and writes: [reads writes], each in order."
   [code]
   (def reads @[])
