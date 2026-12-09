@@ -9,8 +9,12 @@
 (def null (file/open "/dev/null" :w))
 (def janet-bin (or (dyn *executable*) "janet"))
 
+# A tmux server of this test's own: another run's server (a parallel suite,
+# its namespace ending) never takes this one's session with it.
+(def socket (string tmp "/tmux.sock"))
+
 (defn tmux [& args]
-  (def p (os/spawn ["tmux" ;args] :p {:out :pipe :err :pipe}))
+  (def p (os/spawn ["tmux" "-S" socket ;args] :p {:out :pipe :err :pipe}))
   (def out (ev/read (p :out) :all))
   (os/proc-wait p)
   (string (or out "")))
@@ -27,7 +31,7 @@
     (set s (screen)))
   s)
 
-(defn alive? [] (= 0 (os/execute ["tmux" "has-session" "-t" session] :p {:out null :err null})))
+(defn alive? [] (= 0 (os/execute ["tmux" "-S" socket "has-session" "-t" session] :p {:out null :err null})))
 
 (if (not= 0 (os/execute ["sh" "-c" "command -v tmux"] :p {:out null}))
   # Skipped, not failed: tmux is what this test drives.
@@ -39,7 +43,7 @@
     (tmux "new-session" "-d" "-s" session "-x" "120" "-y" "40"
           (string "env PRIME_AGENT_DIR=" dir " " janet-bin " " (os/cwd) "/bin/prime-agent"
                   " --model faux --script " script))
-    (defer (do (when (alive?) (tmux "kill-session" "-t" session))
+    (defer (do (when (alive?) (tmux "kill-server"))
              (os/execute [janet-bin "bin/prime-agent" "--mode" "shutdown"] :pe
                          (merge (os/environ) {"PRIME_AGENT_DIR" dir})))
       (is (string/find "Prime Agent" (wait-for "Prime Agent")))
