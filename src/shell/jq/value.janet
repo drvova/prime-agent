@@ -264,7 +264,10 @@
   [text]
   (var i 0)
   (def n (length text))
-  (defn bad [what] (fail (string what " at line " (inc (length (filter |(= $ 10) (string/slice text 0 (min i n))))) ", column " i)))
+  (defn bad [what]
+    (def before (string/slice text 0 (min i n)))
+    (def line-start (if-let [nl (last (string/find-all "\n" before))] (inc nl) 0))
+    (fail (string what " at line " (inc (length (string/find-all "\n" before))) ", column " (- (min i n) line-start))))
   (defn skip [] (while (and (< i n) (ws (text i))) (++ i)))
   (var value nil)
   (defn str []

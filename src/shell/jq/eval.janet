@@ -43,8 +43,11 @@
   itself is given to `caught` (fn [error-value]).```
   [body emit caught]
   (def tag @{})
+  (def ctx (dyn :jq/ctx))
+  (def depth (ctx :depth))
   (try (body (guard emit tag))
     ([e f]
+      (put ctx :depth depth)
       (cond
         (through? e tag) (error (e :jq/through))
         (v/jq-error e) (caught (v/jq-error e))
@@ -97,17 +100,20 @@
 
 (defn- tick
   "Count a step; now and then yield, so a stop reaches a long filter."
-  [env]
+  []
   (def ctx (dyn :jq/ctx))
   (def n (inc (ctx :steps)))
   (put ctx :steps n)
   (when (zero? (% n 4096)) (ev/sleep 0)))
 
+(def call-depth
+  "How deep calls of functions defined in jq may nest: a recursion over JSON nested 10,000 deep takes a few per level."
+  50000)
+
 (defn- call [name args env p x emit]
   (def key (string name "/" (length args)))
   (def f (get env key))
   (unless f (fail (string key " is not defined")))
-  (tick env)
   (cond
     (f :native) ((f :native) args env p x emit)
     (f :value) (do (value-only p x)
@@ -116,7 +122,17 @@
     # caller's environment, and each value parameter is bound in turn.
     (let [fenv (child (f :env)) params (f :params)]
       (defn go [i fenv]
-        (if (= i (length params)) (run (f :body) fenv p x emit)
+        (if (= i (length params))
+          # Calls nest no deeper than `call-depth`: a filter that recurses
+          # without end fails rather than taking the process's memory.
+          (let [ctx (dyn :jq/ctx) depth (inc (ctx :depth))]
+            (when (> depth call-depth) (fail (string "the filter's functions call each other more than " call-depth " deep")))
+            (put ctx :depth depth)
+            # Not a tail call; a jq error unwinding past here is caught by a
+            # try, a `//` or a label, which puts the depth back.
+            (def r (run (f :body) fenv p x emit))
+            (put ctx :depth (dec depth))
+            r)
           (let [param (params i) arg (args i)]
             (if (string/has-prefix? "$" param)
               (each-output arg env x
@@ -135,6 +151,7 @@
 
 (set run
   (fn [node env p x emit]
+    (tick)
     (case (node 0)
       :id (emit p x)
       :recurse (do (defn rec [p x]
@@ -208,8 +225,10 @@
                   "|=" (emit nil (update-paths lhs env x
                                                (fn [old] (var got nil)
                                                  (def l @{})
+                                                 (def ctx (dyn :jq/ctx))
+                                                 (def depth (ctx :depth))
                                                  (try (each-output rhs env old (fn [y] (set got y) (error @{:jq/break l})))
-                                                   ([e f] (unless (and (table? e) (= (e :jq/break) l)) (propagate e f))))
+                                                   ([e f] (put ctx :depth depth) (unless (and (table? e) (= (e :jq/break) l)) (propagate e f))))
                                                  (if (nil? got) [] [got]))))
                   "=" (each-output rhs env x (fn [y] (emit nil (update-paths lhs env x (fn [_] [y])))))
                   "//=" (each-output rhs env x (fn [y] (emit nil (update-paths lhs env x (fn [old] [(if (v/truthy old) old y)])))))
@@ -273,10 +292,10 @@
       :def (let [d (node 1) denv (child env)]
              (put denv (string (d :name) "/" (length (d :params))) {:params (d :params) :body (d :body) :env denv})
              (run (node 2) denv p x emit))
-      :label (let [l @{} lenv (child env)]
+      :label (let [l @{} lenv (child env) ctx (dyn :jq/ctx) depth (ctx :depth)]
                (put lenv (string "*label*" (node 1)) l)
                (try (run (node 2) lenv p x emit)
-                 ([e f] (unless (and (table? e) (= (e :jq/break) l)) (propagate e f)))))
+                 ([e f] (put ctx :depth depth) (unless (and (table? e) (= (e :jq/break) l)) (propagate e f)))))
       :break (let [l (get env (string "*label*" (node 1)))]
                (unless l (fail (string "$*label-" (node 1) " is not defined")))
                (error @{:jq/break l}))
@@ -301,7 +320,7 @@
                            (fn [[from upto]]
                              (unless (and (v/num? from) (v/num? upto)) (fail "Range bounds must be numeric"))
                              (var i (v/num from))
-                             (while (< i (v/num upto)) (emit nil i) (++ i)))))
+                             (while (< i (v/num upto)) (tick) (emit nil i) (++ i)))))
     "range/3" (fn [args env p x emit]
                 (value-only p x)
                 (cartesian args env x
@@ -310,8 +329,8 @@
                              (def step (v/num by))
                              (var i (v/num from))
                              (cond
-                               (> step 0) (while (< i (v/num upto)) (emit nil i) (+= i step))
-                               (< step 0) (while (> i (v/num upto)) (emit nil i) (+= i step))))))
+                               (> step 0) (while (< i (v/num upto)) (tick) (emit nil i) (+= i step))
+                               (< step 0) (while (> i (v/num upto)) (tick) (emit nil i) (+= i step))))))
     "input/0" (fn [args env p x emit]
                 (value-only p x)
                 (def got ((get (dyn :jq/ctx) :next-input)))
@@ -525,6 +544,7 @@
   :stderr (fn [text]) and :filename (which the caller keeps current).```
   [node x vars ctx emit]
   (put ctx :steps 0)
+  (put ctx :depth 0)
   (put ctx :vars vars)
   (with-dyns [:jq/ctx ctx]
     (run node root nil x (fn [_ y] (emit y)))))

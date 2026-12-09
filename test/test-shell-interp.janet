@@ -3,7 +3,8 @@
 # stopped script ends wherever it is, a utility's fault is its command's
 # failure, what a utility does not implement goes to the program or is
 # refused, a script that signals itself ends only itself, an expansion past
-# the bounds fails only its line, and `sed -i` replaces its file whole.
+# the bounds fails only its line, `sed -i` replaces its file whole, and jq
+# fails as jq does or hands its command to the program.
 
 (use ./harness)
 (import ../src/shell/interp :as interp)
@@ -73,6 +74,8 @@
   (each script ["echo started; while :; do :; done; echo not-reached"
                 "echo started; sleep 1000; echo not-reached"
                 "echo started; sleep 1000 | cat; echo not-reached"
+                "echo started; jq -n 'range(1e12)' > /dev/null; echo not-reached"
+                "echo started; jq -n 'last(range(100000000))'; echo not-reached"
                 "/bin/sh -c 'echo started; exec /bin/sleep 1000'; echo not-reached"]
     (def started (begin script (fresh-dir) no-programs))
     (ev/with-deadline 60
@@ -85,7 +88,48 @@
       # end won the race), and a program it started is gone (killed and
       # reaped) with it.
       (array/push ends [(if (indexed? status) (first status) status) (string (started :output)) (filter |(os/stat (string "/proc/" $)) programs)])))
-  (is= (array/new-filled 4 [:error "started\n" @[]]) ends))
+  (is= (array/new-filled 6 [:error "started\n" @[]]) ends))
+
+(deftest jq-fails-as-a-command-with-its-reason-and-jqs-exit-code
+  # On a machine with no jq program: each failure is that command's, with
+  # jq's exit code, and the script goes on. A filter that recurses runs
+  # here; one that recurses without end fails at the call bound.
+  (def script ```
+echo '{"a":[1,2]}' > f.json
+jq '.a | .[' f.json; echo "syntax rc=$?"
+jq 'nosuch(1), $undefined' f.json; echo "undefined rc=$?"
+echo '[1] {"a":' | jq -c .; echo "input rc=$?"
+jq '.a.b' f.json; echo "filter rc=$?"
+jq -c '.a[] | if . == 1 then error({code: .}) else . end' f.json; echo "thrown rc=$?"
+printf '[%.0s' {1..10001} | jq .; echo "depth rc=$?"
+jq -n '"[" * 10001 | fromjson'; echo "fromjson rc=$?"
+jq -c 'def walk_all: .[]? | walk_all; [walk_all], ([.a[] | def up: if . < 5 then . + 1 | up else . end; up])' f.json; echo "recursion rc=$?"
+jq -n 'def f: 1 + f; f'; echo "endless rc=$?"
+jq --stream . f.json; echo "option rc=$?"```)
+  (is= [0 (string "jq: error: syntax error: unexpected end of the filter\njq: 1 compile error\nsyntax rc=3\n"
+                  "jq: error: nosuch/1 is not defined\njq: error: $undefined is not defined\njq: 2 compile errors\nundefined rc=3\n"
+                  "[1]\njq: parse error: Unfinished JSON term at line 2, column 0\ninput rc=5\n"
+                  "jq: error: Cannot index array with \"b\"\nfilter rc=5\n"
+                  "jq: error (not a string): {\"code\":1}\nthrown rc=5\n"
+                  "jq: parse error: Exceeds depth limit for parsing (10000)\ndepth rc=5\n"
+                  "jq: error: Exceeds depth limit for parsing (10000) at line 1, column 10000 (while parsing '"
+                  (string/repeat "[" 37) "...')\nfromjson rc=5\n"
+                  "[]\n[5,5]\nrecursion rc=0\n"
+                  "jq: error: the filter's functions call each other more than 50000 deep\nendless rc=5\n"
+                  "jq: option --stream is not supported by Prime Agent's built-in jq, and no jq program is installed on this machine\noption rc=2\n")]
+       (run script)))
+
+(deftest jq-hands-what-it-does-not-run-to-the-program-with-its-input
+  # An option it does not implement and a function it lacks go to the jq
+  # program, which reads the command's input unread.
+  (def dir (fresh-dir))
+  (def programs (string dir "/bin"))
+  (os/mkdir programs)
+  (spit (string programs "/jq") "#!/bin/sh\nread -r input\necho \"the program got: $* < $input\"\n")
+  (os/chmod (string programs "/jq") 8r755)
+  (is= [0 "the program got: --stream -c . < [1]\nthe program got: -c input_line_number < [2]\n[5]\n"]
+       (run "echo '[1]' | jq --stream -c .\necho '[2]' | jq -c 'input_line_number'\necho '[4]' | jq -c 'map(. + 1)'"
+            @{"PATH" programs} dir)))
 
 (deftest a-fault-in-a-utility-is-that-commands-failure
   (put utilities/table "pa-test-fault" (fn [u] (error "a utility failed")))

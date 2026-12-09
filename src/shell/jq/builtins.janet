@@ -603,7 +603,7 @@
     "tojson/0" v/to-json
     "fromjson/0" (fn [x] (need-string x "parsed as JSON")
                    (try (v/parse-json x)
-                     ([e f] (if-let [m (v/jq-error e)] (fail (string m " (while parsing '" x "')")) (propagate e f)))))
+                     ([e f] (if-let [m (v/jq-error e)] (fail (string m " (while parsing '" (if (> (length x) 40) (string (string/slice x 0 37) "...") x) "')")) (propagate e f)))))
     "_match_impl/3" (fn [x re flags test]
                       (def [ms names] (matches x re flags))
                       (if (v/truthy test) (not (empty? ms)) (tuple ;(map |(match-object x $ names) ms))))

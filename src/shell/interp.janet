@@ -240,9 +240,11 @@
         ([e fib]
           (cond
             (inv/unsupported? e) (inv/unsupported? e)
-            # The stream's own ends, the shell's controls and a cancellation
-            # (raised where the utility waits on the event loop) are not its faults.
+            # The stream's own ends, the shell's controls, a stop and a
+            # cancellation (raised where the utility waits on the event loop)
+            # are not its faults.
             (or (= e io/epipe) (shell-message e) (and (table? e) (e :shell/control))
+                (get-in sh [:shared :stopped])
                 (let [waiting-in (get (first (debug/stack fib)) :name "")]
                   (or (string/has-prefix? "ev/" waiting-in) (= waiting-in "os/proc-wait"))))
             (propagate e fib)
