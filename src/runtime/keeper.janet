@@ -9,24 +9,31 @@
 # own boot heals (revival of unfinished tasks, the orphan reap).
 #
 # - A deliberate end is not restarted: the daemon exits 0 on a shutdown and
-#   a signal drain. A stop that escalates to a kill leaves a stop intent
-#   first (the time in epoch ms in <dir>/daemon-stop-intent; nothing in
-#   this port escalates a stop yet), which belongs to the lifetime it was
-#   recorded in: one recorded before the daemon started is a leftover.
+#   a signal drain. Every deliberate stop records a stop intent first
+#   (`record-stop-intent`: the time in epoch ms in <dir>/daemon-stop-intent;
+#   the daemon's own stop records it, and `shutdown --force` before it
+#   escalates to a kill), which belongs to the lifetime it was recorded in:
+#   one recorded before the daemon started is a leftover.
+# - A signal to the keeper (TERM, INT, HUP) stops its daemon: the keeper
+#   records the intent, passes TERM on, and after `stop-grace` seconds
+#   kills a daemon that has not ended; then it exits 0, restarting nothing.
 # - One keeper per agent dir: a keeper records itself as the owner when it
 #   starts (<dir>/daemon-keeper.owner); one that finds another owner
 #   recorded restarts nothing.
 # - A crash loop ends: deaths without a stable lifetime (30 s) between them
 #   back off from 0.25 s, doubling up to 30 s, and the fifth in a row gives
-#   up. Every death is appended to <dir>/daemon-deaths.jsonl and handed to
-#   the next daemon in PRIME_AGENT_DAEMON_DEATH, whose welcome shows it.
+#   up. Every death is appended to <dir>/daemon-deaths.jsonl ({:at :pid
+#   :exitCode :signal :consecutive :outcome "restarted"|"gave_up" :gaveUp};
+#   the exit code of a death by signal n is 128 + n, as the process
+#   reports it) and handed to the next daemon in PRIME_AGENT_DAEMON_DEATH,
+#   whose welcome shows it; `status` and `doctor` read the log
+#   (`last-death`).
 #
 # A kept launch is the daemon's command line with PRIME_AGENT_DAEMON_KEEPER
 # set: that process becomes the keeper and starts the daemon without it.
-# Not ported: a signal to the keeper stopping the daemon it keeps (stop the
-# daemon itself, with `--mode shutdown`).
 
 (import ../std/json :as json)
+(import ../kernel/processes :as processes)
 
 (def keeper-env "Set on a daemon launch to make that process the keeper of its daemon." "PRIME_AGENT_DAEMON_KEEPER")
 (def death-env "The death a daemon is started after (one JSON record)." "PRIME_AGENT_DAEMON_DEATH")
@@ -38,7 +45,25 @@
   "The restart pacing a crashed session's rebuild uses too."
   {:initial-backoff 0.25 :max-backoff 30 :give-up-after 5 :stable-lifetime 30})
 
+(def stop-grace "Seconds a daemon its signalled keeper passed TERM on to has before it is killed." 10)
+
 (defn- now-ms [] (math/floor (* 1000 (os/clock :realtime))))
+
+(defn record-stop-intent
+  "Record that the daemon of agent dir `dir` is being stopped on purpose, so its keeper restarts nothing."
+  [dir]
+  (unless (os/stat dir) (os/mkdir dir))
+  (def path (string dir "/" stop-intent-file))
+  (spit path "")
+  (os/chmod path 8r600)
+  (spit path (string (now-ms))))
+
+(defn last-death
+  "The newest record of agent dir `dir`'s death log, or nil."
+  [dir]
+  (when-let [text (try (slurp (string dir "/" death-log)) ([_] nil))
+             line (last (filter |(not (empty? $)) (string/split "\n" text)))]
+    (try (json/decode line) ([_] nil))))
 
 (defn judge
   ```What the keeper does about a death that followed `prior` deaths in a row
@@ -59,8 +84,9 @@
 
 (defn run
   ```Keep the daemon `argv` (with environment `env`) of agent dir `dir`
-  running. Returns 0 after a deliberate end or when another keeper owns the
-  dir, 1 after giving up. Options: :policy (default `policy`).```
+  running. Returns 0 after a deliberate end (the keeper signalled
+  included) or when another keeper owns the dir, 1 after giving up.
+  Options: :policy-override (default `policy`).```
   [dir argv env &named policy-override]
   (def pol (or policy-override policy))
   (def owner (string/join (map |(string/format "%02x" $) (os/cryptorand 8))))
@@ -72,21 +98,42 @@
   (var consecutive 0)
   (var pending nil)
   (var outcome nil)
-  (while (nil? outcome)
+  (var stopping false)
+  (var proc nil)
+  (var grace nil)
+  # A signal to the keeper is a deliberate stop of the daemon it keeps.
+  (defn stop-daemon []
+    (unless stopping
+      (set stopping true)
+      (record-stop-intent dir)
+      (when proc
+        (def p proc)
+        (processes/signal-child p :term)
+        (set grace (ev/go (fn []
+                            (ev/sleep stop-grace)
+                            (when (= p proc) (processes/signal-child p :kill)))
+                          nil (ev/chan 1))))))
+  (each sig [:term :int :hup] (os/sigaction sig stop-daemon true))
+  # A stop during a backoff starts nothing more.
+  (while (and (nil? outcome) (not stopping))
     (def born (now-ms))
     (def started (os/clock :monotonic))
     (def child-env (put (put (merge env) keeper-env nil) death-env (when pending (json/encode-string pending))))
-    (def proc (os/spawn argv :ep child-env))
+    (set proc (os/spawn argv :ep child-env))
     (def code (os/proc-wait proc))
+    (def pid (proc :pid))
     (os/proc-close proc)
+    (set proc nil)
+    (when (and grace (fiber/can-resume? grace)) (ev/cancel grace "the daemon ended"))
     (cond
       (not= (try (string (slurp owner-path)) ([_] nil)) owner) (set outcome 0)
-      (or (zero? code) (stop-intended? intent-path born))
+      (or stopping (zero? code) (stop-intended? intent-path born))
       (do (when (os/stat intent-path) (os/rm intent-path))
         (os/rm owner-path)
         (set outcome 0))
       (let [verdict (judge pol consecutive (- (os/clock :monotonic) started))
-            rec {:at (now-ms) :pid (proc :pid) :exitCode code :consecutive (verdict :consecutive)
+            rec {:at (now-ms) :pid pid :exitCode code :signal (when (> code 128) (- code 128))
+                 :consecutive (verdict :consecutive) :outcome (if (verdict :give-up) "gave_up" "restarted")
                  :gaveUp (truthy? (verdict :give-up))}]
         (with [f (file/open deaths-path :a)] (file/write f (json/encode-string rec) "\n"))
         (set consecutive (verdict :consecutive))
@@ -94,4 +141,9 @@
         (if (verdict :give-up)
           (do (os/rm owner-path) (set outcome 1))
           (ev/sleep (verdict :backoff))))))
+  (each sig [:term :int :hup] (os/sigaction sig nil))
+  (when (nil? outcome)
+    (when (os/stat intent-path) (os/rm intent-path))
+    (when (os/stat owner-path) (os/rm owner-path))
+    (set outcome 0))
   outcome)

@@ -15,6 +15,7 @@
 (import ./rpc :as rpc)
 (import ./schedules :as schedules)
 (import ./bus :as bus)
+(import ./keeper :as keeper)
 (import ../telemetry :as tm)
 
 (defn- token [] (string/join (map |(string/format "%02x" $) (os/cryptorand 24))))
@@ -83,6 +84,9 @@
        (fn []
          (unless (d :stopped)
            (put d :stopped true)
+           # A deliberate stop: the keeper restarts nothing, even should
+           # the stop end in a kill.
+           (keeper/record-stop-intent dir)
            (unless (index-of (fiber/status (d :import)) [:dead :error])
              (ev/cancel (d :import) "daemon stopping"))
            (:close server)
