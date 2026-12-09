@@ -167,14 +167,56 @@ that closes it. Sizes are the Rust non-test lines it covers.
   - Tests: `test/test-providers.janet`, `test/test-auth.janet`,
     `test/test-loop-guard.janet`, `test/test-quota.janet` (fixtures from
     the Rust tests; quota fixtures copied under `test/fixtures/quota/`).
+- Done (branch `port/w2-providers2`):
+  - `src/ai/turn.janet`: case-insensitive `merge-headers`, the thinking
+    ladder (`supported-thinking`, `clamp-thinking`, `thinking-name` over a
+    model's `:thinking-levels`), per-provider error wording (`:error-text`)
+    and full-URL targets in `turn/stream`.
+  - `src/ai/providers/openai-codex.janet` (Codex Responses over SSE: the
+    JWT's account id header, `originator`/User-Agent, the endpoint's own
+    error, failure and terminal events, the usage-limit message, service
+    tier cost multipliers), `azure-responses.janet` (deployment map, the
+    v1 and dated routes, `api-key`), `google.janet` (Gemini and Vertex:
+    thinking budgets and levels per model family, signed parts replayed
+    unmerged, function responses with images, Claude-on-Vertex call ids,
+    stop reasons, Vertex URLs and the API key / access token / gcloud
+    auth), `mistral.janet` (the reference's id hash, the reasoning switch,
+    tool calls by index, the SDK's error wording, `x-affinity`); the xAI
+    Responses variant (status-less reasoning replay, encrypted reasoning
+    always included and attached from the completed response, a required
+    terminal event) and the Copilot variant (no `service_tier`, no "off"
+    effort); the Completions reasoning-effort compat rule.
+  - `src/ai/oauth-codex.janet` (browser PKCE on localhost:1455 with the
+    paste and prompt fallbacks, the form token exchange, the account id),
+    `oauth-copilot.janet` (Enterprise domains, GitHub's device flow with its
+    backoff, the Copilot token exchange, model enabling, the token's API
+    host) and `oauth-xai.janet` (the checked device flow, `slow_down`,
+    a refresh that keeps the old refresh token); every flow takes a `send`
+    transport and a `sleep`, so tests script them. `src/auth.janet` refreshes
+    all four subscriptions (keeping `accountId` and `enterpriseUrl`),
+    signs in through `login-subscription`, and routes a Copilot sign-in to
+    its token's host; `prime-agent login openai-codex|github-copilot|xai`.
+  - `src/ai/live-catalog.janet` (pa-models): the v1 schema with its entry
+    and compat checks, pinning to the compiled transports and their
+    headers, the bounded fetch (5 s, 8 MiB, no redirects, ETag), the
+    `provider-model-catalog.v1.json` cache, `PI_OFFLINE`, and a coalesced
+    refresh (hourly unless forced) that serves through `models/set-live`;
+    the runtime starts it on a background fiber (`catalogUrl` names another
+    catalog) and stops it at shutdown. `test/harness.janet` sets
+    `PI_OFFLINE=1` so no test reaches the published catalog.
+  - Tests: `test/test-provider-codex.janet`, `-azure`, `-google`,
+    `-mistral`, `-variants`, `test/test-oauth-subscriptions.janet`,
+    `test/test-live-catalog.janet` (shared helpers in
+    `test/provider_fixtures.janet`).
 - Remains:
-  - Providers: Codex Responses (and its websocket transport), Azure OpenAI
-    Responses, Google and Vertex (with the context cache), Bedrock (Connect
-    protocol), Mistral, the Responses compaction endpoint, xAI and Copilot
-    request variants beyond the headers Anthropic already sends.
-  - OAuth flows other than Claude: Codex, GitHub Copilot device flow, xAI;
-    `admission` and `billing`; the `pa-models` live catalog transport and
-    refresh (only the compiled fallback catalog is ported).
+  - Providers: the Codex websocket transport (`previous_response_id`
+    continuation), the Gemini context cache, Bedrock (SigV4 or the bearer
+    token, and the AWS event-stream framing), the Responses compaction
+    endpoint.
+  - `admission` and `billing`; the catalog's refresh on picker open and on
+    an auth change, the bundled catalog asset and the prime-inference live
+    model list; a cancel key for the device flows in the TUI (the CLI login
+    ends on interrupt).
   - The session side of the loop guard (`pa-core` `session_engine/loop_guard`:
     retry a `repetition_loop` once with the nudge; today the error is not
     retried) and wiring the quota fetchers into a `/usage` view.
