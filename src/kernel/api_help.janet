@@ -31,20 +31,18 @@
     ["goal"]]
    ["subagents" "Sub-agents: `rlm-spawn` runs a child session on a task and returns its answer (or, with `:background true`, an id for `agent-wait`); `agent-send` and `agent-receive` talk to the family."
     ["rlm-" "agent-"]]
-   ["harness" "The continual harness store: memories, notes, prompts and skills that outlive the turn and compaction."
-    ["harness-"]]
+   ["harness" "The continual harness store: memories, notes, prompts and skills that outlive the turn and compaction; `refine` runs a refinement pass over it."
+    ["harness-" "refine"]]
    ["web" "Web search, page reading and crawling. Every call ends with its cell; an untrusted turn is refused them."
     ["web-"]]
    ["rizin" "Reverse engineering with the installed rizin (0.7.4 or newer on PATH): `rz-open` starts a session on a binary, `rz-cmd` runs rizin command lines in it (`(rz-cmd s \"a?\")` prints rizin's own help), `rz-list` and `rz-close` list and end sessions. Without rizin, `rz-open` says how to install it: pass that to the user."
     ["rz-"]]
-   ["events" "Event sources and subscriptions on the runtime's bus: `event-define` defines a source (a bus source with a payload schema, a timer or a folder watch) or subscribes this session to one, so each matching event starts a turn here instead of polling; `event-publish` publishes a bus source's event; `event-list` lists sources and this session's subscriptions."
+   ["events" "Events and timed prompts. `event-define` defines a source on the runtime's bus (a bus source with a payload schema, a timer or a folder watch) or subscribes this session to one, so each matching event starts a turn here instead of polling; with `:kind \"schedule\"` it runs a prompt later or on a schedule, and with `:kind \"heartbeat\"` a recurring prompt of your own (both kept by the daemon; without one they raise). `event-publish` publishes a bus source's event; `event-list` lists sources and subscriptions, or with `:kind` the scheduled jobs or heartbeats."
     ["event-"]]
    ["mcp" "External MCP servers: their tools are also kernel functions named `server/tool`, taking keyword arguments."
     ["mcp-"]]
    ["worktree" "Isolated checkouts for parallel work: create one, let a sub-agent work there, then diff, merge and remove it."
-    ["worktree-"]]
-   ["events" "Timed prompts of this session, kept by the daemon: `event-define` with `:kind \"schedule\"` runs a prompt later or on a schedule, with `:kind \"heartbeat\"` a recurring prompt of your own; `event-list` lists them. Without a daemon the calls raise."
-    ["event-"]]])
+    ["worktree-"]]])
 
 (def shell-reference
   ```What `bash` runs on (pa-core's prompts/capabilities/shell.md, "What

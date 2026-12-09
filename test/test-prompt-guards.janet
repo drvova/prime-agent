@@ -80,7 +80,7 @@
   out)
 
 (def texts
-  [;(map (fn [[n t]] [(string "prompt layer " n) t]) [["core" prompt/core-layer] ["primer" prompt/primer] ["rules" prompt/rules-layer]])
+  [;(map (fn [[n _ t]] [(string "prompt layer " n) t]) prompt/static-layers)
    ;(map |[(string "topic " ($ 0)) ($ 1)] api-help/topics)
    ["the shell reference" api-help/shell-reference]
    ;(map |[(string "doc of " ($ :name)) ($ :doc)] tools)])
