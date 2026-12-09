@@ -993,10 +993,8 @@ Verifiers that still stand between the port and retiring `crates/`:
    agent dir.
 3. W9: `runtime_daemon_e2e`'s full scenario list on the Janet daemon.
 4. W10: the tmux tests for every screen and pa-tui's inbound goldens on
-   the Janet wire. First, `test-tui-chrome`, `test-tui-input`,
-   `test-tui-pickers` and `test-tui-pickers-tmux` must be green again: they
-   fail since the merge of the two W10 review branches (8ab41ce), so
-   `make janet-test`, CI's gate, is red until W10 fixes them.
+   the Janet wire for the screens not yet ported (the four TUI test files
+   the W10 merge broke were fixed in 554ac1f).
 5. W11: each command's help against the Rust release's, for the commands
    still missing.
 6. W12: the hanging-sink guard on every launch path with the real
