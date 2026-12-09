@@ -448,14 +448,38 @@ Status (branch `port/w6-mcp`):
   `test/test-mcp.janet` with the stdio fixture ported to
   `test/mcp-fixture-server.janet`, an HTTP fixture and a fixture OAuth
   server reached through the `:mcp-open` seam.
-- Remains. Result transforms (`raw:`) and the plugin catalog kind; a stdio
-  server pool shared between a session's children; `[mcp]` notices
-  between cells without an MCP call, and a background relist; the
-  manual-paste login and a TUI `/mcp login` and `/mcp` page; the
-  `mcpPromptDocs` setting; ACP `session/new` `mcpServers` (W11 passes them
-  to `session.set_mcp_servers`); a client's servers in the prompt tail
-  before the session's next rebuild; a child's kernel defining the kept
-  namespaces from its start (it has them after its first MCP call).
+- Done (branch `port/w67-mcp-skills`):
+  - Result transforms (`src/mcp_transforms.janet`): a server's
+    `resultTransforms` (`"parse-json"`, `"html-to-markdown"`,
+    `{"pick": "/json/pointer"}`, `{"maxChars": N}`) are checked as it opens
+    and applied to each result in order; `(mcp-call s t args :raw true)`
+    skips them.
+  - `[mcp]` notices between cells: a kernel's model cell first applies the
+    namespace changes it has not seen and prints their lines (a
+    `before-cell` hook of the tool modules), so a server the background
+    listing mounted is told with no MCP call. A changed tool list is
+    relisted in the background. The per-server lock is a channel, so it
+    parks fibers (`ev/lock` is a thread mutex and did not).
+  - The configured servers open and list in the background when a session
+    opens (`mcp/settle`, 10 s), nothing waiting on it.
+  - A child's kernel defines the kept and mounted namespaces from its
+    start; a client's servers (`session.set_mcp_servers`) rebuild the
+    session's prompt at once.
+  - `mcpPromptDocs` (`"off"`, `"catalog"`, `"full"`): what the prompt tail
+    says of each server's functions.
+  - The manual-paste login: a login's authorization URL is a `notify` on
+    the session's stream with how to finish from another machine; the
+    pasted redirect (or code) finishes it (`session.mcp_login_paste`).
+    The daemon's `session.mcp_connections` (the `/mcp` page's rows, with
+    login kind, credential and a waiting login), `session.mcp_login` and
+    `session.mcp_logout` (`src/runtime/mcp_commands.janet`), and the TUI's
+    `/mcp` page and `/mcp login|paste|logout` (`src/tui/mcp_view.janet`).
+  - A session's children share its stdio servers: their MCP calls go
+    through the parent's client.
+- Remains: the plugin catalog kind (`mcp-list :kind "catalog"`, the
+  built-in and remote service catalog with its hourly refresh); one stdio
+  server pool shared between sessions (Rust's
+  `two_kernels_share_one_stdio_server`).
 
 ### W7 — Settings, skills, packages, resources (settings 5k, skills 2k, packages 5k, resources 1k, prompts 2k)
 - The full settings schema and switches, model-prompts TOML rule map, skill
@@ -500,15 +524,44 @@ Status (branch `port/w6-mcp`):
     goes to the provider as `:system-prefix-len`. `prime-agent prompt
     [--model] [--cwd] [--json]` (`src/prompt_command.janet`) prints the
     breakdown.
+- Done (branch `port/w67-mcp-skills`):
+  - Packages: npm sources install (`npm install -g`), resolve under
+    `npm root -g` and remove through the settings' `npmCommand`;
+    `packages/update` installs an unpinned npm package at `@latest` when
+    `npm view` reports a newer version and fetches an unpinned git package
+    and resets it to its upstream (a clean checkout); an unknown source
+    names the configured one it may mean.
+  - Built-in skills: `packages/resolve :bundled dir` loads them last
+    (unless `enableBuiltinSkills` is false), the user's skill overrides
+    apply to them, and the websearch skill rides `bundledSkills.websearch`
+    or a web search key (the session's environment or auth.json); an empty
+    or missing directory is a warning. They are not tracked by the reuse
+    ledger.
+  - `/skill:name` and prompt-template expansion on the session's prompt
+    path (`session/turn`; an untrusted event's wrapped text never
+    expands); a skill's use is the reuse ledger's. `session.commands`
+    (`src/runtime/session_commands.janet`) lists the templates and
+    `skill:` commands; the TUI completes them and sends them as prompts.
+  - The skills inventory's `<reuse>` marks from the ledger's standings,
+    and the disk skills offered to the ledger as a session opens.
+  - The prompt tail's MCP-servers section, project card
+    (`src/project_card.janet`: manifests, scripts and learned commands,
+    stored per project and refreshed in the background, read under a
+    0.05 s budget), the host-access line and the todo-eager line.
+  - `[model-prompt-error]` is a display-only `custom_message` row
+    (`display: true`), never model context (nor is
+    `mcp_connection_outcome`).
 - Remains:
-  - npm package sources (parsed, reported as unsupported) and the package
-    update/refresh flow; built-in (bundled) skills.
-  - A CLI for `install`/`remove`/`list` of packages (the functions exist).
-  - Wiring `/skill:name` and prompt-template expansion into the TUI and the
-    wire's prompt path, and the skill-reuse `<reuse>` marks.
-  - The prompt's MCP-servers, project-card and host-access lines, the
-    todo-eager setting's line, and showing `[model-prompt-error]` as a
-    display-only transcript row (it is a notice event now).
+  - The bundled skill texts: the repository's `skills/` still speak the
+    Scheme kernel's API, so no session passes a `:bundled` directory yet;
+    Janet versions of those texts (and the packaged `skills/` beside the
+    release binary) turn them on.
+  - The project card's learned commands are not yet fed from the session's
+    bash commands (`project-card/observe` exists).
+  - Project-scope npm packages (`--prefix .prime/agent/npm`) and a CLI for
+    `install`/`remove`/`list`/`update` of packages (the functions exist);
+    the startup update check.
+  - The TUI does not gate `/skill:` completion on `enableSkillCommands`.
   - The settings switches are rules only: W9 wires them to the daemon's
     `session.*` switch commands.
   - Review (`port/w7-settings3-review`): a manager opened without a cwd no
@@ -517,8 +570,7 @@ Status (branch `port/w6-mcp`):
     root. Left: several new modules (`src/std/toml.janet`,
     `src/std/yaml.janet`, `src/packages.janet`, `src/skills.janet`) still
     hold single-use private helpers; the session keeps
-    `:resource-diagnostics` and `:prompt-templates` that nothing reads until
-    the template expansion is wired.
+    `:resource-diagnostics` that nothing reads.
 
 ### W8 — Scheduling and autonomy (cron 4k, autonomous 2k, refinement 3k, reuse 1k, agent_traces 2k)
 - Scheduled jobs and heartbeats with the store's claim and catch-up rule,
