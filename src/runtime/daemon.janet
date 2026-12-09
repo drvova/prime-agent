@@ -9,6 +9,7 @@
 
 (import ../std/json :as json)
 (import ../lease :as lease)
+(import ../log :as log)
 (import ../session_files :as session-files)
 (import ./runtime :as runtime)
 (import ./rpc :as rpc)
@@ -28,6 +29,10 @@
   (unless (os/stat dir) (os/mkdir dir))
   (def lease (lease/acquire dir (string dir "/daemon") "daemon"))
   (def rt (runtime/make-runtime dir :launch-env launch-env))
+  # A store mostly of overwritten keys and trimmed bus events is rewritten
+  # once at boot, before anything is served.
+  (when (> ((rt :store) :records) (+ 1000 (* 2 (log/live-records (rt :store)))))
+    (log/compact (rt :store)))
   (def secret (token))
   (def d @{:runtime rt :lease lease})
   (def last-death (when-let [rec (get (or launch-env {}) "PRIME_AGENT_DAEMON_DEATH")]

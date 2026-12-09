@@ -61,16 +61,17 @@
   (string "<untrusted-event source=\"" (or source "unknown") "\">" text "</untrusted-event>"))
 
 (defn publish-stream
-  ```Publish `data` on a session's live stream, numbered by the session's own
-  event sequence (an attach drops what its snapshot already holds).```
-  [rt counter id data]
-  (bus/publish (rt :bus) (stream-topic id) (merge data {:sequence ((update counter :n inc) :n)})))
+  ```Publish `data` on a session's live stream; the bus numbers it by the
+  session's own event sequence (an attach drops what its snapshot already
+  holds).```
+  [rt id data]
+  (bus/publish (rt :bus) (stream-topic id) data))
 
 (defn- record-crash [rt id err]
   (def rec {:session id :at (os/time) :error (string err) :kind "kernel"})
   (log/append (rt :store) "crashes" rec)
   (bus/publish (rt :bus) (string "agent/" id "/crashed") rec :durable true)
-  (publish-stream rt (get-in rt [:sessions id :stream-seq] @{:n 0}) id
+  (publish-stream rt id
                   {:type "session_crashed" :kind "kernel" :message (string err) :error (string err)}))
 
 (defn- rebuild
@@ -84,12 +85,12 @@
   (if (> n crash-give-up)
     (do (put entry :failed true)
       (bus/publish (rt :bus) (string "agent/" id "/failed") {:crashes n} :durable true)
-      (publish-stream rt (entry :stream-seq) id {:type "session_failed" :failures n}))
+      (publish-stream rt id {:type "session_failed" :failures n}))
     (do
       (ev/sleep (min 30 (* (rt :crash-backoff) (math/pow 2 (dec n)))))
       (put entry :session (session/open (rt :store) id (entry :opts)))
       (bus/publish (rt :bus) (string "agent/" id "/recovered") {:crashes n} :durable true)
-      (publish-stream rt (entry :stream-seq) id {:type "session_recovered" :failures n}))))
+      (publish-stream rt id {:type "session_recovered" :failures n}))))
 
 (defn open-session
   ```Open (or create) session `id` in the runtime. Options: :cwd :model
@@ -109,7 +110,7 @@
   (defer (do (put-in rt [:opening id] nil) (each ch waiters (ev/give ch true)))
     (def store (rt :store))
     (def revived (not (nil? (session/record store id))))
-    (def stream-seq @{:n 0})
+    (def stream-seq (bus/stream-counter (rt :bus) id))
     (def counts @{})
     (def sopts (merge opts {:dir (rt :dir) :on-family (subagents/on-family rt id)
                             :on-fact |(facts/note counts $0 $1)
@@ -123,7 +124,7 @@
                                                    (events/handle (rt :events) id (get-in rt [:sessions id :session :scope]) call payload)
                                                    r))
                             :on-event (let [build (wire/make-builder)]
-                                        |(when-let [w (build $)] (publish-stream rt stream-seq id w)))}))
+                                        |(when-let [w (build $)] (publish-stream rt id w)))}))
     (def s (session/open store id sopts))
     (def entry @{:id id :session s :crashes 0 :stream-seq stream-seq :capability-counts counts :opened-at (os/clock :monotonic)
                  # A rebuild reopens the saved session, never creates it.
@@ -153,17 +154,17 @@
           # The stream's clients see the run end (aborted, or failed with its
           # reason), never a turn left running (a provider refusing the first
           # request leaves no other event).
-          (publish-stream rt stream-seq id (if (= r lanes/abort-reason)
+          (publish-stream rt id (if (= r lanes/abort-reason)
                                              {:type "turn_end" :stop "aborted"}
                                              {:type "turn_end" :stop "error" :error (string r)}))
           (error r))
         (put entry :crashes 0)
         (run-completed "success" r)
-        (publish-stream rt stream-seq id {:type "turn_end" :text (r :text) :stop (string (r :stop))})
+        (publish-stream rt id {:type "turn_end" :text (r :text) :stop (string (r :stop))})
         {:text (r :text) :stop (string (r :stop)) :steps (r :steps)}))
     (def lane (lanes/make-lane store id runner
                                |(bus/publish (rt :bus) (string "agent/" id "/tasks") $ :durable true)
-                               |(publish-stream rt stream-seq id {:type "queue_update" :queue $})))
+                               |(publish-stream rt id {:type "queue_update" :queue $})))
     (put lane :steering-mode (get (settings/load (rt :dir) ((s :scope) :cwd)) :steeringMode "all"))
     (lanes/start lane)
     (put entry :lane lane)

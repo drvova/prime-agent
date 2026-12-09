@@ -42,7 +42,7 @@
   (throws (call rt conn "session.answer_question" {:id "s1" :questionId "q9" :answer "x"}) "no open question")
   (call rt conn "session.answer_question" {:id "s1" :questionId (q :questionId) :answer "sqlite"})
   (is= {:type "question_closed" :questionId (q :questionId) :status "answered"}
-       (struct ;(kvs (next-of-type sub "question_closed")) :sequence nil))
+       (table/to-struct (put (merge (next-of-type sub "question_closed")) :sequence nil)))
   (runtime/wait-task rt (t :id) 10)
   (is (string/find `{:answer "sqlite" :status "answered"}` (tool-text rt "s1")) (tool-text rt "s1"))
   (runtime/shutdown rt))
@@ -81,7 +81,7 @@
   (def q1 (next-of-type sub "question_open"))
   (runtime/abort rt "s1")
   (is= {:type "question_closed" :questionId (q1 :questionId) :status "cancelled"}
-       (struct ;(kvs (next-of-type sub "question_closed")) :sequence nil))
+       (table/to-struct (put (merge (next-of-type sub "question_closed")) :sequence nil)))
   (runtime/resume rt "s1")
   (def t (runtime/prompt rt "s1" "again"))
   (def q2 (next-of-type sub "question_open"))
