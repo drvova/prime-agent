@@ -18,6 +18,7 @@
 (import ../kernel/facts :as facts)
 (import ./bus :as bus)
 (import ./lanes :as lanes)
+(import ./interaction :as interaction)
 (import ../kernel/worker :as worker)
 (import ../ai/models :as models)
 (import ../engine/wire :as wire)
@@ -108,9 +109,12 @@
     (def stream-seq @{:n 0})
     (def sopts (merge opts {:dir (rt :dir)
                             :on-fact |(facts/emit (rt :telemetry) $0 $1)
-                            # The runtime's host calls: the daemon's scheduled jobs, then events.
+                            # The runtime's host calls: the user's questions, the daemon's scheduled jobs, then events.
                             :runtime-host-call (fn [call payload]
-                                                 (def r (if-let [h (rt :host-calls)] (h id call payload) :unhandled))
+                                                 (def r (cond
+                                                          (= call "user.ask") (interaction/ask rt id payload)
+                                                          (rt :host-calls) ((rt :host-calls) id call payload)
+                                                          :unhandled))
                                                  (if (= r :unhandled)
                                                    (events/handle (rt :events) id (get-in rt [:sessions id :session :scope]) call payload)
                                                    r))

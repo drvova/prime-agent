@@ -46,7 +46,7 @@
    "mcp-list" :privileged "mcp-call" :privileged "mcp-reload" :privileged
    "rz-open" :privileged "rz-cmd" :privileged "rz-list" :privileged "rz-close" :privileged
    "worktree-create" :privileged "worktree-diff" :privileged "worktree-merge" :privileged
-   "worktree-remove" :privileged})
+   "worktree-remove" :privileged "ask" :privileged})
 
 (defn class-of
   "The class of a call to kernel function `tool` declaring `effect`."

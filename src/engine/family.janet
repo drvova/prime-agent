@@ -62,6 +62,8 @@
         "agent.send-parent" (do (array/push (fam :inbox) {:from id :text (payload :text) :progress (payload :progress)})
                               true)
         "agent.receive-parent" (let [out (array/slice (child :to-child))] (array/clear (child :to-child)) out)
+        # A sub-agent never asks the user.
+        "user.ask" {:status "no_user" :answer (payload :default)}
         (outer call payload))))
   (def s ((ops :open) {:scope scope :model (p :model) :depth depth :role :child
                        :policy (merge (p :policy) {:reach reach} (if wt {:root (wt :path)} {}))

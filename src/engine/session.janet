@@ -21,7 +21,8 @@
   "Modules whose def-tools every session binds."
   [(string src-dir "/tools") (string src-dir "/engine/family") (string src-dir "/engine/todos") (string src-dir "/engine/goals") (string src-dir "/engine/context-edits") (string src-dir "/continual") (string src-dir "/web") (string src-dir "/mcp")
    (string src-dir "/checkpoints") (string src-dir "/worktree") (string src-dir "/history")
-   (string src-dir "/kernel/persistent_shells") (string src-dir "/attach") (string src-dir "/rizin") (string src-dir "/events") (string src-dir "/refinement")])
+   (string src-dir "/kernel/persistent_shells") (string src-dir "/attach") (string src-dir "/rizin") (string src-dir "/events") (string src-dir "/refinement")
+   (string src-dir "/user_questions")])
 
 (defn- spill-dir-of [opts scope]
   (or (opts :spill-dir)

@@ -1,0 +1,71 @@
+(use ./harness)
+(import ../src/runtime/runtime :as runtime)
+(import ../src/runtime/rpc :as rpc)
+(import ../src/runtime/bus :as bus)
+
+(def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-ask-" (os/time) (math/floor (* 1e6 (os/clock)))))
+(os/mkdir tmp)
+
+(defn call [rt conn method params]
+  (def r (rpc/dispatch rt conn {:id 1 :method method :params params}))
+  (if (r :error) (error (r :error)) (r :result)))
+
+(defn next-of-type
+  "The next event on subscription `sub` whose data has type `t`."
+  [sub t]
+  (ev/with-deadline 10
+    (var e (ev/take (sub :chan)))
+    (while (not= t (get-in e [:data :type])) (set e (ev/take (sub :chan))))
+    (e :data)))
+
+(defn open-asking [rt id code]
+  (runtime/open-session rt id {:create true :cwd tmp :model "faux" :script @[{:code code} {:text "ok"}]})
+  (bus/subscribe (rt :bus) (string "agent/" id "/stream")))
+
+(defn tool-text [rt id] (get (find |(= ($ :role) "tool") (runtime/messages rt id)) :text))
+
+(deftest with-nobody-to-answer-a-question-settles-at-once
+  (def rt (runtime/make-runtime (string tmp "/a")))
+  (open-asking rt "s1" `(ask "Which db?" ["pg" "sqlite"] :default "pg")`)
+  (runtime/wait-task rt ((runtime/prompt rt "s1" "go") :id) 10)
+  (is (string/find `{:answer "pg" :status "no_user"}` (tool-text rt "s1")) (tool-text rt "s1"))
+  (runtime/shutdown rt))
+
+(deftest an-attached-client-answers-the-open-question
+  (def rt (runtime/make-runtime (string tmp "/b")))
+  (def sub (open-asking rt "s1" `(ask "Which db?" ["pg" "sqlite"])`))
+  (def conn (rpc/make-conn (fn [_] nil)))
+  (call rt conn "session.attach" {:id "s1" :userQuestions true})
+  (def t (runtime/prompt rt "s1" "go"))
+  (def q (next-of-type sub "question_open"))
+  (is= ["Which db?" ["pg" "sqlite"]] [(q :question) (q :choices)])
+  (throws (call rt conn "session.answer_question" {:id "s1" :questionId "q9" :answer "x"}) "no open question")
+  (call rt conn "session.answer_question" {:id "s1" :questionId (q :questionId) :answer "sqlite"})
+  (is= {:type "question_closed" :questionId (q :questionId) :status "answered"}
+       (struct ;(kvs (next-of-type sub "question_closed")) :sequence nil))
+  (runtime/wait-task rt (t :id) 10)
+  (is (string/find `{:answer "sqlite" :status "answered"}` (tool-text rt "s1")) (tool-text rt "s1"))
+  (runtime/shutdown rt))
+
+(deftest the-last-client-leaving-settles-the-question-and-a-timeout-ends-it
+  (def rt (runtime/make-runtime (string tmp "/c")))
+  (def sub (open-asking rt "s1" `(ask "Proceed?" :default "no")`))
+  (def conn (rpc/make-conn (fn [_] nil)))
+  (call rt conn "session.attach" {:id "s1" :userQuestions true})
+  (def t (runtime/prompt rt "s1" "go"))
+  (next-of-type sub "question_open")
+  # The connection's end detaches it.
+  (rpc/close-conn rt conn)
+  (is= "no_user" ((next-of-type sub "question_closed") :status))
+  (runtime/wait-task rt (t :id) 10)
+  (is (string/find `{:answer "no" :status "no_user"}` (tool-text rt "s1")) (tool-text rt "s1"))
+  (def sub2 (open-asking rt "s2" `(ask "Proceed?" :default "yes" :timeout 0.2)`))
+  (call rt (rpc/make-conn (fn [_] nil)) "session.attach" {:id "s2" :userQuestions true})
+  (def t2 (runtime/prompt rt "s2" "go"))
+  (is= "timed_out" ((next-of-type sub2 "question_closed") :status))
+  (runtime/wait-task rt (t2 :id) 10)
+  (is (string/find `{:answer "yes" :status "timed_out"}` (tool-text rt "s2")) (tool-text rt "s2"))
+  (runtime/shutdown rt))
+
+(os/execute ["rm" "-rf" tmp] :p)
+(report)
