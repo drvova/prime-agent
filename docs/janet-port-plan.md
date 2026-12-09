@@ -680,6 +680,22 @@ registering its screen, slash command, keybindings and key actions at load
   `test/test-tui-pickers-tmux.janet` (one tmux test per screen, helper
   `test/tui_tmux.janet`).
 
+Review of the pickers (branch `port/w10-pickers-review`): `session.fork_messages`
+saves an open session's new messages first, so a running turn's prompt is
+listed (`the-fork-list-holds-an-open-sessions-unsaved-prompt`); a kept
+change of the compaction threshold, the harness refinements or the web
+search provider in `/settings` sends its adoption event (`autocompact
+threshold changed`, `harness refinements changed`, `web search provider
+changed`, as pa-cli's settings client does); the Alt+M / Shift+Alt+M cycle
+keys are tested; the screens' single-use helpers are folded into their
+callers. Found and left: the `/settings` rows for quiet startup, the
+compaction strategy, the harness refinements and the web search provider
+write `settings.json`, but nothing in the Janet port reads those settings
+yet, so their "for the next session" / "at the next start" hints hold only
+for a Rust release sharing the file; `session.delete` drops the session's record and
+transcript only: its other records (lane tasks, sub-agent rows and their
+sessions, event subscriptions, the trace outbox) stay in the store.
+
 Remains (W10): a forked session of a faux launch has no script (the
 daemon's `session.fork` passes none); `fork {entryId}` makes a new session
 where pa-tui's replaces the session under its id; navigation without the
