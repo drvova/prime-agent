@@ -1,25 +1,12 @@
 # runtime_daemon_e2e's scenarios against the Janet daemon: every step goes
 # over the daemon's wire (a token hello on loopback), as a client does.
+# This file: turns.rs and main.rs (steers, follow-ups, queue edits, abort
+# and resume, reconnect replay, the death handed on).
 (use ./harness)
+(use ./daemon_bed)
 (import ../src/runtime/daemon :as daemon)
 
-(def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-e2e-" (os/time) (math/floor (* 1e6 (os/clock)))))
-(os/mkdir tmp)
-(defn fresh-dir [name] (def d (string tmp "/" name)) (os/mkdir d) d)
-
-(defn frames-until
-  "Event frames from client `c` up to and including the first that satisfies `done?`."
-  [c done?]
-  (ev/with-deadline 20
-    (def out @[])
-    (while (not (and (not (empty? out)) (done? (last out)))) (array/push out (ev/take (c :events))))
-    out))
-
-(defn stream-type [frame] (get-in frame [:data :type]))
-
-# A cell that holds its turn until the test creates <cwd>/go: the test
-# waits for the cell's call on the stream, never for time.
-(def hold `(bash "until [ -f go ]; do sleep 0.02; done; echo released")`)
+(def tmp root)
 
 (deftest steers-follow-ups-queue-edits-abort-and-resume
   (def dir (fresh-dir "a"))
@@ -108,5 +95,24 @@
     (is= {:at 1 :pid 4242 :exitCode 137 :consecutive 1 :gaveUp false} (get-in c [:welcome :lastDeath]))
     ((c :close))))
 
-(os/execute ["rm" "-rf" tmp] :p)
+(deftest follow-ups-queued-behind-a-turn-run-as-one-turn-under-the-mode-all
+  (with-daemon [c call dir "all"]
+    (def work (fresh-dir "all-work"))
+    (def {:id sid} (call "session.create" {:cwd work :model "faux"
+                                           :script [{:code hold} {:text "first done"} {:text "both answered"}]}))
+    (call "session.set_follow_up_mode" {:id sid :mode "all"})
+    (call "subscribe" {:topic (string "agent/" sid "/stream")})
+    (def input (string "agent/" sid "/input"))
+    (def t1 (call "publish" {:topic input :data {:text "run"}}))
+    (frames-until c |(= "call" (stream-type $)))
+    (def f1 (call "publish" {:topic input :data {:text "f1" :kind "follow-up"}}))
+    (def f2 (call "publish" {:topic input :data {:text "f2" :kind "follow-up"}}))
+    (spit (string work "/go") "")
+    (is= @["done" "done" "done"] (map |((call "task.wait" {:id ($ :task) :timeout 20}) :status) [t1 f1 f2]))
+    # Both follow-ups are rows of the one turn that answered them.
+    (is= @[["user" "run"] ["assistant" "first done"] ["user" "f1"] ["user" "f2"] ["assistant" "both answered"]]
+         (conversation call sid))
+    (is= ((call "task.get" {:id (f1 :task)}) :result) ((call "task.get" {:id (f2 :task)}) :result))))
+
+(remove-root)
 (report)

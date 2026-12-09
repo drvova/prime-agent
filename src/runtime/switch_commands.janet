@@ -210,7 +210,9 @@
       nil)
     "session.set_follow_up_mode"
     (fn [rt conn p]
-      (write-setting rt (need p :id) "followUpMode" (switches/queue-mode "set_follow_up_mode" (need p :mode)))
+      (def mode (switches/queue-mode "set_follow_up_mode" (need p :mode)))
+      (write-setting rt (need p :id) "followUpMode" mode)
+      (put ((entry-of rt (p :id)) :lane) :follow-up-mode mode)
       nil)
     "session.set_auto_compaction"
     (fn [rt conn p]

@@ -6,15 +6,23 @@
 # 0600): a client's first line must be {"method":"hello","params":{"token"}}.
 # One daemon holds an agent dir (its lease on <dir>/daemon, src/lease.janet). At
 # boot it revives the sessions with unfinished work.
+#
+# A stop (`daemon.shutdown`, or the process's stop signal) answers first,
+# tells every client (`system/closing {reason}`, live only), ends their
+# connections, and cuts each root session's running turn off with the
+# continuation prompt queued at the front of its queue, which the next
+# daemon runs (runtime/shutdown :continue-turns).
 
 (import ../std/json :as json)
 (import ../lease :as lease)
+(import ../log :as log)
 (import ../session_files :as session-files)
 (import ../agent_state :as agent-state)
 (import ./runtime :as runtime)
 (import ./rpc :as rpc)
 (import ./schedules :as schedules)
 (import ./bus :as bus)
+(import ./keeper :as keeper)
 (import ../telemetry :as tm)
 
 (defn- token [] (string/join (map |(string/format "%02x" $) (os/cryptorand 24))))
@@ -27,10 +35,17 @@
   this daemon after a death (src/runtime/keeper.janet).```
   [dir &named port launch-env]
   (unless (os/stat dir) (os/mkdir dir))
-  (def lease (lease/acquire dir (string dir "/daemon") "daemon"))
+  (def lease (try (lease/acquire dir (string dir "/daemon") "daemon")
+               ([err] (errorf "a runtime daemon is already running on %s: %s" dir err))))
   (def rt (runtime/make-runtime dir :launch-env launch-env))
+  # A store mostly of overwritten keys and trimmed bus events is rewritten
+  # once at boot, before anything is served.
+  (when (> ((rt :store) :records) (+ 1000 (* 2 (log/live-records (rt :store)))))
+    (log/compact (rt :store)))
   (def secret (token))
   (def d @{:runtime rt :lease lease})
+  # The connections served now: stream -> send.
+  (def conns @{})
   (def last-death (when-let [rec (get (or launch-env {}) "PRIME_AGENT_DAEMON_DEATH")]
                     (try (json/decode rec) ([_] nil))))
   (defn handle-conn [stream]
@@ -40,6 +55,7 @@
     (def hello (try (json/decode (or (next-line) "")) ([_] nil)))
     (if (and hello (= (hello :method) "hello") (= (get-in hello [:params :token]) secret))
       (do
+        (put conns stream send)
         # The welcome names the store's newest durable event: a client
         # subscribes after it, or after the last sequence it saw before.
         (send {:id (hello :id) :result {:daemon "prime-agent" :protocol 2 :lastSeq (bus/last-seq (rt :bus))
@@ -51,6 +67,7 @@
                              {:id (req :id) :result true}))
                          (get-in hello [:params :name] "client")))
       (send {:id nil :error "unauthorized"}))
+    (put conns stream nil)
     (try (ev/close stream) ([_] nil)))
   (def server (net/listen "127.0.0.1" (string (or port 0))))
   (put d :server server)
@@ -80,17 +97,25 @@
                         nil (ev/chan 1)))
   (put d :stop
        (fn []
-         (unless (d :stopped)
-           (put d :stopped true)
+         (unless (d :stopping)
+           (put d :stopping true)
+           # A deliberate stop: the keeper restarts nothing, even should
+           # the stop end in a kill.
+           (keeper/record-stop-intent dir)
            (unless (index-of (fiber/status (d :import)) [:dead :error])
              (ev/cancel (d :import) "daemon stopping"))
+           # Every client hears the stop, then its connection ends.
+           (each [stream send] (pairs conns)
+             (send {:event "system/closing" :sub "system/closing" :seq 0 :data {:reason "shutdown"}})
+             (try (ev/close stream) ([_] nil)))
            (:close server)
            (schedules/stop (d :schedules))
-           (runtime/shutdown rt)
+           (runtime/shutdown rt :continue-turns true)
            (each f ["daemon.port" "daemon.token"]
              (def p (string dir "/" f))
              (when (os/stat p) (os/rm p)))
-           (lease/release lease))))
+           (lease/release lease)
+           (put d :stopped true))))
   d)
 
 # ------------------------------------------------------------------
@@ -124,8 +149,10 @@
                       (put pending (m :id) nil)
                       (ev/give ch m))))
                 (each ch (values pending) (ev/give ch {:error "daemon connection closed"}))
-                # A reader of the events learns the connection ended (a take answers nil).
-                (ev/chan-close events))
+                # A reader of the events learns the connection ended: after
+                # the events it was sent, a take answers nil (closing the
+                # channel would drop those still queued).
+                (ev/give events nil))
               nil (ev/chan 1)))
   (put c :call (fn [method &opt params]
                  (def id (++ seq))

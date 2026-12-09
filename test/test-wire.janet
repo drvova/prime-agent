@@ -68,6 +68,41 @@
   (wire/close rt c) (wire/close rt c2) (wire/close rt c3)
   (is (empty? (b :subs))))
 
+(deftest the-store-keeps-a-window-and-sequences-go-on
+  (def path (string tmp "/w-trim.wal"))
+  (def b (bus/make-bus (log/open path)))
+  (put b :max-kept 3)
+  # Six events trim the older half once the stream holds twice the window.
+  (for i 1 8 (bus/publish b (if (odd? i) "a/x" "b/x") {:n i} :durable true))
+  (is= 7 (bus/last-seq b))
+  (is= @[[4 4] [5 5] [6 6] [7 7]] (map |[($ :seq) (get-in $ [:data :n])] (bus/replay b "*" 0)))
+  (is= @[[5 5] [7 7]] (map |[($ :seq) (get-in $ [:data :n])] (bus/tail b "a/*" 10)))
+  # Reopened, and compacted, the store numbers on from where it was.
+  (log/close (b :store))
+  (def st (log/open path))
+  (log/compact st)
+  (log/close st)
+  (def b2 (bus/make-bus (log/open path)))
+  (is= 7 (bus/last-seq b2))
+  (is= 8 ((bus/publish b2 "a/x" {:n 8} :durable true) :seq))
+  (is= @[[6 6] [7 7] [8 8]] (map |[($ :seq) (get-in $ [:data :n])] (bus/replay b2 "*" 5)))
+  # A tail longer than one read window finds the oldest matches too.
+  (put b2 :max-kept 1000)
+  (for i 9 610 (bus/publish b2 (if (= i 9) "c/x" "d/x") {:n i} :durable true))
+  (is= @[9] (map |(get-in $ [:data :n]) (bus/tail b2 "c/*" 5)))
+  (log/close (b2 :store)))
+
+(deftest every-stream-event-is-numbered-by-its-sessions-counter
+  # Events on a session's stream are numbered whoever publishes them (the
+  # interaction hub and the switches publish on the bus directly).
+  (def b (bus/make-bus nil))
+  (def sub (bus/subscribe b "agent/s1/stream"))
+  (bus/publish b "agent/s1/stream" {:type "question_open"})
+  (bus/publish b "agent/s2/stream" {:type "text"})
+  (bus/publish b "agent/s1/stream" {:type "model_changed"})
+  (is= @[1 2] (map |(get-in $ [:data :sequence]) [(ev/take (sub :chan)) (ev/take (sub :chan))]))
+  (is= 2 ((bus/stream-counter b "s1") :n)))
+
 (deftest a-connection-that-falls-behind-catches-up-from-the-store
   (def rt @{:bus (bus/make-bus (log/open (string tmp "/w2.wal")))})
   (def b (rt :bus))

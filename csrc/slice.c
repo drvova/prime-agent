@@ -86,9 +86,15 @@ static void *ticker(void *arg) {
     return NULL;
 }
 
+/* Called with the lock held. A panic unwinds past the caller's unlock, so
+ * the lock is released first: a lock left held stops the ticker and every
+ * later register in the process. */
 static Slot *slot_for(Janet *argv, int n) {
     int32_t id = janet_getinteger(argv, n);
-    if (id < 0 || id >= MAX_VMS || !slots[id].vm) janet_panicf("slice: no VM registered as %d", id);
+    if (id < 0 || id >= MAX_VMS || !slots[id].vm) {
+        pthread_mutex_unlock(&lock);
+        janet_panicf("slice: no VM registered as %d", id);
+    }
     return &slots[id];
 }
 
@@ -149,7 +155,14 @@ static Janet cfun_start(int32_t argc, Janet *argv) {
 
 static Janet cfun_stop(int32_t argc, Janet *argv) {
     janet_fixarity(argc, 1);
+    int32_t id = janet_getinteger(argv, 0);
     pthread_mutex_lock(&lock);
+    /* A cell a closing kernel cut off ends after its VM was forgotten: its
+     * stop has nothing left to stop. */
+    if (id >= 0 && id < MAX_VMS && slots[id].vm != janet_local_vm()) {
+        pthread_mutex_unlock(&lock);
+        return janet_wrap_number(0);
+    }
     Slot *s = slot_for(argv, 0);
     s->active = 0;
     int64_t t = s->ticks;

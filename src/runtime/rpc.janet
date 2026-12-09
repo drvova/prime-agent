@@ -28,6 +28,7 @@
 (import ../usage_report :as usage-report)
 (import ../transcript :as transcript)
 (import ../types :as types)
+(import ../events :as events)
 
 # ------------------------------------------------------------------
 # Line framing
@@ -67,6 +68,9 @@
     "session.prompt" (fn [rt conn p] (runtime/prompt rt (need p :id) (need p :text) (p :kind)))
     "session.abort" (fn [rt conn p] (runtime/abort rt (need p :id)) true)
     "session.resume" (fn [rt conn p] (runtime/resume rt (need p :id)))
+    "session.abort_and_send_queued" (fn [rt conn p] (runtime/abort-and-send-queued rt (need p :id)))
+    "session.withdraw" (fn [rt conn p] (runtime/withdraw rt (need p :id)))
+    "session.restore_input" (fn [rt conn p] (runtime/restore-input rt (need p :id) (need p :messages)))
     "session.messages" (fn [rt conn p] (runtime/messages rt (need p :id)))
     "session.stop" (fn [rt conn p] (runtime/stop-session rt (need p :id)))
     "sessions.list" (fn [rt conn p] (runtime/list-sessions rt))
@@ -100,7 +104,7 @@
 
 (merge-into methods schedules/methods wire/methods snapshot/methods switch-commands/methods kernel-activity/methods
             interaction/methods side-runs/methods subagents/methods)
-(merge-into methods agent-commands/methods)
+(merge-into methods agent-commands/methods events/methods)
 (merge-into methods tree-commands/methods agent-controls/methods user-bash/methods context-breakdown/methods)
 
 (defn dispatch

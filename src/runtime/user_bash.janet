@@ -41,7 +41,7 @@
       (when (entry :stopping) (errorf "Active session %s is closing" (entry :id)))
       (when (entry :user-bash) (error "A bash command is already running in this session"))
       (def id (entry :id))
-      (def publish |(runtime/publish-stream rt (entry :stream-seq) id $))
+      (def publish |(runtime/publish-stream rt id $))
       (def run @{:command command})
       (put entry :user-bash run)
       (publish {:type "bash_start" :command command :excluded excluded})

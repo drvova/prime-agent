@@ -50,3 +50,31 @@
   "Whether any process of the group led by `pid` still runs."
   [pid]
   (signal-group pid "0"))
+
+(defn signal-child
+  ```Send `signal` (:term, :kill, :int, ...) to `proc`, a child this process
+  spawned (os/spawn) and has not yet waited for: the one way a single child
+  is signalled. Its pid comes from the spawn, so it is never a group, never
+  -1, and never a recycled pid while the child is unwaited (a zombie keeps
+  it). Returns whether it was sent.```
+  [proc signal]
+  (def pid (get proc :pid))
+  (unless (and (int? pid) (> pid 1)) (errorf "signal-child: %v is not a child's pid" pid))
+  (if (nil? (get proc :return-code))
+    (do (os/proc-kill proc false signal) true)
+    false))
+
+(defn signal-process
+  ```Send `signal` ("TERM" or "KILL") to the one process `pid`, only while
+  its start identity is `expected` (start-id): a recycled pid is left
+  alone. The pid follows `--` and must be over 1, as in signal-group.
+  Returns whether it was delivered.```
+  [pid expected signal]
+  (unless (and (int? pid) (> pid 1)) (errorf "signal-process: %v is not a program's pid" pid))
+  (if (and expected (= expected (start-id pid)))
+    (let [p (os/spawn ["/bin/kill" (string "-" signal) "--" (string pid)] :p {:out :pipe :err :pipe})]
+      (ev/read (p :err) :all)
+      (def code (os/proc-wait p))
+      (os/proc-close p)
+      (zero? code))
+    false))

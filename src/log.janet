@@ -1,6 +1,11 @@
 # A crash-safe append-only store: streams (append, read in order, drop) and
 # keys (put, get, delete), all kept as records in one write-ahead log file.
 #
+# A stream's values are numbered from 0 in the order they were appended;
+# `trim-stream` drops its oldest values and the numbering goes on (the
+# stream keeps its base, the count dropped), so a reader that numbers
+# values by sequence never sees one renumbered.
+#
 # Record framing:  "R" <8 hex length> <8 hex CRC-32> <JSON payload> "\n"
 # Every write is appended through an O_SYNC descriptor, so a write that
 # returned is on disk. Opening scans the log; a torn or corrupt record (a
@@ -77,7 +82,13 @@
                (array/push (get-in st [:streams (rec :s)]) (rec :v)))
     "put" (put (st :keys) (rec :k) (rec :v))
     "del" (put (st :keys) (rec :k) nil)
-    "drop" (put (st :streams) (rec :s) nil)
+    "drop" (do (put (st :streams) (rec :s) nil) (put (st :bases) (rec :s) nil))
+    # The oldest n values go; `base` (written by compact) restores the count.
+    "trim" (let [xs (get-in st [:streams (rec :s)] @[])
+                 n (min (rec :n) (length xs))]
+             (array/remove xs 0 n)
+             (put (st :bases) (rec :s) (+ n (get-in st [:bases (rec :s)] 0))))
+    "base" (put (st :bases) (rec :s) (rec :n))
     (errorf "log: unknown record op %v" (rec :op))))
 
 (defn open
@@ -96,7 +107,7 @@
     (ev/close f)
     (spit (string path ".torn") (string/slice text good))
     (os/rename tmp path))
-  (def st @{:path path :streams @{} :keys @{} :records 0 :repaired (- (length text) good)})
+  (def st @{:path path :streams @{} :bases @{} :keys @{} :records 0 :repaired (- (length text) good)})
   (each p payloads
     (apply-record st (json/decode p))
     (update st :records inc))
@@ -109,17 +120,37 @@
   (apply-record st (json/decode payload))
   (update st :records inc))
 
+(defn stream-base
+  "How many of stream `s`'s oldest values were trimmed (the sequence number of its first kept value)."
+  [st s]
+  (get-in st [:bases s] 0))
+
+(defn stream-length
+  "The count of values ever appended to stream `s` (its next sequence number), without copying it."
+  [st s]
+  (+ (stream-base st s) (length (get-in st [:streams s] []))))
+
 (defn append
   "Append `value` (JSON data) to stream `s`; returns its sequence number (0-based)."
   [st s value]
   (write-record st {:op "append" :s s :v value})
-  (dec (length (get-in st [:streams s]))))
+  (dec (stream-length st s)))
 
 (defn read-stream
-  "The values of stream `s` from sequence number `from` (default 0)."
-  [st s &opt from]
+  ```The values of stream `s` with sequence numbers from `from` (default 0)
+  up to, not including, `to` (default the end); only that range is copied.
+  Trimmed values are gone: the range starts at the oldest kept one.```
+  [st s &opt from to]
   (def xs (get-in st [:streams s] @[]))
-  (array/slice xs (min (or from 0) (length xs))))
+  (def base (stream-base st s))
+  (def start (min (length xs) (max 0 (- (or from 0) base))))
+  (array/slice xs start (max start (min (length xs) (- (or to (+ base (length xs))) base)))))
+
+(defn trim-stream
+  "Drop the oldest `n` values of stream `s`; later values keep their sequence numbers."
+  [st s n]
+  (when (pos? n) (write-record st {:op "trim" :s s :n n}))
+  nil)
 
 (defn put-key "Set key `k` to `value`." [st k value] (write-record st {:op "put" :k k :v value}) value)
 (defn get-key "The value of key `k`, or `dflt`." [st k &opt dflt] (get-in st [:keys k] dflt))
@@ -141,12 +172,19 @@
   [st prefix]
   (sort (filter |(string/has-prefix? prefix $) (keys (st :streams)))))
 
+(defn live-records
+  "The records a compacted log would hold (its `:records` counts every record written)."
+  [st]
+  (+ (sum (map length (values (st :streams)))) (length (st :keys)) (count pos? (values (st :bases)))))
+
 (defn compact
   "Rewrite the log with only live records, atomically."
   [st]
   (def tmp (string (st :path) ".compact"))
   (def buf @"")
   (each s (sort (keys (st :streams)))
+    (def base (stream-base st s))
+    (when (pos? base) (buffer/push buf (frame (json/encode-string {:op "base" :s s :n base}))))
     (each v (get-in st [:streams s])
       (buffer/push buf (frame (json/encode-string {:op "append" :s s :v v})))))
   (each k (sort (keys (st :keys)))
@@ -157,7 +195,7 @@
   (os/rename tmp (st :path))
   (ev/close (st :fd))
   (put st :fd (os/open (st :path) :wcax))
-  (put st :records (+ (sum (map length (values (st :streams)))) (length (st :keys))))
+  (put st :records (live-records st))
   st)
 
 (defn close "Close the store's file." [st] (ev/close (st :fd)))

@@ -28,6 +28,7 @@
 (import ../engine/wire :as wire)
 (import ../mcp_client :as mcp)
 (import ../events :as events)
+(import ../types :as types)
 
 (import ../telemetry/session_events :as session-events)
 
@@ -51,7 +52,10 @@
             :launch-env env
             :telemetry (tm/build-client dir env (or execution-mode "daemon") :sinks telemetry-sinks)})
   # Event sources and subscriptions: kept timers and watches run again.
-  (put rt :events (events/make-registry store (rt :bus) (fn [sid text mode] (deliver-event rt sid text mode))))
+  # A print run keeps nothing, so it listens for no webhook (no :dir).
+  (put rt :events (events/make-registry store (rt :bus)
+                                        (fn [sid text mode trust source] (deliver-event rt sid text mode trust source))
+                                        :dir (unless (= execution-mode "print") dir)))
   (events/start-all (rt :events))
   rt)
 
@@ -63,16 +67,17 @@
   (string "<untrusted-event source=\"" (or source "unknown") "\">" text "</untrusted-event>"))
 
 (defn publish-stream
-  ```Publish `data` on a session's live stream, numbered by the session's own
-  event sequence (an attach drops what its snapshot already holds).```
-  [rt counter id data]
-  (bus/publish (rt :bus) (stream-topic id) (merge data {:sequence ((update counter :n inc) :n)})))
+  ```Publish `data` on a session's live stream; the bus numbers it by the
+  session's own event sequence (an attach drops what its snapshot already
+  holds).```
+  [rt id data]
+  (bus/publish (rt :bus) (stream-topic id) data))
 
 (defn- record-crash [rt id err]
   (def rec {:session id :at (os/time) :error (string err) :kind "kernel"})
   (log/append (rt :store) "crashes" rec)
   (bus/publish (rt :bus) (string "agent/" id "/crashed") rec :durable true)
-  (publish-stream rt (get-in rt [:sessions id :stream-seq] @{:n 0}) id
+  (publish-stream rt id
                   {:type "session_crashed" :kind "kernel" :message (string err) :error (string err)}))
 
 (defn- rebuild
@@ -86,12 +91,12 @@
   (if (> n crash-give-up)
     (do (put entry :failed true)
       (bus/publish (rt :bus) (string "agent/" id "/failed") {:crashes n} :durable true)
-      (publish-stream rt (entry :stream-seq) id {:type "session_failed" :failures n}))
+      (publish-stream rt id {:type "session_failed" :failures n}))
     (do
       (ev/sleep (min 30 (* (rt :crash-backoff) (math/pow 2 (dec n)))))
       (put entry :session (session/open (rt :store) id (entry :opts)))
       (bus/publish (rt :bus) (string "agent/" id "/recovered") {:crashes n} :durable true)
-      (publish-stream rt (entry :stream-seq) id {:type "session_recovered" :failures n}))))
+      (publish-stream rt id {:type "session_recovered" :failures n}))))
 
 (defn open-session
   ```Open (or create) session `id` in the runtime. Options: :cwd :model
@@ -111,7 +116,7 @@
   (defer (do (put-in rt [:opening id] nil) (each ch waiters (ev/give ch true)))
     (def store (rt :store))
     (def revived (not (nil? (session/record store id))))
-    (def stream-seq @{:n 0})
+    (def stream-seq (bus/stream-counter (rt :bus) id))
     (def counts @{})
     (def sopts (merge opts {:dir (rt :dir) :on-family (subagents/on-family rt id)
                             :on-fact |(facts/note counts $0 $1)
@@ -125,7 +130,7 @@
                                                    (events/handle (rt :events) id (get-in rt [:sessions id :session :scope]) call payload)
                                                    r))
                             :on-event (let [build (wire/make-builder)]
-                                        |(when-let [w (build $)] (publish-stream rt stream-seq id w)))}))
+                                        |(when-let [w (build $)] (publish-stream rt id w)))}))
     (def s (session/open store id sopts))
     (def entry @{:id id :session s :crashes 0 :stream-seq stream-seq :capability-counts counts :opened-at (os/clock :monotonic)
                  # A rebuild reopens the saved session, never creates it.
@@ -137,10 +142,12 @@
         (def untrusted (= (keyword (task :trust)) :untrusted))
         (put s :take-steers |(lanes/take-steers (entry :lane)))
         (def started (os/clock :monotonic))
-        (def [ok r] (protect (session/turn store s (if (and untrusted (not (task :continuation)))
-                                                     (untrusted-prompt (task :source) (task :text))
-                                                     (task :text))
-                                           :trust (when untrusted :untrusted))))
+        # A continuation's notice is the daemon's own text, never wrapped as untrusted.
+        (def texts (map |(if (and untrusted (not (task :continuation))) (untrusted-prompt (task :source) $) $) (get task :texts [(task :text)])))
+        # Follow-ups batched into this turn (follow-up mode "all"): each is
+        # its own user row, the newest the turn's prompt.
+        (each text (slice texts 0 -2) (array/push (s :messages) {:role :user :text text}))
+        (def [ok r] (protect (session/turn store s (last texts) :trust (when untrusted :untrusted))))
         (defn run-completed [outcome &opt result]
           (tm/track (rt :telemetry) "agent run completed"
                     (session-events/run-completed id :outcome outcome :kind (task :kind)
@@ -157,18 +164,20 @@
           # The stream's clients see the run end (aborted, or failed with its
           # reason), never a turn left running (a provider refusing the first
           # request leaves no other event).
-          (publish-stream rt stream-seq id (if (= r lanes/abort-reason)
+          (publish-stream rt id (if (= r lanes/abort-reason)
                                              {:type "turn_end" :stop "aborted"}
                                              {:type "turn_end" :stop "error" :error (string r)}))
           (error r))
         (put entry :crashes 0)
         (run-completed "success" r)
-        (publish-stream rt stream-seq id {:type "turn_end" :text (r :text) :stop (string (r :stop))})
+        (publish-stream rt id {:type "turn_end" :text (r :text) :stop (string (r :stop))})
         {:text (r :text) :stop (string (r :stop)) :steps (r :steps)}))
     (def lane (lanes/make-lane store id runner
                                |(bus/publish (rt :bus) (string "agent/" id "/tasks") $ :durable true)
-                               |(publish-stream rt stream-seq id {:type "queue_update" :queue $})))
-    (put lane :steering-mode (get (settings/load (rt :dir) ((s :scope) :cwd)) :steeringMode "all"))
+                               |(publish-stream rt id {:type "queue_update" :queue $})))
+    (def conf (settings/load (rt :dir) ((s :scope) :cwd)))
+    (put lane :steering-mode (get conf :steeringMode "all"))
+    (put lane :follow-up-mode (get conf :followUpMode "one-at-a-time"))
     (lanes/start lane)
     (put entry :lane lane)
     (put (rt :sessions) id entry)
@@ -218,6 +227,25 @@
          :gone)))
 
 (defn resume "Unpark a session's lane." [rt id] (lanes/resume ((entry-of rt id) :lane)) true)
+
+(defn abort-and-send-queued
+  ```Abort the running turn and keep the queue going: the steers it had not
+  read run next, together.```
+  [rt id]
+  (abort rt id)
+  (resume rt id)
+  {:parked false})
+
+(defn withdraw
+  "Take a session's queued input out, oldest first: {:withdrawn [{:id :kind :text}]}."
+  [rt id]
+  {:withdrawn (map |{:id ($ :id) :kind ($ :kind) :text ($ :text)} (lanes/withdraw-all ((entry-of rt id) :lane)))})
+
+(defn restore-input
+  ```Put withdrawn `texts` back as steers (a running turn reads them at its
+  next step, together): {:tasks [{:task :admission}]}.```
+  [rt id texts]
+  {:tasks (map |(let [r (submit-input rt id $ :kind "steer")] {:task (r :task) :admission (r :admission)}) texts)})
 
 (defn queue-view "A session's queue view (lanes/view)." [rt id] (lanes/view ((entry-of rt id) :lane)))
 
@@ -302,7 +330,8 @@
             # A second death in a row under the same turn: it is not run again.
             (= action :settle) (do (log/put-key store (string "task/" (t :id)) (merge t {:status "failed" :error message}))
                                    (set settled true))
-            (= evidence :interrupted) (array/push work (merge t {:text revival/turn-interrupted-notice :continuation true}))
+            (= evidence :interrupted) # The notice replaces the batched texts too: the cut-off turn's rows hold them.
+            (array/push work (put (merge t {:text revival/turn-interrupted-notice :continuation true}) :texts nil))
             (array/push work t)))
         (array/push work t)))
     # A session whose turn was settled is rebuilt all the same, so the
@@ -376,9 +405,27 @@
 (defn crashes "Every recorded crash, oldest first." [rt]
   (tuple/slice (log/read-stream (rt :store) "crashes")))
 
+(def continuation-prompt
+  "The prompt that continues a turn a deliberate stop cut off (pa_core::session::revival)."
+  "Prime Agent restarted after an update. Continue the interrupted task from the saved transcript and restored tool/kernel state. Inspect current state before retrying commands when needed.")
+
 (defn shutdown
-  "Stop every session and close the store."
-  [rt]
+  ```Stop every session and close the store. With :continue-turns (a
+  deliberate stop of the daemon) each root session's running task is
+  settled as cut off and the continuation prompt is queued ahead of its
+  queue, for the next daemon's revival to run; a subagent's turn is cut
+  off with nothing queued.```
+  [rt &named continue-turns]
+  (when continue-turns
+    (eachp [id e] (rt :sessions)
+      (when-let [[task] (get-in e [:lane :running])]
+        (unless (log/get-key (rt :store) (string "rlm-ledger/" id))
+          (log/put-key (rt :store) (string "task/" (task :id))
+                       (merge task {:status "aborted" :error "cut off by the daemon's stop" :at (os/time)}))
+          (def next-id (types/new-id "task"))
+          (log/put-key (rt :store) (string "task/" next-id)
+                       {:id next-id :session id :kind "prompt" :text continuation-prompt :status "queued"
+                        :attempts 0 :at 0 :trust (task :trust) :source "daemon"})))))
   (events/stop-all (rt :events))
   (each id (keys (rt :sessions)) (stop-session rt id))
   (bus/close-all (rt :bus))
