@@ -4,6 +4,7 @@
 
 (use ./harness)
 (import ../src/std/json :as json)
+(import ../src/std/deadline :as deadline)
 (import ../src/cli/registry :as registry)
 (import ../src/cli/commands :as commands)
 (import ../src/cli/agents :as agents)
@@ -237,6 +238,23 @@
   (def other (run-cli ["login" "mistral"] dir))
   (is= 1 (other :code))
   (is (string/has-prefix? "Error: could not sign in to mistral: mistral has no sign-in in this build" (other :err))))
+
+(deftest an-interactive-sign-in-ends-at-the-end-of-its-input
+  # The Copilot sign-in first prompts for an Enterprise domain; standard
+  # input ending there cancels it rather than waiting for a line forever.
+  # The command runs in-process with :interactive true (a pipe is no
+  # terminal), its input closed at once.
+  (def dir (string tmp "/eof-login"))
+  (def code (string "(import ./src/cli/commands :as c) (os/exit ((c/handle [\"login\" \"github-copilot\"]"
+                    " :env (os/environ) :interactive true) 1))"))
+  (def p (os/spawn [(or (dyn *executable*) "janet") "-e" code] :pe
+                   (merge (os/environ) {"PRIME_AGENT_DIR" dir "HOME" tmp} {:out :pipe :err :pipe :in :pipe})))
+  (:close (p :in))
+  (def ended (deadline/within 30 (fn [] [(string (ev/read (p :out) :all)) (string (ev/read (p :err) :all))
+                                         (os/proc-wait p)])))
+  (is= ["GitHub Enterprise URL/domain (blank for github.com)\n"
+        "Error: could not sign in to github-copilot: Login cancelled\n" 1]
+       ended))
 
 (deftest packages-install-list-and-remove-from-user-settings
   (def dir (string tmp "/pkg"))
