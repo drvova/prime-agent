@@ -1,0 +1,9 @@
+# The launch benchmarks' budgets: the most each scenario's median may take,
+# in seconds (perf/launch.janet). Generous for a loaded CI machine; a
+# change that blows one has put work on a launch path.
+{:cold-start 3
+ :cold-ready 6
+ :warm-start 3
+ :warm-ready 4
+ :first-eval 3
+ :warm-first-eval 2}

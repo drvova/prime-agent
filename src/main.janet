@@ -9,6 +9,7 @@
 (import ./runtime/daemon :as daemon)
 (import ./kernel/worker :as worker)
 (import ./tui :as tui)
+(import ./telemetry :as tm)
 (import ./prompt_command :as prompt-command)
 
 (def spec
@@ -69,7 +70,7 @@
   (def session-cwd (or (opts :cwd) cwd))
   (case mode
     "print"
-    (let [rt (runtime/make-runtime dir :launch-env env)
+    (let [rt (runtime/make-runtime dir :launch-env env :execution-mode "print")
           id (or (opts :session) (string "session_" (string/join (map |(string/format "%02x" $) (os/cryptorand 8)))))]
       (defer (runtime/shutdown rt)
         (runtime/open-session rt id {:create true :cwd session-cwd :model (opts :model) :env env
@@ -111,5 +112,5 @@
     (let [tty-env (try (native (string (worker/native-dir) "/tty.so")) ([_] nil))]
       (tui/run (fn [] (ensure-daemon dir env))
                {:cwd session-cwd :model (opts :model) :session (opts :session) :env env
-                :script (load-script opts)}
+                :script (load-script opts) :telemetry (tm/build-client dir env "interactive")}
                :tty-lib (when tty-env (fn [name] (get-in tty-env [(symbol name) :value])))))))

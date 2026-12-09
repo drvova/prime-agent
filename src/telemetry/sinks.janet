@@ -28,20 +28,27 @@
 (defn analytics-sink
   ```The product analytics destination: POST the batch as JSON to `endpoint`
   (no credentials), bounded by `timeout` seconds (default 1.5). A 2xx answer
-  that accepted nothing (`{"accepted": 0}`) drops the batch for a retry.```
+  that accepted nothing (`{"accepted": 0}`) drops the batch for a retry.
+  The request runs on a thread of its own: resolving the endpoint's name
+  blocks, and no event loop that paints may wait on it.```
   [endpoint &named timeout env]
   (def url (http/parse-url endpoint))
   {:name "analytics"
    :send (fn [install-id events]
-           (def res (http/request "POST" endpoint
-                                  {:headers {"Content-Type" "application/json"
-                                             "User-Agent" (string "prime-agent/" platform/version)}
-                                   :body (json/encode (batch-body install-id events))
-                                   :timeout (or timeout request-timeout)
-                                   :proxy (http/proxy-for (or env {}) url)}))
-           (def status (res :status))
-           (def body (try (json/decode (res :body)) ([_] nil)))
-           (if (and (<= 200 status 299) (not (and (dictionary? body) (= 0 (body :accepted)))))
+           (def body (json/encode (batch-body install-id events)))
+           (def headers {"Content-Type" "application/json"
+                         "User-Agent" (string "prime-agent/" platform/version)})
+           (def opts {:headers headers :body body :timeout (or timeout request-timeout)
+                      :proxy (http/proxy-for (or env {}) url)})
+           (def done (ev/thread-chan 1))
+           (ev/thread (fn [] (ev/give done (protect (let [res (http/request "POST" endpoint opts)]
+                                                       [(res :status) (res :body)]))))
+                      nil :n)
+           (def [ok r] (ev/take done))
+           (unless ok (error r))
+           (def [status text] r)
+           (def answer (try (json/decode text) ([_] nil)))
+           (if (and (<= 200 status 299) (not (and (dictionary? answer) (= 0 (answer :accepted)))))
              :sent
              :dropped))})
 

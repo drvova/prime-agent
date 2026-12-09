@@ -178,7 +178,8 @@
         (def waiters (c :flush-waiters))
         (def full (some |(and (>= (length ($ :queue)) (config :batch-size)) (ready? $ (os/clock :monotonic)))
                         (c :channels)))
-        (when (or (= woke :timed-out) full (not (empty? waiters)) (c :closing))
+        (when (or (= woke :timed-out) full (not (empty? waiters)) (c :closing) (c :flush-requested))
+          (put c :flush-requested nil)
           (if (or (c :failed) (not (enabled? c)))
             (drop-all c)
             (flush-pass c (c :closing))))
@@ -211,6 +212,13 @@
            :channels (map (fn [s] @{:sink s :queue @[] :retry-at nil}) (or sinks []))})
   (put c :worker (start-worker c))
   c)
+
+(defn flush-now
+  ```Ask the worker for a delivery pass now (the launch paths' startup
+  flush). Never waits: the pass runs on the worker.```
+  [c]
+  (put c :flush-requested true)
+  (wake c))
 
 (defn flush
   ```Wait (at most `timeout` seconds, default 10) for the worker to deliver
