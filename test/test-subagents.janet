@@ -29,6 +29,12 @@
   (def [row] (subagents/ledger-rows (rt :store) "p1"))
   (is= ["helper" "p1" "p1" "help" "done" "child done"]
        [(row :name) (row :parent) (row :root) (row :task) (row :status) (row :result)])
+  # Its display file read "running" from the spawn and "completed" once it settled.
+  (def shown (json/decode (slurp (subagents/display-path dir "p1" (row :id)))))
+  (is= {:type "rlm_subagent" :childId (row :id) :sessionName "helper" :prompt "help" :status "completed"
+        :sessionDir (string dir "/session-artifacts/p1/" (row :id)) :sessionFile ""}
+       (table/to-struct (put (merge shown) :createdAt nil)))
+  (is= 8r600 (os/stat (subagents/display-path dir "p1" (row :id)) :int-permissions))
   (def roster (call rt "runtime.roster" {:root "p1"}))
   (is= @[["p1" "active"] [(row :id) "done"]] (map |[($ :id) ($ :status)] roster))
   # The roster feed carried the spawn and the settle; the traffic feed the report.
@@ -44,7 +50,7 @@
   (is= "inactive" ((first (call rt "runtime.roster" {:root "p1"})) :status))
   (runtime/shutdown rt))
 
-(deftest a-reopened-parent-gets-its-children-back-settled
+(deftest a-reopened-parent-gets-its-children-back-settled-and-a-cut-off-one-failed
   (def dir (string tmp "/b")) (os/mkdir dir)
   (def rt (runtime/make-runtime dir))
   (runtime/open-session rt "p1" {:create true :cwd tmp :model "faux"})
@@ -60,9 +66,9 @@
   (runtime/wait-task rt ((runtime/prompt rt "p1" "who") :id) 10)
   (def tools (map |($ :text) (filter |(= ($ :role) "tool") (runtime/messages rt "p1"))))
   (is (string/find `("agent_a" :done "A")` (tools 0)) (tools 0))
-  (is (string/find `("agent_b" :interrupted nil)` (tools 0)) (tools 0))
-  (is (string/find "the daemon restarted while it ran" (tools 1)) (tools 1))
-  (is= "interrupted" ((log/get-key (rt :store) "rlm-ledger/agent_b") :status))
+  (is (string/find `("agent_b" :failed nil)` (tools 0)) (tools 0))
+  (is (string/find "interrupted: the daemon restarted while it ran" (tools 1)) (tools 1))
+  (is= "failed" ((log/get-key (rt :store) "rlm-ledger/agent_b") :status))
   (runtime/shutdown rt))
 
 (os/execute ["rm" "-rf" tmp] :p)

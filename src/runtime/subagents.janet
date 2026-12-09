@@ -7,9 +7,18 @@
 # :status :result :error :worktree :created :updated} — written at spawn
 # and when it settles. A parent opened again (revived or woken) gets the
 # children its ledger records as settled children (engine/family's
-# seed-children): one a dead daemon left running is settled as
-# "interrupted", since a Janet child's kernel and conversation lived in the
-# process that died.
+# seed-children): one a dead or stopped daemon left running is listed as
+# "failed" (pa-runtime's family.rs, `a_child_still_running_at_a_restart_is_
+# listed_as_failed_after_it`): its turn is not run again, since a Janet
+# child's kernel and conversation lived in the process that ended.
+#
+# Each child also has its display file, display-grade and never topology:
+# <agent dir>/session-artifacts/<parent>/<child>/rlm-subagent.json
+# ({:type "rlm_subagent" :childId :sessionName :sessionDir :sessionFile
+# :prompt :status :createdAt}, mode 0600, replaced whole), "running" from
+# its spawn and "completed" once it settles; a reopen leaves the file of a
+# child the restart cut off reading "running". A "deleted" file is never
+# written over.
 #
 # The feeds are live only and display only: never stored, never in a model's
 # context. `runtime/roster` carries a root's rows (its own and its
@@ -23,10 +32,33 @@
 (import ../session :as session)
 (import ../engine/family :as family)
 (import ./bus :as bus)
+(import ../std/json :as json)
 
 (def traffic-ring "Traffic entries kept per root." 200)
 
 (defn- row-key [id] (string "rlm-ledger/" id))
+
+(defn display-path
+  "Where child `child`'s display file of parent `parent` lives under agent dir `dir`."
+  [dir parent child]
+  (string dir "/session-artifacts/" parent "/" child "/rlm-subagent.json"))
+
+(defn- write-display
+  ```Replace a child's display file with `entry` (atomically, mode 0600),
+  unless it reads "deleted".```
+  [dir parent child entry]
+  (def path (display-path dir parent child))
+  (def current (try (json/decode (slurp path)) ([_] nil)))
+  (unless (= "deleted" (get current :status))
+    (var at dir)
+    (each part ["session-artifacts" parent child]
+      (set at (string at "/" part))
+      (unless (os/stat at) (os/mkdir at)))
+    (def tmp-path (string path ".tmp-" (string/join (map |(string/format "%02x" $) (os/cryptorand 4)))))
+    (spit tmp-path "")
+    (os/chmod tmp-path 8r600)
+    (spit tmp-path (string (json/encode-string entry) "\n"))
+    (os/rename tmp-path path)))
 
 (defn ledger-rows
   "The ledger's rows of the children of `parent`, oldest first."
@@ -68,14 +100,21 @@
     (def store (rt :store))
     (def root (root-of store (data :parent)))
     (case kind
-      :spawned (log/put-key store (row-key (data :id))
-                            {:id (data :id) :parent (data :parent) :root root :name (data :name)
-                             :task (data :task) :status "running" :worktree (data :worktree)
-                             :created (os/clock :realtime) :updated (os/clock :realtime)})
+      :spawned (let [row {:id (data :id) :parent (data :parent) :root root :name (data :name)
+                          :task (data :task) :status "running" :worktree (data :worktree)
+                          :created (os/clock :realtime) :updated (os/clock :realtime)}]
+                 (log/put-key store (row-key (data :id)) row)
+                 (write-display (rt :dir) (data :parent) (data :id)
+                                {:type "rlm_subagent" :childId (data :id) :sessionName (data :name)
+                                 :sessionDir (string (rt :dir) "/session-artifacts/" (data :parent) "/" (data :id))
+                                 :sessionFile "" :prompt (data :task) :status "running"
+                                 :createdAt (math/floor (* 1000 (row :created)))}))
       :settled (when-let [r (log/get-key store (row-key (data :id)))]
                  (log/put-key store (row-key (data :id))
                               (merge r {:status (string (data :status)) :result (data :result)
-                                        :error (data :error) :updated (os/clock :realtime)})))
+                                        :error (data :error) :updated (os/clock :realtime)}))
+                 (when-let [shown (try (json/decode (slurp (display-path (rt :dir) (data :parent) (data :id)))) ([_] nil))]
+                   (write-display (rt :dir) (data :parent) (data :id) (merge shown {:status "completed"}))))
       :traffic (let [ring (or (get-in rt [:traffic root]) (get-in (put-in rt [:traffic root] @[]) [:traffic root]))
                      entry {:root root :from (data :from) :to (data :to) :text (data :text)
                             :progress (data :progress) :at (os/clock :realtime)}]
@@ -86,13 +125,13 @@
 
 (defn reopen-children
   ```Seed open session `id`'s family with the children its ledger records;
-  a child a dead daemon left running is settled as "interrupted" first.```
+  a child a dead or stopped daemon left running is listed as "failed".```
   [rt id]
   (def store (rt :store))
   (def rows (seq [r :in (ledger-rows store id)]
               (if (= (r :status) "running")
                 (log/put-key store (row-key (r :id))
-                             (merge r {:status "interrupted" :error "the daemon restarted while it ran"
+                             (merge r {:status "failed" :error "interrupted: the daemon restarted while it ran"
                                        :updated (os/clock :realtime)}))
                 r)))
   (family/seed-children (get-in rt [:sessions id :session :family])
