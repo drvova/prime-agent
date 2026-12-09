@@ -138,6 +138,18 @@
       :cancel-all
       (do (each c (values (K :jobs)) (stop-cell c (or (m :reason) "aborted")))
         (reply (m :rid) {:status :ok}))
+      # The kernel's activity, as the agents view reads it: every cell and
+      # job, and the newest lines of one's output.
+      :jobs
+      (reply (m :rid) {:status :ok
+                       :jobs (map |(merge (summary $) {:code (string/slice ($ :code) 0 (min 512 (length ($ :code))))
+                                                       :output nil :value nil})
+                                  (sort-by |($ :started) (values (K :jobs))))})
+      :job-tail
+      (if-let [c (get-in K [:jobs (m :id)])]
+        (let [out-lines (string/split "\n" (string/trimr (string (c :output)) "\n"))]
+          (reply (m :rid) {:status :ok :tail (string/join (array/slice out-lines (max 0 (- (length out-lines) (m :lines)))) "\n")}))
+        (reply (m :rid) {:status :error :error (string "no job " (m :id))}))
       :set-trust
       (do (put gate :fn ((S policy "policy-fn")
                           (if (m :trust) (merge base-policy {:trust (m :trust)}) base-policy)))
@@ -260,6 +272,17 @@
   untrusted task's turn, nil to return to the session's own policy.```
   [k trust]
   (request k {:op :set-trust :trust trust}))
+
+(defn kernel-jobs
+  "Every cell and job of a kernel, oldest first: [{:id :status :steps :code ...}]."
+  [k]
+  ((request k {:op :jobs}) :jobs))
+
+(defn kernel-job-tail
+  "The newest `lines` lines of a cell's or job's output; an unknown id is an error."
+  [k id lines]
+  (def r (request k {:op :job-tail :id id :lines lines}))
+  (if (= (r :status) :ok) (r :tail) (error (r :error))))
 
 (defn kernel-test-crash
   "Kill the kernel thread (only a kernel opened with {:extra {:test-seams true}})."
