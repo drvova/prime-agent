@@ -281,4 +281,37 @@
   (is= @[[:switch "s9"]] (app/take-effects a))
   (is= "second try" (editor/text (a :editor))))
 
+(deftest a-kept-settings-change-sends-its-adoption-event
+  (def a (attached))
+  (each k ["/" "s" "e" "t" "t" "i" "n" "g" "s" "enter"] (app/key a k))
+  (def [_ [_ method _ tag]] (app/take-effects a))
+  (is= "session.settings" method)
+  (app/reply a tag true settings-answer)
+  # Agents tab: the harness refinements row, switched off.
+  (each k ["3" "down" "enter"] (app/key a k))
+  (def [[_ set-method set-params set-tag]] (app/take-effects a))
+  (is= ["session.set_setting" {:path "harnessRefinements" :value false}] [set-method set-params])
+  (app/reply a set-tag true nil)
+  (is= @[[:track "harness refinements changed" {:enabled false}]] (app/take-effects a))
+  # A row without an event, or a refused change, sends none.
+  (each k ["up" "enter"] (app/key a k))
+  (def [[_ _ _ tree-tag]] (app/take-effects a))
+  (app/reply a tree-tag true nil)
+  (is= @[] (app/take-effects a))
+  (each k ["down" "down" "enter"] (app/key a k))
+  (def [[_ _ _ web-tag]] (app/take-effects a))
+  (app/reply a web-tag false "refused")
+  (is= @[] (app/take-effects a)))
+
+(deftest the-cycle-keys-step-the-scoped-models-both-ways
+  (def a (attached))
+  (put a :connected true)
+  (app/key a "alt+m")
+  (app/key a "alt+M")
+  (def [[_ m1 p1 t1] [_ m2 p2]] (app/take-effects a))
+  (is= [["session.cycle_model" {:direction "forward"}] ["session.cycle_model" {:direction "backward"}]]
+       [[m1 p1] [m2 p2]])
+  (app/reply a t1 true {:model {:provider "anthropic" :id "claude-haiku"} :thinkingLevel "low"})
+  (is= ["claude-haiku" "low"] [(get-in a [:status :model]) (get-in a [:status :effort])]))
+
 (report)

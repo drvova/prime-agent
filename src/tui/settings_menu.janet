@@ -7,7 +7,9 @@
 # `set_follow_up_mode`, `set_auto_retry`, `set_effort`, `set_transport`)
 # and, for the others, `session.set_setting` (the global settings file).
 # The row shows the value the daemon kept and the hint row when it takes
-# effect; a refused change leaves the value and shows the reason.
+# effect; a refused change leaves the value and shows the reason. A kept
+# change of the threshold, the harness refinements or the web search
+# provider sends its adoption event (pa-cli `client_settings.rs`).
 
 (import ./keybindings :as kb)
 (import ./commands :as commands)
@@ -24,13 +26,14 @@
 (def rows
   ```The rows: {:id :tab :label :field (in session.settings' answer) :choices
   (fn [settings] values) :show (fn [v] text) :send (fn [v] [method params])
-  :effect text}.```
+  :effect text :track (optional: fn [v] [event properties])}.```
   [{:id "autocompact" :tab "General" :label "Auto-compact" :field :autoCompaction
     :choices (fn [_] [true false]) :show on-off :effect "now"
     :send (fn [v] ["session.set_auto_compaction" {:enabled v}])}
    {:id "autocompact-threshold" :tab "General" :label "Auto-compact threshold" :field :compactionThreshold
     :choices (fn [_] [50 60 70 75 80 85 90 95]) :show |(string $ "%") :effect "for the next session"
-    :send (setting "compaction.thresholdPercent")}
+    :send (setting "compaction.thresholdPercent")
+    :track (fn [v] ["autocompact threshold changed" {:threshold_percent v}])}
    {:id "compaction-strategy" :tab "General" :label "Compaction strategy" :field :compactionStrategy
     :choices (fn [_] ["summary" "stub"]) :show string :effect "for the next session"
     :send (setting "compaction.strategy")}
@@ -56,10 +59,12 @@
     :choices (fn [_] ["default" "no-tools" "user-only" "labeled-only" "all"]) :show string
     :effect "the next time /tree opens" :send (setting "treeFilterMode")}
    {:id "harness-refinements" :tab "Agents" :label "Harness refinements" :field :harnessRefinements
-    :choices (fn [_] [true false]) :show on-off :effect "for the next session" :send (setting "harnessRefinements")}
+    :choices (fn [_] [true false]) :show on-off :effect "for the next session" :send (setting "harnessRefinements")
+    :track (fn [v] ["harness refinements changed" {:enabled v}])}
    {:id "web-search-provider" :tab "Agents" :label "Web search provider" :field :webSearchProvider
     :choices (fn [s] (get s :webSearchProviders ["auto"])) :show string :effect "for the next session"
-    :send (setting "webSearchProvider")}])
+    :send (setting "webSearchProvider")
+    :track (fn [v] ["web search provider changed" {:provider v}])}])
 
 (defn value-of
   "Row `row`'s value in settings answer `s` (the transport as the switch names it)."
@@ -136,6 +141,7 @@
                                       (let [kept (if (= (row :id) "thinking") (or (get r :level) "off") v)]
                                         (put-in m [:settings (row :field)] kept)
                                         (when (= (row :id) "thinking") (put-in app [:status :effort] kept))
+                                        (when-let [track (row :track)] (screens/effect app :track ;(track kept)))
                                         (put m :hint [(string (row :label) ": " ((row :show) kept) ", " (row :effect)) :success]))
                                       (put m :hint [(string "not saved: " r) :error])))))
                   _ nil)
