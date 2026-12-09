@@ -2,6 +2,7 @@
 (import ../src/runtime/runtime :as runtime)
 (import ../src/runtime/rpc :as rpc)
 (import ../src/runtime/bus :as bus)
+(import ../src/runtime/side_runs :as side-runs)
 
 (def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-side-" (os/time) (math/floor (* 1e6 (os/clock)))))
 (os/mkdir tmp)
@@ -56,6 +57,25 @@
   (is= false ((call rt (rpc/make-conn (fn [_] nil)) "session.abort_side_question" {:id "s1" :sideQuestionId "q2"}) :aborted))
   (rpc/close-conn rt conn)
   (is= "cancelled" ((last (events-until-terminal sub)) :status))
+  (runtime/shutdown rt))
+
+(deftest a-follow-up-replays-the-thread-and-a-tool-call-is-refused
+  (def rt (runtime/make-runtime (string tmp "/c")))
+  (def answered @{:text "still blue"})
+  (runtime/open-session rt "s1" {:create true :cwd tmp :model "faux"
+                                 :script @[{:code "(bash \"ls\")"} answered]})
+  (def sub (bus/subscribe (rt :bus) "agent/s1/side_question"))
+  (def conn (rpc/make-conn (fn [_] nil)))
+  (call rt conn "session.start_side_question"
+        {:id "s1" :sideQuestionId "q2" :question "and now?"
+         :previousTurns [{:question "what colour?" :answer "blue"}]})
+  (is= "still blue" ((last (events-until-terminal sub)) :answer))
+  # The earlier exchange carries the instruction, the follow-up does not, and
+  # the tool call was answered that tools are off.
+  (is= @[(side-runs/side-question-prompt "what colour?" true) "blue"
+         (side-runs/side-question-prompt "and now?" false) ""
+         "Tools are deactivated in this side thread. Answer from the conversation context."]
+       (map |($ :text) (answered :seen)))
   (runtime/shutdown rt))
 
 (os/execute ["rm" "-rf" tmp] :p)
