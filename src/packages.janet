@@ -331,10 +331,11 @@
 # Resolution
 
 (defn- precedence
-  "Lower first: project local, project auto, user local, user auto, package."
+  "Lower first: project local, project auto, user local, user auto, package, built-in."
   [meta]
-  (if (= (meta :origin) :package) 4
-    (+ (if (= (meta :scope) :project) 0 2) (if (= (meta :source) :local) 0 1))))
+  (cond (= (meta :source) :builtin) 5
+        (= (meta :origin) :package) 4
+        (+ (if (= (meta :scope) :project) 0 2) (if (= (meta :source) :local) 0 1))))
 
 (defn- manifest-files [entries root type]
   (def resolved (mapcat |(if (glob? $)
@@ -391,8 +392,11 @@
   (settings/open): {:skills paths :prompts paths :themes paths :diagnostics
   :scope-of (fn [path] :user|:project|nil) :all {type [{:path :enabled
   :meta}]}}, enabled paths only, in precedence order. Git packages not yet
-  installed are skipped with a diagnostic (`install` clones them).```
-  [m &named home]
+  installed are skipped with a diagnostic (`install` clones them).
+  `bundled` is the built-in skills directory (nil: none), loaded last
+  unless `enableBuiltinSkills` is false; its websearch skill is on only
+  when `websearch` is true, and the user's skill overrides apply to it.```
+  [m &named home bundled websearch]
   (def cwd (m :cwd))
   (def agent-dir (m :dir))
   (default home "")
@@ -448,6 +452,20 @@
                         [:themes (top-level-files (string base "/themes") "json")]]
       (def overrides (filter string? (or (get doc type) [])))
       (each f files (add type f meta (enabled-by-overrides? f overrides base)))))
+  # The built-in skills: shipped with the build, so an empty directory is a
+  # packaging fault worth a warning rather than silence.
+  (when (and bundled (not= false (get-in m [:global :enableBuiltinSkills])))
+    (def files (collect-skill-entries bundled true))
+    (when (empty? files)
+      (array/push diagnostics
+                  {:type :warning :path bundled
+                   :message (if (mode bundled)
+                              "built-in skills directory contains no skills; this build may be packaged incorrectly"
+                              "built-in skills directory not found; this build may be packaged incorrectly")}))
+    (def overrides [;(filter string? (or (get-in m [:global :skills]) [])) ;(if websearch [] ["-websearch/SKILL.md"])])
+    (each f files
+      (add :skills f {:source :builtin :scope :user :origin :top-level :base-dir bundled}
+           (enabled-by-overrides? f overrides bundled))))
   (def resolved
     (tabseq [t :in resource-types]
       t (let [seen-real @{}]

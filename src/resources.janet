@@ -6,6 +6,8 @@
 (import ./skills :as skills)
 (import ./packages :as packages)
 (import ./settings :as settings)
+(import ./auth :as auth)
+(import ./web :as web)
 
 (def context-file-names
   "The context file names a directory is searched for, in priority order."
@@ -59,12 +61,32 @@
   :append-prompt (text or a file, or a list of them joined by a blank line;
   else SYSTEM.md / APPEND_SYSTEM.md), :skill-paths and :prompt-paths (added
   first), :no-skills and :no-prompt-templates (nothing discovered: only the
-  paths given), :no-context-files, :home. A project-scope skill's Janet
+  paths given), :no-context-files, :home, :env (the session's environment,
+  read for a web search key), :bundled (the built-in skills directory;
+  none by default: the repository's `skills/` texts still speak the Scheme
+  kernel's API). A project-scope skill's Janet
   source is never offered: a repository's code does not run in the kernel.```
-  [m &named system-prompt append-prompt skill-paths prompt-paths no-skills no-prompt-templates no-context-files home]
+  [m &named system-prompt append-prompt skill-paths prompt-paths no-skills no-prompt-templates no-context-files home env bundled]
   (def cwd (m :cwd))
   (def agent-dir (m :dir))
-  (def resolved (packages/resolve m :home home))
+  # The built-in websearch skill: an explicit `bundledSkills.websearch`
+  # wins; unset, it rides with a credential for the selected provider
+  # (under "auto", any keyed one), a nonblank key in the session's
+  # environment or a stored one in auth.json, so a keyless machine's prompt
+  # never advertises a search that errors.
+  (def websearch
+    (let [explicit (get-in m [:global :bundledSkills :websearch])
+          provider (or (get-in m [:global :webSearchProvider]) "auto")
+          # An unreadable auth.json holds no key, as the Rust release reads it.
+          [ok stored] (protect (auth/load (auth/auth-path agent-dir)))]
+      (if (not= nil explicit)
+        explicit
+        (truthy? (some (fn [name]
+                         (def key (web/search-keys name))
+                         (or (and key (not (empty? (string/trim (get (or env {}) key "")))))
+                             (and ok (get stored name))))
+                       (if (= provider "auto") ["serper" "brave"] [provider]))))))
+  (def resolved (packages/resolve m :home home :bundled bundled :websearch websearch))
   (def loaded (if (and no-skills (empty? (or skill-paths [])))
                 {:skills @[] :diagnostics @[]}
                 (skills/load-skills :cwd cwd :agent-dir agent-dir :include-defaults false :home home

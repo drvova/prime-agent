@@ -160,5 +160,26 @@
   # A repository's skill code is never offered; the user's is.
   (is= @[["code" :markdown] ["user-code" :janet]] (map |[($ :name) ($ :kind)] (r :skills))))
 
+(deftest bundled-skills-load-last-with-websearch-riding-its-credential
+  (def d (fresh))
+  (def bundled (string d "/bundled"))
+  (skill bundled "websearch")
+  (skill bundled "other-skill")
+  (skill (string d "/agent/skills") "mine")
+  (defn loaded [global &opt env]
+    (rel d (map |($ :file) ((resources/load (manager d global) :bundled bundled :env (or env {}) :home (string d "/home")) :skills))))
+  (def overriding `{"skills": ["-other-skill/SKILL.md"]}`)
+  # A keyless machine leaves websearch off; the user's overrides apply to the built-ins.
+  (is= @["agent/skills/mine/SKILL.md"] (loaded overriding))
+  (is= @["agent/skills/mine/SKILL.md" "bundled/websearch/SKILL.md"] (loaded overriding {"SERPER_API_KEY" "k"}))
+  # A stored key enables it too; an explicit false wins over it.
+  (write (string d "/agent/auth.json") `{"serper": {"type": "api_key", "key": "stored"}}`)
+  (is= @["agent/skills/mine/SKILL.md" "bundled/websearch/SKILL.md"] (loaded overriding))
+  (is= @["agent/skills/mine/SKILL.md" "bundled/other-skill/SKILL.md"] (loaded `{"bundledSkills": {"websearch": false}}`))
+  (is= @["agent/skills/mine/SKILL.md"] (loaded `{"enableBuiltinSkills": false}`))
+  (is= @[{:type :warning :path (string d "/none")
+          :message "built-in skills directory not found; this build may be packaged incorrectly"}]
+       ((packages/resolve (manager d "{}") :bundled (string d "/none")) :diagnostics)))
+
 (os/execute ["rm" "-rf" tmp] :p)
 (report)

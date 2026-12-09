@@ -280,7 +280,7 @@
   (when-let [client (opts :client-mcp)] (mcp/set-client-servers servers (client :owner) (client :servers)))
   (def model-id (or (rec :model) (opts :model) (conf :defaultModel)))
   (def res (resources/load (settings/open (opts :dir) :cwd (rec :cwd) :profile (launch :profile))
-                           :home (get (get opts :env {}) "HOME" "")
+                           :home (get (get opts :env {}) "HOME" "") :env (get opts :env {})
                            :system-prompt (launch :system-prompt) :append-prompt (launch :append-prompt)
                            :skill-paths (launch :skill-paths) :prompt-paths (launch :prompt-paths)
                            :no-skills (launch :no-skills) :no-prompt-templates (launch :no-prompt-templates)

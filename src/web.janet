@@ -150,6 +150,10 @@
            (def d (get-json scope (string base "/search?format=json&q=" (url-encode q)) {}))
            (map |{:title ($ :title) :url ($ :url) :snippet (get $ :content "")} (get d :results [])))}])
 
+(def search-keys
+  "Each search provider's name and the variable that carries its key (SearXNG's: its endpoint)."
+  (tabseq [p :in providers] (p :name) (p :key)))
+
 (defn search
   "Search with the first provider the scope has a key for."
   [scope query n]
