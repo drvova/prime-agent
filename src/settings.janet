@@ -254,13 +254,14 @@
 (defn- scope-path [m scope]
   (case scope
     :global (string (m :dir) "/settings.json")
-    :project (project-target (m :cwd))))
+    # Without a working directory there is no project file.
+    :project (when-let [cwd (m :cwd)] (project-target cwd))))
 
 (defn- read-scope
   "A scope's text, nil when it has no file; raises when it cannot be read."
   [m scope]
   (def path (scope-path m scope))
-  (when (os/stat path)
+  (when (and path (os/stat path))
     (def text (slurp path))
     (when (and (= scope :project) (> (length text) max-project-bytes))
       (errorf "Project settings file exceeds %d bytes" max-project-bytes))
@@ -418,6 +419,7 @@
                              :message (string (label scope) " settings not saved: settings file failed to load: " e)})
     (try
       (let [path (scope-path m scope)]
+        (unless path (error "Project settings not saved: no project directory"))
         (locked/make-dirs (locked/parent-dir path))
         (locked/with-lock path
           (fn []

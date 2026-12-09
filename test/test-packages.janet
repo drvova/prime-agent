@@ -133,6 +133,8 @@
        (packages/list-packages m))
   (is (packages/remove m "git:example.com/team/tools"))
   (is (nil? (os/stat target)))
+  # The parents the clone left empty go; the install root and its .gitignore stay.
+  (is= @[".gitignore"] (os/dir (string d "/agent/git")))
   (is= [pkg] (tuple ;(get-in m [:global :packages]))))
 
 (deftest resources-load-context-files-system-prompts-and-skills

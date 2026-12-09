@@ -177,14 +177,6 @@
 # ------------------------------------------------------------------
 # Opening, running and reviving
 
-(defn- load-disk-skills
-  "Evaluate each Janet-source skill's files in a kernel; returns [{:name :status :error}]."
-  [k disk-skills]
-  (seq [skill :in disk-skills :when (= :janet (skill :kind))]
-    (def text (string/join (map |(string (slurp $)) (skills/janet-source-files (skill :base-dir))) "\n"))
-    (def r (worker/kernel-eval k text :timeout 30))
-    {:name (skill :name) :status (r :status) :error (r :error)}))
-
 (defn open
   ```Open a saved session (creating it when :create is set) under its lease:
   a fresh kernel, the transcript's messages, the stored skills loaded, and
@@ -255,7 +247,11 @@
          # The compacted conversation is cut + 1 shorter, and all of it is saved.
          (put s :saved (inc (- (length msgs) cut)))))
   (put s :skill-loads (array/concat (continual/load-skills store (s :kernel))
-                                    (load-disk-skills (s :kernel) (res :skills))))
+                                    # Each Janet-source skill on disk, evaluated in the kernel.
+                                    (seq [skill :in (res :skills) :when (= :janet (skill :kind))]
+                                      (def text (string/join (map |(string (slurp $)) (skills/janet-source-files (skill :base-dir))) "\n"))
+                                      (def r (worker/kernel-eval (s :kernel) text :timeout 30))
+                                      {:name (skill :name) :status (r :status) :error (r :error)})))
   (put s :resource-diagnostics (res :diagnostics))
   (put s :prompt-templates (res :prompts))
   (unless (empty? (extras :errors))

@@ -277,6 +277,14 @@
   (is (all |(string/find "outside the project root" ($ :message))
            (filter |(= :project ($ :scope)) (m :errors)))))
 
+(deftest a-manager-without-a-working-directory-has-no-project-scope
+  # Not the filesystem root's /.prime/agent/settings.json.
+  (def m (settings/open (string (fresh) "/agent")))
+  (settings/persist-field m :project :theme "dark")
+  (is= [{:scope :project :message "Project settings not saved: no project directory"}]
+       (tuple ;(m :errors)))
+  (is (nil? (os/stat "/.prime/agent/settings.json"))))
+
 # The model allowlist (models/allowlist.rs)
 
 (deftest the-allowlist-matches-selectors-and-bare-ids-ignoring-case

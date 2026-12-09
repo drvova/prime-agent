@@ -182,5 +182,22 @@
     (is (string/find "<name>greet</name>\n    <type>janet</type>" (s :system)))
     (is (string/find "Project rules here" (s :system)))))
 
+(deftest a-session-reports-a-broken-rule-map-and-sends-its-cached-prefix
+  (def dir (fresh))
+  (spit (string dir "/model-prompts.toml") "not a rule map [")
+  (def events @[])
+  (def st (log/open (string dir "/agent.wal")))
+  (def s (session/open st "g2" {:dir dir :create true :cwd (fresh) :model "faux"
+                                :on-event |(array/push events $)}))
+  (defer (session/close s)
+    (def notices (filter |(= :notify ($ :type)) events))
+    (is= 1 (length notices))
+    (is (string/has-prefix? "[model-prompt-error]" ((first notices) :text)))
+    # The cache-stable prefix is the static layers, ending before the dynamic tail.
+    (def prefix (string/slice (s :system) 0 (s :system-prefix-len)))
+    (is (string/find "Only false and nil are falsey" prefix))
+    (is (not (string/find "Kernel reference:" prefix)))
+    (is (string/has-prefix? "\n\nKernel reference:" (string/slice (s :system) (s :system-prefix-len))))))
+
 (os/execute ["rm" "-rf" tmp] :p)
 (report)
