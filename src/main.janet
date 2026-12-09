@@ -9,6 +9,7 @@
 (import ./runtime/daemon :as daemon)
 (import ./kernel/worker :as worker)
 (import ./tui :as tui)
+(import ./prompt_command :as prompt-command)
 
 (def spec
   {:name "prime-agent"
@@ -55,6 +56,10 @@
   [args &named env cwd]
   (def env (or env (os/environ)))
   (def cwd (or cwd (os/cwd)))
+  (when (= "prompt" (first args))
+    (break (prompt-command/run (slice args 1) cwd
+                               (agent-dir {} env)
+                               :home (get env "HOME" ""))))
   (def opts (try (cli/parse spec args)
               ([err] (eprint "prime-agent: " err "\n\n" (cli/help spec)) (break 2))))
   (when (opts :help) (print (cli/help spec)) (break 0))

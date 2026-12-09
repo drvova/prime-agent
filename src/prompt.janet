@@ -1,65 +1,115 @@
 # The system prompt: cache-stable static layers, then one dynamic tail.
 #
-# The static layers never change between sessions of a build (so a provider's
-# prompt cache keeps them): what the harness is, a Janet primer, and the
-# rules. The tail carries what is particular to this session: the kernel's
-# own function reference (generated from the def-tool declarations, so it
-# cannot drift from the code), skills, the environment and the session role.
+# The static layers (src/prompts/layers: core, usage, opinionated, then the
+# model's additions from the model-prompts rule map) never change between
+# sessions of a build that share a model, so a provider's prompt cache keeps
+# them; a SYSTEM.md or --system-prompt replaces them as one "custom" layer.
+# The tail carries what is particular to this session, in a fixed order:
+# project context, skills inventory, the kernel's own function reference
+# (generated from the def-tool declarations, so it cannot drift from the
+# code), the harness's stored skills and notes, the environment, the
+# session role, and an appended prompt.
 
-(def core-layer
-  ```You are Prime Agent, a coding agent that works through one tool: `eval`,
-a persistent Janet kernel running inside the agent. Everything you do —
-reading and editing files, running commands, spawning sub-agents, ending the
-turn — is a Janet function you call from an `eval` cell. Definitions persist
-between cells, so build up helpers and data as you go. The user's latest
-message is also bound to the variable `prompt`: read long input from there
-instead of copying it into cells.```)
+(import ./skills :as skills)
 
-(def primer
-  ```Janet in brief:
-- (def x 1) binds a constant; (var x 1) a variable you can (set x 2) or (++ x).
-- Only false and nil are falsey: 0, "" and [] are true.
-- {:a 1} is an immutable struct, @{:a 1} a mutable table; [1 2] a tuple, @[1 2] an array.
-- Keywords :like-this are values; (get t :k), (t :k) and (:k t) all read a key.
-- (defn f [a &opt b &named c] ...) defines functions; (fn [x] ...) and |(+ $ 1) are lambdas.
-- Strings: "..." or `raw`; (string a b) joins; (string/format "%q" v) renders any value.
-- Control: if when unless cond case match; loops: each for loop while; (seq [x :in xs] ...) collects.
-- Errors: (error "msg"), (errorf "%s" x); catch with (try body ([err] handler)).
-- Data: map filter reduce sort sort-by keys values pairs get-in put-in update.
-- JSON: (json/decode text) gives structs with keyword keys; (json/encode value).
-- Print with (print ...) or (pp v); the cell's result is its last form's value.
-- Kernel functions take keyword options: (fs-read "a.txt" :start 10 :limit 50).
-- (api-help) lists every kernel function by topic; (api-help "topic") or
-  (api-help "name") shows the full entries; (api-help :search "words") finds them.
-- (def-agent name "doc" {:reach :read-only} [task] prompt-string) defines a reusable
-  sub-agent; pass it as (rlm-spawn task :agent name).
-- (def-skill name "doc" forms...) packages forms you can load again later.
-- Cells have no os/*, file/* or ev/* access: use the kernel functions instead.```)
+(def- layers-dir
+  (let [f (dyn :current-file)
+        abs (if (string/has-prefix? "/" f) f (string (os/cwd) "/" f))]
+    (string (string/slice abs 0 (- (length abs) (length "/prompt.janet"))) "/prompts/layers")))
 
-(def rules-layer
-  ```Rules:
-- Read before you edit; prefer (fs-edit path old new) over rewriting whole files.
-- Run commands with (bash "cmd"); check :exit before trusting :stdout.
-- Keep cells small and look at results before going on.
-- Use (par-map f xs) for independent work and (rlm-spawn task) to delegate.
-- When the work is done, call (end-turn :message "summary") or answer in plain text.```)
+(def static-layers
+  "The shipped static layers, [name source text], in prompt order."
+  (map |[$ (string "prompts/layers/" $ ".md") (string/trim (slurp (string layers-dir "/" $ ".md")))]
+       ["core" "usage" "opinionated"]))
+
+(defn- today []
+  (def d (os/date (os/time)))
+  (string/format "%04d-%02d-%02d" (d :year) (inc (d :month)) (inc (d :month-day))))
+
+(defn- context-section [files]
+  (unless (empty? files)
+    (string/join ["# Project Context" "" "Project-specific instructions and guidelines:" ""
+                  ;(map (fn [[path content]] (string "## " path "\n\n" content)) files)]
+                 "\n")))
+
+(defn- harness-section [info]
+  (def names (get info :skills []))
+  (def notes (get info :notes []))
+  (def parts
+    [(unless (empty? names) (string "Skills: " (string/join names ", ")))
+     (unless (empty? notes)
+       (string "Notes kept from earlier sessions:\n" (string/join (map |(string "- " $) notes) "\n")))])
+  (def kept (filter identity parts))
+  (unless (empty? kept) (string/join kept "\n\n")))
+
+(defn- role-section [info]
+  (def depth (get info :depth (if (= (info :role) :child) 1 0)))
+  (string/join
+    (filter identity
+            [(string "Recursive agent depth: " depth (if (zero? depth) " (root)" " (not root)"))
+             (when (= (info :role) :child)
+               "You are a sub-agent: do the task you were given, then end the turn with your answer as its message.")])
+    "\n"))
 
 (defn build
   ```Assemble the prompt. `info`: {:api-help text :cwd dir :session-id id
-  :role :root|:child :skills [names] :task text
-  :mcp text}. Returns {:text :layers}.```
+  :role :root|:child :depth n :skills [stored skill names] :notes [texts]
+  :disk-skills [skills/load-skills skills] :context-files [[path text]]
+  :custom-prompt text :model-extras text :messages-path path
+  :append-prompt text :mcp text (the MCP servers' lines)}. Returns {:text :segments :layers
+  :cached-prefix-len}: each segment is {:name :kind (:static or :dynamic)
+  :source :text}, :layers the same as [name text] pairs, and the text's
+  first :cached-prefix-len bytes are the static layers.```
   [info]
-  (def tail
-    (string "Kernel reference:\n" (info :api-help) "\n\n"
-            "Environment:\n- working directory: " (info :cwd) "\n- session: " (info :session-id) "\n"
-            (if (empty? (get info :skills [])) ""
-              (string "\nSkills: " (string/join (info :skills) ", ") "\n"))
-            (if (empty? (get info :notes [])) ""
-              (string "\nNotes kept from earlier sessions:\n"
-                      (string/join (map |(string "- " $) (info :notes)) "\n") "\n"))
-            (if (empty? (get info :mcp "")) "" (string "\n" (info :mcp) "\n"))
-            (if (= (info :role) :child)
-              "\nYou are a sub-agent: do the task you were given, then end the turn with your answer as its message.\n"
-              "")))
-  (def layers [["core" core-layer] ["primer" primer] ["rules" rules-layer] ["session" tail]])
-  {:text (string/join (map |($ 1) layers) "\n\n") :layers layers})
+  (def segments @[])
+  (defn add [kind name source text]
+    (when (and text (not (empty? text)))
+      (array/push segments {:name name :kind kind :source source :text text})))
+  (if-let [custom (info :custom-prompt)]
+    (add :static "custom" "SYSTEM.md or --system-prompt" custom)
+    (do
+      (each [name source text] static-layers (add :static name source text))
+      (add :static "model-prompts" "model_prompts.toml" (info :model-extras))))
+  (def prefix (+ (sum (map |(length ($ :text)) segments)) (* 2 (max 0 (dec (length segments))))))
+  (add :dynamic "project-context" "AGENTS.md discovery" (context-section (get info :context-files [])))
+  (add :dynamic "skills-inventory" "skill discovery"
+       (string/trim (skills/format-for-prompt (get info :disk-skills []))))
+  (add :dynamic "mcp-servers" "MCP settings" (info :mcp))
+  (add :dynamic "kernel-reference" "api-help" (string "Kernel reference:\n" (info :api-help)))
+  (add :dynamic "harness" "continual harness" (harness-section info))
+  (add :dynamic "environment" "session configuration"
+       (string/join [(string "Current date: " (today))
+                     (string "Working directory: " (info :cwd))
+                     (string "Conversation log: " (or (info :messages-path) "not persisted"))
+                     (string "Session: " (info :session-id))]
+                    "\n"))
+  (add :dynamic "session-role" "RLM recursion state" (role-section info))
+  (add :dynamic "appended-prompt" "APPEND_SYSTEM.md or --append-system-prompt" (info :append-prompt))
+  {:text (string/join (map |($ :text) segments) "\n\n")
+   :segments segments
+   :layers (map |[($ :name) ($ :text)] segments)
+   :cached-prefix-len prefix})
+
+(defn breakdown-text
+  "The `prime-agent prompt` report of a built prompt: its segments by side of the cache boundary, then the prompt."
+  [built]
+  (defn lines [kind]
+    (seq [s :in (built :segments) :when (= kind (s :kind))]
+      (string/format "  %-20s %-38s %7d chars" (s :name) (s :source) (length (s :text)))))
+  (string/join
+    ["# prime-agent system prompt breakdown" ""
+     "cached prefix (static layers, byte-stable across sessions):" ;(lines :static)
+     "dynamic tail (session-specific, appended after the cached prefix):" ;(lines :dynamic)
+     ""
+     (string/format "cached prefix: %d of %d total chars; dynamic tail follows"
+                    (built :cached-prefix-len) (length (built :text)))
+     "" (built :text) ""]
+    "\n"))
+
+(defn breakdown-json
+  "The `prime-agent prompt --json` report: segments without their text, the prefix length and the prompt."
+  [built]
+  {:segments (map |{:name ($ :name) :kind ($ :kind) :source ($ :source) :chars (length ($ :text))}
+                  (built :segments))
+   :cachedPrefixLen (built :cached-prefix-len)
+   :prompt (built :text)})

@@ -22,21 +22,22 @@
 (deftest settings-merge-and-only-the-global-file-allows-models
   (def dir (fresh-dir "set"))
   (def proj (fresh-dir "set/proj"))
-  (os/mkdir (string proj "/.prime-agent"))
+  (os/mkdir (string proj "/.prime"))
+  (os/mkdir (string proj "/.prime/agent"))
   (spit (string dir "/settings.json")
         (json/encode {:defaultModel "faux" :allowedModels ["faux" "claude-haiku-5-5"] :maxSteps 7 :future "kept"}))
-  (spit (string proj "/.prime-agent/settings.json")
+  (spit (string proj "/.prime/agent/settings.json")
         (json/encode {:maxSteps 9 :allowedModels ["gpt-4.1"]}))
   (def s (settings/load dir proj))
   (is= ["faux" 9 ["faux" "claude-haiku-5-5"] true]
        [(s :defaultModel) (s :maxSteps) (s :allowedModels) (s :autoCompaction)])
   (is= "faux" (settings/assert-model-allowed s "faux"))
-  (throws (settings/assert-model-allowed s "gpt-4.1") "not in allowedModels"))
+  (throws (settings/assert-model-allowed s "gpt-4.1") "blocked by the daemon model allowlist"))
 
-(deftest malformed-settings-name-the-file-and-field
+(deftest wrong-typed-settings-load-as-unset-and-malformed-files-name-the-file
   (def dir (fresh-dir "bad"))
   (spit (string dir "/settings.json") `{"maxSteps": "many"}`)
-  (throws (settings/load dir) "settings.json: maxSteps: expected integer")
+  (is= 50 ((settings/load dir) :maxSteps))
   (spit (string dir "/settings.json") `{"maxSteps": `)
   (throws (settings/load dir) "settings.json"))
 

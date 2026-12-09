@@ -130,7 +130,7 @@
     (runtime/wait-task rt (((call "session.prompt" {:id sid :text "hi"}) :result) :id) 10)
     (def sm (call "session.set_model" {:id sid :model "claude-haiku-5-5"}))
     (is= {:id 1 :result "claude-haiku-5-5"} sm)
-    (is (string/find "not in allowedModels" ((call "session.set_model" {:id sid :model "gpt-4.1"}) :error)))
+    (is (string/find "blocked by the daemon model allowlist" ((call "session.set_model" {:id sid :model "gpt-4.1"}) :error)))
     (is= {:input 0 :output 0 :model "claude-haiku-5-5" :cost 0} ((call "session.usage" {:id sid}) :result))
     (is= @[] ((call "session.children" {:id sid}) :result))
     (is= 1 (length ((call "session.checkpoints" {:id sid}) :result)))

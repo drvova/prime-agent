@@ -343,6 +343,62 @@ Status (branch `port/w6-mcp`):
   layered system prompt with its `prime-agent prompt` dump.
 - Verifier: settings files from the Rust test fixtures load to the same
   values; the prompt dump matches its recorded layer breakdown.
+- Done (branch `port/w7-settings3`):
+  - Settings (`src/settings.janet`, `src/profiles.janet`,
+    `src/locked_file.janet`): every Rust field, the lenient per-field load,
+    the migrations, global < profile < project < override layering, the
+    fields a project file cannot set, per-scope load errors (a failed scope
+    is never saved), pending-field saves under the lock directory with an
+    atomic 0600 replace, settings profiles, and the model allowlist with
+    the Rust messages. `src/switches.janet` holds the switch rules (queue
+    modes, transport, scoped models, model and thinking-level cycles).
+    `test/test-settings.janet` loads the Rust tests' documents to the same
+    values.
+  - The model-prompts rule map (`src/model_prompts.janet` on
+    `src/std/toml.janet` and `src/std/glob.janet`): shipped rules, then
+    `<agent dir>/model-prompts.toml`; files resolve inside the agent dir
+    with the shipped files as fallback; any error disables every addition
+    and is reported as `[model-prompt-error]`.
+  - Skills (`src/skills.janet`, `src/std/yaml.janet`,
+    `src/std/gitignore.janet`): front matter, discovery honouring
+    .gitignore/.ignore/.fdignore, name and description validation,
+    collisions, the `<available_skills>` inventory, `/skill:name`
+    expansion, prompt templates (`$1`, `$@`, `$ARGUMENTS`, `${@:n:len}`).
+    A skill's Janet source (`janet/*.janet`, then `skill.janet`) loads into
+    the session's kernel; a project-scope skill's never does.
+  - Packages (`src/packages.janet`): source parsing (npm, git, hosted
+    shortcuts, local), install from a path or git (clone at its ref under
+    `<agent dir>/git/<host>/<path>`), remove, list, and resolution: the
+    `pi` manifest or the conventional directories, entry patterns
+    (`!`, `+`, `-`, globs), settings entries, auto-discovery (including
+    `.agents/skills`), precedence and dedupe.
+  - Resources (`src/resources.janet`): AGENTS.md/CLAUDE.md context files
+    (global, then ancestors root first), SYSTEM.md and APPEND_SYSTEM.md.
+  - The layered prompt (`src/prompt.janet`, `src/prompts/layers/*.md`):
+    core, usage, opinionated and model-prompts static segments (or one
+    custom segment), then the dynamic tail; the cache-stable prefix length
+    goes to the provider as `:system-prefix-len`. `prime-agent prompt
+    [--model] [--cwd] [--json]` (`src/prompt_command.janet`) prints the
+    breakdown.
+- Remains:
+  - npm package sources (parsed, reported as unsupported) and the package
+    update/refresh flow; built-in (bundled) skills.
+  - A CLI for `install`/`remove`/`list` of packages (the functions exist).
+  - Wiring `/skill:name` and prompt-template expansion into the TUI and the
+    wire's prompt path, and the skill-reuse `<reuse>` marks.
+  - The prompt's MCP-servers, project-card and host-access lines, the
+    todo-eager setting's line, and showing `[model-prompt-error]` as a
+    display-only transcript row (it is a notice event now).
+  - The settings switches are rules only: W9 wires them to the daemon's
+    `session.*` switch commands.
+  - Review (`port/w7-settings3-review`): a manager opened without a cwd no
+    longer reads or writes `/.prime/agent/settings.json`; package removal
+    fails on a failed delete and prunes the empty parents up to the install
+    root. Left: several new modules (`src/std/toml.janet`,
+    `src/std/yaml.janet`, `src/packages.janet`, `src/skills.janet`) still
+    hold single-use private helpers; the session keeps
+    `:resource-diagnostics` and `:prompt-templates` that nothing reads until
+    the template expansion is wired.
 
 ### W8 — Scheduling and autonomy (cron 4k, autonomous 2k, refinement 3k, reuse 1k, agent_traces 2k)
 - Scheduled jobs and heartbeats with the store's claim and catch-up rule,

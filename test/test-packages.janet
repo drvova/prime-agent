@@ -1,0 +1,164 @@
+# Packages: source parsing, resolution with manifests, patterns and
+# auto-discovery, and install from a path or git, from pa_core::packages's tests.
+(use ./harness)
+(import ../src/packages :as packages)
+(import ../src/settings :as settings)
+(import ../src/resources :as resources)
+
+(def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-packages-" (os/time) (math/floor (* 1e6 (os/clock)))))
+(os/mkdir tmp)
+(var n 0)
+(defn mkdirs [path]
+  (var at "")
+  (each part (filter |(not (empty? $)) (string/split "/" path))
+    (set at (string at "/" part))
+    (unless (os/stat at) (os/mkdir at)))
+  path)
+(defn fresh [] (++ n) (mkdirs (string tmp "/" n)))
+(defn write [path text] (mkdirs (string/join (slice (string/split "/" path) 0 -2) "/")) (spit path text) path)
+(defn skill [dir name] (write (string dir "/" name "/SKILL.md") (string "---\nname: " name "\ndescription: " name " skill\n---\nbody")))
+(defn manager [d &opt global]
+  (mkdirs (string d "/agent"))
+  (mkdirs (string d "/proj"))
+  (when global (write (string d "/agent/settings.json") global))
+  (settings/open (string d "/agent") :cwd (string d "/proj")))
+(defn rel [d paths] (map |(string/slice $ (inc (length d))) paths))
+
+(deftest documented-source-forms
+  (each [source kind] [["npm:@scope/pkg@1.2.3" :npm] ["npm:pkg" :npm] ["git:github.com/user/repo@v1" :git]
+                       ["https://github.com/user/repo@v1" :git] ["git:git@github.com:user/repo@v1" :git]
+                       ["ssh://git@github.com/user/repo@v1" :git] ["/absolute/path/to/package" :local]
+                       ["./relative/path" :local] ["../relative/path" :local] ["github.com/user/repo" :local]]
+    (is= [source kind] [source ((packages/parse-source source) :type)]))
+  (is= {:type :npm :spec "@scope/pkg@1.2.3" :name "@scope/pkg" :pinned true} (packages/parse-source "npm:@scope/pkg@1.2.3"))
+  (is= {:type :local :path "./packages/agent-timers"} (packages/parse-source "./packages/agent-timers"))
+  (is= {:type :git :repo "https://github.com/user/repo" :host "github.com" :path "user/repo" :ref nil :pinned false}
+       (packages/parse-source "https://github.com/user/repo"))
+  (is= {:type :git :repo "https://github.com/user/repo" :host "github.com" :path "user/repo" :ref "v1.2.3" :pinned true}
+       (packages/parse-source "https://github.com/user/repo@v1.2.3"))
+  (is= "feature/branch" ((packages/parse-source "https://github.com/user/repo@feature/branch") :ref))
+  (is= {:type :git :repo "https://github.com/user/repo" :host "github.com" :path "user/repo" :ref nil :pinned false}
+       (packages/parse-source "git:github.com/user/repo"))
+  (is= "user/repo" ((packages/parse-source "https://github.com/user/repo.git") :path))
+  (each url ["https://gitlab.com/user/repo" "https://bitbucket.org/user/repo" "git:gitlab:user/repo"]
+    (is= [url "user/repo"] [url ((packages/parse-source url) :path)]))
+  (is= {:type :git :repo "git@github.com:user/repo" :host "github.com" :path "user/repo" :ref nil :pinned false}
+       (packages/parse-source "git:git@github.com:user/repo"))
+  (is= {:type :git :repo "ssh://git@github.com/user/repo" :host "github.com" :path "user/repo" :ref nil :pinned false}
+       (packages/parse-source "git:ssh://git@github.com/user/repo"))
+  (is= {:type :git :repo "https://git.example.com/team/tools.git" :host "git.example.com" :path "team/tools" :ref "main" :pinned true}
+       (packages/parse-source "https://git.example.com/team/tools.git@main")))
+
+(deftest patterns-filter-include-exclude-and-force
+  (def base "/p")
+  (def files ["/p/skills/a/SKILL.md" "/p/skills/b/SKILL.md" "/p/prompts/x.md"])
+  (is= @["/p/skills/a/SKILL.md" "/p/skills/b/SKILL.md"] (packages/apply-patterns files ["skills/**"] base))
+  (is= @["/p/skills/b/SKILL.md" "/p/prompts/x.md"] (packages/apply-patterns files ["!a"] base))
+  (is= @["/p/prompts/x.md" "/p/skills/a/SKILL.md"] (packages/apply-patterns files ["prompts/*" "+skills/a"] base))
+  (is= @["/p/skills/b/SKILL.md"] (packages/apply-patterns files ["skills/**" "-skills/a/SKILL.md"] base)))
+
+(deftest a-local-package-resolves-by-manifest-or-convention
+  (def d (fresh))
+  (def by-convention (mkdirs (string d "/conv")))
+  (skill (string by-convention "/skills") "conv-skill")
+  (write (string by-convention "/prompts/review.md") "Review $1")
+  (write (string by-convention "/prompts/nested/deep.md") "Deep")
+  (def by-manifest (mkdirs (string d "/man")))
+  (skill (string by-manifest "/lib") "kept")
+  (skill (string by-manifest "/lib") "dropped")
+  (skill (string by-manifest "/skills") "ignored-convention")
+  (write (string by-manifest "/package.json") `{"pi": {"skills": ["./lib", "!dropped"]}}`)
+  (def m (manager d (string `{"packages": ["` by-convention `", {"source": "` by-manifest `"}, "npm:x"]}`)))
+  (def r (packages/resolve m))
+  (is= @["conv/skills/conv-skill/SKILL.md" "man/lib/kept/SKILL.md"] (rel d (r :skills)))
+  (is= @["conv/prompts/nested/deep.md" "conv/prompts/review.md"] (rel d (r :prompts)))
+  (is= @[{:type :warning :message "npm packages are not supported: npm:x"}] (r :diagnostics))
+  # An object entry's own patterns filter the package's files.
+  (def m2 (manager (fresh) (string `{"packages": [{"source": "` by-convention `", "skills": [], "prompts": ["review.md"]}]}`)))
+  (def r2 (packages/resolve m2))
+  (is= @[] (r2 :skills))
+  (is= @["conv/prompts/review.md"] (rel d (r2 :prompts))))
+
+(deftest settings-entries-and-auto-discovery-in-precedence-order
+  (def d (fresh))
+  (def m0 (manager d))
+  (skill (string d "/agent/skills") "user-auto")
+  (skill (string d "/agent/skills") "user-off")
+  (skill (string d "/proj/.prime/agent/skills") "project-auto")
+  (skill (string d "/proj/.agents/skills") "agents-dir")
+  (write (string d "/proj/.prime/agent/prompts/p.md") "P")
+  (skill (string d "/extra") "listed")
+  (write (string d "/agent/settings.json") (string `{"skills": ["` d `/extra", "!user-off"]}`))
+  (def m (settings/open (string d "/agent") :cwd (string d "/proj")))
+  (def r (packages/resolve m :home (string d "/home")))
+  (is= @["proj/.prime/agent/skills/project-auto/SKILL.md" "proj/.agents/skills/agents-dir/SKILL.md"
+         "extra/listed/SKILL.md" "agent/skills/user-auto/SKILL.md"]
+       (rel d (r :skills)))
+  (is= @["proj/.prime/agent/prompts/p.md"] (rel d (r :prompts)))
+  (is= :project ((r :scope-of) (string d "/proj/.agents/skills/agents-dir/SKILL.md"))))
+
+(deftest a-project-file-cannot-configure-packages
+  (def d (fresh))
+  (def pkg (mkdirs (string d "/pkg")))
+  (skill (string pkg "/skills") "from-project")
+  (def m (manager d))
+  (write (string d "/proj/.prime/agent/settings.json") (string `{"packages": ["` pkg `"]}`))
+  (is= @[] ((packages/resolve (settings/open (string d "/agent") :cwd (string d "/proj"))) :skills)))
+
+(deftest install-from-a-path-and-from-git
+  (def d (fresh))
+  (def m (manager d))
+  (def pkg (mkdirs (string d "/pkg")))
+  (skill (string pkg "/skills") "local-one")
+  (is (packages/install m pkg))
+  (is (not (packages/install m pkg)))
+  (throws (packages/install m (string d "/missing")) "does not exist")
+  (is= [pkg] (get-in (settings/open (string d "/agent")) [:global :packages]))
+  # A git source clones into <agent dir>/git/<host>/<path>, at its ref.
+  (def repo (mkdirs (string d "/repo")))
+  (skill (string repo "/skills") "from-git")
+  (os/execute ["git" "-C" repo "init" "--quiet"] :p)
+  (os/execute ["git" "-C" repo "add" "."] :p)
+  (os/execute ["git" "-C" repo "-c" "user.name=t" "-c" "user.email=t@t" "commit" "--quiet" "-m" "x"] :p)
+  (def source {:type :git :repo repo :host "example.com" :path "team/tools" :ref nil :pinned false})
+  (def target (packages/install-git source :user (m :cwd) (m :dir)))
+  (is= (string d "/agent/git/example.com/team/tools") target)
+  (is (os/stat (string target "/skills/from-git/SKILL.md")))
+  (is= "*\n!.gitignore\n" (string (slurp (string d "/agent/git/.gitignore"))))
+  (settings/persist-field m :global :packages [pkg "git:example.com/team/tools"])
+  (def r (packages/resolve m))
+  (is= @["pkg/skills/local-one/SKILL.md" "agent/git/example.com/team/tools/skills/from-git/SKILL.md"] (rel d (r :skills)))
+  (is= @[{:source pkg :type :local :installed pkg}
+         {:source "git:example.com/team/tools" :type :git :installed target}]
+       (packages/list-packages m))
+  (is (packages/remove m "git:example.com/team/tools"))
+  (is (nil? (os/stat target)))
+  # The parents the clone left empty go; the install root and its .gitignore stay.
+  (is= @[".gitignore"] (os/dir (string d "/agent/git")))
+  (is= [pkg] (tuple ;(get-in m [:global :packages]))))
+
+(deftest resources-load-context-files-system-prompts-and-skills
+  (def d (fresh))
+  (def m0 (manager d))
+  (write (string d "/agent/AGENTS.md") "global")
+  (write (string d "/AGENTS.md") "outer")
+  (write (string d "/proj/CLAUDE.md") "project")
+  (write (string d "/proj/.prime/agent/SYSTEM.md") "Custom system")
+  (write (string d "/agent/SYSTEM.md") "Global system")
+  (write (string d "/agent/APPEND_SYSTEM.md") "Appended")
+  (def code-skill (string d "/proj/.prime/agent/skills/code"))
+  (skill (string d "/proj/.prime/agent/skills") "code")
+  (write (string code-skill "/skill.janet") "(defn would-run [] 1)")
+  (def user-skill (string d "/agent/skills/user-code"))
+  (skill (string d "/agent/skills") "user-code")
+  (write (string user-skill "/skill.janet") "(defn user-code [] 1)")
+  (def r (resources/load (settings/open (string d "/agent") :cwd (string d "/proj"))))
+  (is= [(string d "/agent/AGENTS.md") "global"] (first (r :context-files)))
+  (is= @["outer" "project"] (map last (slice (r :context-files) -3)))
+  (is= "Custom system" (r :system-prompt))
+  (is= "Appended" (r :append-prompt))
+  # A repository's skill code is never offered; the user's is.
+  (is= @[["code" :markdown] ["user-code" :janet]] (map |[($ :name) ($ :kind)] (r :skills))))
+
+(os/execute ["rm" "-rf" tmp] :p)
+(report)
