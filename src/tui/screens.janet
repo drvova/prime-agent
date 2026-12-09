@@ -130,13 +130,14 @@
 
 (defn picker
   ```A picker screen: {:title :items [{:label :detail ...}] :on-pick (fn [app
-  item] ...) :empty text}. Typing filters the items (label and detail,
+  item] ...) :empty text :match (fn [items query] shown)}. Typing filters
+  the items (by default `matches`: label and detail,
   case-insensitive); Enter picks and closes unless :on-pick returns :keep.```
   [spec]
   (merge @{:query "" :selected 0
            :render
            (fn picker-render [self app w h]
-             (def shown (matches (self :items) (self :query)))
+             (def shown ((get self :match matches) (self :items) (self :query)))
              (def sel (self :selected))
              (def rows (max 1 (- h 3)))
              (def first-row (window-start (length shown) sel rows))
@@ -160,7 +161,7 @@
            :key
            (fn picker-key [self app k]
              (def km (app :keymap))
-             (def shown (matches (self :items) (self :query)))
+             (def shown ((get self :match matches) (self :items) (self :query)))
              (def n (length shown))
              (def page 8)
              (defn move [d] (put self :selected (max 0 (min (dec n) (+ (self :selected) d)))))

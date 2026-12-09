@@ -7,6 +7,8 @@
 (import ../src/tui/screens :as screens)
 (import ../src/tui/autocomplete :as autocomplete)
 (import ../src/tui/editor :as editor)
+(import ../src/tui/queue_strip :as queue-strip)
+(import ../src/tui/history_search :as history-search)
 
 (def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-tui-rest-" (os/time) (math/floor (* 1e6 (os/clock)))))
 (os/mkdir tmp)
@@ -18,6 +20,9 @@
   (app/take-effects a)
   a)
 (defn- notices [a] (seq [e :in (get-in a [:chat :entries]) :when (= (e :kind) :notice)] [(e :text) (e :role)]))
+(defn- frame-text [a cols rows]
+  (def scr (layout/frame a cols rows))
+  (string/join (map (fn [row] (string/trimr (string/join (map first row)))) (scr :cells)) "\n"))
 
 # ------------------------------------------------------------------
 # Reconnecting
@@ -111,11 +116,48 @@
   (is= 2 (get-in a [:counters :tui_mention_pill_count])))
 
 # ------------------------------------------------------------------
-# The question panel
+# The follow-up key, the prompt stash, history search, the queue strip
 
-(defn- frame-text [a cols rows]
-  (def scr (layout/frame a cols rows))
-  (string/join (map (fn [row] (string/trimr (string/join (map first row)))) (scr :cells)) "\n"))
+(defn- texts [lines] (map |(string/join (map first $)) lines))
+
+(deftest the-queue-strip-lists-steers-then-follow-ups-and-counts-the-rest
+  (is= @[] (queue-strip/render nil 80))
+  (is= @["⌎ Steering: turn right" "⌎ Follow-up: then summarize" "⌎ Follow-up: a" "⌎ Follow-up: b" "  +1 more queued"]
+       (texts (queue-strip/render {:steering ["turn right"] :followUp ["then summarize\nmore" "a" "b" "c"]} 80))))
+
+(deftest alt-enter-queues-a-follow-up-behind-the-running-turn
+  (def a (attached))
+  (press a "o" "n" "e" "alt+enter")
+  # Idle, it is a plain prompt.
+  (is= @[[:prompt "one"]] (app/take-effects a))
+  (press a "t" "w" "o" "alt+enter")
+  (is= @[[:prompt "two" "follow-up"]] (app/take-effects a))
+  (app/event a {:type "queue_update" :queue {:steering [] :followUp ["two"]}})
+  (is (string/find "⌎ Follow-up: two" (frame-text a 80 24))))
+
+(deftest ctrl-s-stashes-the-draft-and-a-submit-brings-it-back
+  (def a (attached))
+  (press a "l" "o" "n" "g" "ctrl+s")
+  (is= "" (editor/text (a :editor)))
+  (is (string/find "draft stashed · Ctrl+S restores" (frame-text a 100 24)))
+  (press a "q" "enter")
+  (is= "long" (editor/text (a :editor)))
+  # On an empty editor the key restores; with text, it stashes again.
+  (press a "ctrl+s" "ctrl+s")
+  (is= "long" (editor/text (a :editor)))
+  (is= 2 (get-in a [:counters :tui_prompt_stash_count])))
+
+(deftest ctrl-r-searches-the-prompt-history-by-every-word
+  (def a (attached))
+  (each p ["fix the parser" "run tests" "fix the tests" "run tests"] (editor/history-add (a :editor) p))
+  (is= @["run tests" "fix the tests" "fix the parser"] (map |($ :text) (history-search/rows (get-in a [:editor :history]))))
+  (press a "ctrl+r" "t" "e" "s" "t" " " "f")
+  (is (string/find "› fix the tests" (frame-text a 80 24)))
+  (press a "enter")
+  (is= ["fix the tests" nil] [(editor/text (a :editor)) (screens/top a)]))
+
+# ------------------------------------------------------------------
+# The question panel
 
 (deftest a-question-open-before-the-attach-is-shown-from-its-answer
   (def a (app/make {:cwd tmp :model "faux" :env {}}))

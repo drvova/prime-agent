@@ -86,12 +86,13 @@
 (deftest the-overview-names-the-effective-keys
   (def km (kb/keymap {"app.thinking.cycle" ["f3"] "app.exit" []}))
   (def sheet (shortcuts/sheet km false))
-  (is= @[["Composer" @[["Enter" "send"] ["/" "commands"] ["Tab" "complete a path"] ["Ctrl+G" "edit in $EDITOR"]]]
+  (is= @[["Composer" @[["Enter" "send"] ["Alt+Enter" "queue a follow-up"] ["/" "commands"] ["Tab" "complete a path"]
+                       ["Ctrl+G" "edit in $EDITOR"] ["Ctrl+R" "search past prompts"] ["Ctrl+S" "stash the draft"]]]
         ["Transcript" @[["PageUp/PageDown" "scroll a page"] ["Ctrl+Shift+Down" "follow new output"]
                         ["Ctrl+O" "more or less detail"]]]
         ["Panels" @[["Ctrl+L" "pick a model"] ["F3" "cycle the effort"] ["Alt+X" "context window"]
                     ["Alt+A" "focus the activity dock"] ["Alt+T" "expand the todo list"]]]
-        ["Session" @[["Esc" "stop the turn"] ["Ctrl+C" "clear; twice: exit"]]]]
+        ["Session" @[["Esc" "stop the turn"] ["Ctrl+C" "clear; twice: exit"] ["Ctrl+Z" "suspend"]]]]
        (map tuple/slice sheet))
   (is= @[["wheel" "scroll"] ["click" "open a cell, place the caret"]]
        (array/slice (get-in (shortcuts/sheet km true) [1 1]) 3))

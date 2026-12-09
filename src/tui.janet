@@ -249,6 +249,7 @@
   (defn perform [e]
     (match e
       [:call method params tag] (when client (call-async method params tag))
+      [:prompt text kind] (call-async "session.prompt" {:text text :kind kind} :silent)
       [:prompt text] (call-async "session.prompt" {:text text} :silent)
       [:abort] (when client
                  (def c client)

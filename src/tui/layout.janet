@@ -3,6 +3,7 @@
 #
 #   the top bar                       one row
 #   the chat window                   every row the rest leave
+#   the queued messages               while prompts wait behind the turn
 #   the todo tray                     while the session has a todo list
 #   an open screen, or the
 #   suggestions list                  above the editor
@@ -21,6 +22,7 @@
 (import ./screens :as screens)
 (import ./keybindings :as kb)
 (import ./todo_panel :as todo-panel)
+(import ./queue_strip :as queue-strip)
 (import ./images :as images)
 
 (def editor-rows "The most rows the editor takes before it scrolls." 8)
@@ -64,7 +66,12 @@
   # The todo tray docks above what sits over the editor, within what is left.
   (def todo (todo-panel/render (app :todos) (app :todos-expanded) (kb/hint (app :keymap) "app.todos.toggle") cols rows))
   (def todo-lines (array/slice todo 0 (min (length todo) (max 0 (- over-top 2)))))
-  (def dock-top (- over-top (length todo-lines)))
+  # The queued messages dock above the todo tray, in what is left.
+  (def queued (queue-strip/render (app :queue) cols))
+  (def queue-lines (array/slice queued 0 (min (length queued) (max 0 (- over-top (length todo-lines) 2)))))
+  (def queue-top (- over-top (length todo-lines) (length queue-lines)))
+  (eachp [i l] queue-lines (screen/put-line scr (+ queue-top i) l))
+  (def dock-top queue-top)
   # The top bar, the chat window, the overlay.
   (screen/put-line scr 0 (status/top-bar (merge (app :status) {:name (or (get-in app [:status :name])
                                                                          (status/display-name (get-in app [:info :cwd])))})
@@ -81,7 +88,7 @@
                              :let [p (images/placement l)]
                              :when (and p (<= (+ i (p :rows)) chat-h))]
                          (merge p {:row (+ 1 i) :col 2})))
-  (eachp [i l] todo-lines (screen/put-line scr (+ dock-top i) l))
+  (eachp [i l] todo-lines (screen/put-line scr (+ (- over-top (length todo-lines)) i) l))
   (eachp [i l] over-lines (screen/fill-row scr (+ over-top i) 0 nil) (screen/put-line scr (+ over-top i) l))
   # The editor's rule, the editor, the tray.
   (screen/put-line scr rule-row [[(string/repeat "─" cols) :border]])
@@ -97,6 +104,8 @@
   (def c (app :chat))
   (def hint (cond
               (app :exit-armed) "Press Ctrl+C again to exit"
+              (and (not (empty? (get app :stash []))) (editor/empty-text? ed))
+              (string "draft stashed · " (or (kb/hint (app :keymap) "app.prompt.stash") "Ctrl+S") " restores")
               (pos? (c :scroll))
               (let [follow (or (kb/hint (app :keymap) "tui.viewport.follow") "PageDown")]
                 (if (pos? (c :unseen)) (string "↓ " (c :unseen) " new · " follow " to follow")

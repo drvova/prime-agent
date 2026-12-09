@@ -4,7 +4,8 @@
 # (src/tui.janet), which performs them off the paint path:
 #
 #   [:call method params tag]  a daemon call; its answer comes back to `reply`
-#   [:prompt text]             send a prompt to the session
+#   [:prompt text kind]        send a prompt to the session (kind: its lane
+#                              task, "follow-up"; absent, a prompt)
 #   [:abort]                   abort the running turn (and resume the lane)
 #   [:switch sid]              follow session `sid` instead: subscribe to its
 #                              stream, take its snapshot, `attach` it
@@ -48,6 +49,8 @@
 # The chrome's screens and commands (/keys, the ? overview, /copy) register as they load.
 (import ./shortcuts)
 (import ./clipboard)
+(import ./prompt_stash :as prompt-stash)
+(import ./history_search)
 
 (defn make
   ```A fresh app for launch `info` ({:cwd :model :env :agent-dir :terminal},
@@ -118,8 +121,8 @@
       (put app :complete {:kind :path :start start :items items :selected 0}))))
 
 (defn- run-text
-  "Run a submitted line: a slash command, else a prompt to the session."
-  [app text]
+  "Run a submitted line: a slash command, else a prompt to the session (of lane task `kind`, default a prompt)."
+  [app text &opt kind]
   (def c (commands/parse (string/trim text)))
   (def bang (bash-card/parse-bang text))
   (when (and c (not (c :error))) (effect app :track "agent command used" {:command_name (c :name)}))
@@ -132,7 +135,7 @@
                  (put app :todos nil))
                (chat/scroll (app :chat) (- (get-in app [:chat :scroll])))
                (put app :running true)
-               (effect app :prompt text))
+               (effect app :prompt text ;(if kind [kind] [])))
     (c :error) (chat/notice (app :chat) (c :error) :error)
     (= (c :local) :quit) (effect app :quit "session_request")
     (c :screen) (screens/open app (c :screen) (c :arg))
@@ -141,8 +144,10 @@
 
 (defn submit
   ```Send what the editor holds. Before the daemon answers, a submitted line
-  waits and runs, in order, once the session is attached.```
-  [app]
+  waits and runs, in order, once the session is attached. `kind` is the
+  lane task a prompt queues as ("follow-up" for the follow-up key); a
+  stashed draft comes back into the emptied editor.```
+  [app &opt kind]
   (def ed (app :editor))
   (def text (editor/submit-text ed))
   (unless (empty? (string/trim text))
@@ -150,8 +155,9 @@
     (editor/clear ed)
     (put app :complete nil)
     (if (app :connected)
-      (run-text app text)
-      (array/push (app :pending) text))))
+      (run-text app text kind)
+      (array/push (app :pending) text))
+    (prompt-stash/restore app)))
 
 # ------------------------------------------------------------------
 # The daemon side
@@ -384,6 +390,8 @@
       (each id (get-in km [:by-key k] [])
         (when (case id
             "tui.input.submit" (do (submit app) true)
+            # Alt+Enter queues the draft behind the running turn as a follow-up.
+            "app.message.followUp" (do (submit app (when (app :running) "follow-up")) true)
             "tui.input.tab" (do (path-complete app) true)
             "app.clear" (do (cond
                               (app :running) (effect app :abort)

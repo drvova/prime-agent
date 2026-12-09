@@ -55,6 +55,29 @@
         (type-in t "Tab")
         (is (string/find "> read @test/tui_tmux.janet" ((t :wait-for) "> read @test/tui_tmux.janet")))))
 
+    (deftest a-follow-up-waits-in-the-strip-and-stash-and-history-search-recall-drafts
+      (def t (launch "composer" [{:code "(bash \"sleep 2\")"} {:text "worked"} {:text "followed up"}]))
+      (defer ((t :stop))
+        ((t :wait-for) "faux:off")
+        (type-in t "work" "Enter")
+        ((t :wait-for) " working ")
+        # Alt+Enter while the turn runs: the follow-up waits in the strip, then runs.
+        (type-in t "later" "M-Enter")
+        (def s1 ((t :wait-for) "⌎ Follow-up: later"))
+        (is (string/find "⌎ Follow-up: later" s1) s1)
+        (def s2 ((t :wait-for) "followed up"))
+        (is (not (string/find "⌎ Follow-up" s2)) s2)
+        # Ctrl+S sets a draft aside; a submit brings it back.
+        (type-in t "half a thought" "C-s")
+        ((t :wait-for) "draft stashed")
+        (type-in t "/usage" "Enter")
+        ((t :wait-for) "> half a thought")
+        # Ctrl+R finds an earlier prompt by its words.
+        (type-in t "C-u" "C-r" "lat")
+        ((t :wait-for) "› later")
+        (type-in t "Enter")
+        (is (string/find "> later" ((t :wait-for) "> later")))))
+
     (deftest ctrl-z-suspends-to-the-shell-and-fg-brings-the-window-back
       (def t (launch "suspend" [{:text "ok"}] :job-control true))
       (defer ((t :stop))
