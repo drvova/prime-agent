@@ -260,6 +260,9 @@
                   (session-store/export-html (slice rest 1) dir cwd env))
       "prompt" (prompt-command/run rest cwd dir :home (get env "HOME" ""))
       "reuse" (reuse-command/run rest dir cwd env)
+      # The Rust release's timeline reads the old supervisor's logs, which
+      # this daemon does not write; see the plan's W11 remains.
+      "incident" (report/fail "incident is not supported by this build: its daemon writes no logs/agent.jsonl to reconstruct a timeline from")
       "config" (config-command/run rest dir cwd (get env "HOME" "")
                                    (when-let [t (try (native (string (natives/native-dir) "/tty.so")) ([_] nil))]
                                      (fn [name] (get-in t [(symbol name) :value]))))

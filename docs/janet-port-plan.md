@@ -847,13 +847,53 @@ the Janet wire.
 - Done (W13, branch `port/w13-cutover`): `update` (`src/cli/self_update.janet`;
   `--check`, `--force`, `--rollback`, `--archive`) and `--prime-agent-bootstrap`
   accepted as a no-op; see W13.
-- Remains: `incident`, `config` (its TUI), `reuse`, session HTML
-  export; the `--no-session`, `--system-prompt`, provider and thinking
-  flags; sign-in for providers other than Anthropic; telemetry delivery
-  (W12; the switch is stored, no sink); `shutdown` cannot force-kill a
-  daemon that does not answer (it is not a group leader, so the command
-  reports the failure instead of signalling); the `sessions` table is the
-  simplified one (no attached-client count, no daemon version column).
+- Done (branch `port/w11-cli`): help parity checked against the Rust
+  registry's own text (`test/fixtures/rust_command_help.json`, generated
+  once from `command_registry.rs`; Janet-worded exceptions: `update`,
+  `import-sessions`, `export-jsonl`, and the option groups without the
+  flags refused below); the launch flags parsed as `args.rs` does
+  (`src/cli/args.janet`, its diagnostics and value rules) and checked
+  before a run (`src/cli/launch.janet`): `--provider`/`--model` (a
+  provider alone takes its first catalog model), `--api-key` (held in
+  memory, never stored), `--thinking`, `--system-prompt`,
+  `--append-system-prompt`, `--skill`/`--prompt-template` paths,
+  `--no-skills`/`--no-prompt-templates`/`--no-context-files`, `--profile`,
+  `--autonomous-*` (the run's exit and stderr as the Rust release's),
+  `--goal`, `--offline`, `--fork`/`--resume <id|path|prefix>`, `@file`
+  arguments and piped stdin (idle timeout `PI_STDIN_TIMEOUT_MS`), kept as
+  the session's launch options so a revival rebuilds it the same way;
+  `--no-session` for print and json runs (a scratch store removed after
+  the run); `--mode json` streams each session event as JSON;
+  `agents` (the TUI on its sessions picker); `reuse list/prune` over the
+  reuse ledger through the store's single writer (`reuse.list`,
+  `reuse.prune`); `session export <file> [output]` (`src/export_html.janet`,
+  the template, vendored scripts and themes under `src/export-html/`; a
+  file on disk or a transcript the store holds under that locator);
+  `config` (`src/cli/config_command.janet`: the resolved resources grouped
+  by origin, scope and kind in a filterable checkbox list on the terminal;
+  a flip writes the `+`/`-` pattern entry to its scope's settings or its
+  package filter); `shutdown --force` stops a daemon that does not answer,
+  or does not stop when asked, with TERM then KILL through
+  `processes/signal-process` (only while the pid is still the lease
+  owner's process by its start identity) and removes its files; `list`'s
+  clients column counts the connections attached to the session; `status`
+  shows the daemon's version (from its welcome).
+- Remains: `incident` is refused by name (the Rust classifier,
+  `pa_types::incident` and `pa-cli/src/incident/`, reconstructs a timeline
+  from the old supervisor's `logs/agent.jsonl` messages; the Janet daemon
+  writes no such log, so a port needs the daemon's log first); the flags
+  `--daemon-socket`, `--credential`, `--models`, `--session-dir`,
+  `--theme`, `--no-themes` are accepted by the parser and refused by name
+  with what to use instead; `--no-session` in the interactive TUI (print
+  and json runs only); images in `@file` arguments are named but not
+  attached; the json mode streams the Janet daemon's event payloads, not
+  `session_events::agent_event_json`'s; `config` draws in the Janet
+  picker's style rather than pa-tui's menu-panel grammar, takes no mouse
+  and does not list built-in skills (this build discovers none as
+  packages); `session export` reads a transcript without the Rust
+  session manager's repair and version migration, and its data carries no
+  system prompt, tools or pre-rendered tool HTML (as the Rust CLI's file
+  export); sign-in for providers other than Anthropic.
 
 ### W12 — Telemetry and performance (pa-telemetry 7k, pa-perf 6k, usage 1k)
 - The versioned event schema with every adoption event, sinks and delivery
