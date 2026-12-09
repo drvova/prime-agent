@@ -116,22 +116,28 @@
   {:anthropic ["ANTHROPIC_BASE_URL" "https://api.anthropic.com"]
    :openai ["OPENAI_BASE_URL" "https://api.openai.com/v1"]})
 
+(def- keyless
+  ```Providers whose requests may go without a key: Vertex AI falls back to
+  an access token (see providers/google.janet).```
+  [:google-vertex])
+
 (defn target
   ```How a scope reaches `model-id`: {:model entry :base url :key key :env env}.
   The :faux provider needs no key. `key` (a resolved credential) wins over
-  the scope's environment.```
-  [scope model-id &named key]
+  the scope's environment; `base` (a credential's own endpoint, such as a
+  Copilot token's) wins over the model's base URL.```
+  [scope model-id &named key base]
   (def m (find-model model-id))
   (if (= (m :provider) :faux)
     {:model m :env (scope :env)}
     (let [[base-var default-base] (get base-env (m :provider) [nil nil])
           key (or key (env-key scope (m :provider)))
           vars (get key-env-vars (m :provider) [])]
-      (unless key
+      (unless (or key (index-of (m :provider) keyless))
         (errorf "models: %s needs %s in the session environment" model-id
                 (if (empty? vars) (string "a key for " (m :provider)) (string/join vars " or "))))
       {:model m :key key :env (scope :env)
-       :base (or (when base-var (types/scope-getenv scope base-var)) (m :base-url) default-base)})))
+       :base (or base (when base-var (types/scope-getenv scope base-var)) (m :base-url) default-base)})))
 
 (defn cost
   "Dollar cost of a usage record {:input :output :cache-read :cache-write} on a model."

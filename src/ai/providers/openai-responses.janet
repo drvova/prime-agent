@@ -5,6 +5,12 @@
 # call's item id with its reasoning item, so both are kept. A reasoning
 # item is kept whole (as JSON) in the thinking block's :signature and sent
 # back unchanged on the next turn of the same model.
+#
+# The Codex and Azure providers reuse the conversion and the stream parser;
+# the provider variants live here: xAI replays its reasoning items without
+# their status, always asks for their encrypted content and must end with a
+# terminal event; GitHub Copilot takes neither a service tier nor a
+# "reasoning off" field.
 
 (import ../turn :as turn)
 (import ../../std/json :as json)
@@ -20,10 +26,13 @@
          (get m :images []))])
 
 (defn convert-messages
-  "The Responses `input` items for a system prompt and a conversation."
-  [system messages model]
+  ```The Responses `input` items for a system prompt and a conversation; the
+  system prompt is left out when `include-system` is false (Codex sends it
+  as `instructions`).```
+  [system messages model &opt include-system]
   (def out @[])
-  (when system (array/push out {:role (if (model :reasoning) "developer" "system") :content system}))
+  (when (and system (not= include-system false))
+    (array/push out {:role (if (model :reasoning) "developer" "system") :content system}))
   (var msg-index 0)
   (each m (turn/transform-messages messages model)
     (case (m :role)
@@ -32,7 +41,8 @@
       (do
         (each t (get m :thinking [])
           (when-let [item (try (json/decode (get t :signature "")) ([_] nil))]
-            (when (dictionary? item) (array/push out item))))
+            (when (dictionary? item)
+              (array/push out (if (= (model :provider) :xai) (put (merge item) :status nil) item)))))
         (unless (empty? (get m :text ""))
           (array/push out {:type "message" :role "assistant" :status "completed"
                            :id (string "msg_" msg-index)
@@ -53,35 +63,67 @@
           (array/push out {:role "user" :content (input-content (merge m {:text "Attached image(s) from tool result:"}))})))))
   out)
 
-(defn build-params
-  "The request body for one turn."
+(def tools
+  "The Responses tool list: the one eval function."
+  [{:type "function" :name "eval" :description turn/eval-tool-doc :parameters turn/eval-schema :strict false}])
+
+(defn reasoning-params
+  ```The reasoning fields of a request at the request's thinking level
+  (clamped to the model): {:reasoning {:effort :summary} :include [...]}
+  when it thinks; with thinking off, {:reasoning {:effort <off name>}}
+  unless the model's map rules "off" out or the provider is GitHub
+  Copilot (which refuses the field); {} for a model that cannot think.
+  xAI always asks for the encrypted reasoning.```
   [model request]
-  (def params @{:model (model :id) :stream true :store false
+  (if (turn/supports-thinking? model)
+    (let [level (turn/clamp-thinking model (request :thinking))
+          copilot (= (model :provider) :github-copilot)
+          xai (if (= (model :provider) :xai) {:include ["reasoning.encrypted_content"]} {})]
+      (if (= level :off)
+        (merge (if (or copilot (= :null (get-in model [:thinking-levels :off]))) {}
+                 {:reasoning {:effort (get-in model [:thinking-levels :off] "none")}})
+               xai)
+        {:reasoning {:effort (turn/thinking-name model level) :summary "auto"}
+         :include ["reasoning.encrypted_content"]}))
+    {}))
+
+(defn build-params
+  ```The request body for one turn. `model-name` replaces the model id in
+  the body (an Azure deployment).```
+  [model request &opt model-name]
+  (def params @{:model (or model-name (model :id)) :stream true :store false
                 :input (convert-messages (request :system) (request :messages) model)
-                :tools [{:type "function" :name "eval" :description turn/eval-tool-doc
-                         :parameters turn/eval-schema :strict false}]})
+                :tools tools})
   (when-let [n (request :max-tokens)] (put params :max_output_tokens n))
   (when-let [t (request :temperature)] (put params :temperature t))
   (when-let [id (request :session-id)]
     (unless (= (request :cache-retention) :none) (put params :prompt_cache_key id)))
-  (when (model :reasoning)
-    (def level (request :thinking))
-    (if (and level (not= level :off))
-      (do (put params :reasoning {:effort (case level :minimal "minimal" :max "xhigh" (string level))
-                                  :summary "auto"})
-        (put params :include ["reasoning.encrypted_content"]))
-      (unless (= (model :provider) :github-copilot) (put params :reasoning {:effort "none"}))))
-  (table/to-struct params))
+  (when-let [tier (request :service-tier)]
+    (unless (= (model :provider) :github-copilot) (put params :service_tier tier)))
+  (table/to-struct (merge params (reasoning-params model request))))
 
 (defn- joined-texts [parts]
   (string/join (filter identity (map |(turn/present (get $ :text)) (or (turn/present parts) []))) "\n\n"))
+
+(defn- attach-encrypted
+  # xAI sends a reasoning item's encrypted content only in the completed
+  # response: it joins the stored item with the same id that lacks it.
+  [thinking response]
+  (each item (or (turn/present (response :output)) [])
+    (when-let [encrypted (and (= (item :type) "reasoning") (turn/present (item :encrypted_content)))]
+      (eachp [i t] thinking
+        (def stored (try (json/decode (t :signature)) ([_] nil)))
+        (when (and (dictionary? stored) (= (stored :id) (item :id)) (nil? (stored :encrypted_content)))
+          (put thinking i (table/to-struct (merge t {:signature (json/encode-string (merge stored {:encrypted_content encrypted}))}))))))))
 
 (def- stop-reasons {"completed" :stop "in_progress" :stop "queued" :stop "incomplete" :length})
 
 (defn parse-stream
   ```Read a Responses SSE stream into a turn result. Raises on an `error` or
-  `response.failed` event, and on a response that ends failed.```
-  [next-event model on-event]
+  `response.failed` event, and on a response that ends failed; an xAI
+  stream must end with a terminal response event. `map-event`, when given,
+  rewrites each decoded event first (the Codex endpoint's own forms).```
+  [next-event model on-event &opt map-event]
   (def text @"")
   (def thinking @[])
   (def calls @[])
@@ -89,9 +131,10 @@
   (def usage (turn/new-usage))
   (var stop nil)
   (var raw-stop nil)
+  (var terminal false)
   (while (def ev (next-event))
-    (unless (or (= (ev :data) "") (= (ev :data) "[DONE]"))
-      (def d (json/decode (ev :data)))
+    (unless (or (= (string/trim (ev :data)) "") (= (string/trim (ev :data)) "[DONE]"))
+      (def d (let [decoded (json/decode (ev :data))] (if map-event (map-event decoded) decoded)))
       (def i (d :output_index))
       (case (d :type)
         "response.output_item.added"
@@ -126,8 +169,9 @@
               (array/push calls call)
               (on-event {:type :call :id (call :id) :code (call :code)}))
             nil))
-        "response.completed" (let [r (d :response)] (set raw-stop (r :status)))
-        "response.incomplete" (let [r (d :response)] (set raw-stop (r :status)))
+        "response.completed" (let [r (d :response)] (set terminal true) (set raw-stop (r :status))
+                               (when (= (model :provider) :xai) (attach-encrypted thinking r)))
+        "response.incomplete" (let [r (d :response)] (set terminal true) (set raw-stop (r :status)))
         "error" (errorf "provider: Responses error %s: %s" (get d :code "") (get d :message ""))
         "response.failed"
         (let [r (get d :response {}) e (turn/present (r :error))]
@@ -142,7 +186,9 @@
         (put usage :input (- (get u :input_tokens 0) cached))
         (put usage :cache-read cached)
         (put usage :output (get u :output_tokens 0)))))
-  (when raw-stop
+  (when (and (= (model :provider) :xai) (not terminal))
+    (error "provider: xAI Responses stream ended before a terminal response event"))
+  (when (turn/present raw-stop)
     (set stop (get stop-reasons raw-stop :error))
     (when (= stop :error) (errorf "provider: the response ended %s" raw-stop)))
   (when (and (not (empty? calls)) (or (nil? stop) (= stop :stop))) (set stop :tool-use))

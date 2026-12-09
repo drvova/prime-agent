@@ -34,6 +34,17 @@
   [v]
   (unless (= v :null) v))
 
+(defn merge-headers
+  ```Header tables merged left to right: a later header replaces an earlier
+  one of the same name in any case, and a nil value removes it.```
+  [& tables]
+  (def merged @{})
+  (each hs tables
+    (eachp [k v] (or hs {})
+      (each old (keys merged) (when (= (string/ascii-lower old) (string/ascii-lower k)) (put merged old nil)))
+      (when v (put merged k v))))
+  merged)
+
 (def stall-timeout
   ```How long a provider's stream may go without an event before it is cut,
   in seconds: the stream idle timeout Codex CLI keeps. A long prefill or a
@@ -58,14 +69,16 @@
   default the model family's) reads the thinking and text the stream emits;
   on a loop it cuts the stream and raises "provider: Model output started
   repeating itself (repetition_loop): <what repeated>; cut after N streamed
-  bytes", in place of the event that completed the loop.```
-  [target path headers body request on-event parse]
+  bytes", in place of the event that completed the loop.
+
+  `error-text`, when given, turns a failed answer's (status headers body)
+  into the text the error carries after the status (a provider's own
+  wording of its errors); by default the body is the text. `path` is
+  appended to the target's base; a provider whose URL carries a query
+  passes the whole URL as the base and an empty path.```
+  [target path headers body request on-event parse &named error-text]
   (def url (string (string/trimr (target :base) "/") path))
-  (def merged @{})
-  (each hs [{"Content-Type" "application/json" "Accept" "text/event-stream"} headers]
-    (eachp [k v] hs
-      (each old (keys merged) (when (= (string/ascii-lower old) (string/ascii-lower k)) (put merged old nil)))
-      (when v (put merged k v))))
+  (def merged (merge-headers {"Content-Type" "application/json" "Accept" "text/event-stream"} headers))
   (def timeout (get request :stall-timeout stall-timeout))
   (var progress (os/clock :monotonic))
   # Each read runs on its own task, raced against the time left; a stall
@@ -89,8 +102,9 @@
                                             :proxy (http/proxy-for (target :env) (http/parse-url url))})))
   (defer ((res :close))
     (unless (= (res :status) 200)
+      (def text (watched |(http/read-all (res :next-chunk) (* 1024 1024))))
       (errorf "provider: %s returned %d: %s" url (res :status)
-              (watched |(http/read-all (res :next-chunk) (* 1024 1024)))))
+              (if error-text (error-text (res :status) (res :headers) text) text)))
     (def next-event (sse/events (res :next-chunk)))
     (def guard (loop-guard/guard (get request :loop-guard (loop-guard/default-level ((target :model) :id)))))
     (defn screen [event]
@@ -104,6 +118,52 @@
                        (fn [event] (screen event) (on-event event))))
     (screen {:type :done})
     result))
+
+# ------------------------------------------------------------------
+# Thinking levels (pa-types thinking_levels.rs)
+
+(def thinking-ladder
+  "Every thinking level, weakest to strongest."
+  [:off :minimal :low :medium :high :xhigh :max])
+
+(defn supports-thinking?
+  ```Whether a model has a thinking surface: its reasoning flag, or a
+  thinking-level map naming at least one level (a map of nulls only keeps
+  reasoning output and claims nothing).```
+  [model]
+  (truthy? (or (model :reasoning) (find |(not= $ :null) (values (get model :thinking-levels {}))))))
+
+(defn supported-thinking
+  ```The levels a model takes, weakest first: :off alone for a model without
+  a thinking surface; otherwise every level its map does not rule out
+  (mapped to null), with :xhigh and :max only when the map names them.```
+  [model]
+  (if (supports-thinking? model)
+    (filter (fn [level]
+              (def v (get-in model [:thinking-levels level]))
+              (cond (nil? v) (not (index-of level [:xhigh :max])) (= v :null) false true))
+            thinking-ladder)
+    [:off]))
+
+(defn clamp-thinking
+  ```The level (nil is :off) clamped to what `model` takes: the nearest higher
+  level it takes, else the nearest lower one.```
+  [model level]
+  (def level (or level :off))
+  (def available (supported-thinking model))
+  (def i (or (index-of level thinking-ladder) 0))
+  (or (when (index-of level available) level)
+      (find |(index-of $ available) (array/slice thinking-ladder i))
+      (find |(index-of $ available) (reverse (array/slice thinking-ladder 0 i)))
+      (first available)
+      :off))
+
+(defn thinking-name
+  ```The provider's own name for a thinking level: the model's map's value,
+  else the level's wire name. nil when the map rules the level out.```
+  [model level]
+  (def v (get-in model [:thinking-levels level]))
+  (cond (= v :null) nil v v (string level)))
 
 (defn same-model?
   "Whether an assistant message was written by `model` (same id and API)."

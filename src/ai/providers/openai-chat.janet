@@ -94,6 +94,18 @@
                                     (if (empty? reasoning) {} {:thinking [{:text (string reasoning)}]})))
    :usage u :stop (or stop :stop) :cost (turn/cost model u)})
 
+(defn reasoning-effort?
+  ```Whether a model's endpoint takes `reasoning_effort`: its compat says so,
+  else every endpoint but xAI's (Grok), Z.ai's, Moonshot's and the
+  Cloudflare AI Gateway's (pa-ai openai_completions `detect_compat`).```
+  [model]
+  (def base (get model :base-url ""))
+  (def said (get-in model [:compat :supportsReasoningEffort]))
+  (if (nil? said)
+    (not (or (index-of (model :provider) [:xai :zai :moonshotai :moonshotai-cn :cloudflare-ai-gateway])
+             (some |(string/find $ base) ["api.x.ai" "api.z.ai" "api.moonshot." "gateway.ai.cloudflare.com"])))
+    said))
+
 (defn stream-turn
   "Run one turn against a Chat Completions endpoint."
   [target request on-event]
@@ -108,7 +120,7 @@
          n))
   (when-let [t (request :temperature)] (put body :temperature t))
   (when (and (model :reasoning) (request :thinking) (not= (request :thinking) :off)
-             (not= false (get-in model [:compat :supportsReasoningEffort])))
+             (reasoning-effort? model))
     (put body :reasoning_effort (case (request :thinking) :minimal "low" :xhigh "high" :max "high"
                                   (string (request :thinking)))))
   (turn/stream target "/chat/completions"

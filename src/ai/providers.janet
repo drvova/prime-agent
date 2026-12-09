@@ -5,12 +5,21 @@
 (import ./providers/anthropic :as anthropic)
 (import ./providers/openai-chat :as openai-chat)
 (import ./providers/openai-responses :as openai-responses)
+(import ./providers/openai-codex :as openai-codex)
+(import ./providers/azure-responses :as azure-responses)
+(import ./providers/google :as google)
+(import ./providers/mistral :as mistral)
 (import ./providers/faux :as faux)
 
 (def- by-api
   {"anthropic-messages" anthropic/stream-turn
    "openai-completions" openai-chat/stream-turn
    "openai-responses" openai-responses/stream-turn
+   "openai-codex-responses" openai-codex/stream-turn
+   "azure-openai-responses" azure-responses/stream-turn
+   "google-generative-ai" google/stream-turn
+   "google-vertex" google/stream-turn
+   "mistral-conversations" mistral/stream-turn
    "faux" faux/stream-turn})
 
 (defn stream-turn
