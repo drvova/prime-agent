@@ -1,0 +1,129 @@
+# The agent state besides transcripts a Rust install leaves (pa-core
+# `agent_state` tests): agent.db's partitions (through a stand-in for the
+# sqlite3 program) and the files they have not replaced, imported once, and
+# written back out by export-jsonl in the files a Rust build reads.
+(use ./harness)
+(import ../src/std/json :as json)
+(import ../src/log :as log)
+(import ../src/agent_db :as agent-db)
+(import ../src/agent_state :as agent-state)
+(import ../src/session_files :as files)
+(import ../src/reuse :as reuse)
+(import ../src/cron/store :as cron-store)
+(import ./sqlite3_standin :as standin)
+
+(def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-state-" (os/time) (math/floor (* 1e6 (os/clock)))))
+(os/mkdir tmp)
+
+(defn- job [id updated &opt prompt]
+  {:id id :status "active" :schedule {:kind "every" :everyMs 60000} :prompt (or prompt "check the build")
+   :activeSessionId "s1" :createdAt "2026-09-01T00:00:00.000Z" :updatedAt updated :runCount 2})
+
+(def harness-doc
+  {:schema 1 :refinements []
+   :entries {:memory {:m1 {:id "m1" :kind "memory" :title "m1" :content "The build needs make janet-native first."
+                           :updated_at "2026-10-01T00:00:00.000Z"}}
+             :prompt {:p1 {:id "p1" :kind "prompt" :title "p1" :content "Answer briefly." :updated_at "2026-10-01T00:00:00.000Z"}}
+             :skill {:s1 {:id "s1" :kind "skill" :title "s1" :content "(define (f) 1)" :updated_at "2026-10-01T00:00:00.000Z"}}
+             :subagent {}}})
+
+(def crash-db {:sessionId "s1" :kind "panic" :message "boom" :location "a.rs:1:1" :thread "t" :at "2026-10-01T00:00:10.000Z"
+               :failures 1 :reapedPrograms 0})
+(def crash-file {:sessionId "s2" :kind "stuck" :message "stuck cell" :location "" :thread "t" :at "2026-10-01T00:00:20.000Z"})
+
+(defn- install
+  "An agent dir as a Rust install leaves it once its state moved into agent.db."
+  [name]
+  (def dir (string tmp "/" name))
+  (each d [dir (string dir "/runtime-daemon") (string dir "/harness")] (os/mkdir d))
+  (spit (string dir "/agent.db") "SQLite format 3\0")
+  # The originals agent.db replaced (left read-only, stale) and a crash log it never held.
+  (spit (string dir "/runtime-daemon/session-crashes.jsonl") (string (json/encode {:sessionId "stale"}) "\n"))
+  (spit (string dir "/harness/harness_state.json") (json/encode {:schema 1 :entries {:memory {:stale {:content "stale"}}}}))
+  (spit (string dir "/session-crashes.jsonl") (string (json/encode crash-file) "\n" `{"sessionId":"torn`))
+  (def jobs-path (string dir "/scheduled-jobs.json"))
+  (standin/install
+    (string dir "/bin")
+    [[agent-db/tables-query (standin/json-output ["name"] (map tuple ["crashes" "kv" "partitions" "sources" "transcripts"]))]
+     [agent-db/partitions-query
+      (standin/json-output ["scope"] (map tuple [(string "cron:" jobs-path)
+                                                 (string "crashes:" dir "/runtime-daemon/session-crashes.jsonl")
+                                                 (string "event-bus:" dir "/event-bus.json")
+                                                 (string "harness:" dir "/harness/harness_state.json")
+                                                 (string "harness:" dir "/session-artifacts/s1/harness/harness_state.json")
+                                                 (string "reuse:" dir "/reuse/ledger.json")]))]
+     [agent-db/sources-query
+      (standin/json-output ["scope" "id" "kind" "spec" "claim"]
+                           [[(string "cron:" jobs-path) "job-1" "timer" (json/encode-string (job "job-1" "2026-10-02T00:00:00.000Z" "newer"))
+                             (json/encode-string {:id "d1" :jobId "job-1" :claimedAt "2026-10-02T00:00:00.000Z" :scheduledFor "2026-10-02T00:00:00.000Z"})]
+                            [(string "cron:" jobs-path) "job-2" "timer" (json/encode-string (job "job-2" "2026-10-02T00:00:00.000Z")) nil]
+                            [(string "event-bus:" dir "/event-bus.json") "bus" "bus" "{}" nil]])]
+     [agent-db/kv-query
+      (standin/json-output ["scope" "key" "value"]
+                           [[(string "harness:" dir "/harness/harness_state.json") "document" (json/encode-string harness-doc)]
+                            [(string "harness:" dir "/session-artifacts/s1/harness/harness_state.json") "document" (json/encode-string harness-doc)]
+                            [(string "reuse:" dir "/reuse/ledger.json") "document"
+                             (json/encode-string {:schema 1 :entries {"harness/memory/m1" {:createdAt "2026-10-01T00:00:00.000Z" :recent []}}})]])]
+     [agent-db/crashes-query
+      (standin/json-output ["scope" "record"] [[(string "crashes:" dir "/runtime-daemon/session-crashes.jsonl") (json/encode-string crash-db)]])]])
+  dir)
+
+(deftest the-partitions-and-the-files-they-did-not-replace-come-in-once
+  (def dir (install "once"))
+  (def st (log/open (string dir "/agent.wal")))
+  (def env {"PATH" (string dir "/bin")})
+  # The store already holds job-1 as the stale file had it.
+  (def cron (cron-store/make-store st))
+  (cron-store/import-state cron {:jobs [(job "job-1" "2026-10-01T00:00:00.000Z" "older")]})
+  (def scope |(string $0 ":" dir $1))
+  (is= {:imported @[(scope "crashes" "/runtime-daemon/session-crashes.jsonl") (scope "cron" "/scheduled-jobs.json")
+                    (scope "harness" "/harness/harness_state.json") (scope "reuse" "/reuse/ledger.json")
+                    (string dir "/session-crashes.jsonl")]
+        :kept @[[(scope "event-bus" "/event-bus.json") "the Janet build keeps its own (event sources, or a cache that refills)"]
+                [(string dir "/harness/harness_state.json") "not Janet: harness/skill/s1"]
+                [(scope "harness" "/session-artifacts/s1/harness/harness_state.json")
+                 "a session's own harness store (the Janet harness is the agent dir's)"]]
+        :skipped @[] :failed @[]}
+       (agent-state/import-all st dir :env env :cron-store cron))
+  # A job updated later in the database takes the stale copy's place, claim and all.
+  (is= {:jobs [(job "job-1" "2026-10-02T00:00:00.000Z" "newer") (job "job-2" "2026-10-02T00:00:00.000Z")]
+        :dispatches [{:id "d1" :jobId "job-1" :claimedAt "2026-10-02T00:00:00.000Z" :scheduledFor "2026-10-02T00:00:00.000Z"}]}
+       (cron-store/state cron))
+  (is= @[{:kind "memory" :name "m1" :text "The build needs make janet-native first." :at 1790812800}
+        {:kind "prompt" :name "p1" :text "Answer briefly." :at 1790812800}]
+       (map |(log/get-key st $) (sort (log/keys-with-prefix st "harness/"))))
+  (is= "2026-10-01T00:00:00.000Z" ((reuse/record-of st "harness/memory/m1") :createdAt))
+  # The database's crash records, then the file's (its torn last line left out).
+  (is= @[(merge crash-db {:session "s1" :error "boom" :at 1790812810})
+        (merge crash-file {:session "s2" :error "stuck cell" :at 1790812820})]
+       (map |(merge $) (log/read-stream st "crashes")))
+  # Once: everything is marked.
+  (def again (agent-state/import-all st dir :env env :cron-store cron))
+  (is= [@[] @[] @[]] [(again :imported) (again :kept) (again :failed)])
+  (is= 7 (length (again :skipped)))
+  (log/close st))
+
+(deftest export-jsonl-writes-the-state-as-the-files-a-rust-build-reads
+  (def dir (install "export"))
+  (def st (log/open (string dir "/agent.wal")))
+  (agent-state/import-all st dir :env {"PATH" (string dir "/bin")})
+  (def out (string tmp "/export-out"))
+  (def report (files/export-jsonl st out :base dir))
+  (is= @[(string out "/scheduled-jobs.json") (string out "/reuse/ledger.json") (string out "/harness/harness_state.json")
+         (string out "/runtime-daemon/session-crashes.jsonl")]
+       (report :written))
+  (is= (json/decode (json/encode {:jobs [(job "job-1" "2026-10-02T00:00:00.000Z" "newer") (job "job-2" "2026-10-02T00:00:00.000Z")]
+                                  :dispatches [{:id "d1" :jobId "job-1" :claimedAt "2026-10-02T00:00:00.000Z"
+                                                :scheduledFor "2026-10-02T00:00:00.000Z"}]}))
+       (json/decode (slurp (string out "/scheduled-jobs.json"))))
+  (is= {:id "m1" :kind "memory" :title "m1" :content "The build needs make janet-native first." :path ""
+        :reference {} :arguments {} :metadata {} :source "janet"
+        :created_at "2026-10-01T00:00:00.000Z" :updated_at "2026-10-01T00:00:00.000Z" :version 1}
+       (get-in (json/decode (slurp (string out "/harness/harness_state.json"))) [:entries :memory :m1]))
+  # The crash records as a Rust build's crash log keeps them, one per line.
+  (is= @[crash-db crash-file]
+       (map json/decode (string/split "\n" (string/trimr (slurp (string out "/runtime-daemon/session-crashes.jsonl"))))))
+  (log/close st))
+
+(os/execute ["rm" "-rf" tmp] :p)
+(report)

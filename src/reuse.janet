@@ -179,22 +179,27 @@
                   (each key keys (put table key nil))
                   (write st table))))
 
+(defn import-ledger
+  ```Bring a parsed Rust ledger ({schema, entries}) into the store, only while
+  the store holds no ledger (a damaged one, not a ledger, is ignored: the
+  ledger only informs). Returns the number of records imported.```
+  [st parsed]
+  (if (and (nil? (log/get-key st ledger-key)) (dictionary? parsed) (dictionary? (parsed :entries)))
+    (with-lock st (fn []
+                    (def table (thaw parsed))
+                    (write st table)
+                    (length table)))
+    0))
+
 (defn import-file
-  ```Bring the Rust release's ledger file at `path` into the store once: only
-  while the store holds no ledger, and only a readable file of at most 4 MiB
-  (the ledger only informs, so a damaged one starts over). Returns the
+  ```Bring the Rust release's ledger file at `path` into the store once
+  (import-ledger), only a readable file of at most 4 MiB. Returns the
   number of records imported.```
   [st path]
   (def stat (os/stat path))
   (if (or (log/get-key st ledger-key) (nil? stat) (> (stat :size) max-ledger-bytes))
     0
-    (let [parsed (try (json/decode (slurp path)) ([_] nil))]
-      (if (and (dictionary? parsed) (dictionary? (parsed :entries)))
-        (with-lock st (fn []
-                        (def table (thaw parsed))
-                        (write st table)
-                        (length table)))
-        0))))
+    (import-ledger st (try (json/decode (slurp path)) ([_] nil)))))
 
 (defn report
   ```One row per harness entry in `listed` ([{:kind :name :text}]), with what

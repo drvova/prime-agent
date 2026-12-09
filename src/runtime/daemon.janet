@@ -10,6 +10,7 @@
 (import ../std/json :as json)
 (import ../lease :as lease)
 (import ../session_files :as session-files)
+(import ../agent_state :as agent-state)
 (import ./runtime :as runtime)
 (import ./rpc :as rpc)
 (import ./schedules :as schedules)
@@ -67,11 +68,14 @@
   (tm/track (rt :telemetry) "daemon event" {:kind "worker_adoption" :boot "plain" :daemon_kind "runtime"
                                             :revived (length (d :revived))})
   (tm/flush-now (rt :telemetry))
-  # A Rust install's transcripts come in once, on their own fiber: nothing the
-  # daemon serves waits on the copy. Its report arrives on (d :imported).
+  # A Rust install's transcripts, then its other state, come in once, on
+  # their own fiber: nothing the daemon serves waits on the copy. Its report
+  # arrives on (d :imported), the state's under :state.
   (put d :imported (ev/chan 1))
   (put d :import (ev/go (fn [] (ev/give (d :imported)
-                                        (try (session-files/import-all (rt :store) dir :env (or launch-env {}))
+                                        (try (merge (session-files/import-all (rt :store) dir :env (or launch-env {}))
+                                                    {:state (agent-state/import-all (rt :store) dir :env (or launch-env {})
+                                                                                    :cron-store (get-in d [:schedules :store]))})
                                           ([err] {:error (string err)}))))
                         nil (ev/chan 1)))
   (put d :stop

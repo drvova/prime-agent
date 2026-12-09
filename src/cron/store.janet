@@ -304,18 +304,27 @@
 
 (defn import-state
   ```Bring the jobs and dispatches of a parsed scheduled-jobs.json (the Rust
-  release's) into the store, skipping a job it holds already and a record
-  that is not a job; returns how many jobs came in.```
+  release's) into the store, skipping a record that is not a job and a job
+  it holds already, unless the incoming copy was updated later (an agent.db
+  partition is newer than the file it replaced), which takes the held one's
+  place; returns how many jobs came in.```
   [st parsed]
   (def valid? |(and (dictionary? $) (string? ($ :id)) (string? ($ :status)) (dictionary? ($ :schedule))
                     (string? ($ :prompt)) (string? ($ :activeSessionId))))
   (mutate st (fn [s]
-               (def known (tabseq [j :in (s :jobs)] (j :id) true))
+               (def known (tabseq [[i j] :pairs (s :jobs)] (j :id) i))
                (def incoming (seq [j :in (get parsed :jobs []) :let [j (without-nulls j)]
-                                   :when (and (valid? j) (not (known (j :id))))]
+                                   :when (valid? j)
+                                   :let [held (known (j :id))]
+                                   :when (or (nil? held)
+                                             (> (or (jobs/instant (j :updatedAt)) 0)
+                                                (or (jobs/instant (get-in s [:jobs held :updatedAt])) 0)))]
                                (amend j :runCount (get j :runCount 0))))
                (def ids (tabseq [j :in incoming] (j :id) true))
-               (array/concat (s :jobs) incoming)
+               (each j incoming
+                 (if-let [held (known (j :id))] (put (s :jobs) held j) (array/push (s :jobs) j)))
+               (when (some |(known ($ :id)) incoming)
+                 (put s :dispatches (filter |(not (and (ids ($ :jobId)) (known ($ :jobId)))) (s :dispatches))))
                (each d (get parsed :dispatches [])
                  (when (and (dictionary? d) (ids (d :jobId))) (array/push (s :dispatches) (without-nulls d))))
                (length incoming))))

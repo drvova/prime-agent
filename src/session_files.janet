@@ -16,6 +16,7 @@
 (import ./transcript :as transcript)
 (import ./ai/models :as models)
 (import ./agent_db :as agent-db)
+(import ./agent_state :as agent-state)
 
 (defn- jsonl-files [dir]
   (def out @[])
@@ -88,8 +89,9 @@
   store holds them. With :session (an id, or the start of exactly one), that
   session's transcript goes to <out>/<its file name>; without, every
   transcript goes to <out>/<its locator under `base`> (one outside it to
-  <out>/other/<its path>). A file already there is never overwritten.
-  Returns {:written [paths] :unchanged [...] :failed [[locator reason] ...]}.```
+  <out>/other/<its path>), and the agent's other state with it, in the
+  files a Rust build reads (agent_state/exported-files). A file already
+  there is never overwritten. Returns {:written [paths] :unchanged [...] :failed [[locator reason] ...]}.```
   [store out &named session base]
   (def records (session/list-sessions store))
   (def chosen
@@ -104,14 +106,7 @@
       records))
   (def report @{:written @[] :unchanged @[] :failed @[]})
   (def prefix (when base (string base "/")))
-  (each rec (sort-by |($ :locator) chosen)
-    (def locator (rec :locator))
-    (def target
-      (cond
-        session (string out "/" (last (string/split "/" locator)))
-        (and prefix (string/has-prefix? prefix locator)) (string out "/" (string/slice locator (length prefix)))
-        (string out "/other" locator)))
-    (def bytes (string/join (session/lines store (rec :id))))
+  (defn write [source target bytes]
     # A file already there is :unchanged with the same bytes and refused with others.
     (def [ok r]
       (protect
@@ -129,5 +124,18 @@
             :written))))
     (if ok
       (array/push (report r) target)
-      (array/push (report :failed) [locator (string r)])))
+      (array/push (report :failed) [source (string r)])))
+  (each rec (sort-by |($ :locator) chosen)
+    (def locator (rec :locator))
+    (write locator
+           (cond
+             session (string out "/" (last (string/split "/" locator)))
+             (and prefix (string/has-prefix? prefix locator)) (string out "/" (string/slice locator (length prefix)))
+             (string out "/other" locator))
+           (string/join (session/lines store (rec :id)))))
+  # Every transcript (`--all`) brings the agent's other state along, in the
+  # files a Rust build reads, under their places in the agent dir.
+  (when (and base (nil? session))
+    (each [path bytes] (agent-state/exported-files store)
+      (write (string base "/" path) (string out "/" path) bytes)))
   (table/to-struct report))
