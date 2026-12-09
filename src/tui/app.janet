@@ -209,7 +209,14 @@
     (dictionary? tag)
     (let [name (tag :command)]
       (case name
-        "fork" (do (put app :switching (r :id)) (effect app :switch (r :id)))
+        "fork" (do
+                 # The session left behind no longer asks this client: it
+                 # detaches (its questions settle as no_user) and its panel goes.
+                 (effect app :call "session.detach" {} :silent)
+                 (put app :question nil)
+                 (screens/close-named app "question")
+                 (put app :switching (r :id))
+                 (effect app :switch (r :id)))
         "abort" (do (put app :running false) (effect app :call "session.resume" {} :silent))
         "model" (put st :model r)
         nil)

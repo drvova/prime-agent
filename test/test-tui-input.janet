@@ -164,8 +164,10 @@
   # the old session's are dropped.
   (app/stream-event a {:event "agent/s1/stream" :data {:type "turn_end" :stop "answered" :sequence 40}})
   (app/take-effects a)
+  (app/event a {:type "question_open" :questionId "q1" :question "Old?" :choices ["y" "n"]})
   (app/reply a {:command "fork"} true {:id "s2"})
-  (is= @[[:switch "s2"]] (app/take-effects a))
+  (is= @[[:call "session.detach" {} :silent] [:switch "s2"]] (app/take-effects a))
+  (is= nil (screens/top a))
   (app/stream-event a {:event "agent/s2/stream" :data {:type "text" :delta "held " :sequence 1}})
   (app/stream-event a {:event "agent/s2/stream" :data {:type "text" :delta "after" :sequence 2}})
   (app/attach a "s2" {:model "faux" :lastEventSequence 1 :messages [{:message {:role "user" :content "copied"}}]})
