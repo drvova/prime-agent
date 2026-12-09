@@ -90,5 +90,22 @@
   (is= @["" "it is gr" "" "it is blue" "it is blue"] (map |($ :answer) (events-until-terminal sub)))
   (runtime/shutdown rt))
 
+(deftest a-better-run-streams-its-reads-and-completes-with-the-rewrite
+  (def dir (string tmp "/e"))
+  (os/mkdir dir)
+  (spit (string dir "/notes.txt") "the parser\n")
+  (def rt (runtime/make-runtime (string tmp "/e-agent")))
+  (runtime/open-session rt "s1" {:create true :cwd dir :model "faux"
+                                 :script @[{:code "(fs-read \"notes.txt\")"}
+                                           {:text "<depth>(4) a test</depth>\n<unresolved>\n</unresolved>\n<rewrite>\nFix the parser.\n</rewrite>"}]})
+  (def sub (bus/subscribe (rt :bus) "agent/s1/side_question"))
+  (def conn (rpc/make-conn (fn [_] nil)))
+  (def before (length (runtime/messages rt "s1")))
+  (call rt conn "session.start_side_question" {:id "s1" :sideQuestionId "b1" :question "fix it" :kind "better"})
+  (is= @[["" "running"] ["fs-read \"notes.txt\"" "running"] ["Fix the parser." "complete"]]
+       (map |[($ :answer) ($ :status)] (events-until-terminal sub)))
+  (is= before (length (runtime/messages rt "s1")))
+  (runtime/shutdown rt))
+
 (os/execute ["rm" "-rf" tmp] :p)
 (report)
