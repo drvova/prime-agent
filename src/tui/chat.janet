@@ -84,6 +84,13 @@
     "session_recovered" (notice chat ;(notices/fault-row d))
     "session_failed" (notice chat ;(notices/fault-row d))
     "bash_start" (add chat @{:kind :bash :command (d :command) :excluded (d :excluded) :running true})
+    # A running command's output as it comes; the card keeps its tail.
+    "bash_output" (when-let [e (find |(and (= ($ :kind) :bash) ($ :running)) (reverse (chat :entries)))]
+                    (def out (string (or (e :output) "") (d :chunk)))
+                    (put e :output (if (> (length out) bash-card/live-tail)
+                                     (string/slice out (- (length out) bash-card/live-tail))
+                                     out))
+                    (touch e))
     "bash_end" (let [e (find |(and (= ($ :kind) :bash) ($ :running) (= ($ :command) (d :command))) (reverse (chat :entries)))
                      card (or e (add chat @{:kind :bash :command (d :command) :excluded (d :excluded)}))]
                  (merge-into card {:running false :output (d :output) :exit-code (d :exitCode)

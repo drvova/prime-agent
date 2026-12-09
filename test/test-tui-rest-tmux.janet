@@ -78,6 +78,18 @@
         (type-in t "Enter")
         (is (string/find "> later" ((t :wait-for) "> later")))))
 
+    (deftest a-running-bang-command-shows-its-output-as-it-comes
+      (def t (launch "bang-stream" [{:text "ok"}]))
+      (defer ((t :stop))
+        ((t :wait-for) "faux:off")
+        (type-in t "!echo begun; sleep 30" "Enter")
+        (def s1 ((t :wait-for) "│ begun"))
+        (is (string/find "Running…" s1) s1)
+        # Ctrl+C stops it; the card keeps what it printed.
+        (type-in t "C-c")
+        (def s2 ((t :wait-for) "cancelled"))
+        (is (string/find "│ begun" s2) s2)))
+
     (deftest ctrl-z-suspends-to-the-shell-and-fg-brings-the-window-back
       (def t (launch "suspend" [{:text "ok"}] :job-control true))
       (defer ((t :stop))

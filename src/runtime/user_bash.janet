@@ -6,11 +6,13 @@
 #
 #   session.bash {id command excludeFromContext?}  answers {:started true}
 #     at once; the run goes out on the session's stream as `bash_start
-#     {command excluded}`, then `bash_end {command exitCode output cancelled
+#     {command excluded}`, its output as it is read as `bash_output {chunk}`
+#     (up to max-streamed), then `bash_end {command exitCode output cancelled
 #     truncated excluded}`. Its `bashExecution` row is saved in the
 #     transcript and joins the model's context (`!!`, excludeFromContext,
 #     keeps it out); while a turn runs, the output is steered into it.
-#   session.abort_bash {id}  {:aborted}: kills the running command's group.
+#   session.abort_bash {id}  {:aborted}: kills the running command's group;
+#     its bash_end carries what it printed before.
 #
 # Stopping the session kills its running command (`stop-session`), and its
 # row is not saved. A command that fails to run (not an abort) ends with
@@ -25,6 +27,10 @@
 (import ./lanes :as lanes)
 
 (def max-output "Bytes of a command's output kept in its row." (* 64 1024))
+(def max-streamed
+  ```Bytes of a running command's output streamed as `bash_output`; past
+  them the card waits for `bash_end`, which carries the output's tail.```
+  (* 1024 1024))
 
 (defn- entry-of [rt p]
   (def id (or (p :id) (error "missing parameter id")))
@@ -43,6 +49,8 @@
       (def id (entry :id))
       (def publish |(runtime/publish-stream rt id $))
       (def run @{:command command})
+      (var streamed 0)
+      (def live @"")
       (put entry :user-bash run)
       (publish {:type "bash_start" :command command :excluded excluded})
       # A fiber not yet started is never cancelled (the error would end it
@@ -56,7 +64,15 @@
                     (def [ok r] (if (run :aborted)
                                   [false "aborted"]
                                   (protect (shell/run ((entry :session) :scope) command
-                                                      :journal (orphans/journal-path (rt :dir) id)))))
+                                                      :journal (orphans/journal-path (rt :dir) id)
+                                                      :on-output (fn [chunk]
+                                                                   # A cancelled command keeps what it printed.
+                                                                   (buffer/push live chunk)
+                                                                   (when (> (length live) max-output)
+                                                                     (buffer/blit live live 0 (- (length live) max-output))
+                                                                     (buffer/popn live (- (length live) max-output)))
+                                                                   (when (<= (+= streamed (length chunk)) max-streamed)
+                                                                     (publish {:type "bash_output" :chunk chunk})))))))
                     (put entry :user-bash nil)
                     # Only an abort cancels a command; any other failure is the
                     # command's error, logged and shown as its output.
@@ -65,7 +81,7 @@
                     (when failed
                       (types/scope-log ((entry :session) :scope) :error "user bash command failed"
                                        {:command command :error (string r)}))
-                    (def full (cond ok (string (r :stdout) (r :stderr)) failed (string "error: " r) ""))
+                    (def full (cond ok (string (r :stdout) (r :stderr)) failed (string "error: " r) (string live)))
                     (def truncated (or (> (length full) max-output) (and ok (pos? (r :truncated)))))
                     (def output (if (> (length full) max-output) (string/slice full (- (length full) max-output)) full))
                     (def exit-code (if ok (r :exit) nil))

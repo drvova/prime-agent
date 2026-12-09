@@ -52,6 +52,18 @@
   (is= {:aborted false} (call rt "session.abort_bash" {:id "s1"}))
   (runtime/shutdown rt))
 
+(deftest a-running-bang-commands-output-streams-before-it-ends
+  (def rt (runtime/make-runtime (string tmp "/g")))
+  (runtime/open-session rt "s1" {:create true :cwd tmp :model "faux" :script @[{:text "ok"}]})
+  (def sub (bus/subscribe (rt :bus) "agent/s1/stream"))
+  (call rt "session.bash" {:id "s1" :command "echo first; sleep 30"})
+  # The command is still running when its first line arrives.
+  (is= "first\n" ((next-of sub "bash_output") :chunk))
+  (is (get-in rt [:sessions "s1" :user-bash]))
+  (call rt "session.abort_bash" {:id "s1"})
+  (is= "first\n" ((next-of sub "bash_end") :output))
+  (runtime/shutdown rt))
+
 (deftest stopping-a-session-kills-its-bang-command-and-writes-nothing-after
   # The stopped session's lifetime has ended: the killed command's row is
   # not appended to its transcript.

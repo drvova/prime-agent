@@ -9,6 +9,7 @@
 (import ../src/tui/editor :as editor)
 (import ../src/tui/queue_strip :as queue-strip)
 (import ../src/tui/history_search :as history-search)
+(import ../src/tui/bash_card :as bash-card)
 
 (def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-tui-rest-" (os/time) (math/floor (* 1e6 (os/clock)))))
 (os/mkdir tmp)
@@ -155,6 +156,21 @@
   (is (string/find "› fix the tests" (frame-text a 80 24)))
   (press a "enter")
   (is= ["fix the tests" nil] [(editor/text (a :editor)) (screens/top a)]))
+
+# ------------------------------------------------------------------
+# A running `!` command's output
+
+(deftest a-running-cards-output-grows-with-bash-output-and-keeps-its-tail
+  (def c (chat/make))
+  (chat/apply-event c {:type "bash_start" :command "make" :excluded false})
+  (chat/apply-event c {:type "bash_output" :chunk "one\n"})
+  (chat/apply-event c {:type "bash_output" :chunk "two\n"})
+  (def card (last (c :entries)))
+  (is= ["one\ntwo\n" true] [(card :output) (card :running)])
+  (chat/apply-event c {:type "bash_output" :chunk (string/repeat "x" bash-card/live-tail)})
+  (is= bash-card/live-tail (length (card :output)))
+  (chat/apply-event c {:type "bash_end" :command "make" :exitCode 0 :output "done\n"})
+  (is= ["done\n" false] [(card :output) (card :running)]))
 
 # ------------------------------------------------------------------
 # The question panel

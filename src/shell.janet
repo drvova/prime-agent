@@ -23,10 +23,11 @@
   [s]
   (string "'" (string/replace-all "'" `'\''` s) "'"))
 
-(defn- read-all-stream [stream limit]
+(defn- read-all-stream [stream limit on-output]
   (def buf @"")
   (var dropped 0)
   (while (def chunk (ev/read stream 65536))
+    (when on-output (on-output (string chunk)))
     (def room (- limit (length buf)))
     (if (>= room (length chunk))
       (buffer/push buf chunk)
@@ -44,9 +45,10 @@
   ```Run `command` (a shell string) for `scope`. Options: :timeout (seconds),
   :stdin (string), :env (extra variables), :journal (the session's orphan
   journal, where the program is recorded while it runs), :program (the
-  shell program, /bin/sh by default). Returns
+  shell program, /bin/sh by default), :on-output (called with each chunk of
+  output as it is read, stdout and stderr alike). Returns
   {:exit code :stdout s :stderr s :timed-out bool :truncated bytes}.```
-  [scope command &named timeout stdin env journal program]
+  [scope command &named timeout stdin env journal program on-output]
   (def timeout (or timeout default-timeout))
   (def script (string "cd -- " (sh-quote (scope :cwd)) " && exec " (sh-quote (or program "/bin/sh")) " -c " (sh-quote command)))
   (def full-env (merge (scope :env) (or env {})
@@ -59,8 +61,8 @@
   (when stdin
     (ev/go (fn [] (try (do (ev/write (proc :in) stdin) (ev/close (proc :in))) ([_] nil)))))
   (def out-ch (ev/chan 2))
-  (ev/go (fn [] (ev/give out-ch [:out (read-all-stream (proc :out) max-output)])))
-  (ev/go (fn [] (ev/give out-ch [:err (read-all-stream (proc :err) max-output)])))
+  (ev/go (fn [] (ev/give out-ch [:out (read-all-stream (proc :out) max-output on-output)])))
+  (ev/go (fn [] (ev/give out-ch [:err (read-all-stream (proc :err) max-output on-output)])))
   (var timed-out false)
   (def results @{})
   (def done
