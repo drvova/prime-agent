@@ -105,7 +105,7 @@
   (is= "see /tmp/x!" (editor/text ed)))
 
 (deftest autocomplete-lists-commands-and-paths
-  (is= @["/clone" "/compact" "/checkpoints"] (map |($ :label) (autocomplete/slash "/c")))
+  (is= ["/clone" "/compact" "/checkpoints"] (take 3 (map |($ :label) (autocomplete/slash "/c"))))
   (is= nil (autocomplete/slash "c"))
   (os/mkdir (string tmp "/proj"))
   (os/mkdir (string tmp "/proj/src"))
@@ -143,7 +143,13 @@
   (press a "h" "i" "enter")
   (is= @[] (app/take-effects a))
   (app/attach a "s1" {:model "faux" :thinkingLevel "off"})
-  (is= @[[:call "session.usage" {} :usage] [:prompt "hi"]] (app/take-effects a))
+  (is= @[[:call "session.usage" {} :usage]
+         [:call "subscribe" {:topic "agent/s1/side_question"} :silent]
+         [:call "subscribe" {:topic "runtime/roster"} :silent]
+         [:call "subscribe" {:topic "runtime/traffic"} :silent]
+         [:call "session.attach" {:userQuestions true} :silent]
+         [:prompt "hi"]]
+       (app/take-effects a))
   (is (a :running))
   # Enter on a partly typed command takes the suggestion; on a whole one it runs.
   (press a "/" "u" "s" "enter")
@@ -157,8 +163,10 @@
   # the old session's are dropped.
   (app/stream-event a {:event "agent/s1/stream" :data {:type "turn_end" :stop "answered" :sequence 40}})
   (app/take-effects a)
+  (app/event a {:type "question_open" :questionId "q1" :question "Old?" :choices ["y" "n"]})
   (app/reply a {:command "clone"} true {:id "s2"})
-  (is= @[[:switch "s2"]] (app/take-effects a))
+  (is= @[[:call "session.detach" {} :silent] [:switch "s2"]] (app/take-effects a))
+  (is= nil (screens/top a))
   (app/stream-event a {:event "agent/s2/stream" :data {:type "text" :delta "held " :sequence 1}})
   (app/stream-event a {:event "agent/s2/stream" :data {:type "text" :delta "after" :sequence 2}})
   (app/attach a "s2" {:model "faux" :lastEventSequence 1 :messages [{:message {:role "user" :content "copied"}}]})

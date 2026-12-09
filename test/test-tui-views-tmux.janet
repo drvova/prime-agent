@@ -1,0 +1,134 @@
+# The TUI's views in a real terminal: tmux runs `prime-agent`, the test
+# types into it and reads the screen, waiting for what it expects to appear.
+# Each test runs its own tmux server (its own -S socket) on a fresh agent
+# dir: the todo tray, the question panel, `/btw`, `!` commands, the bash
+# view, the context window and the agents view.
+(use ./harness)
+(import ../src/std/json :as json)
+
+(def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-tmux-views-" (os/time) (math/floor (* 1e6 (os/clock)))))
+(os/mkdir tmp)
+(def null (file/open "/dev/null" :w))
+(def janet-bin (or (dyn *executable*) "janet"))
+
+(defn launch
+  ```Start the TUI under a tmux server of its own, in a fresh agent dir
+  `<tmp>/<name>`, on the faux model with `script` (its turns) and extra
+  environment `env` ("K=V" shell words). Returns {:dir :tmux :screen
+  :wait-for :stop}.```
+  [name script &named env]
+  (def base (string tmp "/" name))
+  (os/mkdir base)
+  (def dir (string base "/agent"))
+  (def socket (string base "/tmux.sock"))
+  (def script-path (string base "/script.json"))
+  (spit script-path (json/encode script))
+  (defn tmux [& args]
+    (def p (os/spawn ["tmux" "-S" socket ;args] :p {:out :pipe :err :pipe}))
+    (def out (ev/read (p :out) :all))
+    (os/proc-wait p)
+    (string (or out "")))
+  (defn screen [] (tmux "capture-pane" "-p" "-t" "pa"))
+  (defn wait-for [& texts]
+    (var s (screen))
+    (def deadline (+ (os/clock :monotonic) 20))
+    (while (and (not (all |(string/find $ s) texts)) (< (os/clock :monotonic) deadline))
+      (ev/sleep 0.05)
+      (set s (screen)))
+    s)
+  (tmux "new-session" "-d" "-s" "pa" "-x" "120" "-y" "40"
+        (string "env PRIME_AGENT_DIR=" dir " PRIME_AGENT_TELEMETRY=1 " (string/join (or env []) " ") " "
+                janet-bin " " (os/cwd) "/bin/prime-agent --model faux --script " script-path))
+  {:dir dir :tmux tmux :screen screen :wait-for wait-for
+   :stop (fn []
+           (when (= 0 (os/execute ["tmux" "-S" socket "has-session" "-t" "pa"] :p {:out null :err null}))
+             (tmux "kill-server"))
+           (os/execute [janet-bin "bin/prime-agent" "shutdown" "--force"] :pe
+                       (merge (os/environ) {"PRIME_AGENT_DIR" dir :out null :err null})))})
+
+(defn type-in "Type into the TUI: tmux send-keys arguments." [t & ks] ((t :tmux) "send-keys" "-t" "pa" ;ks))
+
+(defmacro has "Assert that screen `s` shows `text`." [s text] ~(is (string/find ,text ,s) ,s))
+
+(if (not= 0 (os/execute ["sh" "-c" "command -v tmux"] :p {:out null}))
+  # Skipped, not failed: tmux is what these tests drive.
+  (print "  skip tui-views-in-tmux: tmux is not installed")
+  (do
+    (deftest the-todo-tray-docks-and-folds-and-a-question-is-answered
+      (def t (launch "todo-question"
+                     [{:code `(todo :set [{:text "Read the parser" :status "done"} {:text "Fix the lexer" :status "in_progress"}
+                                          "Run the suite" "Write the notes" "Review" "Ship it"])`}
+                      {:code `(ask "Which colour?" ["red" "blue"])`}
+                      {:text "noted"}]))
+      (defer ((t :stop))
+        ((t :wait-for) "> ")
+        (type-in t "go" "Enter")
+        # The question waits for this client: the panel takes the keys.
+        (def s1 ((t :wait-for) "Which colour?" "Other…"))
+        (has s1 "Todos 1/6 · Alt+T expand")
+        (has s1 "▸ Fix the lexer")
+        (has s1 "+1 more")
+        (type-in t "Down" "Enter")
+        (def s2 ((t :wait-for) "— answered"))
+        (has s2 `:answer "blue"`)
+        (type-in t "M-t")
+        (has ((t :wait-for) "Alt+T collapse") "○ Ship it")))
+
+    (deftest btw-and-bang-commands-stay-beside-the-conversation
+      (def t (launch "btw-bang" [{:text "it is blue because of scattering"} {:text "main answer"}]))
+      (defer ((t :stop))
+        ((t :wait-for) "> ")
+        (type-in t "/btw why is the sky blue?" "Enter")
+        (def s1 ((t :wait-for) "it is blue because of scattering" "Esc close"))
+        (has s1 "/btw why is the sky blue?")
+        (type-in t "Escape")
+        (type-in t "!echo bang-$((6*7))" "Enter")
+        (def s2 ((t :wait-for) "✓ exit 0"))
+        (has s2 "$ echo bang-$((6*7))")
+        (has s2 "│ bang-42")
+        (type-in t "!!exit 3" "Enter")
+        (has ((t :wait-for) "✖ exit 3") "not in the context")
+        # The next turn is the model's: the side question took nothing from it.
+        (type-in t "go" "Enter")
+        (has ((t :wait-for) "— answered") "main answer")))
+
+    (deftest the-bash-and-context-views-read-the-session
+      (def t (launch "bash-context" [{:code `(+ 40 2)`} {:text "forty-two"}]))
+      (defer ((t :stop))
+        ((t :wait-for) "> ")
+        (type-in t "go" "Enter")
+        ((t :wait-for) "— answered")
+        (type-in t "/bash" "Enter")
+        (def s1 ((t :wait-for) "Bash " "Enter output"))
+        (has s1 "(+ 40 2)")
+        (type-in t "Enter")
+        # The detail of the first row (the kernel's own boot cells come first).
+        (has ((t :wait-for) "Esc back") "$ (")
+        (type-in t "Escape" "Escape")
+        (type-in t "M-x")
+        (def s2 ((t :wait-for) "Cell results" "Auto-compaction"))
+        (has s2 "System prompt")
+        (has s2 "on at 80%")
+        (type-in t "Escape")))
+
+    (deftest the-agents-view-follows-a-child-and-cancels-it
+      # The child waits on its parent (a busy loop would run into the step budget).
+      (def child (json/encode [{:code `(agent-receive :timeout 600)`}]))
+      (def t (launch "agents" [{:code `(rlm-spawn "spin forever" :background true :name "spinner")`} {:text "spawned"}]
+                     :env [(string "PRIME_AGENT_FAUX_CHILD_SCRIPT='" child "'")]))
+      (defer ((t :stop))
+        ((t :wait-for) "> ")
+        (type-in t "go" "Enter")
+        ((t :wait-for) "— answered")
+        (type-in t "/agents" "Enter")
+        (def s1 ((t :wait-for) "spinner  running"))
+        (has s1 "1 running")
+        (type-in t "Down")
+        (has ((t :wait-for) "›     ● spinner") "spinner  running")
+        (type-in t "c")
+        (has ((t :wait-for) "spinner  cancelled") "0 running")
+        (type-in t "p")
+        ((t :wait-for) "messages paused")))))
+
+(os/execute ["rm" "-rf" tmp] :p)
+(report)

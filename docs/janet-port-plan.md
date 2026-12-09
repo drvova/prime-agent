@@ -708,6 +708,63 @@ recent models recorded only by a cycle or a default; delete moves nothing
 to a trash; `tui rewinds used` and `tui toolbar pickers used`; settings rows
 beyond those the daemon reads; the agents view, bash view, context view, todo and question
 panels, the queue strip, crash and incident notices beyond the chat rows,
+Done, the views (branch `port/w10-views`), each a module of `src/tui/` that
+registers its screen, command and keys as it loads (the app imports them):
+- `todo_panel` (the todo tray docked above the editor: glyphs, phases,
+  struck-through closed items, the fold around the current item with
+  `app.todos.toggle` Alt+T, pa-tui's shrink order; a finished list leaves
+  as the next prompt starts), `question` (the `ask` panel: numbered
+  choices, several with Space, `Other…` to a text field, digits, Esc
+  declines; the TUI attaches with `userQuestions`, so an `ask` waits for
+  it), `side_question` (`/btw`, following `agent/<id>/side_question`, Esc
+  stops and closes), `bash_card` (`!cmd` and `!!cmd` as cards, live and
+  replayed from `bashExecution` rows), `bash_view` (`/bash`: the kernel's
+  jobs and the persistent shells, their output tails, `k` stops one),
+  `context_view` (`/context`, Alt+X: the tray's reading at once, then the
+  breakdown by category, auto-compaction, context edits; `c` compacts),
+  `agents_view` (`/agents`, Alt+A: the family tree from `runtime/roster`,
+  the selected agent's `runtime/traffic`, `c` cancels a child, `p` pauses
+  or resumes agent messages).
+- Shared extension points they use: `screens/call` (a screen's daemon call;
+  a tag `{:screen name}` answers that screen's `:reply`), `screens/named`
+  and `screens/close-named`; the app follows the views' topics once
+  attached (subscribes, `session.attach {userQuestions: true}`).
+- Daemon methods the views needed: `session.bash`/`session.abort_bash`
+  (`src/runtime/user_bash.janet`: one command per session on a shell
+  process, `bash_start`/`bash_end` on the stream, its `bashExecution` row
+  saved and in the context unless `excludeFromContext`, steered into a
+  running turn; a stopped session kills it), `agent_messages`,
+  `agent_messages.pause`/`.resume` (`session.send` refused with "Agent
+  messaging is paused") and `session.cancel_child`
+  (`src/runtime/agent_controls.janet`), `session.context_breakdown`
+  (`src/runtime/context_breakdown.janet`).
+- Fix: a session scope's environment names are strings even when it came
+  over the wire (JSON decodes keyword keys), so a TUI launch's
+  `PRIME_AGENT_FAUX_CHILD_SCRIPT` (and every `scope-getenv`) reads it.
+- Tests: `test/test-tui-views.janet` (pure), `test/test-view-methods.janet`
+  (the daemon methods), `test/test-tui-views-tmux.janet` (a tmux server per
+  test: todo tray and question, `/btw` and `!`, bash and context views,
+  agents view with a cancelled child).
+- Review (`port/w10-views-review`): a session stopped while its `!`
+  command runs no longer appends the killed command's row (its lifetime
+  has ended); a command that fails to run (not an abort) is no longer
+  reported as cancelled: it ends with exitCode null, the error as its
+  output, and a log line, and its card says "failed to run"; Ctrl+C
+  (`app.clear`) stops a running `!` command (`session.abort_bash`, which
+  nothing in the TUI called); a free-text question's hint says Esc
+  declines; a fork detaches the session left behind (its questions no
+  longer wait on this client) and closes its question panel. Tested: a `!`
+  command during a turn is steered into it.
+
+Remains (W10): a forked session of a faux launch has no script (the
+daemon's `session.fork` passes none); the pickers (model, effort, sessions, heartbeats, config,
+settings); of the views: the agents view's saved-session catalog (open,
+resume, rename, delete, reply, search, scopes), `bash_output` streaming of
+a running `!` command (the card shows the output at its end), a `!` pane
+inside `/btw` and `/btw` follow-ups, the question panel's forms, decks,
+notes and timeout countdown, an open question re-shown after a reattach
+(the snapshot names only its id), the context view's cache and compaction
+history and subagent rows, and the bash view's lazy tail paging; the queue strip, crash and incident notices beyond the chat rows,
 reconnecting after the daemon's death, suspend (Ctrl+Z), clipboard and
 images, mouse selection and clicks, `@` fuzzy file search, selection in the
 editor, the follow-up key, prompt stash and history search, themes beyond

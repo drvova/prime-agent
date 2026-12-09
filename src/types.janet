@@ -51,7 +51,9 @@
     (errorf "scope: cwd must be an absolute path, got %v" cwd))
   (scope-spec!
     {:cwd (normalize cwd)
-     :env (struct ;(kvs (or env {})))
+     # Names are strings: an environment that came over the wire (JSON
+     # objects decode with keyword keys) reads the same as the process's.
+     :env (struct ;(mapcat (fn [[k v]] [(string k) v]) (pairs (or env {}))))
      :profile profile
      :priority (or priority :normal)
      :log (or log discard-log)

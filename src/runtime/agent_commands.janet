@@ -13,6 +13,7 @@
 (import ../cron/store :as cron-store)
 (import ../cron/jobs :as cron-jobs)
 (import ./runtime :as runtime)
+(import ./agent_controls :as agent-controls)
 
 (defn- need [p k] (or (get p k) (errorf "missing parameter %s" k)))
 
@@ -84,6 +85,7 @@
       (when-let [from (p :from)]
         (unless (get-in rt [:sessions from]) (errorf "Unknown active session: %s" from)))
       (unless (session/record (rt :store) id) (errorf "Unknown active session: %s" id))
+      (when (agent-controls/paused? rt id) (error agent-controls/paused-refusal))
       (def woken (nil? (get-in rt [:sessions id])))
       (def lane ((runtime/open-session rt id {:env (get p :env {})}) :lane))
       (def busy (or (lane :running) (not (empty? (lane :queue)))))

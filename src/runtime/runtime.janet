@@ -60,7 +60,7 @@
   [source text]
   (string "<untrusted-event source=\"" (or source "unknown") "\">" text "</untrusted-event>"))
 
-(defn- publish-stream
+(defn publish-stream
   ```Publish `data` on a session's live stream, numbered by the session's own
   event sequence (an attach drops what its snapshot already holds).```
   [rt counter id data]
@@ -249,6 +249,8 @@
   [rt id]
   (when-let [e (get-in rt [:sessions id])]
     (put e :stopping true)
+    # The user's running `!` command is killed first (runtime/user_bash).
+    (when-let [b (e :user-bash)] ((b :abort)))
     (side-runs/stop-session rt id)
     (interaction/cancel rt id)
     (lanes/stop (e :lane))

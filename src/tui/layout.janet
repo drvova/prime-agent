@@ -3,6 +3,7 @@
 #
 #   the top bar                       one row
 #   the chat window                   every row the rest leave
+#   the todo tray                     while the session has a todo list
 #   an open screen, or the
 #   suggestions list                  above the editor
 #   the editor's rule                 one row (it says when a turn runs)
@@ -19,6 +20,7 @@
 (import ./status :as status)
 (import ./screens :as screens)
 (import ./keybindings :as kb)
+(import ./todo_panel :as todo-panel)
 
 (def editor-rows "The most rows the editor takes before it scrolls." 8)
 (def suggestion-rows "The most suggestions shown at once." 8)
@@ -56,13 +58,18 @@
               []))
   (def over-lines (if (> (length over) room) (array/slice over 0 room) over))
   (def over-top (- rule-row (length over-lines)))
+  # The todo tray docks above what sits over the editor, within what is left.
+  (def todo (todo-panel/render (app :todos) (app :todos-expanded) (kb/hint (app :keymap) "app.todos.toggle") cols rows))
+  (def todo-lines (array/slice todo 0 (min (length todo) (max 0 (- over-top 2)))))
+  (def dock-top (- over-top (length todo-lines)))
   # The top bar, the chat window, the overlay.
   (screen/put-line scr 0 (status/top-bar (merge (app :status) {:name (or (get-in app [:status :name])
                                                                          (status/display-name (get-in app [:info :cwd])))})
                                          cols))
-  (def chat-h (max 0 (- over-top 1)))
+  (def chat-h (max 0 (- dock-top 1)))
   (put app :rows rows)
   (eachp [i l] ((chat/view (app :chat) cols chat-h) :lines) (screen/put-line scr (+ 1 i) l))
+  (eachp [i l] todo-lines (screen/put-line scr (+ dock-top i) l))
   (eachp [i l] over-lines (screen/fill-row scr (+ over-top i) 0 nil) (screen/put-line scr (+ over-top i) l))
   # The editor's rule, the editor, the tray.
   (screen/put-line scr rule-row [[(string/repeat "─" cols) :border]])
