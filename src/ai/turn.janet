@@ -122,12 +122,31 @@
 (def- user-image-placeholder "(image omitted: model does not support images)")
 (def- tool-image-placeholder "(tool image omitted: model does not support images)")
 
+(def no-result-text "The synthetic result of a call the conversation never answered." "No result provided")
+
 (defn transform-messages
   ```The conversation as `model` may read it: images go to a placeholder text
   for a model without image input, and another model's thinking becomes
-  text (its signature means nothing here; redacted thinking is dropped).```
+  text (its signature means nothing here; redacted thinking is dropped). A
+  call no result answers before the next user or model message (or the
+  end) gets a failed `no-result-text` result there, as every API requires
+  (pa-ai transform_messages): a copy of a conversation taken while a cell
+  runs, `better`'s and a side question's, ends with such a call.```
   [messages model]
   (def vision (vision? model))
+  (def answered @[])
+  # The calls of the last model message no result has answered yet.
+  (var pending [])
+  (defn settle []
+    (each c pending (array/push answered {:role :tool :id (c :id) :text no-result-text :error true}))
+    (set pending []))
+  (each m messages
+    (if (= (m :role) :tool)
+      (set pending (filter |(not= ($ :id) (m :id)) pending))
+      (do (settle)
+        (when (= (m :role) :assistant) (set pending (get m :calls [])))))
+    (array/push answered m))
+  (settle)
   (map (fn [m]
          (case (m :role)
            :assistant
@@ -142,7 +161,7 @@
                        :text (string (get m :text "") (if (empty? (get m :text "")) "" "\n")
                                      (if (= (m :role) :tool) tool-image-placeholder user-image-placeholder))})
              m)))
-       messages))
+       answered))
 
 (defn cost
   ```Dollar cost of a usage record on a model: prices are dollars per million
