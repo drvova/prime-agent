@@ -26,6 +26,7 @@
 (import ./user_bash :as user-bash)
 (import ./context_breakdown :as context-breakdown)
 (import ./mcp_commands :as mcp-commands)
+(import ./session_commands :as session-commands)
 (import ../usage_report :as usage-report)
 (import ../transcript :as transcript)
 (import ../types :as types)
@@ -108,7 +109,7 @@
             interaction/methods side-runs/methods subagents/methods)
 (merge-into methods agent-commands/methods events/methods)
 (merge-into methods tree-commands/methods agent-controls/methods user-bash/methods context-breakdown/methods)
-(merge-into methods mcp-commands/methods)
+(merge-into methods mcp-commands/methods session-commands/methods)
 
 (defn dispatch
   "Answer one request on a connection; returns the response."

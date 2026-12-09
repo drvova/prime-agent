@@ -92,10 +92,13 @@
                 (skills/load-skills :cwd cwd :agent-dir agent-dir :include-defaults false :home home
                                     :paths [;(or skill-paths []) ;(if no-skills [] (resolved :skills))])))
   (def scope-of (resolved :scope-of))
+  (def shipped (tabseq [r :in (get-in resolved [:all :skills]) :when (= :builtin (get-in r [:meta :source]))]
+                 (r :path) true))
   (def loaded-skills
     (map (fn [s]
            (def scope (or (scope-of (s :file)) (scope-of (s :base-dir))))
            (merge s (if scope {:scope scope} {})
+                  (if (shipped (s :file)) {:source "builtin"} {})
                   (if (= scope :project) {:kind :markdown} {})))
          (loaded :skills)))
   (def templates (skills/load-prompt-templates :cwd cwd :agent-dir agent-dir :include-defaults false :home home

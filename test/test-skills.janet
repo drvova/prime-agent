@@ -5,6 +5,7 @@
 (import ../src/session :as session)
 (import ../src/kernel/worker :as worker)
 (import ../src/log :as log)
+(import ../src/reuse :as reuse)
 
 (def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-skills-" (os/time) (math/floor (* 1e6 (os/clock)))))
 (os/mkdir tmp)
@@ -133,6 +134,14 @@
   (is (not (string/find "hidden" text)))
   (is= "" (skills/format-for-prompt [])))
 
+(deftest the-inventory-marks-each-skills-known-reuse
+  (def skill |{:name $ :description (string "Does " $) :file (string "/s/" $ "/SKILL.md") :kind :markdown})
+  (def text (skills/format-for-prompt (map skill ["stale" "fresh" "handy"])
+                                      {"stale" "unused" "fresh" "new" "handy" "reused"}))
+  (is= @["<name>stale</name>" "<reuse>unused</reuse>" "<name>fresh</name>" "<name>handy</name>" "<reuse>reused</reuse>"]
+       (filter |(or (string/has-prefix? "<name>" $) (string/has-prefix? "<reuse>" $))
+               (map string/trim (string/split "\n" text)))))
+
 (deftest skill-commands-expand
   (def root (fresh))
   (write-skill root "deploy" "Deploys")
@@ -181,6 +190,24 @@
     (is= `"hello you"` ((worker/kernel-eval (s :kernel) `(greet "you")`) :value))
     (is (string/find "<name>greet</name>\n    <type>janet</type>" (s :system)))
     (is (string/find "Project rules here" (s :system)))))
+
+(deftest a-prompt-naming-a-skill-or-template-reaches-the-model-expanded
+  (def dir (fresh))
+  (write-skill (mkdirs (string dir "/skills")) "deploy" "Deploys")
+  (mkdirs (string dir "/prompts"))
+  (spit (string dir "/prompts/fix.md") "Fix $1 now")
+  (def st (log/open (string dir "/agent.wal")))
+  (def s (session/open st "g3" {:dir dir :create true :cwd (fresh) :model "faux"
+                                :script @[{:text "ok"} {:text "ok"}]}))
+  (defer (session/close s)
+    (session/turn st s "/skill:deploy to prod")
+    (session/turn st s "/fix lint")
+    (is= @[(string "<skill name=\"deploy\" location=\"" dir "/skills/deploy/SKILL.md\">\nReferences are relative to "
+                   dir "/skills/deploy.\n\nUse deploy.\n</skill>\n\nto prod")
+           "Fix lint now"]
+         (map |($ :text) (filter |(= :user ($ :role)) (s :messages))))
+    # The skill's use is the reuse ledger's.
+    (is= 1 ((reuse/record-of st "skill/deploy") :uses))))
 
 (deftest a-session-reports-a-broken-rule-map-and-sends-its-cached-prefix
   (def dir (fresh))

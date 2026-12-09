@@ -78,7 +78,7 @@
   [app]
   (def ed (app :editor))
   (def [word start] (editor/token-at-cursor ed))
-  (def items (when (and (= 1 (length (ed :lines))) (zero? start)) (autocomplete/slash word)))
+  (def items (when (and (= 1 (length (ed :lines))) (zero? start)) (autocomplete/slash word (app :session-commands))))
   (cond
     items (put app :complete {:kind :slash :start 0 :items items
                               :selected (min (get-in app [:complete :selected] 0) (dec (length items)))})
@@ -99,7 +99,13 @@
 (defn- run-text
   "Run a submitted line: a slash command, else a prompt to the session."
   [app text]
-  (def c (commands/parse (string/trim text)))
+  # A session's own command (a template or `/skill:name`) is a prompt: the
+  # session expands it.
+  (def line (string/trim text))
+  (def own (when (string/has-prefix? "/" line)
+             (def name (first (string/split " " (string/slice line 1))))
+             (find |(= ($ :name) name) (or (app :session-commands) []))))
+  (def c (unless own (commands/parse (string/trim text))))
   (def bang (bash-card/parse-bang text))
   (when (and c (not (c :error))) (effect app :track "agent command used" {:command_name (c :name)}))
   (cond
@@ -208,6 +214,7 @@
     (each d (app :held) (stream-event app {:event (stream-of sid) :data d}))
     (array/clear (app :held)))
   (effect app :call "session.usage" {} :usage)
+  (effect app :call "session.commands" {} :commands)
   # The views' feeds, and the kernel's questions: this client answers them.
   (each topic [(string "agent/" sid "/side_question") "runtime/roster" "runtime/traffic"]
     (effect app :call "subscribe" {:topic topic} :silent))
@@ -230,6 +237,7 @@
     (when-let [s (screens/named app (tag :screen))] ((s :reply) s app tag ok r))
     (not ok) (chat/notice c (string "error: " r) :error)
     (= tag :usage) (put st :cost (get r :cost))
+    (= tag :commands) (put app :session-commands (r :commands))
     (= tag :effort) (when r (put st :effort (r :level)))
     (= tag :silent) nil
     (dictionary? tag)

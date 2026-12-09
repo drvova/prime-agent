@@ -299,6 +299,15 @@
       (reuse/record store event keys id (rec :cwd))))
   (reuse/import-file store (string (opts :dir) "/reuse/ledger.json"))
   (note-reuse :offered (log/keys-with-prefix store "harness/"))
+  # The disk skills the prompt lists are offered too, and marked with what
+  # the ledger knows of them; a shipped skill is not tracked.
+  (def tracked-skills (filter |(and (not ($ :disable-model-invocation)) (not= "builtin" ($ :source))) (res :skills)))
+  (def skill-standings
+    (tabseq [skill :in tracked-skills
+             :let [record (reuse/record-of store (string "skill/" (skill :name)))]
+             :when record]
+      (skill :name) (reuse/standing record)))
+  (note-reuse :offered (map |(string "skill/" ($ :name)) tracked-skills))
   (def s (agent/open-session
            (merge {:auto-compact (conf :autoCompaction) :compact-threshold (conf :compactionThreshold)
                    :compact-keep-tokens (conf :compactionKeepTokens) :cell-timeout (conf :cellTimeout)
@@ -342,7 +351,8 @@
                         :host (prompt/current-host)
                         :skills (map |($ :name) (continual/entries store "skill"))
                         :notes (map |($ :text) (continual/entries store "prompt"))
-                        :disk-skills (res :skills) :context-files (res :context-files)
+                        :disk-skills (res :skills) :skill-standings skill-standings
+                        :context-files (res :context-files)
                         :custom-prompt (res :system-prompt) :append-prompt (res :append-prompt)
                         :model-extras (extras :extras)
                         :harness-state |(mapcat |(continual/entries store $) continual/kinds)})))
@@ -386,6 +396,8 @@
                                       {:name (skill :name) :status (r :status) :error (r :error)})))
   (put s :resource-diagnostics (res :diagnostics))
   (put s :prompt-templates (res :prompts))
+  (put s :disk-skills (res :skills))
+  (put s :note-reuse note-reuse)
   (unless (empty? (extras :errors))
     (put s :model-prompt-errors (extras :errors))
     ((s :on-event) {:type :notify :text (model-prompts/error-text (extras :errors))}))
@@ -423,7 +435,14 @@
   ```Run a user turn and save the transcript (also when the turn fails).
   With :trust :untrusted the turn's calls pass the trust gate's untrusted
   set (src/kernel/policy.janet); the session's own policy returns after it.```
-  [store s text &named trust]
+  [store s given &named trust]
+  # A `/skill:name` input becomes the skill's block (a use of it), then a
+  # `/template` input its template's text; an untrusted event's text is
+  # wrapped already, so it never expands.
+  (def [skill-text used] (skills/expand-skill-command given (get s :disk-skills [])))
+  (when (and used (not= "builtin" (used :source)))
+    ((s :note-reuse) :used [(string "skill/" (used :name))]))
+  (def text (skills/expand-prompt-template skill-text (get s :prompt-templates [])))
   (when-let [dir (s :checkpoints)]
     # A workspace that cannot be recorded still runs its turn.
     (try (checkpoints/record dir (s :scope) (string "before: " (string/slice text 0 (min 60 (length text)))))

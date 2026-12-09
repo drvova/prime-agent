@@ -76,7 +76,8 @@
 (defn build
   ```Assemble the prompt. `info`: {:api-help text :cwd dir :session-id id
   :role :root|:child :depth n :skills [stored skill names] :notes [texts]
-  :disk-skills [skills/load-skills skills] :context-files [[path text]]
+  :disk-skills [skills/load-skills skills] :skill-standings {name standing}
+  :context-files [[path text]]
   :custom-prompt text :model-extras text :messages-path path
   :append-prompt text :mcp text (the MCP servers' lines) :project-card text
   :host (current-host's) :todo-eager "default"|"preferred"|"always"}. Returns {:text :segments :layers
@@ -97,7 +98,7 @@
   (add :dynamic "project-context" "AGENTS.md discovery" (context-section (get info :context-files [])))
   (add :dynamic "project-card" "repository manifests and learned commands" (info :project-card))
   (add :dynamic "skills-inventory" "skill discovery"
-       (string/trim (skills/format-for-prompt (get info :disk-skills []))))
+       (string/trim (skills/format-for-prompt (get info :disk-skills []) (info :skill-standings))))
   (add :dynamic "mcp-servers" "MCP settings" (info :mcp))
   (add :dynamic "kernel-reference" "api-help" (string "Kernel reference:\n" (info :api-help)))
   (add :dynamic "harness" "continual harness" (harness-section info))

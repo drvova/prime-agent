@@ -108,6 +108,9 @@
 (deftest autocomplete-lists-commands-and-paths
   (is= ["/clone" "/compact" "/checkpoints" "/context"] (take 4 (map |($ :label) (autocomplete/slash "/c"))))
   (is= nil (autocomplete/slash "c"))
+  # A session's own commands follow the TUI's, with their descriptions.
+  (is= @[{:label "/skill:deploy" :value "/skill:deploy " :detail "Deploys"}]
+       (autocomplete/slash "/skill" [{:name "skill:deploy" :description "Deploys"}]))
   (os/mkdir (string tmp "/proj"))
   (os/mkdir (string tmp "/proj/src"))
   (spit (string tmp "/proj/setup.txt") "")
@@ -145,6 +148,7 @@
   (is= @[] (app/take-effects a))
   (app/attach a "s1" {:model "faux" :thinkingLevel "off"})
   (is= @[[:call "session.usage" {} :usage]
+         [:call "session.commands" {} :commands]
          [:call "subscribe" {:topic "agent/s1/side_question"} :silent]
          [:call "subscribe" {:topic "runtime/roster"} :silent]
          [:call "subscribe" {:topic "runtime/traffic"} :silent]
@@ -159,6 +163,11 @@
   (is= @[[:track "agent command used" {:command_name "usage"}] [:call "session.usage" {} {:command "usage"}]]
        (app/take-effects a))
   (is= 1 (get-in a [:counters :tui_slash_accept_count]))
+  # A session's own command is a prompt: the session expands it.
+  (app/reply a :commands true {:commands [{:name "skill:go" :source "skill"}]})
+  (put a :running false)
+  (press a "/" "s" "k" "i" "l" "l" ":" "g" "o" " " "x" "enter")
+  (is= [:prompt "/skill:go x"] (last (app/take-effects a)))
   # A fork follows the new session: its stream's events, numbered from its
   # own start, are held until its snapshot and kept past what that holds;
   # the old session's are dropped.
