@@ -73,7 +73,7 @@
             :tool-modules (or (msg :tool-modules) []) :policy-spec (or (msg :policy) {})
             :step-budget (msg :step-budget)
             :output-store (msg :output-store) :orphan-journal (msg :orphan-journal)
-            :persistent-home (msg :persistent-home)
+            :persistent-home (msg :persistent-home) :shell (msg :shell)
             # Facts for adoption telemetry: counts only, and never waited on.
             :fact (fn [name props] (ev/give out-ch {:op :fact :fact name :props props}))
             :policy ((S policy "policy-fn") (or (msg :policy) {}))})
@@ -112,9 +112,11 @@
         (ev/go (fn []
                  (def r (wait-cell cell (m :park-after)))
                  # The todo list rides every reply, so the host's copy follows it.
-                 (def requests {:end-turn (K :end-turn) :compact (K :compact) :todo (K :todo)})
+                 (def requests {:end-turn (K :end-turn) :compact (K :compact) :todo (K :todo)
+                                :images (when-let [xs (K :images)] (tuple/slice xs))})
                  (put K :end-turn nil)
                  (put K :compact nil)
+                 (put K :images nil)
                  (if r
                    (reply (m :rid) (merge r requests))
                    (reply (m :rid) {:status :parked :job (cell :id)})))
@@ -140,6 +142,8 @@
       :close
       (do
         (each c (values (K :jobs)) (stop-cell c "kernel closed"))
+        # What tools started for the kernel's life (rizin sessions) ends with it.
+        (each f (get K :closers []) (f))
         (set open false))
       (reply (m :rid) {:status :error :error (string/format "unknown op %v" (m :op))})))
   ((slice "unregister") slice-id)
@@ -167,7 +171,8 @@
   :step-budget, :host-handler (fn [call payload] value) answering the kernel's
   host calls, :output-store (the host answers "output.keep" with a spill
   handle), :orphan-journal (where its commands' programs are journaled),
-  :persistent-home (where its persistent shells are recorded) and :on-fact (fn [name props], the kernel's adoption facts). Returns the kernel handle once the thread is ready.```
+  :persistent-home (where its persistent shells are recorded), :shell (which
+  shell `bash` runs on, settings/shell-choice) and :on-fact (fn [name props], the kernel's adoption facts). Returns the kernel handle once the thread is ready.```
   [opts]
   (def in-ch (ev/thread-chan 1024))
   (def out-ch (ev/thread-chan 1024))
@@ -180,7 +185,7 @@
               :policy (opts :policy) :tool-modules (opts :tool-modules)
               :step-budget (opts :step-budget) :output-store (opts :output-store)
               :orphan-journal (opts :orphan-journal) :persistent-home (opts :persistent-home) :depth (opts :depth) :model (opts :model)
-              :extra (opts :extra)}
+              :shell (opts :shell) :extra (opts :extra)}
              :n)
   (def first-msg (ev/take out-ch))
   (unless (= (first-msg :op) :ready) (errorf "kernel failed to start: %q" first-msg))

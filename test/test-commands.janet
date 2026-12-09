@@ -10,8 +10,8 @@
 (def spill-dir (string tmp "/spill"))
 
 (def facts @[])
-(defn open [cwd &opt store]
-  (w/open-kernel {:scope (types/make-scope :cwd cwd :env {"PATH" "/usr/bin:/bin"})
+(defn open [cwd &opt store shell]
+  (w/open-kernel {:scope (types/make-scope :cwd cwd :env {"PATH" "/usr/bin:/bin"}) :shell shell
                   :tool-modules [(string test-dir "/../src/tools")]
                   :output-store (not= store :no-store)
                   :on-fact (fn [name props] (array/push facts [name props]))
@@ -24,6 +24,16 @@
 (defn value [k code]
   (def r (w/kernel-eval k code :timeout 30))
   (if (= (r :status) :ok) (r :value) (error (string (r :error) "\n" (r :output)))))
+
+(deftest bash-runs-on-the-built-in-shell-unless-the-settings-chose-a-program
+  # Under the built-in shell `$$` is a job number; a shell program's is its pid.
+  (def builtin (open tmp))
+  (def system (open tmp nil {:kind :system :path "/bin/sh"}))
+  (def pid-of `((bash "echo $$") :stdout)`)
+  (is= [`"1\n"` false]
+       [(value builtin pid-of) (= `"1\n"` (value system pid-of))])
+  (w/close-kernel builtin)
+  (w/close-kernel system))
 
 (deftest an-unchanged-read-only-command-is-answered-from-the-cache
   (def dir (string tmp "/cache"))

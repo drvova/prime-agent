@@ -67,6 +67,7 @@
                        :policy (merge (p :policy) {:reach reach} (if wt {:root (wt :path)} {}))
                        :tool-modules (p :tool-modules) :host-handler handler
                        :max-steps (p :max-turns) :parent-meter (fam :meter) :auth-file (fam :auth-file)
+                       :shell (fam :shell)
                        :script (when (= (p :model) "faux") (child-script parent))}))
   (put child :session s)
   (if (p :background)

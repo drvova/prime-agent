@@ -34,6 +34,15 @@
   (is= "faux" (settings/assert-model-allowed s "faux"))
   (throws (settings/assert-model-allowed s "gpt-4.1") "blocked by the daemon model allowlist"))
 
+(deftest the-global-file-chooses-the-shell-bash-runs-on
+  (def dir (fresh-dir "shell-choice"))
+  (defn choice [text] (spit (string dir "/settings.json") text) (settings/shell-choice dir))
+  (is= [{:kind :builtin} {:kind :system :path "/bin/sh"} {:kind :system :path "/bin/bash"}
+        {:kind :builtin} {:kind :system :path "/bin/zsh"}]
+       [(choice "{}") (choice `{"shell": "system"}`) (choice `{"shellPath": "/bin/bash"}`)
+        (choice `{"shell": "builtin", "shellPath": "/bin/bash"}`) (choice `{"shell": "system", "shellPath": "/bin/zsh"}`)])
+  (throws (choice `{"shell": "fish"}`) "shell must be"))
+
 (deftest wrong-typed-settings-load-as-unset-and-malformed-files-name-the-file
   (def dir (fresh-dir "bad"))
   (spit (string dir "/settings.json") `{"maxSteps": "many"}`)
@@ -156,7 +165,7 @@
   (def [server base] (site))
   (defer (:close server)
     (def p (web/read-page (types/make-scope :cwd tmp) (string base "/old")))
-    (is= [(string base "/a") "A" "Page A & more\nhome" [(string base "/")]]
+    (is= [(string base "/a") "A" (string "Page A & more\n\n[home](" base "/)") [(string base "/")]]
          [(p :url) (p :title) (p :text) (p :links)])))
 
 (deftest web-tools-run-in-cells-and-respect-trust

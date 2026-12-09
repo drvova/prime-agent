@@ -1,0 +1,330 @@
+# Event sources and subscriptions on the runtime's bus: `event-define`,
+# `event-publish` and `event-list`.
+#
+# Ported from the event half of pa-core's capability reference
+# (`prompts/capabilities/events.md`) and pa-runtime's sources. A source has a
+# name and, for a bus source, a JSON object schema its payloads are checked
+# against; it is owned by the session that defined it, the only one that
+# publishes or removes it. A timer or a watch source publishes its own events
+# (src/sources.janet) while the runtime runs. A subscription wakes its
+# session with a turn for each matching event (a saved session that is not
+# open is opened for it), so a session reacts instead of polling. Sources
+# and subscriptions are kept in the agent store and their timers and watches
+# start again with the next runtime. A session's own subscriptions never
+# receive what it publishes itself.
+#
+# The kernel functions reach the registry through host calls; the runtime
+# owns it (`make-registry`, `handle`). Not ported: webhooks, which wait for
+# the runtime's per-turn trust gate (W9), and the schedule and heartbeat
+# kinds (W8).
+
+(use ./dsl)
+(import ./log :as log)
+(import ./types :as types)
+(import ./sources :as sources)
+(import ./std/json :as json)
+(import ./runtime/bus :as bus)
+
+(def max-sources "Sources one session owns at most, of every kind." 32)
+(def max-subscriptions "Subscriptions one session holds at most." 64)
+(def max-schema-bytes "The largest schema, as JSON." (* 16 1024))
+(def max-payload-bytes "The largest payload, as JSON." (* 8 1024))
+(def max-prompt-chars "The longest subscription prompt." 4000)
+
+(def- name-peg (peg/compile ~(* (range "az") (between 0 63 (+ (range "az" "09") (set "._-"))) -1)))
+
+# ------------------------------------------------------------------
+# Payload schemas: the JSON Schema subset a source declares
+
+(defn- type-ok? [t v]
+  (case t
+    "object" (dictionary? v)
+    "array" (indexed? v)
+    "string" (or (string? v) (buffer? v))
+    "integer" (int? v)
+    "number" (number? v)
+    "boolean" (boolean? v)
+    "null" (or (nil? v) (= v :null))
+    false))
+
+(defn- field
+  "A key of `d` read as given, as a keyword or as a string (the first that is set; false counts)."
+  [d k]
+  (when (dictionary? d)
+    (var v nil)
+    (each key [k (keyword k) (string k)] (when (nil? v) (set v (get d key))))
+    v))
+
+(defn check-schema
+  "Raise naming the problem when `schema` is not an object schema this registry reads."
+  [schema]
+  (unless (and (dictionary? schema) (= (field schema :type) "object"))
+    (error "the schema must be a JSON object schema: {:type \"object\" :properties {...}}"))
+  (when (> (length (json/encode-string schema)) max-schema-bytes)
+    (errorf "the schema is over %d bytes as JSON" max-schema-bytes))
+  (defn walk [s at]
+    (def t (field s :type))
+    (when (and t (not (index-of t ["object" "array" "string" "integer" "number" "boolean" "null"])))
+      (errorf "the schema's %s has an unknown type %j" at t))
+    (eachp [k sub] (or (field s :properties) {}) (walk sub (string at "." k)))
+    (when-let [items (field s :items)] (walk items (string at "[]"))))
+  (walk schema "payload"))
+
+(defn validate
+  "The errors of `value` against `schema` (an empty array when it conforms)."
+  [schema value &opt at errs]
+  (def at (or at "payload"))
+  (def errs (or errs @[]))
+  (def t (field schema :type))
+  (cond
+    (and t (not (type-ok? t value))) (array/push errs (string at " must be " (if (index-of (t 0) (string/bytes "aeiou")) "an " "a ") t))
+    (and (field schema :enum) (not (index-of value (field schema :enum))))
+    (array/push errs (string at " must be one of " (json/encode-string (field schema :enum))))
+    (dictionary? value)
+    (let [props (or (field schema :properties) {})]
+      (each r (or (field schema :required) [])
+        (when (nil? (field value r)) (array/push errs (string at "." r " is required"))))
+      (each [k v] (sort (pairs value))
+        (def sub (field props k))
+        (cond
+          sub (validate sub v (string at "." k) errs)
+          (= (field schema :additionalProperties) false) (array/push errs (string at "." k " is not allowed")))))
+    (indexed? value)
+    (when-let [items (field schema :items)]
+      (eachp [i v] value (validate items v (string at "[" i "]") errs))))
+  errs)
+
+# ------------------------------------------------------------------
+# The registry (the runtime side)
+
+(defn make-registry
+  ```The event registry over the agent `store` and the runtime's `bus`.
+  `deliver` (fn [session-id text delivery-mode]) starts a subscriber's turn
+  and returns :gone when the session no longer exists (its subscription is
+  then dropped); it is called on its own fiber, so a slow delivery never
+  holds the publisher, and a failed one is published on
+  source/<name>/error.```
+  [store bus deliver]
+  @{:store store :bus bus :deliver deliver :running @{}
+    :sources (tabseq [k :in (log/keys-with-prefix store "events/source/")] (string/slice k 14) (log/get-key store k))
+    :subs (tabseq [k :in (log/keys-with-prefix store "events/sub/")] (string/slice k 11) (log/get-key store k))})
+
+(defn- save-source [reg rec]
+  (put (reg :sources) (rec :name) rec)
+  (log/put-key (reg :store) (string "events/source/" (rec :name)) rec))
+
+(defn- save-sub [reg rec]
+  (put (reg :subs) (rec :id) rec)
+  (log/put-key (reg :store) (string "events/sub/" (rec :id)) rec))
+
+(defn- now-ms [] (math/floor (* 1000 (os/clock :realtime))))
+
+(defn- matches? [filter payload]
+  (all (fn [[k v]] (deep= v (field payload k))) (pairs (or filter {}))))
+
+(defn- fire
+  ```Deliver an event of source `name` to each subscription that matches it,
+  except those of `from` (the publishing session). Returns the event id and
+  the subscriptions it goes to.```
+  [reg name payload from]
+  (def id (types/new-id "event"))
+  (when-let [b (reg :bus)]
+    (bus/publish b (string "source/" name "/published") {:event-id id :source name :payload payload}))
+  (def targets (filter |(and (= ($ :source) name) (not= ($ :session) from) (matches? ($ :filter) payload))
+                       (values (reg :subs))))
+  (def text-of
+    |(string "[agent-message from event " name "] " id "\n" ($ :prompt) "\n" (json/encode-string payload)))
+  (each sub targets
+    (ev/go (fn []
+             (def [ok r] (protect ((reg :deliver) (sub :session) (text-of sub) (sub :delivery-mode))))
+             (cond
+               # A subscription whose session no longer exists is dropped.
+               (= r :gone) (do (put (reg :subs) (sub :id) nil)
+                             (log/delete-key (reg :store) (string "events/sub/" (sub :id))))
+               ok (when-let [cur (get-in reg [:subs (sub :id)])]
+                    (save-sub reg (table/to-struct (merge cur {:delivered-count (inc (cur :delivered-count))}))))
+               (when-let [b (reg :bus)]
+                 (bus/publish b (string "source/" name "/error")
+                              {:event-id id :subscription (sub :id) :error (string r)}))))
+           nil (ev/chan 1)))
+  {:event-id id :matched (length targets)})
+
+(defn- start-source
+  "Start a timer or watch source's own events (a bus source has none to start)."
+  [reg rec]
+  (def emit (fn [e]
+              (def payload (case (e :kind)
+                             :timer {:scheduled-for (* 1000 (e :at)) :fired-at (now-ms)}
+                             :watch {:changed (e :changed) :removed (e :removed)}))
+              (fire reg (rec :name) payload nil)))
+  (def stop
+    (cond
+      (rec :timer) (sources/start-timer (rec :name) (rec :schedule) emit)
+      (rec :watch) (sources/start-watch (rec :name) (rec :path) emit :interval (get-in rec [:watch :interval]))))
+  (when stop (put (reg :running) (rec :name) stop)))
+
+(defn- stop-source [reg name]
+  (when-let [stop (get-in reg [:running name])] (stop) (put (reg :running) name nil)))
+
+(defn start-all
+  "Start the kept timer and watch sources (a runtime does this as it starts)."
+  [reg]
+  (each rec (values (reg :sources)) (start-source reg rec)))
+
+(defn stop-all "Stop every running source." [reg]
+  (each name (keys (reg :running)) (stop-source reg name)))
+
+(defn- timer-schedule
+  "The schedule string a timer spec ({:every} {:cron} or {:at}) names."
+  [t]
+  (unless (and (dictionary? t) (= 1 (length t)))
+    (error ":timer takes exactly one of :every (\"5m\"), :cron (\"0 9 * * 1-5\") or :at (\"2026-12-01T09:00\")"))
+  (def s (cond (t :every) (string "every " (t :every))
+               (t :cron) (string "cron " (t :cron))
+               (t :at) (string "at " (string/slice (string/trimr (t :at) "Z") 0 (min 16 (length (t :at)))))
+               (error ":timer takes :every, :cron or :at")))
+  (def spec (sources/parse-schedule s))
+  (when (and (= (spec :kind) :every) (< (spec :seconds) 1)) (error ":timer :every is at least 1s"))
+  s)
+
+(defn- define-source [reg sid scope p]
+  (def name (p :name))
+  (def old (get-in reg [:sources name]))
+  (when (and old (not= (old :owner) sid)) (errorf "the source %s belongs to another session" name))
+  (when (and (p :timer) (p :watch)) (error "give at most one of :timer and :watch"))
+  (when (and old (or (old :timer) (old :watch) (p :timer) (p :watch)))
+    (errorf "the source %s is a %s: remove it first (:remove true) to define it again" name
+            (cond (old :timer) "timer" (old :watch) "watch" "bus source")))
+  (unless old
+    (when (>= (count |(= ($ :owner) sid) (values (reg :sources))) max-sources)
+      (errorf "this session owns %d sources, the most it may" max-sources)))
+  (def own-events (or (p :timer) (p :watch)))
+  (when (and own-events (p :schema)) (error "a timer or a watch publishes its own payloads: give no :schema"))
+  (unless own-events (check-schema (p :schema)))
+  (def path (when-let [w (p :watch)]
+              (unless (and (dictionary? w) (string? (w :path))) (error ":watch is {:path \"dir\"}"))
+              (def full (types/scope-path scope (w :path)))
+              (unless (os/stat full) (errorf ":watch path %s does not exist" (w :path)))
+              full))
+  (def rec (table/to-struct
+             @{:name name :description (or (p :description) (get old :description) "")
+               :schema (p :schema) :owner sid :defined-at (get old :defined-at (now-ms))
+               :published-count (get old :published-count 0)
+               :timer (p :timer) :schedule (when (p :timer) (timer-schedule (p :timer)))
+               :watch (p :watch) :path path}))
+  (save-source reg rec)
+  (start-source reg rec)
+  rec)
+
+(defn- define-subscription [reg sid p]
+  (def src (or (get-in reg [:sources (p :name)]) (errorf "no source %s: define it first" (p :name))))
+  (def prompt (or (p :prompt) (error "a subscription needs :prompt, what the turn it starts reads")))
+  (when (> (length prompt) max-prompt-chars) (errorf ":prompt is over %d characters" max-prompt-chars))
+  (def mode (or (p :delivery-mode) "follow_up"))
+  (unless (index-of mode ["follow_up" "steer"]) (errorf ":delivery-mode is \"follow_up\" or \"steer\", got %j" mode))
+  (when-let [f (p :filter)]
+    (unless (dictionary? f) (error ":filter is a struct of payload keys and the values they must equal"))
+    (def props (field (src :schema) :properties))
+    (each k (keys f)
+      (unless (and props (field props k)) (errorf ":filter names %v, which the source's schema does not declare" k))))
+  (when (>= (count |(= ($ :session) sid) (values (reg :subs))) max-subscriptions)
+    (errorf "this session holds %d subscriptions, the most it may" max-subscriptions))
+  (def rec {:id (types/new-id "sub") :source (p :name) :filter (p :filter) :prompt prompt
+            :delivery-mode mode :label (p :label) :session sid :created-at (now-ms) :delivered-count 0})
+  (save-sub reg rec)
+  rec)
+
+(defn- remove-named [reg sid p]
+  (if (= (p :kind) "subscription")
+    (let [sub (or (get-in reg [:subs (p :name)])
+                  (errorf "no subscription %s (give the id event-define returned)" (p :name)))]
+      (unless (= (sub :session) sid) (errorf "the subscription %s belongs to another session" (p :name)))
+      (put (reg :subs) (sub :id) nil)
+      (log/delete-key (reg :store) (string "events/sub/" (sub :id)))
+      {:removed (sub :id)})
+    (let [src (or (get-in reg [:sources (p :name)]) (errorf "no source %s" (p :name)))]
+      (unless (= (src :owner) sid) (errorf "the source %s belongs to another session" (p :name)))
+      (stop-source reg (src :name))
+      (put (reg :sources) (src :name) nil)
+      (log/delete-key (reg :store) (string "events/source/" (src :name)))
+      (def gone (filter |(= ($ :source) (src :name)) (values (reg :subs))))
+      (each sub gone
+        (put (reg :subs) (sub :id) nil)
+        (log/delete-key (reg :store) (string "events/sub/" (sub :id))))
+      {:removed (src :name) :subscriptions-removed (length gone)})))
+
+(defn handle
+  ```Serve a kernel's event host call for session `sid` (whose scope is
+  `scope`); :unhandled for a call that is not an event call.```
+  [reg sid scope call p]
+  (case call
+    "event.define"
+    (do
+      # A subscription is removed by its id; every other call names a source.
+      (unless (or (and (p :remove) (= (p :kind) "subscription")) (peg/match name-peg (p :name)))
+        (errorf "a source name is 1 to 64 lowercase letters, digits, ., - and _, starting with a letter, got %j" (p :name)))
+      (cond
+        (p :remove) (remove-named reg sid p)
+        (= (p :kind) "subscription") (define-subscription reg sid p)
+        (define-source reg sid scope p)))
+    "event.publish"
+    (let [src (or (get-in reg [:sources (p :source)]) (errorf "no source %s" (p :source)))]
+      (unless (= (src :owner) sid) (errorf "the source %s belongs to another session" (p :source)))
+      (when (or (src :timer) (src :watch)) (errorf "the source %s publishes its own events" (p :source)))
+      (def payload (p :payload))
+      (when (> (length (json/encode-string payload)) max-payload-bytes)
+        (errorf "the payload is over %d bytes as JSON" max-payload-bytes))
+      (def errs (validate (src :schema) payload))
+      (unless (empty? errs) (errorf "the payload does not match the source's schema: %s" (string/join errs "; ")))
+      (save-source reg (table/to-struct (merge src {:published-count (inc (src :published-count))})))
+      (fire reg (src :name) payload sid))
+    "event.list"
+    {:sources (sort-by |($ :name) (values (reg :sources)))
+     :subscriptions (sort-by |($ :created-at) (filter |(= ($ :session) sid) (values (reg :subs))))}
+    :unhandled))
+
+# ------------------------------------------------------------------
+# Kernel functions
+
+(def-tool event-define
+  ```Define, or redefine, what fires in this session under `name`. With
+  :kind "source" (the default) a source this session owns: a bus source
+  with :schema, a JSON object schema its payloads are checked against
+  ({:type "object" :properties {:env {:type "string"}} :required ["env"]});
+  or a timer, :timer {:every "5m"} ({:cron "0 9 * * 1-5"}, {:at
+  "2026-12-01T09:00"}, UTC), publishing {:scheduled-for :fired-at}; or a
+  watch, :watch {:path "src"}, publishing {:changed :removed} as files
+  change. Returns the source's record. :kind "subscription" subscribes this
+  session to the source `name`: each matching event starts a turn reading
+  "[agent-message from event <name>]", the event id, :prompt (required)
+  and the payload as JSON. :filter is a struct of payload keys and the
+  values they must equal; :delivery-mode "follow_up" (default: after a
+  running turn) or "steer" (into it); :label names it. :remove true removes
+  the source `name` and every subscription to it, or with :kind
+  "subscription" the subscription whose id is `name`. A session owns at most
+  32 sources and 64 subscriptions.```
+  {:effect :state}
+  [name :string &named kind [:maybe [:enum "source" "subscription"]] schema [:maybe :any]
+   description [:maybe :string] timer [:maybe :any] watch [:maybe :any] prompt [:maybe :string]
+   filter [:maybe :any] delivery-mode [:maybe :string] label [:maybe :string] remove [:boolean false]]
+  (when (and remove (or schema description timer watch prompt filter delivery-mode label))
+    (error "event-define: :remove takes only :kind"))
+  ((ctx :host-call) "event.define"
+                    {:name name :kind kind :schema schema :description description :timer timer :watch watch
+                     :prompt prompt :filter filter :delivery-mode delivery-mode :label label :remove remove}))
+
+(def-tool event-publish
+  ```Publish one event of a bus source this session owns: {:event-id
+  :matched}, :matched counting the subscriptions it goes to. `payload` is
+  checked against the source's schema (an invalid one raises, and nothing is
+  delivered) and is at most 8 KiB as JSON. The call does not wait for the
+  deliveries.```
+  {:effect :state}
+  [source :string payload :any]
+  ((ctx :host-call) "event.publish" {:source source :payload payload}))
+
+(def-tool event-list
+  "Every source on the bus and this session's subscriptions: {:sources :subscriptions}."
+  {:effect :read}
+  []
+  ((ctx :host-call) "event.list" {}))

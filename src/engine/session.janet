@@ -20,7 +20,7 @@
   "Modules whose def-tools every session binds."
   [(string src-dir "/tools") (string src-dir "/engine/family") (string src-dir "/engine/todos") (string src-dir "/engine/goals") (string src-dir "/engine/context-edits") (string src-dir "/continual") (string src-dir "/web") (string src-dir "/mcp")
    (string src-dir "/checkpoints") (string src-dir "/worktree") (string src-dir "/history")
-   (string src-dir "/kernel/persistent_shells")])
+   (string src-dir "/kernel/persistent_shells") (string src-dir "/attach") (string src-dir "/rizin") (string src-dir "/events")])
 
 (defn- spill-dir-of [opts scope]
   (or (opts :spill-dir)
@@ -33,7 +33,7 @@
 (defn open-session
   ```Open a session: its kernel and conversation. Options: :scope, :model
   (catalog id), :policy, :depth, :role, :script (faux turns), :cell-timeout,
-  :max-steps, :step-budget (a cell's steps), :orphan-journal, :persistent-home, :on-fact (fn [name props], the
+  :max-steps, :step-budget (a cell's steps), :orphan-journal, :persistent-home, :shell (the `bash` shell, settings/shell-choice), :on-fact (fn [name props], the
   kernel's adoption facts), :auth-file, :on-event (fn [event]), :tool-modules, :host-handler, :skills
   and :notes (names and texts the prompt's tail lists), :auto-compact,
   :compact-threshold (share of the context window), :compact-keep-tokens and
@@ -49,7 +49,7 @@
   (def model-id (or (opts :model) "faux"))
   (def meter (cost/make-meter :parent (opts :parent-meter) :limits (opts :cost-limits)
                               :read-limits (opts :read-cost-limits) :spend-dir (opts :spend-dir)))
-  (def fam @{:children @{} :inbox @[] :meter meter :auth-file (opts :auth-file)})
+  (def fam @{:children @{} :inbox @[] :meter meter :auth-file (opts :auth-file) :shell (opts :shell)})
   (def spill-dir (spill-dir-of opts scope))
   (def ops {:open open-session :run turn/run-turn :close close-session})
   (def s @{:scope scope :model-id model-id :auth-file (opts :auth-file) :messages @[] :family fam
@@ -90,7 +90,7 @@
   (def k (worker/open-kernel {:scope scope :policy (opts :policy) :depth (opts :depth)
                               :step-budget (opts :step-budget) :output-store true :on-fact (opts :on-fact)
                               :orphan-journal (opts :orphan-journal) :persistent-home (opts :persistent-home)
-                              :model model-id
+                              :shell (opts :shell) :model model-id
                               :host-handler (fn [call payload]
                                               (def r (family/family-call ops fam scope outer call payload))
                                               (if (= r :unhandled) (outer call payload) r))

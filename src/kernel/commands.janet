@@ -80,9 +80,14 @@
     (if hit
       (merge hit {:cached true})
       (let [epoch (c :epoch)
-            r (merge (shell/run scope command :timeout timeout :stdin stdin
-                                    :journal (ctx :orphan-journal))
-                         {:cached false})]
+            # The built-in shell unless the settings chose a shell program.
+            system (get ctx :shell)
+            r (merge (if (= :system (get system :kind))
+                       (shell/run scope command :timeout timeout :stdin stdin
+                                  :journal (ctx :orphan-journal) :program (system :path))
+                       (shell/run-builtin scope command :timeout timeout :stdin stdin
+                                          :journal (ctx :orphan-journal)))
+                     {:cached false})]
         # Kept only when its inputs held while it ran.
         (when (and stamps (not (r :timed-out)) (deep= stamps (cache/fingerprint (scope :cwd) plan)))
           (cache/remember c command stamps epoch (table/to-struct r)))

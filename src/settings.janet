@@ -608,6 +608,20 @@
   (when-let [k (compaction :keepRecentTokens)] (put s :compactionKeepTokens k))
   (table/to-struct s))
 
+(defn shell-choice
+  ```The shell `bash` runs on, from the global file only: {:kind :builtin},
+  or {:kind :system :path program} when `"shell": "system"` says so or
+  `shellPath` names a program (unless `"shell": "builtin"` says otherwise).
+  The system shell is `shellPath`, else /bin/sh.```
+  [dir]
+  (def global (get (open dir) :global))
+  (def path (global :shellPath))
+  (case (global :shell)
+    "builtin" {:kind :builtin}
+    "system" {:kind :system :path (or path "/bin/sh")}
+    nil (if path {:kind :system :path path} {:kind :builtin})
+    (errorf "settings: %s/settings.json: shell must be \"builtin\" or \"system\", not %q" dir (global :shell))))
+
 (defn cost-limits
   ```The spending caps, {:per-session dollars :per-day dollars}, read from the
   global file only (a repository cannot raise them); a cap that is not a

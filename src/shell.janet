@@ -6,9 +6,13 @@
 # never moves. Output is read concurrently so a chatty program cannot fill its
 # pipe and stall; a timeout, a cancelled caller, or an output overflow kills
 # the program and its children (it runs as its own process-group leader).
+# `run-builtin` runs the same command on the built-in shell (./shell/interp)
+# instead, with the same options and result.
 
 (import ./types :as types)
 (import ./kernel/orphan_journal :as orphans)
+(import ./shell/interp :as interp)
+(import ./shell/streams :as streams)
 (import ./kernel/processes :as processes)
 
 (def default-timeout "Seconds a command may run by default." 120)
@@ -39,11 +43,12 @@
 (defn run
   ```Run `command` (a shell string) for `scope`. Options: :timeout (seconds),
   :stdin (string), :env (extra variables), :journal (the session's orphan
-  journal, where the program is recorded while it runs). Returns
+  journal, where the program is recorded while it runs), :program (the
+  shell program, /bin/sh by default). Returns
   {:exit code :stdout s :stderr s :timed-out bool :truncated bytes}.```
-  [scope command &named timeout stdin env journal]
+  [scope command &named timeout stdin env journal program]
   (def timeout (or timeout default-timeout))
-  (def script (string "cd -- " (sh-quote (scope :cwd)) " && exec /bin/sh -c " (sh-quote command)))
+  (def script (string "cd -- " (sh-quote (scope :cwd)) " && exec " (sh-quote (or program "/bin/sh")) " -c " (sh-quote command)))
   (def full-env (merge (scope :env) (or env {})
                        {:in (if stdin :pipe nil) :out :pipe :err :pipe}))
   (def setsid (if (os/stat "/usr/bin/setsid") ["/usr/bin/setsid"] []))
@@ -78,3 +83,42 @@
   {:exit (if timed-out -1 (proc :return-code))
    :stdout out :stderr err :timed-out timed-out
    :truncated (+ out-drop err-drop)})
+
+(defn run-builtin
+  ```Run `command` on the built-in shell for `scope`: options and result as
+  `run`. The script's programs are journaled in :journal while they run and
+  killed when it ends, times out or is cancelled.```
+  [scope command &named timeout stdin env journal]
+  (def out (streams/buffer-output max-output))
+  (def err (streams/buffer-output max-output))
+  (def sh (interp/new-shell (scope :cwd) (merge (scope :env) (or env {}))
+                            :journal journal :log |(types/scope-log scope :warn $0 $1)))
+  (types/scope-log scope :debug "builtin shell run" {:command command})
+  # The script runs on a fiber of its own. A deadline, or a cancel of the
+  # caller (a stopped cell), stops the shell first and only then cancels
+  # that fiber, so a utility it is in sees the stop rather than an error it
+  # could take for its own fault, and the script ends there.
+  (def done (ev/chan 1))
+  (def script
+    (ev/go (fn []
+             (ev/give done (try [:ok (if (get-in sh [:shared :stopped])
+                                       -1
+                                       (interp/run-script sh command {0 (if stdin (streams/input-of-string stdin) (streams/no-input))
+                                                                      1 out 2 err}))]
+                             ([e f] [:error e f]))))))
+  (var ended false)
+  (var timed-out false)
+  (def status
+    (defer (do (interp/stop sh)
+             (unless ended
+               (unless (= :new (fiber/status script)) (ev/cancel script "shell stopped"))
+               (ev/take done)))
+      (def [kind v f] (try (ev/with-deadline (or timeout default-timeout) (ev/take done))
+                        ([e f]
+                          (unless (= e "deadline expired") (propagate e f))
+                          (set timed-out true)
+                          [:ok -1])))
+      (unless timed-out (set ended true))
+      (if (= kind :error) (propagate v f) v)))
+  {:exit status :stdout (string (out :buf)) :stderr (string (err :buf))
+   :timed-out timed-out :truncated (+ (out :dropped) (err :dropped))})

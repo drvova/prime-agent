@@ -15,6 +15,7 @@
 (import ./log :as log)
 (import ./types :as types)
 (import ./agent :as agent)
+(import ./kernel/worker :as worker)
 (import ./continual :as continual)
 (import ./compaction :as compaction)
 (import ./settings :as settings)
@@ -210,6 +211,7 @@
                    :compact-keep-tokens (conf :compactionKeepTokens) :cell-timeout (conf :cellTimeout)
                    :max-steps (conf :maxSteps) :step-budget (conf :kernelCellStepBudget)
                    :orphan-journal journal :persistent-home (string (opts :dir) "/persistent-shells")
+                   :shell (settings/shell-choice (opts :dir))
                    :cost-limits (settings/cost-limits (opts :dir))
                    :read-cost-limits |(settings/cost-limits (opts :dir)) :spend-dir (opts :dir)}
                   opts {:scope scope :model model-id
@@ -220,6 +222,8 @@
                                         (when (= r :unhandled) (set r (mcp/handle servers call payload)))
                                         (when (= r :unhandled) (set r (checkpoints/handle (opts :dir) scope call payload)))
                                         (when (= r :unhandled) (set r (history-call store call payload)))
+                                        # The embedder's own calls (the runtime's events).
+                                        (when (and (= r :unhandled) (opts :host-calls)) (set r ((opts :host-calls) call payload)))
                                         (if (= r :unhandled) (errorf "unknown host call %s" call) r))
                         :kernel-extra (merge (get opts :kernel-extra {}) {:mcp-kept (mcp/kept servers)})
                         :mcp-prompt (mcp/prompt-section servers)

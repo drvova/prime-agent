@@ -23,20 +23,44 @@
     ["bash" "shell-"]]
    ["fs" "Files. Paths resolve against the session's working directory. Read before you edit: `fs-edit` replaces the one place its old text means and says how it matched; an edit of lines this session has not read carries a note. Generated files and lockfiles are refused unless `:force true`."
     ["fs-"]]
-   ["session" "This session: its facts and step budget, the todo list, compaction, checkpoints of the workspace, and ending the turn."
-    ["session-info" "todo" "compact" "end-turn" "checkpoint"]]
-   ["transcript" "The conversation and paged-out output: an output too long for the conversation keeps its head and tail and a handle (`out:...`) that `output-read` reads; `history-read` reads or searches past sessions."
-    ["output-read" "history-"]]
+   ["session" "This session: its facts and step budget, the todo list, compaction, checkpoints of the workspace, images loaded into the context with `attach-image`, and ending the turn."
+    ["session-info" "todo" "compact" "end-turn" "checkpoint" "attach-image"]]
+   ["transcript" "The conversation and paged-out output: an output too long for the conversation keeps its head and tail and a handle (`out:...`) that `output-read` reads; `history-read` reads or searches past sessions; `context-edit` drops results from what the model is sent, restores them and notes corrections on them (the transcript keeps every result)."
+    ["output-read" "history-" "context-edit"]]
+   ["goals" "A goal the session works toward across turns: `goal` starts it with an objective and budgets, reads it, and completes it once a judge agrees with the cited evidence."
+    ["goal"]]
    ["subagents" "Sub-agents: `rlm-spawn` runs a child session on a task and returns its answer (or, with `:background true`, an id for `agent-wait`); `agent-send` and `agent-receive` talk to the family."
     ["rlm-" "agent-"]]
    ["harness" "The continual harness store: memories, notes, prompts and skills that outlive the turn and compaction."
     ["harness-"]]
    ["web" "Web search, page reading and crawling. Every call ends with its cell; an untrusted turn is refused them."
     ["web-"]]
+   ["rizin" "Reverse engineering with the installed rizin (0.7.4 or newer on PATH): `rz-open` starts a session on a binary, `rz-cmd` runs rizin command lines in it (`(rz-cmd s \"a?\")` prints rizin's own help), `rz-list` and `rz-close` list and end sessions. Without rizin, `rz-open` says how to install it: pass that to the user."
+    ["rz-"]]
+   ["events" "Event sources and subscriptions on the runtime's bus: `event-define` defines a source (a bus source with a payload schema, a timer or a folder watch) or subscribes this session to one, so each matching event starts a turn here instead of polling; `event-publish` publishes a bus source's event; `event-list` lists sources and this session's subscriptions."
+    ["event-"]]
    ["mcp" "External MCP servers: their tools are also kernel functions named `server/tool`, taking keyword arguments."
     ["mcp-"]]
    ["worktree" "Isolated checkouts for parallel work: create one, let a sub-agent work there, then diff, merge and remove it."
     ["worktree-"]]])
+
+(def shell-reference
+  ```What `bash` runs on (pa-core's prompts/capabilities/shell.md, "What
+  `bash` is", as the Janet port has it): the shell topic's page ends with
+  it.```
+  ````
+## What `bash` is
+
+Commands run on a bash-compatible shell built into Prime Agent. Bash's language works as written: pipelines, redirections, `&&` and `||`, loops, functions, arrays, `[[ ]]`, `$(...)`, `<(...)`, here-documents, `set -euo pipefail`. Only when the user's global settings ask for it (`"shell": "system"`, or a `shellPath`) do commands run on the machine's own shell program, and then nothing below applies.
+
+- Built in, with no program started: the shell's builtins (`cd`, `echo`, `printf`, `test`, `read`, `export`, ...) and `basename cat chmod cp cut date dirname env find grep head jq ls mkdir mv printenv realpath rm rmdir sed seq sleep sort tac tail tee touch tr uname uniq wc which whoami xargs yes`, each with the common GNU options. An option one of them lacks is handed to the program of that name when the machine has one; with none the command fails with `... is not supported by Prime Agent's built-in <name>, and no <name> program is installed on this machine`: then use another option or the `fs-*` functions
+- Anything else (`git`, `cargo`, `python`, `awk`, `curl`, ...) is a program found on `PATH` and started directly. A path runs the program even where the name is built in (`/bin/sleep 5`)
+- `$$` is a job number, not a process id: it names no process to signal or watch. `$!` is a job number too: `wait` takes it, and `kill` ends a background job by it
+- No signal reaches a script, and `trap` runs an `EXIT` handler only, as the script ends normally. `umask` and `ulimit` are not available (they would change the daemon's process)
+- Without the program of the same name: `sed` has no labels or branches (`:a`, `b`, `t`), `find` has no `-exec` (pipe to `xargs`), and names and `sort` order by bytes. `sed -i` replaces its file whole (other hard links keep the old text), keeping its mode
+- A command may expand at most 1,000,000 brace words (`{1..N}`), 32 MiB in one word or variable, and 32 MiB of `$(...)` output; past that it fails with a message and the line it is on ends
+- `jq` takes jq 1.7's options and prints as jq does, on a jq built into Prime Agent: numbers keep their spelling (`1.0`, `1.50`) until arithmetic makes a new one, JSON nested deeper than 10,000 levels is refused, and a filter's functions may call each other at most 50,000 deep. Its regular expressions take no look-around, and dates are UTC only. `--stream`, `--seq`, `input_line_number`, `localtime`, `?//` and modules run on the `jq` program and need it installed
+````)
 
 (defn- claims? [entry name]
   (if (string/has-suffix? "-" entry) (string/has-prefix? entry name) (= entry name)))
@@ -104,7 +128,8 @@
     (nil? topic) (overview tools)
     tool (dsl/tool-doc tool)
     group (let [[name intro members] group]
-            (string "# " name "\n\n" intro "\n\n" (string/join (map dsl/tool-doc members) "\n\n")))
+            (string "# " name "\n\n" intro "\n\n" (string/join (map dsl/tool-doc members) "\n\n")
+                    (if (= name "shell") (string "\n\n" (string/trim shell-reference)) "")))
     (errorf "api-help: no topic or kernel function %s (topics: %s)" topic
             (string/join (map first (by-topic tools)) ", "))))
 
