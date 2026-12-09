@@ -14,6 +14,9 @@
 (import ./std/json :as json)
 (import ./ai/models :as models)
 (import ./ai/oauth :as oauth)
+(import ./ai/oauth-codex :as oauth-codex)
+(import ./ai/oauth-copilot :as oauth-copilot)
+(import ./ai/oauth-xai :as oauth-xai)
 
 (defn auth-path "The credentials file of an agent dir." [agent-dir]
   (string agent-dir "/auth.json"))
@@ -91,17 +94,30 @@
 (defn- now-ms [] (math/floor (* 1000 (os/time))))
 
 (defn default-refresh
-  ```Refresh a subscription provider's tokens: (provider refresh-token env) ->
-  {:access :refresh :expires}.```
-  [provider token env]
+  ```Refresh a subscription provider's tokens: (provider refresh-token env
+  credential) -> {:access :refresh :expires}, plus :account-id (Codex) or
+  :enterprise-url (Copilot, read from the stored credential's
+  "enterpriseUrl").```
+  [provider token env credential]
   (case provider
     "anthropic" (oauth/refresh-anthropic token :env env)
+    "openai-codex" (oauth-codex/refresh token :env env)
+    "github-copilot" (oauth-copilot/refresh token (credential "enterpriseUrl") :env env)
+    "xai" (oauth-xai/refresh token :env env)
     (errorf "no token refresh for %s" provider)))
+
+(defn- stored-oauth
+  # The auth.json form of a flow's credentials.
+  [c]
+  (table/to-struct
+    (merge @{"type" "oauth" "access" (c :access) "refresh" (c :refresh) "expires" (c :expires)}
+           (if (c :account-id) {"accountId" (c :account-id)} {})
+           (if (c :enterprise-url) {"enterpriseUrl" (c :enterprise-url)} {}))))
 
 (defn- refresh-oauth [path scope provider credential refresh fallback]
   # A failed refresh falls back to the environment's key when there is one
   # (the Rust lookup's rule); without one the failure is the call's error.
-  (def [ok fresh] (protect (refresh provider (credential "refresh") (scope :env))))
+  (def [ok fresh] (protect (refresh provider (credential "refresh") (scope :env) credential)))
   (cond
     ok
     # Written only while the stored credential is still the one refreshed, so a
@@ -110,8 +126,7 @@
                                (fn [data]
                                  (def current (data provider))
                                  (if (and current (= (current "refresh") (credential "refresh")))
-                                   (put data provider (merge current {"access" (fresh :access) "refresh" (fresh :refresh)
-                                                                      "expires" (fresh :expires)}))
+                                   (put data provider (merge current (stored-oauth fresh)))
                                    data)))]
       {:key (get-in written [provider "access"]) :type "oauth"})
     fallback fallback
@@ -151,15 +166,33 @@
   ```Sign in to a Claude subscription (see oauth/login-anthropic for `ui`)
   and store the credential. Returns the stored credential.```
   [path ui &named host port token-url env]
-  (def c (oauth/login-anthropic ui :host host :port port :token-url token-url :env env))
-  (def credential {"type" "oauth" "access" (c :access) "refresh" (c :refresh) "expires" (c :expires)})
+  (def credential (stored-oauth (oauth/login-anthropic ui :host host :port port :token-url token-url :env env)))
   (set-credential path "anthropic" credential)
+  credential)
+
+(def subscription-logins
+  "The subscriptions `login-subscription` signs in to, by provider id."
+  {"openai-codex" (fn [ui send sleep env] (oauth-codex/login ui :send send :env env))
+   "github-copilot" (fn [ui send sleep env] (oauth-copilot/login ui :send send :sleep sleep :env env))
+   "xai" (fn [ui send sleep env] (oauth-xai/login ui :send send :sleep sleep :env env))})
+
+(defn login-subscription
+  ```Sign in to a ChatGPT (openai-codex), GitHub Copilot or xAI
+  subscription (see the oauth-* modules for `ui`, `send` and `sleep`) and
+  store the credential. Returns the stored credential.```
+  [path provider ui &named send sleep env]
+  (def flow (or (subscription-logins provider) (errorf "%s has no subscription sign-in" provider)))
+  (def credential (stored-oauth (flow ui send sleep env)))
+  (set-credential path provider credential)
   credential)
 
 (defn target
   ```How a scope reaches a model with its stored credentials: models/target
-  with the key `api-key` resolves (when one does).```
+  with the key `api-key` resolves (when one does). A Copilot sign-in's
+  token names the API host its requests go to.```
   [scope path model-id &named overrides]
   (def m (models/find-model model-id))
   (def resolved (unless (= (m :provider) :faux) (api-key scope path (m :provider) :overrides overrides)))
-  (models/target scope model-id :key (get resolved :key)))
+  (def base (when (and (= (m :provider) :github-copilot) (= (get resolved :type) "oauth"))
+              (oauth-copilot/base-url (resolved :key) (get ((load path) "github-copilot") "enterpriseUrl"))))
+  (models/target scope model-id :key (get resolved :key) :base base))

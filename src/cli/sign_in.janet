@@ -1,9 +1,11 @@
 # `prime-agent login <provider>` and `logout <provider>` (pa-cli
-# `descriptor_login.rs`). The port's one sign-in flow is the Claude
-# subscription's (src/auth.janet `login-anthropic`): the authorization URL
-# is printed, and the browser's redirect or a pasted redirect URL finishes
-# it. Other providers have no sign-in here and are refused naming the
-# provider. `logout` removes a provider's stored credential of any kind.
+# `descriptor_login.rs`, `subscription_login.rs`). The subscription
+# sign-ins: Claude (`anthropic`) and ChatGPT (`openai-codex`) print the
+# authorization URL and finish on the browser's redirect or a pasted
+# redirect URL; GitHub Copilot (`github-copilot`, which first asks for an
+# Enterprise domain) and xAI (`xai`) print a device code to enter at the
+# printed URL. Other providers have no sign-in here and are refused naming
+# the provider. `logout` removes a provider's stored credential of any kind.
 
 (import ../auth :as auth)
 
@@ -19,13 +21,15 @@
     (eprint "Usage: prime-agent login <provider> [--device]")
     (break 2))
   (def path (auth/auth-path dir))
+  (def ui {:on-auth (fn [url message] (print message "\n" url) (flush))
+           :on-progress (fn [text] (print text) (flush))
+           :manual paste
+           :prompt (fn [message] (print message) (flush) (when paste (ev/take paste)))})
   (def [ok err]
     (protect
-      (if (= provider "anthropic")
-        (auth/login-anthropic path {:on-auth (fn [url message] (print message "\n" url) (flush))
-                                    :on-progress (fn [text] (print text) (flush))
-                                    :manual paste}
-                              :env env)
+      (cond
+        (= provider "anthropic") (auth/login-anthropic path ui :env env)
+        (auth/subscription-logins provider) (auth/login-subscription path provider ui :env env)
         (errorf "%s has no sign-in in this build; store its API key in %s or its environment variable" provider path))))
   (if ok
     (do (print "Signed in to " provider ". Credentials saved to " path) 0)

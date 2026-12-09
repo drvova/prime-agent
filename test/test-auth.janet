@@ -161,7 +161,7 @@
   (auth/set-credential path "anthropic" {"type" "oauth" "access" "old" "refresh" "r1" "expires" (- (now-ms) 1000)
                                          "accountId" "acct"})
   (def calls @[])
-  (defn refresh [provider token _]
+  (defn refresh [provider token _ _]
     (array/push calls [provider token])
     {:access "new" :refresh "r2" :expires (+ (now-ms) 3600000)})
   (is= {:key "new" :type "oauth"} (auth/api-key scope path :anthropic :refresh refresh))
