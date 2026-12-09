@@ -11,6 +11,7 @@
 (use ./dsl)
 (import ./log :as log)
 (import ./kernel/worker :as worker)
+(import ./reuse :as reuse)
 
 (def kinds "Entry kinds." ["skill" "memory" "prompt" "refinement"])
 
@@ -19,19 +20,34 @@
 (defn handle
   ```Answer a kernel host call against `store`, or return :unhandled.
   Calls: harness.put {:kind :name :text}, harness.get, harness.delete,
-  harness.query {:kind}.```
-  [store call payload]
+  harness.query {:kind :view}; :view "reuse" answers the reuse ledger's rows
+  (src/reuse.janet) as `session-id` sees them. `note` (fn [event keys]), when given, hears what the
+  call did to the entries for the reuse ledger: :created, :used or :forget.```
+  [store call payload &opt note session-id]
   (defn check-kind [k] (unless (index-of k kinds) (errorf "harness: unknown kind %v" k)) k)
+  (default note (fn [_ _]))
   (case call
-    "harness.put" (do (check-kind (payload :kind))
-                    (log/put-key store (key-of (payload :kind) (payload :name))
+    "harness.put" (let [key (key-of (check-kind (payload :kind)) (payload :name))]
+                    (log/put-key store key
                                  {:kind (payload :kind) :name (payload :name) :text (payload :text)
                                   :at (os/time)})
+                    (note :created [key])
                     true)
-    "harness.get" (get (log/get-key store (key-of (check-kind (payload :kind)) (payload :name))) :text)
-    "harness.delete" (do (log/delete-key store (key-of (check-kind (payload :kind)) (payload :name))) true)
-    "harness.query" (let [prefix (if (payload :kind) (key-of (check-kind (payload :kind)) "") "harness/")]
-                      (map |(log/get-key store $) (log/keys-with-prefix store prefix)))
+    "harness.get" (let [key (key-of (check-kind (payload :kind)) (payload :name))
+                        e (log/get-key store key)]
+                    (when e (note :used [key]))
+                    (get e :text))
+    "harness.delete" (let [key (key-of (check-kind (payload :kind)) (payload :name))]
+                       (log/delete-key store key)
+                       (note :forget [key])
+                       true)
+    "harness.query" (let [prefix (if (payload :kind) (key-of (check-kind (payload :kind)) "") "harness/")
+                          keys (log/keys-with-prefix store prefix)
+                          found (map |(log/get-key store $) keys)]
+                      (case (payload :view)
+                        nil (do (note :used keys) found)
+                        "reuse" (reuse/report store found session-id)
+                        (errorf "harness: unknown view %v" (payload :view))))
     :unhandled))
 
 (defn entries
@@ -66,7 +82,9 @@
   ((ctx :host-call) "harness.delete" {:kind kind :name name}))
 
 (def-tool harness-query
-  "Entries (all, or of :kind) as [{:kind :name :text :at} ...]."
+  ```Entries (all, or of :kind) as [{:kind :name :text :at} ...]. With :view
+  "reuse", each entry's reuse instead: its standing ("new", "unused",
+  "used-once", "reused") and how many later sessions were offered and used it.```
   {:effect :read}
-  [&named kind [:maybe [:enum "skill" "memory" "prompt" "refinement"]]]
-  ((ctx :host-call) "harness.query" {:kind kind}))
+  [&named kind [:maybe [:enum "skill" "memory" "prompt" "refinement"]] view [:maybe [:enum "reuse"]]]
+  ((ctx :host-call) "harness.query" {:kind kind :view view}))

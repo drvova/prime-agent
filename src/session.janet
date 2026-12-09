@@ -17,6 +17,7 @@
 (import ./agent :as agent)
 (import ./kernel/worker :as worker)
 (import ./continual :as continual)
+(import ./reuse :as reuse)
 (import ./compaction :as compaction)
 (import ./settings :as settings)
 (import ./kernel/orphan_journal :as orphans)
@@ -196,6 +197,14 @@
   (def reaped (orphans/reap journal))
   (def scope (types/make-scope :cwd (rec :cwd) :env (get opts :env {}) :session-id id))
   (def servers (mcp/connect-all (mcp/manager scope (conf :mcpServers))))
+  # The reuse ledger hears what this session does with the harness entries;
+  # every entry is offered to it (its prompt, digest or kernel carries it).
+  (defn note-reuse [event keys]
+    (if (= event :forget)
+      (reuse/forget store keys)
+      (reuse/record store event keys id (rec :cwd))))
+  (reuse/import-file store (string (opts :dir) "/reuse/ledger.json"))
+  (note-reuse :offered (log/keys-with-prefix store "harness/"))
   (def s (agent/open-session
            (merge {:auto-compact (conf :autoCompaction) :compact-threshold (conf :compactionThreshold)
                    :compact-keep-tokens (conf :compactionKeepTokens) :cell-timeout (conf :cellTimeout)
@@ -207,7 +216,7 @@
                         :spill-dir (string (opts :dir) "/spill/" id)
                         :auth-file (string (opts :dir) "/auth.json")
                         :host-handler (fn [call payload]
-                                        (var r (continual/handle store call payload))
+                                        (var r (continual/handle store call payload note-reuse id))
                                         (when (= r :unhandled) (set r (mcp/handle servers call payload)))
                                         (when (= r :unhandled) (set r (checkpoints/handle (opts :dir) scope call payload)))
                                         (when (= r :unhandled) (set r (history-call store call payload)))

@@ -301,6 +301,46 @@ Status (branch `port/w5-storage`):
   autonomous runs, refinement passes, the reuse ledger, trace upload.
 - Verifier: the cron store tests; a daemon restart that fires a due job
   once.
+- Done (branch `port/w8-scheduling`):
+  - `src/schedule.janet`: the schedule grammar and evaluator (durations,
+    instants, cron with aliases, `every`/`at`), checked against the Rust
+    golden rows (`test/fixtures/cron/schedule-golden.jsonl`).
+  - `src/cron/`: the job shape and due rule (`jobs`), the store with its
+    claim and catch-up rule, dispatch records, interrupted-dispatch recovery
+    and the Rust `scheduled-jobs.json` import (`store`), heartbeats and the
+    model's heartbeats (`heartbeats`), kernel-scheduled jobs (`repl_schedule`),
+    the heartbeat command rules (`heartbeat_commands`), the timer loop with
+    failure backoff (`scheduler`), the kernel host calls (`host`) and
+    `event-define`/`event-list` (`tools`, kinds `schedule` and `heartbeat`).
+  - `src/runtime/schedules.janet`: the daemon fires due jobs and heartbeats
+    as turns on the session's lane (opening a held session, deferring a busy
+    one, cancelling a deleted session's jobs), withdraws a heartbeat's queued
+    fire, and answers `schedules.list`, `schedule.add`, `schedule.cancel`
+    and `session.{heartbeat,set_heartbeat,update_heartbeat,manage_heartbeat}`.
+  - `src/reuse.janet`: the reuse ledger (created/offered/used, standings,
+    bounds, the Rust `reuse/ledger.json` import), fed by the harness calls
+    and a session's open; `(harness-query :view "reuse")` reads it.
+  - Refinement passes are recorded as harness kind `"refinement"`
+    (`src/continual.janet`).
+  - Tests: `test-schedule`, `test-cron-store`, `test-cron-scheduler`,
+    `test-cron-runtime` (a restart fires a due job exactly once; a claim a
+    dying daemon held is released, not run again), `test-reuse`.
+- Remains:
+  - Autonomous runs (`autonomous`: driver and gates), the refinement planner,
+    executor and ranking, and agent trace upload (`agent_traces`, continuous
+    and fire-and-forget, with its pacing).
+  - The reuse ledger's skill tracking for file skills (`note_read`,
+    `note_write`, `/skill:` expansion) and the CLI `reuse` report and prune
+    (W11).
+  - The stopped-on-purpose no-wake rule, publishing `agent/<id>/schedules`,
+    subagent heartbeats, `event-define` for sources and subscriptions
+    (W4/W9), the CLI `schedule` commands (W11); `src/sources.janet` timers
+    still use their own grammar instead of `src/schedule.janet`; session
+    file paths are compared as given (no `resolve_path` normalization) when
+    jobs are rebound.
+  - Not ported by design: the Rust per-session artifact partitions and the
+    cross-process lock-directory tests (the daemon is the agent store's one
+    writer).
 
 ### W9 — Runtime daemon parity (pa-runtime 43k, pa-sources 2k)
 - The Janet wire (D1): frames, topics, replay after a sequence, the trust gate with its classes, subagent ledger and display
