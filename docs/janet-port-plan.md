@@ -565,19 +565,58 @@ Done (branch `port/w9-runtime`):
   `test-keeper`, and `test-runtime-daemon-e2e` (steers, follow-ups, queue
   edits, abort and resume, reconnect replay, the death handed on).
 
+Done (branch `port/w9-e2e`):
+- The bus reads and keeps only what it needs: the log store keeps a trim
+  offset per stream (`trim`/`base` records, `log/stream-length`), so
+  `last-seq` copies nothing and `replay`/`tail` read only their range; the
+  `bus` stream keeps a window (`bus/max-kept`, 20,000) and drops its older
+  half past twice that, sequences going on; the daemon compacts a store of
+  mostly dead records at boot.
+- Every `agent/<id>/stream` event carries the session's own `:sequence`,
+  stamped by the bus whoever publishes it (`runtime/publish-stream` takes
+  no counter any more).
+- The keeper: signalled, it records the stop intent, stops its daemon
+  (TERM, KILL after its grace) and exits 0; the daemon's own stop records
+  the intent; each death record names its exit or signal and outcome;
+  `status` prints the last death, `shutdown --force` escalates to signals
+  (through `src/kernel/processes.janet`) for an unreachable or wedged daemon.
+- The follow-up mode "all" runs the follow-ups queued behind a turn as one
+  turn (each its own user row); steers that start a turn of their own run
+  together unless `steeringMode` is "one-at-a-time".
+- Webhook sources (`src/events.janet`): loopback only, the token in
+  `auth.json` as `webhook:<name>` (shown once, in the define's answer,
+  deleted with the source), a new port recorded when its own is taken,
+  every event Untrusted; `sources` and `subscriptions` on the wire.
+- The ledger's display files (`session-artifacts/<parent>/<child>/rlm-subagent.json`).
+  A child a stopped or dead daemon left running is listed as failed
+  ("interrupted"), as Rust's `family.rs` does, not revived running.
+- The queue view goes idle before a finished task's status;
+  `session.abort_and_send_queued`, `session.withdraw` and
+  `session.restore_input`.
+- A stop tells every client (`system/closing`, live only) and ends their
+  connections; a second daemon on one agent dir names the daemon holding
+  it; a stop mid-turn settles that turn as cut off and queues the
+  continuation prompt first (`runtime/continuation-prompt`), which the next
+  daemon runs once (a subagent's turn is cut off with nothing queued).
+- The slice shim (`csrc/slice.c`) left its lock held when it panicked: a
+  cell cut off by a closing kernel stopped its slicer after the VM was
+  forgotten, and every later kernel hung. Found by the lifecycle scenario.
+- Tests: `test-runtime-daemon-{e2e,stream,turns,questions,lifecycle,keeper,webhooks}`
+  (on `test/daemon_bed.janet`), and the window and sequence tests in
+  `test-wire`.
+
 Remains:
-- `/better` and `session.record_better_outcome`; service tiers.
-- The ledger's display files; a reopened child revived running rather than
-  settled as interrupted; `rlm-spawn` passing `domains:` to a web worker.
-- The follow-up mode "all" batching several follow-ups into one turn.
-- Webhook sources delivering untrusted tasks (the event sources have no
-  webhooks yet).
-- The keeper stopping its daemon when the keeper itself is signalled, and
-  `status`/`doctor` reading the death log.
-- A per-session stream sequence on events published outside the stream.
-- Nothing records a stop intent yet (a stop that escalates to a kill).
-- `bus/last-seq`, `bus/tail` and the store-backed replay copy the whole
-  `bus` stream on each call; the stream itself is never compacted.
+- `/better` and `session.record_better_outcome`; service tiers;
+  `rlm-spawn` passing `domains:` to a web worker.
+- `runtime_daemon_e2e` scenarios not yet ported: side questions, schedules
+  and heartbeats over the wire, spawn gates, leases, reliability (crash and
+  rebuild), switches, tree moves, user bash, the inbound goldens.
+- A revived session's faux model has no script (Rust keeps a faux queue per
+  session); the continuation's run is checked by its task, not its reply.
+- A failed model call leaves no assistant error row; `session.compact` does
+  not run in the lane.
+- The todo list reaches the stream when its cell ends (it rides the cell's
+  reply), not as it is set.
 
 Review fixes (branch `port/w9-runtime-review`): a background job an
 untrusted turn spawned keeps that turn's trust after it ends (each cell
