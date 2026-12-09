@@ -518,19 +518,22 @@
               (do
             (def name (or (unquoted-literal (or (read-word p) [])) (fail p "expected a name after `for`")))
             (var words nil)
+            (var text (string "for " name))
             (when (= (peek-op p) ";") (++ (p :pos)))
             (skip-newlines p)
             (when (= (peek-reserved p) "in")
               (read-word p)
               (set words @[])
+              (def start (p :pos))
               (while (and (not (peek-op p)) (not (peek-reserved p)))
                 (array/push words (read-word p)))
+              (set text (string/trimr (string text " in " (string/trim (string/slice (p :src) start (p :pos))))))
               (when (= (peek-op p) ";") (++ (p :pos))))
             (skip-newlines p)
             (take-reserved p "do")
             (def body (parse-list p ["done"]))
             (take-reserved p "done")
-            {:type :for :name name :words words :body body})))
+            {:type :for :name name :words words :body body :text text})))
     "case" (do (read-word p)
              (def subject (or (read-word p) (fail p "expected a word after `case`")))
              (skip-newlines p)
@@ -578,6 +581,7 @@
               (if (= (c :type) :function) c (merge c {:redirs (parse-redirects p)})))
             (do
               (def line (line-of p))
+              (def start (p :pos))
               (def assigns @[])
               (def words @[])
               (def redirs @[])
@@ -609,7 +613,8 @@
                     (set going false))))
               (when (and (not func) (empty? words) (empty? assigns) (empty? redirs))
                 (fail p (string "unexpected " (if-let [op (peek-op p)] (string "`" (string/replace "\n" "newline" op) "`") "end of file"))))
-              (or func {:type :simple :assigns assigns :words words :redirs redirs :line line})))))))
+              (or func {:type :simple :assigns assigns :words words :redirs redirs :line line
+                        :text (string/trim (string/slice (p :src) start (p :pos)))})))))))
 
 (defn- parse-pipeline [p]
   (var bang false)

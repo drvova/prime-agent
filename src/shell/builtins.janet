@@ -320,11 +320,12 @@
 (def- set-option-names
   {"errexit" :errexit "nounset" :nounset "xtrace" :xtrace "noglob" :noglob "allexport" :allexport
    "pipefail" :pipefail "noclobber" :noclobber "verbose" :verbose "monitor" :monitor "notify" :notify
-   "noexec" :noexec "hashall" :hashall "braceexpand" :braceexpand "posix" :posix})
+   "noexec" :noexec "hashall" :hashall "braceexpand" :braceexpand "posix" :posix
+   "errtrace" :errtrace "functrace" :functrace})
 
 (def- set-option-letters
   {101 :errexit 117 :nounset 120 :xtrace 102 :noglob 97 :allexport 67 :noclobber 118 :verbose
-   109 :monitor 98 :notify 110 :noexec 104 :hashall 66 :braceexpand})
+   109 :monitor 98 :notify 110 :noexec 104 :hashall 66 :braceexpand 69 :errtrace 84 :functrace})
 
 (defn- set-options [sh args io]
   (var i 0)
@@ -363,6 +364,83 @@
 (defn- number-arg [who s]
   (or (and s (peg/match ~(* (? "-") (some (range "09")) -1) s) (scan-number s))
       (ex/shell-error (string who ": " s ": numeric argument required"))))
+
+# ------------------------------------------------------------------
+# Traps
+
+(def- signal-names
+  "Linux's signal numbers -> bash's names for them."
+  (let [t @{}]
+    (eachp [k name] ["HUP" "INT" "QUIT" "ILL" "TRAP" "ABRT" "BUS" "FPE" "KILL" "USR1" "SEGV" "USR2"
+                     "PIPE" "ALRM" "TERM" "STKFLT" "CHLD" "CONT" "STOP" "TSTP" "TTIN" "TTOU" "URG"
+                     "XCPU" "XFSZ" "VTALRM" "PROF" "WINCH" "IO" "PWR" "SYS"]
+      (put t (inc k) (string "SIG" name)))
+    (put t 34 "SIGRTMIN")
+    (for k 35 50 (put t k (string "SIGRTMIN+" (- k 34))))
+    (for k 50 64 (put t k (string "SIGRTMAX-" (- 64 k))))
+    (put t 64 "SIGRTMAX")
+    t))
+
+(def- trap-order
+  "Every trap name in the order `trap` lists them."
+  ["EXIT" ;(map signal-names (sort (keys signal-names))) "DEBUG" "ERR" "RETURN"])
+
+(defn- trap-name
+  "The trap a spec names (a number, or a name with or without SIG, in any case), or nil."
+  [spec]
+  (def n (when (peg/match ~(* (some (range "09")) -1) spec) (scan-number spec)))
+  (def upper (string/ascii-upper spec))
+  (cond
+    n (if (= n 0) "EXIT" (signal-names n))
+    (index-of upper ["EXIT" "DEBUG" "ERR" "RETURN"]) upper
+    (index-of (string "SIG" upper) trap-order) (string "SIG" upper)
+    (index-of upper trap-order) upper))
+
+(defn visible-traps
+  ```The traps `trap` lists in `sh`: a subshell shows its parent's until it
+  sets one of its own, as bash does.```
+  [sh]
+  (if (and (sh :shown-traps) (not (sh :traps-set))) (sh :shown-traps) (sh :traps)))
+
+(defn- trap
+  ```trap [-lp] [[ACTION] SPEC...]: the handlers are kept by name; the
+  interpreter runs EXIT, ERR, DEBUG and RETURN. No signal reaches a script,
+  so a signal's handler is kept and listed but never runs.```
+  [sh argv io]
+  (def args (if (= (get argv 1) "--") (slice argv 2) (slice argv 1)))
+  (defn show [names]
+    (def traps (visible-traps sh))
+    (each name names
+      (when-let [action (get traps name)]
+        (io/write (io 1) "trap -- '" (string/replace-all "'" `'\''` action) "' " name "\n"))))
+  (defn named [specs]
+    # The traps `specs` name; an invalid one fails the command once the
+    # others are done.
+    (def bad (find |(nil? (trap-name $)) specs))
+    [(keep trap-name specs) bad])
+  (defn finish [bad]
+    (if bad (ex/shell-error (string "trap: " bad ": invalid signal specification")) 0))
+  (cond
+    (empty? args) (do (show trap-order) 0)
+    (= (args 0) "-l")
+    (do (def numbers (sort (keys signal-names)))
+      (eachp [k n] numbers
+        (io/write (io 1) (string/format "%2d) %s" n (signal-names n))
+                  (if (or (= 4 (% k 5)) (= k (dec (length numbers)))) "\n" "\t")))
+      0)
+    (= (args 0) "-p")
+    (let [[names bad] (named (slice args 1))]
+      (show (if (= 1 (length args)) trap-order names))
+      (finish bad))
+    (and (= 1 (length args)) (nil? (trap-name (args 0))))
+    (do (io/write (io 2) "trap: usage: trap [-lp] [[arg] signal_spec ...]\n") 2)
+    (do
+      # A lone spec, a first word that is a number, or `-` resets.
+      (def reset (or (= 1 (length args)) (= (args 0) "-") (peg/match ~(* (some (range "09")) -1) (args 0))))
+      (def [names bad] (named (if (and reset (not= (args 0) "-")) args (slice args 1))))
+      (each name names (put (sh :traps) name (unless reset (args 0))))
+      (put sh :traps-set true)
+      (finish bad))))
 
 (def table
   "Builtin name -> (fn [sh argv io] status)."
@@ -456,13 +534,4 @@
             (each a (slice argv 1) (set v (ex/arith sh a)))
             (if (= v 0) 1 0))
     "getopts" getopts
-    "trap" (fn [sh argv io]
-             (def args (filter |(not= $ "--") (slice argv 1)))
-             (cond
-               (or (empty? args) (= args ["-p"]))
-               (eachp [sig action] (sh :traps) (io/write (io 1) "trap -- '" action "' " sig "\n"))
-               (= 1 (length args)) (put (sh :traps) (args 0) nil)
-               (each sig (slice args 1)
-                 (def name (case sig "0" "EXIT" (string/triml sig "SIG")))
-                 (put (sh :traps) name (if (= (args 0) "-") nil (args 0)))))
-             0)})
+    "trap" trap})
