@@ -8,7 +8,7 @@
 (import ./runtime/rpc :as rpc)
 (import ./runtime/daemon :as daemon)
 (import ./runtime/keeper :as keeper)
-(import ./kernel/worker :as worker)
+(import ./std/natives :as natives)
 (import ./tui :as tui)
 (import ./catalog :as catalog)
 (import ./transcript :as transcript)
@@ -41,9 +41,14 @@
   [rows cwd]
   (get (first (sort-by |(- (or (transcript/iso-ms ($ :modified)) 0)) (filter |(= ($ :cwd) cwd) rows))) :id))
 
-(defn- self-path []
-  (def f (dyn :current-file))
-  (if (string/has-prefix? "/" f) f (string (os/cwd) "/" f)))
+(defn- launch-command
+  ```The command that starts this program again: the release binary alone
+  (csrc/standalone.c), or `janet` with the script it is running.```
+  []
+  (if (dyn :prime-agent-standalone)
+    [(dyn *executable*)]
+    (let [f (dyn :current-file)]
+      [(or (dyn *executable*) "janet") (if (string/has-prefix? "/" f) f (string (os/cwd) "/" f))])))
 
 (defn- load-script [opts]
   (when-let [p (opts :script)] (array ;(json/decode (slurp p)))))
@@ -56,7 +61,7 @@
       (do
         # A kept launch: the process started is the daemon's keeper (the
         # environment reaches it only with the :e flag).
-        (os/spawn [(or (dyn *executable*) "janet") (self-path) "--mode" "daemon" "--agent-dir" dir] :pde
+        (os/spawn [;(launch-command) "--mode" "daemon" "--agent-dir" dir] :pde
                   (merge env {keeper/keeper-env "1"}))
         # Wait for the daemon's port file and a successful hello.
         (var c nil)
@@ -101,7 +106,7 @@
           (do (eprint "prime-agent: " (or (done :error) (done :status))) 1))))
     "daemon"
     (if (get env keeper/keeper-env)
-      (keeper/run dir [(or (dyn *executable*) "janet") (self-path) "--mode" "daemon" "--agent-dir" dir] env)
+      (keeper/run dir [;(launch-command) "--mode" "daemon" "--agent-dir" dir] env)
       (let [d (daemon/start dir :launch-env env)
             stopped (ev/chan 1)]
         (os/sigaction :term (fn [] ((d :stop)) (ev/give stopped true)) true)
@@ -119,7 +124,7 @@
       (runtime/shutdown rt)
       0)
     "tui"
-    (let [tty-env (try (native (string (worker/native-dir) "/tty.so")) ([_] nil))]
+    (let [tty-env (try (native (string (natives/native-dir) "/tty.so")) ([_] nil))]
       # The TUI reads :session once connected, so --continue resolves the
       # previous session after the first paint, on the connecting fiber.
       (def conf (settings/open dir :cwd session-cwd))

@@ -1,0 +1,172 @@
+# The Janet port (src/, csrc/, test/): its test suite on every push and pull
+# request, and its release archives on version tags.
+#
+# `make janet-test` is the gate. It runs every test/test-*.janet file,
+# test-golden.janet (the kernel's golden corpus, matched exactly) among them;
+# `make janet-golden` re-records that corpus (BLESS=1) and is not a check.
+# Janet itself is built from the pinned source scripts/fetch-janet.sh verifies
+# (tag, commit and tree SHA-256), the same source the release binary embeds.
+#
+# On a vX.Y.Z tag the `dist` jobs build the linux-x64 and linux-arm64
+# archives (`make janet-dist`) inside the reviewed ubuntu:22.04 image, so the
+# binaries need nothing newer than glibc 2.35, install each with install.sh in
+# a temporary HOME, and upload them with a combined manifest and SHA256SUMS
+# as workflow artifacts. They are not promoted to the release channel: the
+# channel keeps serving release.yml's Rust archives until the cutover is
+# decided (docs/janet-port-plan.md, W13).
+name: janet
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  pull_request:
+
+permissions: {}
+
+concurrency:
+  group: janet-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+jobs:
+  test:
+    name: make janet-test
+    if: github.ref_type != 'tag'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Install build and test prerequisites
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential git libssl-dev pkg-config tmux sqlite3 ripgrep
+      - name: Build and install the pinned Janet
+        run: |
+          set -euo pipefail
+          sh scripts/fetch-janet.sh build/janet-src
+          make -C build/janet-src -j"$(nproc)"
+          sudo make -C build/janet-src install
+          janet -v
+      - name: make janet-test
+        run: make janet-test
+
+  tag-check:
+    name: tag matches the port's version
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Compare the tag with src/cli/registry.janet's version
+        run: |
+          set -euo pipefail
+          tag_ver="${GITHUB_REF_NAME#v}"
+          port_ver="$(sed -n 's/^(def version "[^"]*" "\([^"]*\)")$/\1/p' src/cli/registry.janet)"
+          [[ "${tag_ver}" == "${port_ver}" ]] \
+            || { echo "tag v${tag_ver} does not match the port's version ${port_ver}"; exit 1; }
+
+  dist:
+    name: dist-${{ matrix.platform }}
+    needs: tag-check
+    runs-on: ${{ matrix.runs-on }}
+    # The reviewed ubuntu:22.04 index release.yml pins (multi-arch): the
+    # binaries are built against glibc 2.35 and checked to start on it.
+    container:
+      image: mirror.gcr.io/library/ubuntu@sha256:b8b6ee6aa931ecd9d0d952abc34dc0e5f7c6a30c6bb71b079fe399fde0329c02
+    defaults:
+      run:
+        shell: bash
+    permissions:
+      contents: read
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-x64
+            runs-on: ubuntu-24.04
+          - platform: linux-arm64
+            runs-on: ubuntu-24.04-arm
+    steps:
+      - name: Install build prerequisites (Ubuntu 22.04 container)
+        run: |
+          set -euo pipefail
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential ca-certificates curl git libssl-dev pkg-config python3
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Trust the mounted checkout
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - name: make janet-dist
+        run: make janet-dist
+      - name: "GLIBC baseline gate: no symbols above GLIBC_2.35 (Ubuntu 22.04)"
+        run: |
+          set -euo pipefail
+          for f in build/dist-bin/prime-agent build/dist-bin/*.so; do
+            newest="$(objdump -T "$f" | grep -o 'GLIBC_[0-9.]*' | sed 's/^GLIBC_//' | sort -uV | tail -n 1)"
+            [[ "$(printf '%s\n2.35\n' "$newest" | sort -V | tail -n 1)" == "2.35" ]] \
+              || { echo "$f needs GLIBC_${newest}, above the 2.35 floor"; exit 1; }
+          done
+      - name: Install the archive with install.sh in a temporary HOME
+        run: |
+          set -euo pipefail
+          home="$(mktemp -d)"
+          archive="$(ls build/dist/prime-agent-*-${{ matrix.platform }}.tar.gz)"
+          HOME="$home" sh install.sh --archive "$archive"
+          [[ "$("$home/.local/bin/prime-agent" --version)" == "${GITHUB_REF_NAME#v}" ]]
+          "$home/.local/bin/prime-agent" --help > /dev/null
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: janet-dist-${{ matrix.platform }}
+          path: |
+            build/dist/prime-agent-*.tar.gz
+            build/dist/SHA256SUMS
+            build/dist/manifest.json
+          if-no-files-found: error
+
+  combine:
+    name: combined manifest and checksums
+    needs: dist
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: janet-dist-*
+          path: incoming
+      - name: Merge the per-platform manifests and SHA256SUMS
+        run: |
+          set -euo pipefail
+          mkdir -p release
+          cp incoming/*/prime-agent-*.tar.gz release/
+          cat incoming/*/SHA256SUMS | sort -k2 > release/SHA256SUMS
+          (cd release && sha256sum -c SHA256SUMS)
+          python3 - <<'PY'
+          import json, pathlib
+          rows, version = [], None
+          for path in sorted(pathlib.Path("incoming").glob("*/manifest.json")):
+              manifest = json.loads(path.read_text())
+              assert version in (None, manifest["version"]), "the platforms disagree on the version"
+              version = manifest["version"]
+              rows.extend(manifest["binaries"])
+          rows.sort(key=lambda row: row["file"])
+          pathlib.Path("release/manifest.json").write_text(
+              json.dumps({"version": version, "binaries": rows}, indent=2) + "\n")
+          PY
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: janet-release
+          path: release/
+          if-no-files-found: error

@@ -14,6 +14,7 @@
 (import ./sign_in :as sign-in)
 (import ./model_list :as model-list)
 (import ./session_store :as session-store)
+(import ./self_update :as self-update)
 (import ../prompt_command :as prompt-command)
 (import ../runtime/rpc :as rpc)
 
@@ -147,6 +148,11 @@
   modes to run. `env` and `cwd` are the launch environment and directory;
   :interactive says whether standard input is a terminal.```
   [args &named env cwd interactive]
+  # Installers from before the kernel was built in run the release binary
+  # with this one flag after extracting it; nothing is left to prepare.
+  (when (and (= 1 (length args)) (= (first args) "--prime-agent-bootstrap"))
+    (print "kernel: built in, nothing to prepare")
+    (break [:done 0]))
   (def args (rotate-global-flags args))
   (when (= (first args) "help")
     (when-let [path (help-path args 1)]
@@ -232,5 +238,8 @@
                                "Run \"prime-agent help model\" for usage."))
                 (> (length rest) 2) (report/fail "Usage: prime-agent model list [search]")
                 (model-list/run (slice rest 1) dir env))
-      "prompt" (prompt-command/run rest cwd dir :home (get env "HOME" ""))))
+      "prompt" (prompt-command/run rest cwd dir :home (get env "HOME" ""))
+      # Only the release binary (csrc/standalone.c) is an installed one.
+      "update" (self-update/run rest :env env
+                                :executable (when (dyn :prime-agent-standalone) (dyn *executable*)))))
   [:done code])

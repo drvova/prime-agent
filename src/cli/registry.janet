@@ -3,8 +3,7 @@
 # top-level option groups, the help texts built from them, and the
 # nearest-command suggestion. Wording is the Rust release's for each command
 # the port keeps; commands whose subject the port does not have (the agents
-# view, incident logs, Rust release updates, HTML export, the TUI config
-# selector) are not listed.
+# view, incident logs, HTML export, the TUI config selector) are not listed.
 
 (def command-name "The command users type." "prime-agent")
 
@@ -70,6 +69,12 @@
          :options ["--local  Remove from the current project configuration"])
    (spec ["package" "list"] "package list" "List installed capability packages")
    (spec ["package" "update"] "package update [source]" "Update capability packages")
+   (spec ["update"] "update [--check]" "Update to the latest version (sessions preserved)"
+         :description "`prime-agent update` reads the release channel, downloads this platform's archive, checks its SHA-256 against the channel manifest and the release's SHA256SUMS, checks that the new binary runs, and swaps it in place of the installed one; the version it replaced is kept for --rollback. Your sessions and configuration are never touched. Restart prime-agent after the update to run the new build."
+         :options ["--check  Print the latest release vs the running version, without installing"
+                   "--force     Reinstall the latest release"
+                   "--rollback  Restore the previous version the last update kept"
+                   "--archive <path>  Install a local release archive"])
    (spec ["model"] "model list [search]" "Inspect available models")
    (spec ["model" "list"] "model list [search]" "List available models")
    (spec ["prompt"] "prompt [--model <selector>] [--cwd <dir>] [--json]"

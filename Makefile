@@ -230,20 +230,59 @@ JANET ?= janet
 JANET_CFLAGS ?= -O2 -fPIC -shared -Wall -Wextra -Werror $(shell pkg-config --cflags openssl 2>/dev/null)
 JANET_INCLUDE ?= $(shell $(JANET) -e '(print (dyn *syspath*))' 2>/dev/null | sed 's|/lib/janet$$|/include/janet|')
 
-.PHONY: janet-native janet-test
-janet-native: build/tls.so build/slice.so build/tty.so
+# The Janet VM the release binary links whole, so its shims resolve the
+# Janet API from the binary: libjanet.a's janet.o (the archive also holds
+# Janet's own main), from the installed Janet by default, from the pinned
+# source's build for `janet-dist`.
+JANET_STATIC_LIB ?= $(shell $(JANET) -e '(print (dyn *syspath*))' 2>/dev/null | sed 's|/janet$$||')/libjanet.a
+# Where the shims and the release binary are built.
+NATIVE_OUT ?= build
 
-build/tls.so: csrc/tls.c
-	mkdir -p build
+.PHONY: janet-native janet-test janet-dist
+janet-native: $(NATIVE_OUT)/tls.so $(NATIVE_OUT)/slice.so $(NATIVE_OUT)/tty.so $(NATIVE_OUT)/fs.so $(NATIVE_OUT)/prime-agent
+
+$(NATIVE_OUT)/tls.so: csrc/tls.c
+	mkdir -p $(NATIVE_OUT)
 	$(CC) $(JANET_CFLAGS) -I$(JANET_INCLUDE) $< -o $@ -lssl -lcrypto
 
-build/slice.so: csrc/slice.c
-	mkdir -p build
+$(NATIVE_OUT)/slice.so: csrc/slice.c
+	mkdir -p $(NATIVE_OUT)
 	$(CC) $(JANET_CFLAGS) -I$(JANET_INCLUDE) $< -o $@ -lpthread
 
-build/tty.so: csrc/tty.c
-	mkdir -p build
+$(NATIVE_OUT)/tty.so: csrc/tty.c
+	mkdir -p $(NATIVE_OUT)
 	$(CC) $(JANET_CFLAGS) -I$(JANET_INCLUDE) $< -o $@
+
+$(NATIVE_OUT)/fs.so: csrc/fs.c
+	mkdir -p $(NATIVE_OUT)
+	$(CC) $(JANET_CFLAGS) -I$(JANET_INCLUDE) $< -o $@
+
+# The release binary: csrc/standalone.c with the Janet VM linked in.
+$(NATIVE_OUT)/janet-vm.o: $(JANET_STATIC_LIB)
+	mkdir -p $(NATIVE_OUT)/vm
+	cd $(NATIVE_OUT)/vm && ar x $(JANET_STATIC_LIB) janet.o
+	mv $(NATIVE_OUT)/vm/janet.o $@
+	rmdir $(NATIVE_OUT)/vm
+
+$(NATIVE_OUT)/prime-agent: csrc/standalone.c $(NATIVE_OUT)/janet-vm.o
+	$(CC) -O2 -Wall -Wextra -Werror -I$(JANET_INCLUDE) $< $(NATIVE_OUT)/janet-vm.o -o $@ \
+	  -rdynamic -lm -ldl -lpthread -lrt
+
+# The release archive for this machine's platform (linux-x64 or linux-arm64)
+# in build/dist/: Janet built from the pinned source (scripts/fetch-janet.sh
+# checks its tag, commit and tree SHA-256), the binary and shims built
+# against it, then assembled by scripts/package-janet.sh and checked
+# against what installers already in the field require.
+JANET_SRC ?= build/janet-src
+JANET_DIST_VERSION ?= $(shell sed -n 's/^(def version "[^"]*" "\([^"]*\)")$$/\1/p' src/cli/registry.janet)
+
+janet-dist:
+	sh scripts/fetch-janet.sh $(JANET_SRC)
+	$(MAKE) -C $(JANET_SRC)
+	$(MAKE) NATIVE_OUT=build/dist-bin JANET_INCLUDE=$(CURDIR)/$(JANET_SRC)/build \
+	  JANET_STATIC_LIB=$(CURDIR)/$(JANET_SRC)/build/libjanet.a janet-native
+	sh scripts/package-janet.sh --bin-dir build/dist-bin --version $(JANET_DIST_VERSION) --out-dir build/dist
+	python3 scripts/release/native_compat.py build/dist/prime-agent-$(JANET_DIST_VERSION)-*.tar.gz
 
 # The tests start and kill process groups: where unshare can, they run in a
 # process namespace of their own, so a stray signal never reaches the

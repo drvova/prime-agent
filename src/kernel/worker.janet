@@ -15,18 +15,13 @@
 #   (kernel-cancel k id) (kernel-wait k id) (close-kernel k)
 
 (import ../types :as types)
+(import ../std/natives :as natives)
 
 (def- here
   (let [f (dyn :current-file)]
     (if (string/has-prefix? "/" f) f (string (os/cwd) "/" f))))
 
 (def- src-dir (string/slice here 0 (- (length here) (length "/kernel/worker.janet"))))
-
-(defn native-dir
-  "Where the native shims are built (PRIME_AGENT_NATIVE, else build/ beside src/)."
-  []
-  (or (os/getenv "PRIME_AGENT_NATIVE")
-      (string (string/slice src-dir 0 (- (length src-dir) 4)) "/build")))
 
 # ------------------------------------------------------------------
 # Kernel thread side
@@ -203,7 +198,7 @@
            :log (scope :log) :host-handler (opts :host-handler) :on-fact (opts :on-fact)})
   (ev/thread thread-main
              {:in in-ch :out out-ch :worker (string src-dir "/kernel/worker")
-              :native-dir (native-dir) :scope (table/to-struct (put (merge scope) :log nil))
+              :native-dir (natives/native-dir) :scope (table/to-struct (put (merge scope) :log nil))
               :policy (opts :policy) :tool-modules (opts :tool-modules)
               :step-budget (opts :step-budget) :output-store (opts :output-store)
               :orphan-journal (opts :orphan-journal) :persistent-home (opts :persistent-home) :depth (opts :depth) :model (opts :model)

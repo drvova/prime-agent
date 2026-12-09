@@ -10,11 +10,16 @@
  *   (tls/read tls n &opt buf)           -> buffer, or nil at EOF
  *   (tls/write tls bytes)               -> nil
  *   (tls/close tls)                     -> nil
+ *   (tls/sha256 bytes)                  -> the 32-byte digest, as a string
+ *
+ * The digest is OpenSSL's too: the self-update checks a release archive of
+ * several megabytes against its published SHA-256 with it.
  */
 #include <janet.h>
 #include <openssl/ssl.h>
 #include <openssl/err.h>
 #include <openssl/x509v3.h>
+#include <openssl/evp.h>
 #include <string.h>
 
 typedef struct {
@@ -241,11 +246,23 @@ static Janet cfun_close(int32_t argc, Janet *argv) {
     return janet_wrap_nil();
 }
 
+static Janet cfun_sha256(int32_t argc, Janet *argv) {
+    janet_fixarity(argc, 1);
+    JanetByteView v = janet_getbytes(argv, 0);
+    unsigned char digest[EVP_MAX_MD_SIZE];
+    unsigned int len = 0;
+    if (EVP_Digest(v.bytes, (size_t) v.len, digest, &len, EVP_sha256(), NULL) != 1) {
+        janet_panic("tls/sha256: the digest failed");
+    }
+    return janet_stringv(digest, (int32_t) len);
+}
+
 static const JanetReg cfuns[] = {
     {"wrap", cfun_wrap, "(tls/wrap stream host &opt verify)\n\nStart a TLS client session over a connected socket stream."},
     {"read", cfun_read, "(tls/read tls n &opt buf)\n\nRead up to n decrypted bytes; nil at end of stream."},
     {"write", cfun_write, "(tls/write tls bytes)\n\nWrite all bytes."},
     {"close", cfun_close, "(tls/close tls)\n\nSend close_notify and close the underlying stream."},
+    {"sha256", cfun_sha256, "(tls/sha256 bytes)\n\nThe SHA-256 digest of bytes (32 raw bytes)."},
     {NULL, NULL, NULL}
 };
 
