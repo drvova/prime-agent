@@ -268,6 +268,8 @@
                    :compact-reserve-tokens (get-in conf [:compaction :reserveTokens])
                    :compact-background-percent (settings/compaction-background-percent {:merged conf})
                    :context-thinning (conf :contextThinning)
+                   :auxiliary-model (conf :auxiliaryModel) :agent-dir (opts :dir)
+                   :model-allowlist (conf :model-allowlist)
                    :max-steps (conf :maxSteps) :step-budget (conf :kernelCellStepBudget)
                    :orphan-journal journal :persistent-home (string (opts :dir) "/persistent-shells")
                    :shell (settings/shell-choice (opts :dir))

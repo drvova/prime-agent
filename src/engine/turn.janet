@@ -17,6 +17,8 @@
 (import ./goals :as goals)
 (import ./context-edits :as context-edits)
 (import ./context-thinning :as context-thinning)
+(import ./auxiliary-model :as auxiliary)
+(import ./better :as better)
 (import ./boundary :as boundary)
 (import ./digest :as digest)
 (import ./loop-guard :as loop-guard)
@@ -282,6 +284,11 @@
   (def bind (worker/kernel-eval (s :kernel) (string "(def prompt " (string/format "%j" user-text) ") nil")))
   (unless (= (bind :status) :ok) (errorf "agent: could not bind the prompt: %s" (bind :error)))
   (when-let [state (s :harness-state)] (digest/deliver (s :messages) (state)))
+  # Rows owed since the last turn (an acceptance round's record) come first.
+  (when-let [owed (s :owed-rows)]
+    (array/concat (s :messages) owed)
+    (array/clear owed))
+  (better/arm s user-text)
   (array/push (s :messages)
               {:role :user
                :text (if (<= (length user-text) inline-prompt-bytes)
@@ -378,18 +385,22 @@
   # (or its failure) is the conversation's next row.
   (when-let [req (s :pending-refine)]
     (put s :pending-refine nil)
+    # The pass runs on the auxiliary model (engine/auxiliary-model).
+    (def refiner ((auxiliary/resolve s "refinement" target) :target))
     (defn ask [system user max-tokens]
-      (def t (providers/stream-turn target {:system system :max-tokens max-tokens :script (s :script)
-                                            :messages [{:role :user :text user}]}))
-      (cost/record (s :meter) (models/cost (target :model) (get t :usage {})))
+      (def t (providers/stream-turn refiner {:system system :max-tokens max-tokens :script (s :script)
+                                             :messages [{:role :user :text user}]}))
+      (cost/record (s :meter) (models/cost (refiner :model) (get t :usage {})))
       {:text (get-in t [:message :text] "") :stop (t :stop)})
-    (def [ok r] (protect (refinement/run (s :harness-store) (s :messages) (target :model) ask
+    (def [ok r] (protect (refinement/run (s :harness-store) (s :messages) (refiner :model) ask
                                          :instructions (req :instructions) :rollback (req :rollback))))
     (push-context (if ok
                     (string "[refinement: " (r :id) "]\n\n" (refinement/notice-body r))
                     (string "[refinement failed]\n\n" r))
                   "refinement_notice")
     ((s :on-event) (if ok {:type :refinement :result r} {:type :refinement :error (string r)})))
-  # The settled turn is the boundary where a background summary may start.
+  # The settled turn is the boundary where a background summary may start,
+  # and where armed acceptance checks run.
   (start-background s)
+  (better/after-turn s)
   {:text (or final "") :steps steps :stop (or stop :step-limit) :autonomous autonomous-stop})
