@@ -25,7 +25,7 @@
 (kb/define "app.question.toggle" ["space"] "Toggle the selected choice of an agent question")
 
 (defn- send [app q params]
-  (screens/call app "session.answer_question" (merge {:questionId (q :questionId)} params) :silent)
+  (screens/call app "session.answer_question" (struct :questionId (q :questionId) ;(kvs params)) :silent)
   :close)
 
 (screens/register "question"

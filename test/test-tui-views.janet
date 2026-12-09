@@ -1,0 +1,237 @@
+# The TUI's views, pure: the todo tray, the `!` card, the question panel,
+# `/btw`, the context window, the bash view and the agents view, fed keys,
+# stream events and daemon replies, read from their lines and the effects
+# they queue.
+(use ./harness)
+(import ../src/tui/app :as app)
+(import ../src/tui/screens :as screens)
+(import ../src/tui/layout :as layout)
+(import ../src/tui/screen :as screen)
+(import ../src/tui/todo_panel :as todo-panel)
+(import ../src/tui/bash_card :as bash-card)
+(import ../src/tui/context_view :as context-view)
+(import ../src/tui/bash_view :as bash-view)
+(import ../src/tui/agents_view :as agents-view)
+(import ../src/tui/chat :as chat)
+
+(def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-tui-views-" (os/time) (math/floor (* 1e6 (os/clock)))))
+(os/mkdir tmp)
+
+(defn- texts "Each line's text." [lines] (map |(string/join (map first $)) lines))
+(defn- press [a & ks] (each k ks (app/key a k)) a)
+(defn- attached []
+  (def a (app/make {:cwd tmp :model "faux" :env {}}))
+  (app/attach a "s1" {:model "faux"})
+  (app/take-effects a)
+  a)
+(defn- shown [a w h] (let [s (screens/top a)] (texts ((s :render) s a w h))))
+
+(defn- item [id text status &opt note phase] {:id id :text text :status status :note note :phase phase})
+(def todos [(item "1" "Read the session engine" "done")
+            (item "2" "Add the todo host requests" "done" "pa-core")
+            (item "3" "Wire the daemon surface" "in_progress" "attach caps")
+            (item "4" "Render the tray" "pending")
+            (item "5" "Write the kernel e2e test" "pending")])
+
+(deftest the-todo-tray-shows-folds-and-shrinks-like-pa-tui
+  (is= @["  Todos 2/5"
+         "  ✓ Read the session engine"
+         "  ✓ Add the todo host requests · pa-core"
+         "  ▸ Wire the daemon surface · attach caps"
+         "  ○ Render the tray"
+         "  ○ Write the kernel e2e test"]
+       (texts (todo-panel/render todos false "Alt+T" 80 40)))
+  # Narrow: notes drop, text truncates; narrower still, the header names the current item.
+  (is= @["  Todos 2/5" "  ✓ Read the session engine" "  ✓ Add the todo host reque…" "  ▸ Wire the daemon surface"
+         "  ○ Render the tray" "  ○ Write the kernel e2e te…"]
+       (texts (todo-panel/render todos false "Alt+T" 28 40)))
+  (is= @["  Todos 2/5 · Wire …"] (texts (todo-panel/render todos false "Alt+T" 20 40)))
+  (is= @["  Todos 2/5 · Wire the daemon surface"] (texts (todo-panel/render todos false "Alt+T" 80 10)))
+  # A long list folds around the current item, and expands.
+  (def long [;todos ;(map |(item (string $) (string "step " $) "pending") (range 6 13))])
+  (is= @["  Todos 2/12 · Alt+T expand" "  ✓ Add the todo host requests · pa-core"
+         "  ▸ Wire the daemon surface · attach caps" "  ○ Render the tray" "  ○ Write the kernel e2e test"
+         "  ○ step 6" "    +7 more"]
+       (texts (todo-panel/render long false "Alt+T" 80 40)))
+  (def expanded (texts (todo-panel/render long true "Alt+T" 80 40)))
+  (is= [13 "  Todos 2/12 · Alt+T collapse" "  ○ step 12"] [(length expanded) (first expanded) (last expanded)])
+  # Finished: one summary row; empty: nothing.
+  (is= @["  ✓ Todos 2/2 · all done"] (texts (todo-panel/render (take 2 todos) false "Alt+T" 80 40)))
+  (is= @[] (todo-panel/render [] false "Alt+T" 80 40))
+  # Phases head their items; closed items are struck through.
+  (def phased [(item "a" "Read the parser" "done" nil "Investigate") (item "b" "Try the old lexer" "dropped" nil "Investigate")
+               (item "c" "Fix the parser" "in_progress" nil "Fix") (item "d" "Run the suite" "pending" nil "Fix")])
+  (def tray (todo-panel/render phased false "Alt+T" 80 40))
+  (is= @["  Todos 2/4" "  Investigate 2/2" "    ✓ Read the parser" "    ✕ Try the old lexer" "  Fix 0/2"
+         "    ▸ Fix the parser" "    ○ Run the suite"]
+       (texts tray))
+  (is= [:todo-done :todo-dropped :todo-current] [((get-in tray [2 3]) 1) ((get-in tray [3 3]) 1) ((get-in tray [5 3]) 1)]))
+
+(deftest the-todo-tray-docks-above-the-editor-and-its-key-folds-it
+  (def a (attached))
+  (app/event a {:type "todo_update" :items [;todos ;(map |(item (string $) (string "step " $) "pending") (range 6 13))]})
+  (def scr (layout/frame a 80 30))
+  (def rows (map |(screen/row-text scr $) (range 30)))
+  (def at (find-index |(string/has-prefix? "  Todos 2/12" $) rows))
+  (is (and at (string/has-prefix? "──" (rows (+ at 7)))) rows)
+  (press a "alt+t")
+  (is (a :todos-expanded))
+  (is (string/find "Alt+T collapse" (screen/text (layout/frame a 80 30))))
+  # A finished list leaves the tray as the next prompt starts.
+  (app/event a {:type "todo_update" :items [(item "1" "only" "done")]})
+  (press a "h" "i" "enter")
+  (is= nil (a :todos)))
+
+(deftest bang-commands-run-on-the-session-and-show-as-cards
+  (is= {:command "ls -la" :excluded false} (bash-card/parse-bang "  ! ls -la"))
+  (is= {:command "env" :excluded true} (bash-card/parse-bang "!!env"))
+  (is= :bare (bash-card/parse-bang "!! "))
+  (is= nil (bash-card/parse-bang "hello !"))
+  (def a (attached))
+  (press a "!" "l" "s" "enter")
+  (is= @[[:call "session.bash" {:command "ls" :excludeFromContext false} :silent]] (app/take-effects a))
+  (is= false (a :running))
+  (app/event a {:type "bash_start" :command "ls" :excluded false})
+  (def card (last (get-in a [:chat :entries])))
+  (is= @["! $ ls" "╰ Running…"] (texts (chat/render-entry card 40 false)))
+  (app/event a {:type "bash_end" :command "ls" :exitCode 0 :output "a\nb\n" :cancelled false :truncated false})
+  (is= @["! $ ls" "│ a" "│ b" "╰ ✓ exit 0"] (texts (chat/render-entry card 40 false)))
+  # A long output shows its tail; `!!` says it stays out of the context.
+  (def out (string/join (map string (range 30)) "\n"))
+  (is= ["!! $ seq" "│ … 10 earlier lines" "│ 10" "╰ ✖ exit 2 · not in the context"]
+       (let [t (texts (bash-card/render {:command "seq" :excluded true :output out :exit-code 2} 40))]
+         [(t 0) (t 1) (t 2) (last t)]))
+  # The replayed row renders the same card.
+  (def c (chat/make))
+  (chat/load-messages c [{:message {:role "bashExecution" :command "pwd" :output "/x\n" :exitCode 0 :cancelled false}}])
+  (is= @["! $ pwd" "│ /x" "╰ ✓ exit 0"] (texts (chat/render-entry (last (c :entries)) 40 false))))
+
+(deftest a-question-opens-a-panel-that-answers-and-declines
+  (def a (attached))
+  (app/stream-event a {:event "agent/s1/stream"
+                       :data {:type "question_open" :questionId "q1" :question "Which one?" :choices ["red" "blue"]}})
+  (is= @["? Which one?" "› 1. (•) red" "  2. ( ) blue" "  Other…" "↑↓ move · 1-9 pick · Enter answer · Esc decline"]
+       (shown a 60 10))
+  (press a "down" "enter")
+  (is= @[[:call "session.answer_question" {:questionId "q1" :answer "blue"} :silent]] (app/take-effects a))
+  (is= nil (screens/top a))
+  # Several: Space toggles, Enter sends the checked ones.
+  (app/event a {:type "question_open" :questionId "q2" :question "Which?" :choices ["a" "b" "c"] :multi true})
+  (press a " " "down" "down" " ")
+  (is= "› 3. [x] c" ((shown a 60 10) 3))
+  (press a "enter")
+  (is= @[[:call "session.answer_question" {:questionId "q2" :answer @["a" "c"]} :silent]] (app/take-effects a))
+  # A typed answer through Other…, and a decline.
+  (app/event a {:type "question_open" :questionId "q3" :question "Name?" :choices ["x" "y"]})
+  (press a "down" "down" "enter" "z" "e" "d" "enter")
+  (is= @[[:call "session.answer_question" {:questionId "q3" :answer "zed"} :silent]] (app/take-effects a))
+  (app/event a {:type "question_open" :questionId "q4" :question "Free?"})
+  (is= "  ┃ Type your answer" ((shown a 60 10) 1))
+  (press a "escape")
+  (is= @[[:call "session.answer_question" {:questionId "q4" :decline true} :silent]] (app/take-effects a))
+  # Closed elsewhere (a timeout, another client): the panel goes.
+  (app/event a {:type "question_open" :questionId "q5" :question "Later?" :choices ["y" "n"]})
+  (app/event a {:type "question_closed" :questionId "q5" :status "timed_out"})
+  (is= nil (screens/top a)))
+
+(deftest btw-asks-on-the-side-and-escape-stops-it
+  (def a (attached))
+  (press a ;(map string/from-bytes "/btw why blue?") "enter")
+  (def [_ [_ method params tag]] (app/take-effects a))
+  (is= ["session.start_side_question" "why blue?" :silent] [method (params :question) tag])
+  (def id (params :sideQuestionId))
+  (is= @["/btw why blue?" "  thinking…" "Esc stop and close"] (shown a 60 8))
+  (app/stream-event a {:event "agent/s1/side_question" :data {:id id :question "why blue?" :answer "Because" :status "running"}})
+  (app/stream-event a {:event "agent/s2/side_question" :data {:id id :question "x" :answer "other session" :status "running"}})
+  (is= @["/btw why blue?" "  Because" "Esc stop and close"] (shown a 60 8))
+  (press a "escape")
+  (is= @[[:call "session.abort_side_question" {:sideQuestionId id} :silent]] (app/take-effects a))
+  (is= nil (screens/top a))
+  (press a "/" "b" "t" "w" "enter")
+  (is= "/btw needs a question" ((last (get-in a [:chat :entries])) :text)))
+
+(deftest the-context-window-paints-from-the-tray-then-the-breakdown
+  (def a (attached))
+  (put-in a [:status :context] {:tokens 2300 :window 200000})
+  (press a "alt+x")
+  (is= @[[:call "session.context_breakdown" {} {:screen "context"}]] (app/take-effects a))
+  (is= "Context  faux · 2.3k / 200k tokens (1%)" ((shown a 60 20) 0))
+  (is= "  reading the breakdown…" ((shown a 60 20) 2))
+  (app/reply a {:screen "context"} true
+             {:model "faux" :window 200000 :tokens 2400 :messages 4 :autoCompact true :compactThreshold 0.8
+              :categories {:system 2000 :user 100 :assistant 100 :results 200}
+              :edits {:enabled true :dropped ["1a2b3c4d"] :notes {:1a2b3c4d "wrong file"}}})
+  (is= @["Context  faux · 2.4k / 200k tokens (1%)"
+         (string "  █" (string/repeat "░" 47))
+         "    System prompt       2.0k   83%"
+         "    Prompts              100    4%"
+         "    Replies              100    4%"
+         "    Cell results         200    8%"
+         "    Messages               4"
+         "    Auto-compaction   on at 80%"
+         "    Dropped results   1a2b3c4d"
+         "    Note              1a2b3c4d  wrong file"
+         "c compact now · r refresh · Esc close"]
+       (shown a 60 20))
+  (press a "c")
+  (is= @[[:call "session.compact" {} {:command "compact"}]] (app/take-effects a))
+  (is= nil (screens/top a)))
+
+(deftest the-bash-view-lists-tails-and-stops-jobs-and-shells
+  (def a (attached))
+  (press a ;(map string/from-bytes "/bash") "enter")
+  (is= @[[:call "session.kernel_bash" {} {:screen "bash" :what :jobs}]
+         [:call "persistent_shells" {} {:screen "bash" :what :shells}]]
+       (array/slice (app/take-effects a) 1))
+  (app/reply a {:screen "bash" :what :jobs} true {:activities [{:id "j1" :status "running" :code "(while true)\n(x)"}]})
+  (app/reply a {:screen "bash" :what :shells} true
+             {:activities [{:id "sh1" :pid 9 :command "sleep 600" :status "finished" :exit 0}]})
+  (is= @["Bash  2 running or kept" "› ● job j1  running  (while true)" "  ● shell sh1  finished 0  sleep 600"
+         "↑↓ move · Enter output · k stop · r refresh · Esc close"]
+       (shown a 70 10))
+  (press a "down" "enter")
+  (is= @[[:call "persistent_shells.tail" {:shellId "sh1" :lines 50} {:screen "bash" :what :tail}]] (app/take-effects a))
+  (app/reply a {:screen "bash" :what :tail} true {:shellId "sh1" :tail "one\ntwo"})
+  (is= @["Bash  2 running or kept" "$ sleep 600  finished" "  one" "  two" "k stop · Esc back"] (shown a 70 10))
+  (press a "escape" "up" "k")
+  (is= @[[:call "session.kill_kernel_bash" {:activityId "j1"} {:screen "bash" :what :kill}]] (app/take-effects a))
+  (app/reply a {:screen "bash" :what :kill} false "no job j1")
+  (is (string/find "✖ no job j1" (string/join (shown a 70 10) "\n")))
+  (press a "escape")
+  (is= nil (screens/top a)))
+
+(deftest the-agents-view-follows-the-feeds-cancels-and-pauses
+  (def a (attached))
+  (press a "alt+a")
+  (is= @[[:call "runtime.roster" {:root "s1"} {:screen "agents" :what :roster}]
+         [:call "runtime.traffic" {:root "s1"} {:screen "agents" :what :traffic}]
+         [:call "agent_messages" {} {:screen "agents" :what :paused}]]
+       (app/take-effects a))
+  (app/reply a {:screen "agents" :what :roster} true
+             [{:id "s1" :root "s1" :status "active"}
+              {:id "agent_a" :parent "s1" :root "s1" :name "helper" :task "fix it" :status "running" :created 1}
+              {:id "agent_b" :parent "agent_a" :root "s1" :name "grandchild" :status "done" :created 2}])
+  (app/reply a {:screen "agents" :what :paused} true {:paused false})
+  # The feeds: another root's rows are not this view's.
+  (app/stream-event a {:event "runtime/traffic" :data {:root "s1" :from "agent_a" :to "s1" :text "halfway" :progress true}})
+  (app/stream-event a {:event "runtime/traffic" :data {:root "s9" :from "x" :to "s9" :text "elsewhere"}})
+  (is= @["Agents  1 running" "› ● s1  active" "    ● helper  running  fix it" "      ● grandchild  done"
+         "Traffic" "  helper → s1 (progress)  halfway" "↑↓ move · c cancel · p pause messages · Esc close"]
+       (shown a 60 12))
+  (press a "c")
+  (is= "select a sub-agent to cancel" ((shown a 60 12) 6))
+  (press a "down" "c")
+  (is= @[[:call "session.cancel_child" {:childId "agent_a"} {:screen "agents" :what :cancel}]] (app/take-effects a))
+  (app/stream-event a {:event "runtime/roster"
+                       :data {:root "s1" :rows [{:id "s1" :root "s1" :status "active"}
+                                                {:id "agent_a" :parent "s1" :root "s1" :name "helper" :status "cancelled"}]}})
+  (is= "›   ● helper  cancelled" ((shown a 60 12) 2))
+  (press a "p")
+  (is= @[[:call "agent_messages.pause" {} {:screen "agents" :what :paused}]] (app/take-effects a))
+  (app/reply a {:screen "agents" :what :paused} true {:paused true})
+  (is= "Agents  0 running · messages paused" ((shown a 60 12) 0))
+  (press a "escape")
+  (is= nil (screens/top a)))
+
+(os/execute ["rm" "-rf" tmp] :p)
+(report)
