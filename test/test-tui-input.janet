@@ -164,10 +164,13 @@
        (app/take-effects a))
   (is= 1 (get-in a [:counters :tui_slash_accept_count]))
   # A session's own command is a prompt: the session expands it.
-  (app/reply a :commands true {:commands [{:name "skill:go" :source "skill"}]})
+  (app/reply a :commands true {:commands [{:name "skill:go" :source "skill"} {:name "usage" :source "prompt"}]})
   (put a :running false)
   (press a "/" "s" "k" "i" "l" "l" ":" "g" "o" " " "x" "enter")
   (is= [:prompt "/skill:go x"] (last (app/take-effects a)))
+  # A template named as a TUI command does not shadow it.
+  (press a "/" "u" "s" "a" "g" "e" "enter")
+  (is= [:call "session.usage" {} {:command "usage"}] (last (app/take-effects a)))
   # A fork follows the new session: its stream's events, numbered from its
   # own start, are held until its snapshot and kept past what that holds;
   # the old session's are dropped.

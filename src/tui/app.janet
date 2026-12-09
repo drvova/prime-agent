@@ -100,11 +100,13 @@
   "Run a submitted line: a slash command, else a prompt to the session."
   [app text]
   # A session's own command (a template or `/skill:name`) is a prompt: the
-  # session expands it.
+  # session expands it. A TUI command of the same name wins, as the
+  # autocomplete lists it.
   (def line (string/trim text))
   (def own (when (string/has-prefix? "/" line)
              (def name (first (string/split " " (string/slice line 1))))
-             (find |(= ($ :name) name) (or (app :session-commands) []))))
+             (and (nil? (commands/registry name))
+                  (find |(= ($ :name) name) (or (app :session-commands) [])))))
   (def c (unless own (commands/parse (string/trim text))))
   (def bang (bash-card/parse-bang text))
   (when (and c (not (c :error))) (effect app :track "agent command used" {:command_name (c :name)}))
