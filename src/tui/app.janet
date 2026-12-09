@@ -399,9 +399,8 @@
             "tui.editor.copySelection" (if-let [t (editor/selected-text ed)]
                                          (do (clipboard/copy app t) (count-use app :tui_selection_count) true)
                                          false)
-            "tui.editor.cutSelection" (if-let [t (editor/selected-text ed)]
-                                        (do (clipboard/copy app t) (editor/delete-selection ed)
-                                          (count-use app :tui_selection_count) true)
+            "tui.editor.cutSelection" (if-let [t (editor/cut-selection ed)]
+                                        (do (clipboard/copy app t) (count-use app :tui_selection_count) true)
                                         false)
             "app.clear" (do (cond
                               # Ctrl+C with text selected copies it (pa-tui tui.input.copy).

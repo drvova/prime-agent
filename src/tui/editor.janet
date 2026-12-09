@@ -108,11 +108,22 @@
     (put ed :last nil)
     true))
 
+(defn cut-selection
+  ```Take the selected text out of the editor onto the kill ring (a yank
+  puts it back); the text, or nil with nothing selected.```
+  [ed]
+  (when-let [t (selected-text ed)]
+    (delete-selection ed)
+    (def ring (ed :kills))
+    (array/push ring t)
+    (when (> (length ring) kill-ring-limit) (array/remove ring 0))
+    t))
+
 (defn insert
   "Insert text (it may hold newlines) at the cursor, in place of a selection."
   [ed t &opt kind]
-  (delete-selection ed)
-  (push-undo ed (or kind :type))
+  # A selection replaced is one undo step with what replaces it.
+  (unless (delete-selection ed) (push-undo ed (or kind :type)))
   (def parts (split-lines t))
   (def cur (line ed))
   (def before (array/slice cur 0 (ed :col)))

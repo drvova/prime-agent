@@ -186,7 +186,21 @@
   # Select all across lines, then cut.
   (editor/set-text ed "one\ntwo")
   (press a "ctrl+shift+a" "ctrl+x")
-  (is= ["" @[(clipboard/osc52 "one\ntwo")]] [(editor/text ed) (osc52-of (app/take-effects a))]))
+  (is= ["" @[(clipboard/osc52 "one\ntwo")]] [(editor/text ed) (osc52-of (app/take-effects a))])
+  # The cut text is on the kill ring: a yank puts it back.
+  (press a "ctrl+y")
+  (is= "one\ntwo" (editor/text ed)))
+
+(deftest undo-takes-back-a-selection-replace-in-one-step
+  (def a (attached))
+  (def ed (a :editor))
+  (editor/set-text ed "alpha beta")
+  (press a "alt+shift+left" "b")
+  (is= "alpha b" (editor/text ed))
+  (press a "ctrl+-")
+  (is= "alpha beta" (editor/text ed))
+  (press a "ctrl+shift+z")
+  (is= "alpha b" (editor/text ed)))
 
 (deftest a-drag-in-the-chat-selects-its-text-and-the-release-copies-it
   (def a (attached))
