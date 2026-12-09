@@ -7,6 +7,7 @@
 (import ../src/cli/registry :as registry)
 (import ../src/cli/args :as args)
 (import ../src/cli/launch :as launch)
+(import ../src/cli/reuse_command :as reuse-command)
 (import ../src/cli/commands :as commands)
 (import ../src/cli/agents :as agents)
 (import ../src/cli/services :as services)
@@ -465,6 +466,33 @@
   # json: the session header, then each stream event's data.
   (def lines (map json/decode (string/split "\n" (string/trim ((run-cli ["--mode" "json" "--model" "faux" "--script" script "hi"] dir) :out)))))
   (is= ["session" "turn_end"] [((first lines) :type) ((find |(= ($ :type) "turn_end") lines) :type)]))
+
+
+(deftest reuse-lists-and-prunes-skills-and-harness-entries
+  (is= {:command :list :cwd "/p" :json true} (reuse-command/parse ["list" "--json" "--cwd" "/p"]))
+  (is= {:command :prune :keys @["skill/a" "harness/memory/b"] :cwd nil :json false}
+       (reuse-command/parse ["prune" "skill/a" "harness/memory/b"]))
+  (is= {:error "Usage: prime-agent reuse prune <key>... [--cwd <dir>] [--json]"} (reuse-command/parse ["prune"]))
+  (is= {:error "Unknown reuse command: lst (did you mean \"list\"?)"} (reuse-command/parse ["lst"]))
+  (def dir (string tmp "/reuse"))
+  (os/mkdir dir)
+  (os/mkdir (string dir "/skills"))
+  (os/mkdir (string dir "/skills/old-deploy"))
+  (spit (string dir "/skills/old-deploy/SKILL.md") "---\nname: old-deploy\ndescription: Deploys the old way.\n---\nSteps.\n")
+  (def st (log/open (string dir "/agent.wal")))
+  (log/put-key st "harness/memory/stale_port" {:kind "memory" :name "stale_port" :text "port 8080" :at 0})
+  (log/close st)
+  (def listed (json/decode ((run-cli ["reuse" "list" "--json" "--cwd" tmp] dir) :out)))
+  (is= @[["skill/old-deploy" "skill" "new" true] ["harness/memory/stale_port" "harness" "new" true]]
+       (map |[($ :key) ($ :store) ($ :standing) ($ :removable)] listed))
+  (def table ((run-cli ["reuse" "list" "--cwd" tmp] dir) :out))
+  (is (string/has-prefix? "Counts leave out the session that created each entry.\nstanding   used/off   uses   own tokens  last used                 key\nnew             0/0      0     0" table) table)
+  (is= {:code 1 :out "" :err "Error: \"harness/memo/gone\" is not a reuse key (skill/<name> or harness/<kind>/<id>)\n"}
+       (run-cli ["reuse" "prune" "skill/old-deploy" "harness/memo/gone"] dir))
+  (is (os/stat (string dir "/skills/old-deploy")) "nothing is removed when a key is refused")
+  (is= {:code 0 :out (string "Removed skill/old-deploy (" dir "/skills/old-deploy)\nRemoved harness/memory/stale_port (" dir "/agent.wal)\n") :err ""}
+       (run-cli ["reuse" "prune" "skill/old-deploy" "harness/memory/stale_port" "--cwd" tmp] dir))
+  (is= {:code 0 :out "No installed skills or global harness entries.\n" :err ""} (run-cli ["reuse" "list" "--cwd" tmp] dir)))
 
 # ------------------------------------------------------------------
 # Against a daemon

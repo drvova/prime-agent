@@ -219,3 +219,75 @@
           :prompt_bytes bytes
           :prompt_tokens (math/ceil (/ bytes 4))})
        listed))
+
+# ------------------------------------------------------------------
+# The `prime-agent reuse` listing and prune (pa-core reuse/report.rs)
+
+(defn- listing-row [listed record]
+  (def bytes (listed :prompt-bytes))
+  {:key (listed :key) :store (listed :store) :kind (listed :kind) :name (listed :name)
+   :standing (if record (standing record) "new")
+   :createdAt (when record (get-in record [:created :at]))
+   :creatorKnown (truthy? (and record (= (get-in record [:created :observed]) "created")))
+   :createdHere false
+   :offeredSessions (if record (record :offeredElsewhere) 0)
+   :usedSessions (if record (record :usedElsewhere) 0)
+   :uses (if record (record :usesElsewhere) 0)
+   :ownUses (if record (- (record :uses) (record :usesElsewhere)) 0)
+   :lastUsedAt (when record (record :lastUsedAt))
+   :promptBytes bytes :promptTokens (math/ceil (/ bytes 4))
+   :removable (listed :removable)})
+
+(defn listing
+  ```Every installed skill in `skills` ([{:name :kind :prompt-bytes
+  :removable}]) and every global harness entry of store `st`, with what the
+  ledger knows of its reuse: the rows `prime-agent reuse list` prints
+  (camelCase, as the Rust release's JSON). A harness entry costs its text's
+  bytes.```
+  [st skills]
+  (def ledger (log/get-key st ledger-key {}))
+  (defn record [key] (get-in ledger [:entries (keyword key)]))
+  [;(map |(listing-row {:key (string "skill/" ($ :name)) :store "skill" :kind (string ($ :kind)) :name ($ :name)
+                        :prompt-bytes ($ :prompt-bytes) :removable ($ :removable)}
+                       (record (string "skill/" ($ :name))))
+         skills)
+   ;(map (fn [key]
+           (def e (log/get-key st key))
+           (listing-row {:key key :store "harness" :kind (e :kind) :name (e :name)
+                         :prompt-bytes (length (or (e :text) "")) :removable true}
+                        (record key)))
+         (log/keys-with-prefix st "harness/"))])
+
+(defn- remove-tree [p]
+  (if (= :directory (os/stat p :mode))
+    (do (each f (os/dir p) (remove-tree (string p "/" f))) (os/rmdir p))
+    (os/rm p)))
+
+(defn prune
+  ```Remove the entries the user named by `keys`: a skill of `skills`
+  ([{:name :file :base-dir :removable}]) from their own skills directory
+  (its directory, or its file for a single-file skill) or a global harness
+  entry of store `st`, and their ledger records. Every key is checked
+  before anything is removed. Returns [{:key :removed}].```
+  [st skills keys]
+  (def planned
+    (seq [text :in keys]
+      (def key (or (parse-key text)
+                   (errorf "%j is not a reuse key (skill/<name> or harness/<kind>/<id>)" text)))
+      (case (first key)
+        :skill (let [skill (or (find |(= ($ :name) (key 1)) skills) (errorf "no skill named %j" (key 1)))]
+                 (unless (skill :removable)
+                   (errorf "skill %j is not in your skills directory (%s): remove it where it is installed"
+                           (key 1) (skill :file)))
+                 [text skill])
+        :harness (do (unless (log/get-key st text) (errorf "no global harness entry %j" text))
+                   [text nil]))))
+  (def pruned
+    (seq [[key skill] :in planned]
+      (if skill
+        (let [target (if (string/has-suffix? "/SKILL.md" (skill :file)) (skill :base-dir) (skill :file))]
+          (remove-tree target)
+          {:key key :removed target})
+        (do (log/delete-key st key) {:key key :removed (st :path)}))))
+  (forget st (map first planned))
+  pruned)

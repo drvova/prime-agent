@@ -20,7 +20,7 @@
 
 (defn start
   ```Start a daemon for agent dir `dir`. Returns @{:runtime :server :port
-  :stop}. Options: :port (0 picks one), :launch-env. A client's hello
+  :stop}; :stopped is set when a stop starts and :finished when it is done. Options: :port (0 picks one), :launch-env. A client's hello
   {"method":"hello","params":{"token","name"}} is answered by the welcome
   {:daemon :protocol :lastSeq}, with :lastDeath when the keeper started
   this daemon after a death (src/runtime/keeper.janet).```
@@ -78,15 +78,17 @@
        (fn []
          (unless (d :stopped)
            (put d :stopped true)
-           (unless (index-of (fiber/status (d :import)) [:dead :error])
-             (ev/cancel (d :import) "daemon stopping"))
-           (:close server)
-           (schedules/stop (d :schedules))
-           (runtime/shutdown rt)
-           (each f ["daemon.port" "daemon.token"]
-             (def p (string dir "/" f))
-             (when (os/stat p) (os/rm p)))
-           (lease/release lease))))
+           # :finished once everything is let go: the process may end then.
+           (defer (put d :finished true)
+             (unless (index-of (fiber/status (d :import)) [:dead :error])
+               (ev/cancel (d :import) "daemon stopping"))
+             (:close server)
+             (schedules/stop (d :schedules))
+             (runtime/shutdown rt)
+             (each f ["daemon.port" "daemon.token"]
+               (def p (string dir "/" f))
+               (when (os/stat p) (os/rm p)))
+             (lease/release lease)))))
   d)
 
 # ------------------------------------------------------------------

@@ -9,7 +9,7 @@
 (import ../session_files :as session-files)
 (import ../runtime/daemon :as daemon)
 
-(defn- with-store
+(defn with-store
   ```(f store) on the agent dir's store, through the daemon's method `method`
   with `params` when one answers. Otherwise this process holds the daemon's
   lease while it opens the store, so a daemon that holds it without

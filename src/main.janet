@@ -145,7 +145,7 @@
       (let [d (daemon/start dir :launch-env env)]
         (os/sigaction :term (fn [] ((d :stop))) true)
         (os/sigaction :int (fn [] ((d :stop))) true)
-        (while (not (d :stopped)) (ev/sleep 0.2))
+        (while (not (d :finished)) (ev/sleep 0.05))
         0))
     "rpc"
     (let [rt (runtime/make-runtime dir :launch-env env)]

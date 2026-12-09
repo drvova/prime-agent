@@ -204,6 +204,16 @@
   (->> s (string/replace-all "&" "&amp;") (string/replace-all "<" "&lt;") (string/replace-all ">" "&gt;")
        (string/replace-all `"` "&quot;") (string/replace-all "'" "&apos;")))
 
+(defn inventory-block
+  "One skill's block in the prompt's skills inventory."
+  [skill]
+  (string/join ["  <skill>"
+                (string "    <name>" (escape-xml (skill :name)) "</name>")
+                (string "    <type>" (skill :kind) "</type>")
+                (string "    <description>" (escape-xml (skill :description)) "</description>")
+                (string "    <location>" (escape-xml (skill :file)) "</location>")
+                "  </skill>"] "\n"))
+
 (defn format-for-prompt
   "The skills inventory for the system prompt (empty when no skill is visible to the model)."
   [skills]
@@ -217,13 +227,7 @@
        "When a skill file references a relative path, resolve it against the skill directory (parent of SKILL.md / dirname of the path) and use that absolute path in tool commands."
        ""
        "<available_skills>"
-       ;(map |(string/join ["  <skill>"
-                           (string "    <name>" (escape-xml ($ :name)) "</name>")
-                           (string "    <type>" ($ :kind) "</type>")
-                           (string "    <description>" (escape-xml ($ :description)) "</description>")
-                           (string "    <location>" (escape-xml ($ :file)) "</location>")
-                           "  </skill>"] "\n")
-             visible)
+       ;(map inventory-block visible)
        "</available_skills>"]
       "\n")))
 

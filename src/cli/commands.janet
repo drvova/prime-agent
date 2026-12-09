@@ -15,6 +15,7 @@
 (import ./model_list :as model-list)
 (import ./session_store :as session-store)
 (import ./self_update :as self-update)
+(import ./reuse_command :as reuse-command)
 (import ../prompt_command :as prompt-command)
 (import ../runtime/rpc :as rpc)
 
@@ -248,6 +249,7 @@
                 (> (length rest) 2) (report/fail "Usage: prime-agent model list [search]")
                 (model-list/run (slice rest 1) dir env))
       "prompt" (prompt-command/run rest cwd dir :home (get env "HOME" ""))
+      "reuse" (reuse-command/run rest dir cwd env)
       # Only the release binary (csrc/standalone.c) is an installed one.
       "update" (self-update/run rest :env env
                                 :executable (when (dyn :prime-agent-standalone) (dyn *executable*)))))
