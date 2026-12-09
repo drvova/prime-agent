@@ -121,15 +121,15 @@
       "unreachable" (array/push (pairs :bad) [p (string "unreachable (pid " (info :pid) "); it does not answer and is not signalled")])
       # Asked to stop, then waited on (at most 15 s) until its process is gone.
       "current" (let [pid (info :pid)
-                      asked (try (let [c (daemon/connect dir)]
-                                   (defer ((c :close)) ((c :call) "daemon.shutdown" {}))
-                                   true)
-                              ([_] false))
+                      refused (try (let [c (daemon/connect dir)]
+                                     (defer ((c :close)) ((c :call) "daemon.shutdown" {}))
+                                     nil)
+                                ([err] (string err)))
                       deadline (+ (os/clock :monotonic) 15)]
-                  (while (and asked pid (lease/process-alive? pid) (< (os/clock :monotonic) deadline))
+                  (while (and (nil? refused) pid (lease/process-alive? pid) (< (os/clock :monotonic) deadline))
                     (ev/sleep 0.05))
                   (cond
-                    (not asked) (array/push (pairs :bad) [p "shutdown request failed"])
+                    refused (array/push (pairs :bad) [p (string "shutdown request failed: " refused)])
                     (and pid (lease/process-alive? pid))
                     (array/push (pairs :bad) [p (string "did not stop within 15 s (pid " pid ")")])
                     (array/push (pairs :ok) [p (string "stopped the runtime daemon" (if pid (string " (pid " pid ")") ""))])))))
