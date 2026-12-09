@@ -381,6 +381,12 @@ Status (branch `port/w5-storage`):
   - Not ported by design: the Rust per-session artifact partitions and the
     cross-process lock-directory tests (the daemon is the agent store's one
     writer).
+- Review (branch `port/w8-sched2-review`): overlapping opens of one session
+  (a due job's wake beside a revival or a client's open) now share one open
+  instead of failing the job on the session lease (`runtime/open-session`);
+  a stopped scheduler cancels its pending timer so it no longer holds the
+  process open; a gate that cannot start keeps its error as the failure's
+  output.
 
 ### W9 — Runtime daemon parity (pa-runtime 43k, pa-sources 2k)
 - The Janet wire (D1): frames, topics, replay after a sequence, the trust gate with its classes, subagent ledger and display
