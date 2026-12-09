@@ -1,0 +1,232 @@
+# The TUI's state and what changes it (pa-tui `interactive.rs`,
+# `session_ui.rs`): keys, the stream's wire events and the daemon's replies
+# come in; the app changes its state and queues effects for the run loop
+# (src/tui.janet), which performs them off the paint path:
+#
+#   [:call method params tag]  a daemon call; its answer comes back to `reply`
+#   [:prompt text]             send a prompt to the session
+#   [:abort]                   abort the running turn (and resume the lane)
+#   [:subscribe sid]           follow another session's stream
+#   [:external-editor]         hand the terminal to $VISUAL/$EDITOR
+#   [:quit reason]             leave (`tui exit`'s exit_reason)
+#   [:track name props]        a telemetry event, handed to the worker
+#
+# Nothing here touches the terminal or the network, so every behaviour is
+# tested by feeding keys and events and reading the state.
+
+(import ./keybindings :as kb)
+(import ./editor :as editor)
+(import ./chat :as chat)
+(import ./commands :as commands)
+(import ./screens :as screens)
+(import ./autocomplete :as autocomplete)
+(import ./width :as width)
+
+(defn make
+  ```A fresh app for launch `info` ({:cwd :model :env :agent-dir}) with
+  keymap `km` (default: the table's defaults).```
+  [info &opt km]
+  (def c (chat/make))
+  (chat/add c @{:kind :splash :cwd (info :cwd) :model (info :model)})
+  @{:info info :keymap (or km (kb/keymap)) :chat c :editor (editor/make)
+    :status @{:name nil :model (info :model)} :screens @[] :complete nil
+    :connected false :running false :sid nil :queue nil :todos nil :question nil
+    :effects @[] :counters @{} :exit-armed false})
+
+(defn- effect [app & e] (array/push (app :effects) (tuple ;e)))
+
+(defn- count-use [app counter] (update-in app [:counters counter] |(inc (or $ 0))))
+
+(defn take-effects
+  "The queued effects, oldest first; the queue is left empty."
+  [app]
+  (def es (array/slice (app :effects)))
+  (array/clear (app :effects))
+  es)
+
+# ------------------------------------------------------------------
+# The daemon side
+
+(defn attach
+  ```The session is connected: `snap` is its attach snapshot (the rows so
+  far, its model, effort, usage and whether a turn is running).```
+  [app sid snap]
+  (put app :connected true)
+  (put app :sid sid)
+  (def st (app :status))
+  (put st :name (or (get snap :name) (get-in app [:info :name])))
+  (when (snap :model) (put st :model (snap :model)))
+  (when (snap :thinkingLevel) (put st :effort (snap :thinkingLevel)))
+  (put app :running (truthy? (snap :isStreaming)))
+  (put app :queue (snap :queue))
+  (put app :todos (snap :todos))
+  (when-let [rows (snap :messages)] (chat/load-messages (app :chat) rows))
+  (effect app :call "session.usage" {} :usage)
+  app)
+
+(defn event
+  "Fold one stream event's wire payload into the app."
+  [app d]
+  (chat/apply-event (app :chat) d)
+  (def st (app :status))
+  (case (d :type)
+    "text" (when-let [u (d :contextUsage)]
+             (put st :context {:tokens (u :tokens) :window (u :contextWindow) :estimated true}))
+    "turn_end" (do (put app :running false) (effect app :call "session.usage" {} :usage))
+    "model_changed" (do (put st :model (d :model)) (put st :effort (d :thinkingLevel)))
+    "queue_update" (put app :queue (d :queue))
+    "todo_update" (put app :todos (d :items))
+    "question_open" (put app :question d)
+    "question_closed" (put app :question nil)
+    nil)
+  app)
+
+(defn reply
+  ```A daemon call's answer: `tag` is the call's, `ok` whether it answered
+  or raised, `r` the answer or the error.```
+  [app tag ok r]
+  (def c (app :chat))
+  (def st (app :status))
+  (cond
+    (not ok) (chat/notice c (string "error: " r) :error)
+    (= tag :usage) (do (put st :cost (get r :cost))
+                     (when-let [w (get r :contextWindow)] (put st :window w)))
+    (= tag :effort) (when r (put st :effort (r :level)))
+    (= tag :silent) nil
+    (dictionary? tag)
+    (let [name (tag :command)]
+      (case name
+        "fork" (do (put app :sid (r :id)) (effect app :subscribe (r :id)))
+        "abort" (do (put app :running false) (effect app :call "session.resume" {} :silent))
+        "model" (put st :model r)
+        nil)
+      (chat/notice c (commands/render-answer name r) :text)))
+  app)
+
+# ------------------------------------------------------------------
+# Keys
+
+(defn- complete-live
+  "Keep the slash-command list in step with the editor: shown while the
+  first word of a one-line prompt is a slash word with the cursor in it."
+  [app]
+  (def ed (app :editor))
+  (def [word start] (editor/token-at-cursor ed))
+  (def items (when (and (= 1 (length (ed :lines))) (zero? start)) (autocomplete/slash word)))
+  (cond
+    items (put app :complete {:kind :slash :start 0 :items items
+                              :selected (min (get-in app [:complete :selected] 0) (dec (length items)))})
+    (= :slash (get-in app [:complete :kind])) (put app :complete nil)))
+
+(defn- accept-completion [app]
+  (def {:start start :items items :selected sel} (app :complete))
+  (def item (items sel))
+  (editor/replace-token (app :editor) start (item :value))
+  (count-use app :tui_slash_accept_count)
+  (put app :complete nil)
+  # A directory completes to itself and lists what is inside it next time.
+  item)
+
+(defn- path-complete [app]
+  (def ed (app :editor))
+  (def [word start] (editor/token-at-cursor ed))
+  (def info (app :info))
+  (def items (autocomplete/paths word (info :cwd) (get-in info [:env "HOME"])))
+  (case (length items)
+    0 nil
+    1 (do (editor/replace-token ed start ((items 0) :value)) (put app :complete nil))
+    (let [prefix (autocomplete/common-prefix (map |($ :value) items))]
+      (when (> (length prefix) (length word)) (editor/replace-token ed start prefix))
+      (put app :complete {:kind :path :start start :items items :selected 0}))))
+
+(defn submit
+  "Send what the editor holds: a slash command runs, anything else is a prompt."
+  [app]
+  (def ed (app :editor))
+  (def text (editor/submit-text ed))
+  (unless (empty? (string/trim text))
+    (editor/history-add ed (editor/text ed))
+    (editor/clear ed)
+    (put app :complete nil)
+    (def c (commands/parse (string/trim text)))
+    (when (and c (not (c :error))) (effect app :track "agent command used" {:command_name (c :name)}))
+    (cond
+      (nil? c) (if (app :connected)
+                 (do (chat/add (app :chat) @{:kind :user :text text})
+                   (chat/scroll (app :chat) (- (get-in app [:chat :scroll])))
+                   (put app :running true)
+                   (effect app :prompt text))
+                 (chat/notice (app :chat) "still connecting to the daemon; the prompt was not sent" :warning))
+      (c :error) (chat/notice (app :chat) (c :error) :error)
+      (= (c :local) :quit) (effect app :quit "session_request")
+      (c :screen) (screens/open app (c :screen) (c :arg))
+      (c :method) (if (app :connected)
+                    (effect app :call (c :method) (c :params) {:command (c :name)})
+                    (chat/notice (app :chat) "still connecting to the daemon" :warning)))))
+
+(defn- scroll-by [app n]
+  (chat/scroll (app :chat) n)
+  (count-use app :tui_scroll_count))
+
+(defn- handle-action
+  "Perform keybinding action `id` in the chat (no screen open); true when it applies here."
+  [app id k]
+  (def ed (app :editor))
+  (def page (max 1 (- (get app :rows 24) 8)))
+  (case id
+    "tui.input.submit" (do (submit app) true)
+    "tui.input.tab" (do (path-complete app) true)
+    "app.clear" (do (cond
+                      (app :running) (effect app :abort)
+                      (not (editor/empty-text? ed)) (editor/clear ed)
+                      (app :was-armed) (effect app :quit "ctrl_c_twice")
+                      (put app :exit-armed true))
+                  true)
+    "app.input.clear" (do (if (app :running) (effect app :abort) (editor/clear ed)) true)
+    "app.exit" (if (editor/empty-text? ed) (do (effect app :quit "ctrl_d") true) false)
+    "app.editor.external" (do (effect app :external-editor) true)
+    "app.shortcuts.open" (if (editor/empty-text? ed) (do (screens/open app "help") true) false)
+    "app.thinking.cycle" (do (when (app :connected) (effect app :call "session.cycle_effort" {} :effort)) true)
+    "app.tools.expand" (do (update (app :chat) :expanded not) true)
+    "tui.viewport.pageUp" (do (scroll-by app page) true)
+    "tui.viewport.pageDown" (do (scroll-by app (- page)) true)
+    "tui.viewport.top" (do (scroll-by app 1000000) true)
+    "tui.viewport.follow" (do (chat/scroll (app :chat) (- (get-in app [:chat :scroll]))) true)
+    (if (or (string/has-prefix? "tui.editor." id) (= id "tui.input.newLine"))
+      (editor/act ed id)
+      false)))
+
+(defn key
+  "Handle one decoded key (src/tui/keys.janet)."
+  [app k]
+  # Any key but a second Ctrl+C disarms the exit.
+  (put app :was-armed (app :exit-armed))
+  (put app :exit-armed false)
+  (def km (app :keymap))
+  (def complete (app :complete))
+  (cond
+    (screens/top app) (screens/key app k)
+    (and (dictionary? k) (k :paste)) (do (editor/paste (app :editor) (k :paste)) (complete-live app))
+    (and (dictionary? k) (k :mouse))
+    (case (k :mouse) :wheel-up (scroll-by app 3) :wheel-down (scroll-by app -3) nil)
+    (and complete (kb/bound? km "tui.select.up" k))
+    (put complete :selected (max 0 (dec (complete :selected))))
+    (and complete (kb/bound? km "tui.select.down" k))
+    (put complete :selected (min (dec (length (complete :items))) (inc (complete :selected))))
+    (and complete (= k "escape")) (put app :complete nil)
+    (and complete (or (kb/bound? km "tui.input.tab" k)
+                      (and (kb/bound? km "tui.select.confirm" k)
+                           # Enter on a command typed out in full runs it.
+                           (not= ((get (complete :items) (complete :selected)) :value)
+                                 (string (first (editor/token-at-cursor (app :editor))) " ")))))
+    (let [item (accept-completion app)]
+      (when (and (= (complete :kind) :path) (string/has-suffix? "/" (item :value))) (path-complete app)))
+    (do
+      (var done false)
+      (each id (get-in km [:by-key k] [])
+        (when (handle-action app id k) (set done true) (break)))
+      # A typed character no action took goes into the editor.
+      (when (and (not done) (string? k) (= 1 (length (width/graphemes k))))
+        (editor/insert (app :editor) k))
+      (complete-live app)))
+  app)

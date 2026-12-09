@@ -1,0 +1,162 @@
+# The chat view (pa-tui `chat.rs`, `tool_card/`, `view/`): the session's
+# rows built from its stream's wire events and from an attach snapshot's
+# messages, rendered at a width, and the window onto them that scrolls back.
+#
+# An entry is a table with :kind
+#   :splash     {:cwd :model}              the brand header a chat starts with
+#   :user       {:text}                    a prompt
+#   :assistant  {:text :streaming}         a reply's text, markdown
+#   :call       {:id :code :result}        an eval cell and its result
+#   :notice     {:text :role}              a status row (turn end, retry, crash...)
+# Each entry keeps its rendered lines per width and version, so a frame only
+# renders what changed (a streaming reply).
+
+(import ./width :as width)
+(import ./markdown :as markdown)
+(import ./highlight :as highlight)
+
+(def collapsed-result-lines "A cell result's rows shown while the view is collapsed." 12)
+
+(defn make "An empty chat." [] @{:entries @[] :scroll 0 :expanded false :unseen 0})
+
+(defn add
+  "Append an entry (a table with :kind) and return it."
+  [chat entry]
+  (put entry :version 0)
+  (array/push (chat :entries) entry)
+  # A window scrolled back keeps its place and counts what it has not seen.
+  (when (pos? (chat :scroll)) (update chat :unseen inc))
+  entry)
+
+(defn- touch [entry] (update entry :version inc) entry)
+
+(defn notice
+  "Append a status row in theme role `role`."
+  [chat text role]
+  (add chat @{:kind :notice :text text :role role}))
+
+(defn- end-stream [chat]
+  (when-let [e (last (chat :entries))]
+    (when (and (= (e :kind) :assistant) (e :streaming)) (put e :streaming false) (touch e))))
+
+(defn- find-call [chat id]
+  (find |(and (= ($ :kind) :call) (= ($ :id) id)) (reverse (chat :entries))))
+
+(defn apply-event
+  ```Fold one stream event (its wire payload) into the chat. Events that are
+  not rows (queue, model and todo updates) change nothing here.```
+  [chat d]
+  (case (d :type)
+    "text" (let [e (last (chat :entries))]
+             (if (and e (= (e :kind) :assistant) (e :streaming))
+               (do (put e :text (string (e :text) (d :delta))) (touch e))
+               (add chat @{:kind :assistant :text (d :delta) :streaming true})))
+    "call" (do (end-stream chat) (add chat @{:kind :call :id (d :id) :code (d :code)}))
+    "result" (if-let [e (find-call chat (d :id))]
+               (do (put e :result {:status (d :status) :value (d :value) :error (d :error) :output (d :output)}) (touch e))
+               (add chat @{:kind :call :id (d :id) :code "" :result {:status (d :status) :value (d :value)
+                                                                    :error (d :error) :output (d :output)}}))
+    "turn_end" (do (end-stream chat) (notice chat (string "— " (d :stop)) :dim))
+    "retry" (notice chat (string/format "retrying (attempt %d in %.1fs): %s" (d :attempt) (d :delay) (d :error)) :warning)
+    "notify" (notice chat (string "◆ " (d :text)) :notice)
+    "compaction" (when (= (d :phase) "end") (notice chat (string "(compacted " (d :replaced) " earlier messages)") :dim))
+    "session_crashed" (notice chat (string "✖ the session's kernel crashed: " (d :error)) :error-bold)
+    "session_recovered" (notice chat "the session was rebuilt with a fresh kernel; its definitions are gone" :success)
+    "session_failed" (notice chat "✖ the session kept crashing and was closed" :error-bold)
+    "question_open" (notice chat (string "? " (get-in d [:question :text] (get d :text ""))) :notice)
+    nil))
+
+(defn- content-text [content]
+  (cond (string? content) content
+        (indexed? content) (string/join (keep |(when (= ($ :type) "text") ($ :text)) content) "")
+        ""))
+
+(defn load-messages
+  ```Add the rows of an attach snapshot's display messages
+  ([{:entryId :message}], oldest first): prompts, replies, cells and their
+  results, compaction summaries.```
+  [chat rows]
+  (each {:message m} rows
+    (case (m :role)
+      "user" (add chat @{:kind :user :text (content-text (m :content))})
+      "assistant" (do
+                    (def t (content-text (m :content)))
+                    (unless (empty? t) (add chat @{:kind :assistant :text t :streaming false}))
+                    (when (indexed? (m :content))
+                      (each b (m :content)
+                        (when (= (b :type) "toolCall")
+                          (def code (get-in b [:arguments :code]))
+                          (add chat @{:kind :call :id (b :id) :code (if (string? code) code "")})))))
+      "toolResult" (when-let [e (find-call chat (m :toolCallId))]
+                     (put e :result {:status (if (m :isError) "error" "ok") :output (content-text (m :content))})
+                     (touch e))
+      "compactionSummary" (notice chat "(earlier messages were compacted)" :dim)
+      "custom" (notice chat (content-text (m :content)) :dim)
+      nil)))
+
+(defn- indent-lines [lines prefix]
+  (map |[[prefix nil] ;$] lines))
+
+(defn- result-lines
+  "A cell result's rows at `w`: its printed output then its value or error, in the result's tone."
+  [r w expanded]
+  (def ok (= (r :status) "ok"))
+  (def body (string/trimr (width/clean (string (or (r :output) "") (or (r :value) (r :error) "")))))
+  (def rows (width/wrap-text body (- w 2) (if ok :result-ok :result-error)))
+  (def shown (if (or expanded (<= (length rows) collapsed-result-lines)) rows
+               [;(take collapsed-result-lines rows)
+                [[(string "… " (- (length rows) collapsed-result-lines) " more lines (Ctrl+O shows all)") :dim]]]))
+  (indent-lines shown "  "))
+
+(defn render-entry
+  "An entry's lines at `w` columns (`expanded` shows every result row)."
+  [entry w expanded]
+  (case (entry :kind)
+    :splash [[["Prime Agent" :brand] ["  " nil] [(string (entry :cwd) " · " (entry :model)) :dim]]
+             [["Enter sends · /help lists commands · Ctrl-C aborts a turn · Ctrl-D quits" :dim]]]
+    :user (indent-lines (width/wrap-text (width/clean (entry :text)) (- w 2) :user) "› ")
+    :assistant (markdown/render (entry :text) w)
+    :call (let [code (string/trimr (width/clean (or (entry :code) "")))
+                code-lines (mapcat |(width/wrap-line $ (- w 2)) (highlight/highlight code "janet"))]
+            [[["▸ eval" :call-title]]
+             ;(indent-lines (if (empty? code) [] code-lines) "  ")
+             ;(if-let [r (entry :result)] (result-lines r w expanded) [[["  …" :dim]]])])
+    :notice (width/wrap-text (width/clean (entry :text)) w (entry :role))
+    (errorf "no renderer for chat entry kind %v" (entry :kind))))
+
+(defn lines-of
+  "An entry's lines at `w`, from its cache when neither it nor the width changed."
+  [entry w expanded]
+  (def key [w (entry :version) expanded])
+  (if (= key (get entry :cache-key)) (entry :cache)
+    (let [ls (render-entry entry w expanded)]
+      (put entry :cache-key key)
+      (put entry :cache ls)
+      ls)))
+
+(defn view
+  ```The `h` rows of the chat at `w` columns that the window shows, its
+  scroll offset (rows up from the end) clamped to the history. Entries are
+  separated by one blank row, and only entries the window reaches are
+  rendered. Returns {:lines :at-top}.```
+  [chat w h]
+  (def want (+ h (chat :scroll)))
+  (def rows @[])
+  (var i (dec (length (chat :entries))))
+  (while (and (>= i 0) (< (length rows) want))
+    (def ls (lines-of ((chat :entries) i) w (chat :expanded)))
+    (unless (empty? rows) (array/insert rows 0 @[]))
+    (array/insert rows 0 ;ls)
+    (-- i))
+  (def at-top (< i 0))
+  (when (and at-top (< (length rows) want))
+    (put chat :scroll (max 0 (- (length rows) h))))
+  (def end (- (length rows) (chat :scroll)))
+  {:lines (array/slice rows (max 0 (- end h)) (max 0 end)) :at-top (and at-top (<= (- end h) 0))})
+
+(defn scroll
+  "Scroll the window by `n` rows (positive: back into the history); 0 rows back follows the end again."
+  [chat n]
+  (put chat :scroll (max 0 (+ (chat :scroll) n)))
+  (when (zero? (chat :scroll)) (put chat :unseen 0))
+  chat)

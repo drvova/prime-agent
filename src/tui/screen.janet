@@ -93,7 +93,7 @@
     (def nrow ((next :cells) r))
     (def prow (if full (array/new-filled (next :cols) nil) ((prev :cells) r)))
     (when-let [[a b] (changed-span prow nrow)]
-      (buffer/push body "\e[" (inc r) ";" (inc a) "H")
+      (buffer/push body (string "\e[" (inc r) ";" (inc a) "H"))
       (var cur nil)
       (for c a (inc b)
         (def [t s] (nrow c))
@@ -108,7 +108,7 @@
     (buffer/push buf "\e[?2026h\e[?25l" body))
   (when (or moved (not (empty? body)))
     (if cursor
-      (buffer/push buf "\e[" (inc (cursor 0)) ";" (inc (cursor 1)) "H\e[?25h")
+      (buffer/push buf (string "\e[" (inc (cursor 0)) ";" (inc (cursor 1)) "H\e[?25h"))
       (unless (and (not full) (empty? body) (nil? (get prev :cursor))) (buffer/push buf "\e[?25l"))))
   (unless (empty? body) (buffer/push buf "\e[?2026l"))
   (string buf))

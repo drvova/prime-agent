@@ -203,10 +203,11 @@
     (while (and (not (empty? levels)) (< (it :indent) (last levels))) (array/pop levels))
     (when (or (empty? levels) (> (it :indent) (last levels))) (array/push levels (it :indent)))
     (def depth (dec (length levels)))
-    # A level's numbering starts at its first item's own number.
+    # A level's numbering starts at its first ordered item's own number.
     (each k (keys counters) (when (> k depth) (put counters k nil)))
-    (def number (if-let [c (counters depth)] (inc c) (or (it :number) 1)))
-    (put counters depth number)
+    (def prev (counters depth))
+    (def number (if (and prev (= (prev 0) (it :ordered))) (inc (prev 1)) (or (it :number) 1)))
+    (put counters depth [(it :ordered) number])
     (def bullet (if (it :ordered) (string number ". ") "- "))
     (def pad (string/repeat " " (* 2 depth)))
     (def bw (length bullet))

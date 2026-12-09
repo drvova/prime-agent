@@ -53,7 +53,8 @@
     ["app.exit" ["ctrl+d"] "Exit when editor is empty"]
     ["app.editor.external" ["ctrl+g"] "Open external editor"]
     ["app.shortcuts.open" ["?"] "Show the shortcut overview (on an empty prompt)"]
-    ["app.thinking.cycle" ["shift+tab"] "Cycle thinking level"]])
+    ["app.thinking.cycle" ["shift+tab"] "Cycle thinking level"]
+    ["app.tools.expand" ["ctrl+o"] "Show every row of cell results, or collapse them again"]])
 
 (defn define
   "Add action `id` with its default `keys` and `doc` to the table (an existing id is replaced)."

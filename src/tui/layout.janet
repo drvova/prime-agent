@@ -1,0 +1,90 @@
+# The frame's layout (pa-tui `view.rs`, `chrome.rs`): where each part of the
+# app goes on a screen of a given size, top to bottom:
+#
+#   the top bar                       one row
+#   the chat window                   every row the rest leave
+#   an open screen, or the
+#   suggestions list                  above the editor
+#   the editor's rule                 one row (it says when a turn runs)
+#   the editor                        up to `editor-rows` rows
+#   the tray                          one row
+#
+# `frame` is pure: the app and a size in, a screen model (src/tui/screen.janet)
+# with its cursor out.
+
+(import ./width :as width)
+(import ./screen :as screen)
+(import ./chat :as chat)
+(import ./editor :as editor)
+(import ./status :as status)
+(import ./screens :as screens)
+(import ./keybindings :as kb)
+
+(def editor-rows "The most rows the editor takes before it scrolls." 8)
+(def suggestion-rows "The most suggestions shown at once." 8)
+
+(defn- suggestion-lines [complete w]
+  (def items (complete :items))
+  (def sel (complete :selected))
+  (def first-row (max 0 (min (- sel (dec suggestion-rows)) (- (length items) suggestion-rows))))
+  (def label-w (min (div w 2) (max 0 ;(map |(width/str-width ($ :label)) items))))
+  (seq [i :range [first-row (min (length items) (+ first-row suggestion-rows))]
+        :let [it (items i) on (= i sel) label (width/truncate (it :label) label-w)]]
+    (width/truncate-line @[[(if on "› " "  ") :accent] [label (if on :accent-bold :text)]
+                           [(string/repeat " " (- label-w (width/str-width label))) nil]
+                           ;(if (it :detail) [["  " nil] [(it :detail) :dim]] [])]
+                         w)))
+
+(defn- tray-hint [app]
+  (def c (app :chat))
+  (cond
+    (app :exit-armed) "Press Ctrl+C again to exit"
+    (pos? (c :scroll)) (let [follow (or (kb/hint (app :keymap) "tui.viewport.follow") "PageDown")]
+                         (if (pos? (c :unseen)) (string "↓ " (c :unseen) " new · " follow " to follow")
+                           (string "scrolled back · " follow " to follow")))
+    nil))
+
+(defn frame
+  "The screen for `app` at `cols` x `rows`."
+  [app cols rows]
+  (def scr (screen/make cols rows))
+  (def ed (app :editor))
+  (def connected (app :connected))
+  # The editor: its visual rows at the width after the two-column prompt.
+  (def lay (editor/layout ed (max 1 (- cols 2))))
+  (def ed-rows (lay :rows))
+  (def ed-h (max 1 (min editor-rows (length ed-rows))))
+  (def [crow ccol] (lay :cursor))
+  (def ed-first (max 0 (min (- crow (dec ed-h)) (- (length ed-rows) ed-h))))
+  (def tray-row (dec rows))
+  (def ed-top (- tray-row ed-h))
+  (def rule-row (dec ed-top))
+  # What sits above the editor: an open screen, else the suggestions.
+  (def top-screen (screens/top app))
+  (def room (max 0 (- rule-row 2)))
+  (def over (cond
+              top-screen ((top-screen :render) top-screen app cols (min room (max 6 (div rows 2))))
+              (app :complete) (suggestion-lines (app :complete) cols)
+              []))
+  (def over-lines (if (> (length over) room) (array/slice over 0 room) over))
+  (def over-top (- rule-row (length over-lines)))
+  # The top bar, the chat window, the overlay.
+  (screen/put-line scr 0 (status/top-bar (merge (app :status) {:name (or (get-in app [:status :name])
+                                                                         (status/display-name (get-in app [:info :cwd])))})
+                                         cols))
+  (def chat-h (max 0 (- over-top 1)))
+  (put app :rows rows)
+  (eachp [i l] ((chat/view (app :chat) cols chat-h) :lines) (screen/put-line scr (+ 1 i) l))
+  (eachp [i l] over-lines (screen/fill-row scr (+ over-top i) 0 nil) (screen/put-line scr (+ over-top i) l))
+  # The editor's rule, the editor, the tray.
+  (screen/put-line scr rule-row [[(string/repeat "─" cols) :border]])
+  (when (app :running) (screen/put-line scr rule-row [[" working " :dim]] 2))
+  (if connected
+    (for i 0 ed-h
+      (def r (+ ed-first i))
+      (screen/put-line scr (+ ed-top i) [(if (zero? r) ["> " :prompt] ["  " nil]) [(get ed-rows r "") :text]]))
+    (screen/put-line scr ed-top [["  connecting to the daemon…" :dim]]))
+  (screen/put-line scr tray-row (status/tray (merge (app :status) {:hint (tray-hint app)}) cols))
+  (when (and connected (nil? top-screen))
+    (put scr :cursor [(+ ed-top (- crow ed-first)) (min (dec cols) (+ 2 ccol))]))
+  scr)
