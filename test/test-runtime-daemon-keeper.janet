@@ -132,5 +132,22 @@
   (is= 0 (exit-code k))
   (is= @[] (deaths dir)))
 
+(deftest a-process-the-lease-names-that-is-not-its-holder-is-never-signalled
+  # The daemon's lease names a live process whose start identity it does
+  # not record (as a lease an earlier release wrote, or a forged one):
+  # nothing proves that pid is still the daemon, so --force reports it and
+  # leaves it running.
+  (def dir (fresh-dir "not-the-holder"))
+  (def bystander (os/spawn ["/bin/sleep" "60"] :p))
+  (def l (lease/acquire dir (string dir "/daemon") "daemon"))
+  (def owner-path (string (l :dir) "/owner.json"))
+  (spit owner-path (json/encode (put (put (merge (json/decode (slurp owner-path))) :pid (bystander :pid)) :processStartId nil)))
+  (def out (run-cli ["shutdown" "--force"] dir))
+  (is= [1 true] [(out :code) (truthy? (string/find (string "could not stop the runtime daemon (pid " (bystander :pid) ")") (out :out)))])
+  (is (processes/running? (bystander :pid)))
+  (processes/signal-child bystander :kill)
+  (os/proc-wait bystander)
+  (os/proc-close bystander))
+
 (os/execute ["rm" "-rf" tmp] :p)
 (report)
