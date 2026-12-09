@@ -125,5 +125,40 @@
                  "the daemon stopped as this session's turn was ending; its answer was already saved, so the session was rebuilt from its transcript and the turn was not started again"])
          (sort (map |($ :error) (filter |(= ($ :kind) "daemon_restart") (log/read-stream (rt2 :store) "crashes")))))))
 
+(deftest a-second-death-under-a-turn-settles-it-and-still-answers-its-calls
+  # The turn was picked up twice (a daemon died under it once already).
+  (def dir (string tmp "/again"))
+  (os/mkdir dir)
+  (def rt (runtime/make-runtime dir))
+  (def started (transcript/now-ms))
+  (each [id rows] [["s3" [{:role "user" :content "deploy it"}
+                          {:role "assistant" :stopReason "toolUse" :content [{:type "toolCall" :id "call-3" :name "eval" :arguments {:code `(bash "make deploy")`}}]}]]
+                   ["s4" [{:role "user" :content "say hi"}
+                          {:role "assistant" :stopReason "stop" :content [{:type "text" :text "hi"}]}]]]
+    (def e (runtime/open-session rt id {:create true :cwd tmp :model "faux" :script @[]}))
+    (var parent (transcript/leaf (session/transcript-rows (rt :store) id)))
+    (eachp [i m] rows
+      (def entry (string id "-" i))
+      (session/append-line (rt :store) id (transcript/line {:type "message" :id entry :parentId parent
+                                                            :timestamp (transcript/iso-time (inc started)) :message m}))
+      (set parent entry))
+    (log/put-key (rt :store) (string "task/t-" id) {:id (string "t-" id) :session id :kind "prompt" :text "x"
+                                                    :status "running" :attempts 2 :at (os/time) :pickedUpMs started})
+    (lanes/stop (e :lane))
+    (session/close (e :session)))
+  (tm/shutdown (rt :telemetry))
+  (log/close (rt :store))
+  (def rt2 (runtime/make-runtime dir))
+  (defer (runtime/shutdown rt2)
+    (def again "the daemon stopped again while this session's turn was running; the session was rebuilt from its transcript and the turn was not started again")
+    # Rebuilt, not run again: the interrupted turn fails with the death's reason.
+    (is= @["s3"] (runtime/revive rt2 {:model "faux" :script @[]}))
+    (is= {:status "failed" :error again} (let [t (runtime/task rt2 "t-s3")] {:status (t :status) :error (t :error)}))
+    # An answered turn is over whatever came before.
+    (is= "done" ((runtime/task rt2 "t-s4") :status))
+    (def result (find |(= (get-in $ [:message :role]) "toolResult") (session/transcript-rows (rt2 :store) "s3")))
+    (is= ["call-3" {:outcome "unknown"}] [(get-in result [:message :toolCallId]) (get-in result [:message :details])])
+    (is (index-of again (map |($ :error) (log/read-stream (rt2 :store) "crashes"))))))
+
 (os/execute ["rm" "-rf" tmp] :p)
 (report)

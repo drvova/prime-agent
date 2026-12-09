@@ -280,8 +280,9 @@
   running is judged by its transcript (src/revival.janet): one whose answer
   was saved is settled as done, one whose prompt was saved continues behind
   the interrupted-turn notice (its calls left without a result answered
-  first), one with nothing saved runs again; the death is recorded in the
-  crash log. Returns the revived ids.```
+  first), one with nothing saved runs again, and one a daemon died under
+  before is settled as failed; the death is recorded in the crash log.
+  Returns the revived ids.```
   [rt &opt opts]
   (def ids @[])
   (def store (rt :store))
@@ -289,18 +290,24 @@
     (def id (rec :id))
     (def work @[])
     (var end nil)
+    (var settled false)
     (each t (lanes/pending store id)
       (if (= (t :status) "running")
         (let [evidence (if (t :pickedUpMs) (revival/transcript-evidence (session/transcript-rows store id) (t :pickedUpMs)) :unstarted)
               [message action] (revival/host-death evidence (dec (get t :attempts 1)))]
           (log/append store "crashes" {:session id :at (os/time) :kind "daemon_restart" :error message})
           (set end :daemon-restart)
-          (case evidence
-            :answered (log/put-key store (string "task/" (t :id)) (merge t {:status "done" :result {:revived "answered"}}))
-            :interrupted (array/push work (merge t {:text revival/turn-interrupted-notice :continuation true}))
+          (cond
+            (= evidence :answered) (log/put-key store (string "task/" (t :id)) (merge t {:status "done" :result {:revived "answered"}}))
+            # A second death in a row under the same turn: it is not run again.
+            (= action :settle) (do (log/put-key store (string "task/" (t :id)) (merge t {:status "failed" :error message}))
+                                   (set settled true))
+            (= evidence :interrupted) (array/push work (merge t {:text revival/turn-interrupted-notice :continuation true}))
             (array/push work t)))
         (array/push work t)))
-    (unless (empty? work)
+    # A session whose turn was settled is rebuilt all the same, so the
+    # calls that turn left without a result are answered.
+    (when (or settled (not (empty? work)))
       (def e (open-session rt id (merge (or opts {}) (if end {:interrupted-end end} {}))))
       (each t work
         (lanes/submit (e :lane) (t :kind) (t :text) :id (t :id) :attempts (t :attempts)

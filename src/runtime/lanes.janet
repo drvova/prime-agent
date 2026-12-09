@@ -191,19 +191,14 @@
 
 (defn pending
   ```Tasks of session `sid` a previous daemon left queued or running, oldest
-  first. A running one is offered again once (attempts < 2), else settled
-  as failed.```
+  first. What becomes of a running one is the revival's to say
+  (runtime/revive, src/revival.janet).```
   [store sid]
   (def out @[])
   (each k (log/keys-with-prefix store "task/")
     (def t (log/get-key store k))
-    (when (= (t :session) sid)
-      (case (t :status)
-        "queued" (array/push out t)
-        "running" (if (< (get t :attempts 0) 2)
-                    (array/push out t)
-                    (log/put-key store k (merge t {:status "failed" :error "interrupted twice by a daemon restart"})))
-        nil)))
+    (when (and (= (t :session) sid) (index-of (t :status) ["queued" "running"]))
+      (array/push out t)))
   (sort-by |($ :at) out))
 
 (defn stop

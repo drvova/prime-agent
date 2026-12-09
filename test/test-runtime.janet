@@ -44,11 +44,12 @@
   (lanes/resume lane)
   (ev/sleep 0.05)
   (is= @["slow" "s" "b"] ran)
-  # A task a dead daemon left running is offered again once.
+  # The tasks a dead daemon left queued or running, oldest first; the
+  # revival says what becomes of a running one (test-revival.janet).
   (log/put-key st "task/x" {:id "x" :session "s9" :kind "prompt" :text "t" :status "running" :attempts 1 :at 1})
-  (log/put-key st "task/y" {:id "y" :session "s9" :kind "prompt" :text "t" :status "running" :attempts 2 :at 2})
-  (is= ["x"] (tuple/slice (map |($ :id) (lanes/pending st "s9"))))
-  (is= "failed" ((log/get-key st "task/y") :status))
+  (log/put-key st "task/y" {:id "y" :session "s9" :kind "prompt" :text "t" :status "queued" :attempts 0 :at 2})
+  (log/put-key st "task/z" {:id "z" :session "s9" :kind "prompt" :text "t" :status "done" :attempts 1 :at 3})
+  (is= ["x" "y"] (tuple/slice (map |($ :id) (lanes/pending st "s9"))))
   (lanes/stop lane))
 
 (deftest the-daemon-serves-authenticated-clients
