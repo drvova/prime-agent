@@ -117,6 +117,7 @@
              # What the attempt streamed, kept for a dropped stream's continuation.
              (def partial @"")
              (var partial-calls 0)
+             (def requested (os/clock :monotonic))
              (def [ok r] (protect (providers/stream-turn target (merge request {:messages view})
                                                          (fn [e]
                                                            (case (e :type)
@@ -124,7 +125,12 @@
                                                              :call (++ partial-calls))
                                                            ((s :on-event) e)))))
              (cond
-               ok (do (cost/record (s :meter) (models/cost (target :model) (r :usage))) r)
+               ok (let [spent (models/cost (target :model) (r :usage))]
+                    (cost/record (s :meter) spent)
+                    # The settled request, for the run's metrics (telemetry/run_metrics).
+                    ((s :on-event) {:type :model-request :usage (r :usage) :cost spent
+                                    :seconds (- (os/clock :monotonic) requested)})
+                    r)
                (retry/failure-of (string r)) {:stop :error :error (string r) :failure (retry/failure-of (string r))
                                               :partial (string partial) :partial-calls partial-calls}
                (error r)))

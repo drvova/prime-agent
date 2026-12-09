@@ -50,7 +50,7 @@
   and :on-compact (fn [cut summary carried], called before the conversation
   is replaced; carried is engine/compaction-carry's state);
   :cost-limits {:per-session :per-day}, :read-cost-limits (fn [] limits),
-  :spend-dir and :parent-meter for the spending caps (see engine/cost);
+  :day-ledger and :parent-meter for the spending caps (see engine/cost);
   :on-family (fn [kind data]) hears the sub-agent family's changes
   (engine/family);
   :todo-eager and :todo-reminders-max (engine/todos); :goal-backoff-base
@@ -82,7 +82,7 @@
   (def scope (or (opts :scope) (error "agent: a session needs a scope")))
   (def model-id (or (opts :model) "faux"))
   (def meter (cost/make-meter :parent (opts :parent-meter) :limits (opts :cost-limits)
-                              :read-limits (opts :read-cost-limits) :spend-dir (opts :spend-dir)))
+                              :read-limits (opts :read-cost-limits) :day-ledger (opts :day-ledger)))
   (def fam @{:children @{} :inbox @[] :meter meter :auth-file (opts :auth-file) :shell (opts :shell)
              :owner (scope :session-id) :on-family (opts :on-family) :child-extra (opts :child-extra)})
   (def spill-dir (spill-dir-of opts scope))

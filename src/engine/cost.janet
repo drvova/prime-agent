@@ -8,9 +8,10 @@
 # 80% of a cap warns the user once per cap. A reply's cost is recorded once
 # it has arrived.
 #
-# The day's spend is kept in `<spend-dir>/spend-<date>` (one line per
-# recorded cost) when a meter has a spend directory, so every session of the
-# agent dir shares it; a meter without one counts the day in this process.
+# The day's spend is the agent dir's: a meter with a day ledger (the
+# runtime's, `usage_report/day-ledger`: today's spend of every saved session
+# plus what this process billed since that was read) asks it and tells it
+# each cost; a meter without one counts the day in this process.
 
 (def warn-fraction "The share of a cap at which the user is warned." 0.8)
 (def- max-family-depth 64)
@@ -27,10 +28,11 @@
   ```A session's meter. :parent is the parent session's meter, :limits
   {:per-session dollars :per-day dollars} (either absent for no cap),
   :read-limits (fn [] limits) reads the caps again at a cap, :spent the
-  session's spend so far, :spend-dir where the day's spend is kept.```
-  [&named parent limits read-limits spent spend-dir]
+  session's spend so far, :day-ledger the agent dir's day ({:spent-today
+  (fn [] dollars) :record (fn [dollars])}).```
+  [&named parent limits read-limits spent day-ledger]
   @{:parent parent :limits (or limits {}) :read-limits read-limits :spent (or spent 0)
-    :spend-dir spend-dir :warned @{}})
+    :day-ledger day-ledger :warned @{}})
 
 (defn lineage "This meter, then its parent's, up to the root's." [m]
   (def out @[m])
@@ -38,14 +40,9 @@
     (array/push out ((last out) :parent)))
   out)
 
-(defn- day-file [m] (string (m :spend-dir) "/spend-" (today)))
-
 (defn spent-today "What the meter's agent dir (or process) spent today." [m]
-  (if (m :spend-dir)
-    # No file yet is no spend today; a file that cannot be read is an error.
-    (if (os/stat (day-file m))
-      (sum (map scan-number (filter |(not (empty? $)) (string/split "\n" (slurp (day-file m))))))
-      0)
+  (if-let [ledger (m :day-ledger)]
+    ((ledger :spent-today))
     (get process-days (today) 0)))
 
 (defn record
@@ -54,9 +51,8 @@
   (when (and (number? cost) (pos? cost) (< cost math/inf))
     (each x (lineage m) (update x :spent + cost))
     (def root (last (lineage m)))
-    (if (root :spend-dir)
-      (do (os/mkdir (root :spend-dir))
-        (spit (day-file root) (string/format "%.10f\n" cost) :a))
+    (if-let [ledger (root :day-ledger)]
+      ((ledger :record) cost)
       (update process-days (today) |(+ (or $ 0) cost)))))
 
 (defn- spent-on [m cap] (if (= cap :per-session) (m :spent) (spent-today m)))

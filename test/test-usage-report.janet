@@ -192,5 +192,76 @@
       (is= 1 (get-in r [:spend :sessions]))
       (is= ["windows" "windows"] (plain (map |(get-in $ [:state :kind]) (get-in r [:quotas :providers])))))))
 
+(deftest each-named-credential-gets-its-own-quota-card
+  (def dir (fresh-dir "named"))
+  (spit (string dir "/auth.json") (json/encode {"synthetic" {"type" "api_key" "key" "syn-default"}}))
+  (spit (string dir "/" usage-report/accounts-file)
+        (json/encode {"version" 1
+                      "providers" {"synthetic" [{"id" "c_work" "label" "work" "addedAt" 0
+                                                 "credential" {"type" "api_key" "key" "syn-work"}}]
+                                   # An expired named sign-in fails its own card; its refresh is the pinned session's.
+                                   "anthropic" [{"id" "c_old" "label" "old" "addedAt" 0
+                                                 "credential" {"type" "oauth" "access" "a" "refresh" "r" "expires" 1}}]}}))
+  (def [server base seen] (quota-server))
+  (defer (:close server)
+    (def scope (types/make-scope :cwd dir :env {"PRIME_AGENT_QUOTA_BASE_URL" base}))
+    (is= {:providers [{:provider "anthropic" :account "old" :source "provider" :fetchedAtMs now-ms
+                       :state {:kind "failed" :error "the stored sign-in has expired; a session pinned to it refreshes it"}}
+                      (plain (merge synthetic-card {:account "default"}))
+                      (plain (merge synthetic-card {:account "work"}))]}
+         (plain (usage-report/quota-report dir scope now-ms :timeout 2)))
+    # Each credential's own key reads its own card.
+    (is= 2 (length seen))))
+
+(deftest the-day-ledger-counts-every-sessions-spend-today-and-the-live-calls
+  (def dir (fresh-dir "ledger"))
+  (def now (math/floor (* 1000 (os/clock :realtime))))
+  (def store (store-with dir [[(assistant "a1" (- now (* 2 day-ms)) "claude-opus" 10 1 5)
+                               (assistant "a2" now "claude-opus" 10 1 3)]]))
+  (def ledger (usage-report/day-ledger store))
+  # The first read starts the day's scan and answers at once with what it has.
+  (is= 0 ((ledger :spent-today)))
+  (def deadline (+ (os/clock :monotonic) 10))
+  (while (and (not= 3 ((ledger :spent-today))) (< (os/clock :monotonic) deadline)) (ev/sleep 0.01))
+  ((ledger :record) 1)
+  (is= 4 ((ledger :spent-today)))
+  (is= ledger (usage-report/day-ledger store)))
+
+(deftest a-runtime-sessions-per-day-cap-counts-the-agent-dirs-saved-spend
+  # Another session of the agent dir billed $3 today: a new session under a
+  # $1 per-day cap is refused once the day's scan has landed.
+  (def dir (fresh-dir "perday"))
+  (spit (string dir "/settings.json") `{"costLimits": {"perDay": 1}}`)
+  (def rt (runtime/make-runtime dir :launch-env {"DO_NOT_TRACK" "1"}))
+  (defer (runtime/shutdown rt)
+    (def other ((session/create (rt :store) :cwd dir) :id))
+    (session/append-line (rt :store) other
+                         (transcript/line (assistant "a1" (math/floor (* 1000 (os/clock :realtime))) "claude-opus" 10 1 3)))
+    (runtime/open-session rt "p1" {:create true :cwd dir :model "faux" :script @[{:text "one"} {:text "two"}]})
+    (def ledger ((usage-report/day-ledger (rt :store)) :day))
+    # The first read starts the scan; the session's first request is admitted meanwhile.
+    (runtime/wait-task rt ((runtime/prompt rt "p1" "first") :id) 10)
+    (def deadline (+ (os/clock :monotonic) 10))
+    (while (and (not= 3 (ledger :scanned)) (< (os/clock :monotonic) deadline)) (ev/sleep 0.01))
+    (def t (runtime/wait-task rt ((runtime/prompt rt "p1" "second") :id) 10))
+    (is= "failed" (t :status))
+    (is (string/find "Spending limit reached: $3.00 of $1.00 per day (costLimits.perDay)" (string (t :error)))
+        (string/format "%j" t))))
+
+(deftest a-cell-reads-its-sessions-spend-and-the-quota-cards
+  (def dir (fresh-dir "kernel"))
+  (spit (string dir "/auth.json") (json/encode {"synthetic" {"type" "api_key" "key" "syn-key"}}))
+  (def [server base seen] (quota-server))
+  (defer (:close server)
+    (def rt (runtime/make-runtime dir :launch-env {"PRIME_AGENT_QUOTA_BASE_URL" base "DO_NOT_TRACK" "1"}))
+    (defer (runtime/shutdown rt)
+      (def script @[{:text "hi" :usage {:input 5 :output 1}} {:code `(def u (session-info "usage")) [(get-in u [:session :requests]) (get-in u [:quotas :providers 0 :provider])]`}
+                    {:text "done"}])
+      (runtime/open-session rt "k1" {:create true :cwd dir :model "faux" :script script})
+      (runtime/wait-task rt ((runtime/prompt rt "k1" "first") :id) 10)
+      (runtime/wait-task rt ((runtime/prompt rt "k1" "second") :id) 10)
+      (def row (find |(= ($ :role) :tool) (reverse (get-in rt [:sessions "k1" :session :messages]))))
+      (is= `(1 "synthetic")` (row :text)))))
+
 (os/execute ["rm" "-rf" tmp] :p)
 (report)

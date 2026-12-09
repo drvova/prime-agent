@@ -18,6 +18,7 @@
 (import ./types :as types)
 (import ./ai/quota :as quota)
 (import ./std/deadline :as deadline)
+(import ./std/json :as json)
 
 (def history-days "The history's day span (the daily rows and the 30-day total)." 30)
 (def- day-ms 86400000)
@@ -131,17 +132,26 @@
    :rate-limits rate-limits :latest-modes latest-modes})
 
 (defn- folds-of
-  # Every saved session's fold, from the store's cache while its line count holds.
+  # Every saved session's fold, from the store's cache while its line count
+  # holds. The transcripts that grew are folded together on a thread of
+  # their own, so the scan never holds the daemon's loop: its other clients
+  # and sessions run while it parses.
   [store]
   (unless (store :usage-report) (put store :usage-report @{}))
   (def cache (store :usage-report))
-  (seq [rec :in (session/list-sessions store)
-        :let [id (rec :id) lines (session/lines store id) known (cache id)]]
-    (if (and known (= (known 0) (length lines)))
-      (known 1)
-      (let [fold (fold-transcript lines)]
-        (put cache id [(length lines) fold])
-        fold))))
+  (def rows (seq [rec :in (session/list-sessions store)
+                  :let [id (rec :id) lines (session/lines store id) known (cache id)]]
+              (if (and known (= (known 0) (length lines))) [id nil (known 1)] [id lines nil])))
+  (def misses (seq [[id lines] :in rows :when lines] [id lines]))
+  (unless (empty? misses)
+    (def done (ev/thread-chan 1))
+    (ev/thread (fn [] (ev/give done (try [:ok (seq [[id lines] :in misses] [id (length lines) (fold-transcript lines)])]
+                                      ([err] [:error (string err)]))))
+               nil :n)
+    (def [status folded] (ev/take done))
+    (when (= status :error) (errorf "usage: the spend scan failed: %s" folded))
+    (each [id n fold] folded (put cache id [n fold])))
+  (seq [[id _ fold] :in rows] (or fold ((cache id) 1))))
 
 (defn- frozen [totals]
   (struct ;(kvs totals) :billing (tabseq [[k v] :pairs (totals :billing)] k (table/to-struct v))))
@@ -199,6 +209,60 @@
           :rateLimits (sort-by |($ :provider) (values rate-limits))
           :sessions (length folds)))
 
+(defn session-spend
+  ```The calls session `id` of `store` billed, from its own transcript, as
+  the history's totals {:inputTokens :outputTokens :cacheReadTokens
+  :cacheWriteTokens :cost :requests :billing} (`usage.session`).```
+  [store id]
+  (def totals (zero-totals))
+  (each [_ _ _ u] ((fold-transcript (session/lines store id)) :calls) (add-call totals u))
+  (frozen totals))
+
+# ------------------------------------------------------------------
+# The day's spend (`usage_report::today`)
+
+(defn day-ledger
+  ```The day ledger of `store`'s agent dir, for `costLimits.perDay`
+  (engine/cost): {:spent-today (fn [] dollars) :record (fn [dollars]) :day
+  {:date :scanned :since-scan :scan-started :scan-error}}.
+  Today's spend is the spend history's own `today` total, scanned once per
+  local day (the first read of a day starts the scan and answers at once
+  with what it has), plus what this process billed since that scan began.
+  A call billed while the scan reads its transcript may count twice (an
+  over-count, never a missed call); a failed scan is kept as the day's
+  :scan-error and runs again at the next read. Every runtime on one store
+  shares it.```
+  [store]
+  # Kept on the store, never in a module table: a kernel thread's start
+  # copies what the module tables reach, and a closed store's file cannot be.
+  (or (store :day-ledger)
+      (let [ledger @{:date nil}]
+        (defn current []
+          (def date (date-key (math/floor (* 1000 (os/clock :realtime)))))
+          (unless (= date (ledger :date))
+            (merge-into ledger {:date date :scanned 0 :since-scan 0 :scan-started false}))
+          ledger)
+        (def l {:spent-today
+                (fn []
+                  (def day (current))
+                  (unless (day :scan-started)
+                    # The scan reads what the transcripts hold from here on.
+                    (merge-into day {:scan-started true :since-scan 0})
+                    (def date (day :date))
+                    (ev/go (fn []
+                             (def [ok r] (protect (spend-history store (math/floor (* 1000 (os/clock :realtime))))))
+                             (when (= date (ledger :date))
+                               # A failed scan is kept on the ledger and runs again at the next read.
+                               (if ok
+                                 (merge-into ledger {:scanned (get-in r [:today :cost]) :scan-error nil})
+                                 (merge-into ledger {:scan-started false :scan-error (string r)}))))
+                           nil (ev/chan 1)))
+                  (+ (day :scanned) (day :since-scan)))
+                :record (fn [cost] (update (current) :since-scan + cost))
+                :day ledger})
+        (put store :day-ledger l)
+        l)))
+
 # ------------------------------------------------------------------
 # Quotas
 
@@ -230,6 +294,44 @@
       (def [ok k] (protect (auth/api-key scope path provider)))
       (if (and ok k) {:token (k :key)} {:unusable "the stored sign-in has expired; run /login"}))))
 
+(def accounts-file
+  ```The named credentials beside each provider's default slot (`auth::accounts`):
+  {"version": 1, "providers": {"<provider>": [{"id", "label", "addedAt", "credential"}]}}.```
+  "auth-accounts.json")
+
+(defn- named-credentials
+  # The named credentials of each provider in agent dir `dir`: provider ->
+  # [{"id" "label" "credential"} ...]. An absent or unreadable file shows the
+  # default slots alone, as /logout reports it.
+  [dir]
+  (def path (string dir "/" accounts-file))
+  (def document (when (os/stat path) (try (json/decode (slurp path) :string) ([_] nil))))
+  (def providers (when (and (dictionary? document) (number? (document "version")) (<= (document "version") 1))
+                   (document "providers")))
+  (if (dictionary? providers)
+    (tabseq [[p xs] :pairs providers :when (indexed? xs)]
+      p (filter |(and (dictionary? $) (string? ($ "id")) (string? ($ "label")) (dictionary? ($ "credential"))) xs))
+    @{}))
+
+(defn- named-quota-credential
+  # A named credential's usage token, {:unusable reason} for an expired
+  # sign-in (its refresh belongs to the session that pins it), or nil for a
+  # kind with no subscription usage endpoint.
+  [provider credential now-ms]
+  (def kind (credential "type"))
+  (cond
+    (and (index-of provider ["anthropic" "openai-codex"]) (= kind "oauth"))
+    (if (and (number? (credential "expires")) (< now-ms (credential "expires")) (string? (credential "access")))
+      {:token (credential "access")}
+      {:unusable "the stored sign-in has expired; a session pinned to it refreshes it"})
+    (and (= provider "anthropic") (= kind "api_key") (string? (credential "key"))
+         (string/has-prefix? "sk-ant-oat" (credential "key")))
+    {:token (credential "key")}
+    (and (= provider "github-copilot") (= kind "oauth") (string? (credential "refresh")))
+    {:token (credential "refresh") :enterprise-domain (credential "enterpriseUrl")}
+    (and (= provider "synthetic") (= kind "api_key") (string? (credential "key")))
+    {:token (credential "key")}))
+
 (defn- fetch-card [provider credential origin now-ms env timeout]
   (def token (credential :token))
   (def fetch
@@ -245,14 +347,17 @@
                (= r :timed-out) {:kind "failed" :error "the usage endpoint did not answer in time"}
                {:kind "windows" :windows (r :windows)}))
   (struct :provider provider :source "provider" :fetchedAtMs now-ms :state state
+          ;(if (credential :account) [:account (get-in credential [:account :label])] [])
           ;(if (and ok (dictionary? r) (r :plan)) [:plan (r :plan)] [])))
 
 (def- quota-cache @{})
 
 (defn quota-report
   ```The page's quota half: {:providers [card ...]}, a card per stored plan
-  credential of agent dir `dir` ({:provider :plan :source :fetchedAtMs
-  :state}, :state {:kind "windows" :windows} or {:kind "failed" :error}),
+  credential of agent dir `dir`: each provider's default slot, then its
+  named credentials (auth-accounts.json), each card then naming its
+  credential's label as :account (`default` for the slot) ({:provider
+  :plan :account :source :fetchedAtMs :state}, :state {:kind "windows" :windows} or {:kind "failed" :error}),
   fetched together, each bounded. A card within its cache time serves from
   the cache unless `refresh` (the page's refresh key); a failure stays on
   its own card. Never a credential in the reply. `timeout` bounds each fetch
@@ -263,18 +368,29 @@
   (def stored (auth/load path))
   (def origin (let [o (types/scope-getenv scope quota-base-url-var)]
                 (when (and o (not (empty? (string/trim o)))) o)))
-  (def credentials (seq [p :in quota-providers :let [c (quota-credential scope path stored p)] :when c] [p c]))
+  # Each provider's default slot, then its named credentials, a card each;
+  # with any named one, every card names its credential (`default` for the slot).
+  (def named (named-credentials dir))
+  (def credentials
+    (mapcat (fn [p]
+              (def accounts (get named p []))
+              (def default-account (unless (empty? accounts) {:id "default" :label "default"}))
+              [;(if-let [c (quota-credential scope path stored p)] [[p (merge c {:account default-account})]] [])
+               ;(seq [a :in accounts :let [c (named-quota-credential p (a "credential") now-ms)] :when c]
+                  [p (merge c {:account {:id (a "id") :label (a "label")}})])])
+            quota-providers))
   (def results (ev/chan (length credentials)))
   (eachp [i [provider credential]] credentials
     (ev/go (fn []
-             (def key [dir provider])
+             (def key [dir provider (get-in credential [:account :id])])
              (def cached (quota-cache key))
              (def ttl (if (= "failed" (get-in cached [:state :kind])) failed-quota-cache-ttl-ms quota-cache-ttl-ms))
              (ev/give results
                       [i (cond
                            (credential :unusable)
-                           {:provider provider :source "provider" :fetchedAtMs now-ms
-                            :state {:kind "failed" :error (credential :unusable)}}
+                           (struct :provider provider :source "provider" :fetchedAtMs now-ms
+                                   :state {:kind "failed" :error (credential :unusable)}
+                                   ;(if (credential :account) [:account (get-in credential [:account :label])] []))
                            (and cached (not refresh) (< (- now-ms (cached :fetchedAtMs)) ttl)) cached
                            (let [card (fetch-card provider credential origin now-ms (scope :env)
                                                   (or timeout (+ quota/request-timeout 2)))]

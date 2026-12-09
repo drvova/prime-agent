@@ -1,0 +1,135 @@
+# Per-run harness metrics (`pa-core` `session_engine/run_metrics` and the
+# run half of `session_engine/telemetry`): what one run (a task's turn, from
+# its runner's start to its end) cost in model requests, eval cells, tokens
+# and cache, and how it ended; and the session's totals over its runs.
+#
+# A run's meter folds the engine's events as the session emits them:
+# `:model-request` (one settled request: its usage, cost and latency),
+# `:retry` (a failed request the policy retries), `:text`/`:call` (the
+# first model output), `:result` (an eval cell's end) and `:compaction`.
+# An eval cell's duration is the time since the previous request or cell
+# ended, since the cells of a reply run one after another right after it.
+#
+# Every value is a count, a token sum, a duration, a ratio or a fixed
+# vocabulary word: no prompt, output, cell code or error text (an error
+# reaches the properties only as its classified category and subtype).
+
+(import ../engine/errors :as errors)
+
+(defn start
+  "A run's meter, started at monotonic time `now` (seconds)."
+  [now]
+  @{:started now :mark now :first-event nil :first-text nil
+    :requests 0 :failed-requests 0 :latency-ms 0 :max-latency-ms 0 :cost 0 :usage-complete true
+    :input 0 :output 0 :cache-read 0 :cache-write 0
+    :cells 0 :cell-errors 0 :cell-ms 0 :retries 0 :error-categories @{}
+    :compactions 0 :background-started 0 :background-used 0 :background-discarded 0})
+
+(defn- ms [seconds] (math/round (* 1000 seconds)))
+
+(defn- note-failure [m category]
+  (++ (m :failed-requests))
+  (put (m :error-categories) category (inc (get-in m [:error-categories category] 0))))
+
+(defn note
+  "Fold engine event `e`, seen at monotonic time `now`, into run meter `m`."
+  [m e now]
+  (case (e :type)
+    :text (do (unless (m :first-event) (put m :first-event now))
+            (unless (m :first-text) (put m :first-text now)))
+    :call (unless (m :first-event) (put m :first-event now))
+    :model-request
+    (let [u (or (e :usage) {}) latency (ms (or (e :seconds) 0))]
+      (++ (m :requests))
+      (update m :latency-ms + latency)
+      (put m :max-latency-ms (max (m :max-latency-ms) latency))
+      (update m :cost + (or (e :cost) 0))
+      (unless (e :usage) (put m :usage-complete false))
+      (each k [:input :output :cache-read :cache-write] (update m k + (get u k 0)))
+      (put m :mark now))
+    :retry (do (++ (m :retries)) (note-failure m ((errors/classify (string (e :error))) :category)))
+    :result (do (++ (m :cells))
+              (when (= :error (get-in e [:result :status])) (++ (m :cell-errors)))
+              (update m :cell-ms + (ms (- now (m :mark))))
+              (put m :mark now))
+    :compaction (case (e :phase)
+                  :end (++ (m :compactions))
+                  :background-start (++ (m :background-started))
+                  :background-used (++ (m :background-used))
+                  :background-discarded (++ (m :background-discarded))
+                  nil)
+    nil))
+
+(defn- end-reason
+  "How a run ended: the turn's stop in the catalog's `end_reason` words."
+  [m outcome stop final-text]
+  (cond
+    (= outcome "aborted") "aborted"
+    (= outcome "error") "error"
+    (zero? (m :requests)) "unknown"
+    (case (keyword stop)
+      :answered (if (empty? (or final-text "")) "empty" "stop")
+      :end-turn "stop"
+      :loop-guard "loop_guard"
+      :context-unreducible "context_unreducible"
+      :length "length"
+      "unknown")))
+
+(defn finish
+  ```The `agent run completed` metrics of run meter `m`, ended with `outcome` ("success", "error" or "aborted"), the turn's
+  `stop` and final text, or the run's `error` (a failed run's last request
+  failed when its error classifies as a known failure).```
+  [m &named outcome stop final-text error]
+  (def failure (when (and error (= outcome "error")) (errors/classify (string error))))
+  (when (and failure (not= "unknown" (failure :subtype)))
+    (note-failure m (failure :category)))
+  (def prompt (+ (m :input) (m :cache-read) (m :cache-write)))
+  (def props
+    @{:model_call_count (+ (m :requests) (m :failed-requests))
+      :successful_model_call_count (m :requests)
+      :model_error_count (m :failed-requests)
+      :retry_count (m :retries)
+      :model_latency_ms (m :latency-ms)
+      :max_model_latency_ms (m :max-latency-ms)
+      :tool_call_count (m :cells)
+      :tool_error_count (m :cell-errors)
+      :eval_cell_count (m :cells)
+      :eval_cell_duration_ms (m :cell-ms)
+      :input_tokens (m :input)
+      :output_tokens (m :output)
+      :cache_read_tokens (m :cache-read)
+      :cache_write_tokens (m :cache-write)
+      :total_tokens (+ prompt (m :output))
+      :compaction_count (m :compactions)
+      :background_compaction_started_count (m :background-started)
+      :background_compaction_used_count (m :background-used)
+      :background_compaction_discarded_count (m :background-discarded)
+      :end_reason (end-reason m outcome stop final-text)})
+  (eachp [category n] (m :error-categories) (put props (keyword "error_" category "_count") n))
+  (when-let [t (m :first-event)] (put props :first_model_event_ms (ms (- t (m :started)))))
+  (when-let [t (m :first-text)] (put props :visible_ttft_ms (ms (- t (m :started)))))
+  (when (pos? prompt) (put props :cache_hit_percent (* 100 (/ (m :cache-read) prompt))))
+  (when (pos? (m :requests))
+    (put props :usage_complete (m :usage-complete))
+    (when (and (m :usage-complete) (pos? (m :cost))) (put props :estimated_cost_usd (m :cost))))
+  (when failure (put props :error_subtype (failure :subtype)))
+  (table/to-struct props))
+
+(defn totals "A session's run totals, before its first run." []
+  @{:prompt_count 0 :run_count 0 :successful_run_count 0 :failed_run_count 0 :aborted_run_count 0
+    :tool_call_count 0 :compaction_count 0 :model_call_count 0 :retry_count 0 :model_error_count 0
+    :input_tokens 0 :output_tokens 0 :cache_read_tokens 0 :cache_write_tokens 0 :total_tokens 0})
+
+(defn add-run
+  "Add one finished run (its `trigger`, `outcome` and `finish` metrics) to session totals `t`."
+  [t trigger outcome metrics]
+  (++ (t :run_count))
+  (when (= trigger "prompt") (++ (t :prompt_count)))
+  (case outcome
+    "success" (++ (t :successful_run_count))
+    "aborted" (++ (t :aborted_run_count))
+    (++ (t :failed_run_count)))
+  (each k [:tool_call_count :compaction_count :model_call_count :retry_count :model_error_count
+           :input_tokens :output_tokens :cache_read_tokens :cache_write_tokens :total_tokens]
+    (update t k + (metrics k)))
+  t)

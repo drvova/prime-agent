@@ -160,12 +160,12 @@
         (while (not (d :finished)) (ev/sleep 0.05))
         0))
     "rpc"
-    (let [rt (runtime/make-runtime dir :launch-env env)]
+    (let [rt (runtime/make-runtime dir :launch-env env :execution-mode "rpc")]
       (rpc/run-stdio rt (os/open "/dev/stdin" :r) (os/open "/dev/stdout" :w))
       (runtime/shutdown rt)
       0)
     "acp"
-    (let [rt (runtime/make-runtime dir :launch-env env)]
+    (let [rt (runtime/make-runtime dir :launch-env env :execution-mode "acp")]
       (rpc/run-acp rt (os/open "/dev/stdin" :r) (os/open "/dev/stdout" :w) :launch-env env)
       (runtime/shutdown rt)
       0)

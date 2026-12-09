@@ -1,0 +1,10 @@
+# The kernel benchmarks' budgets: the most each scenario's median may take,
+# in seconds (perf/kernel.janet). Well above the medians measured on an
+# idle machine (kernel-first-eval 0.28, kernel-eval 0.0002, kernel-compute
+# 0.047, kernel-beside-busy 0.0005), so a loaded CI machine passes; a change
+# that blows one has put work on a kernel's build or its cells' path, or let
+# one kernel hold another.
+{:kernel-first-eval 1.5
+ :kernel-eval 0.05
+ :kernel-compute 0.5
+ :kernel-beside-busy 0.1}

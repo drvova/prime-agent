@@ -4,8 +4,8 @@
 
 (defn stream-turn
   ```Answers from a script held in the request (:script, an array the turns
-  are taken from in order). Each scripted turn is {:text s :code s-or-list},
-  or {:error text}, a request that fails with that error after streaming
+  are taken from in order). Each scripted turn is {:text s :code s-or-list}
+  (with :usage, the counts its reply reports), or {:error text}, a request that fails with that error after streaming
   any :text. A turn given as a
   table records the messages its request carried as :seen.```
   [target request on-event]
@@ -20,4 +20,4 @@
   (when-let [e (step :error)] (error e))
   (each c calls (on-event (merge {:type :call} c)))
   {:message {:role :assistant :text (get step :text "") :calls (tuple/slice calls)}
-   :usage (table/to-struct (turn/new-usage)) :stop (if (empty? calls) :stop :tool-use)})
+   :usage (table/to-struct (merge (turn/new-usage) (get step :usage {}))) :stop (if (empty? calls) :stop :tool-use)})

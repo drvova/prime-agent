@@ -1283,20 +1283,81 @@ while dragging past its edge.
   null (it had killed the worker as it sized a batch); a false boolean is
   kept (track and sanitize had dropped it as no value); `agent command used`
   names the command the TUI parsed, checked in test/test-tui-tmux.janet.
+- Done (branch `port/w12-perf`):
+  - The run metrics (`src/telemetry/run_metrics.janet`, pa-core
+    `run_metrics` and the run half of `session_engine/telemetry`): each
+    run's meter folds the engine's events (a settled request's
+    `:model-request` with its usage, cost and latency, `:retry`, the first
+    `:text`/`:call`, each eval cell's `:result`, `:compaction`) into `agent
+    run completed`: model calls (successful, failed, retried, per error
+    category, the last failure's subtype), latency sum and max, first model
+    event and visible TTFT, eval cells and tool calls with errors and
+    duration, the token buckets (input, output, cache read and write,
+    total), cache hit percent, compactions (background started, used,
+    discarded), usage completeness, estimated cost and the end reason
+    (`stop`, `empty`, `loop_guard`, `context_unreducible`, `error`,
+    `aborted`); an aborted run is `aborted`/`cancelled`. `agent session
+    ended` carries the session's run totals (prompts, runs by outcome, tool
+    and model calls, tokens, retries, model errors). The faux model takes a
+    scripted `:usage`. test/test-run-metrics.janet.
+  - The hanging-sink guard on every launch path
+    (test/test-telemetry-launch.janet): beside daemon boot, session create
+    and the TUI, the print and json runs' answers, the rpc and acp modes'
+    first replies and a daemon command's answer, each against the same launch
+    with delivery off, with a real loopback endpoint that never answers, and
+    each process's bounded last delivery and exit (red-first: an awaited
+    flush before the print answer fails it). The rpc and acp modes report
+    their own execution mode.
+  - The loaded glibc's version in the platform properties (the banner of the
+    `libc.so.6` /proc/self/maps shows, as pa-telemetry reads it).
+  - The kernel benchmarks (`perf/kernel.janet`, pa-perf `kernel-bench`): a
+    kernel built as a session builds it to its first result (what a session
+    waits for without a spare kernel), a cell's round trip, compute, and a
+    quiet cell beside a kernel that allocates without pause; budgets in
+    `perf/kernel_budgets.jdn`, checked by test/test-kernel-bench.janet.
+    `make janet-bench` runs the launch and kernel benchmarks and CI runs it
+    (`.github/workflows/janet.yml`, the bench job).
+  - Usage: named credentials (`auth-accounts.json`) get their own quota
+    card after the provider's default slot, each card naming its
+    credential's label (`default` for the slot), an expired named sign-in
+    failing its own card; the spend scan folds the transcripts that grew on
+    a thread of its own, off the daemon's loop; the per-day cost cap reads
+    the agent dir's day ledger (`usage_report/day-ledger`: the spend
+    history's `today`, scanned once per local day without waiting, plus what
+    this process billed since), replacing the meter's own day file; and
+    `(session-info "usage")` (class privileged) reads `usage.session` (the
+    session's billed calls) and `usage.quotas` (the quota cards, `true`
+    re-reads them) from the runtime.
 - Remains:
-  - The full run-metrics properties of `agent run completed` and `agent
-    session ended` (tool counts, token buckets; with W3's turn metrics) and
-    the TUI's own counters and events (W10).
-  - The analytics endpoint's default: this development build sends only
-    when `PRIME_AGENT_TELEMETRY_ENDPOINT` names one (the real default is set
-    when the Janet archives are promoted to the channel; see W13).
-  - W11's `telemetry` command should reuse `telemetry/switch` once merged.
-  - Named credentials (`auth-accounts.json`) on the quota cards, the
-    admission pacing rows, the `usage.quotas` kernel request and the
-    per-day cost ledger reading the spend history (the meter keeps its own
-    day file); the spend scan runs on the daemon's loop, not a worker.
-  - The libc version in the platform properties; the spare-kernel
-    benchmarks beyond first-eval.
+  - The TUI's own counters and events as pa-tui sends them (the TUI modules
+    are W10's; `tui exit` carries the counters those modules bump today).
+  - The admission pacing rows: the Janet runtime has no adaptive admission
+    controller to read them from.
+  - The spare kernels: the daemon builds each session's kernel on its
+    create (about 0.28 s, `kernel-first-eval`); pre-built spares, and the
+    warm-first-eval benchmark that measures one, need the kernel's session
+    options (scope, policy, tool modules, host handler) set after its build.
+  - `usage.session` reads the session's own transcript; its subagents'
+    attributed spend is not folded in.
+  - The analytics endpoint's default (see W13); W11's `telemetry` command
+    should reuse `telemetry/switch` once merged.
+  - Observed while benchmarking (W1's to explain): in a cell, filling a
+    table with 100,000 `(put t x (string x))` takes about 7 s, while a
+    million-step loop takes 0.26 s and mapping 100,000 numbers 0.04 s;
+    `kernel-compute` keeps its table at 10,000 entries.
+  - Not yet on `agent run completed` (Rust's run half carries them): the
+    per-tool `tool_<name>_*`/`mcp_tool_*` aggregates, `model_latency_p50_ms`,
+    `retry_wait_ms`, `tool_duration_ms`, `max_stream_gap_ms`,
+    `first_reasoning_ms`, the loop-guard, stub/idle/native compaction,
+    continuation and cache-prefix-break counts, `run_index` and
+    `error_category`; `agent session ended`'s auth strategy counts.
+  - `usage.quotas` reads the runtime's launch environment, as the daemon's
+    `usage` method does, not the calling session's scope.
+  - Review (`port/w12-perf-review`): tests for an aborted run's
+    `aborted`/`cancelled` outcome and totals, a failed cell's tool error,
+    and a runtime session's per-day cap reading the agent dir's saved
+    spend; the launch guards now count only the delivery their own launch
+    sent (each had been satisfied by an earlier test's batch).
 
 ### W13 — Cutover
 - Install and upgrade path, release archives, CI on the port, the Rust

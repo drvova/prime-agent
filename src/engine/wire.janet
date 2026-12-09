@@ -35,4 +35,6 @@
       :todo-update {:type "todo_update" :items (e :items)}
       :context-edit {:type "context_edit" :edit (e :edit)}
       :context-usage (do (set usage e) nil)
+      # A settled request's usage is the run's metrics, not a wire event.
+      :model-request nil
       {:type (string (e :type))})))

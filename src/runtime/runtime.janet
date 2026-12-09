@@ -33,6 +33,8 @@
 (import ../types :as types)
 
 (import ../telemetry/session_events :as session-events)
+(import ../telemetry/run_metrics :as run-metrics)
+(import ../usage_report :as usage-report)
 
 (def crash-backoff "Seconds before the first rebuild after a crash; doubled each time, at most 30." 0.25)
 (def crash-give-up "Crashes in a row after which a session is closed as failed." 5)
@@ -125,22 +127,35 @@
     (def counts @{})
     (def sopts (merge opts {:dir (rt :dir) :on-family (subagents/on-family rt id)
                             :mcp-login-ui (mcp-commands/login-ui rt id)
+                            # costLimits.perDay reads the agent dir's day from the spend history.
+                            :day-ledger (usage-report/day-ledger store)
                             :on-fact |(facts/note counts $0 $1)
                             # The runtime's host calls: the user's questions, the daemon's scheduled jobs, then events.
                             :runtime-host-call (fn [call payload]
                                                  (def r (cond
                                                           (= call "user.ask") (interaction/ask rt id payload)
+                                                          # The kernel's usage reads (session-info "usage").
+                                                          (= call "usage.session") (usage-report/session-spend store id)
+                                                          (= call "usage.quotas")
+                                                          (usage-report/quota-report (rt :dir) (types/make-scope :cwd (rt :dir) :env (rt :launch-env))
+                                                                                     (math/floor (* 1000 (os/clock :realtime)))
+                                                                                     :refresh (payload :refresh))
                                                           (rt :host-calls) ((rt :host-calls) id call payload)
                                                           :unhandled))
                                                  (if (= r :unhandled)
                                                    (events/handle (rt :events) id (get-in rt [:sessions id :session :scope]) call payload)
                                                    r))
                             :on-event (let [build (wire/make-builder)]
-                                        |(when-let [w (build $)] (publish-stream rt id w)))
+                                        (fn [e]
+                                          # The running task's metrics (telemetry/run_metrics).
+                                          (when-let [m (get-in rt [:sessions id :run-meter])]
+                                            (run-metrics/note m e (os/clock :monotonic)))
+                                          (when-let [w (build e)] (publish-stream rt id w))))
                             # A failed acceptance-check round steers onto the session.
                             :on-checks-failed |(lanes/submit (get-in rt [:sessions id :lane]) "steer" $)}))
     (def s (session/open store id sopts))
     (def entry @{:id id :session s :crashes 0 :stream-seq stream-seq :capability-counts counts :opened-at (os/clock :monotonic)
+                 :run-totals (run-metrics/totals)
                  # A rebuild reopens the saved session, never creates it.
                  :opts (put (merge sopts) :create nil)})
     (def runner
@@ -150,6 +165,7 @@
         (def untrusted (= (keyword (task :trust)) :untrusted))
         (put s :take-steers |(lanes/take-steers (entry :lane)))
         (def started (os/clock :monotonic))
+        (put entry :run-meter (run-metrics/start started))
         # A continuation's notice is the daemon's own text, never wrapped as untrusted.
         (def texts (map |(if (and untrusted (not (task :continuation))) (untrusted-prompt (task :source) $) $) (get task :texts [(task :text)])))
         # Follow-ups batched into this turn (follow-up mode "all"): each is
@@ -157,13 +173,17 @@
         (each text (slice texts 0 -2) (array/push (s :messages) {:role :user :text text}))
         (def [ok r] (protect (session/turn store s (last texts) :trust (when untrusted :untrusted))))
         (defn run-completed [outcome &opt result]
+          (def metrics (run-metrics/finish (entry :run-meter) :outcome outcome :stop (get result :stop)
+                                           :final-text (get result :text) :error (unless ok r)))
+          (put entry :run-meter nil)
+          (run-metrics/add-run (entry :run-totals) (if (= (task :kind) "prompt") "prompt" "continuation") outcome metrics)
           (tm/track (rt :telemetry) "agent run completed"
                     (session-events/run-completed id :outcome outcome :kind (task :kind)
                                                   :duration-ms (* 1000 (- (os/clock :monotonic) started))
                                                   :model (s :model-id) :provider (get (try (models/find-model (s :model-id)) ([_] nil)) :provider)
-                                                  :steps (get result :steps) :stop (get result :stop))))
+                                                  :steps (get result :steps) :stop (get result :stop) :metrics metrics)))
         (unless ok
-          (run-completed "error")
+          (run-completed (if (= r lanes/abort-reason) "aborted" "error"))
           # A dead kernel is a crash: the turn fails with the reason and is not
           # run again; the session is rebuilt for the next one.
           (when (get-in s [:kernel :crashed])
@@ -300,7 +320,9 @@
     (def ended (facts/capability-events (e :capability-counts) sid))
     (each [name props] (ended :before) (tm/track (rt :telemetry) name props))
     (tm/track (rt :telemetry) "agent session ended"
-              {:session_id sid :duration_ms (math/round (* 1000 (- (os/clock :monotonic) (e :opened-at))))})
+              (merge (e :run-totals)
+                     {:session_id sid :duration_ms (math/round (* 1000 (- (os/clock :monotonic) (e :opened-at))))
+                      :terminal_outcome "success"}))
     (each [name props] (ended :after) (tm/track (rt :telemetry) name props))
     (session/close (e :session))
     # Its fold is kept for the next process (the catalog's info sidecar).

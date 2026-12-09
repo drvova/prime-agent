@@ -356,6 +356,13 @@
   (is= "automated" ((platform/base-properties "print" {}) "workload_origin"))
   (is= [base 0] (catalog/sanitize "startup" base)))
 
+(deftest the-libc-version-is-the-loaded-glibcs-banner
+  (is= "2.39" (platform/glibc-banner-version "\0GNU C Library (Ubuntu GLIBC 2.39-0ubuntu8.4) stable release version 2.39.\n\0"))
+  (is= nil (platform/glibc-banner-version "no banner here"))
+  (def base (platform/base-properties "daemon" {}))
+  (when (= "glibc" (base "libc"))
+    (is (string/has-prefix? "2." (base "libc_version")) (string "the running glibc: " (base "libc_version")))))
+
 # ------------------------------------------------------------------
 # Sinks
 

@@ -1,7 +1,7 @@
 # The platform properties every telemetry event carries (`pa-telemetry`
 # `platform`): the product version, the schema version and revision, the
 # build channel, the workload origin, and what the machine is (OS family,
-# architecture, libc, CPU baseline, kernel release). Detection reads /proc
+# architecture, libc and its version, CPU baseline, kernel release). Detection reads /proc
 # once per process, from the delivery worker, never from a caller's path.
 
 (import ./catalog :as catalog)
@@ -28,6 +28,25 @@
   (def kept (string/join (peg/match ~(any (+ (<- (some (+ (range "az" "AZ" "09") (set "._+-")))) 1)) (or text ""))))
   (if (empty? kept) "unknown" (catalog/cap-string kept 64)))
 
+(defn glibc-banner-version
+  ```The glibc version in `library`'s bytes (its banner `... stable release
+  version 2.39.`), or nil without one.```
+  [library]
+  (when-let [i (string/find "release version " library)]
+    (def start (+ i (length "release version ")))
+    (def digits (first (peg/match ~(<- (any (+ (range "09") "."))) (string/slice library start (min (length library) (+ start 16))))))
+    (def v (string/trimr digits "."))
+    (unless (empty? v) v)))
+
+(defn- loaded-glibc-version
+  "The running glibc's version: the banner of the libc.so.6 that /proc/self/maps shows loaded."
+  [maps]
+  (def path (find |(string/has-suffix? "/libc.so.6" $)
+                  (map |(last (string/split " " $)) (string/split "\n" maps))))
+  (when path
+    (when-let [library (try (slurp path) ([_] nil))]
+      (glibc-banner-version library))))
+
 (defn- detect []
   (def os (os/which))
   (def linux (= os :linux))
@@ -36,7 +55,7 @@
   {:libc (cond (not linux) "none"
                (and maps (string/find "ld-musl" maps)) "musl"
                "glibc")
-   :libc-version "unknown"
+   :libc-version (or (when (and maps (not (string/find "ld-musl" maps))) (loaded-glibc-version maps)) "unknown")
    :cpu-baseline (cond (not= (os/arch) :x64) "not_applicable"
                        (nil? cpuinfo) "unknown"
                        (let [line (find |(string/has-prefix? "flags" $) (string/split "\n" cpuinfo))]
