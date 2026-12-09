@@ -1,0 +1,144 @@
+# What becomes of a session's work when the lifetime that ran it ended
+# without settling it (`pa_core::session::revival`): the daemon died under
+# a turn, and the next daemon revives the session.
+#
+# - How far the turn got (`transcript-evidence`): a turn saves its prompt
+#   first and its rows as it goes, so the rows saved since the turn was
+#   picked up say whether its prompt was saved and whether its final answer
+#   was. Nothing saved: the task runs again as it was queued. Its prompt
+#   saved but no answer: it continues from the transcript behind one notice
+#   (`turn-interrupted-notice`), its prompt not recorded again. Its answer
+#   saved: it is over.
+# - A daemon that died under the turn (`host-death`): the first time, the
+#   turn is run again (or continued); a second death in a row under the same
+#   turn settles it as failed instead (the lanes' attempt count).
+# - The calls it left without a result (`interrupted-call-results`): the
+#   next lifetime answers each once, before the session adopts the
+#   transcript, with a result that says its outcome is unknown and lists
+#   what is known: what the kernel functions its code names can have done
+#   outside the kernel, and the programs stopped with the session. A call
+#   the session has moved on from (a later prompt the model was shown) is
+#   left alone.
+
+(import ./transcript :as transcript)
+
+(def update-restart-continuation-prompt
+  "The prompt a turn cut off by a deliberate daemon stop continues with in the next daemon."
+  "Prime Agent restarted after an update. Continue the interrupted task from the saved transcript and restored tool/kernel state. Inspect current state before retrying commands when needed.")
+
+(def turn-interrupted-custom-type "The custom type of the notice a continued turn opens with." "turn_interrupted")
+
+(def turn-interrupted-notice
+  "The notice a continued turn opens with."
+  "[turn-interrupted]\n\nThe daemon hosting this session restarted while your previous turn was running. Everything above was saved; a reply that was in flight was lost, and a tool call that was running was answered after the restart: one that only read files was run again, any other was not and its result says what is known of it (check what it changed before you repeat it). Continue the interrupted turn from where it stopped.")
+
+(defn transcript-evidence
+  ```How far the turn picked up at `picked-up-ms` got in the transcript
+  `rows`: :unstarted (none of its rows were saved), :interrupted (its
+  prompt was, its final answer was not) or :answered. The turn starts with
+  a user message, or with a custom message of `custom-type` when given (an
+  injected prompt).```
+  [rows picked-up-ms &opt custom-type]
+  (var verdict :unstarted)
+  (each row rows
+    (def at (transcript/iso-ms (row :timestamp)))
+    (when (and at (>= at picked-up-ms))
+      (def role (get-in row [:message :role]))
+      (def prompt? (if custom-type
+                     (and (= (row :type) "custom_message") (= (row :customType) custom-type))
+                     (and (= (row :type) "message") (= role "user"))))
+      (set verdict
+           (cond
+             (= verdict :unstarted) (if prompt? :interrupted :unstarted)
+             (= (row :type) "message")
+             # An assistant row that asks for tools is mid-turn; any other
+             # assistant row is the turn's last word.
+             (if (and (= role "assistant") (not= (get-in row [:message :stopReason]) "toolUse")) :answered :interrupted)
+             verdict))))
+  verdict)
+
+(defn host-death
+  ```A daemon died under a session's turn: the message its crash record
+  carries (kind daemon_restart) and what becomes of the turn (:replay or
+  :settle), given the transcript's evidence (nil when no picked-up turn is
+  on record) and how many daemon deaths in a row caught it before.```
+  [evidence prior-deaths]
+  (cond
+    (= evidence :answered)
+    ["the daemon stopped as this session's turn was ending; its answer was already saved, so the session was rebuilt from its transcript and the turn was not started again" :replay]
+    (and (= evidence :interrupted) (zero? prior-deaths))
+    ["the daemon stopped while this session's turn was running; the session was rebuilt from its transcript and the turn continues from what was saved" :replay]
+    (zero? prior-deaths)
+    ["the daemon stopped while this session's turn was running; the session was rebuilt from its transcript and the turn was started again" :replay]
+    ["the daemon stopped again while this session's turn was running; the session was rebuilt from its transcript and the turn was not started again" :settle]))
+
+(def- effect-names
+  "What a call's code can have done outside the kernel, by the kernel functions it names."
+  {"bash" :program "fs-write" :file "fs-edit" :file "edit" :file
+   "rlm-spawn" :subagent "rlm-create-session" :subagent
+   "mcp-call" :network "mcp-call-tool" :network "web-read" :network "web-search" :network})
+
+(def- effect-order [:program :file :subagent :network])
+
+(def- name-grammar
+  (peg/compile ~{:name (some (+ (range "az" "AZ" "09") (set "-!?*/<>=+%_")))
+                 :main (any (+ (<- :name) 1))}))
+
+(defn- effect-line [effect reaped]
+  (case effect
+    :program (string "it runs `bash`: a command it started may have done part of its work; "
+                     (case reaped
+                       0 "commands still running were stopped with the session, except in a persistent shell"
+                       1 "1 program the session's commands left running was stopped with the session"
+                       (string reaped " programs the session's commands left running were stopped with the session")))
+    :file "it writes files (`fs-write` or `fs-edit`): each write replaces its file whole, so a file it wrote holds its old text or its new, never part of either; read the files to see which writes landed"
+    :subagent "it spawns subagents: one it spawned may exist and may still be running; see `(rlm-list-subagents)`"
+    :network "it calls an MCP tool or the web: a request it sent may have reached the other side; check there before you send it again"))
+
+(defn interrupted-call-results
+  ```The results to save for each tool call of the branch's last assistant
+  turn that has none: [messages counts], one toolResult message each, in call
+  order, and how many calls were answered by class (outcome_unknown, and
+  each effect class its code names: program, file, subagent, network).
+  `branch` is the active branch's rows, oldest first; `end` how the previous
+  lifetime ended (:daemon-restart, :crashed or :stopped); `reaped` how many
+  programs its commands left running were stopped after it ended; `ms` the
+  results' time.```
+  [branch end reaped ms]
+  (def counts @{})
+  (def last-at (last (filter |(and (= (get-in branch [$ :type]) "message") (= (get-in branch [$ :message :role]) "assistant"))
+                             (range (length branch)))))
+  (def assistant (when last-at (get-in branch [last-at :message])))
+  (cond
+    (or (nil? assistant) (not= (assistant :stopReason) "toolUse")) [@[] counts]
+    # Anything else the model reads after it: the session moved on.
+    (some |(or (index-of ($ :type) ["custom_message" "compaction" "branch_summary"])
+               (and (= ($ :type) "message") (not= (get-in $ [:message :role]) "toolResult")))
+          (slice branch (inc last-at)))
+    [@[] counts]
+    (let [answered (tabseq [r :in (slice branch (inc last-at))] (get-in r [:message :toolCallId]) true)
+          cause (case end
+                  :daemon-restart "The daemon hosting this session stopped"
+                  :crashed "This session crashed"
+                  "This session stopped")
+          results @[]]
+      (each block (if (indexed? (assistant :content)) (assistant :content) [])
+        (when (and (= (block :type) "toolCall") (not (answered (block :id))))
+          (def name (get block :name ""))
+          (def code (get-in block [:arguments :code] ""))
+          (def named (tabseq [n :in (peg/match name-grammar (if (string? code) code ""))
+                              :when (effect-names n)]
+                       (effect-names n) true))
+          (def effects (filter named effect-order))
+          (each e effects (update counts (string e) |(inc (or $ 0))))
+          (def known (if (empty? effects)
+                       ["its code names no kernel function that acts outside the kernel (`bash`, file writes, subagents, MCP or web)"]
+                       (map |(effect-line $ reaped) effects)))
+          (update counts "outcome_unknown" |(inc (or $ 0)))
+          (array/push results
+                      {:role "toolResult" :toolCallId (block :id) :toolName name
+                       :content [{:type "text"
+                                  :text (string "[outcome-unknown] " cause " while this `" name "` call ran, so its outcome is unknown: it may have run in part, in full or not at all, and its result was lost. It was not run again: check its effects before you run it again.\n\nWhat is known:\n- "
+                                                (string/join known "\n- "))}]
+                       :details {:outcome "unknown"} :isError true :timestamp ms})))
+      [results counts])))

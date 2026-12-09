@@ -22,6 +22,7 @@
 (import ./compaction :as compaction)
 (import ./settings :as settings)
 (import ./kernel/orphan_journal :as orphans)
+(import ./revival :as revival)
 (import ./mcp_client :as mcp)
 (import ./checkpoints :as checkpoints)
 (import ./lease :as lease)
@@ -227,6 +228,19 @@
   # Programs an ended kernel of this session left running are stopped first.
   (def journal (orphans/journal-path (opts :dir) id))
   (def reaped (orphans/reap journal))
+  # A lifetime that ended under a turn (:interrupted-end, src/revival.janet)
+  # left calls without a result: each is answered once, before the session
+  # adopts the transcript.
+  (when-let [end (opts :interrupted-end)]
+    (def rows (transcript-rows store id))
+    (def taken (tabseq [r :in rows :when (transcript/entry? r)] (r :id) true))
+    (var parent (transcript/leaf rows))
+    (each result (first (revival/interrupted-call-results (transcript/branch rows) end (length reaped) (transcript/now-ms)))
+      (def entry-id (transcript/new-entry-id taken))
+      (put taken entry-id true)
+      (append-line store id (transcript/line {:type "message" :id entry-id :parentId parent
+                                              :timestamp (transcript/iso-time (result :timestamp)) :message result}))
+      (set parent entry-id)))
   (def scope (types/make-scope :cwd (rec :cwd) :env (get opts :env {}) :session-id id))
   # MCP servers open on first use; the catalog names their tools before then.
   (def servers (mcp/manager scope (conf :mcpServers) :agent-dir (opts :dir) :open (opts :mcp-open)
@@ -277,6 +291,13 @@
                         :model-extras (extras :extras)
                         :harness-state |(mapcat |(continual/entries store $) continual/kinds)})))
   (put s :id id)
+  # A turn's rows are saved as it goes (its prompt and each model message,
+  # at each step's context-usage event), so a daemon that dies under it
+  # leaves the evidence revival reads (src/revival.janet).
+  (def emit (s :on-event))
+  (put s :on-event (fn [e]
+                     (when (= (e :type) :context-usage) (save-new-messages store s))
+                     (emit e)))
   (put s :lease held)
   (put s :mcp servers)
   (put s :checkpoints (when (conf :checkpoints) (opts :dir)))

@@ -12,6 +12,7 @@
 (import ../log :as log)
 (import ../session :as session)
 (import ../catalog :as catalog)
+(import ../revival :as revival)
 (import ../agent :as agent)
 (import ../settings :as settings)
 (import ../checkpoints :as checkpoints)
@@ -136,7 +137,9 @@
         (def untrusted (= (keyword (task :trust)) :untrusted))
         (put s :take-steers |(lanes/take-steers (entry :lane)))
         (def started (os/clock :monotonic))
-        (def [ok r] (protect (session/turn store s (if untrusted (untrusted-prompt (task :source) (task :text)) (task :text))
+        (def [ok r] (protect (session/turn store s (if (and untrusted (not (task :continuation)))
+                                                     (untrusted-prompt (task :source) (task :text))
+                                                     (task :text))
                                            :trust (when untrusted :untrusted))))
         (defn run-completed [outcome &opt result]
           (tm/track (rt :telemetry) "agent run completed"
@@ -273,17 +276,36 @@
 
 (defn revive
   ```Reopen every session with work a previous process left unfinished and
-  queue that work again (as the same tasks). Returns the revived ids.```
+  queue that work again (as the same tasks). A task the dead daemon was
+  running is judged by its transcript (src/revival.janet): one whose answer
+  was saved is settled as done, one whose prompt was saved continues behind
+  the interrupted-turn notice (its calls left without a result answered
+  first), one with nothing saved runs again; the death is recorded in the
+  crash log. Returns the revived ids.```
   [rt &opt opts]
   (def ids @[])
-  (each rec (session/list-sessions (rt :store))
-    (def work (lanes/pending (rt :store) (rec :id)))
+  (def store (rt :store))
+  (each rec (session/list-sessions store)
+    (def id (rec :id))
+    (def work @[])
+    (var end nil)
+    (each t (lanes/pending store id)
+      (if (= (t :status) "running")
+        (let [evidence (if (t :pickedUpMs) (revival/transcript-evidence (session/transcript-rows store id) (t :pickedUpMs)) :unstarted)
+              [message action] (revival/host-death evidence (dec (get t :attempts 1)))]
+          (log/append store "crashes" {:session id :at (os/time) :kind "daemon_restart" :error message})
+          (set end :daemon-restart)
+          (case evidence
+            :answered (log/put-key store (string "task/" (t :id)) (merge t {:status "done" :result {:revived "answered"}}))
+            :interrupted (array/push work (merge t {:text revival/turn-interrupted-notice :continuation true}))
+            (array/push work t)))
+        (array/push work t)))
     (unless (empty? work)
-      (def e (open-session rt (rec :id) (or opts {})))
+      (def e (open-session rt id (merge (or opts {}) (if end {:interrupted-end end} {}))))
       (each t work
         (lanes/submit (e :lane) (t :kind) (t :text) :id (t :id) :attempts (t :attempts)
-                      :trust (keyword (get t :trust "owner")) :source (t :source)))
-      (array/push ids (rec :id))))
+                      :trust (keyword (get t :trust "owner")) :source (t :source) :continuation (t :continuation)))
+      (array/push ids id)))
   ids)
 
 (defn- session-of [rt id] ((entry-of rt id) :session))

@@ -58,13 +58,15 @@
 
 (defn submit
   ```Queue work; returns the task. A steer goes ahead of every queued
-  prompt. Options: :id and :attempts (a revived task), :trust (default
-  :owner) and :source (who sent it).```
-  [lane kind text &named id attempts trust source]
+  prompt. Options: :id and :attempts (a revived task), :continuation (a
+  revived task that continues its saved turn behind the interrupted-turn
+  notice, src/revival.janet), :trust (default :owner) and :source (who
+  sent it).```
+  [lane kind text &named id attempts trust source continuation]
   (unless (index-of kind ["prompt" "follow-up" "steer"]) (errorf "lane: unknown task kind %v" kind))
   (def task (save lane {:id (or id (types/new-id "task")) :session (lane :sid) :kind kind :text text
                         :status "queued" :attempts (or attempts 0) :at (os/time)
-                        :trust (or trust :owner) :source source}))
+                        :trust (or trust :owner) :source source :continuation continuation}))
   (place lane task)
   (queue-changed lane)
   (poke lane)
@@ -166,8 +168,10 @@
        (ev/go (fn []
                 (forever
                   (while (or (lane :parked) (empty? (lane :queue))) (ev/take (lane :wake)))
+                  # Its pickup time (on the transcript's clock) tells a revival how far it got.
                   (def task (set-status lane (first (lane :queue)) "running"
-                                        {:attempts (inc (get (first (lane :queue)) :attempts 0))}))
+                                        {:attempts (inc (get (first (lane :queue)) :attempts 0))
+                                         :pickedUpMs (math/floor (* 1000 (os/clock :realtime)))}))
                   (array/remove (lane :queue) 0)
                   (def done (ev/chan 1))
                   (def f (ev/go (fn []
