@@ -6,6 +6,9 @@
 #   :key    (fn [self app key] outcome)  :close closes it, :pass lets the
 #                                        app handle the key, anything else
 #                                        means the screen took it
+#   :reply  (fn [self app tag ok r])     optional: the answer of a call it
+#                                        queued with `call` and a tag
+#                                        {:screen <its name> ...}
 # The open screens are a stack on the app (:screens); the top one takes
 # every key first. `register` is the one place a screen is named, so a
 # command ({:screen name}) or a key opens it with `open`.
@@ -32,6 +35,23 @@
 (defn top "The screen taking keys, or nil." [app] (last (app :screens)))
 
 (defn close "Close the top screen." [app] (array/pop (app :screens)))
+
+(defn close-named
+  "Close every open screen named `name` for which `pred` (default: any) holds."
+  [app name &opt pred]
+  (def keep (filter |(not (and (= ($ :name) name) (or (nil? pred) (pred $)))) (app :screens)))
+  (array/clear (app :screens))
+  (array/concat (app :screens) keep))
+
+(defn named "The open screen named `name`, or nil." [app name] (find |(= ($ :name) name) (app :screens)))
+
+(defn call
+  ```Queue a daemon call from a screen (the app's [:call] effect; the session
+  id is added). Its answer comes back to the app's `reply` with `tag`; a
+  tag {:screen name ...} goes to that open screen's :reply (fn [self app
+  tag ok r]).```
+  [app method params tag]
+  (array/push (app :effects) [:call method params tag]))
 
 (defn key
   "Hand `k` to the top screen; returns true when the screen took it."

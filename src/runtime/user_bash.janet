@@ -88,7 +88,8 @@
 (defn abort
   "Kill the running command of open session entry `entry`; returns whether one ran."
   [entry]
-  (if-let [run (and (entry :user-bash) (not (get-in entry [:user-bash :aborted])) (entry :user-bash))]
+  (def run (entry :user-bash))
+  (if (and run (not (run :aborted)))
     (do ((run :abort)) true)
     false))
 

@@ -35,10 +35,6 @@
 (define "fork" {:usage "/fork" :doc "continue in a copy of this session"
                 :to (fn [_ _] {:method "session.fork" :params {}})
                 :render |(string "now in " ($ :id))})
-(define "agents" {:usage "/agents" :doc "this session's sub-agents"
-                  :to (fn [_ _] {:method "session.children" :params {}})
-                  :render |(if (empty? $) "no sub-agents"
-                             (string/join (map |(string/format "  %s  %s  %s" ($ :id) ($ :status) (or ($ :name) "")) $) "\n"))})
 (define "usage" {:usage "/usage" :doc "tokens used and their cost"
                  :to (fn [_ _] {:method "session.usage" :params {}})
                  :render |(string/format "%d in, %d out on %s ($%.4f)" (get $ :input 0) (get $ :output 0) ($ :model) (get $ :cost 0))})

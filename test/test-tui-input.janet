@@ -105,7 +105,8 @@
   (is= "see /tmp/x!" (editor/text ed)))
 
 (deftest autocomplete-lists-commands-and-paths
-  (is= @["/compact" "/checkpoints"] (map |($ :label) (autocomplete/slash "/c")))
+  # In definition order (the views add theirs after the core's).
+  (is= ["/compact" "/checkpoints"] (take 2 (map |($ :label) (autocomplete/slash "/c"))))
   (is= nil (autocomplete/slash "c"))
   (os/mkdir (string tmp "/proj"))
   (os/mkdir (string tmp "/proj/src"))
@@ -143,7 +144,13 @@
   (press a "h" "i" "enter")
   (is= @[] (app/take-effects a))
   (app/attach a "s1" {:model "faux" :thinkingLevel "off"})
-  (is= @[[:call "session.usage" {} :usage] [:prompt "hi"]] (app/take-effects a))
+  (is= @[[:call "session.usage" {} :usage]
+         [:call "subscribe" {:topic "agent/s1/side_question"} :silent]
+         [:call "subscribe" {:topic "runtime/roster"} :silent]
+         [:call "subscribe" {:topic "runtime/traffic"} :silent]
+         [:call "session.attach" {:userQuestions true} :silent]
+         [:prompt "hi"]]
+       (app/take-effects a))
   (is (a :running))
   # Enter on a partly typed command takes the suggestion; on a whole one it runs.
   (press a "/" "u" "s" "enter")

@@ -22,6 +22,13 @@
 (import ./screens :as screens)
 (import ./autocomplete :as autocomplete)
 (import ./width :as width)
+(import ./bash_card :as bash-card)
+# The views: each registers its screen, its command and its keys as it loads.
+(import ./question :as question)
+(import ./side_question :as side-question)
+(import ./context_view :as context-view)
+(import ./bash_view :as bash-view)
+(import ./agents_view :as agents-view)
 
 (defn make
   ```A fresh app for launch `info` ({:cwd :model :env :agent-dir}) with
@@ -76,9 +83,15 @@
   "Run a submitted line: a slash command, else a prompt to the session."
   [app text]
   (def c (commands/parse (string/trim text)))
+  (def bang (bash-card/parse-bang text))
   (when (and c (not (c :error))) (effect app :track "agent command used" {:command_name (c :name)}))
   (cond
+    (= bang :bare) (chat/notice (app :chat) "! runs a command: !<command> (!!<command> keeps it out of the context)" :warning)
+    bang (effect app :call "session.bash" {:command (bang :command) :excludeFromContext (bang :excluded)} :silent)
     (nil? c) (do (chat/add (app :chat) @{:kind :user :text text})
+               # A finished todo list leaves the tray as the next turn starts.
+               (when (and (app :todos) (not (find |(index-of ($ :status) ["pending" "in_progress"]) (app :todos))))
+                 (put app :todos nil))
                (chat/scroll (app :chat) (- (get-in app [:chat :scroll])))
                (put app :running true)
                (effect app :prompt text))
@@ -116,8 +129,9 @@
     "model_changed" (do (put st :model (d :model)) (put st :effort (d :thinkingLevel)))
     "queue_update" (put app :queue (d :queue))
     "todo_update" (put app :todos (d :items))
-    "question_open" (put app :question d)
-    "question_closed" (put app :question nil)
+    "question_open" (do (put app :question d) (screens/open app "question" d))
+    "question_closed" (do (put app :question nil)
+                        (screens/close-named app "question" |(= (get-in $ [:question :questionId]) (d :questionId))))
     nil)
   app)
 
@@ -134,6 +148,8 @@
   (def d (e :data))
   (cond
     (nil? d) nil
+    (= (e :event) (string "agent/" (app :sid) "/side_question")) (side-question/fold-event app d)
+    (index-of (e :event) ["runtime/roster" "runtime/traffic"]) (agents-view/fold-feed app (e :event) d)
     (and (app :switching) (= (e :event) (stream-of (app :switching)))) (array/push (app :held) d)
     (and (= (e :event) (stream-of (app :sid))) (> (get d :sequence math/inf) (app :attach-seq))) (event app d))
   app)
@@ -166,6 +182,10 @@
     (each d (app :held) (stream-event app {:event (stream-of sid) :data d}))
     (array/clear (app :held)))
   (effect app :call "session.usage" {} :usage)
+  # The views' feeds, and the kernel's questions: this client answers them.
+  (each topic [(string "agent/" sid "/side_question") "runtime/roster" "runtime/traffic"]
+    (effect app :call "subscribe" {:topic topic} :silent))
+  (effect app :call "session.attach" {:userQuestions true} :silent)
   (each text (app :pending) (run-text app text))
   (array/clear (app :pending))
   app)
@@ -177,6 +197,9 @@
   (def c (app :chat))
   (def st (app :status))
   (cond
+    # A screen's call answers that screen (gone: nothing to show).
+    (and (dictionary? tag) (tag :screen))
+    (when-let [s (screens/named app (tag :screen))] ((s :reply) s app tag ok r))
     (not ok) (chat/notice c (string "error: " r) :error)
     (= tag :usage) (put st :cost (get r :cost))
     (= tag :effort) (when r (put st :effort (r :level)))
@@ -247,6 +270,9 @@
             "app.shortcuts.open" (if (editor/empty-text? ed) (do (screens/open app "help") true) false)
             "app.thinking.cycle" (do (when (app :connected) (effect app :call "session.cycle_effort" {} :effort)) true)
             "app.tools.expand" (do (update (app :chat) :expanded not) true)
+            "app.todos.toggle" (if (app :todos) (do (update app :todos-expanded not) true) false)
+            "app.context.open" (if (app :connected) (do (screens/open app "context") true) false)
+            "app.subagents.focus" (if (app :connected) (do (screens/open app "agents") true) false)
             "tui.viewport.pageUp" (do (scroll-by app page) true)
             "tui.viewport.pageDown" (do (scroll-by app (- page)) true)
             "tui.viewport.top" (do (scroll-by app 1000000) true)

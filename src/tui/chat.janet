@@ -8,12 +8,15 @@
 #   :assistant  {:text :streaming}         a reply's text, markdown
 #   :call       {:id :code :result}        an eval cell and its result
 #   :notice     {:text :role}              a status row (turn end, retry, crash...)
+#   :bash       {:command :excluded :running :output :exit-code :cancelled
+#                :truncated}               a user's `!` command (bash_card)
 # Each entry keeps its rendered lines per width and version, so a frame only
 # renders what changed (a streaming reply).
 
 (import ./width :as width)
 (import ./markdown :as markdown)
 (import ./highlight :as highlight)
+(import ./bash_card :as bash-card)
 
 (def collapsed-result-lines "A cell result's rows shown while the view is collapsed." 12)
 
@@ -66,7 +69,13 @@
     "session_crashed" (notice chat (string "✖ the session's kernel crashed: " (d :error)) :error-bold)
     "session_recovered" (notice chat "the session was rebuilt with a fresh kernel; its definitions are gone" :success)
     "session_failed" (notice chat "✖ the session kept crashing and was closed" :error-bold)
-    "question_open" (notice chat (string "? " (get-in d [:question :text] (get d :text ""))) :notice)
+    "bash_start" (add chat @{:kind :bash :command (d :command) :excluded (d :excluded) :running true})
+    "bash_end" (let [e (find |(and (= ($ :kind) :bash) ($ :running) (= ($ :command) (d :command))) (reverse (chat :entries)))
+                     card (or e (add chat @{:kind :bash :command (d :command) :excluded (d :excluded)}))]
+                 (merge-into card {:running false :output (d :output) :exit-code (d :exitCode)
+                                   :cancelled (d :cancelled) :truncated (d :truncated)})
+                 (touch card))
+    "question_open" (notice chat (string "? " (d :question)) :notice)
     nil))
 
 (defn- content-text [content]
@@ -93,6 +102,9 @@
       "toolResult" (when-let [e (find-call chat (m :toolCallId))]
                      (put e :result {:status (if (m :isError) "error" "ok") :output (content-text (m :content))})
                      (touch e))
+      "bashExecution" (add chat @{:kind :bash :command (m :command) :excluded (m :excludeFromContext)
+                                  :output (m :output) :exit-code (m :exitCode) :cancelled (m :cancelled)
+                                  :truncated (m :truncated)})
       "compactionSummary" (notice chat "(earlier messages were compacted)" :dim)
       "custom" (notice chat (content-text (m :content)) :dim)
       nil)))
@@ -124,6 +136,7 @@
                                 "  "))
                 [[["  …" :dim]]])])
     :notice (width/wrap-text (width/clean (entry :text)) w (entry :role))
+    :bash (bash-card/render entry w)
     (errorf "no renderer for chat entry kind %v" (entry :kind))))
 
 (defn lines-of
