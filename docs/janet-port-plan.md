@@ -634,8 +634,17 @@ Done, the foundation (branch `port/w10-core`): `src/tui.janet` is the entry
   (pure), and `test/test-tui-tmux.janet` (a tmux server and agent dir per
   test: the chat, the editor with completions and the external editor,
   scrollback).
+- Review (`port/w10-core-review`): the resize pipe's write end is a GC root
+  while registered (collected, it closed the fd under the SIGWINCH handler
+  and no resize repainted; tmux test `a-resize-repaints-the-frame-at-the-new-size`);
+  a run that ends early ends on the stream (`turn_end {stop: "aborted"}`,
+  or `{stop: "error", error}` for a failed one, which before left the TUI
+  "working" with no reason); `/fork` follows the new session's own stream
+  (`app/stream-event`: its events held until its snapshot, then those past
+  it folded; the old stream unsubscribed).
 
-Remains (W10): the pickers (model, effort, sessions, heartbeats, config,
+Remains (W10): a forked session of a faux launch has no script (the
+daemon's `session.fork` passes none); the pickers (model, effort, sessions, heartbeats, config,
 settings), the agents view, bash view, context view, todo and question
 panels, the queue strip, crash and incident notices beyond the chat rows,
 reconnecting after the daemon's death, suspend (Ctrl+Z), clipboard and
