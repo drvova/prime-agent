@@ -18,8 +18,8 @@
 
 (deftest print-mode-runs-a-turn
   (def r (run-cli ["-p" "--model" "faux" "--script" script "what?"] {"PRIME_AGENT_DIR" (string tmp "/p")}))
-  (is= 0 (r :code))
-  (is= "answer 42\n" (r :out)))
+  # stderr is in the comparison so a failure shows why.
+  (is= {:code 0 :out "answer 42\n" :err ""} r))
 
 (deftest rpc-mode-answers-lines
   (def dir (string tmp "/r"))
