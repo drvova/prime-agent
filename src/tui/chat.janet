@@ -151,9 +151,13 @@
             [[["▸ eval" :call-title]]
              ;(indent-lines (if (empty? code) [] code-lines) "  ")
              ;(if-let [r (entry :result)]
-                # The printed output, then the value or the error, in the result's tone.
+                # The printed output, then the value or the error on a line of
+                # its own, in the result's tone.
                 (let [tone (if (= (r :status) "ok") :result-ok :result-error)
-                      body (string/trimr (width/clean (string (or (r :output) "") (or (r :value) (r :error) ""))))
+                      out (or (r :output) "")
+                      v (or (r :value) (r :error) "")
+                      apart (and (not (empty? out)) (not (empty? v)) (not (string/has-suffix? "\n" out)))
+                      body (string/trimr (width/clean (string out (if apart "\n" "") v)))
                       rows (width/wrap-text body (- w 2) tone)
                       cut (- (length rows) collapsed-result-lines)]
                   (indent-lines [;(if (or expanded (<= cut 0)) rows

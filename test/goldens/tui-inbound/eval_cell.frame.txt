@@ -1,0 +1,30 @@
+                                              project
+Prime Agent  /tmp/pa-golden/project · faux-1
+Enter sends · /help lists commands · Ctrl-C aborts a turn · Ctrl-D quits
+
+› compute it
+
+▸ eval
+  (define answer (+ 40 2))
+  (display answer)
+  answer
+  42
+  42
+
+The cell computed 42.
+
+— stop
+
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+>
+                                                                                        ○ faux-1:off

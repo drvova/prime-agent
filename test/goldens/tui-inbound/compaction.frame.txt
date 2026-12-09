@@ -1,0 +1,30 @@
+                                              project
+Prime Agent  /tmp/pa-golden/project · faux-1
+Enter sends · /help lists commands · Ctrl-C aborts a turn · Ctrl-D quits
+
+› hi
+
+First answer, long enough to be worth compacting later on.
+
+— stop
+
+› and again
+
+Second answer, so the history has an older turn to summarize.
+
+— stop
+
+› /compact
+
+(compacted 5 earlier messages)
+
+— stop
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+>
+                                                                                        ○ faux-1:off

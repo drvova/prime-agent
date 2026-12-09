@@ -1,0 +1,30 @@
+                                              project
+  (if (not (= 0 (hash-ref (bash (string-append "test -e '" marker "'")) 'exit-code)))
+  (begin
+  (fs-write marker "")
+  (rlm-collect (rlm-spawn "say hello" #:name "alpha") #:timeout-ms 30000))
+  "child")
+  (#<hashmap {
+  'tool_use_count: 1,
+  'answer_preview: "alpha reported back.",
+  'duration_ms: 424,
+  'rlm_child_id: "sub-03cbb8f4",
+  'queued_ms: 7,
+  'session_name: "alpha",
+  'answer_text: "alpha reported back.",
+  'replied_since_task: #false,
+  'settled: #true,
+  'status: "done",
+  'session_dir:
+  … 3 more lines (Ctrl+O shows all)
+
+alpha reported back.
+
+— stop
+
+noted
+
+— stop
+────────────────────────────────────────────────────────────────────────────────────────────────────
+>
+                                                                                        ○ faux-1:off
