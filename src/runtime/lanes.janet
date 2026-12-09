@@ -43,8 +43,8 @@
   "The queue view: {:steering [text ...] :followUp [text ...] :running bool :parked bool}."
   [lane]
   (def q (lane :queue))
-  {:steering (map |($ :text) (filter |(= ($ :kind) "steer") q))
-   :followUp (map |($ :text) (filter |(not= ($ :kind) "steer") q))
+  {:steering (tuple/slice (map |($ :text) (filter |(= ($ :kind) "steer") q)))
+   :followUp (tuple/slice (map |($ :text) (filter |(not= ($ :kind) "steer") q)))
    :running (truthy? (lane :running)) :parked (lane :parked)})
 
 (defn- queue-changed [lane] ((lane :on-queue) (view lane)))

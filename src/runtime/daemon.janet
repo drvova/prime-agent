@@ -19,7 +19,9 @@
 
 (defn start
   ```Start a daemon for agent dir `dir`. Returns @{:runtime :server :port
-  :stop}. Options: :port (0 picks one), :launch-env.```
+  :stop}. Options: :port (0 picks one), :launch-env. A client's hello
+  {"method":"hello","params":{"token","name"}} is answered by the welcome
+  {:daemon :protocol :lastSeq}.```
   [dir &named port launch-env]
   (unless (os/stat dir) (os/mkdir dir))
   (def lease (lease/acquire dir (string dir "/daemon") "daemon"))
@@ -95,9 +97,10 @@
   (def lock (ev/lock))
   (defn send [msg] (ev/with-lock lock (rpc/write-json stream msg)))
   (def c @{:events events})
-  (send {:id 0 :method "hello" :params {:token (string/trim (slurp (string dir "/daemon.token")))}})
+  (send {:id 0 :method "hello" :params {:token (string/trim (slurp (string dir "/daemon.token"))) :name "client"}})
   (def hello (json/decode (or (next-line) (error "daemon closed the connection"))))
   (when (hello :error) (errorf "daemon refused: %s" (hello :error)))
+  (put c :welcome (hello :result))
   (put c :reader
        (ev/go (fn []
                 (while (def line (next-line))
