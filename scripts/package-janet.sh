@@ -5,7 +5,7 @@
 #
 # --bin-dir holds what `make` built for this platform: the release binary
 # `prime-agent` (csrc/standalone.c, the Janet VM linked in) and the shims
-# tls.so, slice.so and tty.so. The archive is the field's
+# tls.so, slice.so, tty.so and fs.so. The archive is the field's
 # (scripts/release/assemble_artifacts.py, docs/legacy-upgrade-contract.md):
 #
 #   <out-dir>/prime-agent-<version>-<platform>.tar.gz   files at the root
@@ -55,7 +55,7 @@ case "$platform" in
   linux-arm64) target=aarch64-unknown-linux-gnu ;;
   *) echo "package-janet.sh: unknown platform ${platform}" >&2; exit 2 ;;
 esac
-for f in prime-agent tls.so slice.so tty.so; do
+for f in prime-agent tls.so slice.so tty.so fs.so; do
   [ -f "${bin_dir}/${f}" ] || { echo "package-janet.sh: ${bin_dir}/${f} is missing; build it first" >&2; exit 1; }
 done
 
@@ -67,7 +67,7 @@ trap 'rm -rf "$stage"' EXIT
 
 cp "${bin_dir}/prime-agent" "${stage}/prime-agent"
 mkdir -p "${stage}/build"
-for f in tls.so slice.so tty.so; do cp "${bin_dir}/${f}" "${stage}/build/${f}"; done
+for f in tls.so slice.so tty.so fs.so; do cp "${bin_dir}/${f}" "${stage}/build/${f}"; done
 cp -R "${root}/src" "${stage}/src"
 # The built-in skills, without development leftovers (assemble_artifacts.py's
 # DEV_ONLY_* rule).

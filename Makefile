@@ -239,7 +239,7 @@ JANET_STATIC_LIB ?= $(shell $(JANET) -e '(print (dyn *syspath*))' 2>/dev/null | 
 NATIVE_OUT ?= build
 
 .PHONY: janet-native janet-test janet-dist
-janet-native: $(NATIVE_OUT)/tls.so $(NATIVE_OUT)/slice.so $(NATIVE_OUT)/tty.so $(NATIVE_OUT)/prime-agent
+janet-native: $(NATIVE_OUT)/tls.so $(NATIVE_OUT)/slice.so $(NATIVE_OUT)/tty.so $(NATIVE_OUT)/fs.so $(NATIVE_OUT)/prime-agent
 
 $(NATIVE_OUT)/tls.so: csrc/tls.c
 	mkdir -p $(NATIVE_OUT)
@@ -250,6 +250,10 @@ $(NATIVE_OUT)/slice.so: csrc/slice.c
 	$(CC) $(JANET_CFLAGS) -I$(JANET_INCLUDE) $< -o $@ -lpthread
 
 $(NATIVE_OUT)/tty.so: csrc/tty.c
+	mkdir -p $(NATIVE_OUT)
+	$(CC) $(JANET_CFLAGS) -I$(JANET_INCLUDE) $< -o $@
+
+$(NATIVE_OUT)/fs.so: csrc/fs.c
 	mkdir -p $(NATIVE_OUT)
 	$(CC) $(JANET_CFLAGS) -I$(JANET_INCLUDE) $< -o $@
 
