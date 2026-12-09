@@ -948,6 +948,17 @@ Done (branch `port/w13-cutover`):
   `--rollback` swapping it back; a TS managed root (`.managed`,
   `releases/`, `bin/previous`, `.activation-state`) is repointed instead;
   an install neither layout owns is refused with the Rust words.
+  Review (`port/w13-cutover-review`): a forced reinstall of the active
+  version into a managed root deleted the running release directory and
+  left `bin/previous` naming the new tree; the new tree now takes the next
+  free `.<n>` suffix the layout allows (regression test in
+  `test-self-update.janet`). Checked by hand: the `make janet-dist` archive
+  installed with `install.sh` and with the field's `install-rust.sh
+  --archive` into a temporary HOME, run from a PATH without `janet`
+  (`--version`, `--help`, the bootstrap flag, a faux print turn, the daemon's
+  start, `status` and `shutdown --force`), then `prime-agent update`, `update
+  --rollback` both ways and `install-rust.sh --rollback` against a loopback
+  channel serving a real 0.10.4 archive.
 - Tests: `test/test-install.janet`, `test/test-self-update.janet` (a
   loopback channel on port 0, a temporary HOME and prefix) and
   `test/test-dist.janet` (builds the archive, runs its binary from another
@@ -982,7 +993,10 @@ Verifiers that still stand between the port and retiring `crates/`:
    agent dir.
 3. W9: `runtime_daemon_e2e`'s full scenario list on the Janet daemon.
 4. W10: the tmux tests for every screen and pa-tui's inbound goldens on
-   the Janet wire.
+   the Janet wire. First, `test-tui-chrome`, `test-tui-input`,
+   `test-tui-pickers` and `test-tui-pickers-tmux` must be green again: they
+   fail since the merge of the two W10 review branches (8ab41ce), so
+   `make janet-test`, CI's gate, is red until W10 fixes them.
 5. W11: each command's help against the Rust release's, for the commands
    still missing.
 6. W12: the hanging-sink guard on every launch path with the real
