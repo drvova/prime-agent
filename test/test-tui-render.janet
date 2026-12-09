@@ -157,6 +157,7 @@
   (app/key a "/")
   (app/key a "u")
   (app/key a "s")
+  (app/key a "a")
   (is= "› /usage  tokens used and their cost" (screen/row-text (layout/frame a 60 8) 4)))
 
 (report)
