@@ -1,0 +1,120 @@
+# prime-agent update: check the channel, download, verify, swap and roll
+# back, in both install layouts the field has (the installer's share
+# directory and a TypeScript-era managed root), against a channel on a
+# loopback port, in temporary directories.
+
+(use ./harness)
+(import ./release_fixtures :as rf)
+(import ../src/cli/self_update :as self-update)
+(import ../src/cli/registry :as registry)
+
+(defn- update [exe channel & args]
+  (def out @"")
+  (def err @"")
+  (def code (with-dyns [*out* out *err* err]
+              (self-update/run args :executable exe
+                               :env {"PRIME_AGENT_DOWNLOAD_BASE_URL" (channel :base) "PRIME_AGENT_ALLOW_HTTP" "1"})))
+  {:code code :out (string out) :err (string err)})
+
+(defn- version-of [exe] (string/trim ((rf/run [exe "--version"]) :out)))
+
+(defn- installer-layout
+  "An installer-layout install of `archive` (version `version`) under <home>/.local; its executable."
+  [home archive version]
+  (def share (string home "/.local/share/prime-agent"))
+  (os/mkdir (string home "/.local"))
+  (os/mkdir (string home "/.local/share"))
+  (os/mkdir share)
+  (assert (zero? ((rf/run ["tar" "-xzf" archive "-C" share]) :code)))
+  (spit (string share "/.prime-agent-install") (string "install-rust.sh channel stable\nversion " version "\n"))
+  (string share "/prime-agent"))
+
+(deftest update-swaps-in-the-new-release-keeps-the-old-and-rolls-back-both-ways
+  (def home (rf/tmpdir "update-installer"))
+  (def releases @{"0.0.1" (rf/fake-archive home "0.0.1") "99.0.0" (rf/fake-archive home "99.0.0")})
+  (def exe (installer-layout home (releases "0.0.1") "0.0.1"))
+  (def c (rf/channel "99.0.0" releases))
+  (defer (:close (c :server))
+    (def check (update exe c "--check"))
+    (is= 0 (check :code))
+    (is (string/find "Latest:   99.0.0" (check :out)))
+    (is (string/find "An update is available" (check :out)))
+    (def r (update exe c))
+    (is= 0 (r :code))
+    (is (string/find "Updated to 99.0.0" (r :out)))
+    (is= "99.0.0" (version-of exe))
+    (def share (string home "/.local/share"))
+    (def kept (filter |(string/has-prefix? "prime-agent.old." $) (os/dir share)))
+    (is= 1 (length kept))
+    (is= "0.0.1" (version-of (string share "/" (first kept) "/prime-agent")))
+    (is= (string share "/" (first kept) "\n") (string (slurp (string share "/.prime-agent-install-generations"))))
+    # The replaced version was asked to stop its service.
+    (is= "0.0.1\n" (string (slurp (string home "/shutdowns"))))
+    (is (not (os/stat (string share "/.prime-agent-install.lock"))))
+    (is= 0 ((update exe c "--rollback") :code))
+    (is= "0.0.1" (version-of exe))
+    (is= 0 ((update exe c "--rollback") :code))
+    (is= "99.0.0" (version-of exe)))
+  # A channel no newer than the running version installs nothing.
+  (def older (rf/channel "0.0.1" releases))
+  (defer (:close (older :server))
+    (is= {:code 0 :out (string "Already up to date (" registry/version ").\n") :err ""} (update exe older))
+    (is= "99.0.0" (version-of exe))))
+
+(deftest a-download-the-channel-does-not-vouch-for-is-refused-and-the-install-kept
+  (def home (rf/tmpdir "update-refused"))
+  (def releases @{"0.0.1" (rf/fake-archive home "0.0.1") "99.0.0" (rf/fake-archive home "99.0.0")})
+  (def exe (installer-layout home (releases "0.0.1") "0.0.1"))
+  (def c (rf/channel "99.0.0" releases))
+  (defer (:close (c :server))
+    (put (c :files) (string "/releases/v99.0.0/prime-agent-99.0.0-" rf/plat ".tar.gz") (slurp (releases "0.0.1")))
+    (def r (update exe c))
+    (is= 1 (r :code))
+    (is (string/find "checksum mismatch for prime-agent-99.0.0" (r :err)))
+    (put (c :files) "/releases/v99.0.0/SHA256SUMS" (string (string/repeat "0" 64) "  prime-agent-99.0.0-" rf/plat ".tar.gz\n"))
+    (def r2 (update exe c))
+    (is= 1 (r2 :code))
+    (is (string/find "the channel manifest and SHA256SUMS disagree" (r2 :err))))
+  (is= "0.0.1" (version-of exe))
+  (is= @[] (filter |(string/has-prefix? "prime-agent.old." $) (os/dir (string home "/.local/share")))))
+
+(deftest a-managed-root-is-repointed-and-rolled-back
+  (def home (rf/tmpdir "update-managed"))
+  (def releases @{"0.0.1" (rf/fake-archive home "0.0.1") "99.0.0" (rf/fake-archive home "99.0.0")})
+  (def root (string home "/managed"))
+  (def old-sha (rf/sha256-hex (releases "0.0.1")))
+  (def old-name (string "0.0.1-" rf/plat "-" old-sha))
+  (each d [root (string root "/bin") (string root "/releases") (string root "/releases/" old-name)] (os/mkdir d))
+  (spit (string root "/.managed") "prime-agent-native-v1\n")
+  (assert (zero? ((rf/run ["tar" "-xzf" (releases "0.0.1") "-C" (string root "/releases/" old-name)]) :code)))
+  (os/symlink (string "../releases/" old-name "/prime-agent") (string root "/bin/prime-agent"))
+  (def launcher (string root "/bin/prime-agent"))
+  (def c (rf/channel "99.0.0" releases))
+  (defer (:close (c :server))
+    (def r (update (string root "/releases/" old-name "/prime-agent") c))
+    (is= 0 (r :code))
+    (def new-name (string "99.0.0-" rf/plat "-" (rf/sha256-hex (releases "99.0.0"))))
+    (is= (string "../releases/" new-name "/prime-agent") (os/readlink launcher))
+    (is= (string "../releases/" old-name "/prime-agent") (os/readlink (string root "/bin/previous")))
+    (is= (string (rf/sha256-hex (releases "99.0.0")) "\n")
+         (string (slurp (string root "/releases/" new-name "/.archive-sha256"))))
+    (is= (string (c :base) "\n") (string (slurp (string root "/releases/" new-name "/.install-source"))))
+    (is= "99.0.0" (version-of launcher))
+    (def back (update (string root "/releases/" new-name "/prime-agent") c "--rollback"))
+    (is= 0 (back :code))
+    (is (string/find "Rolled back to 0.0.1" (back :out)))
+    (is= "0.0.1" (version-of launcher))))
+
+(deftest a-binary-no-installer-owns-is-not-replaced
+  (def home (rf/tmpdir "update-unowned"))
+  (def c (rf/channel "99.0.0" @{"99.0.0" (rf/fake-archive home "99.0.0")}))
+  (defer (:close (c :server))
+    (def loose (string home "/prime-agent"))
+    (spit loose "#!/bin/sh\n")
+    (def r (update loose c))
+    (is= 1 (r :code))
+    (is= "Error: This compiled application is not owned by the Prime Agent installer. Update it using its original installer.\n"
+         (r :err))
+    (is= 1 ((update nil c) :code))))
+
+(report)

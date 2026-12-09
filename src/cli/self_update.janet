@@ -233,7 +233,7 @@
 (defn- exchange
   "Swap directories `a` and `b`: in one step where the file system can."
   [a b]
-  (unless ((native-fn "fs" "fs/exchange") a b)
+  (unless ((native-fn "fs" "exchange") a b)
     (def parked (fresh-slot (string b ".swap")))
     (os/rename b parked)
     (os/rename a b)
@@ -375,7 +375,7 @@
     (errorf "the channel manifest and SHA256SUMS disagree about %s; the installed version was kept" file))
   (print "Downloading " file)
   (def body (get-url (string assets "/v" version "/" file) env))
-  (def sha (string/join (map |(string/format "%02x" $) ((native-fn "tls" "tls/sha256") body))))
+  (def sha (string/join (map |(string/format "%02x" $) ((native-fn "tls" "sha256") body))))
   (unless (= sha manifest-sha)
     (errorf "checksum mismatch for %s: the download is corrupt; the installed version was kept" file))
   (def into (if (= :installer (inst :kind)) (string (inst :prefix) "/share") (string (inst :root) "/releases")))
