@@ -11,6 +11,7 @@
 (import ./goals :as goals)
 (import ./context-edits :as context-edits)
 (import ../ai/models :as models)
+(import ../autonomous :as autonomous)
 
 (def- here
   (let [f (dyn :current-file)] (if (string/has-prefix? "/" f) f (string (os/cwd) "/" f))))
@@ -42,7 +43,10 @@
   :spend-dir and :parent-meter for the spending caps (see engine/cost);
   :todo-eager and :todo-reminders-max (engine/todos); :context-edits false
   turns context-edit off; :harness-state (fn [] entries) is the continual
-  harness's state the digest renders (engine/digest), none without it.```
+  harness's state the digest renders (engine/digest), none without it;
+  :autonomous is the autonomous run's configuration (off without it; see
+  src/autonomous.janet) and :gate-runner its gate runner (the shell's in the
+  session's directory without it).```
   [opts]
   (def scope (or (opts :scope) (error "agent: a session needs a scope")))
   (def model-id (or (opts :model) "faux"))
@@ -66,7 +70,9 @@
                                                           :turn-end-max (opts :todo-reminders-max))
            :context-edits (context-edits/make-edits (opts :context-edits))
            :goal (goals/make-goal)
-           :harness-state (opts :harness-state)})
+           :harness-state (opts :harness-state)
+           :autonomous (autonomous/make-state (opts :autonomous))
+           :gate-runner (or (opts :gate-runner) (autonomous/shell-runner scope))})
   (defn judge-with [objective]
     (def target (turn/session-target s))
     (def v (goals/judge target (s :system) (s :messages) objective :script (s :script)))

@@ -15,6 +15,7 @@
 (import ./context-edits :as context-edits)
 (import ./boundary :as boundary)
 (import ./digest :as digest)
+(import ../autonomous :as autonomous)
 
 (defn session-target
   "How the session reaches its model: with its agent dir's stored credentials when it has them."
@@ -136,7 +137,9 @@
   ```Run one user turn to completion. Returns {:text final-text :steps n
   :stop reason}; the conversation keeps every message. A reply while todo
   items are open, or while the goal is active, goes on behind a reminder or
-  the goal's continuation.```
+  the goal's continuation. While the session's autonomous run is on, each
+  settled reply is followed by the driver's continuation until a gate passes
+  or a limit stops it; the stop is the result's :autonomous {:reason :status}.```
   [s user-text]
   (def bind (worker/kernel-eval (s :kernel) (string "(def prompt " (string/format "%j" user-text) ") nil")))
   (unless (= (bind :status) :ok) (errorf "agent: could not bind the prompt: %s" (bind :error)))
@@ -152,6 +155,7 @@
   (var final nil)
   (var stop nil)
   (var steps 0)
+  (var autonomous-stop nil)
   # An untrusted turn may not ask the user, so it is never reminded.
   (def reminder (unless (= (get-in s [:scope :trust]) :untrusted) (s :todo-reminder)))
   (when reminder (todos/run-started reminder (s :todos)))
@@ -167,6 +171,7 @@
       # The saved transcript keeps each model message's usage and model.
       (def msg (struct ;(kvs (turn :message)) :usage (turn :usage) :model (s :model-id)))
       (array/push (s :messages) msg)
+      (when-let [run (s :autonomous)] (autonomous/account run (turn :usage)))
       ((s :on-event) (merge {:type :context-usage} (boundary/context-usage s window)))
       (if (empty? (msg :calls))
         (if budget-note
@@ -187,10 +192,19 @@
             (def done (compact s :instructions (c :instructions)))
             (push-context (if done (string "(Compacted: " (done :replaced) " earlier messages summarized.)")
                             "(Nothing to compact yet.)")
-                          "compaction_notice")))))
+                          "compaction_notice"))))
+      # A settled reply: the autonomous driver decides what follows it.
+      (when-let [run (and stop (s :autonomous))]
+        (def follow (autonomous/after-turn run :stop (s :gate-runner)))
+        (case (follow :follow)
+          :continue (do (set stop nil) (set final nil)
+                      (array/push (s :messages) {:role :user :text (follow :text)}))
+          :stop (do (set autonomous-stop {:reason (follow :reason) :status (follow :status)})
+                  ((s :on-event) {:type :autonomous-stop :reason (follow :reason) :status (follow :status)}))
+          :inactive nil)))
     ([err fib]
       # An aborted turn drops the compaction it scheduled.
       (put s :pending-compaction nil)
       (goals/fail (s :goal) (string err))
       (propagate err fib)))
-  {:text (or final "") :steps steps :stop (or stop :step-limit)})
+  {:text (or final "") :steps steps :stop (or stop :step-limit) :autonomous autonomous-stop})
