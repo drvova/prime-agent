@@ -1,0 +1,111 @@
+# The runtime's sub-agent ledger and the agents view's feeds (pa-runtime's
+# `subagents/family.rs` and `daemon/handlers/feeds.rs`, pa-core's
+# `session_engine::rlm_ledger` and `rlm_roster`).
+#
+# The ledger: every child a session's family spawns is a row kept in the
+# agent store under rlm-ledger/<child id> — {:id :parent :root :name :task
+# :status :result :error :worktree :created :updated} — written at spawn
+# and when it settles. A parent opened again (revived or woken) gets the
+# children its ledger records as settled children (engine/family's
+# seed-children): one a dead daemon left running is settled as
+# "interrupted", since a Janet child's kernel and conversation lived in the
+# process that died.
+#
+# The feeds are live only and display only: never stored, never in a model's
+# context. `runtime/roster` carries a root's rows (its own and its
+# descendants') each time one changes, and `runtime.roster {root?}` reads
+# them; `runtime/traffic` carries each message between a parent and a child,
+# and `runtime.traffic {root}` reads the root's ring (the newest
+# traffic-ring entries). A stopped root's row passivates (status
+# "inactive").
+
+(import ../log :as log)
+(import ../session :as session)
+(import ../engine/family :as family)
+(import ./bus :as bus)
+
+(def traffic-ring "Traffic entries kept per root." 200)
+
+(defn- row-key [id] (string "rlm-ledger/" id))
+
+(defn ledger-rows
+  "The ledger's rows of the children of `parent`, oldest first."
+  [store parent]
+  (sort-by |($ :created)
+           (filter |(= ($ :parent) parent)
+                   (map |(log/get-key store $) (log/keys-with-prefix store "rlm-ledger/")))))
+
+(defn- root-of [store id]
+  (if-let [r (log/get-key store (row-key id))] (r :root) id))
+
+(defn- descendants [store root]
+  (sort-by |($ :created)
+           (filter |(= ($ :root) root)
+                   (map |(log/get-key store $) (log/keys-with-prefix store "rlm-ledger/")))))
+
+(defn roster
+  ```The roster of `root` (every root session the store holds when nil): the
+  root's row ({:id :root :status :model}, "active" while open, else
+  "inactive") and its descendants' ledger rows.```
+  [rt &opt root]
+  (def store (rt :store))
+  (def roots (if root [root] (map |($ :id) (session/list-sessions store))))
+  (mapcat (fn [r]
+            (def rec (session/record store r))
+            [{:id r :root r :status (if (get-in rt [:sessions r]) "active" "inactive")
+              :model (get rec :model)}
+             ;(descendants store r)])
+          roots))
+
+(defn- publish-roster [rt root]
+  (bus/publish (rt :bus) "runtime/roster" {:root root :rows (roster rt root)}))
+
+(defn on-family
+  ```The family listener of the runtime's session `id`: keeps the ledger and
+  the feeds (engine/family's :on-family).```
+  [rt id]
+  (fn [kind data]
+    (def store (rt :store))
+    (def root (root-of store (data :parent)))
+    (case kind
+      :spawned (log/put-key store (row-key (data :id))
+                            {:id (data :id) :parent (data :parent) :root root :name (data :name)
+                             :task (data :task) :status "running" :worktree (data :worktree)
+                             :created (os/clock :realtime) :updated (os/clock :realtime)})
+      :settled (when-let [r (log/get-key store (row-key (data :id)))]
+                 (log/put-key store (row-key (data :id))
+                              (merge r {:status (string (data :status)) :result (data :result)
+                                        :error (data :error) :updated (os/clock :realtime)})))
+      :traffic (let [ring (or (get-in rt [:traffic root]) (get-in (put-in rt [:traffic root] @[]) [:traffic root]))
+                     entry {:root root :from (data :from) :to (data :to) :text (data :text)
+                            :progress (data :progress) :at (os/clock :realtime)}]
+                 (array/push ring entry)
+                 (when (> (length ring) traffic-ring) (array/remove ring 0))
+                 (bus/publish (rt :bus) "runtime/traffic" entry)))
+    (unless (= kind :traffic) (publish-roster rt root))))
+
+(defn reopen-children
+  ```Seed open session `id`'s family with the children its ledger records;
+  a child a dead daemon left running is settled as "interrupted" first.```
+  [rt id]
+  (def store (rt :store))
+  (def rows (seq [r :in (ledger-rows store id)]
+              (if (= (r :status) "running")
+                (log/put-key store (row-key (r :id))
+                             (merge r {:status "interrupted" :error "the daemon restarted while it ran"
+                                       :updated (os/clock :realtime)}))
+                r)))
+  (family/seed-children (get-in rt [:sessions id :session :family])
+                        (map |{:id ($ :id) :name ($ :name) :status ($ :status) :result ($ :result)
+                               :error ($ :error) :worktree ($ :worktree)}
+                             rows)))
+
+(defn session-changed
+  "A root session opened or stopped: its roster row changed."
+  [rt id]
+  (publish-roster rt (root-of (rt :store) id)))
+
+(def methods
+  "The feeds' reads."
+  @{"runtime.roster" (fn [rt conn p] (roster rt (p :root)))
+    "runtime.traffic" (fn [rt conn p] (tuple/slice (get-in rt [:traffic (or (p :root) (error "missing parameter root"))] [])))})

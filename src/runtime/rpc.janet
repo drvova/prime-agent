@@ -19,6 +19,7 @@
 (import ./kernel_activity :as kernel-activity)
 (import ./interaction :as interaction)
 (import ./side_runs :as side-runs)
+(import ./subagents :as subagents)
 
 # ------------------------------------------------------------------
 # Line framing
@@ -82,7 +83,7 @@
                                                   (get p :edit {:action "delete"}))})})
 
 (merge-into methods schedules/methods wire/methods snapshot/methods switch-commands/methods kernel-activity/methods
-            interaction/methods side-runs/methods)
+            interaction/methods side-runs/methods subagents/methods)
 
 (defn dispatch
   "Answer one request on a connection; returns the response."

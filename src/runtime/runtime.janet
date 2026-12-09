@@ -20,6 +20,7 @@
 (import ./lanes :as lanes)
 (import ./interaction :as interaction)
 (import ./side_runs :as side-runs)
+(import ./subagents :as subagents)
 (import ../kernel/worker :as worker)
 (import ../ai/models :as models)
 (import ../engine/wire :as wire)
@@ -108,7 +109,7 @@
     (def store (rt :store))
     (def revived (not (nil? (session/record store id))))
     (def stream-seq @{:n 0})
-    (def sopts (merge opts {:dir (rt :dir)
+    (def sopts (merge opts {:dir (rt :dir) :on-family (subagents/on-family rt id)
                             :on-fact |(facts/emit (rt :telemetry) $0 $1)
                             # The runtime's host calls: the user's questions, the daemon's scheduled jobs, then events.
                             :runtime-host-call (fn [call payload]
@@ -151,6 +152,8 @@
     (lanes/start lane)
     (put entry :lane lane)
     (put (rt :sessions) id entry)
+    (subagents/reopen-children rt id)
+    (subagents/session-changed rt id)
     (tm/emit (rt :telemetry) session-created {:model (s :model-id) :revived revived})
     (bus/publish (rt :bus) "runtime/sessions" {:event "opened" :id id} :durable true)
     entry))
@@ -234,6 +237,7 @@
     (lanes/stop (e :lane))
     (session/close (e :session))
     (put (rt :sessions) id nil)
+    (subagents/session-changed rt id)
     (bus/publish (rt :bus) "runtime/sessions" {:event "stopped" :id id} :durable true))
   true)
 

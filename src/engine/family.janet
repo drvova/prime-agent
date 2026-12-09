@@ -28,6 +28,13 @@
   {:id (c :id) :name (c :name) :status (c :status) :result (c :result) :error (c :error)
    :worktree (c :worktree)})
 
+(defn- changed
+  ```Tell the family's listener (:on-family, the runtime's subagent ledger)
+  what changed: :spawned and :settled with the child's row, :traffic with a
+  message between parent and child.```
+  [fam kind data]
+  (when-let [f (fam :on-family)] (f kind (merge data {:parent (fam :owner)}))))
+
 (defn- child-of [fam id who]
   (or (get-in fam [:children id]) (errorf "%s: no child %s" who id)))
 
@@ -37,10 +44,12 @@
       (let [r ((ops :run) s task)]
         (put child :result (r :text))
         (put child :status :done)
+        (changed (child :family) :settled (roster-row child))
         (r :text))
       ([err]
         (unless (= (child :status) :cancelled) (put child :status :failed))
         (put child :error (string err))
+        (changed (child :family) :settled (roster-row child))
         (error err)))))
 
 (defn- spawn-child [ops fam parent outer p]
@@ -54,12 +63,14 @@
                (types/scope-with parent :session-id id :cwd (wt :path))
                (types/scope-with parent :session-id id)))
   (def child @{:id id :name (or (p :name) id) :status :running :to-child @[]
-               :worktree (when wt (wt :id))})
+               :worktree (when wt (wt :id)) :family fam})
   (put (fam :children) id child)
   (def handler
     (fn [call payload]
       (case call
         "agent.send-parent" (do (array/push (fam :inbox) {:from id :text (payload :text) :progress (payload :progress)})
+                              (changed fam :traffic {:from id :to (fam :owner) :text (payload :text)
+                                                     :progress (truthy? (payload :progress))})
                               true)
         "agent.receive-parent" (let [out (array/slice (child :to-child))] (array/clear (child :to-child)) out)
         # A sub-agent never asks the user.
@@ -69,9 +80,10 @@
                        :policy (merge (p :policy) {:reach reach} (if wt {:root (wt :path)} {}))
                        :tool-modules (p :tool-modules) :host-handler handler
                        :max-steps (p :max-turns) :parent-meter (fam :meter) :auth-file (fam :auth-file)
-                       :shell (fam :shell)
+                       :shell (fam :shell) :on-family (fam :on-family)
                        :script (when (= (p :model) "faux") (child-script parent))}))
   (put child :session s)
+  (changed fam :spawned (merge (roster-row child) {:task (p :task)}))
   (if (p :background)
     (do (put child :fiber (ev/go (fn [] (try (run-child ops child s (p :task)) ([_] nil))) nil (ev/chan 1)))
       id)
@@ -82,6 +94,15 @@
   [fam]
   (each c (values (get fam :children {}))
     (when-let [f (c :fiber)] (when (= (c :status) :running) (put c :status :cancelled) (ev/cancel f "closed")))))
+
+(defn seed-children
+  ```Put children an earlier life of this session recorded (rows {:id :name
+  :status :result :error :worktree}) into its family as settled children, so
+  agent-list and agent-wait answer them.```
+  [fam rows]
+  (each r rows
+    (unless (get-in fam [:children (r :id)])
+      (put (fam :children) (r :id) (merge @{:to-child @[] :family fam} r {:status (keyword (r :status))})))))
 
 (defn family-call
   ```Serve a family host call for the session whose family is `fam`, or
@@ -102,6 +123,7 @@
                      (roster-row c))
     "agent.send-child" (do (array/push ((child-of fam (p :id) "agent-send") :to-child)
                                        {:from "parent" :text (p :text)})
+                         (changed fam :traffic {:from (fam :owner) :to (p :id) :text (p :text)})
                          true)
     "agent.receive" (let [deadline (+ (os/clock :monotonic) (or (p :timeout) 0))
                           out @[]]

@@ -42,6 +42,8 @@
   :on-compact (fn [cut summary], called before the conversation is replaced);
   :cost-limits {:per-session :per-day}, :read-cost-limits (fn [] limits),
   :spend-dir and :parent-meter for the spending caps (see engine/cost);
+  :on-family (fn [kind data]) hears the sub-agent family's changes
+  (engine/family);
   :todo-eager and :todo-reminders-max (engine/todos); :context-edits false
   turns context-edit off; :harness-state (fn [] entries) is the continual
   harness's state the digest renders (engine/digest), none without it;
@@ -56,7 +58,8 @@
   (def model-id (or (opts :model) "faux"))
   (def meter (cost/make-meter :parent (opts :parent-meter) :limits (opts :cost-limits)
                               :read-limits (opts :read-cost-limits) :spend-dir (opts :spend-dir)))
-  (def fam @{:children @{} :inbox @[] :meter meter :auth-file (opts :auth-file) :shell (opts :shell)})
+  (def fam @{:children @{} :inbox @[] :meter meter :auth-file (opts :auth-file) :shell (opts :shell)
+             :owner (scope :session-id) :on-family (opts :on-family)})
   (def spill-dir (spill-dir-of opts scope))
   (def ops {:open open-session :run turn/run-turn :close close-session})
   (def s @{:scope scope :model-id model-id :auth-file (opts :auth-file) :messages @[] :family fam
