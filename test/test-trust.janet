@@ -20,7 +20,7 @@
   (def mods [;engine-session/default-tool-modules
              (string (string/slice (first engine-session/default-tool-modules) 0 -6) "/kernel/scheduler")])
   (def bound (sorted (distinct (mapcat |(map (fn [t] (t :name)) (dsl/tools-in (require $))) mods))))
-  (is= bound (sorted (filter |(not= $ "session-info step-budget") (keys classes/classes))))
+  (is= bound (sorted (filter |(not (index-of $ ["session-info step-budget" "web-read save"])) (keys classes/classes))))
   (is= :privileged (classes/class-of "server/tool" :exec))
   (is= :kernel (classes/class-of "my-pure-helper" :pure)))
 

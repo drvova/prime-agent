@@ -1,4 +1,4 @@
-# Web tools: search, read and crawl.
+# Web tools: search, read, capture and crawl.
 #
 # Requests go through the session scope's proxy settings and keys, never
 # the process's. An HTML page is read as markdown (src/web_read.janet: its
@@ -12,6 +12,7 @@
 (import ./std/http :as http)
 (import ./std/json :as json)
 (import ./web_read :as wr)
+(import ./web_capture :as capture)
 
 (def max-page-bytes "The most of one page that is read." (* 4 1024 1024))
 (def default-text-chars "How much of a page's text web-read returns by default." 20000)
@@ -177,23 +178,97 @@
   {:level :text :anchor}. :section (or the URL's #fragment) narrows the text
   to one heading's span by its anchor. :max-chars bounds the text (default
   20000), cut at a line boundary (:truncated says so); :offset skips into
-  it first.```
+  it first.
+
+  `:save path` captures the page instead of reading it: it is loaded in a
+  local headless Chrome or Chromium (CHROME_PATH, else one on PATH or in its
+  usual install place) and saved at `path` (relative: under the session's
+  working directory), returning {:url :final-url :path :bytes}. `:format` is
+  the file's format then: "png" (the default) a screenshot of the viewport,
+  "pdf" the page printed. `:viewport [width height]` sizes the window,
+  `:wait` lets that many seconds of page time pass after the load (at most
+  60), `:timeout` is the deadline in seconds (default 30, at most 120). The
+  reading options are refused with `:save`, and the capture options without
+  it. `:full-page`, `:marks`, `:landscape`, `:background` and
+  `:init-script` need the browser's DevTools protocol, which this build does
+  not drive: they are refused. Look at a screenshot with `attach-image`.```
   {:effect :net}
-  [url :string &named max-chars [:maybe :integer] offset [:maybe :integer] section [:maybe :string]]
-  (def p (read-page (ctx :scope) url))
-  (def heads (wr/outline (p :text)))
-  (def wanted (or section (get (string/split "#" url) 1)))
-  (def text (if wanted
-              (or (wr/select-section (p :text) heads wanted)
-                  (errorf "web-read: no section %j in %s; its anchors: %s" wanted (p :url)
-                          (string/join (map |($ :anchor) heads) ", ")))
-              (p :text)))
-  (def start (min (length text) (max 0 (or offset 0))))
-  (def [shown truncated] (wr/truncate (string/slice text start) (or max-chars default-text-chars)))
-  (table/to-struct
-    (merge p {:text shown :truncated truncated :total-chars (length text) :section wanted
-              :outline (map |{:level ($ :level) :text ($ :text) :anchor ($ :anchor)} heads)
-              :links (tuple/slice (take 200 (p :links)))})))
+  [url :string &named max-chars [:maybe :integer] offset [:maybe :integer] section [:maybe :string]
+   save [:maybe :string] format :any full-page :any marks :any landscape :any background :any
+   viewport [:maybe [:tuple :integer :integer]] wait [:maybe :number] init-script [:maybe :string]
+   timeout [:maybe :number]]
+  (def kind (when format (string format)))
+  # The first option of `pairs` ([given name] ...) that was given, by name.
+  (defn first-given [pairs] (some (fn [[given what]] (when given what)) pairs))
+  (def read-option (first-given [[max-chars ":max-chars"] [section ":section"] [offset ":offset"]]))
+  (def protocol-option (first-given [[full-page ":full-page"] [marks ":marks"] [landscape ":landscape"]
+                                     [background ":background"] [init-script ":init-script"]]))
+  (def capture-option (or protocol-option (first-given [[viewport ":viewport"] [wait ":wait"]])))
+  (def refusal
+    (if save
+      (cond
+        read-option (string read-option " does not apply with :save")
+        (and kind (not (index-of kind ["png" "pdf"]))) ":format is \"png\" or \"pdf\""
+        (and (= kind "pdf") (or full-page marks))
+        (string (if full-page ":full-page" ":marks") " does not apply to :format \"pdf\"")
+        (and (not= kind "pdf") (or landscape background))
+        (string (if landscape ":landscape" ":background") " does not apply to :format \"png\"")
+        protocol-option
+        (string protocol-option " needs the browser's DevTools protocol, which this build of Prime Agent"
+                " does not drive; capture the viewport (:viewport [width height]) instead")
+        (and viewport (some |(not (<= 1 $ capture/max-viewport)) viewport))
+        (string ":viewport sides must be 1 to " capture/max-viewport " pixels")
+        (and wait (not (pos? wait))) ":wait must be a positive number of seconds"
+        (and timeout (not (pos? timeout))) ":timeout must be a positive number of seconds")
+      (cond
+        capture-option (string capture-option " applies with :save only")
+        kind (string ":format \"" kind "\" applies with :save only")
+        timeout ":timeout applies with :save only")))
+  (when refusal (error (string "web-read: " refusal)))
+  (if save
+    (do
+      (unless (or (string/has-prefix? "http://" url) (string/has-prefix? "https://" url))
+        (errorf "web-read: only http(s) URLs are read, got %s" url))
+      # Writing a file is more than a read: the call policy is asked for it.
+      (def verdict ((or (ctx :policy) (fn [_] true))
+                    {:tool "web-read save" :effect :write :args [url :save save]
+                     :call (string/format "(web-read %j :save %j)" url save)}))
+      (unless (= verdict true) (error (if (string? verdict) verdict (string/format "refused: (web-read %j :save %j)" url save))))
+      (capture/capture (ctx :scope) url save (or kind "png") :viewport viewport
+                       :wait (when wait (min wait capture/max-wait))
+                       :timeout (min (or timeout capture/default-timeout) capture/max-timeout)
+                       :journal (ctx :orphan-journal)))
+    (do
+      (def p (read-page (ctx :scope) url))
+      (def heads (wr/outline (p :text)))
+      (def wanted (or section (get (string/split "#" url) 1)))
+      (def text (if wanted
+                  (or (wr/select-section (p :text) heads wanted)
+                      (errorf "web-read: no section %j in %s; its anchors: %s" wanted (p :url)
+                              (string/join (map |($ :anchor) heads) ", ")))
+                  (p :text)))
+      (def start (min (length text) (max 0 (or offset 0))))
+      (def [shown truncated] (wr/truncate (string/slice text start) (or max-chars default-text-chars)))
+      (table/to-struct
+        (merge p {:text shown :truncated truncated :total-chars (length text) :section wanted
+                  :outline (map |{:level ($ :level) :text ($ :text) :anchor ($ :anchor)} heads)
+                  :links (tuple/slice (take 200 (p :links)))})))))
+
+(def-tool web-automate
+  ```Hand a browser task to a model-driven automation, as pa-core's
+  web-automate does: the page and `goal` sent to the model the user's
+  `web.crawl.ai` setting names, and its steps run on the page, for
+  :max-steps rounds. This build drives no browser over its DevTools protocol, so the
+  call is refused: without a browser with pa-core's words for that, else
+  saying so. Do the steps yourself: read pages with `web-read` and capture
+  them with `:save`.```
+  {:effect :net}
+  [url :string goal :string &named max-steps [:maybe :integer] extract [:maybe :string]
+   max-chars [:maybe :integer] timeout [:maybe :number]]
+  (unless (capture/find-browser (ctx :scope)) (error capture/no-browser))
+  (error (string "web-automate: this build of Prime Agent does not drive a browser over its DevTools protocol,"
+                 " so it cannot run a model-driven automation; read the pages with web-read and capture them"
+                 " with (web-read url :save path) instead")))
 
 (def-tool web-crawl
   ```Read `url` and the pages it links to, breadth first: [{:url :title :text}

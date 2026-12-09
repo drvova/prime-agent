@@ -33,7 +33,7 @@
     ["rlm-" "agent-"]]
    ["harness" "The continual harness store: memories, notes, prompts and skills that outlive the turn and compaction; `refine` runs a refinement pass over it, and `better` deepens a prompt or checks a brief against the repository, with acceptance checks that run when the turn ends."
     ["harness-" "refine" "better"]]
-   ["web" "Web search, page reading and crawling. Every call ends with its cell; an untrusted turn is refused them."
+   ["web" "Web search, page reading, capture to a png or pdf (`web-read` with `:save`, through a local Chrome or Chromium) and crawling. Every call ends with its cell; an untrusted turn is refused them. `web-automate` is refused in this build."
     ["web-"]]
    ["rizin" "Reverse engineering with the installed rizin (0.7.4 or newer on PATH): `rz-open` starts a session on a binary, `rz-cmd` runs rizin command lines in it (`(rz-cmd s \"a?\")` prints rizin's own help), `rz-list` and `rz-close` list and end sessions. Without rizin, `rz-open` says how to install it: pass that to the user."
     ["rz-"]]

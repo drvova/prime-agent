@@ -30,6 +30,8 @@
    "fs-write" :workspace-write "fs-edit" :workspace-write
    "output-read" :own-session "todo" :own-session "end-turn" :own-session "session-info" :own-session
    "web-search" :web "web-read" :web "web-crawl" :web
+   # A capture writes a file, and an automation spends the user's model tokens.
+   "web-read save" :privileged "web-automate" :privileged
    "par" :kernel "par-map" :kernel "job-spawn" :kernel "job-status" :kernel "job-wait" :kernel
    "job-cancel" :kernel "job-list" :kernel
    # Raising or removing the cells' step budget (session-info's "step-budget" section).
