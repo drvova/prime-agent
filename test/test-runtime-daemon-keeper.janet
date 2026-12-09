@@ -127,7 +127,7 @@
   (is (processes/signal-process (o :pid) (o :processStartId) "STOP"))
   (is= "unreachable" (get-in (json/decode ((run-cli ["status" "--json"] dir) :out)) [0 :status]))
   (def out (run-cli ["shutdown" "--force"] dir))
-  (is= {:code 0 :out (string "stopped " dir "/daemon.port: stopped the runtime daemon by signal (pid " (o :pid) ")\n") :err ""}
+  (is= {:code 0 :out (string "stopped " dir "/daemon.port: killed unreachable background service (pid " (o :pid) ")\n") :err ""}
        out)
   (is= 0 (exit-code k))
   (is= @[] (deaths dir)))
@@ -143,7 +143,7 @@
   (def owner-path (string (l :dir) "/owner.json"))
   (spit owner-path (json/encode (put (put (merge (json/decode (slurp owner-path))) :pid (bystander :pid)) :processStartId nil)))
   (def out (run-cli ["shutdown" "--force"] dir))
-  (is= [1 true] [(out :code) (truthy? (string/find (string "could not stop the runtime daemon (pid " (bystander :pid) ")") (out :out)))])
+  (is= [1 true] [(out :code) (truthy? (string/find (string "could not safely stop daemon (pid " (bystander :pid) ")") (out :out)))])
   (is (processes/running? (bystander :pid)))
   (processes/signal-child bystander :kill)
   (os/proc-wait bystander)
