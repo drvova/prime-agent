@@ -258,8 +258,10 @@
                         (record key)))
          (log/keys-with-prefix st "harness/"))])
 
-(defn- remove-tree [p]
-  (if (= :directory (os/stat p :mode))
+(defn- remove-tree
+  "Remove `p` and what it holds; a symbolic link is removed, never followed (Rust's remove_dir_all)."
+  [p]
+  (if (= :directory (os/lstat p :mode))
     (do (each f (os/dir p) (remove-tree (string p "/" f))) (os/rmdir p))
     (os/rm p)))
 

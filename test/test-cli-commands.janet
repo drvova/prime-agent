@@ -492,6 +492,10 @@
   (os/mkdir (string dir "/skills"))
   (os/mkdir (string dir "/skills/old-deploy"))
   (spit (string dir "/skills/old-deploy/SKILL.md") "---\nname: old-deploy\ndescription: Deploys the old way.\n---\nSteps.\n")
+  # A link in the skill's directory is removed with it; what it points at is not.
+  (os/mkdir (string dir "/elsewhere"))
+  (spit (string dir "/elsewhere/kept.txt") "kept")
+  (os/symlink (string dir "/elsewhere") (string dir "/skills/old-deploy/data"))
   (def st (log/open (string dir "/agent.wal")))
   (log/put-key st "harness/memory/stale_port" {:kind "memory" :name "stale_port" :text "port 8080" :at 0})
   (log/close st)
@@ -505,6 +509,7 @@
   (is (os/stat (string dir "/skills/old-deploy")) "nothing is removed when a key is refused")
   (is= {:code 0 :out (string "Removed skill/old-deploy (" dir "/skills/old-deploy)\nRemoved harness/memory/stale_port (" dir "/agent.wal)\n") :err ""}
        (run-cli ["reuse" "prune" "skill/old-deploy" "harness/memory/stale_port" "--cwd" tmp] dir))
+  (is= [nil "kept"] [(os/lstat (string dir "/skills/old-deploy")) (string (slurp (string dir "/elsewhere/kept.txt")))])
   (is= {:code 0 :out "No installed skills or global harness entries.\n" :err ""} (run-cli ["reuse" "list" "--cwd" tmp] dir)))
 
 # ------------------------------------------------------------------
