@@ -10,6 +10,11 @@
 (import ../src/auth :as auth)
 (import ../src/transcript :as transcript)
 (import ../src/std/json :as json)
+(import ../src/runtime/runtime :as runtime)
+(import ../src/runtime/rpc :as rpc)
+(import ../src/runtime/bus :as bus)
+(import ../src/tui/commands :as commands)
+(import ../src/tui/traces_command)
 
 (def root (string (os/getenv "TMPDIR" "/tmp") "/pa-traces-" (os/time) (math/floor (* 1e6 (os/clock)))))
 (os/mkdir root)
@@ -134,5 +139,66 @@
        [r (get-in d [:results "s1"]) (d :running)])
   (session/close s)
   (:close server))
+
+(deftest the-rate-gate-spaces-requests-and-backs-off-on-a-rate-limit
+  (var clock 0)
+  (def waits @[])
+  (def gate (traces/make-gate :window-ms 60000 :now (fn [] clock) :sleep |(array/push waits $)))
+  # Five a minute: the second request waits 12 s after the first.
+  (traces/gate-acquire gate)
+  (traces/gate-acquire gate)
+  (is= @[12000] waits)
+  (traces/gate-finish gate 429)
+  (traces/gate-finish gate 200)
+  # A rate limit halved the rate and the slots; a success won one back.
+  (is= [3 2 0] [(gate :rate) (gate :concurrency) (gate :in-flight)])
+  (set clock 24000)
+  (traces/gate-acquire gate)
+  (is= [@[12000] 44000] [waits (gate :next-at)])
+  (traces/gate-finish gate 200)
+  # A slot frees for a waiter.
+  (put gate :concurrency 1)
+  (traces/gate-acquire gate)
+  (def admitted (ev/chan 1))
+  (ev/go (fn [] (traces/gate-acquire gate) (ev/give admitted true)))
+  (ev/sleep 0)
+  (is= 0 (ev/count admitted))
+  (traces/gate-finish gate 200)
+  (is= true (ev/take admitted)))
+
+(deftest the-traces-command-family-on-the-daemon
+  (def [dir _] (agent-dir false))
+  (def rt (runtime/make-runtime dir))
+  (def [seen http-put] (recorder [200]))
+  (put rt :traces-http-put http-put)
+  (put rt :traces-gate (traces/make-gate :window-ms 0))
+  (def told (bus/subscribe (rt :bus) "runtime/traces"))
+  (defn call [method params]
+    (def r (rpc/dispatch rt (rpc/make-conn (fn [_] nil)) {:id 1 :method method :params params}))
+    (when (r :error) (error (r :error)))
+    (r :result))
+  (defn traces [sid text]
+    (def action (commands/parse (string "/traces " text)))
+    (commands/render-answer "traces" (call (action :method) (merge (action :params) {:id sid}))))
+  (defer (runtime/shutdown rt)
+    (def bare ((call "session.create" {:cwd dir :model "faux" :script [] :env {}}) :id))
+    (is (string/has-prefix? "Trace sharing needs a Prime API key" (traces bare "on")))
+    (is= "Prime Agent Traces credential saved." (traces bare "login k1"))
+    (is (string/find "Credential: Prime Agent Traces credential" (traces bare "status")))
+    (def sid ((call "session.create" {:cwd dir :model "faux" :script [{:text "hi"}]
+                                      :env {"PRIME_AGENT_TRACES_API_KEY" "tk"}}) :id))
+    (runtime/wait-task rt ((call "session.prompt" {:id sid :text "hello"}) :id) 10)
+    # Consent is written to the global settings, and the session uploads at once.
+    (is= "Trace sharing enabled. Trace uploaded (7 bytes)." (traces sid "on"))
+    (is= true (get-in (json/decode (slurp (string dir "/settings.json"))) [:agentTraces :enabled]))
+    (is= "Trace sharing disabled." (traces sid "off"))
+    (is= false (get-in (json/decode (slurp (string dir "/settings.json"))) [:agentTraces :enabled]))
+    # Every saved session goes up in a sweep, its progress published.
+    (array/clear seen)
+    (is= "Uploaded 2 of 2 traces; 14 bytes stored." (traces sid "upload-all"))
+    (is= 2 (length seen))
+    (is= {:completed 2 :total 2} (last (seq [_ :range [0 (ev/count (told :chan))]] ((ev/take (told :chan)) :data))))
+    (is= "No trace upload is running." (traces sid "cancel"))
+    (is (string/has-prefix? "Usage: /traces" (traces sid "sideways")))))
 
 (report)

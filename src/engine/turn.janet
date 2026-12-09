@@ -25,6 +25,7 @@
 (import ./loop-guard :as loop-guard)
 (import ./stalled-reply :as stalled-reply)
 (import ../autonomous :as autonomous)
+(import ./auto_refine :as auto-refine)
 (import ../refinement :as refinement)
 
 (defn session-target
@@ -231,7 +232,9 @@
                                                 (get-in s [:scope :cwd]) (model :context))]
       (array/push (s :messages) {:role :user :custom compaction-files/custom-type :text files}))
     # A digest the summary took away is delivered again at the new head.
-    (when-let [state (s :harness-state)] (digest/deliver (s :messages) (state)))
+    (when-let [state (s :harness-state)]
+      (digest/deliver (s :messages) (state) (digest/query-terms (s :goal) (s :messages) nil)))
+    (when-let [st (s :auto-refine-state)] (auto-refine/note-compaction st))
     ((s :on-event) {:type :compaction :phase :end :replaced cut})
     {:replaced cut :kept (- (length msgs) cut) :summary text}))
 
@@ -287,7 +290,8 @@
   [s user-text]
   (def bind (worker/kernel-eval (s :kernel) (string "(def prompt " (string/format "%j" user-text) ") nil")))
   (unless (= (bind :status) :ok) (errorf "agent: could not bind the prompt: %s" (bind :error)))
-  (when-let [state (s :harness-state)] (digest/deliver (s :messages) (state)))
+  (when-let [state (s :harness-state)]
+    (digest/deliver (s :messages) (state) (digest/query-terms (s :goal) (s :messages) user-text)))
   # Rows owed since the last turn (an acceptance round's record) come first.
   (when-let [owed (s :owed-rows)]
     (array/concat (s :messages) owed)
@@ -387,22 +391,35 @@
       (propagate err fib)))
   # A refinement a cell scheduled runs once the turn has ended; its notice
   # (or its failure) is the conversation's next row.
-  (when-let [req (s :pending-refine)]
-    (put s :pending-refine nil)
-    # The pass runs on the auxiliary model (engine/auxiliary-model).
-    (def refiner ((auxiliary/resolve s "refinement" target) :target))
-    (defn ask [system user max-tokens]
-      (def t (providers/stream-turn refiner {:system system :max-tokens max-tokens :script (s :script)
-                                             :messages [{:role :user :text user}]}))
-      (cost/record (s :meter) (models/cost (refiner :model) (get t :usage {})))
-      {:text (get-in t [:message :text] "") :stop (t :stop)})
-    (def [ok r] (protect (refinement/run (s :harness-store) (s :messages) (refiner :model) ask
-                                         :instructions (req :instructions) :rollback (req :rollback))))
+  # A pass runs on the auxiliary model (engine/auxiliary-model); its notice
+  # (or its failure) is the conversation's next row.
+  (var refiner nil)
+  (defn refiner-target []
+    (or refiner (set refiner ((auxiliary/resolve s "refinement" target) :target))))
+  (defn ask [system user max-tokens]
+    (def t (providers/stream-turn (refiner-target) {:system system :max-tokens max-tokens :script (s :script)
+                                                    :messages [{:role :user :text user}]}))
+    (cost/record (s :meter) (models/cost ((refiner-target) :model) (get t :usage {})))
+    {:text (get-in t [:message :text] "") :stop (t :stop)})
+  (defn report-pass [ok r]
     (push-context (if ok
                     (string "[refinement: " (r :id) "]\n\n" (refinement/notice-body r))
                     (string "[refinement failed]\n\n" r))
                   "refinement_notice")
     ((s :on-event) (if ok {:type :refinement :result r} {:type :refinement :error (string r)})))
+  (when-let [req (s :pending-refine)]
+    (put s :pending-refine nil)
+    (def [ok r] (protect (refinement/run (s :harness-store) (s :messages) ((refiner-target) :model) ask
+                                         :instructions (req :instructions) :rollback (req :rollback)
+                                         :note (s :harness-note))))
+    (report-pass ok r))
+  # The automatic review (engine/auto_refine), when its gates arm one.
+  (def now (math/floor (* 1000 (os/clock :realtime))))
+  (when-let [g (and (s :harness-store) (s :auto-refine))
+             trigger (auto-refine/due (s :auto-refine-state) g now)]
+    (def [ok r] (protect (auto-refine/run (s :auto-refine-state) (s :harness-store) (s :messages)
+                                          ((refiner-target) :model) ask trigger now :note (s :harness-note))))
+    (when (or r (not ok)) (report-pass ok r)))
   # The settled turn is the boundary where a background summary may start,
   # and where armed acceptance checks run.
   (start-background s)

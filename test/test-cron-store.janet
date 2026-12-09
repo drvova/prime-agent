@@ -25,6 +25,18 @@
 
 (defn find-job [st id] (find |(= ($ :id) id) (store/read-jobs st)))
 
+(deftest session-files-are-compared-as-resolved-paths
+  (def st (fresh))
+  (def job (store/create st (input "check" "every 10m" now {:activeSessionId "old" :sessionFile "/w/./sessions/../session.jsonl"})))
+  (is= "/a/c" (store/resolve-path "a/./b/../c"))
+  # A live session at the same file, written another way, takes the job over.
+  (def [rebound] (store/rebind-session-jobs st {:activeSessionId "live-9" :sessionId "session-1"
+                                                :sessionFile "/w/session.jsonl" :cwd "/w"}))
+  (is= [(job :id) "live-9" "/w/session.jsonl"] [(rebound :id) (rebound :activeSessionId) (rebound :sessionFile)])
+  (is= @[] (store/rebind-session-jobs st {:activeSessionId "live-9" :sessionId "session-1"
+                                          :sessionFile "/w//session.jsonl" :cwd "/w"}))
+  (is= @["cancelled"] (map |($ :status) (store/cancel-jobs-for-session st {:sessionFile "/w/x/../session.jsonl"} now))))
+
 (deftest create-list-and-cancel
   (def st (fresh))
   (def job (store/create st (input "check the build" "every 10m" now)))

@@ -7,6 +7,7 @@
 (import ../src/cron/jobs :as jobs)
 (import ../src/cron/store :as store)
 (import ../src/cron/scheduler :as scheduler)
+(import ../src/runtime/bus :as bus)
 
 (def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-cron-rt-" (os/time) (math/floor (* 1e6 (os/clock)))))
 (os/mkdir tmp)
@@ -129,9 +130,14 @@
   (is= "paused" (get-in (call "session.update_heartbeat" {:id "s1" :action "pause"}) [:heartbeat :status]))
   (is= "active" (get-in (call "session.manage_heartbeat" {:id "s1" :jobId (hb :id) :action "resume"}) [:heartbeat :status]))
   (throws (call "session.manage_heartbeat" {:id "s1" :jobId "nope" :action "stop"}) "No active heartbeat found: nope")
+  (def told (bus/subscribe (rt :bus) "agent/s1/schedules"))
   (def added (call "schedule.add" {:id "s1" :schedule "every 1h" :prompt "sweep"}))
   (is= 2 (length (call "schedules.list" {:id "s1"})))
   (is= "cancelled" ((call "schedule.cancel" {:job (added :id)}) :status))
+  # The clients following the session hear its armed jobs change.
+  (until 5 "two schedule events" |(= 2 (ev/count (told :chan))))
+  (is= [{:active 2} {:active 1}] [((ev/take (told :chan)) :data) ((ev/take (told :chan)) :data)])
+  (is= 0 (ev/count (told :chan)))
   (is= "cancelled" (get-in (call "session.update_heartbeat" {:id "s1" :action "drop"}) [:heartbeat :status]))
   (is= :null ((call "session.heartbeat" {:id "s1"}) :heartbeat))
   (stop rt))

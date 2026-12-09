@@ -323,6 +323,7 @@
                    :model-allowlist (conf :model-allowlist)
                    :max-steps (conf :maxSteps) :step-budget (conf :kernelCellStepBudget)
                    :todo-eager (conf :todoEager) :todo-reminders-max (conf :todoRemindersMax)
+                   :auto-refine (conf :autoRefine)
                    :orphan-journal journal :persistent-home (string (opts :dir) "/persistent-shells")
                    :shell (settings/shell-choice (opts :dir))
                    :cost-limits (settings/cost-limits (opts :dir))
@@ -332,7 +333,7 @@
                   opts {:scope scope :model model-id
                         :spill-dir (string (opts :dir) "/spill/" id)
                         :auth-file (string (opts :dir) "/auth.json")
-                        :harness-store store
+                        :harness-store store :harness-note note-reuse
                         :host-handler (fn [call payload]
                                         (var r (continual/handle store call payload note-reuse id))
                                         (when (= r :unhandled) (set r (mcp/handle servers call payload)))

@@ -33,9 +33,15 @@
   [log &named key on-change]
   (def lock (ev/chan 1))
   (ev/give lock true)
-  @{:log log :key (or key "cron/jobs") :lock lock :listeners (if on-change @[on-change] @[])})
+  @{:log log :key (or key "cron/jobs") :lock lock :listeners (if on-change @[on-change] @[])
+    :job-listeners @[]})
 
 (defn on-change "Add a listener called when the job catalog changes." [st f] (array/push (st :listeners) f))
+
+(defn on-jobs-change
+  "Add a listener called after every write that changes any job (a run's new times included)."
+  [st f]
+  (array/push (st :job-listeners) f))
 
 (defn notify "Call the store's change listeners." [st] (each f (st :listeners) (f)))
 
@@ -62,7 +68,8 @@
 (defn mutate
   ```Run (f state) on a mutable copy of the state (@{:jobs @[] :dispatches
   @[]}) under the store's lock and write it when it changed; returns what f
-  returns. Listeners hear a change of the heartbeats.```
+  returns. Listeners hear a change of the heartbeats, job listeners one of
+  any job.```
   [st f]
   (ev/take (st :lock))
   (defer (ev/give (st :lock) true)
@@ -73,7 +80,9 @@
                  (deep= (tuple/slice (s :dispatches)) (tuple/slice (before :dispatches))))
       (log/put-key (st :log) (st :key) {:jobs (tuple/slice (s :jobs)) :dispatches (tuple/slice (s :dispatches))})
       (unless (deep= (heartbeat-signature (before :jobs)) (heartbeat-signature (s :jobs)))
-        (notify st)))
+        (notify st))
+      (unless (deep= (tuple/slice (s :jobs)) (tuple/slice (before :jobs)))
+        (each g (st :job-listeners) (g))))
     r))
 
 (defn update-jobs
@@ -133,17 +142,32 @@
 (defn- cancelled [job now]
   (amend job :status "cancelled" :nextRunAt nil :updatedAt (schedule/iso now)))
 
+(defn resolve-path
+  ```A path made absolute and lexically clean, as the Rust store compares
+  session files: "." parts dropped, ".." taking off the part before it,
+  rooted at "/". Links are not followed.```
+  [path]
+  (def parts @[])
+  (each part (string/split "/" (or path ""))
+    (case part
+      "" nil
+      "." nil
+      ".." (array/pop parts)
+      (array/push parts part)))
+  (string "/" (string/join parts "/")))
+
 (defn rebind-session-jobs
   ```Bind jobs stored for a session file to a live session (`binding`
   {:activeSessionId :sessionId :sessionFile :cwd}) on restore, or move a
   live session's jobs to a new file; returns the jobs rebound.```
   [st binding]
+  (def target (resolve-path (binding :sessionFile)))
   (update-jobs st (fn [job]
-                    (when (or (= (job :activeSessionId) (binding :activeSessionId))
-                              (= (job :sessionFile) (binding :sessionFile)))
+                    (def same-file (= (resolve-path (job :sessionFile)) target))
+                    (when (or (= (job :activeSessionId) (binding :activeSessionId)) same-file)
                       (unless (and (= (job :activeSessionId) (binding :activeSessionId))
                                    (= (job :sessionId) (binding :sessionId))
-                                   (= (job :sessionFile) (binding :sessionFile))
+                                   same-file
                                    (= (job :cwd) (binding :cwd)))
                         (amend job ;(kvs binding)))))))
 
@@ -153,8 +177,9 @@
   [st filter now]
   (update-jobs st (fn [job]
                     (when (and (jobs/live? job)
-                               (some |(and (filter $) (= (filter $) (job $)))
-                                     [:activeSessionId :sessionId :sessionFile]))
+                               (or (some |(and (filter $) (= (filter $) (job $))) [:activeSessionId :sessionId])
+                                   (and (filter :sessionFile)
+                                        (= (resolve-path (filter :sessionFile)) (resolve-path (job :sessionFile))))))
                       (cancelled job now)))))
 
 (defn cancel

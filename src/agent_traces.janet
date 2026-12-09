@@ -208,6 +208,47 @@
                                   (string/triml (string/slice body (- (length body) (div room 2)))))
                           (string/trimr body))})))
 
+# ------------------------------------------------------------------
+# The adaptive rate gate (pa-core agent_traces/pacing.rs)
+
+(defn make-gate
+  ```A request gate for a sweep of uploads: at most :concurrency requests
+  in flight (2 at first, 1 to 4) and :rate a window (5 at first, 1 to 5),
+  spaced evenly over the window (:window-ms, a minute). A rate limit (429 or
+  503) halves both; a success raises them by one. :now (fn [] ms) and :sleep
+  (fn [ms]) replace the clock.```
+  [&named window-ms now sleep]
+  @{:concurrency 2 :rate 5 :in-flight 0 :next-at 0 :waiters @[]
+    :window-ms (or window-ms 60000) :now (or now now-ms) :sleep (or sleep |(ev/sleep (/ $ 1000)))})
+
+(defn gate-acquire
+  "Wait until `gate` admits a request: a free slot, and the spacing since the last one."
+  [gate]
+  (while (>= (gate :in-flight) (gate :concurrency))
+    (def ch (ev/chan 1))
+    (array/push (gate :waiters) ch)
+    (ev/take ch))
+  (update gate :in-flight inc)
+  (def at (max ((gate :now)) (gate :next-at)))
+  (put gate :next-at (+ at (div (gate :window-ms) (gate :rate))))
+  (def wait (- at ((gate :now))))
+  (when (pos? wait) ((gate :sleep) wait)))
+
+(defn gate-finish
+  "Release `gate`'s slot after a request that answered `status` (nil: a transport failure)."
+  [gate status]
+  (update gate :in-flight dec)
+  (cond
+    (index-of status [429 503])
+    (do (put gate :rate (max 1 (div (gate :rate) 2)))
+      (put gate :concurrency (max 1 (div (gate :concurrency) 2))))
+    (and status (<= 200 status 299))
+    (do (put gate :rate (min 5 (inc (gate :rate))))
+      (put gate :concurrency (min 4 (inc (gate :concurrency))))))
+  (def ws (gate :waiters))
+  (put gate :waiters @[])
+  (each ch ws (ev/give ch true)))
+
 (defn- default-put [url headers body timeout]
   (http/request "PUT" url {:headers headers :body body :timeout timeout}))
 
@@ -215,14 +256,23 @@
   ```Upload session `id`'s transcript. Options: :scope (whose environment
   holds the credentials and base URL), :auth-path, :require-enabled (the
   consent and the cursor apply: an automatic upload; default true),
-  :agent-dir, :http-put (the HTTP seam), :sleep (fn [ms], the retry waits).
+  :agent-dir, :http-put (the HTTP seam), :sleep (fn [ms], the retry waits),
+  :gate (a `make-gate` each request waits on).
   Returns {:status s ...}: :uploaded {:session-id :trace-id :bytes-stored
   :key}, :disabled, :unchanged, :missing-credentials, :no-session,
   :empty-session, :invalid-session, :too-large {:size}, or :failed
   {:status-code :message :retry-after-ms}.```
-  [store id &named scope auth-path require-enabled agent-dir http-put sleep]
+  [store id &named scope auth-path require-enabled agent-dir http-put sleep gate]
   (def require-enabled (if (nil? require-enabled) true require-enabled))
-  (def send (or http-put default-put))
+  (def put-fn (or http-put default-put))
+  # Under a rate gate (an upload-all sweep's) every request waits its turn and reports how it went.
+  (defn send [url headers body timeout]
+    (if gate
+      (do (gate-acquire gate)
+        (def [ok r] (protect (put-fn url headers body timeout)))
+        (gate-finish gate (when ok (r :status)))
+        (if ok r (error r)))
+      (put-fn url headers body timeout)))
   (def sleep (or sleep |(ev/sleep (/ $ 1000))))
   (def lines (log/read-stream store (string "jsonl/" id)))
   (def sig (signature lines))
@@ -365,3 +415,99 @@
           (ev/go (fn []
                    (defer (put d :running false)
                      (deliver store d)))))))))
+
+# ------------------------------------------------------------------
+# The /traces commands
+
+(def upload-all-concurrency "How many uploads an upload-all sweep runs at once." 4)
+
+(defn thousands "`n` with its thousands grouped by commas." [n]
+  (def raw (string n))
+  (def out @"")
+  (eachp [i c] raw
+    (when (and (pos? i) (zero? (mod (- (length raw) i) 3))) (buffer/push out ","))
+    (buffer/push-byte out c))
+  (string out))
+
+(defn status-text
+  "The /traces status block."
+  [enabled credential-label session-id endpoint]
+  (string/join ["Trace Sharing" ""
+                (string "Automatic uploads: " (if enabled "Enabled" "Disabled"))
+                (string "Credential: " (or credential-label "Not configured"))
+                (string "Endpoint: " endpoint)
+                (string "Session: " (or session-id "In-memory"))
+                ""
+                "Commands: /traces on, /traces off, /traces preview, /traces upload-current, /traces upload-all, /traces login"]
+               "\n"))
+
+(defn outcome-text
+  "The row an upload's `result` shows; failures point at `log-path`."
+  [result log-path]
+  (case (result :status)
+    :uploaded (string "Trace uploaded (" (thousands (result :bytes-stored)) " bytes).")
+    :disabled "Trace sharing is disabled."
+    :unchanged "Trace is already uploaded; no new content since the last upload."
+    :missing-credentials "Trace sharing needs a Prime API key. Run /traces login."
+    :no-session "Current session has no persisted trace yet."
+    :empty-session "Current session trace is empty."
+    :invalid-session (string "Trace upload skipped: " (result :message) ".")
+    :too-large (string "Trace upload skipped: session file is " (thousands (result :size))
+                       " bytes; limit is " (thousands max-trace-bytes) " bytes.")
+    :failed (if (= 404 (result :status-code))
+              "Trace upload endpoint was not found. The platform API may not be deployed yet, or PRIME_AGENT_TRACES_BASE_URL points at the wrong API."
+              (string "Trace upload failed: " (if (result :status-code) (string "HTTP " (result :status-code) ": ") "")
+                      (result :message) ". See " log-path " for details."))
+    (string "Trace upload: " (result :status))))
+
+(defn upload-all
+  ```Upload every saved session's transcript (the store's session records),
+  :concurrency at a time (4) behind one rate gate (:gate, `make-gate`'s
+  unless given), each outcome logged. :on-progress (fn [completed total]) hears
+  each settled upload; a truthy (:cancel :cancelled) stops starting new ones.
+  Other options are `upload`'s. Returns {:total :uploaded :failed :skipped
+  :bytes-stored :cancelled}.```
+  [store &named scope agent-dir http-put sleep gate concurrency on-progress cancel]
+  (def ids (map |(string/slice $ (length "session/")) (log/keys-with-prefix store "session/")))
+  (def gate (or gate (make-gate :sleep sleep)))
+  (def cancelled |(truthy? (get cancel :cancelled)))
+  (def results @{})
+  (var cursor 0)
+  (var completed 0)
+  (when on-progress (on-progress 0 (length ids)))
+  (def done (ev/chan))
+  (def workers (max 1 (min (or concurrency upload-all-concurrency) (length ids))))
+  (repeat workers
+    (ev/go (fn []
+             (defer (ev/give done true)
+               (while (and (< cursor (length ids)) (not (cancelled)))
+                 (def id (ids cursor))
+                 (++ cursor)
+                 (def [ok r] (protect (upload store id :scope scope :auth-path (auth/auth-path agent-dir)
+                                              :require-enabled false :agent-dir agent-dir
+                                              :http-put http-put :sleep sleep :gate gate)))
+                 (def result (if ok r {:status :failed :message (string r)}))
+                 (when-let [line (log-line result id)] (append-log agent-dir line))
+                 (put results id result)
+                 (++ completed)
+                 (when on-progress (on-progress completed (length ids))))))
+           nil (ev/chan 1)))
+  (repeat workers (ev/take done))
+  (def statuses (map |($ :status) (values results)))
+  (def uploaded (count |(= $ :uploaded) statuses))
+  (def failed (count |(= $ :failed) statuses))
+  {:total (length ids) :uploaded uploaded :failed failed :skipped (- (length ids) uploaded failed)
+   :bytes-stored (sum (map |(get $ :bytes-stored 0) (filter |(= ($ :status) :uploaded) (values results))))
+   :cancelled (cancelled)})
+
+(defn upload-all-text
+  "The row a settled upload-all sweep shows."
+  [r log-path]
+  (cond
+    (r :cancelled) "Trace upload cancelled."
+    (zero? (r :total)) "No persisted traces were found."
+    (let [parts @[(string "Uploaded " (thousands (r :uploaded)) " of " (thousands (r :total)) " traces")]]
+      (when (pos? (r :skipped)) (array/push parts (string (thousands (r :skipped)) " skipped")))
+      (when (pos? (r :failed)) (array/push parts (string (thousands (r :failed)) " failed")))
+      (array/push parts (string (thousands (r :bytes-stored)) " bytes stored"))
+      (string (string/join parts "; ") (if (pos? (r :failed)) (string ". See " log-path " for details.") ".")))))

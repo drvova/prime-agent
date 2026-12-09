@@ -15,6 +15,7 @@
 # - Catch-up: the store's claim rule. A job whose time passed while no
 #   daemon ran fires once at the next start, its next run counted from that
 #   fire; a fire a dying daemon had claimed is released, not run again.
+# - A session's armed jobs changing publishes agent/<id>/schedules.
 # - The kernel's `event-define`/`event-list` host calls and the heartbeat
 #   and schedule commands of the wire (`methods`, merged into the RPC's).
 
@@ -94,6 +95,28 @@
       (log/put-key (rt :store) mark true)))
   (put sch :scheduler (scheduler/make-scheduler st (merge {:run-job (fn [job] (run-job rt sch job))}
                                                           (if clock {:now clock} {}))))
+  # A session whose armed jobs change (one added, cancelled, paused or run
+  # to a new time) is told on agent/<id>/schedules {:active n}; what was
+  # armed at the start is the baseline.
+  (def armed @{})
+  (defn armed-now []
+    (def by @{})
+    (each job (store/list-jobs st)
+      (when (and (= (job :status) "active") (job :nextRunAt))
+        (def id (job :activeSessionId))
+        (unless (by id) (put by id @[]))
+        (array/push (by id) [(job :id) (job :nextRunAt)])))
+    (eachp [id jobs] by (sort jobs))
+    by)
+  (merge-into armed (armed-now))
+  (store/on-jobs-change st (fn []
+                             (def now (armed-now))
+                             (each id (distinct (array/concat (keys now) (keys armed)))
+                               (unless (deep= (now id) (armed id))
+                                 (put armed id (now id))
+                                 (bus/publish (rt :bus) (string "agent/" id "/schedules")
+                                              {:active (length (get now id []))}
+                                              :durable true :source "schedules")))))
   (store/on-change st (fn [] (scheduler/wake (sch :scheduler))))
   (put rt :schedules sch)
   (put rt :host-calls (fn [id call payload]

@@ -21,6 +21,7 @@
 (import ./side_runs :as side-runs)
 (import ./subagents :as subagents)
 (import ./agent_commands :as agent-commands)
+(import ./traces_commands :as traces-commands)
 (import ./tree_commands :as tree-commands)
 (import ./agent_controls :as agent-controls)
 (import ./user_bash :as user-bash)
@@ -91,6 +92,7 @@
     "session.children" (fn [rt conn p] (runtime/children rt (need p :id)))
     "session.usage" (fn [rt conn p] (runtime/usage rt (need p :id)))
     "session.compact" (fn [rt conn p] (or (runtime/compact rt (need p :id) (p :focus)) {:replaced 0}))
+    "session.autonomous" (fn [rt conn p] (runtime/autonomous-command rt (need p :id) (p :args)))
     "session.checkpoints" (fn [rt conn p] (runtime/checkpoint-list rt (need p :id)))
     "session.restore" (fn [rt conn p] (runtime/checkpoint-restore rt (need p :id) (need p :checkpoint)))
     "crashes.list" (fn [rt conn p] (runtime/crashes rt))
@@ -107,7 +109,7 @@
 
 (merge-into methods schedules/methods wire/methods snapshot/methods switch-commands/methods kernel-activity/methods
             interaction/methods side-runs/methods subagents/methods)
-(merge-into methods agent-commands/methods events/methods)
+(merge-into methods agent-commands/methods events/methods traces-commands/methods)
 (merge-into methods tree-commands/methods agent-controls/methods user-bash/methods context-breakdown/methods)
 (merge-into methods mcp-commands/methods session-commands/methods)
 

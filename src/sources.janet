@@ -1,104 +1,85 @@
 # Event sources: timers on a schedule, folder watches, loopback webhooks.
 #
 # A source is started with an `emit` function and returns a stop function;
-# what happens to an event (the bus, a session's lane) is the caller's. The
-# schedule grammar is shared by timers and scheduled jobs:
-#   "every 30s" "every 5m" "every 2h" "every 1d"
-#   "daily 09:30"   "weekly mon 09:30"   (UTC)
-#   "cron M H DOM MON DOW"  fields: * or n or a,b or */n or a-b
-#   "at 2026-12-09T10:00"   once (UTC)
+# what happens to an event (the bus, a session's lane) is the caller's.
+#
+# A timer (pa-sources timer) fires on src/schedule.janet's grammar, the one
+# the scheduled jobs read: its options are exactly one of :every ("30s",
+# "10m", "1h30m", "2 hours"; at least 1 s), :cron (five fields or an
+# @hourly-style alias, in UTC) and :at (an ISO time), with an optional :tz
+# that is only "UTC". Catch-up is the scheduled-jobs store's rule: a start
+# resumes from the last fire's time (`:last-fired-ms`); fires missed while
+# the timer was stopped collapse into one, fired at once with
+# :scheduled-for the latest missed time, and each next fire counts from
+# when the last one fired. An `every` timer that never fired first fires one
+# interval after its start, a cron timer at its next match, an `at` timer at
+# its time (at once when that has passed) and never again.
 
 (import ./std/http :as http)
+(import ./schedule :as schedule)
 
-(def- days ["sun" "mon" "tue" "wed" "thu" "fri" "sat"])
-(def- units {"s" 1 "m" 60 "h" 3600 "d" 86400})
+(def timer-min-interval-ms "The shortest interval a timer takes." 1000)
 
-(def- grammar
-  (peg/compile
-    ~{:num (/ (capture (some (range "09"))) ,scan-number)
-      :ws (some " ")
-      :hm (* :num ":" :num)
-      :every (* "every" :ws (/ (* :num (capture (set "smhd")))
-                               ,(fn [n u] {:kind :every :seconds (* n (units u))})))
-      :daily (* "daily" :ws (/ :hm ,(fn [h m] {:kind :daily :hour h :minute m})))
-      :weekly (* "weekly" :ws (/ (* (/ (capture (+ ,;days)) ,|(index-of $ days)) :ws :hm)
-                                 ,(fn [d h m] {:kind :weekly :day d :hour h :minute m})))
-      :field (capture (some (if-not " " 1)))
-      :cron (* "cron" :ws (/ (* :field :ws :field :ws :field :ws :field :ws :field)
-                             ,(fn [& fs] {:kind :cron :fields fs})))
-      :at (* "at" :ws (/ (* :num "-" :num "-" :num "T" :num ":" :num)
-                         ,(fn [y mo d h mi] {:kind :at :year y :month mo :day d :hour h :minute mi})))
-      :main (* (+ :every :daily :weekly :cron :at) -1)}))
+(defn timer-schedule
+  ```A timer's schedule (src/schedule.janet's shape) from its options
+  {:every | :cron | :at, :tz "UTC"}, or from the text a kept source records
+  ("every 5m", "cron 0 9 * * 1-5", "at <ISO time>"). Raises naming what is
+  wrong.```
+  [options]
+  (def o (if (string? options)
+           (let [[word rest] (string/split " " (string/trim options) 0 2)]
+             (unless (and rest (index-of word ["every" "cron" "at"]))
+               (errorf "a timer is `every <interval>`, `cron <expression>` or `at <ISO time>`, got %j" options))
+             {(keyword word) rest})
+           options))
+  (unless (dictionary? o) (error "a timer's options are {:every | :cron | :at}"))
+  (eachk k o
+    (unless (index-of k [:every :cron :at :tz]) (errorf "a timer takes :every, :cron, :at and :tz, not %v" k)))
+  (when-let [zone (o :tz)]
+    (unless (= zone "UTC")
+      (errorf "a timer's :tz is only \"UTC\" (time zones are not supported), got %j" zone)))
+  (def given (filter o [:every :cron :at]))
+  (unless (= 1 (length given)) (error "a timer has exactly one of :every, :cron and :at"))
+  (cond
+    (o :every) (schedule/every (o :every) timer-min-interval-ms)
+    (o :cron) {:kind :cron :cron (schedule/parse-cron (o :cron))}
+    (schedule/at (o :at))))
 
-(def- cron-ranges [[0 59] [0 23] [1 31] [1 12] [0 6]])
-
-(defn- cron-field [text [lo hi]]
-  (def allowed @{})
-  (each part (string/split "," text)
-    (def [base step] (let [s (string/split "/" part)] [(s 0) (scan-number (get s 1 "1"))]))
-    (def [a b] (cond (= base "*") [lo hi]
-                     (string/find "-" base) (map scan-number (string/split "-" base))
-                     (let [n (scan-number base)] [n (if (get (string/split "/" part) 1) hi n)])))
-    (unless (and a b step (<= lo a) (<= b hi) (pos? step)) (errorf "schedule: bad cron field %v" text))
-    (loop [v :range-to [a b] :when (zero? (mod (- v a) step))] (put allowed v true)))
-  allowed)
-
-(defn parse-schedule
-  "Parse a schedule string into its spec; raises naming the text."
-  [text]
-  (def m (peg/match grammar (string/trim text)))
-  (unless m (errorf "schedule: cannot read %v" text))
-  (def spec (first m))
-  (if (= (spec :kind) :cron)
-    (merge spec {:sets (map cron-field (spec :fields) cron-ranges)})
-    spec))
-
-(defn next-time
-  "The first time (epoch seconds, UTC) after `now` the schedule fires, or nil."
-  [spec now]
-  (def start (+ 1 (math/floor now)))
-  (case (spec :kind)
-    :every (* (spec :seconds) (+ 1 (math/floor (/ now (spec :seconds)))))
-    :at (let [t (os/mktime {:year (spec :year) :month (dec (spec :month)) :month-day (dec (spec :day))
-                            :hours (spec :hour) :minutes (spec :minute) :seconds 0})]
-          (when (> t now) t))
-    # Daily, weekly and cron: walk minute by minute (at most 8 days for
-    # daily/weekly; cron may need longer, bounded at one leap year).
-    (do
-      (var t (* 60 (math/ceil (/ start 60))))
-      (def limit (+ t (* 366 86400)))
-      (var found nil)
-      (while (and (not found) (< t limit))
-        (def d (os/date t))
-        (def hit
-          (case (spec :kind)
-            :daily (and (= (d :hours) (spec :hour)) (= (d :minutes) (spec :minute)))
-            :weekly (and (= (d :week-day) (spec :day)) (= (d :hours) (spec :hour))
-                         (= (d :minutes) (spec :minute)))
-            :cron (let [[mi h dom mon dow] (spec :sets)]
-                    (and (mi (d :minutes)) (h (d :hours)) (dom (inc (d :month-day)))
-                         (mon (inc (d :month))) (dow (d :week-day))))))
-        (if hit (set found t)
-          # Skip whole hours when the hour cannot match.
-          (if (and (not= (spec :kind) :cron) (not= (d :hours) (spec :hour)))
-            (+= t (* 60 (- 60 (d :minutes))))
-            (+= t 60))))
-      found)))
-
-# ------------------------------------------------------------------
-# Sources
+(def system-clock
+  ```The wall clock a timer reads and waits on: :now-ms, and :sleep-until,
+  which reads the time again at least each minute so a clock that jumped
+  (or a machine that slept) is noticed.```
+  {:now-ms (fn [] (math/floor (* 1000 (os/clock :realtime))))
+   :sleep-until (fn [ms]
+                  (forever
+                    (def left (- ms (math/floor (* 1000 (os/clock :realtime)))))
+                    (when (<= left 0) (break))
+                    (ev/sleep (/ (min left 60000) 1000))))})
 
 (defn start-timer
-  "Call (emit {:source name :at t}) at each scheduled time. Returns a stop function."
-  [name schedule emit &named clock]
-  (def spec (if (string? schedule) (parse-schedule schedule) schedule))
-  (def now-fn (or clock os/time))
+  ```Call (emit {:source name :kind :timer :scheduled-for ms :fired-at ms}) at
+  each time `sched` fires (a schedule, a timer's options or a kept source's
+  text). `clock` is {:now-ms :sleep-until} (`system-clock` unless given);
+  `last-fired-ms` is when it last fired, for catch-up. Returns a stop function.```
+  [name sched emit &named clock last-fired-ms]
+  (def spec (if (and (dictionary? sched) (sched :kind)) sched (timer-schedule sched)))
+  (def clock (or clock system-clock))
+  (def started ((clock :now-ms)))
+  (def first-due
+    (if last-fired-ms
+      (schedule/next-after spec last-fired-ms)
+      (case (spec :kind)
+        :every (+ started (spec :interval-ms))
+        :cron (schedule/next-after spec started)
+        :at (spec :unix-ms))))
   (def f (ev/go (fn []
-                  (var t (next-time spec (now-fn)))
-                  (while t
-                    (ev/sleep (max 0 (- t (now-fn))))
-                    (emit {:source name :kind :timer :at t})
-                    (set t (next-time spec t))))
+                  (var due first-due)
+                  (while due
+                    ((clock :sleep-until) due)
+                    (def fired ((clock :now-ms)))
+                    (emit {:source name :kind :timer :scheduled-for (schedule/latest-due spec due fired)
+                           :fired-at fired})
+                    (set due (schedule/next-after spec fired))))
                 nil (ev/chan 1)))
   (fn stop [] (when (fiber/can-resume? f) (ev/cancel f "stopped"))))
 
@@ -164,8 +145,7 @@
   (def spec (src :spec))
   (def emit (src :handler))
   (case (spec :kind)
-    :timer (start-timer (src :name) (if (spec :every) (string "every " (spec :every)) (spec :at))
-                        emit :clock clock)
+    :timer (start-timer (src :name) (table/to-struct (put (merge spec) :kind nil)) emit :clock clock)
     :watch (start-watch (src :name) (spec :path) emit)
     :webhook (let [w (start-webhook (src :name) (or (spec :route) "/") token emit :port (spec :port))]
                (w :stop))))

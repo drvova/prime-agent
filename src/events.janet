@@ -198,12 +198,16 @@
   [reg rec]
   (def emit (fn [e]
               (def payload (case (e :kind)
-                             :timer {:scheduled-for (* 1000 (e :at)) :fired-at (now-ms)}
+                             :timer {:scheduled-for (e :scheduled-for) :fired-at (e :fired-at)}
                              :watch {:changed (e :changed) :removed (e :removed)}))
+              # A timer's last fire is kept, so a restart catches up from it
+              # instead of starting over (an `at` timer that fired stays done).
+              (when-let [_ (= (e :kind) :timer) kept (get-in reg [:sources (rec :name)])]
+                (save-source reg (table/to-struct (merge kept {:last-fired-ms (e :fired-at)}))))
               (fire reg (rec :name) payload nil)))
   (def stop
     (cond
-      (rec :timer) (sources/start-timer (rec :name) (rec :schedule) emit)
+      (rec :timer) (sources/start-timer (rec :name) (rec :schedule) emit :last-fired-ms (rec :last-fired-ms))
       (rec :watch) (sources/start-watch (rec :name) (rec :path) emit :interval (get-in rec [:watch :interval]))
       (rec :webhook) (when (reg :dir) (start-webhook reg rec))))
   (when stop (put (reg :running) (rec :name) stop)))
@@ -220,17 +224,11 @@
   (each name (keys (reg :running)) (stop-source reg name)))
 
 (defn- timer-schedule
-  "The schedule string a timer spec ({:every} {:cron} or {:at}) names."
+  "The text a timer spec ({:every} {:cron} or {:at}) is kept as, once src/sources.janet accepts it."
   [t]
-  (unless (and (dictionary? t) (= 1 (length t)))
-    (error ":timer takes exactly one of :every (\"5m\"), :cron (\"0 9 * * 1-5\") or :at (\"2026-12-01T09:00\")"))
-  (def s (cond (t :every) (string "every " (t :every))
-               (t :cron) (string "cron " (t :cron))
-               (t :at) (string "at " (string/slice (string/trimr (t :at) "Z") 0 (min 16 (length (t :at)))))
-               (error ":timer takes :every, :cron or :at")))
-  (def spec (sources/parse-schedule s))
-  (when (and (= (spec :kind) :every) (< (spec :seconds) 1)) (error ":timer :every is at least 1s"))
-  s)
+  (sources/timer-schedule t)
+  (def [k v] (first (pairs (table/to-struct (put (merge t) :tz nil)))))
+  (string k " " v))
 
 (defn- define-source [reg sid scope p]
   (def name (p :name))

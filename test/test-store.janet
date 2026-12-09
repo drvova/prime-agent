@@ -157,23 +157,7 @@
   # The revived session's first turn carries the digest of the kept state.
   (is= 14 (length (session/load-messages (log/open p) "sess1"))))
 
-(deftest schedules
-  (def t0 (os/mktime {:year 2026 :month 11 :month-day 7 :hours 10 :minutes 15 :seconds 0}))
-  (is= (+ t0 300) (sources/next-time (sources/parse-schedule "every 5m") t0))
-  (is= (+ t0 (* 60 15)) (sources/next-time (sources/parse-schedule "daily 10:30") t0))
-  (is= (+ t0 (* 86400 1) (- (* 60 15))) (sources/next-time (sources/parse-schedule "daily 10:00") t0))
-  (is= (+ t0 (* 60 45)) (sources/next-time (sources/parse-schedule "cron 0 */11 * * *") t0))
-  (is= (+ t0 (* 6 86400) (* 60 45) (- 3600)) (sources/next-time (sources/parse-schedule "weekly mon 10:00") t0))
-  (is (nil? (sources/next-time (sources/parse-schedule "at 2020-01-01T00:00") t0)))
-  (throws (sources/parse-schedule "every fortnight") "cannot read")
-  (throws (sources/parse-schedule "cron 99 * * * *") "bad cron field"))
-
-(deftest timer-watch-and-webhook-sources
-  (def got @[])
-  (def stop (sources/start-timer "tick" "every 1s" |(array/push got $)))
-  (ev/sleep 1.2)
-  (stop)
-  (is (>= (length got) 1))
+(deftest watch-and-webhook-sources
   (def dir (string tmp "/watched"))
   (os/mkdir dir)
   (def seen (ev/chan 4))

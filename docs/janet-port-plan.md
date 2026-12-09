@@ -677,31 +677,60 @@ Status (branch `port/w6-mcp`):
     `test-autonomous`, `test-refinement`, `test-agent-traces`
     (`delivery-never-holds-a-sessions-turn`: a traces endpoint that never
     answers does not delay the turn that scheduled the upload).
+- Done (branch `port/w8-autonomy`):
+  - `src/harness_ranking.janet` (refinement/ranking.rs and the kernel's
+    harness search): query terms (word runs of four or more, CJK bigrams),
+    idf over the ranked kind, field-coverage scores. The digest
+    (`engine/digest`) shows each kind's first three entries ranked by the
+    active goal's objective and the newest texts (the fingerprint ignores
+    the terms), counts the rest, and keeps the ten newest refinements;
+    `(harness-query "words" :limit n)` searches and counts what it returns
+    as used in the reuse ledger.
+  - A refinement pass tells the reuse ledger the entries it created and
+    deleted (`:harness-note` on `agent/open-session`).
+  - The auto-refine trigger (`src/engine/auto_refine.janet`): a compaction
+    or `turnInterval` settled turns (`everyTurn`: each, no cooldown) arm a
+    review at the turn's end; an approved review runs a pass with the
+    reviewer's instructions. Deviation: it runs only where
+    `autoRefine.enabled` is set (the Rust default is on), so an unconfigured
+    session sends no model request the user did not ask for.
+  - `/autonomous`: `session.autonomous` applies the command to the open
+    session's run and keeps its `autonomous_status` row in the transcript
+    (custom rows now keep `display` and `details`); `src/tui/autonomous_command.janet`.
+  - `/traces` (`src/runtime/traces_commands.janet`, `session.traces`;
+    `src/tui/traces_command.janet`): status, on/off (consent in the global
+    settings; turning it on notes the session again, re-arming delivery,
+    and uploads it), preview, upload, upload-all (every saved session behind
+    the adaptive rate gate `make-gate`: 5 a minute and 2 in flight at first,
+    halved by a 429/503, raised by a success; progress on `runtime/traces`;
+    one sweep at a time, `cancel`), and `login <key>`.
+  - `agent/<id>/schedules {:active n}` is published when a session's armed
+    jobs change (`store/on-jobs-change`).
+  - `src/sources.janet` timers run on `src/schedule.janet` (options exactly
+    one of :every/:cron/:at, tz UTC only) with the store's catch-up rule and
+    a clock seam (`test-timer-source`, ported from pa-sources timer/tests.rs).
+    A kept timer source records its last fire (`:last-fired-ms`) and a
+    restart catches up from it, so an `at` timer that fired stays done
+    (review fix, `a-fired-at-timer-stays-done-after-a-restart`).
+  - Scheduled jobs compare session files as resolved paths
+    (`store/resolve-path`) when they are rebound or cancelled.
+  - The subagent keep-alive valve: the Rust release defines its text and
+    setting but no code delivers it; the Janet port has the same.
 - Remains:
-  - Autonomous: the subagent keep-alive valve and the RLM-work hold, the
-    threshold arm's held continuation, persisting `autonomous_status` rows,
-    and wiring `/autonomous` and the `--autonomous-*` flags into the TUI and
-    CLI (W11).
-  - Refinement: the ranking module (query terms, IDF, the digest's ranked
-    entries and `harness-query` with a query), the auto-refine trigger
-    (when the review gate runs), resuming the turn after a pass, the
-    local/global stores and `subagent` entries (the Janet harness is one
-    store with kinds prompt, memory, skill, refinement), and telling the
-    reuse ledger about entries a pass writes.
-  - Traces: the `/traces` command family (status, login, upload, the
-    upload-all sweep with its shared adaptive rate gate), re-arming a
-    delivery that was disabled when consent is later given (a later save
-    re-notes it), and the outbox's mutation locks (the daemon is the one
-    writer).
-  - The reuse ledger's skill tracking for file skills (`note_read`,
-    `note_write`, `/skill:` expansion) and the CLI `reuse` report and prune
-    (W11).
-  - The stopped-on-purpose no-wake rule, publishing `agent/<id>/schedules`,
-    subagent heartbeats, `event-define` for sources and subscriptions
-    (W4/W9), the CLI `schedule` commands (W11); `src/sources.janet` timers
-    still use their own grammar instead of `src/schedule.janet`; session
-    file paths are compared as given (no `resolve_path` normalization) when
-    jobs are rebound.
+  - Autonomous: the RLM-work hold and the threshold arm's held
+    continuation; the `--autonomous-*` CLI flags beyond launch (W11).
+  - Refinement: resuming the turn after a pass, running the auto-refine
+    round off the turn's path (it holds the lane while it runs), the
+    shared-prefix request, the local/global stores and `subagent` entries
+    (the Janet harness is one store with kinds prompt, memory, skill,
+    refinement).
+  - Traces: a browser login flow (`/traces login` takes a key), and the
+    outbox's mutation locks (the daemon is the one writer).
+  - The reuse ledger's skill tracking for file skills (`note_read` on
+    `fs-read` of a SKILL.md, `note_write`, `/skill:` expansion): the kernel's
+    file tools need a host notice for it (W4).
+  - The stopped-on-purpose no-wake rule, subagent heartbeats, the CLI
+    `schedule` commands (W11).
   - Not ported by design: the Rust per-session artifact partitions and the
     cross-process lock-directory tests (the daemon is the agent store's one
     writer).

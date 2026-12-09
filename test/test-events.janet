@@ -109,6 +109,24 @@
     (def woke (find |(string/find "[agent-message from event build]" (get $ :text "")) (runtime/messages rt "sub")))
     (is (string/find "look at the build\n{\"ok\":true}" (woke :text)))))
 
+(deftest a-fired-at-timer-stays-done-after-a-restart
+  (def kept (log/open (string tmp "/at-timer.wal")))
+  (def first-run (events/make-registry kept nil (fn [&] true)))
+  (events/handle first-run "a" scope "event.define" {:name "once" :timer {:at "2020-01-01T00:00:00Z"}})
+  (ev/with-deadline 5 (while (nil? (get (log/get-key kept "events/source/once") :last-fired-ms)) (ev/sleep 0.005)))
+  (events/stop-all first-run)
+  (def heard @[])
+  (def again (events/make-registry kept nil (fn [sid text &] (array/push heard (first (string/split "]" text))) true)))
+  (events/handle again "b" scope "event.define" {:name "once" :kind "subscription" :prompt "rang"})
+  (events/handle again "a" scope "event.define" {:name "ping" :schema {:type "object"}})
+  (events/handle again "b" scope "event.define" {:name "ping" :kind "subscription" :prompt "pong"})
+  (events/start-all again)
+  # The timer's fiber was queued before the ping's delivery: a fire would land first.
+  (events/handle again "a" scope "event.publish" {:source "ping" :payload {}})
+  (ev/with-deadline 5 (while (empty? heard) (ev/sleep 0.005)))
+  (events/stop-all again)
+  (is= @["[agent-message from event ping"] heard))
+
 (deftest a-timer-source-fires-into-its-subscribers
   (def dir (string tmp "/rt2"))
   (os/mkdir dir)
