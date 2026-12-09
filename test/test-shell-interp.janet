@@ -219,6 +219,11 @@ jq --stream . f.json; echo "option rc=$?"```)
                     "sleep 5 & sleep 0.05; kill $!; sleep 0.05; wait $!; echo \"killed rc=$?\"\n"
                     "kill -0 $$; echo \"self=$?\""))))
 
+(deftest umask-and-ulimit-are-refused-as-they-would-change-the-shared-process
+  (def says ": not available in Prime Agent's built-in shell: it would change the process every session shares (run the script under a system shell with `bash -c` or `sh -c` instead)\n")
+  (is= [0 (string "umask" says "rc=1\nulimit" says "rc=1\n")]
+       (run "umask 077; echo rc=$?; ulimit -n; echo rc=$?")))
+
 (deftest an-expansion-past-the-limits-fails-its-line-and-the-script-goes-on
   (is= [0 (string "bash: brace expansion: 2000000 words is more than this shell expands (at most 1000000 words and 33554432 bytes)\n"
                   "rc=1\n"

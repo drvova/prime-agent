@@ -603,6 +603,14 @@
                (last (map |(wait-job sh (scan-number (string/triml $ "%"))) (slice argv 1)))
                (do (each n (sort (keys (get-in sh [:shared :jobs]))) (wait-job sh n)) 0)))})
 
+# What cannot be done to one script of a shared process (pa-shell's
+# shims.rs `refuse`).
+(each name ["umask" "ulimit" "suspend"]
+  (put builtins name
+       (fn [sh argv io]
+         (io/write (io 2) name ": not available in Prime Agent's built-in shell: it would change the process every session shares (run the script under a system shell with `bash -c` or `sh -c` instead)\n")
+         1)))
+
 # ------------------------------------------------------------------
 # Shells
 

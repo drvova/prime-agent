@@ -264,9 +264,11 @@ Status (branch `port/w4-tools4`):
   `src/engine/` (a refinement pass on another model; `better`'s rewrite and
   its acceptance checks); `web-read save:` (png/pdf capture through a
   browser) and `web-automate`. In the shell: `sed` labels and branches,
-  `find -exec`, `trap` beyond `EXIT`, `umask`/`ulimit`, and jq's `--stream`,
-  `--seq`, `input_line_number`, `localtime`, `?//` and modules, which run on
-  the installed program; jq's regular expressions have no look-around.
+  `find -exec`, `trap` beyond `EXIT`, and jq's `--stream`, `--seq`,
+  `input_line_number`, `localtime`, `?//` and modules, which run on the
+  installed program; jq's regular expressions have no look-around.
+  (`umask`, `ulimit` and `suspend` are refused with pa-shell's words, as
+  they would change the shared process.)
 
 ### W5 — Session storage and lifecycle (session 15k, agent_state 1k, pa-log 2k)
 - Leases, the display transcript, the saved-session catalog and its cache,
