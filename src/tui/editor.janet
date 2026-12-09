@@ -67,13 +67,51 @@
   (put ed :row (dec (length (ed :lines))))
   (put ed :col (length (last (ed :lines))))
   (put ed :goal nil)
+  (put ed :anchor nil)
   ed)
 
 (defn- line [ed] ((ed :lines) (ed :row)))
 
+# ------------------------------------------------------------------
+# The selection: from the anchor a select action left (:anchor [row col])
+# to the cursor.
+
+(defn selection
+  "The selected range, ordered: [[row col] [row col]) (end exclusive), or nil."
+  [ed]
+  (when-let [a (ed :anchor)]
+    (def b [(ed :row) (ed :col)])
+    (unless (= a b) (if (< a b) [a b] [b a]))))
+
+(defn selected-text
+  "The selected text (lines joined by newlines), or nil."
+  [ed]
+  (when-let [[[r0 c0] [r1 c1]] (selection ed)]
+    (def ls (ed :lines))
+    (string/join (seq [r :range-to [r0 r1]]
+                   (string/join (array/slice (ls r) (if (= r r0) c0 0) (if (= r r1) c1 (length (ls r))))))
+                 "\n")))
+
+(defn delete-selection
+  "Delete the selected text, the cursor where it began; whether there was a selection."
+  [ed]
+  (def sel (selection ed))
+  (put ed :anchor nil)
+  (when-let [[[r0 c0] [r1 c1]] sel]
+    (push-undo ed :delete)
+    (def ls (ed :lines))
+    (def joined (array/concat (array/slice (ls r0) 0 c0) (array/slice (ls r1) c1)))
+    (for _ r0 (inc r1) (array/remove ls r0))
+    (array/insert ls r0 joined)
+    (put ed :row r0)
+    (put ed :col c0)
+    (put ed :last nil)
+    true))
+
 (defn insert
-  "Insert text (it may hold newlines) at the cursor."
+  "Insert text (it may hold newlines) at the cursor, in place of a selection."
   [ed t &opt kind]
+  (delete-selection ed)
   (push-undo ed (or kind :type))
   (def parts (split-lines t))
   (def cur (line ed))
@@ -218,12 +256,13 @@
   (put ed :hindex nil)
   (put ed :draft nil)
   (put ed :last nil)
+  (put ed :anchor nil)
   (table/clear (ed :pastes))
   ed)
 
-(defn act
+(defn- edit
   ```Perform the editing action `id` (a tui.editor.* or tui.input.newLine
-  keybinding id). Returns true when `id` is an editor action.```
+  keybinding id) other than a selection's. Returns true when `id` is one.```
   [ed id]
   (def ls (ed :lines))
   (def ln (line ed))
@@ -328,18 +367,73 @@
   (unless (index-of id ["tui.editor.cursorUp" "tui.editor.cursorDown"]) (put ed :goal nil))
   handled)
 
+(def- select-moves
+  "Each selection action's cursor move (pa-tui's tui.editor.select* ids)."
+  {"tui.editor.selectLeft" "tui.editor.cursorLeft" "tui.editor.selectRight" "tui.editor.cursorRight"
+   "tui.editor.selectUp" "tui.editor.cursorUp" "tui.editor.selectDown" "tui.editor.cursorDown"
+   "tui.editor.selectWordLeft" "tui.editor.cursorWordLeft" "tui.editor.selectWordRight" "tui.editor.cursorWordRight"
+   "tui.editor.selectLineStart" "tui.editor.cursorLineStart" "tui.editor.selectLineEnd" "tui.editor.cursorLineEnd"
+   "tui.editor.selectDocStart" "tui.editor.cursorDocStart" "tui.editor.selectDocEnd" "tui.editor.cursorDocEnd"})
+
+(def- deletions
+  "The actions that delete the selection instead of what they delete otherwise."
+  ["tui.editor.deleteCharBackward" "tui.editor.deleteCharForward" "tui.editor.deleteWordBackward"
+   "tui.editor.deleteWordForward" "tui.editor.deleteToLineStart" "tui.editor.deleteToLineEnd"])
+
+(defn act
+  ```Perform the editing action `id` (a tui.editor.* or tui.input.newLine
+  keybinding id). A select action moves the cursor and keeps the anchor
+  where the selection began (Up on the first line, Down on the last, go to
+  its start or end rather than through the history); a deletion with a
+  selection deletes it; any other action ends the selection. Returns true
+  when `id` is an editor action.```
+  [ed id]
+  (def move (select-moves id))
+  (cond
+    (= id "tui.editor.selectAll")
+    (do (put ed :anchor [0 0])
+      (put ed :row (dec (length (ed :lines))))
+      (put ed :col (length (last (ed :lines))))
+      true)
+    move
+    (let [anchor (or (ed :anchor) [(ed :row) (ed :col)])]
+      (cond
+        (and (= move "tui.editor.cursorUp") (zero? (ed :row))) (put ed :col 0)
+        (and (= move "tui.editor.cursorDown") (= (ed :row) (dec (length (ed :lines)))))
+        (put ed :col (length (line ed)))
+        (edit ed move))
+      (put ed :anchor anchor)
+      true)
+    (and (index-of id deletions) (selection ed)) (delete-selection ed)
+    (do (put ed :anchor nil) (edit ed id))))
+
 (defn layout
-  ```The editor's visual rows at `width` columns: {:rows [text ...] :cursor
-  [row col]}, each logical line wrapped between clusters, the cursor at its
-  visual row and column.```
+  ```The editor's visual rows at `width` columns: {:rows [text ...] :spans
+  [[[text role] ...] ...] :cursor [row col]}, each logical line wrapped
+  between clusters, the cursor at its visual row and column; :spans are the
+  rows again with the selected text in role :selected.```
   [ed width]
   (def width (max 1 width))
+  (def sel (selection ed))
   (def rows @[])
+  (def spans @[])
   (var cursor [0 0])
   (eachp [r ln] (ed :lines)
     (var buf @"")
+    (var row-spans @[])
     (var w 0)
-    (def start-row (length rows))
+    (defn push-cluster [g c]
+      (def role (if (and sel (>= (compare [r c] (sel 0)) 0) (< (compare [r c] (sel 1)) 0)) :selected :text))
+      (if (= role (get (last row-spans) 1))
+        (put row-spans (dec (length row-spans)) [(string ((last row-spans) 0) g) role])
+        (array/push row-spans [g role]))
+      (buffer/push buf g))
+    (defn end-row []
+      (array/push rows (string buf))
+      (array/push spans row-spans)
+      (set buf @"")
+      (set row-spans @[])
+      (set w 0))
     (eachp [c g] ln
       (when (and (= r (ed :row)) (= c (ed :col)))
         (if (>= w width)
@@ -347,18 +441,16 @@
           (set cursor [(length rows) w])))
       (def gw (width/str-width g))
       (when (> (+ w gw) width)
-        (array/push rows (string buf))
-        (set buf @"")
-        (set w 0)
+        (end-row)
         (when (and (= r (ed :row)) (= c (ed :col))) (set cursor [(length rows) 0])))
-      (buffer/push buf g)
+      (push-cluster g c)
       (+= w gw))
     (when (and (= r (ed :row)) (= (ed :col) (length ln)))
       (if (>= w width)
-        (do (array/push rows (string buf)) (set buf @"") (set w 0) (set cursor [(length rows) 0]))
+        (do (end-row) (set cursor [(length rows) 0]))
         (set cursor [(length rows) w])))
-    (array/push rows (string buf)))
-  {:rows rows :cursor cursor})
+    (end-row))
+  {:rows rows :spans spans :cursor cursor})
 
 (defn place
   ```Put the cursor at visual row `vrow` and column `vcol` of the editor's

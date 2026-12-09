@@ -79,7 +79,7 @@
   (is= "onetwo" (editor/text ed))
   (is= [0 3] [(ed :row) (ed :col)])
   # Wrapped at the width, the cursor sits on its visual row.
-  (is= {:rows @["one" "two"] :cursor [1 0]} (editor/layout ed 3))
+  (is= {:rows @["one" "two"] :spans @[@[["one" :text]] @[["two" :text]]] :cursor [1 0]} (editor/layout ed 3))
   (editor/history-add ed "first")
   (editor/history-add ed "second")
   (editor/set-text ed "draft")

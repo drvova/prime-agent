@@ -393,7 +393,20 @@
             # Alt+Enter queues the draft behind the running turn as a follow-up.
             "app.message.followUp" (do (submit app (when (app :running) "follow-up")) true)
             "tui.input.tab" (do (path-complete app) true)
+            # A selection is copied, not cut, by the copy keys; the cut key
+            # takes it out of the editor too.
+            "tui.editor.copySelection" (if-let [t (editor/selected-text ed)]
+                                         (do (clipboard/copy app t) (count-use app :tui_selection_count) true)
+                                         false)
+            "tui.editor.cutSelection" (if-let [t (editor/selected-text ed)]
+                                        (do (clipboard/copy app t) (editor/delete-selection ed)
+                                          (count-use app :tui_selection_count) true)
+                                        false)
             "app.clear" (do (cond
+                              # Ctrl+C with text selected copies it (pa-tui tui.input.copy).
+                              (editor/selection ed) (do (clipboard/copy app (editor/selected-text ed))
+                                                      (put ed :anchor nil)
+                                                      (count-use app :tui_selection_count))
                               (app :running) (effect app :abort)
                               # A running `!` command stops before the editor clears.
                               (app :bash-running) (effect app :call "session.abort_bash" {} :silent)

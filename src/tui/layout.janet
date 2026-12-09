@@ -23,6 +23,8 @@
 (import ./keybindings :as kb)
 (import ./todo_panel :as todo-panel)
 (import ./queue_strip :as queue-strip)
+(import ./mouse :as mouse)
+(import ./theme :as theme)
 (import ./images :as images)
 
 (def editor-rows "The most rows the editor takes before it scrolls." 8)
@@ -80,9 +82,16 @@
   (put app :rows rows)
   (def window (chat/view (app :chat) cols chat-h))
   (eachp [i l] (window :lines) (screen/put-line scr (+ 1 i) l))
+  # The chat text a drag selected (src/tui/mouse.janet), highlighted.
+  (when-let [[[r0 c0] [r1 c1]] (mouse/selection-range app)]
+    (for r (max 1 r0) (min (inc r1) (+ 1 (length (window :lines))))
+      (def cells ((scr :cells) r))
+      (for c (if (= r r0) c0 0) (min cols (if (= r r1) (inc c1) cols))
+        (put cells c [((cells c) 0) (theme/style :selected)]))))
   # Where things are, for a click (src/tui/mouse.janet), and the images whose
   # rows the window shows whole, for the run loop to draw (src/tui/images.janet).
-  (put app :regions {:chat-top 1 :owners (window :owners) :over-top over-top :over-rows (length over-lines)
+  (put app :regions {:chat-top 1 :owners (window :owners) :chat-lines (window :lines)
+                     :over-top over-top :over-rows (length over-lines)
                      :editor-top ed-top :editor-rows ed-h :editor-first ed-first :editor-width (max 1 (- cols 2))})
   (put app :placements (seq [[i l] :pairs (window :lines)
                              :let [p (images/placement l)]
@@ -98,7 +107,7 @@
   (if connected
     (for i 0 ed-h
       (def r (+ ed-first i))
-      (screen/put-line scr (+ ed-top i) [(if (zero? r) ["> " :prompt] ["  " nil]) [(get ed-rows r "") :text]]))
+      (screen/put-line scr (+ ed-top i) [(if (zero? r) ["> " :prompt] ["  " nil]) ;(get-in lay [:spans r] [])]))
     (screen/put-line scr ed-top [["  connecting to the daemon…" :dim]]))
   # The tray's left lane: the exit hint, else where a scrolled-back window is.
   (def c (app :chat))

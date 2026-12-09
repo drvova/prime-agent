@@ -90,6 +90,28 @@
         (def s2 ((t :wait-for) "cancelled"))
         (is (string/find "│ begun" s2) s2)))
 
+    (deftest shift-arrows-select-in-the-editor-and-a-drag-in-the-chat-copies
+      (def t (launch "select" [{:text "drag across these words"}]))
+      (defer ((t :stop))
+        # tmux takes an application's OSC 52 request into its buffer.
+        ((t :tmux) "set-option" "-s" "set-clipboard" "on")
+        ((t :wait-for) "faux:off")
+        (type-in t "hi" "Enter")
+        ((t :wait-for) "— answered")
+        (type-in t "keep the tail")
+        ((t :wait-for) "> keep the tail")
+        (type-in t "S-Left" "S-Left" "S-Left" "S-Left" "C-x")
+        (is (string/find "> keep the" ((t :wait-gone) "> keep the tail")))
+        (is= "tail" (wait-until |(let [b ((t :tmux) "show-buffer")] (unless (empty? b) b))))
+        ((t :tmux) "delete-buffer")
+        # A press, a drag and a release over the reply copy what it covered.
+        (def lines (string/split "\n" ((t :screen))))
+        (def y (inc (find-index |(string/find "drag across" $) lines)))
+        (def x (inc (string/find "across" (lines (dec y)))))
+        ((t :tmux) "send-keys" "-t" "pa" "-l" (string "\e[<0;" x ";" y "M" "\e[<32;" (+ x 11) ";" y "M"
+                                                     "\e[<0;" (+ x 11) ";" y "m"))
+        (is= "across these" (wait-until |(let [b ((t :tmux) "show-buffer")] (unless (empty? b) b))))))
+
     (deftest ctrl-z-suspends-to-the-shell-and-fg-brings-the-window-back
       (def t (launch "suspend" [{:text "ok"}] :job-control true))
       (defer ((t :stop))

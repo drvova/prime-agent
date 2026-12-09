@@ -10,6 +10,9 @@
 (import ../src/tui/queue_strip :as queue-strip)
 (import ../src/tui/history_search :as history-search)
 (import ../src/tui/bash_card :as bash-card)
+(import ../src/tui/clipboard :as clipboard)
+(import ../src/tui/mouse :as mouse)
+(import ../src/tui/theme :as theme)
 
 (def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-tui-rest-" (os/time) (math/floor (* 1e6 (os/clock)))))
 (os/mkdir tmp)
@@ -156,6 +159,51 @@
   (is (string/find "› fix the tests" (frame-text a 80 24)))
   (press a "enter")
   (is= ["fix the tests" nil] [(editor/text (a :editor)) (screens/top a)]))
+
+# ------------------------------------------------------------------
+# Selection: the editor's, and the chat's with the mouse
+
+(defn- osc52-of [effects] (seq [e :in effects :when (= (e 0) :terminal)] (e 1)))
+
+(deftest shift-keys-select-in-the-editor-and-the-copy-keys-copy-it
+  (def a (attached))
+  (def ed (a :editor))
+  (press a "h" "e" "l" "l" "o" " " "w" "o" "r" "l" "d" "shift+left" "shift+left" "shift+left")
+  (is= "rld" (editor/selected-text ed))
+  # The selection shows in its own role.
+  (is= @[@[["hello wo" :text] ["rld" :selected]]] ((editor/layout ed 40) :spans))
+  # Ctrl+C copies it (and leaves the editor be).
+  (press a "ctrl+c")
+  (is= @[(clipboard/osc52 "rld")] (osc52-of (app/take-effects a)))
+  (is= ["hello world" nil] [(editor/text ed) (editor/selection ed)])
+  # Typing replaces a selection; Backspace deletes one.
+  (press a "alt+shift+left" "X")
+  (is= "hello Xrld" (editor/text ed))
+  (press a "end" "shift+home" "backspace")
+  (is= "" (editor/text ed))
+  # Select all across lines, then cut.
+  (editor/set-text ed "one\ntwo")
+  (press a "ctrl+shift+a" "ctrl+x")
+  (is= ["" @[(clipboard/osc52 "one\ntwo")]] [(editor/text ed) (osc52-of (app/take-effects a))]))
+
+(deftest a-drag-in-the-chat-selects-its-text-and-the-release-copies-it
+  (def a (attached))
+  (chat/add (a :chat) @{:kind :notice :text "alpha beta" :role :text})
+  (chat/add (a :chat) @{:kind :notice :text "gamma delta" :role :text})
+  (def text (frame-text a 40 12))
+  (def lines (string/split "\n" text))
+  (def r1 (find-index |(string/find "alpha" $) lines))
+  (def r2 (find-index |(string/find "gamma" $) lines))
+  (app/key a {:mouse :press :x 6 :y r1 :button 0})
+  (app/key a {:mouse :drag :x 4 :y r2 :button 32})
+  (layout/frame a 40 12)
+  (is= "beta\n\ngamma" (mouse/selected-text a (get-in a [:regions :chat-lines]) 1))
+  (app/key a {:mouse :release :x 4 :y r2 :button 0})
+  (is= @[(clipboard/osc52 "beta\n\ngamma")] (osc52-of (app/take-effects a)))
+  # The highlight stays until the next press.
+  (is= (theme/style :selected) (get-in (layout/frame a 40 12) [:cells r1 6 1]))
+  (app/key a {:mouse :press :x 0 :y 0 :button 0})
+  (is= nil (a :mouse-selection)))
 
 # ------------------------------------------------------------------
 # A running `!` command's output
