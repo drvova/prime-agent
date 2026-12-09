@@ -18,6 +18,7 @@
 (import ./switch_commands :as switch-commands)
 (import ./kernel_activity :as kernel-activity)
 (import ./interaction :as interaction)
+(import ./side_runs :as side-runs)
 
 # ------------------------------------------------------------------
 # Line framing
@@ -81,7 +82,7 @@
                                                   (get p :edit {:action "delete"}))})})
 
 (merge-into methods schedules/methods wire/methods snapshot/methods switch-commands/methods kernel-activity/methods
-            interaction/methods)
+            interaction/methods side-runs/methods)
 
 (defn dispatch
   "Answer one request on a connection; returns the response."
@@ -96,13 +97,15 @@
 
 (defn make-conn
   ```A connection's state: how to send to it, its hello name, its
-  subscriptions (id -> subscription) and the sessions it attached to.```
+  subscriptions (id -> subscription), the sessions it attached to and its
+  side runs.```
   [send &opt name]
-  @{:send send :subs @{} :name (or name "client") :attached @{}})
+  @{:send send :subs @{} :name (or name "client") :attached @{} :side-runs @{}})
 
 (defn close-conn [rt conn]
   (wire/close rt conn)
-  (interaction/close rt conn))
+  (interaction/close rt conn)
+  (side-runs/close rt conn))
 
 (defn serve-lines
   ```Read requests from `next-line` and answer them via `send`, each on its own

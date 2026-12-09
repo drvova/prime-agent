@@ -19,6 +19,7 @@
 (import ./bus :as bus)
 (import ./lanes :as lanes)
 (import ./interaction :as interaction)
+(import ./side_runs :as side-runs)
 (import ../kernel/worker :as worker)
 (import ../ai/models :as models)
 (import ../engine/wire :as wire)
@@ -228,6 +229,8 @@
   "Close a session: abort its turn, end its kernel, release its lease."
   [rt id]
   (when-let [e (get-in rt [:sessions id])]
+    (put e :stopping true)
+    (side-runs/stop-session rt id)
     (lanes/stop (e :lane))
     (session/close (e :session))
     (put (rt :sessions) id nil)
