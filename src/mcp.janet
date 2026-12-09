@@ -15,6 +15,7 @@
 (import ./std/json :as json)
 (import ./std/http :as http)
 (import ./shell :as shell)
+(import ./kernel/processes :as processes)
 
 (def protocol-version "2025-06-18")
 (def call-timeout "Seconds an MCP request may take." 120)
@@ -68,7 +69,7 @@
             (unless closed
               (set closed true)
               (try (ev/close (proc :in)) ([_] nil))
-              (try (os/execute ["/bin/kill" "-KILL" (string "-" (proc :pid))] :p {:out :pipe :err :pipe}) ([_] nil))
+              (processes/signal-group (proc :pid) "KILL")
               (try (os/proc-kill proc) ([_] nil))
               (try (os/proc-wait proc) ([_] nil))))})
 

@@ -245,8 +245,18 @@ build/tty.so: csrc/tty.c
 	mkdir -p build
 	$(CC) $(JANET_CFLAGS) -I$(JANET_INCLUDE) $< -o $@
 
+# The tests start and kill process groups: where unshare can, they run in a
+# process namespace of their own, so a stray signal never reaches the
+# machine's other processes. `sh` is the namespace's pid 1 and reaps the
+# orphans the tests leave, as init would.
+JANET_TEST_NS := $(shell unshare --pid --fork --mount-proc true 2>/dev/null && echo yes)
+
 janet-test: janet-native
+ifeq ($(JANET_TEST_NS),yes)
+	unshare --pid --fork --mount-proc sh -c '$(JANET) test/run.janet; exit $$?'
+else
 	$(JANET) test/run.janet
+endif
 
 # Re-record the Janet kernel's golden corpus (review the diff of test/golden/expected.jsonl).
 janet-golden:
