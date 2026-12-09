@@ -14,6 +14,7 @@
 (import ./transcript :as transcript)
 (import ./cli/commands :as commands)
 (import ./cli/registry :as registry)
+(import ./telemetry :as tm)
 
 (def spec
   {:name "prime-agent"
@@ -82,7 +83,7 @@
   (def session-cwd (or (opts :cwd) cwd))
   (case mode
     "print"
-    (let [rt (runtime/make-runtime dir :launch-env env)
+    (let [rt (runtime/make-runtime dir :launch-env env :execution-mode "print")
           id (or chosen
                  (when (opts :continue) (previous-session ((catalog/page (rt :store)) :rows) session-cwd))
                  (string "session_" (string/join (map |(string/format "%02x" $) (os/cryptorand 8)))))]
@@ -117,7 +118,8 @@
     (let [tty-env (try (native (string (worker/native-dir) "/tty.so")) ([_] nil))]
       # The TUI reads :session once connected, so --continue resolves the
       # previous session after the first paint, on the connecting fiber.
-      (def info @{:cwd session-cwd :model (opts :model) :session chosen :env env :script (load-script opts)})
+      (def info @{:cwd session-cwd :model (opts :model) :session chosen :env env :script (load-script opts)
+                  :telemetry (tm/build-client dir env "interactive")})
       (tui/run (fn []
                  (def c (ensure-daemon dir env))
                  (when (and (opts :continue) (not chosen))

@@ -6,6 +6,7 @@
 # is drawn before the daemon connection is made, on its own fiber.
 
 (import ./std/json :as json)
+(import ./telemetry :as tm)
 
 (def esc "\e[")
 (defn- sgr [code text] (string esc code "m" text esc "0m"))
@@ -143,15 +144,15 @@
 
 (defn command
   ```Read a line as a slash command: nil when it is not one, else
-  {:local :quit|:help}, {:method m :params p :name n} or {:error text}.```
+  {:local :quit|:help :name n}, {:method m :params p :name n} or {:error text}.```
   [text]
   (when (string/has-prefix? "/" text)
     (def [name & args] (filter |(not= $ "") (string/split " " (string/slice text 1))))
     (def rest (string/join args " "))
     (defn need [what] (if (empty? args) {:error (string "/" name " needs " what)} nil))
     (case name
-      "help" {:local :help}
-      "quit" {:local :quit}
+      "help" {:local :help :name name}
+      "quit" {:local :quit :name name}
       "model" (or (need "a model id") {:method "session.set_model" :params {:model (first args)} :name name})
       "fork" {:method "session.fork" :params {} :name name}
       "agents" {:method "session.children" :params {} :name name}
@@ -187,8 +188,14 @@
 
 (defn run
   ```Run the TUI. `connect` returns a daemon client (called on a background
-  fiber after first paint); `info` is {:cwd :model :session :env :script}.```
+  fiber after first paint); `info` is {:cwd :model :session :env :script
+  :telemetry}, :telemetry the launch's telemetry client (never waited on
+  while the TUI starts or runs; given a bounded last delivery at exit).```
   [connect info &named tty-lib]
+  (def started (os/clock :monotonic))
+  (def telemetry (info :telemetry))
+  (defn track [name props] (when telemetry (tm/track telemetry name props)))
+  (defn ms-since [t] (math/round (* 1000 (- (os/clock :monotonic) t))))
   (def tty-fd 0)
   (def out stdout)
   (defn paint [s] (file/write out s) (file/flush out))
@@ -203,11 +210,21 @@
            (unless c (ev/give client-ch nil))
            (when c
              (def call (c :call))
+             (def attach-started (os/clock :monotonic))
              (def sid (if (info :session)
                         ((call "session.open" {:id (info :session) :env (info :env)}) :id)
                         ((call "session.create" {:cwd (info :cwd) :model (info :model) :env (info :env)
                                                  :script (info :script)}) :id)))
              (call "subscribe" {:topic (string "agent/" sid "/stream")})
+             # The launch's startup events, handed to the worker: nothing here waits on delivery.
+             (def kind (if (info :session) "resumed" "cold"))
+             (track "agent startup stage" {:stage "session_attach" :outcome "completed" :startup_kind kind
+                                           :duration_ms (ms-since attach-started) :timing_scope "system_work"})
+             (track "startup" {:duration_ms (ms-since started) :phase_timings {:daemon_ready (ms-since started)}
+                               :execution_mode "interactive"})
+             (track "agent startup stage" {:stage "ui_ready" :outcome "completed" :startup_kind kind
+                                           :duration_ms (ms-since started) :timing_scope "system_work"})
+             (when telemetry (tm/flush-now telemetry))
              (ev/give client-ch [c sid])
              (forever
                (def ev (ev/take (c :events)))
@@ -226,12 +243,14 @@
   (def conn (ev/take client-ch))
   (unless conn
     (when raw? ((tty-lib "restore") tty-fd))
+    (when telemetry (tm/shutdown telemetry 1))
     (break 1))
   (def client (conn 0))
   (var sid (conn 1))
   (paint (render-input ed))
   (def input (os/open "/dev/stdin" :r))
   (var quit false)
+  (var exit-reason "daemon_closed")
   (defer (when raw? ((tty-lib "restore") tty-fd))
     (while (not quit)
       (def bytes (ev/read input 1024))
@@ -244,11 +263,12 @@
           (unless (empty? (string/trim text))
             (paint "\r\n")
             (def c (command text))
+            (when (and c (not (c :error))) (track "agent command used" {:command_name (c :name)}))
             (defn show [t] (paint (string (string/replace-all "\n" "\r\n" t) "\r\n")))
             (cond
               (nil? c) (do (set running true) ((client :call) "session.prompt" {:id sid :text text}))
               (c :error) (show (sgr "31" (c :error)))
-              (= (c :local) :quit) (set quit true)
+              (= (c :local) :quit) (do (set exit-reason "session_request") (set quit true))
               (= (c :local) :help) (show (help-text))
               (let [[ok r] (protect ((client :call) (c :method) (merge (c :params) {:id sid})))]
                 (if ok
@@ -263,10 +283,13 @@
                        (do ((client :call) "session.abort" {:id sid})
                          ((client :call) "session.resume" {:id sid})
                          (set running false))
-                       (set quit true))
-          :quit (set quit true)
+                       (do (set exit-reason "ctrl_c_twice") (set quit true)))
+          :quit (do (set exit-reason "ctrl_d") (set quit true))
           nil)
         (unless running (paint (render-input ed)))))
     (paint "\r\n")
-    ((client :close)))
+    ((client :close))
+    (track "tui exit" {:exit_reason exit-reason :turn_active running})
+    # The screen is already left: the last delivery is bounded, never a hang.
+    (when telemetry (tm/shutdown telemetry 1)))
   0)

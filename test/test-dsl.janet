@@ -1,7 +1,6 @@
 (use ./harness)
 (import ../src/dsl :as dsl)
 (import ../src/types :as types)
-(import ../src/telemetry :as tm)
 (use ../src/dsl)
 
 (def-tool add-up
@@ -89,26 +88,5 @@
   (is= "1" (types/scope-getenv s2 "A"))
   (throws (types/make-scope :cwd "relative") "absolute")
   (throws (types/scope-with scope :trust :root) "trust"))
-
-(tm/defevent kernel-deprecated-alias-used {:alias :string})
-
-(deftest telemetry-never-waits-on-a-hanging-sink
-  # Red-first guard: a sink that never returns must not delay the emitter.
-  (def em (tm/emitter (fn [_] (ev/sleep 1e9)) :capacity 4))
-  (def t0 (os/clock :monotonic))
-  (for i 0 100 (tm/emit em kernel-deprecated-alias-used {:alias "x"}))
-  (is (< (- (os/clock :monotonic) t0) 0.05) "emit waited on the sink")
-  (is (> (em :dropped) 0))
-  (throws (tm/emit em kernel-deprecated-alias-used {:alias @"buf"}) "must be string")
-  (throws (tm/emit em kernel-deprecated-alias-used {:prompt "x"}) "undeclared")
-  (tm/stop em))
-
-(deftest telemetry-delivers-in-the-background
-  (def got @[])
-  (def em (tm/emitter (fn [batch] (array/concat got batch))))
-  (tm/emit em kernel-deprecated-alias-used {:alias "rz-open"})
-  (ev/sleep 0.01)
-  (is= ["kernel deprecated alias used"] (tuple/slice (map |($ :event) got)))
-  (tm/stop em))
 
 (report)

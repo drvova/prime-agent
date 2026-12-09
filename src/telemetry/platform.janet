@@ -1,0 +1,78 @@
+# The platform properties every telemetry event carries (`pa-telemetry`
+# `platform`): the product version, the schema version and revision, the
+# build channel, the workload origin, and what the machine is (OS family,
+# architecture, libc, CPU baseline, kernel release). Detection reads /proc
+# once per process, from the delivery worker, never from a caller's path.
+
+(import ./catalog :as catalog)
+
+(def version
+  ```The product version stamped on every event and on the analytics
+  request's user agent. The Janet port is a development build until the
+  cutover (W13) stamps release versions.```
+  "0.10.3-janet")
+
+(def schema-revision "The schema's revision within its version." 3)
+
+(def build-channel
+  "The build channel: the port reports itself as a development build."
+  "development")
+
+(defn- read-prefix [path n]
+  (def f (try (file/open path :rb) ([_] nil)))
+  (when f (defer (file/close f) (string (or (file/read f n) "")))))
+
+(defn- sanitize-version
+  "A version text kept to the characters a version has, at most 64 bytes; unknown when empty."
+  [text]
+  (def kept (string/join (peg/match ~(any (+ (<- (some (+ (range "az" "AZ" "09") (set "._+-")))) 1)) (or text ""))))
+  (if (empty? kept) "unknown" (catalog/cap-string kept 64)))
+
+(defn- detect []
+  (def os (os/which))
+  (def linux (= os :linux))
+  (def maps (when linux (read-prefix "/proc/self/maps" 1048576)))
+  (def cpuinfo (when (and linux (= (os/arch) :x64)) (read-prefix "/proc/cpuinfo" 16384)))
+  {:libc (cond (not linux) "none"
+               (and maps (string/find "ld-musl" maps)) "musl"
+               "glibc")
+   :libc-version "unknown"
+   :cpu-baseline (cond (not= (os/arch) :x64) "not_applicable"
+                       (nil? cpuinfo) "unknown"
+                       (let [line (find |(string/has-prefix? "flags" $) (string/split "\n" cpuinfo))]
+                         (cond (nil? line) "unknown"
+                               (index-of "avx2" (string/split " " (string/trim (last (string/split ":" line))))) "avx2"
+                               "no_avx2")))
+   :os-release (sanitize-version (when linux (read-prefix "/proc/sys/kernel/osrelease" 256)))})
+
+(var- fidelity "The machine's detected properties, once per process." nil)
+
+(defn- os-family []
+  (case (os/which) :windows "win32" :macos "darwin" (string (os/which))))
+
+(defn- architecture []
+  (case (os/arch) :x64 "x64" :aarch64 "arm64" :x86 "ia32" :ppc64 "ppc64" (string (os/arch))))
+
+(defn base-properties
+  ```The properties every event carries for `execution-mode` ("interactive",
+  "daemon", "print", ...), with the workload origin from the launch
+  environment `env` (PRIME_AGENT_TELEMETRY_ORIGIN "internal" or "test").```
+  [execution-mode env]
+  (unless fidelity (set fidelity (detect)))
+  (def origin (string/trim (get env "PRIME_AGENT_TELEMETRY_ORIGIN" "")))
+  {"version" version
+   "schema_version" catalog/schema-version
+   "schema_revision" schema-revision
+   "build_channel" build-channel
+   "workload_origin" (cond (index-of origin ["internal" "test"]) origin
+                           (= execution-mode "interactive") "interactive"
+                           "automated")
+   "os_family" (os-family)
+   "architecture" (architecture)
+   "install_method" "source"
+   "execution_mode" execution-mode
+   "libc" (fidelity :libc)
+   "libc_version" (fidelity :libc-version)
+   "cpu_baseline" (fidelity :cpu-baseline)
+   "os_release" (fidelity :os-release)
+   "os_product_version" "unknown"})

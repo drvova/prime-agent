@@ -14,6 +14,7 @@
 (import ./rpc :as rpc)
 (import ./schedules :as schedules)
 (import ./bus :as bus)
+(import ../telemetry :as tm)
 
 (defn- token [] (string/join (map |(string/format "%02x" $) (os/cryptorand 24))))
 
@@ -62,6 +63,10 @@
   # Scheduled jobs run before revival, so a revived session's jobs are served.
   (put d :schedules (schedules/start rt :open-opts {:env (or launch-env {})}))
   (put d :revived (runtime/revive rt {:env (or launch-env {})}))
+  # The boot's adoption event goes out now, on the worker: nothing waits on it.
+  (tm/track (rt :telemetry) "daemon event" {:kind "worker_adoption" :boot "plain" :daemon_kind "runtime"
+                                            :revived (length (d :revived))})
+  (tm/flush-now (rt :telemetry))
   # A Rust install's transcripts come in once, on their own fiber: nothing the
   # daemon serves waits on the copy. Its report arrives on (d :imported).
   (put d :imported (ev/chan 1))

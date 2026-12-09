@@ -21,6 +21,9 @@
 (import ./side_runs :as side-runs)
 (import ./subagents :as subagents)
 (import ./agent_commands :as agent-commands)
+(import ../usage_report :as usage-report)
+(import ../transcript :as transcript)
+(import ../types :as types)
 
 # ------------------------------------------------------------------
 # Line framing
@@ -81,7 +84,13 @@
     "session.queue" (fn [rt conn p] (runtime/queue-view rt (need p :id)))
     "session.mutate_queued_message"
     (fn [rt conn p] {:status (runtime/edit-queued rt (need p :id) (need p :list) (need p :index) (need p :expected)
-                                                  (get p :edit {:action "delete"}))})})
+                                                  (get p :edit {:action "delete"}))})
+    # The /usage page: every saved session's spend and the plan quota cards.
+    "usage" (fn [rt conn p]
+              (def now (transcript/now-ms))
+              {:spend (usage-report/spend-history (rt :store) now)
+               :quotas (usage-report/quota-report (rt :dir) (types/make-scope :cwd (rt :dir) :env (rt :launch-env))
+                                                  now :refresh (p :refresh))})})
 
 (merge-into methods schedules/methods wire/methods snapshot/methods switch-commands/methods kernel-activity/methods
             interaction/methods side-runs/methods subagents/methods)

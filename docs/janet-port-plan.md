@@ -625,6 +625,53 @@ cancels its open question; the TUI's daemon launch passes its environment
   worker; launch benchmarks (cold/warm ready, first paint, first eval).
 - Verifier: the hanging-sink test for every launch path; benchmark budgets
   checked in CI.
+- Done (branch `port/w12-telemetry`):
+  - The versioned event schema (`src/telemetry/catalog.janet`: schema
+    version 2, all 121 events with their property rules; sanitize drops
+    unknown keys, falls back on out-of-vocabulary enums, clamps numbers,
+    caps strings).
+  - The client and its background worker (`src/telemetry.janet`): `track`
+    pushes to a bounded inbox and never waits; the worker owns setup, a
+    queue per sink, batching by count and bytes, the flush interval,
+    backoff, expiry by attempts and age, the per-call sink timeout and the
+    shutdown pass. Sinks (`src/telemetry/sinks.janet`): the analytics POST
+    on its own thread, the local mirror `telemetry.jsonl` (0600, rotated at
+    5 MiB). Install id, platform properties, and the switch
+    (`telemetry/switch.janet`: PI_OFFLINE, DO_NOT_TRACK,
+    PRIME_AGENT_TELEMETRY, settings `telemetry.enabled`, re-read live).
+  - Seams: daemon boot (`daemon event`), session start, run completed and
+    session ended with the kernel's capability counts (`kernel/facts`,
+    `telemetry/session_events`), TUI startup stages, `startup`, commands
+    used and `tui exit`.
+  - Guards: test/test-telemetry.janet (client contract, catalog, switch,
+    install id, sinks) and test/test-telemetry-launch.janet (a hanging
+    endpoint delays neither daemon boot, session create, nor the TUI's
+    first paint or ready prompt; each red-first against an awaited flush).
+  - Launch benchmarks: `perf/launch.janet` (cold/warm start and ready,
+    first eval and warm first eval), `make janet-bench`, budgets in
+    `perf/budgets.jdn` checked by test/test-launch-bench.janet.
+  - The /usage report (`src/usage_report.janet`): the spend history over
+    saved transcripts (days, spans, models, billing split, rate limits,
+    folds cached by line count) and the plan quota cards (fetched together,
+    each bounded, cached 5 min, 30 s after a failure), served by the
+    daemon's `usage` method.
+- Review (branch `port/w12-telemetry-review`): a NaN or infinite property is
+  null (it had killed the worker as it sized a batch); a false boolean is
+  kept (track and sanitize had dropped it as no value); `agent command used`
+  names the command the TUI parsed, checked in test/test-tui-tmux.janet.
+- Remains:
+  - The full run-metrics properties of `agent run completed` and `agent
+    session ended` (tool counts, token buckets; with W3's turn metrics) and
+    the TUI's own counters and events (W10).
+  - The analytics endpoint's default: this development build sends only
+    when `PRIME_AGENT_TELEMETRY_ENDPOINT` names one (W13 sets the real one).
+  - W11's `telemetry` command should reuse `telemetry/switch` once merged.
+  - Named credentials (`auth-accounts.json`) on the quota cards, the
+    admission pacing rows, the `usage.quotas` kernel request and the
+    per-day cost ledger reading the spend history (the meter keeps its own
+    day file); the spend scan runs on the daemon's loop, not a worker.
+  - The libc version in the platform properties; the spare-kernel
+    benchmarks beyond first-eval.
 
 ### W13 — Cutover
 - Install and upgrade path, release archives, CI on the port, the Rust

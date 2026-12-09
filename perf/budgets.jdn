@@ -1,0 +1,11 @@
+# The launch benchmarks' budgets: the most each scenario's median may take,
+# in seconds (perf/launch.janet). About four times the medians measured on
+# an idle machine (cold-start 0.27, cold-ready 0.63, warm-start 0.24,
+# warm-ready 0.37, first-eval 0.16, warm-first-eval 0.15), so a loaded CI
+# machine passes; a change that blows one has put work on a launch path.
+{:cold-start 1.5
+ :cold-ready 3
+ :warm-start 1.5
+ :warm-ready 2
+ :first-eval 1
+ :warm-first-eval 1}
