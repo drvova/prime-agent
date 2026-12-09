@@ -11,15 +11,6 @@
 # ------------------------------------------------------------------
 # Inline
 
-(defn- emphasis-role [flags base]
-  (def b (flags :bold))
-  (def i (flags :italic))
-  (cond (flags :strike) :md-strike
-        (and b i) :md-bold-italic
-        b :md-bold
-        i :md-italic
-        base))
-
 (defn- word-byte? [b] (and b (or (<= 97 b 122) (<= 65 b 90) (<= 48 b 57))))
 
 (defn inline
@@ -32,7 +23,11 @@
   (def plain @"")
   (defn flush []
     (unless (empty? plain)
-      (array/push out [(string plain) (emphasis-role flags base)])
+      (array/push out [(string plain) (cond (flags :strike) :md-strike
+                                            (and (flags :bold) (flags :italic)) :md-bold-italic
+                                            (flags :bold) :md-bold
+                                            (flags :italic) :md-italic
+                                            base)])
       (buffer/clear plain)))
   (def n (length text))
   (var i 0)
@@ -190,54 +185,6 @@
 # ------------------------------------------------------------------
 # Rendering
 
-(defn- heading-role [depth]
-  (case depth 1 :md-heading-1 2 :md-heading 3 :md-heading 4 :md-heading-4 :md-heading-5))
-
-(defn- list-rows
-  "A list's rows: nesting from each item's indent, bullets `- ` or `N. `, wrapped text under its bullet."
-  [items w]
-  (def out @[])
-  (def levels @[])
-  (def counters @{})
-  (each it items
-    (while (and (not (empty? levels)) (< (it :indent) (last levels))) (array/pop levels))
-    (when (or (empty? levels) (> (it :indent) (last levels))) (array/push levels (it :indent)))
-    (def depth (dec (length levels)))
-    # A level's numbering starts at its first ordered item's own number.
-    (each k (keys counters) (when (> k depth) (put counters k nil)))
-    (def prev (counters depth))
-    (def number (if (and prev (= (prev 0) (it :ordered))) (inc (prev 1)) (or (it :number) 1)))
-    (put counters depth [(it :ordered) number])
-    (def bullet (if (it :ordered) (string number ". ") "- "))
-    (def pad (string/repeat " " (* 2 depth)))
-    (def bw (length bullet))
-    (eachp [k t] (it :lines)
-      (def rows (width/wrap-line (inline t) (max 1 (- w (length pad) bw))))
-      (eachp [j r] rows
-        (array/push out [[pad nil] (if (and (zero? k) (zero? j)) [bullet :md-bullet] [(string/repeat " " bw) nil]) ;r]))))
-  out)
-
-(defn- table-rows [header rows w]
-  (def ncols (max (length header) ;(map length rows)))
-  (def cell (fn [r c] (width/clean (get r c ""))))
-  (def widths (seq [c :range [0 ncols]] (max 1 ;(map |(width/str-width (cell $ c)) [header ;rows]))))
-  # Shrink the widest columns until the row fits: (ncols - 1) separators of 3 cells.
-  (def room (- w (* 3 (dec ncols))))
-  (while (and (> (sum widths) room) (> (max ;widths) 3))
-    (def i (index-of (max ;widths) widths))
-    (put widths i (dec (widths i))))
-  (defn row-line [r role]
-    (def spans @[])
-    (for c 0 ncols
-      (when (pos? c) (array/push spans [" │ " :md-hr]))
-      (def t (width/truncate (cell r c) (widths c)))
-      (array/push spans [t role])
-      (array/push spans [(string/repeat " " (- (widths c) (width/str-width t))) nil]))
-    spans)
-  @[(row-line header :md-bold)
-    [[(string/join (map |(string/repeat "─" $) widths) "─┼─") :md-hr]]
-    ;(map |(row-line $ nil) rows)])
-
 (defn render
   ```Markdown `text` as styled lines at `w` columns (roles from
   src/tui/theme.janet). Blocks are separated by one blank line.```
@@ -247,7 +194,9 @@
   (eachp [bi b] (parse-blocks (width/clean text))
     (when (pos? bi) (array/push out @[]))
     (case (b :kind)
-      :heading (array/concat out (width/wrap-line (map |(if (= ($ 1) :md-code) $ [($ 0) (heading-role (b :depth))])
+      :heading (array/concat out (width/wrap-line (map |(if (= ($ 1) :md-code) $
+                                                              [($ 0) (case (b :depth) 1 :md-heading-1 2 :md-heading 3 :md-heading
+                                                                       4 :md-heading-4 :md-heading-5)])
                                                        (inline (b :text)))
                                                   w))
       :paragraph (each l (b :lines) (array/concat out (width/wrap-line (inline l) w)))
@@ -260,6 +209,46 @@
                                       (width/wrap-line (map |(if (= ($ 1) :md-code) $ [($ 0) :md-quote]) (inline l))
                                                        (- w 2)))))
       :hr [(array/push out [[(string/repeat "─" (min w 80)) :md-hr]])]
-      :list (array/concat out (list-rows (b :items) w))
-      :table (array/concat out (table-rows (b :header) (b :rows) w))))
+      :list (do
+              # Nesting from each item's indent; bullets `- ` or `N. `; wrapped
+              # text under its bullet.
+              (def levels @[])
+              (def counters @{})
+              (each it (b :items)
+                (while (and (not (empty? levels)) (< (it :indent) (last levels))) (array/pop levels))
+                (when (or (empty? levels) (> (it :indent) (last levels))) (array/push levels (it :indent)))
+                (def depth (dec (length levels)))
+                # A level's numbering starts at its first ordered item's own number.
+                (each k (keys counters) (when (> k depth) (put counters k nil)))
+                (def prev (counters depth))
+                (def number (if (and prev (= (prev 0) (it :ordered))) (inc (prev 1)) (or (it :number) 1)))
+                (put counters depth [(it :ordered) number])
+                (def bullet (if (it :ordered) (string number ". ") "- "))
+                (def pad (string/repeat " " (* 2 depth)))
+                (def bw (length bullet))
+                (eachp [k t] (it :lines)
+                  (def rows (width/wrap-line (inline t) (max 1 (- w (length pad) bw))))
+                  (eachp [j r] rows
+                    (array/push out [[pad nil] (if (and (zero? k) (zero? j)) [bullet :md-bullet] [(string/repeat " " bw) nil]) ;r])))))
+      :table (let [header (b :header)
+                   rows (b :rows)
+                   ncols (max (length header) ;(map length rows))
+                   cell (fn [r c] (width/clean (get r c "")))
+                   widths (seq [c :range [0 ncols]] (max 1 ;(map |(width/str-width (cell $ c)) [header ;rows])))]
+               # Shrink the widest columns until a row fits: (ncols - 1) separators of 3 cells.
+               (def room (- w (* 3 (dec ncols))))
+               (while (and (> (sum widths) room) (> (max ;widths) 3))
+                 (def i (index-of (max ;widths) widths))
+                 (put widths i (dec (widths i))))
+               (defn row-line [r role]
+                 (def spans @[])
+                 (for c 0 ncols
+                   (when (pos? c) (array/push spans [" │ " :md-hr]))
+                   (def t (width/truncate (cell r c) (widths c)))
+                   (array/push spans [t role])
+                   (array/push spans [(string/repeat " " (- (widths c) (width/str-width t))) nil]))
+                 spans)
+               (array/push out (row-line header :md-bold))
+               (array/push out [[(string/join (map |(string/repeat "─" $) widths) "─┼─") :md-hr]])
+               (each r rows (array/push out (row-line r nil))))))
   out)

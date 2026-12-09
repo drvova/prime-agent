@@ -97,17 +97,6 @@
 (defn- indent-lines [lines prefix]
   (map |[[prefix nil] ;$] lines))
 
-(defn- result-lines
-  "A cell result's rows at `w`: its printed output then its value or error, in the result's tone."
-  [r w expanded]
-  (def ok (= (r :status) "ok"))
-  (def body (string/trimr (width/clean (string (or (r :output) "") (or (r :value) (r :error) "")))))
-  (def rows (width/wrap-text body (- w 2) (if ok :result-ok :result-error)))
-  (def shown (if (or expanded (<= (length rows) collapsed-result-lines)) rows
-               [;(take collapsed-result-lines rows)
-                [[(string "… " (- (length rows) collapsed-result-lines) " more lines (Ctrl+O shows all)") :dim]]]))
-  (indent-lines shown "  "))
-
 (defn render-entry
   "An entry's lines at `w` columns (`expanded` shows every result row)."
   [entry w expanded]
@@ -120,7 +109,17 @@
                 code-lines (mapcat |(width/wrap-line $ (- w 2)) (highlight/highlight code "janet"))]
             [[["▸ eval" :call-title]]
              ;(indent-lines (if (empty? code) [] code-lines) "  ")
-             ;(if-let [r (entry :result)] (result-lines r w expanded) [[["  …" :dim]]])])
+             ;(if-let [r (entry :result)]
+                # The printed output, then the value or the error, in the result's tone.
+                (let [tone (if (= (r :status) "ok") :result-ok :result-error)
+                      body (string/trimr (width/clean (string (or (r :output) "") (or (r :value) (r :error) ""))))
+                      rows (width/wrap-text body (- w 2) tone)
+                      cut (- (length rows) collapsed-result-lines)]
+                  (indent-lines (if (or expanded (<= cut 0)) rows
+                                  [;(take collapsed-result-lines rows)
+                                   [[(string "… " cut " more lines (Ctrl+O shows all)") :dim]]])
+                                "  "))
+                [[["  …" :dim]]])])
     :notice (width/wrap-text (width/clean (entry :text)) w (entry :role))
     (errorf "no renderer for chat entry kind %v" (entry :kind))))
 

@@ -23,27 +23,6 @@
 (def editor-rows "The most rows the editor takes before it scrolls." 8)
 (def suggestion-rows "The most suggestions shown at once." 8)
 
-(defn- suggestion-lines [complete w]
-  (def items (complete :items))
-  (def sel (complete :selected))
-  (def first-row (max 0 (min (- sel (dec suggestion-rows)) (- (length items) suggestion-rows))))
-  (def label-w (min (div w 2) (max 0 ;(map |(width/str-width ($ :label)) items))))
-  (seq [i :range [first-row (min (length items) (+ first-row suggestion-rows))]
-        :let [it (items i) on (= i sel) label (width/truncate (it :label) label-w)]]
-    (width/truncate-line @[[(if on "› " "  ") :accent] [label (if on :accent-bold :text)]
-                           [(string/repeat " " (- label-w (width/str-width label))) nil]
-                           ;(if (it :detail) [["  " nil] [(it :detail) :dim]] [])]
-                         w)))
-
-(defn- tray-hint [app]
-  (def c (app :chat))
-  (cond
-    (app :exit-armed) "Press Ctrl+C again to exit"
-    (pos? (c :scroll)) (let [follow (or (kb/hint (app :keymap) "tui.viewport.follow") "PageDown")]
-                         (if (pos? (c :unseen)) (string "↓ " (c :unseen) " new · " follow " to follow")
-                           (string "scrolled back · " follow " to follow")))
-    nil))
-
 (defn frame
   "The screen for `app` at `cols` x `rows`."
   [app cols rows]
@@ -64,7 +43,16 @@
   (def room (max 0 (- rule-row 2)))
   (def over (cond
               top-screen ((top-screen :render) top-screen app cols (min room (max 6 (div rows 2))))
-              (app :complete) (suggestion-lines (app :complete) cols)
+              (app :complete)
+              (let [{:items items :selected sel} (app :complete)
+                    first-row (max 0 (min (- sel (dec suggestion-rows)) (- (length items) suggestion-rows)))
+                    label-w (min (div cols 2) (max 0 ;(map |(width/str-width ($ :label)) items)))]
+                (seq [i :range [first-row (min (length items) (+ first-row suggestion-rows))]
+                      :let [it (items i) on (= i sel) label (width/truncate (it :label) label-w)]]
+                  (width/truncate-line @[[(if on "› " "  ") :accent] [label (if on :accent-bold :text)]
+                                         [(string/repeat " " (- label-w (width/str-width label))) nil]
+                                         ;(if (it :detail) [["  " nil] [(it :detail) :dim]] [])]
+                                       cols)))
               []))
   (def over-lines (if (> (length over) room) (array/slice over 0 room) over))
   (def over-top (- rule-row (length over-lines)))
@@ -84,7 +72,15 @@
       (def r (+ ed-first i))
       (screen/put-line scr (+ ed-top i) [(if (zero? r) ["> " :prompt] ["  " nil]) [(get ed-rows r "") :text]]))
     (screen/put-line scr ed-top [["  connecting to the daemon…" :dim]]))
-  (screen/put-line scr tray-row (status/tray (merge (app :status) {:hint (tray-hint app)}) cols))
+  # The tray's left lane: the exit hint, else where a scrolled-back window is.
+  (def c (app :chat))
+  (def hint (cond
+              (app :exit-armed) "Press Ctrl+C again to exit"
+              (pos? (c :scroll))
+              (let [follow (or (kb/hint (app :keymap) "tui.viewport.follow") "PageDown")]
+                (if (pos? (c :unseen)) (string "↓ " (c :unseen) " new · " follow " to follow")
+                  (string "scrolled back · " follow " to follow")))))
+  (screen/put-line scr tray-row (status/tray (merge (app :status) {:hint hint}) cols))
   (when (and connected (nil? top-screen))
     (put scr :cursor [(+ ed-top (- crow ed-first)) (min (dec cols) (+ 2 ccol))]))
   scr)

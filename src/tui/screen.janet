@@ -64,22 +64,6 @@
     (when from (buffer/push buf "\e[0m"))
     (when to (buffer/push buf "\e[" to "m"))))
 
-(defn- changed-span
-  "The first and last columns of row `r` that differ between the screens, widened to whole wide clusters; nil when equal."
-  [prev next]
-  (def n (length next))
-  (var a nil)
-  (var b nil)
-  (for c 0 n
-    (unless (= (get prev c) (next c))
-      (when (nil? a) (set a c))
-      (set b c)))
-  (when a
-    (defn continuation? [c] (or (= "" (get-in prev [c 0])) (= "" (get-in next [c 0]))))
-    (while (and (> a 0) (continuation? a)) (-- a))
-    (while (and (< (inc b) n) (continuation? (inc b))) (++ b))
-    [a b]))
-
 (defn diff
   ```The bytes that turn the terminal from screen `prev` (nil: unknown, so
   everything is drawn after a clear) to screen `next`, cursor included.
@@ -92,7 +76,17 @@
   (for r 0 (next :rows)
     (def nrow ((next :cells) r))
     (def prow (if full (array/new-filled (next :cols) nil) ((prev :cells) r)))
-    (when-let [[a b] (changed-span prow nrow)]
+    # The first and last columns that differ, widened to whole wide clusters.
+    (var a nil)
+    (var b nil)
+    (for c 0 (length nrow)
+      (unless (= (get prow c) (nrow c))
+        (when (nil? a) (set a c))
+        (set b c)))
+    (when a
+      (defn continuation? [c] (or (= "" (get-in prow [c 0])) (= "" (get-in nrow [c 0]))))
+      (while (and (> a 0) (continuation? a)) (-- a))
+      (while (and (< (inc b) (length nrow)) (continuation? (inc b))) (++ b))
       (buffer/push body (string "\e[" (inc r) ";" (inc a) "H"))
       (var cur nil)
       (for c a (inc b)

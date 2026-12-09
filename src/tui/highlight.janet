@@ -31,59 +31,61 @@
 
 (defn- c-word-char? [b] (or (<= 97 b 122) (<= 65 b 90) (<= 48 b 57) (= b 95)))
 
-(defn- lex-line
-  "Spans of one line; `state` @{:block bool} carries an open /* */ comment to the next line."
-  [fam src state]
-  (def out @[])
-  (def n (length src))
-  (var i 0)
-  (defn emit [from to role]
-    (when (< from to)
-      (def t (string/slice src from to))
-      (def prev (last out))
-      (if (and prev (= (prev 1) role))
-        (put out (dec (length out)) [(string (prev 0) t) role])
-        (array/push out [t role]))))
-  (def lisp (index-of fam [:janet :lisp]))
-  (def comment-char (case fam :janet 35 :lisp 59 :hash 35 nil))
-  (while (< i n)
-    (def b (src i))
-    (cond
-      (state :block)
-      (let [end (string/find "*/" src i)]
-        (if end (do (emit i (+ end 2) :syntax-comment) (put state :block false) (set i (+ end 2)))
-          (do (emit i n :syntax-comment) (set i n))))
-      (and (= fam :c) (= b 47) (= (get src (inc i)) 47)) (do (emit i n :syntax-comment) (set i n))
-      (and (= fam :c) (= b 47) (= (get src (inc i)) 42)) (do (put state :block true) (emit i (+ i 2) :syntax-comment) (+= i 2))
-      (and comment-char (= b comment-char)) (do (emit i n :syntax-comment) (set i n))
-      (or (= b 34) (and (not lisp) (or (= b 39) (= b 96))))
-      (let [q b]
-        (var j (inc i))
-        (while (and (< j n) (not= (src j) q)) (when (= (src j) 92) (++ j)) (++ j))
-        (emit i (min n (inc j)) :syntax-string)
-        (set i (min n (inc j))))
-      (and (<= 48 b 57) (or (zero? i) (not ((if lisp word-char? c-word-char?) (src (dec i))))))
-      (let [start i]
-        (while (and (< i n) (or (c-word-char? (src i)) (= (src i) 46))) (++ i))
-        (emit start i :syntax-number))
-      (and (= fam :janet) (= b 58) (< (inc i) n) (word-char? (src (inc i))))
-      (let [start i]
-        (++ i)
-        (while (and (< i n) (word-char? (src i))) (++ i))
-        (emit start i :syntax-builtin))
-      ((if lisp word-char? c-word-char?) b)
-      (let [start i]
-        (while (and (< i n) ((if lisp word-char? c-word-char?) (src i))) (++ i))
-        (def w (string/slice src start i))
-        (emit start i (if (index-of w (if lisp lisp-keywords c-keywords)) :syntax-keyword :md-code-block)))
-      (index-of b (string/bytes "()[]{};,.")) (do (emit i (inc i) :syntax-punct) (++ i))
-      (do (emit i (inc i) :md-code-block) (++ i))))
-  out)
-
 (defn highlight
   ```The spans of each line of `code` in language `lang`: an array of lines.
-  A language without a lexer family paints every line as plain code.```
+  A language without a lexer family paints every line as plain code. An
+  open /* */ comment carries over to the next line.```
   [code lang]
   (def fam (family lang))
   (def state @{:block false})
-  (map |(if fam (lex-line fam $ state) [[$ :md-code-block]]) (string/split "\n" code)))
+  (def lisp (index-of fam [:janet :lisp]))
+  (def comment-char (case fam :janet 35 :lisp 59 :hash 35 nil))
+  (def word? (if lisp word-char? c-word-char?))
+  (map
+    (fn [src]
+      (if (nil? fam) [[src :md-code-block]]
+        (do
+          (def out @[])
+          (def n (length src))
+          (var i 0)
+          (defn emit [from to role]
+            (when (< from to)
+              (def t (string/slice src from to))
+              (def prev (last out))
+              (if (and prev (= (prev 1) role))
+                (put out (dec (length out)) [(string (prev 0) t) role])
+                (array/push out [t role]))))
+          (while (< i n)
+            (def b (src i))
+            (cond
+              (state :block)
+              (let [end (string/find "*/" src i)]
+                (if end (do (emit i (+ end 2) :syntax-comment) (put state :block false) (set i (+ end 2)))
+                  (do (emit i n :syntax-comment) (set i n))))
+              (and (= fam :c) (= b 47) (= (get src (inc i)) 47)) (do (emit i n :syntax-comment) (set i n))
+              (and (= fam :c) (= b 47) (= (get src (inc i)) 42)) (do (put state :block true) (emit i (+ i 2) :syntax-comment) (+= i 2))
+              (and comment-char (= b comment-char)) (do (emit i n :syntax-comment) (set i n))
+              (or (= b 34) (and (not lisp) (or (= b 39) (= b 96))))
+              (let [q b]
+                (var j (inc i))
+                (while (and (< j n) (not= (src j) q)) (when (= (src j) 92) (++ j)) (++ j))
+                (emit i (min n (inc j)) :syntax-string)
+                (set i (min n (inc j))))
+              (and (<= 48 b 57) (or (zero? i) (not (word? (src (dec i))))))
+              (let [start i]
+                (while (and (< i n) (or (c-word-char? (src i)) (= (src i) 46))) (++ i))
+                (emit start i :syntax-number))
+              (and (= fam :janet) (= b 58) (< (inc i) n) (word-char? (src (inc i))))
+              (let [start i]
+                (++ i)
+                (while (and (< i n) (word-char? (src i))) (++ i))
+                (emit start i :syntax-builtin))
+              (word? b)
+              (let [start i]
+                (while (and (< i n) (word? (src i))) (++ i))
+                (def w (string/slice src start i))
+                (emit start i (if (index-of w (if lisp lisp-keywords c-keywords)) :syntax-keyword :md-code-block)))
+              (index-of b (string/bytes "()[]{};,.")) (do (emit i (inc i) :syntax-punct) (++ i))
+              (do (emit i (inc i) :md-code-block) (++ i))))
+          out)))
+    (string/split "\n" code)))

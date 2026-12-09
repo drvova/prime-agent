@@ -21,15 +21,12 @@
                      ;(filter |(and (not (string/has-prefix? typed $)) (string/find typed $)) names)]))
     (unless (empty? items) items)))
 
-(defn- expand-home [word home]
-  (if (and home (or (= word "~") (string/has-prefix? "~/" word))) (string home (string/slice word 1)) word))
-
 (defn paths
   ```The entries that complete `word` as a path from `cwd` (`~` is `home`):
   directories end in "/", hidden ones only when the typed name starts with
   ".". Sorted, at most `path-limit`.```
   [word cwd home]
-  (def full (expand-home word home))
+  (def full (if (and home (or (= word "~") (string/has-prefix? "~/" word))) (string home (string/slice word 1)) word))
   (def slash-at (last (string/find-all "/" full)))
   (def dir-part (if slash-at (string/slice full 0 (inc slash-at)) ""))
   (def typed-dir (if slash-at (string/slice word 0 (- (length word) (- (length full) (inc slash-at)))) ""))

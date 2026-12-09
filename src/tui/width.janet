@@ -203,25 +203,6 @@
   (def w (line-width line))
   (if (>= w width) line [;line [(string/repeat " " (- width w)) nil]]))
 
-(defn- tokens
-  "A line's wrap tokens: [:gap text style] runs of spaces and [:word pieces] runs of non-spaces, pieces [text style]."
-  [line]
-  (def out @[])
-  (each [t style] line
-    (var i 0)
-    (def n (length t))
-    (while (< i n)
-      (def space (= (t i) 32))
-      (def start i)
-      (while (and (< i n) (= space (= (t i) 32))) (++ i))
-      (def piece (string/slice t start i))
-      (def prev (last out))
-      (cond
-        space (array/push out [:gap piece style])
-        (and prev (= (prev 0) :word)) (array/push (prev 1) [piece style])
-        (array/push out [:word @[[piece style]]]))))
-  out)
-
 (defn wrap-line
   ```Wrap a line of spans to `width` columns at spaces: a word longer than a
   row breaks between clusters, and a wrapped row never starts with the
@@ -242,7 +223,23 @@
       (def trimmed (string/trimr t " "))
       (if (empty? trimmed) (array/pop row) (put row (dec (length row)) [trimmed style])))
     (array/push rows row) (set row @[]) (set w 0))
-  (each tok (tokens line)
+  # The line's tokens: [:gap text style] runs of spaces and [:word pieces]
+  # runs of non-spaces (a word's pieces [text style] may cross spans).
+  (def toks @[])
+  (each [t style] line
+    (var i 0)
+    (def n (length t))
+    (while (< i n)
+      (def space (= (t i) 32))
+      (def start i)
+      (while (and (< i n) (= space (= (t i) 32))) (++ i))
+      (def piece (string/slice t start i))
+      (def prev (last toks))
+      (cond
+        space (array/push toks [:gap piece style])
+        (and prev (= (prev 0) :word)) (array/push (prev 1) [piece style])
+        (array/push toks [:word @[[piece style]]]))))
+  (each tok toks
     (case (tok 0)
       :gap (let [t (tok 1) tw (length t)]
              (if (> (+ w tw) width)

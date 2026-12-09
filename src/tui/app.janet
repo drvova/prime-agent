@@ -59,15 +59,6 @@
                               :selected (min (get-in app [:complete :selected] 0) (dec (length items)))})
     (= :slash (get-in app [:complete :kind])) (put app :complete nil)))
 
-(defn- accept-completion [app]
-  (def {:start start :items items :selected sel} (app :complete))
-  (def item (items sel))
-  (editor/replace-token (app :editor) start (item :value))
-  (count-use app :tui_slash_accept_count)
-  (put app :complete nil)
-  # A directory completes to itself and lists what is inside it next time.
-  item)
-
 (defn- path-complete [app]
   (def ed (app :editor))
   (def [word start] (editor/token-at-cursor ed))
@@ -173,34 +164,6 @@
   (chat/scroll (app :chat) n)
   (count-use app :tui_scroll_count))
 
-(defn- handle-action
-  "Perform keybinding action `id` in the chat (no screen open); true when it applies here."
-  [app id k]
-  (def ed (app :editor))
-  (def page (max 1 (- (get app :rows 24) 8)))
-  (case id
-    "tui.input.submit" (do (submit app) true)
-    "tui.input.tab" (do (path-complete app) true)
-    "app.clear" (do (cond
-                      (app :running) (effect app :abort)
-                      (not (editor/empty-text? ed)) (editor/clear ed)
-                      (app :was-armed) (effect app :quit "ctrl_c_twice")
-                      (put app :exit-armed true))
-                  true)
-    "app.input.clear" (do (if (app :running) (effect app :abort) (editor/clear ed)) true)
-    "app.exit" (if (editor/empty-text? ed) (do (effect app :quit "ctrl_d") true) false)
-    "app.editor.external" (do (effect app :external-editor) true)
-    "app.shortcuts.open" (if (editor/empty-text? ed) (do (screens/open app "help") true) false)
-    "app.thinking.cycle" (do (when (app :connected) (effect app :call "session.cycle_effort" {} :effort)) true)
-    "app.tools.expand" (do (update (app :chat) :expanded not) true)
-    "tui.viewport.pageUp" (do (scroll-by app page) true)
-    "tui.viewport.pageDown" (do (scroll-by app (- page)) true)
-    "tui.viewport.top" (do (scroll-by app 1000000) true)
-    "tui.viewport.follow" (do (chat/scroll (app :chat) (- (get-in app [:chat :scroll]))) true)
-    (if (or (string/has-prefix? "tui.editor." id) (= id "tui.input.newLine"))
-      (editor/act ed id)
-      false)))
-
 (defn key
   "Handle one decoded key (src/tui/keys.janet)."
   [app k]
@@ -224,12 +187,43 @@
                            # Enter on a command typed out in full runs it.
                            (not= ((get (complete :items) (complete :selected)) :value)
                                  (string (first (editor/token-at-cursor (app :editor))) " ")))))
-    (let [item (accept-completion app)]
+    (let [{:start start :items items :selected sel} complete
+          item (items sel)]
+      (editor/replace-token (app :editor) start (item :value))
+      (count-use app :tui_slash_accept_count)
+      (put app :complete nil)
+      # A directory completes to itself and lists what is inside it next.
       (when (and (= (complete :kind) :path) (string/has-suffix? "/" (item :value))) (path-complete app)))
     (do
+      # The keybinding actions bound to `k`, in the chat (no screen open);
+      # the first that applies here takes the key.
+      (def ed (app :editor))
+      (def page (max 1 (- (get app :rows 24) 8)))
       (var done false)
       (each id (get-in km [:by-key k] [])
-        (when (handle-action app id k) (set done true) (break)))
+        (when (case id
+            "tui.input.submit" (do (submit app) true)
+            "tui.input.tab" (do (path-complete app) true)
+            "app.clear" (do (cond
+                              (app :running) (effect app :abort)
+                              (not (editor/empty-text? ed)) (editor/clear ed)
+                              (app :was-armed) (effect app :quit "ctrl_c_twice")
+                              (put app :exit-armed true))
+                          true)
+            "app.input.clear" (do (if (app :running) (effect app :abort) (editor/clear ed)) true)
+            "app.exit" (if (editor/empty-text? ed) (do (effect app :quit "ctrl_d") true) false)
+            "app.editor.external" (do (effect app :external-editor) true)
+            "app.shortcuts.open" (if (editor/empty-text? ed) (do (screens/open app "help") true) false)
+            "app.thinking.cycle" (do (when (app :connected) (effect app :call "session.cycle_effort" {} :effort)) true)
+            "app.tools.expand" (do (update (app :chat) :expanded not) true)
+            "tui.viewport.pageUp" (do (scroll-by app page) true)
+            "tui.viewport.pageDown" (do (scroll-by app (- page)) true)
+            "tui.viewport.top" (do (scroll-by app 1000000) true)
+            "tui.viewport.follow" (do (chat/scroll (app :chat) (- (get-in app [:chat :scroll]))) true)
+            (if (or (string/has-prefix? "tui.editor." id) (= id "tui.input.newLine"))
+              (editor/act ed id)
+              false))
+          (set done true) (break)))
       # A typed character no action took goes into the editor.
       (when (and (not done) (string? k) (= 1 (length (width/graphemes k))))
         (editor/insert (app :editor) k))

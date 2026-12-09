@@ -51,59 +51,60 @@
   (if (empty? q) items
     (filter |(string/find q (string/ascii-lower (string ($ :label) " " (or ($ :detail) "")))) items)))
 
-(defn- picker-key [self app k]
-  (def km (app :keymap))
-  (def shown (matches (self :items) (self :query)))
-  (def n (length shown))
-  (def page 8)
-  (defn move [d] (put self :selected (max 0 (min (dec n) (+ (self :selected) d)))))
-  (cond
-    (kb/bound? km "tui.select.cancel" k) :close
-    (kb/bound? km "tui.select.confirm" k)
-    (if-let [item (get shown (self :selected))]
-      (do (def r ((self :on-pick) app item)) (if (= r :keep) nil :close))
-      nil)
-    (kb/bound? km "tui.select.up" k) (move -1)
-    (kb/bound? km "tui.select.down" k) (move 1)
-    (kb/bound? km "tui.select.pageUp" k) (move (- page))
-    (kb/bound? km "tui.select.pageDown" k) (move page)
-    (= k "backspace") (do (put self :query (string/slice (self :query) 0 (max 0 (dec (length (self :query))))))
-                        (put self :selected 0))
-    (and (string? k) (= 1 (length (width/graphemes k))))
-    (do (put self :query (string (self :query) k)) (put self :selected 0)
-      (update-in app [:counters :tui_menu_search_count] |(inc (or $ 0))))
-    (dictionary? k) nil
-    nil))
-
-(defn- picker-render [self app w h]
-  (def shown (matches (self :items) (self :query)))
-  (def sel (self :selected))
-  (def rows (max 1 (- h 3)))
-  (def first-row (max 0 (min (- sel (div rows 2)) (- (length shown) rows))))
-  (def label-w (min (div w 2) (max 0 ;(map |(width/str-width ($ :label)) shown))))
-  (def out @[[[(self :title) :accent-bold]
-              ;(if (empty? (self :query)) [["  type to filter" :dim]] [["  " nil] [(self :query) :text]])]])
-  (if (empty? shown)
-    (array/push out [[(string "  " (or (self :empty) "nothing matches")) :dim]])
-    (for i first-row (min (length shown) (+ first-row rows))
-      (def it (shown i))
-      (def on (= i sel))
-      (def label (width/truncate (width/clean (it :label)) label-w))
-      (array/push out (width/truncate-line
-                        @[[(if on "› " "  ") :accent]
-                          [label (if on :accent-bold :text)]
-                          [(string/repeat " " (- label-w (width/str-width label))) nil]
-                          ;(if (it :detail) [["  " nil] [(width/clean (it :detail)) :dim]] [])]
-                        w))))
-  (array/push out [["↑↓ move · Enter select · Esc close" :dim]])
-  out)
-
 (defn picker
   ```A picker screen: {:title :items [{:label :detail ...}] :on-pick (fn [app
   item] ...) :empty text}. Typing filters the items (label and detail,
   case-insensitive); Enter picks and closes unless :on-pick returns :keep.```
   [spec]
-  (merge @{:query "" :selected 0 :render picker-render :key picker-key} spec))
+  (merge @{:query "" :selected 0
+           :render
+           (fn picker-render [self app w h]
+             (def shown (matches (self :items) (self :query)))
+             (def sel (self :selected))
+             (def rows (max 1 (- h 3)))
+             (def first-row (max 0 (min (- sel (div rows 2)) (- (length shown) rows))))
+             (def label-w (min (div w 2) (max 0 ;(map |(width/str-width ($ :label)) shown))))
+             (def out @[[[(self :title) :accent-bold]
+                         ;(if (empty? (self :query)) [["  type to filter" :dim]] [["  " nil] [(self :query) :text]])]])
+             (if (empty? shown)
+               (array/push out [[(string "  " (or (self :empty) "nothing matches")) :dim]])
+               (for i first-row (min (length shown) (+ first-row rows))
+                 (def it (shown i))
+                 (def on (= i sel))
+                 (def label (width/truncate (width/clean (it :label)) label-w))
+                 (array/push out (width/truncate-line
+                                   @[[(if on "› " "  ") :accent]
+                                     [label (if on :accent-bold :text)]
+                                     [(string/repeat " " (- label-w (width/str-width label))) nil]
+                                     ;(if (it :detail) [["  " nil] [(width/clean (it :detail)) :dim]] [])]
+                                   w))))
+             (array/push out [["↑↓ move · Enter select · Esc close" :dim]])
+             out)
+           :key
+           (fn picker-key [self app k]
+             (def km (app :keymap))
+             (def shown (matches (self :items) (self :query)))
+             (def n (length shown))
+             (def page 8)
+             (defn move [d] (put self :selected (max 0 (min (dec n) (+ (self :selected) d)))))
+             (cond
+               (kb/bound? km "tui.select.cancel" k) :close
+               (kb/bound? km "tui.select.confirm" k)
+               (if-let [item (get shown (self :selected))]
+                 (do (def r ((self :on-pick) app item)) (if (= r :keep) nil :close))
+                 nil)
+               (kb/bound? km "tui.select.up" k) (move -1)
+               (kb/bound? km "tui.select.down" k) (move 1)
+               (kb/bound? km "tui.select.pageUp" k) (move (- page))
+               (kb/bound? km "tui.select.pageDown" k) (move page)
+               (= k "backspace") (do (put self :query (string/slice (self :query) 0 (max 0 (dec (length (self :query))))))
+                                   (put self :selected 0))
+               (and (string? k) (= 1 (length (width/graphemes k))))
+               (do (put self :query (string (self :query) k)) (put self :selected 0)
+                 (update-in app [:counters :tui_menu_search_count] |(inc (or $ 0))))
+               (dictionary? k) nil
+               nil))}
+         spec))
 
 # ------------------------------------------------------------------
 # The help screen: the commands, then the keys.

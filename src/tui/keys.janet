@@ -43,28 +43,6 @@
     (width/utf8-encode cp)
     (with-mods (string/ascii-lower (string/from-bytes cp)) m)))
 
-(defn- csi
-  "The key of a complete CSI sequence: its parameter text and final byte."
-  [params final]
-  (def nums (map |(or (scan-number $) 1) (string/split ";" (if (empty? params) "1" params))))
-  (case final
-    "~" (let [code (nums 0)]
-          (if (= code 27)
-            (codepoint-key (get nums 2 0) (get nums 1))
-            (when-let [k (tilde-keys code)] (with-mods k (get nums 1)))))
-    "u" (codepoint-key (nums 0) (get nums 1))
-    "Z" (with-mods "tab" 2)
-    "I" nil
-    "O" nil
-    (when-let [k (letter-keys final)] (with-mods k (get nums 1)))))
-
-(defn- mouse
-  "The report of an SGR mouse sequence (ESC [ < b ; x ; y M|m)."
-  [params final]
-  (def [b x y] (map scan-number (string/split ";" params)))
-  {:mouse (cond (= b 64) :wheel-up (= b 65) :wheel-down (= final "m") :release :press)
-   :x (dec (or x 1)) :y (dec (or y 1)) :button b})
-
 (defn- ctrl-key [b]
   (case b
     0 "ctrl+space" 9 "tab" 10 "ctrl+j" 13 "enter" 27 "escape" 127 "backspace" 8 "backspace"
@@ -110,9 +88,24 @@
                         final (string/from-bytes (buf j))]
                     (cond
                       (= params "200") (if (= final "~") (put d :paste @"") nil)
+                      # An SGR mouse report: ESC [ < button ; x ; y M (press) or m (release).
                       (string/has-prefix? "<" params)
-                      (when (or (= final "M") (= final "m")) (array/push out (mouse (string/slice params 1) final)))
-                      (when-let [k (csi params final)] (array/push out k)))
+                      (when (or (= final "M") (= final "m"))
+                        (def [b x y] (map scan-number (string/split ";" (string/slice params 1))))
+                        (array/push out {:mouse (cond (= b 64) :wheel-up (= b 65) :wheel-down (= final "m") :release :press)
+                                         :x (dec (or x 1)) :y (dec (or y 1)) :button b}))
+                      (let [nums (map |(or (scan-number $) 1) (string/split ";" (if (empty? params) "1" params)))
+                            k (case final
+                                "~" (if (= (nums 0) 27)
+                                      (codepoint-key (get nums 2 0) (get nums 1))
+                                      (when-let [k (tilde-keys (nums 0))] (with-mods k (get nums 1))))
+                                "u" (codepoint-key (nums 0) (get nums 1))
+                                "Z" (with-mods "tab" 2)
+                                # Focus reports carry no key.
+                                "I" nil
+                                "O" nil
+                                (when-let [k (letter-keys final)] (with-mods k (get nums 1))))]
+                        (when k (array/push out k))))
                     (set i (inc j)))))
               (= nb 79)
               (if-let [f (get buf (+ i 2))]
