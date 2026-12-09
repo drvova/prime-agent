@@ -44,6 +44,7 @@
 (import ./shortcuts)
 (import ./clipboard)
 (import ./autonomous_command)
+(import ./traces_command)
 
 (defn make
   ```A fresh app for launch `info` ({:cwd :model :env :agent-dir :terminal},
