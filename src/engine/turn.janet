@@ -46,6 +46,18 @@
   (def f (retry/failure-of (string err)))
   (truthy? (and f (not= (f :kind) "context_overflow") (not (retry/permanent-kind? (f :kind) 0 (f :status))))))
 
+(defn- abortable-wait
+  ```Wait `delay` seconds; the wait ends early, answering false, when the
+  session's retry is aborted.```
+  [s delay]
+  (def deadline (+ (os/clock :monotonic) delay))
+  (var waiting true)
+  (while (and waiting (< (os/clock :monotonic) deadline))
+    (if (get-in s [:retry-abort :aborted])
+      (set waiting false)
+      (ev/sleep (min 0.05 delay))))
+  waiting)
+
 (defn- request-with-retries
   ```One model request under the session's retry policy. The reply that ends
   it is returned when it succeeded; a failure raises its error.```
@@ -97,15 +109,7 @@
                                               :partial (string partial) :partial-calls partial-calls}
                (error r)))
            (s :on-event)
-           (fn [delay]
-             # The wait ends early, and the turn with it, when the retry is aborted.
-             (def deadline (+ (os/clock :monotonic) delay))
-             (var waiting true)
-             (while (and waiting (< (os/clock :monotonic) deadline))
-               (if (get-in s [:retry-abort :aborted])
-                 (set waiting false)
-                 (ev/sleep (min 0.05 delay))))
-             waiting)
+           |(abortable-wait s $)
            :stalls (s :stalls)))
   (case (r :stop)
     :error (error (r :error))
@@ -224,8 +228,14 @@
                                                         :budget-spent (or (cost/spent-out? (s :meter))
                                                                           (= (get-in s [:goal :status]) "budget_limited"))))]
             (push-context text "todo_reminder")
-            (if-let [text (goals/continuation (s :goal) msg)]
-              (push-context text "goal_context")
+            (if-let [text (goals/continuation (s :goal) msg (s :goal-backoff-base))]
+              (do
+                # An answer without output continues only after its backoff window.
+                (when-let [until (get-in s [:goal :backoff-until])]
+                  (put (s :retry-abort) :aborted false)
+                  (unless (abortable-wait s (max 0 (- until (os/clock :monotonic))))
+                    (error "goal continuation aborted during its backoff window")))
+                (push-context text "goal_context"))
               (do (set final (msg :text)) (set stop :answered)))))
         (do
           (when-let [m (run-cells s msg reminder)]

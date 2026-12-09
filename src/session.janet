@@ -31,6 +31,8 @@
 (import ./resources :as resources)
 (import ./skills :as skills)
 (import ./model_prompts :as model-prompts)
+(import ./engine/goals :as goals)
+(import ./engine/context-edits :as context-edits)
 
 (def kernel-reset-notice
   "The note a revived session's model gets once."
@@ -97,6 +99,21 @@
       (put s :leaf id)
       (put msgs i (struct ;(kvs m) :entry-id id))))
   (put s :saved (length msgs))
+  # The engine's state rows: each context edit, and the goal's state when it
+  # changed, as custom entries the model's context never holds.
+  (def goal-state (goals/persisted (s :goal)))
+  (def owed (array/slice (s :custom-entries)))
+  (array/clear (s :custom-entries))
+  (unless (deep= goal-state (s :goal-saved))
+    (array/push owed {:customType goals/custom-type :data goal-state})
+    (put s :goal-saved goal-state))
+  (each e owed
+    (def id (transcript/new-entry-id (s :entry-ids)))
+    (append-line store (s :id) (transcript/line {:type "custom" :id id :parentId (s :leaf)
+                                                 :timestamp (transcript/iso-time (transcript/now-ms))
+                                                 :customType (e :customType) :data (e :data)}))
+    (put (s :entry-ids) id true)
+    (put s :leaf id))
   (- (length msgs) from))
 
 (defn load-messages
@@ -307,6 +324,13 @@
     ((s :on-event) {:type :notify :text (model-prompts/error-text (extras :errors))}))
   (def rows (transcript-rows store id))
   (def history (take-up-branch s rows (transcript/leaf rows)))
+  # The branch's context edits and its last goal state carry over a revival.
+  (each r (transcript/branch rows (s :leaf))
+    (when (= (r :type) "custom")
+      (cond
+        (= (r :customType) context-edits/custom-type) (context-edits/adopt (s :context-edits) (get r :data {}))
+        (= (r :customType) goals/custom-type) (goals/adopt (s :goal) (get r :data {})))))
+  (put s :goal-saved (goals/persisted (s :goal)))
   (unless (empty? history)
     (array/push (s :messages) {:role :user :text kernel-reset-notice}))
   (unless (empty? reaped)

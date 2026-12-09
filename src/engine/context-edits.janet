@@ -11,6 +11,7 @@
 (use ../dsl)
 
 (def note-max "The longest note a result may carry, in characters." 500)
+(def custom-type "The custom transcript entry each edit is saved as (never in the model's context)." "context_edit")
 (def- preview-chars 80)
 
 (defn handle
@@ -77,6 +78,15 @@
   {:edit {:drop drop :restore restore :notes (table/to-struct notes)}
    :status (status edits messages)})
 
+(defn adopt
+  ```Apply one saved edit ({:drop :restore :notes}, as a transcript's
+  custom entry holds it, an empty note clearing one) to `edits`.```
+  [edits data]
+  (each id (get data :drop []) (put (edits :dropped) id true))
+  (each id (get data :restore []) (put (edits :dropped) id nil))
+  (eachp [id n] (get data :notes {})
+    (put (edits :notes) (string id) (if (empty? n) nil n))))
+
 (defn view
   ```The messages as the model's request sees them: each `eval` result ends with
   its handle (and its note); a dropped one is a one-line stub.```
@@ -112,6 +122,13 @@
   [s p]
   (if (p :status)
     (status (s :context-edits) (s :messages))
-    (let [r (apply-edit (s :context-edits) (s :messages) p)]
-      ((s :on-event) {:type :context-edit :edit (r :edit)})
+    (let [r (apply-edit (s :context-edits) (s :messages) p)
+          e (r :edit)]
+      ((s :on-event) {:type :context-edit :edit e})
+      # Saved as a custom entry, so a reopened or revived session renders the same view.
+      (array/push (s :custom-entries)
+                  {:customType custom-type
+                   :data (table/to-struct @{:drop (unless (empty? (e :drop)) (e :drop))
+                                            :restore (unless (empty? (e :restore)) (e :restore))
+                                            :notes (unless (empty? (e :notes)) (e :notes))})})
       (r :status))))

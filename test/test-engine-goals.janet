@@ -126,4 +126,16 @@
     (is (string/find ":passed true" (results 3)))
     (is= "complete" (get-in s [:goal :status]))))
 
+(deftest an-answer-without-output-continues-after-a-doubling-backoff
+  (def s (agent/open-session
+           {:scope (types/make-scope :cwd tmp) :goal-backoff-base 0.2
+            :script @[{:code `(goal :start "finish")`} {:text ""} {:text ""}
+                      {:code `(goal :complete true)`} {:text "Done."}]}))
+  (defer (agent/close-session s)
+    (def t0 (os/clock :monotonic))
+    (is= "Done." ((agent/run-turn s "go") :text))
+    # 0.2 s after the first empty answer, 0.4 s after the second.
+    (is (>= (- (os/clock :monotonic) t0) 0.6))
+    (is= "complete" (get-in s [:goal :status]))))
+
 (report)

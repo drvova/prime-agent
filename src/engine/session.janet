@@ -44,7 +44,8 @@
   :spend-dir and :parent-meter for the spending caps (see engine/cost);
   :on-family (fn [kind data]) hears the sub-agent family's changes
   (engine/family);
-  :todo-eager and :todo-reminders-max (engine/todos); :context-edits false
+  :todo-eager and :todo-reminders-max (engine/todos); :goal-backoff-base
+  (seconds, engine/goals); :context-edits false
   turns context-edit off; :harness-state (fn [] entries) is the continual
   harness's state the digest renders (engine/digest), none without it;
   :mcp-prompt is the MCP servers' part of the prompt's tail;
@@ -76,7 +77,9 @@
                                                           :eager (opts :todo-eager)
                                                           :turn-end-max (opts :todo-reminders-max))
            :context-edits (context-edits/make-edits (opts :context-edits))
-           :goal (goals/make-goal)
+           # Custom transcript entries owed to the saved session (context edits).
+           :custom-entries @[]
+           :goal (goals/make-goal) :goal-backoff-base (opts :goal-backoff-base)
            :harness-state (opts :harness-state)
            :autonomous (autonomous/make-state (opts :autonomous))
            :gate-runner (or (opts :gate-runner) (autonomous/shell-runner scope))
