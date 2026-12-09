@@ -99,7 +99,7 @@
                (try (ev/close (proc :in)) ([_] nil)))))
     (each [k stream] [[1 (proc :out)] [2 (proc :err)]]
       (ev/go (fn []
-               (try (while (def c (ev/read stream 65536)) ((get io k) :write) c)
+               (try (while (def c (ev/read stream 65536)) (((get io k) :write) c))
                  ([e] (try (ev/close stream) ([_] nil))))
                (ev/give done k))))
     (def code (try (os/proc-wait proc)
@@ -505,7 +505,7 @@
            (put sh :depth (dec (sh :depth)))
            (eachp [k [v e]] frame (put (sh :vars) k v) (put (sh :exported) k e)))
     (try (run-list sh [{:type :and-or :first {:type :pipeline :cmds [body]} :rest []}] io)
-      ([e] (if (control? e :return) (e :status) (propagate e (fiber/current)))))))
+      ([e fib] (if (control? e :return) (e :status) (propagate e fib))))))
 
 (set run-simple-argv
   (fn [sh argv io env no-functions]
@@ -517,7 +517,7 @@
            (try (do (def u {:in (io 0) :out (io 1) :err (io 2) :cwd (sh :cwd)})
                   (put sh :util-status ((utils/table name) u (slice argv 1)))
                   true)
-             ([e] (if (= e utils/fallback) false (propagate e (fiber/current))))))
+             ([e fib] (if (= e utils/fallback) false (propagate e fib)))))
       (sh :util-status)
       (= name "[[") (ex/shell-error "[[: not supported by the built-in shell; use [ or test")
       (if-let [path (find-program sh name)]
@@ -559,17 +559,17 @@
   "Run a loop body; returns :break, :continue or nil, decrementing levels."
   [sh body io]
   (try (do (run-list sh body io) nil)
-    ([e] (cond
+    ([e fib] (cond
            (control? e :break) (if (> (e :status) 1) (control :break (dec (e :status))) :break)
            (control? e :continue) (if (> (e :status) 1) (control :continue (dec (e :status))) :continue)
-           (propagate e (fiber/current))))))
+           (propagate e fib)))))
 
 (defn- run-compound [sh cmd io]
   (case (cmd :type)
     :group (run-list sh (cmd :body) io)
     :subshell (let [sub (subshell sh)]
                 (try (run-list sub (cmd :body) io)
-                  ([e] (if (control? e :exit) (e :status) (propagate e (fiber/current))))))
+                  ([e fib] (if (control? e :exit) (e :status) (propagate e fib)))))
     :if (do (var result nil)
           (each [c body] (cmd :clauses)
             (when (and (nil? result) (= 0 (in-cond sh |(run-list sh c io))))
@@ -595,8 +595,16 @@
                 (set result (run-list sh body io))))
             (or result 0))))
 
+(def- yield-every "Commands a script runs between yields to the event loop." 128)
+
 (set run-command
   (fn [sh cmd io]
+    # A script that never waits still yields now and then, so a deadline or
+    # a stop reaches it and other sessions' fibers run.
+    (def shared (sh :shared))
+    (def steps (inc (or (shared :steps) 0)))
+    (put shared :steps steps)
+    (when (zero? (% steps yield-every)) (ev/sleep 0))
     (try
       (case (cmd :type)
         :simple (run-simple sh cmd io)
@@ -632,7 +640,7 @@
                                                (control? e :return) (e :status)
                                                (= e io/epipe) 141
                                                (do (ev/give done [i e f]) nil)))))
-                         (when (< i (dec n)) (((pipes i) 1) :close))
+                         (when (< i (dec n)) ((((pipes i) 1) :close)))
                          (when (> i 0) ((((pipes (dec i)) 0) :close)))
                          (when s (ev/give done [i s])))))
         (def statuses (array/new-filled n 0))
@@ -688,14 +696,14 @@
     (put sh :depth (inc (sh :depth)))
     (defer (do (put sh :depth (dec (sh :depth))) (when args (put sh :args saved)))
       (try (run-list sh items io)
-        ([e] (if (control? e :return) (e :status) (propagate e (fiber/current))))))))
+        ([e fib] (if (control? e :return) (e :status) (propagate e fib)))))))
 
 (defn- cmdsub-run [sh src]
   (def out (io/buffer-output (inc ex/max-cmdsub-bytes)))
   (def sub (subshell sh))
   (def items (try (parse/parse src) ([e] (ex/shell-error (string/replace "bash: " "" e)))))
   (def status (try (run-list sub items {0 (io/no-input) 1 out 2 (get-in sh [:shared :err])})
-                ([e] (if (control? e :exit) (e :status) (propagate e (fiber/current))))))
+                ([e fib] (if (control? e :exit) (e :status) (propagate e fib)))))
   (put sh :sub-status status)
   (put sh :status status)
   (string (out :buf)))
@@ -718,6 +726,11 @@
   (def shared (sh :shared))
   (eachk f (table/clone (shared :fibers)) (ev/cancel f "shell stopped"))
   (eachk pid (table/clone (shared :children)) (kill-group pid)))
+
+(defn wait-all
+  "Wait until every background job the shell started has ended."
+  [sh]
+  (each n (sort (keys (get-in sh [:shared :jobs]))) (wait-job sh n)))
 
 (defn run-script
   ```Run `src` on shell `sh` with streams `io` ({0 input 1 output 2 output});

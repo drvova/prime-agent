@@ -1,7 +1,9 @@
 # The built-in shell's streams: what a command reads from and writes to.
 #
-# An input is a table with :read (fn [] chunk-or-nil) and the :pending text a
-# line reader put back; an output is a table with :write (fn [s]) and :close.
+# An input is a table with :read (fn [] chunk-or-nil) and the :pending text
+# a line reader left, read from its offset :pos; an output is a table with
+# :write (fn [s]) and :close.
+
 # A pipe is a channel between two fibers: its writer blocks while the reader
 # is behind, and a write after the reader has gone raises `epipe`, which ends
 # the writing command as SIGPIPE ends a program (status 141).
@@ -13,17 +15,18 @@
   "An input that reads `s` once."
   [s]
   (var left s)
-  @{:pending @"" :read (fn [] (def r left) (set left nil) (if (= r "") nil r))})
+  @{:pending @"" :pos 0 :read (fn [] (def r left) (set left nil) (if (= r "") nil r))})
 
 (def- no-input-read (fn [] nil))
-(defn no-input "An input at end of file." [] @{:pending @"" :read no-input-read})
+(defn no-input "An input at end of file." [] @{:pending @"" :pos 0 :read no-input-read})
 
 (defn read-chunk
-  "The next chunk of `in` (its pending text first), nil at end of file."
+  "The next chunk of `in` (what a line reader left first), nil at end of file."
   [in]
-  (if (empty? (in :pending))
-    ((in :read))
-    (let [s (string (in :pending))] (buffer/clear (in :pending)) s)))
+  (def buf (in :pending))
+  (if (>= (in :pos) (length buf))
+    (do (buffer/clear buf) (put in :pos 0) ((in :read)))
+    (let [s (string/slice buf (in :pos))] (buffer/clear buf) (put in :pos 0) s)))
 
 (defn read-all
   "The rest of `in` as a string."
@@ -32,22 +35,36 @@
   (while (def c (read-chunk in)) (buffer/push buf c))
   (string buf))
 
+(defn read-line-raw
+  ```The next line of `in` as [text terminated?] (its newline left out), nil
+  at end of file. What follows the line stays in the input's buffer, read
+  from an offset, so a chunk of many lines is not copied per line.```
+  [in]
+  (def buf (in :pending))
+  (var pos (in :pos))
+  (var nl (string/find "\n" buf pos))
+  (var eof false)
+  (while (and (nil? nl) (not eof))
+    (if-let [c ((in :read))]
+      (do
+        # Drop what was read before appending, so the buffer holds one line's worth.
+        (when (pos? pos)
+          (def rest (buffer/slice buf pos))
+          (buffer/clear buf) (buffer/push buf rest) (set pos 0))
+        (def from (length buf))
+        (buffer/push buf c)
+        (set nl (string/find "\n" buf from)))
+      (set eof true)))
+  (cond
+    nl (let [line (string/slice buf pos nl)] (put in :pos (inc nl)) [line true])
+    (>= pos (length buf)) (do (buffer/clear buf) (put in :pos 0) nil)
+    (let [line (string/slice buf pos)] (buffer/clear buf) (put in :pos 0) [line false])))
+
 (defn read-line
   "The next line of `in` without its newline, nil at end of file; a last
   line without a newline is still a line."
   [in]
-  (def buf (in :pending))
-  (var nl (string/find "\n" buf))
-  (var eof false)
-  (while (and (nil? nl) (not eof))
-    (if-let [c ((in :read))]
-      (do (buffer/push buf c) (set nl (string/find "\n" buf)))
-      (set eof true)))
-  (cond
-    nl (let [line (string/slice buf 0 nl) rest (buffer/slice buf (inc nl))]
-         (buffer/clear buf) (buffer/push buf rest) line)
-    (empty? buf) nil
-    (let [line (string buf)] (buffer/clear buf) line)))
+  (when-let [[line] (read-line-raw in)] line))
 
 (defn lines
   "Every line left in `in`."
@@ -57,17 +74,22 @@
   out)
 
 (defn pipe
-  "A connected [input output] pair."
+  ```A connected [input output] pair. The writer's close sends an end mark
+  (closing the channel would drop what it still holds); the reader's close
+  closes the channel, so the writer's next write raises `epipe`.```
   []
   (def ch (ev/chan pipe-chunks))
-  [@{:pending @""
-     :read (fn [] (ev/take ch))
-     :close (fn [] (ev/chan-close ch))}
+  (var at-end false)
+  [@{:pending @"" :pos 0
+     :read (fn [] (unless at-end
+                    (def c (ev/take ch))
+                    (if (or (nil? c) (= c :eof)) (do (set at-end true) nil) c)))
+     :close (fn [] (set at-end true) (ev/chan-close ch))}
    @{:write (fn [s]
               (unless (empty? s)
                 (when (try (do (ev/give ch (string s)) false) ([_] true))
                   (error epipe))))
-     :close (fn [] (ev/chan-close ch))}])
+     :close (fn [] (try (ev/give ch :eof) ([_] nil)))}])
 
 (defn buffer-output
   ```An output into a buffer kept up to `limit` bytes; (o :dropped) counts
