@@ -26,6 +26,7 @@
   (os/rm p))
 
 (def- no-programs @{"PATH" "/nonexistent-bin"})
+(def- janet-program (dyn *executable*))
 
 (defn- begin
   ```Start `script` in `dir` with environment `env`: {:sh :fiber :output
@@ -156,6 +157,30 @@ jq --stream . f.json; echo "option rc=$?"```)
             ["echo $$; kill $$; echo not-reached"
              "kill 0; echo not-reached"
              "exec true; echo not-reached"])))
+
+(deftest a-job-killed-or-stopped-before-it-starts-writes-nothing-to-the-process
+  # A job's fiber is cancelled before it ever ran: its end is the script's
+  # business, never an uncaught error the event loop prints on the
+  # process's (the daemon's) stderr.
+  (def interp-file (string (os/realpath (string (os/cwd) "/src/shell/interp.janet"))))
+  (def streams-file (string (os/realpath (string (os/cwd) "/src/shell/streams.janet"))))
+  (def child (string/format ```
+(def interp (dofile %q))
+(def streams (dofile %q))
+(defn f [m name] ((m (symbol name)) :value))
+(def out ((f streams "buffer-output") 100000))
+(each script ["sleep 600 & kill $!; echo killed" "sleep 600 & echo started"]
+  (def sh ((f interp "new-shell") %q @{"PATH" "/nonexistent-bin"}))
+  ((f interp "run-script") sh script {0 ((f streams "no-input")) 1 out 2 out})
+  ((f interp "stop") sh))
+(ev/sleep 0)
+(prin (out :buf))```
+    interp-file streams-file (fresh-dir)))
+  (def p (os/spawn [janet-program "-e" child] :p {:out :pipe :err :pipe}))
+  (def [out err] (ev/gather (ev/read (p :out) :all) (ev/read (p :err) :all)))
+  (os/proc-wait p)
+  (os/proc-close p)
+  (is= ["killed\nstarted\n" ""] [(string out) (string (or err ""))]))
 
 (deftest an-expansion-past-the-limits-fails-its-line-and-the-script-goes-on
   (is= [0 (string "bash: brace expansion: 2000000 words is more than this shell expands (at most 1000000 words and 33554432 bytes)\n"

@@ -62,9 +62,20 @@
   [sh f]
   (def fibers (get-in sh [:shared :fibers]))
   (var fib nil)
-  (set fib (ev/go (fn [] (defer (put fibers fib nil) (f)))))
+  (set fib (ev/go (fn [] (defer (put fibers fib nil)
+                           (unless (= :cancelled (get fibers fib)) (f))))))
   (put fibers fib true)
   fib)
+
+(defn- cancel-fiber
+  ```Cancel a fiber `spawn-fiber` started. One that has not run yet is
+  marked instead, and ends as it starts: cancelled before its first
+  resume, its error would reach no handler of the script's, and the event
+  loop would print it on the process's stderr.```
+  [sh fib why]
+  (if (= :new (fiber/status fib))
+    (put (get-in sh [:shared :fibers]) fib :cancelled)
+    (ev/cancel fib why)))
 
 (defn subshell
   "A copy of `sh` whose changes do not reach it."
@@ -566,7 +577,7 @@
                (cond
                  (nil? n) (do (io/write (io 2) "bash: kill: " t ": arguments must be process or job IDs\n") (set status 1))
                  (or (= n 0) (= n (sh :pid))) (b/control :exit 143)
-                 job (do (when-let [f (job :fiber)] (ev/cancel f "killed"))
+                 job (do (when-let [f (job :fiber)] (cancel-fiber sh f "killed"))
                        (put job :status 143))
                  (get-in sh [:shared :children n]) (kill-group n)
                  (do (io/write (io 2) "bash: kill: (" t ") - No such process\n") (set status 1))))
@@ -600,7 +611,7 @@
   [sh]
   (def shared (sh :shared))
   (put shared :stopped true)
-  (eachk f (table/clone (shared :fibers)) (ev/cancel f "shell stopped"))
+  (eachk f (table/clone (shared :fibers)) (cancel-fiber sh f "shell stopped"))
   (eachk pid (table/clone (shared :children)) (kill-group pid))
   (eachp [_ o] (shared :exec-files) (try ((o :close)) ([_] nil)))
   (each p (shared :temps) (try (os/rm p) ([_] nil))))
