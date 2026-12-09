@@ -84,7 +84,11 @@
 # ------------------------------------------------------------------
 # Session rows
 
-(defn- normalize-id [id] (string/ascii-lower (string/replace-all "-" "" id)))
+(defn- normalize-id
+  "An id without its kind prefix (`session_`) and dashes, lowercased."
+  [id]
+  (def cut (last (string/find-all "_" id)))
+  (string/ascii-lower (string/replace-all "-" "" (if cut (string/slice id (inc cut)) id))))
 
 (defn- hex? [s] (and (not (empty? s)) (truthy? (peg/match ~(* (some (range "09" "af" "AF")) -1) s))))
 
@@ -212,7 +216,7 @@
   by id, name or unambiguous id suffix, then (with `saved`) a saved one by
   exact id or name.```
   [c selector saved]
-  (def rows ((((c :call) "sessions.summaries" {:open (not saved)})) :sessions))
+  (def rows (((c :call) "sessions.summaries" {:open (not saved)}) :sessions))
   (def open (filter |($ :open) rows))
   (def exact (filter |(or (= ($ :id) selector) (= ($ :sessionName) selector)) open))
   (def matched (if (empty? exact) (filter |(matches-id-suffix? ($ :id) selector) open) exact))

@@ -44,7 +44,7 @@
           (string "env PRIME_AGENT_DIR=" dir " " janet-bin " " (os/cwd) "/bin/prime-agent"
                   " --model faux --script " script))
     (defer (do (when (alive?) (tmux "kill-server"))
-             (os/execute [janet-bin "bin/prime-agent" "--mode" "shutdown"] :pe
+             (os/execute [janet-bin "bin/prime-agent" "shutdown" "--force"] :pe
                          (merge (os/environ) {"PRIME_AGENT_DIR" dir})))
       (is (string/find "Prime Agent" (wait-for "Prime Agent")))
       (tmux "send-keys" "-t" session "hello" "Enter")
