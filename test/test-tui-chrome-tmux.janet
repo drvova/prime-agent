@@ -113,6 +113,19 @@
         (send-raw t (string "\e[<0;3;" (inc card) "M\e[<0;3;" (inc card) "m"))
         (is (not (string/find "more lines" ((t :wait-gone) "more lines"))))))
 
+    (deftest a-window-whose-daemon-shuts-down-leaves-saying-so
+      (def t (launch "shutdown" [{:text "ok"}]))
+      (defer ((t :stop))
+        ((t :wait-for) "faux:off")
+        # The pane stays after the TUI exits, so what it printed can be read.
+        ((t :tmux) "set-option" "-g" "remain-on-exit" "on")
+        (os/execute [janet-bin "bin/prime-agent" "shutdown" "--force"] :pe
+                    (merge (os/environ) {"PRIME_AGENT_DIR" (t :dir) :out null :err null}))
+        # The row it printed can scroll into the pane's history as the pane closes.
+        (defn printed [] ((t :tmux) "capture-pane" "-p" "-J" "-S" "-100" "-t" "pa"))
+        (def s (wait-until |(let [s (printed)] (when (string/find "Pane is dead" s) s))))
+        (is (string/find "error: The Prime Agent daemon shut down while this window was attached" s) s)))
+
     (deftest a-window-opening-after-a-daemon-death-says-so
       (def dir (agent-dir "death"))
       (def death {:at (math/floor (* 1000 (os/clock :realtime))) :pid 4242 :exitCode 137 :consecutive 1 :gaveUp false})

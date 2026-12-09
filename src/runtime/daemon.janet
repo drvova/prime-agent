@@ -119,7 +119,9 @@
                     (when-let [ch (pending (m :id))]
                       (put pending (m :id) nil)
                       (ev/give ch m))))
-                (each ch (values pending) (ev/give ch {:error "daemon connection closed"})))
+                (each ch (values pending) (ev/give ch {:error "daemon connection closed"}))
+                # A reader of the events learns the connection ended (a take answers nil).
+                (ev/chan-close events))
               nil (ev/chan 1)))
   (put c :call (fn [method &opt params]
                  (def id (++ seq))
