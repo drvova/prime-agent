@@ -23,6 +23,7 @@
 (import ./subagents :as subagents)
 (import ../kernel/worker :as worker)
 (import ../ai/models :as models)
+(import ../ai/live-catalog :as live-catalog)
 (import ../engine/wire :as wire)
 (import ../mcp_client :as mcp)
 (import ../events :as events)
@@ -42,11 +43,12 @@
   (unless (os/stat dir) (os/mkdir dir))
   (def store (log/open (string dir "/agent.wal")))
   (def env (or launch-env {}))
-  # The live catalog refreshes in the background; nothing waits on it.
-  (when-let [url (get (settings/load dir) :catalogUrl)]
-    (ev/go (fn [] (try (models/refresh url env) ([_] nil))) nil (ev/chan 1)))
+  # The live catalog loads and refreshes in the background (`catalogUrl`
+  # names another catalog); nothing waits on it.
+  (def catalog-stop (ev/chan 1))
+  (live-catalog/start (live-catalog/make dir :url (get (settings/load dir) :catalogUrl)) env catalog-stop)
   (def rt @{:dir dir :store store :bus (bus/make-bus store) :sessions @{} :crash-backoff crash-backoff
-            :launch-env env
+            :launch-env env :catalog-stop catalog-stop
             :telemetry (tm/build-client dir env (or execution-mode "daemon") :sinks telemetry-sinks)})
   # Event sources and subscriptions: kept timers and watches run again.
   (put rt :events (events/make-registry store (rt :bus) (fn [sid text mode] (deliver-event rt sid text mode))))
@@ -347,6 +349,7 @@
 (defn shutdown
   "Stop every session and close the store."
   [rt]
+  (ev/chan-close (rt :catalog-stop))
   (events/stop-all (rt :events))
   (each id (keys (rt :sessions)) (stop-session rt id))
   (bus/close-all (rt :bus))

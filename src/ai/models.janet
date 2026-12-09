@@ -8,7 +8,6 @@
 
 (import ../types :as types)
 (import ../std/json :as json)
-(import ../std/http :as http)
 (import ./turn :as turn)
 (import ./catalog :as fallback)
 
@@ -28,30 +27,52 @@
   (def e (model-spec! entry))
   (table/to-struct (merge e (if (e :api) {} {:api (get default-apis (e :provider) "openai-completions")}))))
 
+(def- own
+  # The port's own short list.
+  [(complete {:id "claude-opus-5-5" :provider :anthropic :context 200000 :max-output 32000
+              :input-price 15 :output-price 75 :cache-read-price 1.5 :cache-write-price 18.75
+              :reasoning true :input ["text" "image"]})
+   (complete {:id "claude-sonnet-5-5" :provider :anthropic :context 200000 :max-output 64000
+              :input-price 3 :output-price 15 :cache-read-price 0.3 :cache-write-price 3.75
+              :reasoning true :input ["text" "image"]})
+   (complete {:id "claude-haiku-5-5" :provider :anthropic :context 200000 :max-output 8192
+              :input-price 1 :output-price 5 :cache-read-price 0.1 :cache-write-price 1.25
+              :reasoning true :input ["text" "image"]})
+   (complete {:id "gpt-4.1" :provider :openai :context 1000000 :max-output 32768
+              :input-price 2 :output-price 8 :cache-read-price 0.5 :input ["text" "image"]})
+   (complete {:id "faux" :provider :faux :context 100000 :max-output 4096
+              :input-price 0 :output-price 0})])
+
+(def compiled
+  "The compiled fallback catalog (src/ai/catalog.janet), conformed."
+  (map complete fallback/entries))
+
+(def- registered @[])
+
 (def catalog
-  ```Built-in models: the port's own short list first, then every provider's
-  fallback catalog (src/ai/catalog.janet). Settings can add more with
-  `register`.```
-  @[(complete {:id "claude-opus-5-5" :provider :anthropic :context 200000 :max-output 32000
-               :input-price 15 :output-price 75 :cache-read-price 1.5 :cache-write-price 18.75
-               :reasoning true :input ["text" "image"]})
-    (complete {:id "claude-sonnet-5-5" :provider :anthropic :context 200000 :max-output 64000
-               :input-price 3 :output-price 15 :cache-read-price 0.3 :cache-write-price 3.75
-               :reasoning true :input ["text" "image"]})
-    (complete {:id "claude-haiku-5-5" :provider :anthropic :context 200000 :max-output 8192
-               :input-price 1 :output-price 5 :cache-read-price 0.1 :cache-write-price 1.25
-               :reasoning true :input ["text" "image"]})
-    (complete {:id "gpt-4.1" :provider :openai :context 1000000 :max-output 32768
-               :input-price 2 :output-price 8 :cache-read-price 0.5 :input ["text" "image"]})
-    (complete {:id "faux" :provider :faux :context 100000 :max-output 4096
-               :input-price 0 :output-price 0})
-    ;(map complete fallback/entries)])
+  ```Built-in models: the port's own short list first, then the live
+  catalog's models (src/ai/live-catalog.janet) once one is served, then
+  every compiled fallback entry of a provider the live catalog does not
+  carry, then what settings added with `register`.```
+  @[;own ;compiled])
 
 (defn register
   "Add a model to the catalog (validated)."
   [entry]
-  (array/push catalog (complete entry))
+  (def e (complete entry))
+  (array/push registered e)
+  (array/push catalog e)
   entry)
+
+(defn set-live
+  ```Serve `entries` (the live catalog's, pinned) in place of the compiled
+  rows of the providers they carry. Returns how many models it holds.```
+  [entries]
+  (def live (map complete entries))
+  (def carried (tabseq [e :in live] (e :provider) true))
+  (array/clear catalog)
+  (array/concat catalog own live (filter |(not (carried ($ :provider))) compiled) registered)
+  (length live))
 
 (defn find-model
   ```A catalog entry by id (the first that has it), or by "<provider>/<id>"
@@ -143,18 +164,3 @@
   "Dollar cost of a usage record {:input :output :cache-read :cache-write} on a model."
   [m usage]
   ((turn/cost m usage) :total))
-
-(defn refresh
-  ```Fetch a catalog (a JSON array of model entries) from `url` and add or
-  update its models. Returns how many it holds. Runs off every user-facing
-  path: callers start it on a background fiber.```
-  [url &opt env]
-  (def r (http/request "GET" url {:timeout 15 :proxy (http/proxy-for env (http/parse-url url))}))
-  (unless (= 200 (r :status)) (errorf "models: %s answered %d" url (r :status)))
-  (def entries (map |(complete (merge $ {:provider (keyword (get $ :provider ""))}))
-                    (json/decode (r :body))))
-  (each e entries
-    (if-let [i (find-index |(= ($ :id) (e :id)) catalog)]
-      (put catalog i e)
-      (array/push catalog e)))
-  (length entries))
