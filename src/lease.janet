@@ -102,7 +102,9 @@
   lease: <dir>" when the guard stays busy.```
   [dir wait f]
   (def guard (string dir ".guard"))
-  (def deadline (when (= wait :through-stale) (+ (os/clock :monotonic) stale-guard-after 0.5)))
+  # A guard's age is read in whole seconds, so it is seen stale up to a
+  # second after the window: the open path waits that second too.
+  (def deadline (when (= wait :through-stale) (+ (os/clock :monotonic) stale-guard-after 1.5)))
   (var acquired false)
   (var attempt 0)
   (var exhausted false)
