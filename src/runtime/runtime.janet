@@ -43,6 +43,7 @@
   (when-let [url (get (settings/load dir) :catalogUrl)]
     (ev/go (fn [] (try (models/refresh url env) ([_] nil))) nil (ev/chan 1)))
   (def rt @{:dir dir :store store :bus (bus/make-bus store) :sessions @{} :crash-backoff crash-backoff
+            :launch-env env
             :telemetry (tm/build-client dir env (or execution-mode "daemon") :sinks telemetry-sinks)})
   # Event sources and subscriptions: kept timers and watches run again.
   (put rt :events (events/make-registry store (rt :bus) (fn [sid text mode] (deliver-event rt sid text mode))))

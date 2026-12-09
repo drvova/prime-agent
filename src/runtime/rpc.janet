@@ -13,6 +13,9 @@
 (import ./runtime :as runtime)
 (import ./bus :as bus)
 (import ./schedules :as schedules)
+(import ../usage_report :as usage-report)
+(import ../transcript :as transcript)
+(import ../types :as types)
 
 # ------------------------------------------------------------------
 # Line framing
@@ -81,6 +84,12 @@
     "session.checkpoints" (fn [rt conn p] (runtime/checkpoint-list rt (need p :id)))
     "session.restore" (fn [rt conn p] (runtime/checkpoint-restore rt (need p :id) (need p :checkpoint)))
     "crashes.list" (fn [rt conn p] (runtime/crashes rt))
+    # The /usage page: every saved session's spend and the plan quota cards.
+    "usage" (fn [rt conn p]
+              (def now (transcript/now-ms))
+              {:spend (usage-report/spend-history (rt :store) now)
+               :quotas (usage-report/quota-report (rt :dir) (types/make-scope :cwd (rt :dir) :env (rt :launch-env))
+                                                  now :refresh (p :refresh))})
     "subscribe" (fn [rt conn p] (forward-subscription rt conn (need p :topic) (p :after)))})
 
 (merge-into methods schedules/methods)
