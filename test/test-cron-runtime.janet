@@ -136,4 +136,25 @@
   (is= :null ((call "session.heartbeat" {:id "s1"}) :heartbeat))
   (stop rt))
 
+(deftest a-job-fire-and-a-clients-open-of-the-same-session-share-one-open
+  # The daemon starts its scheduler before it revives sessions and serves
+  # clients: a due job's wake and another open of the same session overlap.
+  (def dir (fresh-dir "race"))
+  (def rt1 (runtime/make-runtime dir))
+  (runtime/open-session rt1 "s1" {:create true :cwd tmp :model "faux" :script @[]})
+  (runtime/stop-session rt1 "s1")
+  (def st1 (store/make-store (rt1 :store)))
+  (def job (store/create st1 (merge (schedules/binding rt1 "s1")
+                                    {:prompt "scheduled ping" :schedule "every 10m"
+                                     :now (- (jobs/now-ms) 601000)})))
+  (runtime/shutdown rt1)
+  (def rt2 (runtime/make-runtime dir))
+  (def sch2 (schedules/start rt2 :open-opts {:script @[{:text "pong"}]}))
+  (def entry (runtime/open-session rt2 "s1" {:script @[{:text "pong"}]}))
+  (until 30 "the job to settle" |(= 1 (get (find |(= ($ :id) (job :id)) (store/read-jobs (sch2 :store))) :runCount)))
+  (def after (find |(= ($ :id) (job :id)) (store/read-jobs (sch2 :store))))
+  (is= [nil 1] [(after :lastError) (said rt2 "s1" "scheduled ping")])
+  (is (= entry (get-in rt2 [:sessions "s1"])) "one entry holds the session")
+  (stop rt2))
+
 (report)

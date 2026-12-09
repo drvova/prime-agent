@@ -73,42 +73,53 @@
   :env (the client's launch environment) :script (faux turns) :create.```
   [rt id opts]
   (when (get-in rt [:sessions id]) (break (get-in rt [:sessions id])))
-  (def store (rt :store))
-  (def revived (not (nil? (session/record store id))))
-  (def sopts (merge opts {:dir (rt :dir)
-                          :on-fact |(facts/emit (rt :telemetry) $0 $1)
-                          :runtime-host-call (fn [call payload]
-                                               (if-let [h (rt :host-calls)] (h id call payload) :unhandled))
-                          :on-event (let [build (wire/make-builder)]
-                                      |(when-let [w (build $)] (bus/publish (rt :bus) (stream-topic id) w)))}))
-  (def s (session/open store id sopts))
-  (def entry @{:id id :session s :crashes 0
-               # A rebuild reopens the saved session, never creates it.
-               :opts (put (merge sopts) :create nil)})
-  (def runner
-    (fn [task]
-      (when (entry :failed) (errorf "session %s failed after repeated crashes" id))
-      (def s (entry :session))
-      (def [ok r] (protect (session/turn store s (task :text))))
-      (unless ok
-        # A dead kernel is a crash: the turn fails with the reason and is not
-        # run again; the session is rebuilt for the next one.
-        (when (get-in s [:kernel :crashed])
-          (record-crash rt id r)
-          (ev/go (fn [] (rebuild rt entry)) nil (ev/chan 1)))
-        (error r))
-      (put entry :crashes 0)
-      (tm/emit (rt :telemetry) turn-finished {:steps (r :steps) :stop (string (r :stop))})
-      (bus/publish (rt :bus) (stream-topic id) {:type "turn_end" :text (r :text) :stop (string (r :stop))})
-      {:text (r :text) :stop (string (r :stop)) :steps (r :steps)}))
-  (def lane (lanes/make-lane store id runner
-                             |(bus/publish (rt :bus) (string "agent/" id "/tasks") $ :durable true)))
-  (lanes/start lane)
-  (put entry :lane lane)
-  (put (rt :sessions) id entry)
-  (tm/emit (rt :telemetry) session-created {:model (s :model-id) :revived revived})
-  (bus/publish (rt :bus) "runtime/sessions" {:event "opened" :id id} :durable true)
-  entry)
+  # Opens of one session overlap (a client's, a revival's, a scheduled job's
+  # wake): a later one waits for the open under way, then answers what it
+  # opened (or tries again after its failure), so the lease is taken once.
+  (when-let [waiters (get-in rt [:opening id])]
+    (def ch (ev/chan 1))
+    (array/push waiters ch)
+    (ev/take ch)
+    (break (open-session rt id opts)))
+  (def waiters @[])
+  (put-in rt [:opening id] waiters)
+  (defer (do (put-in rt [:opening id] nil) (each ch waiters (ev/give ch true)))
+    (def store (rt :store))
+    (def revived (not (nil? (session/record store id))))
+    (def sopts (merge opts {:dir (rt :dir)
+                            :on-fact |(facts/emit (rt :telemetry) $0 $1)
+                            :runtime-host-call (fn [call payload]
+                                                 (if-let [h (rt :host-calls)] (h id call payload) :unhandled))
+                            :on-event (let [build (wire/make-builder)]
+                                        |(when-let [w (build $)] (bus/publish (rt :bus) (stream-topic id) w)))}))
+    (def s (session/open store id sopts))
+    (def entry @{:id id :session s :crashes 0
+                 # A rebuild reopens the saved session, never creates it.
+                 :opts (put (merge sopts) :create nil)})
+    (def runner
+      (fn [task]
+        (when (entry :failed) (errorf "session %s failed after repeated crashes" id))
+        (def s (entry :session))
+        (def [ok r] (protect (session/turn store s (task :text))))
+        (unless ok
+          # A dead kernel is a crash: the turn fails with the reason and is not
+          # run again; the session is rebuilt for the next one.
+          (when (get-in s [:kernel :crashed])
+            (record-crash rt id r)
+            (ev/go (fn [] (rebuild rt entry)) nil (ev/chan 1)))
+          (error r))
+        (put entry :crashes 0)
+        (tm/emit (rt :telemetry) turn-finished {:steps (r :steps) :stop (string (r :stop))})
+        (bus/publish (rt :bus) (stream-topic id) {:type "turn_end" :text (r :text) :stop (string (r :stop))})
+        {:text (r :text) :stop (string (r :stop)) :steps (r :steps)}))
+    (def lane (lanes/make-lane store id runner
+                               |(bus/publish (rt :bus) (string "agent/" id "/tasks") $ :durable true)))
+    (lanes/start lane)
+    (put entry :lane lane)
+    (put (rt :sessions) id entry)
+    (tm/emit (rt :telemetry) session-created {:model (s :model-id) :revived revived})
+    (bus/publish (rt :bus) "runtime/sessions" {:event "opened" :id id} :durable true)
+    entry))
 
 (defn- entry-of [rt id]
   (or (get-in rt [:sessions id]) (errorf "no open session %s" id)))
