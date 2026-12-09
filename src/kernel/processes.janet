@@ -33,8 +33,13 @@
     (truthy? (start-id pid))))
 
 (defn signal-group
-  "Send `signal` (\"TERM\" or \"KILL\") to the process group led by `pid`; true when it was delivered."
+  ```Send `signal` ("TERM", "KILL" or "0") to the process group led by
+  `pid`; true when it was delivered. The one place a group is signalled: a
+  negative pid must follow `--`, because procps-ng's kill reads
+  `kill -KILL -11` as `kill(-1)`, every process there is; and a pid of 1 or
+  less is never a program the agent started.```
   [pid signal]
+  (unless (and (int? pid) (> pid 1)) (errorf "signal-group: %v is not a program's pid" pid))
   (def p (os/spawn ["/bin/kill" (string "-" signal) "--" (string "-" pid)] :p {:out :pipe :err :pipe}))
   (ev/read (p :err) :all)
   (def code (os/proc-wait p))

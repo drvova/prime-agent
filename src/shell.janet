@@ -9,6 +9,7 @@
 
 (import ./types :as types)
 (import ./kernel/orphan_journal :as orphans)
+(import ./kernel/processes :as processes)
 
 (def default-timeout "Seconds a command may run by default." 120)
 (def max-output "Bytes of output kept per stream." (* 1024 1024))
@@ -32,9 +33,7 @@
 
 (defn- kill-group [proc]
   # The child is its own process group leader (setsid below): signal the group.
-  (def pid (proc :pid))
-  (try (os/execute ["/bin/kill" "-KILL" (string "-" pid)] :p {:out :pipe :err :pipe})
-    ([_] nil))
+  (processes/signal-group (proc :pid) "KILL")
   (try (os/proc-kill proc) ([_] nil)))
 
 (defn run

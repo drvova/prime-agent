@@ -15,12 +15,27 @@
   (is= {:exit 3 :stdout (string tmp "\nhello\nunset\n") :stderr "err\n" :timed-out false :truncated 0} r)
   (is (not= (os/cwd) tmp)))
 
+(defn running? [pid]
+  (def st (try (slurp (string "/proc/" pid "/stat")) ([_] nil)))
+  (and st (not= "Z" (first (string/split " " (string/slice st (+ 2 (last (string/find-all ")" st)))))))))
+
 (deftest shell-timeout-kills-the-process-group
+  # The command's own group dies with it; a program outside that group (the
+  # decoy) is untouched, as procps-ng reads `kill -KILL -<pid>` without `--`
+  # as a signal to every process.
+  (def decoy (os/spawn ["/bin/sleep" "60"] :p))
+  (def bg (string tmp "/bg.pid"))
   (def t0 (os/clock :monotonic))
-  (def r (shell/run scope "sleep 30 & sleep 30; echo never" :timeout 0.3))
+  (def r (shell/run scope (string "/bin/sleep 30 & echo $! > " bg "; /bin/sleep 30; echo never") :timeout 0.3))
   (is (r :timed-out))
   (is (< (- (os/clock :monotonic) t0) 5))
-  (is= "" (r :stdout)))
+  (is= "" (r :stdout))
+  (def pid (scan-number (string/trim (slurp bg))))
+  (def deadline (+ (os/clock :monotonic) 5))
+  (while (and (running? pid) (< (os/clock :monotonic) deadline)) (ev/sleep 0.02))
+  (is (not (running? pid)) "the command's background program was killed with its group")
+  (is (running? (decoy :pid)) "a program outside the group lives")
+  (os/proc-kill decoy true))
 
 (deftest shell-stdin
   (is= "abc" ((shell/run scope "cat" :stdin "abc") :stdout)))
