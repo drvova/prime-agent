@@ -575,6 +575,15 @@ Remains:
 - The keeper stopping its daemon when the keeper itself is signalled, and
   `status`/`doctor` reading the death log.
 - A per-session stream sequence on events published outside the stream.
+- Nothing records a stop intent yet (a stop that escalates to a kill).
+- `bus/last-seq`, `bus/tail` and the store-backed replay copy the whole
+  `bus` stream on each call; the stream itself is never compacted.
+
+Review fixes (branch `port/w9-runtime-review`): a background job an
+untrusted turn spawned keeps that turn's trust after it ends (each cell
+records the trust it started under); an aborted turn or a stopping session
+cancels its open question; the TUI's daemon launch passes its environment
+(`:pde`), so the keeper runs.
 
 ### W10 — Terminal UI (pa-tui 128k)
 - Full parity (D4): chat view with markdown and code, the editor (history,
