@@ -199,10 +199,6 @@
       (when (<= (+ w ew) limit) (array/push out [ellipsis last-style]))
       out)))
 
-(defn pad-line "A line padded with plain spaces to `width` columns." [line width]
-  (def w (line-width line))
-  (if (>= w width) line [;line [(string/repeat " " (- width w)) nil]]))
-
 (defn wrap-line
   ```Wrap a line of spans to `width` columns at spaces: a word longer than a
   row breaks between clusters, and a wrapped row never starts with the
