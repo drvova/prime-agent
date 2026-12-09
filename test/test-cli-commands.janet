@@ -202,11 +202,12 @@
        (telemetry-switch/switch {"DO_NOT_TRACK" "1" "PRIME_AGENT_TELEMETRY" "1"} m))
   (is= {:enabled true :by :env :reason "forced on by PRIME_AGENT_TELEMETRY=1"}
        (telemetry-switch/switch {"PRIME_AGENT_TELEMETRY" "yes"} m))
-  (def off (run-cli ["telemetry" "off"] dir))
+  # The harness's PI_OFFLINE would force telemetry off; these runs clear it.
+  (def off (run-cli ["telemetry" "off"] dir {"PI_OFFLINE" ""}))
   (is= 0 (off :code))
   (is (string/has-prefix? "Telemetry turned off. Nothing more is sent; unsent events are dropped.\nTelemetry is off (turned off in settings)." (off :out)))
   (is= false (get-in (json/decode (slurp (string dir "/settings.json"))) [:telemetry :enabled]))
-  (def forced (run-cli ["telemetry" "on"] dir {"DO_NOT_TRACK" "1"}))
+  (def forced (run-cli ["telemetry" "on"] dir {"DO_NOT_TRACK" "1" "PI_OFFLINE" ""}))
   (is (string/has-prefix? "Saved telemetry on in settings, but it stays off (forced off by DO_NOT_TRACK)." (forced :out)))
   (is= {:code 1 :out "" :err "Error: Usage: prime-agent telemetry [status|on|off]\n"} (run-cli ["telemetry" "maybe"] dir)))
 

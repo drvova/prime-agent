@@ -46,7 +46,7 @@
     s)
   (defn alive? [] (= 0 (os/execute ["tmux" "-S" socket "has-session" "-t" session] :p {:out null :err null})))
   (tmux "new-session" "-d" "-s" session "-x" (string (or cols 120)) "-y" (string (or rows 40))
-        (string "env PRIME_AGENT_DIR=" dir " PRIME_AGENT_TELEMETRY=1 " (string/join (or env []) " ") " "
+        (string "env PRIME_AGENT_DIR=" dir " PRIME_AGENT_TELEMETRY=1 PI_OFFLINE= " (string/join (or env []) " ") " "
                 janet-bin " " (os/cwd) "/bin/prime-agent --model faux --script " script-path))
   {:dir dir :tmux tmux :screen screen :wait-for wait-for :wait-gone wait-gone :alive? alive?
    :stop (fn []
