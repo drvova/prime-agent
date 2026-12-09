@@ -238,6 +238,36 @@ that closes it. Sizes are the Rust non-test lines it covers.
 - Verifier: `prompt_guards.rs`'s rule ported: every kernel function and the
   capability reference agree.
 
+Status (branch `port/w4-tools4`):
+
+- Done. `fs-symbol` and `fs-read` outlines (`src/symbol_index.janet`),
+  `output-read`, `context-edit`, `goal`, `event-*` (`src/events.janet`),
+  `attach-image`, `rz-*` over an installed rizin (`src/rizin.janet`),
+  `web-read` as readable markdown and `web-crawl` breadth first
+  (`src/web.janet`), and the prompt guard (`test/test-prompt-guards.janet`).
+- Done, W4b. The built-in shell (`src/shell/`): the parser, expansions with
+  `pa-shell`'s bounds (1,000,000 brace words, 32 MiB a word, 32 MiB of
+  `$(...)` output), pipelines on fibers with ev-channel pipes, and the
+  utilities in-process under `src/shell/util/` (`ls`, `cat`, `grep`, `sed`,
+  `find`, `sort`, `jq`, ...). An option a utility lacks goes to the program of
+  the same name, or fails naming it (rc 2). `jq` is Janet (`src/shell/jq/`:
+  value model with jq 1.7 number printing, parser, builtins, a
+  continuation-passing evaluator with a 50,000 call-depth bound and JSON
+  depth 10,000). `bash` runs on it unless global settings say
+  `"shell": "system"` or name a `shellPath` (`/bin/sh` then). `$$` and `$!`
+  are job numbers; a group kill goes only through
+  `processes/signal-group`. `api-help "shell"` ends with the shell reference
+  from `shell.md`'s "What `bash` is", adapted to the Janet shell.
+  `pa-shell`'s corpus (`test/fixtures/shell/corpus.txt`, 90 cases, jq's
+  included) replays in `test/test-shell-corpus.janet`.
+- Remains. `refine` and `better`, which need a turn-end hook in
+  `src/engine/` (a refinement pass on another model; `better`'s rewrite and
+  its acceptance checks); `web-read save:` (png/pdf capture through a
+  browser) and `web-automate`. In the shell: `sed` labels and branches,
+  `find -exec`, `trap` beyond `EXIT`, `umask`/`ulimit`, and jq's `--stream`,
+  `--seq`, `input_line_number`, `localtime`, `?//` and modules, which run on
+  the installed program; jq's regular expressions have no look-around.
+
 ### W5 — Session storage and lifecycle (session 15k, agent_state 1k, pa-log 2k)
 - Leases, the display transcript, the saved-session catalog and its cache,
   usage scan, navigation and fork rules, revival, JSONL import and export.
