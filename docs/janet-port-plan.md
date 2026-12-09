@@ -250,8 +250,14 @@ that closes it. Sizes are the Rust non-test lines it covers.
   its own event names); `better`'s brief depth rule for a child's
   delegation levels and its telemetry facts; the compaction estimate's
   per-provider image sizing (an image counts a flat estimate); a thinned
-  result's informative-lines preview (it keeps head and tail); a side
-  question's partial text is not cleared before a retry.
+  result's informative-lines preview (it keeps head and tail).
+- Review (`port/w3-compaction-review`): a side question's transient
+  retry now runs (a local named `delay` was Janet's macro) and withdraws the
+  failed attempt's text; a call no result answered (the loop guard's cut
+  siblings, a copy taken while a cell runs) gets a failed synthetic result
+  in every provider's request (`turn/transform-messages`). W4's Remains
+  and the runtime list still name `refine`/`better` and
+  `session.record_better_outcome`: they are done here.
 
 ### W4 — Tools to full parity (tools, fs_edit, fs_search, symbol_index, web_*, prefetch: 14k)
 - `fs-symbol`, `output-read`, `context-edit`, `goal`, `refine`, `better`,
