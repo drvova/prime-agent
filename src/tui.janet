@@ -21,6 +21,13 @@
 #   screens          THE screen registry (overlays and pickers), the picker
 #   app              the state and what keys, events and replies do to it
 #   layout           where everything goes on a frame
+#   todo_panel       the todo tray docked above the editor
+#   bash_card        the user's `!` commands and their cards in the chat
+#   question         the kernel's `ask` panel
+#   side_question    `/btw` side questions
+#   context_view     the context window (`/context`)
+#   bash_view        the kernel's jobs and the persistent shells (`/bash`)
+#   agents_view      the session's family, its traffic and controls (`/agents`)
 #
 # Extension points:
 #   - A screen (overlay or picker): `(screens/register "name" (fn [app arg]
