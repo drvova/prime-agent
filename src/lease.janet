@@ -4,7 +4,9 @@
 # onto that name (atomic: the rename fails while another owner holds it), so
 # a Janet daemon and a Rust one an earlier release left running see the same
 # lease. An owner whose process is gone (or whose pid now names another
-# process, by its start identity) is stale and is reclaimed.
+# process, by its start identity) is stale and is reclaimed. Every change of
+# a lease directory (take, release, reclaim) runs under its guard lock
+# (`with-guard`), as the Rust and TS products' do.
 
 (import ./std/json :as json)
 (import ./std/sha256 :as sha256)
@@ -84,6 +86,43 @@
   (when (try (do (os/rename dir stale) true) ([_] false))
     (remove-tree stale)))
 
+(def stale-guard-after "Seconds after which a guard is stale and may be reclaimed (TS `stale: 5000`)." 5)
+(def fast-guard-attempts "Attempts before a fast guard acquisition gives up (TS `withLeaseGuard`'s 100 retries)." 100)
+
+(defn with-guard
+  ```Run (f) while holding the guard of the lease directory `dir`: a bare
+  <dir>.guard directory (it stays empty: the TS product reclaims a foreign
+  guard by rmdir), so lease changes by any process, Janet's, Rust's or the
+  TS product's, never interleave. `wait` is :fast (the release path holds
+  the guard only for bookkeeping, so after 100 tries it fails) or
+  :through-stale (the open path outlasts the stale window, since a holder
+  killed mid-change never releases its guard). A guard older than the
+  window is reclaimed, but only while the lease's owner is provably gone (a
+  live owner may hold it mid-release). Raises "Could not coordinate session
+  lease: <dir>" when the guard stays busy.```
+  [dir wait f]
+  (def guard (string dir ".guard"))
+  (def deadline (when (= wait :through-stale) (+ (os/clock :monotonic) stale-guard-after 0.5)))
+  (var acquired false)
+  (var attempt 0)
+  (var exhausted false)
+  (while (not (or acquired exhausted))
+    (if (os/mkdir guard)
+      (set acquired true)
+      (do
+        # Every contention spends the budget, stale or not.
+        (++ attempt)
+        (set exhausted (if deadline (>= (os/clock :monotonic) deadline) (>= attempt fast-guard-attempts)))
+        (unless exhausted
+          (def modified (os/stat guard :modified))
+          (unless (and modified (> (- (os/time) modified) stale-guard-after)
+                       (let [[ok owner] (protect (read-owner dir))]
+                         (and ok (or (nil? owner) (not (owner-alive? owner)))))
+                       (try (do (os/rmdir guard) true) ([_] false)))
+            (ev/sleep (/ (+ 10 (% attempt 5)) 1000)))))))
+  (unless acquired (errorf "Could not coordinate session lease: %s" dir))
+  (defer (try (os/rmdir guard) ([_] nil)) (f)))
+
 (defn acquire
   ```Take the lease on the session at `session-path` for this process, naming
   the session `session-id` in it. Raises "Session is already active in
@@ -99,45 +138,62 @@
   (def owner {:version lease-version :token token :pid pid :processStartId (process-start-id pid)
               :activeSessionId session-id :sessionPath (canonical-session-path session-path)
               :createdAt (os/strftime "%Y-%m-%dT%H:%M:%SZ")})
-  (var lease nil)
-  (var attempts 0)
-  (while (not lease)
-    (when (>= attempts 8) (errorf "Could not take the session lease: %s" dir))
-    (++ attempts)
-    (def candidate (string dir ".candidate-" pid "-" token "-" attempts))
-    (os/mkdir candidate)
-    (spit (string candidate "/owner.json") (json/encode owner))
-    (if (try (do (os/rename candidate dir) true) ([_] false))
-      (set lease {:dir dir :token token :session-path (owner :sessionPath)})
-      (do
-        (remove-tree candidate)
-        (def holder (read-owner dir))
-        (when (and holder (owner-alive? holder))
-          (let [sid (get holder :activeSessionId)]
-            (errorf "Session is already active in %s: %s"
-                    (if (and (string? sid) (not (empty? sid))) sid (string "another process (pid " (holder :pid) ")"))
-                    (owner :sessionPath))))
-        (reclaim dir))))
-  lease)
+  # The open path outlasts a guard a dead holder left (see with-guard).
+  (with-guard dir :through-stale
+    (fn []
+      (var lease nil)
+      (var attempts 0)
+      (while (not lease)
+        (when (>= attempts 8) (errorf "Could not take the session lease: %s" dir))
+        (++ attempts)
+        (def candidate (string dir ".candidate-" pid "-" token "-" attempts))
+        (os/mkdir candidate)
+        (spit (string candidate "/owner.json") (json/encode owner))
+        (if (try (do (os/rename candidate dir) true) ([_] false))
+          (set lease {:dir dir :token token :session-path (owner :sessionPath)})
+          (do
+            (remove-tree candidate)
+            (def holder (read-owner dir))
+            (when (and holder (owner-alive? holder))
+              (let [sid (get holder :activeSessionId)]
+                (errorf "Session is already active in %s: %s"
+                        (if (and (string? sid) (not (empty? sid))) sid (string "another process (pid " (holder :pid) ")"))
+                        (owner :sessionPath))))
+            (reclaim dir))))
+      lease)))
 
 (defn release
   "Give up a lease taken by `acquire`, if this process still owns it."
   [lease]
-  (def owner (try (read-owner (lease :dir)) ([_] nil)))
-  (when (and owner (= (owner :token) (lease :token)))
-    (remove-tree (lease :dir))))
+  (try
+    (with-guard (lease :dir) :fast
+      (fn []
+        (def owner (try (read-owner (lease :dir)) ([_] nil)))
+        (when (and owner (= (owner :token) (lease :token)))
+          (reclaim (lease :dir)))))
+    # A guard busy past its budget leaves the lease to the stale reclaim.
+    ([_] nil)))
 
 (defn reclaim-dead-owner-leases
-  "Remove every lease under `agent-dir` whose owner is gone; returns how many."
+  ```Remove every lease under `agent-dir` whose owner is gone, each under its
+  guard, and the directories interrupted reclaims left; returns how many.```
   [agent-dir]
   (def parent (string agent-dir "/session-leases"))
   (var n 0)
   (when (os/stat parent)
     (each name (os/dir parent)
       (def dir (string parent "/" name))
-      (when (string/has-suffix? ".lock" name)
-        (def owner (try (read-owner dir) ([_] nil)))
-        (unless (and owner (owner-alive? owner))
-          (reclaim dir)
-          (++ n)))))
+      (cond
+        (string/has-suffix? ".lock" name)
+        (when (try (with-guard dir :fast
+                     (fn []
+                       (def owner (try (read-owner dir) ([_] nil)))
+                       (unless (and owner (owner-alive? owner))
+                         (reclaim dir)
+                         true)))
+                ([_] nil))
+          (++ n))
+        # What an interrupted reclaim left.
+        (string/find ".lock.stale-" name)
+        (do (remove-tree dir) (++ n)))))
   n)

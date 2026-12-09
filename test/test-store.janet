@@ -96,6 +96,37 @@
   (is= 1 (lease/reclaim-dead-owner-leases tmp))
   (is= nil (os/stat dir)))
 
+(deftest the-open-path-outlasts-a-fresh-guard-of-a-dead-holder
+  # A holder killed mid-change leaves an owner that is gone and a brand-new
+  # guard: the open waits the guard out (never stealing it early) and wins.
+  (def path (string tmp "/sessions/guarded.jsonl"))
+  (def dir (lease/lease-directory tmp path))
+  (os/mkdir dir)
+  (spit (string dir "/owner.json") (json/encode {:version 1 :token "t" :pid 2147483632 :sessionPath path}))
+  (os/mkdir (string dir ".guard"))
+  (def started (os/clock :monotonic))
+  (def l (lease/acquire tmp path "s1"))
+  (def waited (- (os/clock :monotonic) started))
+  (is (>= waited (- lease/stale-guard-after 1.25)) (string "the fresh guard was not waited out: " waited))
+  (is (nil? (os/stat (string dir ".guard"))))
+  (lease/release l)
+  (is (nil? (os/stat dir))))
+
+(deftest a-stale-guard-of-a-live-owner-is-never-stolen
+  (def path (string tmp "/sessions/live-guard.jsonl"))
+  (def l (lease/acquire tmp path "s1"))
+  (def guard (string (l :dir) ".guard"))
+  (os/mkdir guard)
+  (os/touch guard 1000 1000)
+  # The release fails fast and leaves the lease; the open answers the owner.
+  (lease/release l)
+  (is (os/stat (l :dir)))
+  (throws (lease/acquire tmp path) "Could not coordinate session lease")
+  (is (os/stat guard))
+  (os/rmdir guard)
+  (lease/release l)
+  (is (nil? (os/stat (l :dir)))))
+
 (deftest sha256-matches-the-standard
   (is= ["e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"]
