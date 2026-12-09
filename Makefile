@@ -248,14 +248,15 @@ build/tty.so: csrc/tty.c
 # The tests start and kill process groups: where unshare can, they run in a
 # process namespace of their own, so a stray signal never reaches the
 # machine's other processes. `sh` is the namespace's pid 1 and reaps the
-# orphans the tests leave, as init would.
+# orphans the tests leave, as init would. The tests are the first the kernel
+# ends when memory runs out (oom_score_adj 1000), never the machine's own.
 JANET_TEST_NS := $(shell unshare --pid --fork --mount-proc true 2>/dev/null && echo yes)
 
 janet-test: janet-native
 ifeq ($(JANET_TEST_NS),yes)
-	unshare --pid --fork --mount-proc sh -c '$(JANET) test/run.janet; exit $$?'
+	unshare --pid --fork --mount-proc sh -c 'echo 1000 > /proc/self/oom_score_adj 2>/dev/null; $(JANET) test/run.janet; exit $$?'
 else
-	$(JANET) test/run.janet
+	sh -c 'echo 1000 > /proc/self/oom_score_adj 2>/dev/null; exec $(JANET) test/run.janet'
 endif
 
 # Re-record the Janet kernel's golden corpus (review the diff of test/golden/expected.jsonl).
