@@ -3,9 +3,9 @@
 # (`export-jsonl`, `pa_core::session::store::export`).
 #
 # The import reads `<agent dir>/agent.db` through the `sqlite3` program when
-# both are there (no SQLite library is linked: the program is asked for each
-# transcript's lines, as hex, from the `transcripts` and `transcript_lines`
-# tables), and the JSONL session files under `<agent dir>/sessions` the
+# both are there (src/agent_db.janet: each transcript's lines, as hex, from
+# the `transcripts` and `transcript_lines` tables, and an older database's
+# `entries`), and the JSONL session files under `<agent dir>/sessions` the
 # database does not hold. Each transcript is copied byte for byte, under the
 # session id its header names, and marked with its locator so it is never
 # imported twice; the files and the database are left as they were.
@@ -15,42 +15,7 @@
 (import ./session :as session)
 (import ./transcript :as transcript)
 (import ./ai/models :as models)
-
-(def transcripts-query
-  "The query that reads every transcript's lines from agent.db, in order."
-  (string "SELECT t.locator AS locator, hex(l.bytes) AS hex FROM transcripts t "
-          "JOIN transcript_lines l ON l.transcript = t.id ORDER BY t.locator, l.seq;"))
-
-(defn sqlite3-program
-  "The sqlite3 program on the launch environment's PATH, or nil."
-  [env]
-  (find |(os/stat $) (map |(string $ "/sqlite3") (string/split ":" (get env "PATH" "")))))
-
-(defn- read-stream-all [stream]
-  (def buf @"")
-  (while (ev/read stream 65536 buf))
-  buf)
-
-(defn database-transcripts
-  ```The transcripts agent.db holds, read through the sqlite3 program:
-  @{locator bytes}. Raises with sqlite3's own message when it fails.```
-  [program db]
-  (def proc (os/spawn [program "-readonly" "-json" db transcripts-query] :p {:out :pipe :err :pipe}))
-  (def out-ch (ev/chan 2))
-  (ev/go (fn [] (ev/give out-ch [:out (read-stream-all (proc :out))])))
-  (ev/go (fn [] (ev/give out-ch [:err (read-stream-all (proc :err))])))
-  (def got (tabseq [_ :range [0 2] :let [[k v] (ev/take out-ch)]] k v))
-  (def code (os/proc-wait proc))
-  (os/proc-close proc)
-  (unless (zero? code) (errorf "sqlite3: %s" (string/trim (got :err))))
-  (def found @{})
-  (unless (empty? (string/trim (got :out)))
-    (each row (json/decode (got :out))
-      (def bytes (or (found (row :locator)) (let [b @""] (put found (row :locator) b) b)))
-      (def text (row :hex))
-      (loop [i :range [0 (length text) 2]]
-        (buffer/push-byte bytes (scan-number (string/slice text i (+ i 2)) 16)))))
-  found)
+(import ./agent_db :as agent-db)
 
 (defn- jsonl-files [dir]
   (def out @[])
@@ -100,10 +65,10 @@
   [store agent-dir &named env]
   (def report @{:imported @[] :skipped @[] :failed @[]})
   (def db (string agent-dir "/agent.db"))
-  (def program (sqlite3-program (or env {})))
+  (def program (agent-db/sqlite3-program (or env {})))
   (def from-db
     (if (and program (os/stat db))
-      (try (database-transcripts program db)
+      (try (agent-db/transcripts program db agent-dir)
         ([err] (array/push (report :failed) [db (string err)]) @{}))
       @{}))
   (def sources (merge from-db (tabseq [f :in (jsonl-files (string agent-dir "/sessions")) :unless (from-db f)]

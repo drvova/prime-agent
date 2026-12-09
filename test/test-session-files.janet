@@ -10,6 +10,8 @@
 (import ../src/transcript :as transcript)
 (import ../src/runtime/daemon :as daemon)
 (import ../src/runtime/runtime :as runtime)
+(import ../src/agent_db :as agent-db)
+(import ./sqlite3_standin :as standin)
 
 (def here (string/slice (dyn :current-file) 0 (- (length (dyn :current-file)) (length "/test-session-files.janet"))))
 (def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-files-" (os/time) (math/floor (* 1e6 (os/clock)))))
@@ -27,8 +29,8 @@
 (defn- agent-dir-with-install
   ```An agent dir as a Rust install leaves it: a JSONL session file, and an
   agent.db that holds another transcript (served by a stand-in for the
-  sqlite3 program, which answers the query with sqlite3's -json output and
-  records how it was called).```
+  sqlite3 program, which answers with sqlite3's -json output and records
+  how it was called).```
   [name]
   (def dir (string tmp "/" name))
   (os/mkdir dir)
@@ -36,14 +38,11 @@
   (os/mkdir (string dir "/sessions/--tmp--"))
   (spit (string dir "/sessions/--tmp--/" fixture-id ".jsonl") fixture)
   (spit (string dir "/agent.db") "SQLite format 3\0")
-  (def bin (string dir "/bin"))
-  (os/mkdir bin)
   (def lines (transcript/split-lines db-transcript))
-  (def rows (map |{:locator (string dir "/sessions/--tmp--/db-session.jsonl") :hex (hex $)} lines))
-  (spit (string bin "/answer.json") (string (json/encode rows) "\n"))
-  (spit (string bin "/sqlite3")
-        (string "#!/bin/sh\nprintf '%s\\n' \"$@\" > " bin "/args\ncat " bin "/answer.json\n"))
-  (os/chmod (string bin "/sqlite3") 8r755)
+  (standin/install (string dir "/bin")
+                   [[agent-db/tables-query (standin/json-output ["name"] [["sessions"] ["transcript_lines"] ["transcripts"]])]
+                    [agent-db/transcripts-query
+                     (standin/json-output ["locator" "hex"] (map |[(string dir "/sessions/--tmp--/db-session.jsonl") (hex $)] lines))]])
   dir)
 
 (deftest a-rust-install-is-imported-once
@@ -53,7 +52,9 @@
   (def file (string dir "/sessions/--tmp--/" fixture-id ".jsonl"))
   (def db-locator (string dir "/sessions/--tmp--/db-session.jsonl"))
   (is= {:imported @[file db-locator] :skipped @[] :failed @[]} (files/import-all st dir :env env))
-  (is= (string "-readonly\n-json\n" dir "/agent.db\n" files/transcripts-query "\n") (string (slurp (string dir "/bin/args"))))
+  (is= (string/join (map |(string/format "-batch\n-init\n/dev/null\n-readonly\n-json\n%s/agent.db\n%s\n" dir $)
+                         [agent-db/tables-query agent-db/transcripts-query]))
+       (string (slurp (string dir "/bin/args"))))
   (is= {:imported @[] :skipped @[file db-locator] :failed @[]} (files/import-all st dir :env env))
   # Without the sqlite3 program only the files are read.
   (def st2 (log/open (string dir "/other.wal")))
@@ -65,6 +66,31 @@
   (is= {:imported @[file] :skipped @[] :failed @[[(string dir "/agent.db") "sqlite3: Error: file is not a database"]]}
        (files/import-all st3 dir :env env))
   (log/close st3)
+  (log/close st))
+
+(deftest an-older-databases-entries-table-is-imported
+  # A database migration 2 never ran on keeps its sessions as entries rows:
+  # one imported from a file (its locator), one written there (a locator
+  # under sessions/), each with or without its file's final newline.
+  (def dir (string tmp "/entries"))
+  (os/mkdir dir)
+  (spit (string dir "/agent.db") "SQLite format 3\0")
+  (def lines (transcript/split-lines db-transcript))
+  (def source (string dir "/old/imported.jsonl"))
+  (def written-header `{"type":"session","id":"written","timestamp":"2026-10-03T09:00:00.000Z","cwd":"/tmp","version":3}`)
+  (standin/install (string dir "/bin")
+                   [[agent-db/tables-query (standin/json-output ["name"] [["entries"] ["events"] ["sessions"]])]
+                    [agent-db/entries-only-query
+                     (standin/json-output ["id" "source" "trailing" "hex"]
+                                          [;(map |["db-session" source 1 (hex (string/trimr $ "\n"))] lines)
+                                           ["written" nil 0 (hex written-header)]])]])
+  (def st (log/open (string dir "/agent.wal")))
+  (is= {:imported @[source (string dir "/sessions/written.jsonl")] :skipped @[] :failed @[]}
+       (files/import-all st dir :env {"PATH" (string dir "/bin")}))
+  (is= db-transcript (string/join (session/lines st "db-session")))
+  (def out (string tmp "/entries-out"))
+  (files/export-jsonl st out :session "written")
+  (is= written-header (string (slurp (string out "/written.jsonl"))))
   (log/close st))
 
 (deftest an-imported-session-is-listed-resumed-written-and-exported
