@@ -31,7 +31,9 @@
   [app cols rows]
   (def scr (screen/make cols rows))
   (def ed (app :editor))
-  (def connected (app :connected))
+  # A window recovering a lost connection keeps its editor: what is typed
+  # meanwhile runs once reattached.
+  (def connected (or (app :connected) (app :reconnecting)))
   # The editor: its visual rows at the width after the two-column prompt.
   (def lay (editor/layout ed (max 1 (- cols 2))))
   (def ed-rows (lay :rows))
@@ -83,7 +85,9 @@
   (eachp [i l] over-lines (screen/fill-row scr (+ over-top i) 0 nil) (screen/put-line scr (+ over-top i) l))
   # The editor's rule, the editor, the tray.
   (screen/put-line scr rule-row [[(string/repeat "─" cols) :border]])
-  (when (app :running) (screen/put-line scr rule-row [[" working " :dim]] 2))
+  (cond
+    (app :reconnecting) (screen/put-line scr rule-row [[" reconnecting… " :warning]] 2)
+    (app :running) (screen/put-line scr rule-row [[" working " :dim]] 2))
   (if connected
     (for i 0 ed-h
       (def r (+ ed-first i))

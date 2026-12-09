@@ -40,6 +40,8 @@
 (import ./images :as images)
 (import ./attention :as attention)
 (import ./mouse :as mouse)
+(import ./reconnect :as reconnect)
+(import ./notices :as notices)
 # The chrome's screens and commands (/keys, the ? overview, /copy) register as they load.
 (import ./shortcuts)
 (import ./clipboard)
@@ -55,7 +57,7 @@
   @{:info info :keymap (or km (kb/keymap)) :chat c :editor (editor/make)
     :status @{:name nil :model (info :model)} :screens @[] :complete nil
     :connected false :running false :sid nil :attach-seq 0 :switching nil :held @[] :queue nil :todos nil :question nil
-    :effects @[] :counters @{} :exit-armed false :pending @[] :image-protocol image-protocol :focused true})
+    :effects @[] :counters @{} :replaying @{} :exit-armed false :pending @[] :image-protocol image-protocol :focused true})
 
 (defn- effect [app & e] (array/push (app :effects) (tuple ;e)))
 
@@ -160,6 +162,9 @@
 
 (defn- stream-of [sid] (string "agent/" sid "/stream"))
 
+(def- fault-topics ["crashed" "recovered" "failed"])
+(def- fault-subs (map |(string "faults/" $) fault-topics))
+
 (defn stream-event
   ```One event from the daemon's connection ({:event topic :data payload}):
   the attached session's stream events past what its snapshot holds are
@@ -169,7 +174,19 @@
   marker) is dropped.```
   [app e]
   (def d (e :data))
+  # The newest stored event this window saw: a reattach replays after it.
+  (when (pos? (get e :seq 0)) (put app :last-seq (max (get app :last-seq 0) (e :seq))))
   (cond
+    # The session's stored fault topics: the stream carries a fault live, so
+    # only a reattach's replay (what a subscription sends before its
+    # backfilled marker) is folded.
+    (index-of (e :sub) fault-subs)
+    (if (= (e :event) "backfilled")
+      (do (put (app :replaying) (e :sub) nil)
+        (put app :last-seq (max (get app :last-seq 0) (get e :through_seq 0))))
+      (when-let [_ (get-in app [:replaying (e :sub)])
+                 f (reconnect/fault-event (app :sid) (e :event) d)]
+        (event app f)))
     (nil? d) nil
     (= (e :event) (string "agent/" (app :sid) "/side_question")) (side-question/fold-event app d)
     (index-of (e :event) ["runtime/roster" "runtime/traffic"]) (agents-view/fold-feed app (e :event) d)
@@ -210,9 +227,56 @@
   # The views' feeds, and the kernel's questions: this client answers them.
   (each topic [(string "agent/" sid "/side_question") "runtime/roster" "runtime/traffic"]
     (effect app :call "subscribe" {:topic topic} :silent))
+  # The stored fault topics, from now, or after the last stored event seen
+  # when a reattach replays what the window missed.
+  (def from (app :replay-from))
+  (put app :replay-from nil)
+  (each t fault-topics
+    (def sub (string "faults/" t))
+    (when from (put (app :replaying) sub true))
+    (effect app :call "subscribe" {:topic (string "agent/" sid "/" t) :sub sub :since (if from {:after from} "now")} :silent))
   (effect app :call "session.attach" {:userQuestions true} :silent)
   (each text (app :pending) (run-text app text))
   (array/clear (app :pending))
+  app)
+
+(defn lose-connection
+  ```The daemon's connection ended unannounced: the window keeps its chat
+  and editor and waits for a reattach; what is submitted meanwhile runs
+  once reattached.```
+  [app]
+  (put app :connected false)
+  (put app :reconnecting true)
+  (put app :running false)
+  (put app :bash-running false)
+  (chat/notice (app :chat) reconnect/lost-note :warning)
+  app)
+
+(defn reattach
+  ```A lost connection is back: `snap` is the session's attach snapshot on the
+  new connection, `welcome` the daemon's, `client-version` this window's,
+  `lost-at` and `now` wall-clock seconds. The chat starts over from the
+  snapshot (the faults the window missed are replayed into it after,
+  src/tui/reconnect.janet), then says it reconnected, how the daemon died,
+  and the fault found on the session; the prompts submitted meanwhile run
+  after.```
+  [app sid snap welcome client-version lost-at now]
+  (def waiting (array/slice (app :pending)))
+  (array/clear (app :pending))
+  (put app :reconnecting nil)
+  (put app :switching sid)
+  (put app :replay-from (get app :last-seq 0))
+  (attach app sid snap)
+  (def c (app :chat))
+  (chat/notice c ;(reconnect/banner (welcome :version) client-version))
+  (when-let [rec (welcome :lastDeath)
+             row (notices/daemon-death-row rec nil)]
+    (chat/notice c ;row)
+    (effect app :track "tui crash notice" {:kind "daemon_death"}))
+  (when-let [row (reconnect/crash-row (snap :lastCrash) lost-at now)]
+    (chat/notice c ;row)
+    (effect app :track "tui crash notice" {:kind "session_last_crash"}))
+  (each text waiting (run-text app text))
   app)
 
 (defn reply

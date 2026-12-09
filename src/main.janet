@@ -180,6 +180,11 @@
                   :launch (launch/launch-options p session-cwd env)
                   :key-overrides (launch/key-overrides p model)
                   :initial-prompts (launch/prompts (p :messages) files nil)
+                  # A connection the daemon's death ended: polled for, and a
+                  # daemon started once when none comes back (src/tui/reconnect.janet).
+                  :reconnect (fn [] (daemon/connect dir))
+                  # A daemon whose keeper still owns the dir is its keeper's to restart.
+                  :ensure-daemon (fn [] (unless (os/stat (string dir "/" keeper/owner-file)) (ensure-daemon dir env)))
                   # A bare --resume (and `agents`) opens the sessions picker.
                   :open-screen (when (p :resume-bare) "sessions")
                   :telemetry (tm/build-client dir env "interactive")

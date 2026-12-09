@@ -34,6 +34,7 @@
 #   context_view     the context window (`/context`)
 #   bash_view        the kernel's jobs and the persistent shells (`/bash`)
 #   agents_view      the session's family, its traffic and controls (`/agents`)
+#   reconnect        recovering a connection the daemon's death ended
 #
 # Extension points:
 #   - A screen (overlay or picker): `(screens/register "name" (fn [app arg]
@@ -73,6 +74,8 @@
 (import ./tui/images :as images)
 (import ./tui/attention :as attention)
 (import ./tui/screens :as screens)
+(import ./tui/reconnect :as reconnect)
+(import ./telemetry/platform :as platform)
 
 (defn run
   ```Run the TUI. `connect` returns a daemon client (called on a background
@@ -142,6 +145,16 @@
              (when (= status :error) (ev/give inbox [:task-failed (fiber/last-value f)]))))
          nil (ev/chan 1))
   (var client nil)
+  # Whether the daemon announced its stop (`system/closing`): then the
+  # connection's end is the window's, not a death to recover from.
+  (var announced false)
+  (defn follow
+    "Hand connection `c`'s events to the run loop until it ends."
+    [c]
+    (forever
+      (def e (ev/take (c :events)))
+      (unless e (ev/give inbox [:closed c]) (break))
+      (ev/give inbox [:event e])))
   # The daemon: connect, open or create the session, follow its stream, attach.
   (ev/go (fn []
            (def [ok c] (protect (connect)))
@@ -174,11 +187,34 @@
                    (when-let [check (info :onboarding)
                               row (check (get-in r [1 :model]))]
                      (ev/give inbox [:notice row]))
-                   (forever
-                     (def e (ev/take (c :events)))
-                     (unless e (ev/give inbox [:closed]) (break))
-                     (ev/give inbox [:event e])))))))
+                   (follow c))))))
          nil tasks)
+  # A connection that ended unannounced (src/tui/reconnect.janet): the
+  # daemon is polled for at the recovery's pace, started once if the first
+  # attempt finds none, and the session reattached on the new connection.
+  (defn recover []
+    (def sid (a :sid))
+    (def r (reconnect/start (os/clock :monotonic) (os/time)))
+    (ev/go (fn []
+             (forever
+               (ev/sleep (max 0 (- (r :next) (os/clock :monotonic))))
+               (when (reconnect/expired? r (os/clock :monotonic)) (ev/give inbox [:reconnect-expired]) (break))
+               (def [ok c] (protect ((info :reconnect))))
+               (if ok
+                 (let [[ok2 snap] (protect (do ((c :call) "session.open" {:id sid :env (info :env)})
+                                                ((c :call) "subscribe" {:topic (string "agent/" sid "/stream")})
+                                                ((c :call) "session.snapshot" {:id sid :shape "attach"})))]
+                   (if ok2
+                     (do (ev/give inbox [:reattached c sid snap (r :lost-at)]) (follow c) (break))
+                     (do ((c :close))
+                       (ev/give inbox [:notice [(string "reattach failed: " snap " — retrying…") :warning]])
+                       (reconnect/back-off r (os/clock :monotonic)))))
+                 (do
+                   (when (and (reconnect/launch? r) (info :ensure-daemon))
+                     (def [lok l] (protect ((info :ensure-daemon))))
+                     (if lok (when l ((l :close))) (ev/give inbox [:notice [(string "could not start the daemon: " l) :warning]])))
+                   (reconnect/back-off r (os/clock :monotonic))))))
+           nil tasks))
   # Keys.
   (def input (os/open "/dev/stdin" :r))
   (ev/go (fn []
@@ -246,7 +282,8 @@
   (defn handle [msg]
     (match msg
       [:keys ks] (each k ks (app/key a k))
-      [:event e] (app/stream-event a e)
+      [:event e] (do (when (= (e :event) "system/closing") (set announced true))
+                   (app/stream-event a e))
       [:reply tag ok r] (app/reply a tag ok r)
       [:aborted] (put a :running false)
       [:connected c sid snap]
@@ -265,7 +302,18 @@
       [:notice row] (show row)
       [:connect-failed err] (do (set failure err) (set quit "daemon_closed"))
       [:task-failed err] (do (set failure err) (set quit "daemon_closed"))
-      [:closed] (do (set failure notices/shutdown-text) (set quit "daemon_closed"))
+      [:closed c]
+      (when (= c client)
+        (if (or announced (nil? (info :reconnect)) (nil? (a :sid)))
+          (do (set failure notices/shutdown-text) (set quit "daemon_closed"))
+          (do ((c :close))
+            (set client nil)
+            (app/lose-connection a)
+            (recover))))
+      [:reattached c sid snap lost-at]
+      (do (set client c)
+        (app/reattach a sid snap (c :welcome) platform/version lost-at (os/time)))
+      [:reconnect-expired] (do (set failure reconnect/expiry-note) (set quit reconnect/expiry-reason))
       [:eof] (set quit "daemon_closed")
       [:resize] (set shown nil))
     (each e (app/take-effects a) (perform e)))

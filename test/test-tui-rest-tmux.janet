@@ -1,0 +1,48 @@
+# The TUI's remaining items in a real terminal (test/tui_tmux.janet): a
+# window that reconnects after its daemon is killed.
+(use ./harness)
+(use ./tui_tmux)
+(import ../src/lease :as lease)
+(import ../src/kernel/processes :as processes)
+
+(defn- wait-until
+  "Call `f` until it answers truthy (20 s at most); its last answer."
+  [f]
+  (var v (f))
+  (def deadline (+ (os/clock :monotonic) 20))
+  (while (and (not v) (< (os/clock :monotonic) deadline))
+    (ev/sleep 0.05)
+    (set v (f)))
+  v)
+
+(defn- kill-daemon
+  "SIGKILL the daemon serving agent dir `dir` (its keeper restarts it); its pid."
+  [dir]
+  (def o (wait-until |(lease/live-owner dir (string dir "/daemon"))))
+  (is (processes/signal-process (o :pid) (o :processStartId) "KILL"))
+  (o :pid))
+
+(if (tmux-missing?)
+  (print "  skip tui-rest-in-tmux: tmux is not installed")
+  (do
+    (deftest a-window-reattaches-after-its-daemon-is-killed
+      (def t (launch "reconnect" [{:text "first answer"} {:code "(bash \"sleep 60\")"}] :rows 70))
+      (defer ((t :stop))
+        ((t :wait-for) "> ")
+        (type-in t "one" "Enter")
+        ((t :wait-for) "first answer")
+        # A turn runs a command when the daemon dies under it.
+        (type-in t "two" "Enter")
+        ((t :wait-for) "▸ eval")
+        (kill-daemon (t :dir))
+        (def s1 ((t :wait-for) "Session interrupted by a daemon restart"))
+        (is (string/find "Daemon restarted" s1) (string "no reconnect row: " s1))
+        (is (string/find "The Prime Agent daemon was killed by signal 9 (SIGKILL)" s1) (string "no death row: " s1))
+        (is (string/find "Session interrupted by a daemon restart" s1) (string "no crash row: " s1))
+        # Its chat was re-read, and the reattached session runs commands again.
+        (is (string/find "first answer" s1) (string "the chat was not re-read: " s1))
+        (type-in t "!echo reattached-ok" "Enter")
+        (def s2 ((t :wait-for) "✓ exit 0"))
+        (is (string/find "reattached-ok" s2) (string "the command did not run: " s2))))))
+
+(report)
