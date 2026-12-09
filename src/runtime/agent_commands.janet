@@ -3,12 +3,13 @@
 # picker): the session summaries in the shape the Rust release's
 # `sessions.list` rows have, a rename, a delete, a message delivered to a
 # session (a saved one woken for it), and the store's
-# JSONL export and import, which only the store's one writer may run.
+# JSONL export and import and reuse listing and prune, which only the store's one writer may run.
 # `methods` is merged into the RPC's table.
 
 (import ../session :as session)
 (import ../catalog :as catalog)
 (import ../session_files :as session-files)
+(import ../reuse :as reuse)
 (import ../ai/models :as models)
 (import ../cron/store :as cron-store)
 (import ../cron/jobs :as cron-jobs)
@@ -37,12 +38,12 @@
   (def running (truthy? (and lane (lane :running))))
   (def archived (= "archived" (get-in info [:state :status])))
   {:id id :sessionId id :activeSessionId (when entry id) :sessionName (info :name)
-   :cwd (info :cwd) :open (truthy? entry)
+   :cwd (info :cwd) :path (rec :locator) :open (truthy? entry)
    :lifecycle (cond archived "archived" entry "resident" "saved")
    :activity (if running "working" "idle")
    :statusLabel (when (and entry (entry :failed)) "failed")
    :isSessionActive (truthy? entry) :isStreaming running :isCompacting false
-   :attachedClients 0 :messageCount (info :messageCount) :firstMessage (info :firstMessage)
+   :attachedClients (length (get-in entry [:hub :clients] {})) :messageCount (info :messageCount) :firstMessage (info :firstMessage)
    :unfinishedActionCount (length queue)
    :modified (info :modified) :model (model-of info rec) :usage (info :usage)
    :sessionActions {:queuedCount (length queue)
@@ -96,6 +97,12 @@
     "sessions.export_jsonl"
     (fn [rt conn p]
       (session-files/export-jsonl (rt :store) (need p :out) :session (p :session) :base (rt :dir)))
+    "sessions.stored_lines"
+    (fn [rt conn p] (session-files/stored-lines (rt :store) (need p :locator)))
     "sessions.import"
     (fn [rt conn p]
-      (session-files/import-all (rt :store) (rt :dir) :env (get p :env {})))})
+      (session-files/import-all (rt :store) (rt :dir) :env (get p :env {})))
+    # `prime-agent reuse`: the client lists the skills a session in its
+    # directory sees; the store's entries and ledger are the daemon's.
+    "reuse.list" (fn [rt conn p] (reuse/listing (rt :store) (get p :skills [])))
+    "reuse.prune" (fn [rt conn p] (reuse/prune (rt :store) (get p :skills []) (need p :keys)))})

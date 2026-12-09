@@ -8,13 +8,15 @@
 # outlived it. The port's daemon is the agent dir's default service, so
 # `doctor --fix` keeps it and only removes orphan files. `status` and
 # `doctor` show the newest death its keeper recorded (keeper/last-death).
-# `shutdown --force` stops a daemon that does not stop when asked, or does
-# not answer, by signal: it records the stop intent first (so its keeper
-# restarts nothing), then TERM, then KILL, each only while the lease's
-# owner is still that process (processes/signal-process); without --force
-# such a daemon is reported as a failure.
+# `shutdown --force` kills a daemon that does not answer or does not stop
+# when asked: it records the stop intent first (so its keeper restarts
+# nothing), then TERM, then KILL, each only while the process is still the
+# lease's owner by its start identity (src/kernel/processes.janet
+# `signal-process`, the one way a process is signalled), its files removed
+# once it is gone.
 
 (import ../lease :as lease)
+(import ../kernel/processes :as processes)
 (import ../transcript :as transcript)
 (import ../runtime/daemon :as daemon)
 (import ../runtime/keeper :as keeper)
@@ -24,20 +26,21 @@
 
 (defn discover
   ```The daemon of agent dir `dir`, or nil when there is no trace of one:
-  {:socketPath :pid :uptimeSeconds :status :sessionCount :isDefault}.```
+  {:socketPath :pid :startId :version :uptimeSeconds :status :sessionCount :isDefault}.```
   [dir]
   (def port-file (string dir "/daemon.port"))
   (def owner (lease/live-owner dir (string dir "/daemon")))
   # A daemon that does not answer its hello within 2 s (wedged, stopped) is unreachable.
   (def c (when (os/stat port-file) (try (ev/with-deadline 2 (daemon/connect dir)) ([_] nil))))
+  (def version (when c (get-in c [:welcome :version])))
   (def sessions (when c (defer ((c :close))
                           (try (length (filter |($ :open) ((c :call) "sessions.list" {}))) ([_] nil)))))
   (def status (cond c "current" owner "unreachable" (os/stat port-file) "orphan-file"))
   (when status
     (def started (when owner (transcript/iso-ms (owner :createdAt))))
-    {:socketPath port-file :pid (when owner (owner :pid)) :status status :sessionCount sessions
+    {:socketPath port-file :pid (when owner (owner :pid)) :startId (when owner (owner :processStartId))
+     :status status :sessionCount sessions :version version
      :uptimeSeconds (when started (div (max 0 (- (* 1000 (os/time)) started)) 1000))
-     :processStartId (when owner (owner :processStartId))
      :lastDeath (keeper/last-death dir)
      :isDefault true}))
 
@@ -68,7 +71,7 @@
   [daemons]
   (def table (agents/format-table ["socket" "pid" "version" "status" "sessions" "uptime"]
                                   (map |[(if ($ :isDefault) (string ($ :socketPath) " *") ($ :socketPath))
-                                         (string (or ($ :pid) "")) "" ($ :status)
+                                         (string (or ($ :pid) "")) (or ($ :version) "") ($ :status)
                                          (string (or ($ :sessionCount) "")) (format-uptime ($ :uptimeSeconds))]
                                        daemons)))
   (if (some |($ :isDefault) daemons) (string table "\n\n* default background service") table))
@@ -77,6 +80,23 @@
   (each f ["daemon.port" "daemon.token"]
     (def p (string dir "/" f))
     (when (os/stat p) (os/rm p))))
+
+(defn- force-kill
+  ```Kill daemon `info`'s process: the stop intent first, TERM, then KILL after 2 s, each only while
+  its pid still names the lease owner's process. Returns true once it is
+  gone (its files then removed).```
+  [dir info]
+  (def pid (info :pid))
+  (defn gone-within [seconds]
+    (def deadline (+ (os/clock :monotonic) seconds))
+    (while (and (processes/running? pid) (< (os/clock :monotonic) deadline)) (ev/sleep 0.05))
+    (not (processes/running? pid)))
+  (keeper/record-stop-intent dir)
+  (def gone (or (not (processes/running? pid))
+                (and (processes/signal-process pid (info :startId) "TERM") (gone-within 2))
+                (do (processes/signal-process pid (info :startId) "KILL") (gone-within 2))))
+  (when gone (remove-files dir))
+  gone)
 
 (defn- print-lines [pairs word-ok word-bad]
   (if (and (empty? (pairs :ok)) (empty? (pairs :bad)))
@@ -111,22 +131,6 @@
     (print-lines pairs "reaped" "kept  "))
   0)
 
-(defn- force-stop
-  ```Stop the daemon `info` names by signal: the stop intent first, TERM, and
-  KILL when it has not ended within 5 s; each only while the lease's owner
-  is still that process. Returns [stopped? text].```
-  [dir info]
-  (def pid (info :pid))
-  (defn ended-within [seconds]
-    (def deadline (+ (os/clock :monotonic) seconds))
-    (while (and (lease/process-alive? pid) (< (os/clock :monotonic) deadline)) (ev/sleep 0.05))
-    (not (lease/process-alive? pid)))
-  (keeper/record-stop-intent dir)
-  (if (and pid (or (and (processes/signal-process pid (info :processStartId) "TERM") (ended-within 5))
-                   (and (processes/signal-process pid (info :processStartId) "KILL") (ended-within 5))))
-    (do (remove-files dir) [true (string "stopped the runtime daemon by signal (pid " pid ")")])
-    [false (string "could not stop the runtime daemon (pid " pid ")")]))
-
 (defn shutdown
   ```shutdown: stop the agent dir's daemon. Without --force a confirmation is
   needed (and refused off a terminal). Returns the exit code: 1 when
@@ -155,9 +159,10 @@
     (def p (info :socketPath))
     (case (info :status)
       "orphan-file" (do (remove-files dir) (array/push (pairs :ok) [p "removed stale socket file"]))
-      "unreachable" (if force
-                      (let [[ok text] (force-stop dir info)] (array/push (pairs (if ok :ok :bad)) [p text]))
-                      (array/push (pairs :bad) [p (string "unreachable (pid " (info :pid) "); it does not answer and is not signalled")]))
+      "unreachable" (cond
+                      (not force) (array/push (pairs :bad) [p "did not stop gracefully; retry with --force"])
+                      (force-kill dir info) (array/push (pairs :ok) [p (string "killed unreachable background service (pid " (info :pid) ")")])
+                      (array/push (pairs :bad) [p (string "could not safely stop daemon (pid " (info :pid) "); it survived SIGKILL")]))
       # Asked to stop, then waited on (at most 15 s) until its process is gone.
       "current" (let [pid (info :pid)
                       refused (try (let [c (daemon/connect dir)]
@@ -168,10 +173,10 @@
                   (while (and (nil? refused) pid (lease/process-alive? pid) (< (os/clock :monotonic) deadline))
                     (ev/sleep 0.05))
                   (cond
-                    refused (array/push (pairs :bad) [p (string "shutdown request failed: " refused)])
-                    (and pid (lease/process-alive? pid) force)
-                    (let [[ok text] (force-stop dir info)] (array/push (pairs (if ok :ok :bad)) [p text]))
-                    (and pid (lease/process-alive? pid))
-                    (array/push (pairs :bad) [p (string "did not stop within 15 s (pid " pid ")")])
-                    (array/push (pairs :ok) [p (string "stopped the runtime daemon" (if pid (string " (pid " pid ")") ""))])))))
+                    (not (and pid (lease/process-alive? pid)))
+                    (array/push (pairs :ok) [p (string "stopped the runtime daemon" (if pid (string " (pid " pid ")") ""))])
+                    (not force) (array/push (pairs :bad) [p (if refused (string "shutdown request failed: " refused)
+                                                                "the runtime daemon did not stop; retry with --force")])
+                    (force-kill dir info) (array/push (pairs :ok) [p (string "force-killed the unresponsive runtime daemon (pid " pid ")")])
+                    (array/push (pairs :bad) [p (string "could not safely stop daemon (pid " pid "); it survived SIGKILL")])))))
   (emit))

@@ -68,14 +68,16 @@
 (defn create
   ```Record a new session and write its transcript header; returns its
   record. :locator defaults to <agent dir>/sessions/<id>.jsonl;
-  :parent-session names the transcript it was forked from.```
-  [store &named cwd model id locator parent-session]
+  :parent-session names the transcript it was forked from; :launch is the
+  client's launch options (see `open`), kept so every later open of the
+  session builds it the same way.```
+  [store &named cwd model id locator parent-session launch]
   (def id (or id (types/new-id "session")))
   (append-line store id (transcript/line {:type "session" :version transcript/format-version :id id
                                           :timestamp (transcript/iso-time (transcript/now-ms)) :cwd cwd
                                           :parentSession parent-session}))
   (log/put-key store (string "session/" id)
-               {:id id :cwd cwd :model (or model "faux") :created (os/time)
+               {:id id :cwd cwd :model (or model "faux") :created (os/time) :launch launch
                 :locator (or locator (string (agent-dir store) "/sessions/" id ".jsonl"))}))
 
 (defn record "A session's record, or nil." [store id] (log/get-key store (string "session/" id)))
@@ -232,14 +234,21 @@
   the kernel-reset notice when it had history. Options as agent/open-session,
   plus :dir (the agent dir), :env, :script. A session whose record names no
   model (one imported from a model this build does not know) runs on
-  :model, else the settings' default.```
+  :model, else the settings' default. :launch is a new session's launch
+  options (the CLI's flags; kept in its record): :profile, :system-prompt,
+  :append-prompt (texts or files), :skill-paths, :prompt-paths, :no-skills,
+  :no-prompt-templates, :no-context-files, and for its first open
+  :thinking, :autonomous (src/autonomous.janet's configuration), :goal and
+  :goal-token-budget. :kept-nowhere marks a session a run keeps no trace of
+  (--no-session): it records no workspace checkpoints.```
   [store id opts]
   (def known (record store id))
-  (def conf (settings/load (opts :dir) (if known (known :cwd) (opts :cwd))))
+  (def launch (or (get known :launch) (opts :launch) {}))
+  (def conf (settings/load (opts :dir) (if known (known :cwd) (opts :cwd)) :profile (launch :profile)))
   (settings/register-models conf)
   (def rec (or known
                (if (opts :create)
-                 (create store :cwd (opts :cwd) :id id
+                 (create store :cwd (opts :cwd) :id id :launch (opts :launch)
                          :model (settings/assert-model-allowed conf (or (opts :model) (conf :defaultModel))))
                  (errorf "no saved session %s" id))))
   (def held (lease/acquire (opts :dir) (rec :locator) id))
@@ -259,14 +268,19 @@
       (append-line store id (transcript/line {:type "message" :id entry-id :parentId parent
                                               :timestamp (transcript/iso-time (result :timestamp)) :message result}))
       (set parent entry-id)))
-  (def scope (types/make-scope :cwd (rec :cwd) :env (get opts :env {}) :session-id id))
+  (def scope (types/make-scope :cwd (rec :cwd) :env (get opts :env {}) :session-id id :profile (launch :profile)))
   # MCP servers open on first use; the catalog names their tools before then.
   (def servers (mcp/manager scope (conf :mcpServers) :agent-dir (opts :dir) :open (opts :mcp-open)
                             :login-ui (opts :mcp-login-ui) :refresh (opts :mcp-refresh)
                             :read-servers |((settings/load (opts :dir) (rec :cwd)) :mcpServers)))
   (when-let [client (opts :client-mcp)] (mcp/set-client-servers servers (client :owner) (client :servers)))
   (def model-id (or (rec :model) (opts :model) (conf :defaultModel)))
-  (def res (resources/load (settings/open (opts :dir) :cwd (rec :cwd)) :home (get (get opts :env {}) "HOME" "")))
+  (def res (resources/load (settings/open (opts :dir) :cwd (rec :cwd) :profile (launch :profile))
+                           :home (get (get opts :env {}) "HOME" "")
+                           :system-prompt (launch :system-prompt) :append-prompt (launch :append-prompt)
+                           :skill-paths (launch :skill-paths) :prompt-paths (launch :prompt-paths)
+                           :no-skills (launch :no-skills) :no-prompt-templates (launch :no-prompt-templates)
+                           :no-context-files (launch :no-context-files)))
   (def extras (model-prompts/resolve model-id (opts :dir)))
   # The reuse ledger hears what this session does with the harness entries;
   # every entry is offered to it (its prompt, digest or kernel carries it).
@@ -289,7 +303,9 @@
                    :orphan-journal journal :persistent-home (string (opts :dir) "/persistent-shells")
                    :shell (settings/shell-choice (opts :dir))
                    :cost-limits (settings/cost-limits (opts :dir))
-                   :read-cost-limits |(settings/cost-limits (opts :dir)) :spend-dir (opts :dir)}
+                   :read-cost-limits |(settings/cost-limits (opts :dir)) :spend-dir (opts :dir)
+                   # A new session's autonomous run; a reopened one runs as its settings say.
+                   :autonomous (unless known (launch :autonomous))}
                   opts {:scope scope :model model-id
                         :spill-dir (string (opts :dir) "/spill/" id)
                         :auth-file (string (opts :dir) "/auth.json")
@@ -323,8 +339,10 @@
                      (when (= (e :type) :context-usage) (save-new-messages store s))
                      (emit e)))
   (put s :lease held)
+  # A launch's --api-key (provider -> key): held in memory, never stored.
+  (put s :key-overrides (when-let [o (opts :key-overrides)] (tabseq [[p k] :pairs o] (string p) k)))
   (put s :mcp servers)
-  (put s :checkpoints (when (conf :checkpoints) (opts :dir)))
+  (put s :checkpoints (when (and (conf :checkpoints) (not (opts :kept-nowhere))) (opts :dir)))
   (put s :on-compact
        (fn [cut summary carried]
          (save-new-messages store s)
@@ -351,6 +369,12 @@
   (unless (empty? (extras :errors))
     (put s :model-prompt-errors (extras :errors))
     ((s :on-event) {:type :notify :text (model-prompts/error-text (extras :errors))}))
+  # A new session's reasoning level and goal, as its launch asked.
+  (unless known
+    (when-let [level (launch :thinking)]
+      (put s :thinking-level (unless (= level "off") (keyword level))))
+    (when-let [objective (launch :goal)]
+      (goals/start (s :goal) objective :token-budget (launch :goal-token-budget))))
   (def rows (transcript-rows store id))
   (def history (take-up-branch s rows (transcript/leaf rows)))
   # The branch's context edits and its last goal state carry over a revival.

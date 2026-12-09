@@ -24,14 +24,15 @@
 (import ./bus :as bus)
 (import ./keeper :as keeper)
 (import ../telemetry :as tm)
+(import ../telemetry/platform :as platform)
 
 (defn- token [] (string/join (map |(string/format "%02x" $) (os/cryptorand 24))))
 
 (defn start
   ```Start a daemon for agent dir `dir`. Returns @{:runtime :server :port
-  :stop}. Options: :port (0 picks one), :launch-env. A client's hello
+  :stop}; :stopping is set when a stop starts, :stopped when it is done, and :finished once everything is let go. Options: :port (0 picks one), :launch-env. A client's hello
   {"method":"hello","params":{"token","name"}} is answered by the welcome
-  {:daemon :protocol :lastSeq}, with :lastDeath when the keeper started
+  {:daemon :version :protocol :lastSeq}, with :lastDeath when the keeper started
   this daemon after a death (src/runtime/keeper.janet).```
   [dir &named port launch-env]
   (unless (os/stat dir) (os/mkdir dir))
@@ -58,7 +59,7 @@
         (put conns stream send)
         # The welcome names the store's newest durable event: a client
         # subscribes after it, or after the last sequence it saw before.
-        (send {:id (hello :id) :result {:daemon "prime-agent" :protocol 2 :lastSeq (bus/last-seq (rt :bus))
+        (send {:id (hello :id) :result {:daemon "prime-agent" :version platform/version :protocol 2 :lastSeq (bus/last-seq (rt :bus))
                                          :lastDeath last-death}})
         (rpc/serve-lines rt next-line send
                          (fn [conn req]
@@ -99,23 +100,25 @@
        (fn []
          (unless (d :stopping)
            (put d :stopping true)
-           # A deliberate stop: the keeper restarts nothing, even should
-           # the stop end in a kill.
-           (keeper/record-stop-intent dir)
-           (unless (index-of (fiber/status (d :import)) [:dead :error])
-             (ev/cancel (d :import) "daemon stopping"))
-           # Every client hears the stop, then its connection ends.
-           (each [stream send] (pairs conns)
-             (send {:event "system/closing" :sub "system/closing" :seq 0 :data {:reason "shutdown"}})
-             (try (ev/close stream) ([_] nil)))
-           (:close server)
-           (schedules/stop (d :schedules))
-           (runtime/shutdown rt :continue-turns true)
-           (each f ["daemon.port" "daemon.token"]
-             (def p (string dir "/" f))
-             (when (os/stat p) (os/rm p)))
-           (lease/release lease)
-           (put d :stopped true))))
+           # :finished once everything is let go: the process may end then.
+           (defer (put d :finished true)
+             # A deliberate stop: the keeper restarts nothing, even should
+             # the stop end in a kill.
+             (keeper/record-stop-intent dir)
+             (unless (index-of (fiber/status (d :import)) [:dead :error])
+               (ev/cancel (d :import) "daemon stopping"))
+             # Every client hears the stop, then its connection ends.
+             (each [stream send] (pairs conns)
+               (send {:event "system/closing" :sub "system/closing" :seq 0 :data {:reason "shutdown"}})
+               (try (ev/close stream) ([_] nil)))
+             (:close server)
+             (schedules/stop (d :schedules))
+             (runtime/shutdown rt :continue-turns true)
+             (each f ["daemon.port" "daemon.token"]
+               (def p (string dir "/" f))
+               (when (os/stat p) (os/rm p)))
+             (lease/release lease)
+             (put d :stopped true)))))
   d)
 
 # ------------------------------------------------------------------

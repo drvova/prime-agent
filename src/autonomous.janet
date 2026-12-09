@@ -158,6 +158,23 @@
   [st]
   (max (get-in st [:lastGateFailure :attempt] 0) ;(values (get st :gateAttempts {})) 0))
 
+(defn exit-stderr
+  ```What a headless run reports on stderr (exiting 1) when its autonomous
+  run ended without terminal evidence, at `now` (ms): a gate still failing
+  (with the limit reached, if one was), or, without gates, the limit that
+  stopped it. nil otherwise.```
+  [state now]
+  (def st (status state))
+  (def limit (limit-reason st now))
+  (def failure (st :lastGateFailure))
+  (cond
+    (and failure (st :enabled) (not (empty? (get-in st [:gates :commands]))))
+    (string "Autonomous quality gate still failing after attempt " (latest-gate-attempt st) "/"
+            (get-in st [:gates :maxRetries]) ": " (failure :exit-text)
+            (if limit (string "; autonomous limit reached: " (describe-limit st limit now)) ""))
+    (and (st :enabled) (empty? (get-in st [:gates :commands])) limit)
+    (string "Autonomous run stopped before terminal evidence; " (describe-limit st limit now))))
+
 (defn continuation-text "The plain continuation's text." [state]
   (string "[autonomous-continuation]\n\n" (state :continuation-prompt)))
 

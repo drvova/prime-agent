@@ -8,8 +8,11 @@
 (import ../lease :as lease)
 (import ../session_files :as session-files)
 (import ../runtime/daemon :as daemon)
+(import ../transcript :as transcript)
+(import ../export_html :as export-html)
+(import ./report :as report)
 
-(defn- with-store
+(defn with-store
   ```(f store) on the agent dir's store, through the daemon's method `method`
   with `params` when one answers. Otherwise this process holds the daemon's
   lease while it opens the store, so a daemon that holds it without
@@ -70,3 +73,22 @@
   (print "Imported " (length (report :imported)) " session(s) (" (length (report :skipped)) " already there, "
          (length (report :failed)) " failed).")
   (if (empty? (report :failed)) 0 1))
+
+(defn export-html
+  ```Run `session export <file> [output]` (pa-cli `session_export.rs`): the
+  HTML export of a session file, read from disk or, for a transcript the
+  store holds under that locator, from the store. Returns the exit code.```
+  [args dir cwd env]
+  (def operands (take-while |(not (string/has-prefix? "-" $)) args))
+  (unless (and (<= 1 (length operands) 2) (= (length operands) (length args)))
+    (break (report/fail "Usage: prime-agent session export <file> [output]")))
+  (def [input output] operands)
+  (def path (if (string/has-prefix? "/" input) input (string cwd "/" input)))
+  (def [ok r]
+    (protect
+      (def lines (if (= :file (os/stat path :mode))
+                   (transcript/split-lines (string (slurp path)))
+                   (or (with-store dir "sessions.stored_lines" {:locator path} |(session-files/stored-lines $ path))
+                       (errorf "File not found: %s" input))))
+      (export-html/export lines path output dir cwd env)))
+  (if ok (do (print "Exported to: " r) 0) (report/fail r)))

@@ -1,9 +1,11 @@
 # The `prime-agent` command registry (pa-cli `command_registry.rs`): every
 # public command's usage, summary, description, options and examples, the
 # top-level option groups, the help texts built from them, and the
-# nearest-command suggestion. Wording is the Rust release's for each command
-# the port keeps; commands whose subject the port does not have (the agents
-# view, incident logs, HTML export, the TUI config selector) are not listed.
+# nearest-command suggestion. The words are the Rust release's
+# (test/fixtures/rust_command_help.json, taken from the Rust registry and
+# checked by test/test-cli-commands.janet), except where the Rust text names
+# a fact of the Rust build: the kernel's language, export-jsonl's store,
+# import-sessions' source and update's mechanism.
 
 (def command-name "The command users type." "prime-agent")
 
@@ -16,6 +18,7 @@
 (def command-specs
   "Every public command spec, in registry order."
   [(spec ["help"] "help [command]" "Show command help")
+   (spec ["agents"] "agents" "Search and open sessions")
    (spec ["list"] "list [--all] [--json]" "List agents"
          :options ["-a, --all  Include saved agents" "--json      Print JSON"])
    (spec ["sessions"] "sessions [--all] [--json]" "Show agent status, activity, and usage"
@@ -39,6 +42,14 @@
          :description "Prime Agent sends pseudonymous usage and performance metrics, never prompts, responses, tool content, file paths, or repository data. status (the default) shows whether telemetry is on and why, where it sends, and the installation id; on and off save the choice in settings.")
    (spec ["doctor"] "doctor [--fix] [--json]" "Inspect and safely clean up background services"
          :options ["--fix   Remove stale sockets and stop idle orphaned services" "--json  Print JSON"])
+   (spec ["incident"] "incident [--since <time>] [--until <time>] [--session <id>]"
+         "Reconstruct a daemon incident from its logs"
+         :description "Summarizes the daemon logs for a time window into an operator timeline: supervisor and worker events, session anomalies, and recovery actions. Times without a timezone are read as UTC, matching the log; the default window is the last 24 hours."
+         :options ["--since <time>  Window start (ISO date/time, date, or HH:MM today; default: 24h ago)"
+                   "--until <time>  Window end (default: now)"
+                   "--session <id>  Only events naming this session id, worker id, or session name (prefix match)"]
+         :examples ["incident --since \"2026-09-16T20:02\" --until \"2026-09-16T20:21\""
+                    "incident --session 2339fb7da605"])
    (spec ["import-sessions"] "import-sessions" "Import the saved sessions of a Rust Prime Agent install"
          :description "The daemon copies the sessions a Rust release of Prime Agent saved in the agent dir (agent.db through the sqlite3 program when it is on PATH, then the JSONL session files under sessions/) into its store once, in the background, when it starts. This command runs that import again now, in the foreground: it copies only what is missing and never overwrites a session already there.")
    (spec ["export-jsonl"] "export-jsonl (--session <id> | --all) --out <dir>" "Write saved sessions out as JSONL session files"
@@ -77,34 +88,75 @@
                    "--archive <path>  Install a local release archive"])
    (spec ["model"] "model list [search]" "Inspect available models")
    (spec ["model" "list"] "model list [search]" "List available models")
+   (spec ["session"] "session export <file> [output]" "Manage saved sessions")
+   (spec ["session" "export"] "session export <file> [output]" "Export a saved session to HTML")
+   (spec ["config"] "config" "Configure package resources")
    (spec ["prompt"] "prompt [--model <selector>] [--cwd <dir>] [--json]"
          "Print the assembled system prompt with its layer breakdown"
          :description "Assembles the effective system prompt the way a fresh root session does and prints the per-layer breakdown (cached static layers, then the dynamic tail) followed by the full prompt text."
          :options ["--model <selector>  Preview the per-model additions (model-prompts.toml) for a selector"
                    "--cwd <dir>         Assemble for this working directory (default: current)"
-                   "--json              Print segments and prompt as JSON"])])
+                   "--json              Print segments and prompt as JSON"])
+   (spec ["reuse"] "reuse <list|prune>" "Show which stored skills and memories later sessions reuse"
+         :description "Every installed skill is listed in every session's prompt and every global harness entry a digest shows costs its line there, so an entry used only in the session that made it costs more than it saves. Counts leave out the session that created the entry. Nothing is removed unless you prune it.")
+   (spec ["reuse" "list"] "reuse list [--cwd <dir>] [--json]"
+         "List skills and global harness entries with their reuse and prompt cost"
+         :description "Standing: reused (used in two or more later sessions), used-once, unused (offered to three or more later sessions, used by none), or new (too few to tell)."
+         :options ["--cwd <dir>  List the skills a session in this directory sees (default: current)"
+                   "--json       Print JSON"])
+   (spec ["reuse" "prune"] "reuse prune <key>... [--cwd <dir>] [--json]"
+         "Remove the skills and global harness entries you name"
+         :description "Takes the keys `reuse list` prints (skill/<name>, harness/<kind>/<id>). A skill is removed only from your own skills directory; every key is checked before anything is removed."
+         :options ["--cwd <dir>  Resolve skills as a session in this directory sees them"
+                   "--json       Print JSON"]
+         :examples ["reuse prune skill/old-deploy harness/memory/stale_port"])])
 
 (def removed-command-names
   "Command names that once existed and now print removal guidance."
   ["app" "daemon" "install" "manage" "remove" "uninstall"])
 
 (def option-groups
-  ```The top-level options, grouped as the Rust release's help groups them:
-  the flags the port takes, in the Rust wording where the flag is the Rust
-  one.```
+  ```The top-level options, grouped and worded as the Rust release's help
+  shows them: the flags this build takes. The Rust flags it does not
+  (src/cli/args.janet `unsupported-flags`) are left out.```
   [["Run options"
     [["-p, --print" "Print a response and exit"]
-     ["--mode <text|rpc|acp|daemon>" "Select the output mode (default: text)"]
+     ["--mode <text|json|rpc|acp|daemon>" "Select the output mode (default: text)"]
      ["--cwd <dir>" "Use a specific working directory"]
-     ["--agent-dir <dir>" "Use a specific agent directory (default: $PRIME_AGENT_CODING_AGENT_DIR or ~/.prime/agent)"]
-     ["--script <file>" "Answer from a faux-model script (JSON) for offline runs"]]]
+     ["--offline" "Disable startup network operations"]
+     ["--verbose" "Force verbose startup"]]]
    ["Model options"
-    [["--model <id>" "Select a model"]]]
+    [["--provider <name>" "Select a model provider"]
+     ["--model <id>" "Select a model"]
+     ["--api-key <key>" "Use an API key for this run"]
+     ["--profile <name>" "Use a stored profile for new sessions"]
+     ["--thinking <level>" "Set reasoning: off, minimal, low, medium, high, xhigh, max"]]]
    ["Session options"
     [["-c, --continue" "Continue the previous session"]
-     ["-r, --resume <id>" "Resume a saved session"]]]
+     ["-r, --resume [path|id]" "Open the agents view, or resume a saved session"]
+     ["--fork <path|id>" "Fork a saved session into a new session"]
+     ["--no-session" "Do not save the session"]
+     ["--goal <objective>" "Seed a persistent goal for a new root session"]
+     ["--goal-token-budget <n>" "Set a positive token budget for --goal"]]]
+   ["Resource options"
+    [["--skill <path>" "Load a skill (repeatable)"]
+     ["-ns, --no-skills" "Disable skill discovery"]
+     ["--prompt-template <path>" "Load a prompt template (repeatable)"]
+     ["-np, --no-prompt-templates" "Disable prompt template discovery"]
+     ["-nc, --no-context-files" "Disable AGENTS.md and CLAUDE.md discovery"]]]
    ["Prompt options"
-    [["--" "Treat all following arguments as messages"]]]
+    [["--system-prompt <text>" "Replace the default system prompt"]
+     ["--append-system-prompt <text>" "Append to the system prompt (repeatable)"]
+     ["--" "Treat all following arguments as messages"]]]
+   ["Autonomous options"
+    [["--autonomous" "Continue until gates pass or a limit is reached"]
+     ["--autonomous-gate <command>" "Run a completion gate (repeatable)"]
+     ["--autonomous-gate-retries <n>" "Set positive retries per failed gate (default: 3)"]
+     ["--autonomous-gate-timeout-ms <n>" "Set positive per-gate timeout in ms (default: 300000)"]
+     ["--autonomous-max-continuations <n>" "Set positive follow-up limit (default: 3)"]
+     ["--autonomous-max-turns <n>" "Set positive assistant-turn limit (default: 12)"]
+     ["--autonomous-max-tokens <n>" "Set positive token limit (default: 80000)"]
+     ["--autonomous-timeout-ms <n>" "Set positive wall-clock limit in ms (default: 1800000)"]]]
    ["Help"
     [["-v, --version" "Show version and exit"]
      ["-h, --help" "Show this help"]]]])
@@ -167,7 +219,7 @@
   (string command-name " - AI coding assistant with a Janet kernel tool\n"
           "\n"
           "Usage:\n"
-          "  " command-name " [options] [message...]\n"
+          "  " command-name " [options] [@files...] [message...]\n"
           "  " command-name " <command> [args...]\n"
           "\n"
           "Options:\n"

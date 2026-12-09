@@ -15,15 +15,23 @@
 (import ./model_list :as model-list)
 (import ./session_store :as session-store)
 (import ./self_update :as self-update)
+(import ./reuse_command :as reuse-command)
+(import ./config_command :as config-command)
+(import ../std/natives :as natives)
 (import ../prompt_command :as prompt-command)
 (import ../runtime/rpc :as rpc)
 (import ../agent_dir :as agent-dir)
 
-(def value-flags "Global flags that take the next argument as their value."
-  ["--mode" "--model" "--cwd" "--agent-dir" "--script" "--session" "-m"])
+(def value-flags "Global flags that take the next argument as their value (pa-cli `global_flags.rs`, and the port's own)."
+  ["--mode" "--daemon-socket" "--provider" "--model" "--api-key" "--cwd" "--system-prompt"
+   "--append-system-prompt" "--fork" "--session-dir" "--models" "--thinking" "--skill" "--prompt-template"
+   "--theme" "--autonomous-gate" "--autonomous-gate-retries" "--autonomous-gate-timeout-ms"
+   "--autonomous-max-continuations" "--autonomous-max-turns" "--autonomous-max-tokens"
+   "--autonomous-timeout-ms" "--agent-dir" "--script" "--session"])
 
 (def boolean-flags "Global flags that take no value."
-  ["--help" "-h" "--version" "-v" "--continue" "-c" "--print" "-p"])
+  ["--help" "-h" "--version" "-v" "--continue" "-c" "--print" "-p" "--no-session" "--no-skills"
+   "--no-prompt-templates" "--no-themes" "--no-context-files" "--autonomous" "--verbose" "--offline"])
 
 (defn agent-dir
   ```The agent dir: the --agent-dir flag's, else $PRIME_AGENT_CODING_AGENT_DIR,
@@ -188,6 +196,10 @@
     (case command
       # `help` naming no command is a message, as in the Rust release.
       "help" (break [:continue args])
+      # The agents view: the TUI opened on its sessions picker.
+      "agents" (if (some |(not (string/has-prefix? "-" $)) rest)
+                 (report/fail "Usage: prime-agent agents")
+                 (break [:continue ["--resume" "" ;rest ;(if dir-flag ["--agent-dir" dir-flag] [])]]))
       "list" (agents/run "list" rest dir)
       "sessions" (agents/run "sessions" rest dir)
       "stop" (if (operands-ok? rest 1 1 "stop") (agents/run "kill" rest dir) 1)
@@ -240,7 +252,22 @@
                                "Run \"prime-agent help model\" for usage."))
                 (> (length rest) 2) (report/fail "Usage: prime-agent model list [search]")
                 (model-list/run (slice rest 1) dir env))
+      "session" (cond
+                  (nil? (first rest)) (report/fail "Missing session command." "Run \"prime-agent help session\" for usage.")
+                  (not= (first rest) "export")
+                  (report/fail (string "Unknown session command: " (first rest))
+                               (if (registry/find-suggestion (first rest) ["export"])
+                                 "Did you mean \"prime-agent session export\"?"
+                                 "Run \"prime-agent help session\" for usage."))
+                  (session-store/export-html (slice rest 1) dir cwd env))
       "prompt" (prompt-command/run rest cwd dir :home (get env "HOME" ""))
+      "reuse" (reuse-command/run rest dir cwd env)
+      # The Rust release's timeline reads the old supervisor's logs, which
+      # this daemon does not write; see the plan's W11 remains.
+      "incident" (report/fail "incident is not supported by this build: its daemon writes no logs/agent.jsonl to reconstruct a timeline from")
+      "config" (config-command/run rest dir cwd (get env "HOME" "")
+                                   (when-let [t (try (native (string (natives/native-dir) "/tty.so")) ([_] nil))]
+                                     (fn [name] (get-in t [(symbol name) :value]))))
       # Only the release binary (csrc/standalone.c) is an installed one.
       "update" (self-update/run rest :env env
                                 :executable (when (dyn :prime-agent-standalone) (dyn *executable*)))))

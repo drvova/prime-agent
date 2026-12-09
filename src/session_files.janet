@@ -139,3 +139,9 @@
     (each [path bytes] (agent-state/exported-files store)
       (write (string base "/" path) (string out "/" path) bytes)))
   (table/to-struct report))
+
+(defn stored-lines
+  "The stored transcript lines of the session whose locator is `locator`, or nil."
+  [store locator]
+  (when-let [rec (find |(= ($ :locator) locator) (session/list-sessions store))]
+    (session/lines store (rec :id))))

@@ -18,7 +18,7 @@
 
 (defn- hub-of [rt id]
   (def entry (or (get-in rt [:sessions id]) (errorf "no open session %s" id)))
-  (or (entry :hub) (put entry :hub @{:attached @{} :question nil :seq 0}))
+  (or (entry :hub) (put entry :hub @{:attached @{} :clients @{} :question nil :seq 0}))
   (entry :hub))
 
 (defn- settle [rt id hub status answer]
@@ -61,6 +61,7 @@
   [rt conn id questions]
   (def hub (hub-of rt id))
   (when questions (put (hub :attached) conn true))
+  (put (hub :clients) conn true)
   (put (conn :attached) id true)
   (when-let [q (hub :question)] {:openQuestion (q :id)}))
 
@@ -72,6 +73,7 @@
   (when-let [entry (get-in rt [:sessions id])]
     (def hub (hub-of rt id))
     (put (hub :attached) conn nil)
+    (put (hub :clients) conn nil)
     (when (empty? (hub :attached))
       (settle rt id hub "no_user" (get-in hub [:question :default]))))
   true)

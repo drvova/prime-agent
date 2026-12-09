@@ -56,18 +56,19 @@
   :diagnostics :prompts :context-files :system-prompt :append-prompt}.
   `m` is the settings manager (settings/open), whose cwd and agent dir
   these are. Options: :system-prompt and
-  :append-prompt (text or a file; else SYSTEM.md / APPEND_SYSTEM.md),
-  :skill-paths and :prompt-paths (added first), :no-skills,
-  :no-context-files, :home. A project-scope skill's Janet source is never
-  offered: a repository's code does not run in the kernel.```
-  [m &named system-prompt append-prompt skill-paths prompt-paths no-skills no-context-files home]
+  :append-prompt (text or a file, or a list of them joined by a blank line;
+  else SYSTEM.md / APPEND_SYSTEM.md), :skill-paths and :prompt-paths (added
+  first), :no-skills and :no-prompt-templates (nothing discovered: only the
+  paths given), :no-context-files, :home. A project-scope skill's Janet
+  source is never offered: a repository's code does not run in the kernel.```
+  [m &named system-prompt append-prompt skill-paths prompt-paths no-skills no-prompt-templates no-context-files home]
   (def cwd (m :cwd))
   (def agent-dir (m :dir))
   (def resolved (packages/resolve m :home home))
   (def loaded (if (and no-skills (empty? (or skill-paths [])))
                 {:skills @[] :diagnostics @[]}
                 (skills/load-skills :cwd cwd :agent-dir agent-dir :include-defaults false :home home
-                                    :paths [;(or skill-paths []) ;(resolved :skills)])))
+                                    :paths [;(or skill-paths []) ;(if no-skills [] (resolved :skills))])))
   (def scope-of (resolved :scope-of))
   (def loaded-skills
     (map (fn [s]
@@ -76,11 +77,14 @@
                   (if (= scope :project) {:kind :markdown} {})))
          (loaded :skills)))
   (def templates (skills/load-prompt-templates :cwd cwd :agent-dir agent-dir :include-defaults false :home home
-                                               :paths [;(or prompt-paths []) ;(resolved :prompts)]))
+                                               :paths [;(or prompt-paths []) ;(if no-prompt-templates [] (resolved :prompts))]))
   (def seen-template @{})
   {:skills loaded-skills
    :diagnostics (array/concat @[] (resolved :diagnostics) (loaded :diagnostics))
    :prompts (filter |(unless (seen-template ($ :name)) (put seen-template ($ :name) true)) templates)
    :context-files (if no-context-files @[] (context-files cwd agent-dir))
    :system-prompt (when-let [s (or system-prompt (system-prompt-file cwd agent-dir))] (prompt-input s))
-   :append-prompt (when-let [s (or append-prompt (append-prompt-file cwd agent-dir))] (prompt-input s))})
+   :append-prompt (let [given (if (indexed? append-prompt) append-prompt (filter truthy? [append-prompt]))]
+                    (if (empty? given)
+                      (when-let [s (append-prompt-file cwd agent-dir)] (prompt-input s))
+                      (string/join (map prompt-input given) "\n\n")))})
