@@ -96,7 +96,7 @@
     [["-p, --print" "Print a response and exit"]
      ["--mode <text|rpc|acp|daemon>" "Select the output mode (default: text)"]
      ["--cwd <dir>" "Use a specific working directory"]
-     ["--agent-dir <dir>" "Use a specific agent directory (default: $PRIME_AGENT_DIR or ~/.prime-agent)"]
+     ["--agent-dir <dir>" "Use a specific agent directory (default: $PRIME_AGENT_CODING_AGENT_DIR or ~/.prime/agent)"]
      ["--script <file>" "Answer from a faux-model script (JSON) for offline runs"]]]
    ["Model options"
     [["--model <id>" "Select a model"]]]

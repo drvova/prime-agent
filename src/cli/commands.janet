@@ -17,6 +17,7 @@
 (import ./self_update :as self-update)
 (import ../prompt_command :as prompt-command)
 (import ../runtime/rpc :as rpc)
+(import ../agent_dir :as agent-dir)
 
 (def value-flags "Global flags that take the next argument as their value."
   ["--mode" "--model" "--cwd" "--agent-dir" "--script" "--session" "-m"])
@@ -25,9 +26,10 @@
   ["--help" "-h" "--version" "-v" "--continue" "-c" "--print" "-p"])
 
 (defn agent-dir
-  "The agent dir: the --agent-dir flag's, else $PRIME_AGENT_DIR, else ~/.prime-agent."
+  ```The agent dir: the --agent-dir flag's, else $PRIME_AGENT_CODING_AGENT_DIR,
+  else $PRIME_AGENT_DIR, else ~/.prime/agent (src/agent_dir.janet).```
   [flag env]
-  (or flag (get env "PRIME_AGENT_DIR") (string (get env "HOME" "/tmp") "/.prime-agent")))
+  (agent-dir/resolve flag env))
 
 (defn- consumes-next? [args i]
   (def next (get args (inc i)))
