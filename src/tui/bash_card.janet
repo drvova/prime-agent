@@ -39,6 +39,7 @@
     (cond
       (card :running) [["Running…" :dim]]
       (card :cancelled) [["cancelled" :warning]]
+      (nil? (card :exit-code)) [["✖ failed to run" :error]]
       (= 0 (card :exit-code)) [["✓ exit 0" :success]]
       [[(string "✖ exit " (card :exit-code)) :error]]))
   @[(width/truncate-line @[[(if (card :excluded) "!! " "! ") edge] [(string "$ " (width/clean (card :command))) :md-bold]] w)

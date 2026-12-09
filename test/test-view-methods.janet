@@ -52,6 +52,21 @@
   (is= {:aborted false} (call rt "session.abort_bash" {:id "s1"}))
   (runtime/shutdown rt))
 
+(deftest stopping-a-session-kills-its-bang-command-and-writes-nothing-after
+  # The stopped session's lifetime has ended: the killed command's row is
+  # not appended to its transcript.
+  (def rt (runtime/make-runtime (string tmp "/e")))
+  (runtime/open-session rt "s1" {:create true :cwd tmp :model "faux" :script @[{:text "ok"}]})
+  (def sub (bus/subscribe (rt :bus) "agent/s1/stream"))
+  (call rt "session.bash" {:id "s1" :command "sleep 30"})
+  (next-of sub "bash_start")
+  (def run (get-in rt [:sessions "s1" :user-bash]))
+  (runtime/stop-session rt "s1")
+  (is= [true nil] (let [e (next-of sub "bash_end")] [(e :cancelled) (e :exitCode)]))
+  (is (not= :alive (fiber/status (run :fiber))))
+  (is= @[] (filter |(= "bashExecution" (get-in $ [:message :role])) (session/transcript-rows (rt :store) "s1")))
+  (runtime/shutdown rt))
+
 (deftest paused-messages-are-refused-and-a-child-is-cancelled
   (def rt (runtime/make-runtime (string tmp "/b")))
   (runtime/open-session rt "p1" {:create true :cwd tmp :model "faux"

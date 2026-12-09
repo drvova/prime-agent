@@ -12,12 +12,15 @@
 #     keeps it out); while a turn runs, the output is steered into it.
 #   session.abort_bash {id}  {:aborted}: kills the running command's group.
 #
-# Stopping the session kills its running command (`stop-session`).
+# Stopping the session kills its running command (`stop-session`), and its
+# row is not saved. A command that fails to run (not an abort) ends with
+# exitCode null and the error as its output.
 
 (import ../shell :as shell)
 (import ../session :as session)
 (import ../transcript :as transcript)
 (import ../kernel/orphan_journal :as orphans)
+(import ../types :as types)
 (import ./runtime :as runtime)
 (import ./lanes :as lanes)
 
@@ -74,12 +77,20 @@
                               (protect (shell/run ((entry :session) :scope) command
                                                   :journal (orphans/journal-path (rt :dir) id)))))
                 (put entry :user-bash nil)
-                (def cancelled (not ok))
-                (def full (if ok (string (r :stdout) (r :stderr)) ""))
+                # Only an abort cancels a command; any other failure is the
+                # command's error, logged and shown as its output.
+                (def cancelled (truthy? (run :aborted)))
+                (def failed (and (not ok) (not cancelled)))
+                (when failed
+                  (types/scope-log ((entry :session) :scope) :error "user bash command failed"
+                                   {:command command :error (string r)}))
+                (def full (cond ok (string (r :stdout) (r :stderr)) failed (string "error: " r) ""))
                 (def truncated (or (> (length full) max-output) (and ok (pos? (r :truncated)))))
                 (def output (if (> (length full) max-output) (string/slice full (- (length full) max-output)) full))
                 (def exit-code (if ok (r :exit) nil))
-                (record rt entry command output exit-code cancelled truncated excluded)
+                # A stopped session's lifetime has ended: nothing of it writes.
+                (unless (entry :stopping)
+                  (record rt entry command output exit-code cancelled truncated excluded))
                 (publish {:type "bash_end" :command command :exitCode exit-code :output output
                           :cancelled cancelled :truncated truncated :excluded excluded}))
               nil (ev/chan 1)))

@@ -101,6 +101,9 @@
   (is= ["!! $ seq" "│ … 10 earlier lines" "│ 10" "╰ ✖ exit 2 · not in the context"]
        (let [t (texts (bash-card/render {:command "seq" :excluded true :output out :exit-code 2} 40))]
          [(t 0) (t 1) (t 2) (last t)]))
+  # A command that failed to run (no exit code, not cancelled) says so.
+  (is= @["! $ ls" "│ error: spawn failed" "╰ ✖ failed to run"]
+       (texts (bash-card/render {:command "ls" :output "error: spawn failed" :exit-code nil :cancelled false} 40)))
   # The replayed row renders the same card.
   (def c (chat/make))
   (chat/load-messages c [{:message {:role "bashExecution" :command "pwd" :output "/x\n" :exitCode 0 :cancelled false}}])
