@@ -351,12 +351,22 @@
   nil) gives more text. Returns (fn [] value), nil at the end; a value that
   is not JSON raises a jq error, after which the reader gives nothing more.
   Each value's text is found first (brackets and strings counted as chunks
-  arrive), then parsed whole, so a long stream is never held at once.```
-  [next-chunk]
+  arrive), then parsed whole, so a long stream is never held at once.
+  With `seq`, the record separator (0x1e) of RFC 7464 is whitespace.
+  `lines`, when given, is kept at the newlines read so far as jq counts
+  them for `input_line_number`: through the character after a value.```
+  [next-chunk &named seq lines]
   (def buf @"")
   (var pos 0)
   (var eof false)
   (var broken false)
+  (def ws (if seq (merge ws {0x1e true}) ws))
+  # Up to where in `buf` the newlines are counted.
+  (var counted 0)
+  (defn count-lines [to]
+    (when lines
+      (for k counted to (when (= (buf k) 10) (put lines :count (inc (lines :count)))))
+      (set counted (max counted to))))
   (defn more []
     (if eof false
       (if-let [c (next-chunk)]
@@ -365,7 +375,11 @@
   (fn []
     (unless broken
       # What was read before is dropped; a scan below only appends.
-      (when (> pos 0) (def rest (buffer/slice buf pos)) (buffer/clear buf) (buffer/push buf rest) (set pos 0))
+      (when (> pos 0)
+        (def rest (buffer/slice buf pos))
+        (buffer/clear buf) (buffer/push buf rest)
+        (set counted (max 0 (- counted pos)))
+        (set pos 0))
       (while (and (do (while (and (< pos (length buf)) (ws (buf pos))) (++ pos)) (>= pos (length buf))) (more)))
       (when (< pos (length buf))
         (def start pos)
@@ -391,5 +405,6 @@
               (++ i))))
         (def text (string/slice buf pos (min i (length buf))))
         (set pos (min i (length buf)))
+        (count-lines (min (inc pos) (length buf)))
         (try (parse-json text)
           ([e f] (set broken true) (propagate e f)))))))

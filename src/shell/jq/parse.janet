@@ -128,9 +128,8 @@
   (var parse-pipe nil)
   (var parse-postfix nil)
   (var parse-alt nil)
-  (defn sub-parse [ts] (def p (parser ts)) p)
   (defn string-node [parts fmt]
-    [:str (map |(if (string? $) $ ((sub-parse $))) parts) fmt])
+    [:str (map |(if (string? $) $ (((parser $) :expr) :tree)) parts) fmt])
   (defn parse-pattern []
     (def t (peek))
     (cond
@@ -309,10 +308,11 @@
          (def term (parse-suffixes (parse-primary)))
          (if (and allow-as (at-kw? "as"))
            (do (++ pos)
-             (def pat (parse-pattern))
-             (when (at-op? "?//") (syntax "destructuring alternatives (?//) are not supported"))
+             # `?//` gives alternative patterns, tried in turn.
+             (def pats @[(parse-pattern)])
+             (while (at-op? "?//") (++ pos) (array/push pats (parse-pattern)))
              (expect-op "|")
-             [:as term pat (parse-pipe)])
+             [:as term (if (= 1 (length pats)) (first pats) [:palt (tuple ;pats)]) (parse-pipe)])
            term)))
   (defn binary [next ops make]
     (fn []
@@ -360,22 +360,61 @@
            (let [d (parse-def)] [:def d (parse-pipe)])
            (let [lhs (parse-comma)]
              (if (at-op? "|") (do (++ pos) [:pipe lhs (parse-pipe)]) lhs)))))
-  (fn [&opt defs-only]
-    (if defs-only
+  (defn module-path []
+    (def t (peek))
+    (unless (and (= (get t 0) :string) (all string? (t 1))) (syntax "expected a constant string as a module path"))
+    (++ pos)
+    (string ;(t 1)))
+  (var module-meta nil)
+  (defn parse-directives []
+    # `module META;`, then `import PATH as NAME [META];`, `import PATH as
+    # $NAME [META];` and `include PATH [META];`: {:kind :path :name :data :meta}.
+    (def out @[])
+    (when (= (peek) [:ident "module"])
+      (++ pos) (unless (at-op? "{") (syntax "expected an object after module")) (++ pos) (set module-meta (parse-object)) (expect-op ";"))
+    (while (or (at-kw? "import") (at-kw? "include"))
+      (def kind (if (at-kw? "import") :import :include))
+      (++ pos)
+      (def d @{:kind kind :path (module-path)})
+      (when (= kind :import)
+        (expect-kw "as")
+        (def t (peek))
+        (++ pos)
+        (case (get t 0)
+          :ident (put d :name (t 1))
+          :var (put d :data (t 1))
+          (syntax "expected a name after as")))
+      (when (at-op? "{") (++ pos) (put d :meta (parse-object)))
+      (expect-op ";")
+      (array/push out d))
+    out)
+  (fn [mode]
+    (def directives (if (index-of mode [:program :module]) (parse-directives) @[]))
+    (if (index-of mode [:module :prelude])
       (let [defs @[]]
         (while (at-kw? "def") (array/push defs (parse-def)))
         (when (peek) (syntax (string "unexpected " (near))))
-        defs)
+        {:directives directives :defs defs :meta module-meta})
       (let [e (if (nil? (peek)) [:id] (parse-pipe))]
         (when (peek) (syntax (string "unexpected " (near))))
-        e))))
+        {:directives directives :tree e}))))
 
 (defn parse
   "The syntax tree of filter `src`; a syntax error is a jq error."
   [src]
-  ((parser ((lex src 0 false) 0))))
+  (((parser ((lex src 0 false) 0)) :program) :tree))
+
+(defn parse-program
+  "Filter `src` as {:directives (its imports and includes) :tree}."
+  [src]
+  ((parser ((lex src 0 false) 0)) :program))
+
+(defn parse-module
+  "Module `src` as {:directives :defs :meta}, :meta its `module` object node."
+  [src]
+  ((parser ((lex src 0 false) 0)) :module))
 
 (defn parse-defs
   "The definitions `src` holds (a library of `def`s)."
   [src]
-  ((parser ((lex src 0 false) 0)) true))
+  (((parser ((lex src 0 false) 0)) :prelude) :defs))

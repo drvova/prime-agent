@@ -6,6 +6,7 @@
 
 (import ./value :as v)
 (import ../regex :as regex)
+(import ../timezone :as tz)
 
 (def fail v/fail)
 
@@ -324,20 +325,14 @@
     (fail (string name " is not a valid format"))))
 
 # ------------------------------------------------------------------
-# Dates (UTC only: the shell's time zone is not the process's)
+# Dates: UTC, and local time in the zone of the command's TZ (the shell's
+# variable, never the process's; ../timezone).
 
 (def- day-names ["Sunday" "Monday" "Tuesday" "Wednesday" "Thursday" "Friday" "Saturday"])
 (def- month-names ["January" "February" "March" "April" "May" "June" "July" "August" "September"
                    "October" "November" "December"])
 
-(defn- days-from-civil [y m d]
-  # Howard Hinnant's algorithm; m is 1..12.
-  (def y (if (<= m 2) (dec y) y))
-  (def era (math/floor (/ y 400)))
-  (def yoe (- y (* era 400)))
-  (def doy (+ (math/floor (/ (+ (* 153 (+ m (if (> m 2) -3 9))) 2) 5)) (dec d)))
-  (def doe (+ (* yoe 365) (math/floor (/ yoe 4)) (- (math/floor (/ yoe 100))) doy))
-  (+ (* era 146097) doe -719468))
+(def- days-from-civil tz/days-from-civil)
 
 (defn- gmtime [t]
   (def secs (math/floor t))
@@ -355,7 +350,9 @@
   (def [y mo d h mi s] bt)
   (+ (* 86400 (days-from-civil y (inc mo) d)) (* 3600 h) (* 60 mi) (math/floor s)))
 
-(defn- strftime [x fmt]
+(defn- strftime
+  "Format `x` (seconds or broken-down time) by `fmt`; `%Z` is `zone-name`, UTC by default."
+  [x fmt &opt zone-name]
   (unless (string? fmt) (fail "strftime/1 requires a string format"))
   (def bt (broken-down x))
   (def [y mo d h mi s wd yd] bt)
@@ -374,7 +371,7 @@
                        "m" (two (inc mo)) "d" (two d) "e" (string/format "%2d" d)
                        "H" (two h) "I" (two (let [k (% h 12)] (if (= k 0) 12 k))) "M" (two mi)
                        "S" (two (math/floor s)) "j" (string/format "%03d" (inc yd))
-                       "Z" "UTC" "z" "+0000" "a" (string/slice (day-names wd) 0 3) "A" (day-names wd)
+                       "Z" (or zone-name "UTC") "z" "+0000" "a" (string/slice (day-names wd) 0 3) "A" (day-names wd)
                        "b" (string/slice (month-names mo) 0 3) "h" (string/slice (month-names mo) 0 3)
                        "B" (month-names mo) "p" (if (< h 12) "AM" "PM") "u" (string (if (= wd 0) 7 wd))
                        "w" (string wd) "s" (string (mktime bt)) "T" (string/format "%02d:%02d:%02d" h mi (math/floor s))
@@ -387,6 +384,16 @@
         (+= i 2))
       (do (buffer/push-byte out c) (++ i))))
   (string out))
+
+(defn- local-zone
+  "The zone of the running command's TZ."
+  []
+  (tz/zone (get (dyn :jq/ctx) :tz)))
+
+(defn- local-time
+  "The broken-down time of second `t` in zone `z`."
+  [t z]
+  (gmtime (+ t ((tz/at z (math/floor t)) 0))))
 
 (defn- strptime [s fmt]
   (unless (string? s) (fail (string "strptime/1 requires string inputs and arguments")))
@@ -615,4 +622,10 @@
     "mktime/0" (fn [x] (unless (and (tuple? x) (>= (length x) 6) (all v/num? x)) (fail "mktime requires array of 6 numbers"))
                  (mktime (map n x)))
     "strftime/1" strftime
+    "localtime/0" (fn [x] (unless (v/num? x) (fail "localtime() requires a number"))
+                    (tuple ;(local-time (n x) (local-zone))))
+    # jq 1.7 prints the zone's standard name and +0000 for %Z and %z.
+    "strflocaltime/1" (fn [x fmt]
+                        (def z (local-zone))
+                        (strftime (if (v/num? x) (tuple ;(local-time (n x) z)) x) fmt (tz/standard-name z)))
     "strptime/1" (fn [x fmt] (tuple ;(strptime x fmt)))})
