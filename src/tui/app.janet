@@ -10,6 +10,7 @@
 #   [:switch sid]              follow session `sid` instead: subscribe to its
 #                              stream, take its snapshot, `attach` it
 #   [:external-editor]         hand the terminal to $VISUAL/$EDITOR
+#   [:theme name]              paint in theme `name` from now on (src/tui/theme.janet)
 #   [:suspend]                 hand the terminal back to the shell, stopped (Ctrl+Z)
 #   [:index-files cwd]         build the folder's `@` file index off the paint path;
 #                              it comes back to `file-index`

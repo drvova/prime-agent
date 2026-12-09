@@ -301,4 +301,42 @@
   (def d (os/date (os/time)))
   (is (string/find (string/format "[ok] %02d:%02d assistant: two" (d :hours) (d :minutes)) (frame-text a 60 20))))
 
+# ------------------------------------------------------------------
+# Theme files
+
+(deftest a-theme-file-colors-the-roles-in-the-terminals-color-mode
+  (def truecolor {"COLORTERM" "truecolor" "TERM" "xterm-256color"})
+  (def [prime used] (theme/load nil nil truecolor))
+  (def r (from-pairs prime))
+  (is= ["prime" "38;2;124;111;175" "1;38;2;124;111;175" "48;2;34;34;38" nil]
+       [used (r :accent) (r :accent-bold) (r :selected) (r :text)])
+  # A limited terminal gets the 256-color cube.
+  (is= [16 231] [(theme/rgb->256 0 0 0) (theme/rgb->256 255 255 255)])
+  (is= (string "38;5;" (theme/rgb->256 124 111 175)) ((from-pairs ((theme/load "prime" nil {"TERM" "linux"}) 0)) :accent))
+  # The agent dir's themes/ files: vars, indexes, and a slot that does not parse left as it was.
+  (def dir (string tmp "/themes-agent"))
+  (os/mkdir dir)
+  (os/mkdir (string dir "/themes"))
+  (spit (string dir "/themes/mine.json")
+        `{"name": "mine", "vars": {"red": "#f00"}, "colors": {"accent": "red", "error": "nope", "text": 7}}`)
+  (is= ["prime" "dark" "light" "mine"] (theme/available dir))
+  (def [mine used2] (theme/load "mine" dir truecolor))
+  (is= ["mine" @[[:text "38;5;7"] [:accent "38;2;255;0;0"]]]
+       [used2 (sort (filter |(index-of ($ 0) [:text :accent :error]) mine) |(> (string ($ 0)) (string ($1 0))))])
+  # An unknown theme falls back to prime.
+  (is= "prime" ((theme/load "nope" dir truecolor) 1)))
+
+(deftest the-settings-theme-row-saves-the-theme-and-repaints-in-it
+  (def a (attached))
+  (screens/open a "settings")
+  (def [[_ _ _ tag]] (app/take-effects a))
+  (app/reply a tag true {:theme "prime" :autoCompaction true})
+  (press a "down" "down" "down" "down" "down" "down" "down")
+  (is (string/find "› Theme" (frame-text a 80 24)))
+  (press a "enter")
+  (def [[_ method params tag2]] (app/take-effects a))
+  (is= ["session.set_setting" {:path "theme" :value "dark"}] [method params])
+  (app/reply a tag2 true nil)
+  (is= @[[:theme "dark"]] (app/take-effects a)))
+
 (report)

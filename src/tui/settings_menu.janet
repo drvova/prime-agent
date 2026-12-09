@@ -9,11 +9,14 @@
 # The row shows the value the daemon kept and the hint row when it takes
 # effect; a refused change leaves the value and shows the reason. A kept
 # change of the threshold, the harness refinements or the web search
-# provider sends its adoption event (pa-cli `client_settings.rs`).
+# provider sends its adoption event (pa-cli `client_settings.rs`). The
+# theme row lists the built-in themes and the agent dir's themes/ files and
+# repaints in the kept one at once (an effect, [:theme name]).
 
 (import ./keybindings :as kb)
 (import ./commands :as commands)
 (import ./screens :as screens)
+(import ./theme :as theme)
 
 (kb/define "app.settings.nextTab" ["tab"] "Settings: next tab")
 (kb/define "app.settings.previousTab" ["shift+tab"] "Settings: previous tab")
@@ -49,6 +52,9 @@
    {:id "quiet-startup" :tab "General" :label "Quiet startup" :field :quietStartup
     :choices (fn [_] [false true]) :show on-off :effect "at the next start"
     :send (setting "quietStartup")}
+   {:id "theme" :tab "General" :label "Theme" :field :theme
+    :choices (fn [s] (get s :availableThemes theme/builtins)) :show string :effect "now"
+    :send (setting "theme")}
    {:id "thinking" :tab "Models" :label "Thinking level" :field :thinkingLevel
     :choices (fn [s] (if (empty? (get s :availableThinkingLevels [])) ["off"] (s :availableThinkingLevels)))
     :show string :effect "now" :send (fn [v] ["session.set_effort" {:level v}])}
@@ -122,7 +128,10 @@
   (fn [app _]
     (def s @{:menu nil :error nil})
     (screens/call app "session.settings" {}
-                  (fn [app ok r] (if ok (put s :menu (make r)) (put s :error (string r)))))
+                  (fn [app ok r]
+                    (if ok
+                      (put s :menu (make (merge r {:availableThemes (theme/available (get-in app [:info :agent-dir]))})))
+                      (put s :error (string r)))))
     (merge-into s
       {:render (fn [self app w h]
                  (if (self :menu)
@@ -141,6 +150,7 @@
                                       (let [kept (if (= (row :id) "thinking") (or (get r :level) "off") v)]
                                         (put-in m [:settings (row :field)] kept)
                                         (when (= (row :id) "thinking") (put-in app [:status :effort] kept))
+                                        (when (= (row :id) "theme") (screens/effect app :theme kept))
                                         (when-let [track (row :track)] (screens/effect app :track ;(track kept)))
                                         (put m :hint [(string (row :label) ": " ((row :show) kept) ", " (row :effect)) :success]))
                                       (put m :hint [(string "not saved: " r) :error])))))

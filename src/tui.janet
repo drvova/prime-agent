@@ -78,14 +78,16 @@
 (import ./telemetry/platform :as platform)
 (import ./lease :as lease)
 (import ./tui/autocomplete :as autocomplete)
+(import ./tui/theme :as theme)
 (import ./kernel/processes :as processes)
 
 (defn run
   ```Run the TUI. `connect` returns a daemon client (called on a background
   fiber after first paint); `info` is {:cwd :model :session :env :script
   :agent-dir :telemetry :launch :key-overrides :initial-prompts
-  :open-screen}, :telemetry the launch's telemetry client (never waited on
-  while the TUI starts or runs; given a bounded last delivery at exit),
+  :open-screen :theme}, :theme the `theme` setting, :telemetry the
+  launch's telemetry client (never waited on while the TUI starts or runs;
+  given a bounded last delivery at exit),
   :launch and :key-overrides what a created session is given (the CLI's
   flags), :initial-prompts the prompts sent once attached and :open-screen
   a screen opened then (a bare --resume's sessions picker).```
@@ -101,6 +103,8 @@
   (def overrides (if (info :agent-dir) (kb/load-user (info :agent-dir)) {:overrides {} :dropped []}))
   (def km (kb/keymap (overrides :overrides)))
   (def a (app/make info km))
+  # The theme the `theme` setting names, read before the first paint.
+  (theme/use! ((theme/load (info :theme) (info :agent-dir) (or (info :env) {})) 0))
   (array/concat (a :pending) (get info :initial-prompts []))
   (unless (empty? (overrides :dropped))
     (chat/notice (a :chat) (string "keybindings.json: ignored " (string/join (overrides :dropped) ", ")) :warning))
@@ -286,6 +290,7 @@
       # Ctrl+Z (pa-tui `suspend.rs`): the terminal goes back to the shell as
       # it was, the process stops itself; SIGCONT continues it here, and the
       # modes and the whole frame come back.
+      [:theme name] (theme/use! ((theme/load name (info :agent-dir) (or (info :env) {})) 0))
       [:suspend]
       (do
         (write leave-modes)

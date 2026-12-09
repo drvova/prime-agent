@@ -144,7 +144,7 @@
 (def menu-settings
   "The settings session.set_setting writes (the /settings menu's rows that are no live switch)."
   ["compaction.thresholdPercent" "compaction.strategy" "treeFilterMode" "harnessRefinements"
-   "webSearchProvider" "quietStartup"])
+   "webSearchProvider" "quietStartup" "theme"])
 
 (defn session-settings
   "session.settings (see above)."
@@ -164,7 +164,8 @@
    :harnessRefinements (settings/get-setting m "harnessRefinements")
    :webSearchProvider (settings/get-setting m "webSearchProvider")
    :webSearchProviders settings/web-search-providers
-   :quietStartup (settings/get-setting m "quietStartup")})
+   :quietStartup (settings/get-setting m "quietStartup")
+   :theme (or (settings/get-setting m "theme") "prime")})
 
 (defn- write-setting [rt id path v]
   (def s ((entry-of rt id) :session))

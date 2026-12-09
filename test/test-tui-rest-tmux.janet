@@ -133,6 +133,23 @@
         (type-in t "/tree" "Enter")
         (is (string/find "[mark]" ((t :wait-for) "[mark]")))))
 
+    (deftest the-window-paints-in-the-theme-file-and-the-settings-row-switches-it
+      (def t (launch "theme" [{:text "ok"}] :env ["COLORTERM=truecolor"]))
+      (defer ((t :stop))
+        (defn colored [] ((t :tmux) "capture-pane" "-p" "-e" "-t" "pa"))
+        ((t :wait-for) "faux:off")
+        # prime's accent, #7c6faf, in 24-bit color.
+        (is (string/find "38;2;124;111;175" (colored)))
+        (type-in t "/settings" "Enter")
+        ((t :wait-for) "Auto-compact")
+        (each _ (range 7) (type-in t "Down"))
+        ((t :wait-for) "› Theme")
+        (type-in t "Enter")
+        ((t :wait-for) "Theme: dark, now")
+        # dark's accent, #8abeb7, at once; and kept for the next window.
+        (is (wait-until |(string/find "38;2;138;190;183" (colored))))
+        (is (string/find `"theme": "dark"` (slurp (string (t :dir) "/settings.json"))))))
+
     (deftest ctrl-z-suspends-to-the-shell-and-fg-brings-the-window-back
       (def t (launch "suspend" [{:text "ok"}] :job-control true))
       (defer ((t :stop))
