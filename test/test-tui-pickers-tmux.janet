@@ -124,8 +124,9 @@
         # /fork continues in a new session from before the newest prompt,
         # that prompt back in the editor.
         (type-in t "/fork" "Enter")
-        (def s3 ((t :wait-for) "Fork from a message"))
-        (is (string/find "› second question" s3) s3)
+        # The selector's title shows while its list loads: wait for the list.
+        (def s3 ((t :wait-for) "› second question"))
+        (is (string/find "Fork from a message" s3) s3)
         (type-in t "Enter")
         (def s4 ((t :wait-for) "now in"))
         (is (string/find "> second question" s4) s4)
