@@ -11,6 +11,8 @@
 (defn fresh [] (store/make-store (log/open (string tmp "/s" (++ n) ".wal"))))
 
 (def now 1700000000000)
+(def janet-bin (dyn *executable*))
+(def src (string (first (string/split "/test/" (os/realpath (dyn :current-file)))) "/src"))
 
 (defn input [prompt sched at]
   {:activeSessionId "live-1" :sessionId "session-1" :sessionFile "/w/session.jsonl" :cwd "/w"
@@ -85,6 +87,23 @@
   (scheduler/wake sch)
   (until 5 "the parked timer to fire the later job" |(pos? (runs 0)))
   (scheduler/stop sch))
+
+(deftest a-stopped-scheduler-leaves-nothing-holding-the-process
+  # A process whose scheduler armed a 10-minute timer and was stopped exits
+  # on its own once its work is done (`timeout` reports 124 if it does not).
+  (def code (string/format
+              ```(array/insert module/paths 0 [":all:.janet" :source |(string/has-prefix? "/" $)])
+              (def log (require "%s/log")) (def store (require "%s/cron/store"))
+              (def scheduler (require "%s/cron/scheduler"))
+              (def st ((get-in store ['make-store :value]) ((get-in log ['open :value]) "%s/exit.wal")))
+              ((get-in store ['create :value]) st {:activeSessionId "a" :sessionId "a" :sessionFile "/w/a.jsonl" :cwd "/w"
+                                                  :prompt "x" :schedule "every 10m" :now (math/floor (* 1000 (os/clock :realtime)))})
+              (def sch ((get-in scheduler ['make-scheduler :value]) st {:run-job (fn [_] "ran")}))
+              ((get-in scheduler ['start :value]) sch)
+              (ev/sleep 0.05)
+              ((get-in scheduler ['stop :value]) sch)```
+              src src src tmp))
+  (is= 0 (os/execute ["timeout" "20" janet-bin "-e" code] :p)))
 
 (deftest claims-and-runs-due-jobs
   (def st (fresh))

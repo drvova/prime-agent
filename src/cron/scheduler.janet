@@ -96,8 +96,10 @@
       (let [delay (min max-timeout-s (max 0.001 (/ (- next (now sch)) 1000)))
             tick (ev/chan 1)
             ticker (ev/go (fn [] (ev/sleep delay) (ev/give tick true)) nil (ev/chan 1))
-            [_ ch] (ev/select (sch :wake) tick)]
-        (when (fiber/can-resume? ticker) (ev/cancel ticker "woken"))
+            # A stop cancels this fiber mid-select: its ticker goes too, so
+            # no sleep outlives the scheduler and holds the event loop open.
+            [_ ch] (defer (when (fiber/can-resume? ticker) (ev/cancel ticker "woken"))
+                     (ev/select (sch :wake) tick))]
         # A wake re-reads the next run; only the timer's own expiry runs a pass.
         (when (and (= ch tick) (not (sch :stopped)))
           (try (run-due sch)
