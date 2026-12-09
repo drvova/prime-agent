@@ -77,6 +77,8 @@
   (def revived (not (nil? (session/record store id))))
   (def sopts (merge opts {:dir (rt :dir)
                           :on-fact |(facts/emit (rt :telemetry) $0 $1)
+                          :runtime-host-call (fn [call payload]
+                                               (if-let [h (rt :host-calls)] (h id call payload) :unhandled))
                           :on-event (let [build (wire/make-builder)]
                                       |(when-let [w (build $)] (bus/publish (rt :bus) (stream-topic id) w)))}))
   (def s (session/open store id sopts))

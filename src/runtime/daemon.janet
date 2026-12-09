@@ -12,6 +12,7 @@
 (import ../session_files :as session-files)
 (import ./runtime :as runtime)
 (import ./rpc :as rpc)
+(import ./schedules :as schedules)
 
 (defn- token [] (string/join (map |(string/format "%02x" $) (os/cryptorand 24))))
 
@@ -48,6 +49,8 @@
   (spit token-path secret)
   (spit (string dir "/daemon.port") (string (d :port)))
   (put d :accept (ev/go (fn [] (try (net/accept-loop server handle-conn) ([_] nil))) nil (ev/chan 1)))
+  # Scheduled jobs run before revival, so a revived session's jobs are served.
+  (put d :schedules (schedules/start rt :open-opts {:env (or launch-env {})}))
   (put d :revived (runtime/revive rt {:env (or launch-env {})}))
   # A Rust install's transcripts come in once, on their own fiber: nothing the
   # daemon serves waits on the copy. Its report arrives on (d :imported).
@@ -63,6 +66,7 @@
            (unless (index-of (fiber/status (d :import)) [:dead :error])
              (ev/cancel (d :import) "daemon stopping"))
            (:close server)
+           (schedules/stop (d :schedules))
            (runtime/shutdown rt)
            (each f ["daemon.port" "daemon.token"]
              (def p (string dir "/" f))

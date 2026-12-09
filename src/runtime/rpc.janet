@@ -12,6 +12,7 @@
 (import ../std/http :as http)
 (import ./runtime :as runtime)
 (import ./bus :as bus)
+(import ./schedules :as schedules)
 
 # ------------------------------------------------------------------
 # Line framing
@@ -79,6 +80,8 @@
     "session.restore" (fn [rt conn p] (runtime/checkpoint-restore rt (need p :id) (need p :checkpoint)))
     "crashes.list" (fn [rt conn p] (runtime/crashes rt))
     "subscribe" (fn [rt conn p] (forward-subscription rt conn (need p :topic) (p :after)))})
+
+(merge-into methods schedules/methods)
 
 (defn dispatch
   "Answer one request on a connection; returns the response."

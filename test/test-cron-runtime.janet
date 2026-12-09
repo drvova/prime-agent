@@ -1,0 +1,139 @@
+# The daemon's scheduled jobs end to end: a kernel's `event-define` fires as
+# a turn, and a restart fires a due job exactly once (the W8 verifier).
+(use ./harness)
+(import ../src/runtime/runtime :as runtime)
+(import ../src/runtime/schedules :as schedules)
+(import ../src/runtime/rpc :as rpc)
+(import ../src/cron/jobs :as jobs)
+(import ../src/cron/store :as store)
+(import ../src/cron/scheduler :as scheduler)
+
+(def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-cron-rt-" (os/time) (math/floor (* 1e6 (os/clock)))))
+(os/mkdir tmp)
+(defn fresh-dir [name] (def d (string tmp "/" name)) (os/mkdir d) d)
+
+(defn until
+  "Wait until (probe) is truthy, checking every 20 ms; fail after `seconds`."
+  [seconds what probe]
+  (def deadline (+ (os/clock :monotonic) seconds))
+  (var v (probe))
+  (while (not v)
+    (when (> (os/clock :monotonic) deadline) (errorf "timed out waiting for %s" what))
+    (ev/sleep 0.02)
+    (set v (probe)))
+  v)
+
+(defn said [rt id text]
+  (length (filter |(and (= ($ :role) "user") (= ($ :text) text)) (runtime/messages rt id))))
+
+(defn stop [rt]
+  (schedules/stop (rt :schedules))
+  (runtime/shutdown rt))
+
+(deftest a-kernel-scheduled-job-runs-its-prompt-as-a-turn
+  (def dir (fresh-dir "kernel"))
+  (def clock @[(jobs/now-ms)])
+  (def rt (runtime/make-runtime dir))
+  (def sch (schedules/start rt :clock (fn [] (clock 0))))
+  (runtime/open-session rt "s1" {:create true :cwd tmp :model "faux"
+                                  :script @[{:code `(event-define "nightly" :kind "schedule" :prompt "scheduled ping" :timer {:at "in 10m"})`}
+                                            {:text "armed"} {:text "pong"}]})
+  (def t (runtime/prompt rt "s1" "arm it"))
+  (is= "done" ((runtime/wait-task rt (t :id) 30) :status))
+  (def [job] (store/read-jobs (sch :store)))
+  (is= ["repl_schedule" "nightly" "once" "s1"] [(job :source) (job :label) (get-in job [:schedule :kind]) (job :activeSessionId)])
+  (is (zero? (said rt "s1" "scheduled ping")))
+  # Ten minutes pass: the woken timer fires the job as a turn.
+  (put clock 0 (+ (clock 0) 600001))
+  (scheduler/wake (sch :scheduler))
+  (until 30 "the job to run" |(= "completed" ((first (store/read-jobs (sch :store))) :status)))
+  (is= 1 (said rt "s1" "scheduled ping"))
+  (is= 1 ((first (store/read-jobs (sch :store))) :runCount))
+  (stop rt))
+
+(deftest a-restart-fires-a-due-job-exactly-once
+  (def dir (fresh-dir "restart"))
+  (def rt1 (runtime/make-runtime dir))
+  (runtime/open-session rt1 "s1" {:create true :cwd tmp :model "faux" :script @[]})
+  (runtime/stop-session rt1 "s1")
+  # Its every-10m job came due 25 minutes ago while no daemon ran: three
+  # slots were missed.
+  (def st1 (store/make-store (rt1 :store)))
+  (def job (store/create st1 (merge (schedules/binding rt1 "s1")
+                                    {:prompt "scheduled ping" :schedule "every 10m"
+                                     :now (- (jobs/now-ms) (* 35 60000))})))
+  (runtime/shutdown rt1)
+  # The next daemon wakes the session and fires the job once.
+  (def rt2 (runtime/make-runtime dir))
+  (def sch2 (schedules/start rt2 :open-opts {:script @[{:text "pong"} {:text "again?"}]}))
+  (def started (jobs/now-ms))
+  (until 30 "the job to run" |(= 1 (get (find |(= ($ :id) (job :id)) (store/read-jobs (sch2 :store))) :runCount)))
+  (is= 1 (said rt2 "s1" "scheduled ping"))
+  (def after (find |(= ($ :id) (job :id)) (store/read-jobs (sch2 :store))))
+  # Its next run counts from the fire, not from the missed slots.
+  (is (>= (jobs/instant (after :nextRunAt)) (+ started 600000)))
+  (is (empty? ((store/state (sch2 :store)) :dispatches)))
+  (is= 0 (scheduler/run-due (sch2 :scheduler)))
+  (stop rt2)
+  # A third daemon has nothing owed: nothing fires again.
+  (def rt3 (runtime/make-runtime dir))
+  (def sch3 (schedules/start rt3 :open-opts {:script @[]}))
+  (is= 0 (scheduler/run-due (sch3 :scheduler)))
+  (is (nil? (get-in rt3 [:sessions "s1"])))
+  (is= 1 ((find |(= ($ :id) (job :id)) (store/read-jobs (sch3 :store))) :runCount))
+  (stop rt3))
+
+(deftest a-fire-a-dying-daemon-claimed-is-released-not-run-again
+  (def dir (fresh-dir "claimed"))
+  (def rt1 (runtime/make-runtime dir))
+  (runtime/open-session rt1 "s1" {:create true :cwd tmp :model "faux" :script @[]})
+  (runtime/stop-session rt1 "s1")
+  (def st1 (store/make-store (rt1 :store)))
+  (def job (store/create st1 (merge (schedules/binding rt1 "s1")
+                                    {:prompt "scheduled ping" :schedule "every 10m"
+                                     :now (- (jobs/now-ms) 601000)})))
+  # The daemon claims the fire, then dies before it settles.
+  (is= 1 (length (store/claim-due st1 (jobs/now-ms) (jobs/now-ms))))
+  (runtime/shutdown rt1)
+  (def rt2 (runtime/make-runtime dir))
+  (def sch2 (schedules/start rt2 :open-opts {:script @[]}))
+  (def j (find |(= ($ :id) (job :id)) (store/read-jobs (sch2 :store))))
+  (is= [store/interrupted-error "active"] [(j :lastError) (j :status)])
+  (is (empty? ((store/state (sch2 :store)) :dispatches)))
+  (is= 0 (scheduler/run-due (sch2 :scheduler)))
+  (is (nil? (get-in rt2 [:sessions "s1"])))
+  (stop rt2))
+
+(deftest a-job-of-a-deleted-session-cancels-its-jobs
+  (def dir (fresh-dir "gone"))
+  (def rt (runtime/make-runtime dir))
+  (def sch (schedules/start rt))
+  (def job (store/create (sch :store) {:activeSessionId "nobody" :sessionId "nobody" :sessionFile "/x/nobody.jsonl"
+                                       :cwd tmp :prompt "ping" :schedule "every 10m"
+                                       :now (- (jobs/now-ms) 601000)}))
+  (scheduler/wake (sch :scheduler))
+  (until 30 "the job to be cancelled" |(= "cancelled" ((first (store/read-jobs (sch :store))) :status)))
+  (stop rt))
+
+(deftest the-wire-sets-and-manages-a-heartbeat
+  (def dir (fresh-dir "wire"))
+  (def rt (runtime/make-runtime dir))
+  (schedules/start rt)
+  (runtime/open-session rt "s1" {:create true :cwd tmp :model "faux" :script @[]})
+  (defn call [method params] (def r (rpc/dispatch rt (rpc/make-conn (fn [_] nil)) {:id 1 :method method :params params}))
+    (when (r :error) (error (r :error)))
+    (r :result))
+  (def hb ((call "session.set_heartbeat" {:id "s1" :schedule "5m" :prompt "keep going" :deliveryMode "follow_up"}) :heartbeat))
+  (is= ["heartbeat" "every 5m" "follow_up"] [(hb :source) (get-in hb [:schedule :expression]) (hb :deliveryMode)])
+  (is= (hb :id) (get-in (call "session.heartbeat" {:id "s1"}) [:heartbeat :id]))
+  (is= "paused" (get-in (call "session.update_heartbeat" {:id "s1" :action "pause"}) [:heartbeat :status]))
+  (is= "active" (get-in (call "session.manage_heartbeat" {:id "s1" :jobId (hb :id) :action "resume"}) [:heartbeat :status]))
+  (throws (call "session.manage_heartbeat" {:id "s1" :jobId "nope" :action "stop"}) "No active heartbeat found: nope")
+  (def added (call "schedule.add" {:id "s1" :schedule "every 1h" :prompt "sweep"}))
+  (is= 2 (length (call "schedules.list" {:id "s1"})))
+  (is= "cancelled" ((call "schedule.cancel" {:job (added :id)}) :status))
+  (is= "cancelled" (get-in (call "session.update_heartbeat" {:id "s1" :action "drop"}) [:heartbeat :status]))
+  (is= :null ((call "session.heartbeat" {:id "s1"}) :heartbeat))
+  (stop rt))
+
+(report)

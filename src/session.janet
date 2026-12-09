@@ -211,6 +211,9 @@
                                         (when (= r :unhandled) (set r (mcp/handle servers call payload)))
                                         (when (= r :unhandled) (set r (checkpoints/handle (opts :dir) scope call payload)))
                                         (when (= r :unhandled) (set r (history-call store call payload)))
+                                        # Host calls the runtime serves (the daemon's scheduled jobs).
+                                        (when (and (= r :unhandled) (opts :runtime-host-call))
+                                          (set r ((opts :runtime-host-call) call payload)))
                                         (if (= r :unhandled) (errorf "unknown host call %s" call) r))
                         :skills (map |($ :name) (continual/entries store "skill"))
                         :notes (map |($ :text) (continual/entries store "prompt"))

@@ -36,7 +36,9 @@
    ["mcp" "External MCP servers: their tools are also kernel functions named `server/tool`, taking keyword arguments."
     ["mcp-"]]
    ["worktree" "Isolated checkouts for parallel work: create one, let a sub-agent work there, then diff, merge and remove it."
-    ["worktree-"]]])
+    ["worktree-"]]
+   ["events" "Timed prompts of this session, kept by the daemon: `event-define` with `:kind \"schedule\"` runs a prompt later or on a schedule, with `:kind \"heartbeat\"` a recurring prompt of your own; `event-list` lists them. Without a daemon the calls raise."
+    ["event-"]]])
 
 (defn- claims? [entry name]
   (if (string/has-suffix? "-" entry) (string/has-prefix? entry name) (= entry name)))
