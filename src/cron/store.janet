@@ -33,9 +33,15 @@
   [log &named key on-change]
   (def lock (ev/chan 1))
   (ev/give lock true)
-  @{:log log :key (or key "cron/jobs") :lock lock :listeners (if on-change @[on-change] @[])})
+  @{:log log :key (or key "cron/jobs") :lock lock :listeners (if on-change @[on-change] @[])
+    :job-listeners @[]})
 
 (defn on-change "Add a listener called when the job catalog changes." [st f] (array/push (st :listeners) f))
+
+(defn on-jobs-change
+  "Add a listener called after every write that changes any job (a run's new times included)."
+  [st f]
+  (array/push (st :job-listeners) f))
 
 (defn notify "Call the store's change listeners." [st] (each f (st :listeners) (f)))
 
@@ -62,7 +68,8 @@
 (defn mutate
   ```Run (f state) on a mutable copy of the state (@{:jobs @[] :dispatches
   @[]}) under the store's lock and write it when it changed; returns what f
-  returns. Listeners hear a change of the heartbeats.```
+  returns. Listeners hear a change of the heartbeats, job listeners one of
+  any job.```
   [st f]
   (ev/take (st :lock))
   (defer (ev/give (st :lock) true)
@@ -73,7 +80,9 @@
                  (deep= (tuple/slice (s :dispatches)) (tuple/slice (before :dispatches))))
       (log/put-key (st :log) (st :key) {:jobs (tuple/slice (s :jobs)) :dispatches (tuple/slice (s :dispatches))})
       (unless (deep= (heartbeat-signature (before :jobs)) (heartbeat-signature (s :jobs)))
-        (notify st)))
+        (notify st))
+      (unless (deep= (tuple/slice (s :jobs)) (tuple/slice (before :jobs)))
+        (each g (st :job-listeners) (g))))
     r))
 
 (defn update-jobs
