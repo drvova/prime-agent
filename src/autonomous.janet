@@ -223,13 +223,14 @@
           (put memory :last-gate-failure
                (merge last {:attempt attempt :exit-text not-rerun-exit-text :output (policy :unchanged-note)}))
           (set outcome (attempt-result attempt (policy :max-retries))))
-        (let [result (try ((runner :run-gate) command (policy :timeout-ms)) ([_] nil))]
+        (let [[ran result] (protect ((runner :run-gate) command (policy :timeout-ms)))]
           (cond
-            # A spawn failure counts as a failed attempt.
-            (nil? result)
+            # A spawn failure counts as a failed attempt; its error is the output.
+            (not ran)
             (let [attempt (inc (get attempts command 0))]
               (put attempts command attempt)
-              (put memory :last-gate-failure @{:command command :attempt attempt :exit-text "failed to run" :output ""})
+              (put memory :last-gate-failure @{:command command :attempt attempt :exit-text "failed to run"
+                                               :output (string result)})
               (put memory :last-gate-failure-snapshot nil)
               (set outcome (attempt-result attempt (policy :max-retries))))
             (and (= 0 (result :status)) (nil? (result :error)) (not (result :timed-out)))

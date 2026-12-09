@@ -90,6 +90,13 @@
         @{:command "make check" :attempt 1 :exit-text "exited with code 1" :output "boom"}]
        [decisions failure]))
 
+(deftest a-gate-that-cannot-start-reports-why
+  (def st (gated))
+  (def follow (autonomous/after-turn st :stop {:run-gate (fn [_ _] (error "sh: not found"))
+                                               :capture-snapshot (fn [] nil)}))
+  (is= [:continue @{:command "make check" :attempt 1 :exit-text "failed to run" :output "sh: not found"}]
+       [(follow :follow) (st :last-gate-failure)]))
+
 (deftest an-unchanged-workspace-is-not-rerun
   (def st (gated {:maxRetries 2}))
   (def runs @[])
