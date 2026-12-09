@@ -11,8 +11,9 @@
 # Earlier Janet builds kept <HOME>/.prime-agent. The first launch that
 # resolves the default dir moves what that dir holds into it once: each
 # entry the new dir does not have is renamed over (never copied, never
-# overwritten); an entry the new dir already holds (a Rust install's
-# settings.json or auth.json) stays where it was, so nothing is lost, and
+# overwritten), a directory both hold is merged entry by entry the same
+# way; an entry the new dir already holds (a Rust install's settings.json
+# or auth.json) stays where it was, so nothing is lost, and
 # the move's record, <old>/moved.json, names the new dir and what stayed.
 # An old dir whose daemon is still running is left alone and used as it is,
 # until that daemon stops.
@@ -61,13 +62,21 @@
                   (filter |(not (empty? $)) (string/split "/" new)))
           (def moved @[])
           (def kept @[])
-          (each name (sort (os/dir old))
-            (unless (index-of name transient)
-              (def target (string new "/" name))
-              (if (os/stat target)
-                (array/push kept [name "the new dir has its own"])
-                (let [[ok err] (protect (os/rename (string old "/" name) target))]
-                  (if ok (array/push moved name) (array/push kept [name (string err)]))))))
+          # A directory both hold (skills/, prompts/) is merged entry by
+          # entry, so what only the old one holds is not left behind.
+          (defn move-entries [rel names]
+            (each name (sort names)
+              (def path (string rel name))
+              (def from (string old "/" path))
+              (def target (string new "/" path))
+              (cond
+                (nil? (os/lstat target))
+                (let [[ok err] (protect (os/rename from target))]
+                  (if ok (array/push moved path) (array/push kept [path (string err)])))
+                (and (= :directory (os/stat target :mode)) (= :directory (os/lstat from :mode)))
+                (move-entries (string path "/") (os/dir from))
+                (array/push kept [path "the new dir has its own"]))))
+          (move-entries "" (filter |(not (index-of $ transient)) (os/dir old)))
           (spit (string old "/" moved-record)
                 (json/encode {:movedTo new :at (os/strftime "%Y-%m-%dT%H:%M:%SZ") :moved moved
                               :kept (map |{:name ($ 0) :reason ($ 1)} kept)}))

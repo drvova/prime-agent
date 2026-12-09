@@ -26,7 +26,10 @@
   (def home (string tmp "/upgrade"))
   (def old (string home "/.prime-agent"))
   (def new (string home "/.prime/agent"))
-  (each d [home old (string home "/.prime") new (string old "/orphans")] (os/mkdir d))
+  (each d [home old (string home "/.prime") new (string old "/orphans") (string old "/skills") (string new "/skills")] (os/mkdir d))
+  # A directory both hold is merged: the old one's own skill comes over.
+  (spit (string old "/skills/janet.md") "janet skill")
+  (spit (string new "/skills/rust.md") "rust skill")
   (spit (string old "/agent.wal") "janet store")
   (spit (string old "/orphans/s.jsonl") "journal")
   (spit (string old "/settings.json") "{\"janet\":true}")
@@ -39,7 +42,8 @@
   # What the new dir had stays, and so does the old dir's own copy of it.
   (is= "{\"janet\":true}" (string (slurp (string old "/settings.json"))))
   (def record (json/decode (slurp (string old "/moved.json"))))
-  (is= {:movedTo new :moved ["agent.wal" "orphans"] :kept [{:name "settings.json" :reason "the new dir has its own"}]}
+  (is= @["janet skill" "rust skill"] (map |(string (slurp (string new "/skills/" $))) ["janet.md" "rust.md"]))
+  (is= {:movedTo new :moved ["agent.wal" "orphans" "skills/janet.md"] :kept [{:name "settings.json" :reason "the new dir has its own"}]}
        {:movedTo (record :movedTo) :moved (record :moved) :kept (record :kept)})
   # Once: a later Janet file in the old dir is not moved again.
   (spit (string old "/late.json") "{}")
