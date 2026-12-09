@@ -88,7 +88,8 @@ methods (`src/runtime/agent_commands.janet`); `services.janet` `status`,
 `doctor --fix` and `shutdown`; `mcp_servers.janet`, `package_commands.janet`,
 `telemetry_switch.janet`, `sign_in.janet` (`login`/`logout`),
 `model_list.janet` and `session_store.janet` (`export-jsonl`,
-`import-sessions`: through the daemon when one answers, else on the store).
+`import-sessions`: through the daemon when one answers, else on the store
+under the daemon's lease, refused while a daemon holds it without answering).
 
 ## Compaction, settings, web (phase 6)
 
