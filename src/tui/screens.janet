@@ -82,7 +82,9 @@
   "Open screen `name` over the app; raises for a name nothing registered."
   [app name &opt arg]
   (def make (or (registry name) (errorf "no screen named %v" name)))
-  (array/push (app :screens) (merge (make app arg) {:name name}))
+  # The screen itself is kept (never a copy): the answers its calls bring
+  # change the table its functions closed over.
+  (array/push (app :screens) (put (make app arg) :name name))
   (count-use app :tui_menu_open_count))
 
 (defn top "The screen taking keys, or nil." [app] (last (app :screens)))

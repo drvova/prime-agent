@@ -88,8 +88,9 @@
   (cond
     (not (empty? q))
     (let [words (filter |(not (empty? $)) (string/split " " q))
-          ranked (keep |(when-let [r (query-rank $ q words)] [r $]) models)]
-      (map |{:model ($ 1)} (sort-by |($ 0) ranked)))
+          # Ties keep the list's order.
+          ranked (keep (fn [[i m]] (when-let [r (query-rank m q words)] [r i m])) (pairs models))]
+      (map |{:model ($ 2)} (sort-by |[($ 0) ($ 1)] ranked)))
     (= (p :scope) :scoped) (map |{:model $} models)
     (= (p :sort) :name) (map |{:model $} (sort-by |(string/ascii-lower ($ :name)) (array/slice models)))
     (= (p :sort) :price)
@@ -117,9 +118,12 @@
 
 (defn selected-model "The highlighted model, or nil." [p] (get (listed p) (p :selected)))
 
-(defn- select-current [p]
-  (def ms (listed p))
-  (put p :selected (or (find-index |(= (key-of $) (p :current)) ms) 0)))
+(defn- select-key
+  "Select the model of provider/id `key` when it is listed, else the top."
+  [p key]
+  (put p :selected (or (find-index |(= (key-of $) key) (listed p)) 0)))
+
+(defn- select-current [p] (select-key p (p :current)))
 
 (defn- effort-of [p m]
   (or (get-in p [:efforts (key-of m)])
@@ -179,6 +183,8 @@
                         (if-let [i (index-of key (p :favorites))]
                           (array/remove (p :favorites) i)
                           (array/push (p :favorites) key))
+                        # The model moves between groups; the selection follows it.
+                        (select-key p key)
                         [:favorites (tuple/slice (p :favorites))])
             :effort (do (update-in p [:stats :effort_set_count] inc) [:effort (effort-of p m)])))))
     (kb/bound? km "app.model.actions" k)

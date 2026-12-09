@@ -115,7 +115,13 @@
   [v km k]
   (def rows (rows-of v))
   (def n (length rows))
-  (defn set-mode [m] (put v :mode m) (put v :selected (max 0 (min (v :selected) (dec (length (rows-of v)))))) nil)
+  # A filter change keeps the selected entry when it still shows.
+  (defn set-mode [m]
+    (def id (get-in rows [(v :selected) :node :id]))
+    (put v :mode m)
+    (def now (rows-of v))
+    (put v :selected (or (find-index |(= (get-in $ [:node :id]) id) now) (max 0 (min (v :selected) (dec (length now))))))
+    nil)
   (def filter-id (find |(kb/bound? km $ k) (keys mode-keys)))
   (cond
     (kb/bound? km "tui.select.cancel" k) (if (empty? (v :query)) :close (do (put v :query "") (set-mode (v :mode))))

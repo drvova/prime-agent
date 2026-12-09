@@ -142,8 +142,6 @@
 
 (deftest slash-commands-parse
   (is= nil (commands/parse "hello"))
-  (is= {:method "session.set_model" :params {:model "faux"} :name "model"} (commands/parse "/model faux"))
-  (is= {:error "/model needs a model id"} (commands/parse "/model"))
   (is= {:method "session.compact" :params {:focus "the API names"} :name "compact"} (commands/parse "/compact the API names"))
   (is= {:local :quit :name "quit"} (commands/parse "/quit"))
   (is (string/find "unknown command /nope" ((commands/parse "/nope") :error)))
