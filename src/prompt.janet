@@ -5,7 +5,7 @@
 # sessions of a build that share a model, so a provider's prompt cache keeps
 # them; a SYSTEM.md or --system-prompt replaces them as one "custom" layer.
 # The tail carries what is particular to this session, in a fixed order:
-# project context, skills inventory, the kernel's own function reference
+# project context, the project card, skills inventory, the kernel's own function reference
 # (generated from the def-tool declarations, so it cannot drift from the
 # code), the harness's stored skills and notes, the environment, the
 # session role, and an appended prompt.
@@ -42,11 +42,33 @@
   (def kept (filter identity parts))
   (unless (empty? kept) (string/join kept "\n\n")))
 
+(def- todo-eager-lines
+  {"preferred" "Consider setting a todo list in your first cell, in phases (`(todo [{:phase \"Investigate\" :items [\"...\"]} ...])`), covering the whole request from investigation to verification, with short, specific item texts."
+   "always" "Set a todo list in your first cell, together with the first work, in phases (`(todo [{:phase \"Investigate\" :items [\"...\"]} ...])`), covering the whole request from investigation to verification, with short, specific item texts."})
+
+(defn current-host
+  ```Where this process's commands run: {:system name :root bool}, root
+  when /proc says the process runs as uid 0 (unknown elsewhere: nil).```
+  []
+  {:system (case (os/which) :linux "Linux" :macos "macOS" :windows "Windows" (string (os/which)))
+   :root (when-let [uid (os/stat "/proc/self" :uid)] (zero? uid))})
+
+(defn- host-line
+  ```The environment's `Machine:` line: the session is on the user's own
+  machine, not in a sandbox, and with what rights its commands run.```
+  [host]
+  (string "Machine: the user's own computer (" (host :system) "), not a sandbox or container: what a command does, it does to their real system."
+          (case (host :root)
+            true " This session runs as root: every command has root rights with no `sudo`, so a mistake reaches the whole machine, and files it creates belong to root. Use those rights only for what the task needs."
+            false " This session runs with the user's own rights, not as root. A step that needs root is the user's: give them the exact command to run themselves."
+            "")))
+
 (defn- role-section [info]
   (def depth (get info :depth (if (= (info :role) :child) 1 0)))
   (string/join
     (filter identity
             [(string "Recursive agent depth: " depth (if (zero? depth) " (root)" " (not root)"))
+             (when (zero? depth) (todo-eager-lines (info :todo-eager)))
              (when (= (info :role) :child)
                "You are a sub-agent: do the task you were given, then end the turn with your answer as its message.")])
     "\n"))
@@ -56,7 +78,8 @@
   :role :root|:child :depth n :skills [stored skill names] :notes [texts]
   :disk-skills [skills/load-skills skills] :context-files [[path text]]
   :custom-prompt text :model-extras text :messages-path path
-  :append-prompt text :mcp text (the MCP servers' lines)}. Returns {:text :segments :layers
+  :append-prompt text :mcp text (the MCP servers' lines) :project-card text
+  :host (current-host's) :todo-eager "default"|"preferred"|"always"}. Returns {:text :segments :layers
   :cached-prefix-len}: each segment is {:name :kind (:static or :dynamic)
   :source :text}, :layers the same as [name text] pairs, and the text's
   first :cached-prefix-len bytes are the static layers.```
@@ -72,6 +95,7 @@
       (add :static "model-prompts" "model_prompts.toml" (info :model-extras))))
   (def prefix (+ (sum (map |(length ($ :text)) segments)) (* 2 (max 0 (dec (length segments))))))
   (add :dynamic "project-context" "AGENTS.md discovery" (context-section (get info :context-files [])))
+  (add :dynamic "project-card" "repository manifests and learned commands" (info :project-card))
   (add :dynamic "skills-inventory" "skill discovery"
        (string/trim (skills/format-for-prompt (get info :disk-skills []))))
   (add :dynamic "mcp-servers" "MCP settings" (info :mcp))
@@ -81,7 +105,8 @@
        (string/join [(string "Current date: " (today))
                      (string "Working directory: " (info :cwd))
                      (string "Conversation log: " (or (info :messages-path) "not persisted"))
-                     (string "Session: " (info :session-id))]
+                     (string "Session: " (info :session-id))
+                     ;(if-let [host (info :host)] [(host-line host)] [])]
                     "\n"))
   (add :dynamic "session-role" "RLM recursion state" (role-section info))
   (add :dynamic "appended-prompt" "APPEND_SYSTEM.md or --append-system-prompt" (info :append-prompt))

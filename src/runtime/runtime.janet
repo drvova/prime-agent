@@ -372,7 +372,8 @@
     (error "MCP servers cannot change while a turn runs"))
   (def r (mcp/set-client-servers ((entry :session) :mcp) owner servers))
   (when (r :changed)
-    (put (entry :opts) :client-mcp (unless (empty? servers) {:owner owner :servers servers})))
+    (put (entry :opts) :client-mcp (unless (empty? servers) {:owner owner :servers servers}))
+    (session/refresh-mcp-prompt (entry :session)))
   r)
 
 (defn fork

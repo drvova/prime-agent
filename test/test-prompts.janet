@@ -142,6 +142,20 @@ files = ["a.md"]
   (is (string/has-prefix? "CUSTOM\n\nKernel reference:" (p :text)))
   (is (string/find "Recursive agent depth: 1 (not root)\nYou are a sub-agent" (p :text))))
 
+(deftest the-tail-carries-the-project-card-the-host-and-the-todo-eager-line
+  (defn lines-of [p name] (string/split "\n" ((find |(= ($ :name) name) (p :segments)) :text)))
+  (def p (prompt/build (merge base-info {:project-card "# Project card\n\n- Build: `make`" :todo-eager "always"
+                                         :host {:system "Linux" :root false}
+                                         :context-files [["/w/AGENTS.md" "Project rules"]]})))
+  (is= @["project-context" "project-card" "kernel-reference" "environment" "session-role"]
+       (map |($ :name) (filter |(= :dynamic ($ :kind)) (p :segments))))
+  (is= "Machine: the user's own computer (Linux), not a sandbox or container: what a command does, it does to their real system. This session runs with the user's own rights, not as root. A step that needs root is the user's: give them the exact command to run themselves."
+       (last (lines-of p "environment")))
+  (is (string/has-prefix? "Set a todo list in your first cell" ((lines-of p "session-role") 1)))
+  # "default" adds no line, and a child is never asked.
+  (is= 1 (length (lines-of (prompt/build (merge base-info {:todo-eager "default"})) "session-role")))
+  (is= 2 (length (lines-of (prompt/build (merge base-info {:todo-eager "always" :role :child})) "session-role"))))
+
 (deftest the-prompt-command-reports-the-breakdown
   (is= {:model "mock/mock-1" :cwd "/w" :json true} (prompt-command/parse-args ["--model" "mock/mock-1" "--json" "--cwd" "/w"]))
   (throws (prompt-command/parse-args ["--bogus"]) "unknown option \"--bogus\"")

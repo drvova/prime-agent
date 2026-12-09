@@ -946,17 +946,28 @@
 
 (defn prompt-section
   ```The MCP part of the system prompt's tail: the enabled servers, each the
-  catalog keeps named with its functions (the others with how to discover
-  theirs), and the instructions each server gave; "" with no server.```
-  [m]
+  catalog keeps named with its functions at `detail` (`mcpPromptDocs`:
+  "catalog", the default, names them; "full" adds their options and the
+  first line of each description; "off" names none), the others with how to
+  discover theirs, and the instructions each server gave; "" with no server.```
+  [m &opt detail]
+  (def detail (or detail "catalog"))
   (def servers (enabled-servers m))
   (def kept (current-kept m))
+  (defn form [f]
+    (if (= detail "full")
+      (let [summary (string/trim (first (string/split "\n" (f :description))))
+            summary (string/slice summary 0 (min 120 (length summary)))]
+        (if (empty? summary) (mcp/call-form f) (string (mcp/call-form f) ": " summary)))
+      (f :name)))
   (if (empty? servers)
     ""
     (let [listed (seq [s :in servers
                        :let [fs (mcp/functions s (get-in kept [s :tools] []))]
-                       :unless (empty? fs)]
-                   [s (string "`" s "`: " (string/join (mcp/listed s fs |($ :name)) ", "))])
+                       :unless (or (= detail "off") (empty? fs))]
+                   [s (if (= detail "full")
+                        (string "`" s "`:\n  - " (string/join (mcp/listed s fs form) "\n  - "))
+                        (string "`" s "`: " (string/join (mcp/listed s fs form) ", ")))])
           lines @["# MCP servers" ""
                   "MCP servers are reached through the kernel's `mcp-*` functions."
                   (string "Enabled MCP servers: " (string/join (map |(string "`" $ "`") servers) ", ") ".")]]

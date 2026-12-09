@@ -64,6 +64,9 @@
   turns context-edit off; :harness-state (fn [] entries) is the continual
   harness's state the digest renders (engine/digest), none without it;
   :mcp-prompt is the MCP servers' part of the prompt's tail;
+  :child-extra (fn [] {:kernel-extra :mcp-prompt}) is what each child's
+  kernel starts with and its prompt names (the MCP namespaces defined so far);
+  :project-card, :host and :todo-eager are prompt lines (src/prompt.janet);
   :autonomous is the autonomous run's configuration (off without it; see
   src/autonomous.janet) and :gate-runner its gate runner (the shell's in the
   session's directory without it); :harness-store is the agent store whose
@@ -75,7 +78,7 @@
   (def meter (cost/make-meter :parent (opts :parent-meter) :limits (opts :cost-limits)
                               :read-limits (opts :read-cost-limits) :spend-dir (opts :spend-dir)))
   (def fam @{:children @{} :inbox @[] :meter meter :auth-file (opts :auth-file) :shell (opts :shell)
-             :owner (scope :session-id) :on-family (opts :on-family)})
+             :owner (scope :session-id) :on-family (opts :on-family) :child-extra (opts :child-extra)})
   (def spill-dir (spill-dir-of opts scope))
   (def ops {:open open-session :run turn/run-turn :close close-session})
   (def s @{:scope scope :model-id model-id :auth-file (opts :auth-file) :messages @[] :family fam
@@ -146,11 +149,22 @@
                               :extra (opts :kernel-extra)
                               :tool-modules (or (opts :tool-modules) default-tool-modules)}))
   (def help ((worker/kernel-eval k "(api-help)") :value))
-  (def sys (prompt/build {:api-help (parse help) :cwd (scope :cwd) :session-id (scope :session-id)
-                          :role (get opts :role :root) :skills (get opts :skills [])
-                          :notes (get opts :notes []) :depth (opts :depth)
-                          :disk-skills (get opts :disk-skills []) :context-files (get opts :context-files [])
-                          :custom-prompt (opts :custom-prompt) :model-extras (opts :model-extras)
-                          :append-prompt (opts :append-prompt) :mcp (opts :mcp-prompt)}))
-  (merge-into s {:kernel k :system (sys :text) :layers (sys :layers)
+  (def info {:api-help (parse help) :cwd (scope :cwd) :session-id (scope :session-id)
+             :role (get opts :role :root) :skills (get opts :skills [])
+             :notes (get opts :notes []) :depth (opts :depth)
+             :disk-skills (get opts :disk-skills []) :context-files (get opts :context-files [])
+             :custom-prompt (opts :custom-prompt) :model-extras (opts :model-extras)
+             :append-prompt (opts :append-prompt) :mcp (opts :mcp-prompt)
+             :project-card (opts :project-card) :host (opts :host) :todo-eager (opts :todo-eager)})
+  (def sys (prompt/build info))
+  (merge-into s {:kernel k :system (sys :text) :layers (sys :layers) :prompt-info info
+                 :system-prefix-len (sys :cached-prefix-len)}))
+
+(defn rebuild-prompt
+  ```Build session `s`'s system prompt again with `changes` to what it was
+  built from (e.g. {:mcp text} when a client's MCP servers changed); the
+  next request carries it.```
+  [s changes]
+  (def sys (prompt/build (merge (s :prompt-info) changes)))
+  (merge-into s {:system (sys :text) :layers (sys :layers) :prompt-info (merge (s :prompt-info) changes)
                  :system-prefix-len (sys :cached-prefix-len)}))

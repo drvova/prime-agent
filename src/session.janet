@@ -24,6 +24,8 @@
 (import ./kernel/orphan_journal :as orphans)
 (import ./revival :as revival)
 (import ./mcp_client :as mcp)
+(import ./project_card :as project-card)
+(import ./prompt :as prompt)
 (import ./checkpoints :as checkpoints)
 (import ./lease :as lease)
 (import ./transcript :as transcript)
@@ -282,6 +284,11 @@
                            :no-skills (launch :no-skills) :no-prompt-templates (launch :no-prompt-templates)
                            :no-context-files (launch :no-context-files)))
   (def extras (model-prompts/resolve model-id (opts :dir)))
+  # The card the last refresh stored, read under a short budget; this
+  # session's refresh is for the next one.
+  (def card (project-card/load (project-card/card (rec :cwd) (opts :dir))))
+  (project-card/refresh card (get (get opts :env {}) "HOME"))
+  (def mcp-docs (conf :mcpPromptDocs))
   # The reuse ledger hears what this session does with the harness entries;
   # every entry is offered to it (its prompt, digest or kernel carries it).
   (defn note-reuse [event keys]
@@ -300,6 +307,7 @@
                    :auxiliary-model (conf :auxiliaryModel) :agent-dir (opts :dir)
                    :model-allowlist (conf :model-allowlist)
                    :max-steps (conf :maxSteps) :step-budget (conf :kernelCellStepBudget)
+                   :todo-eager (conf :todoEager) :todo-reminders-max (conf :todoRemindersMax)
                    :orphan-journal journal :persistent-home (string (opts :dir) "/persistent-shells")
                    :shell (settings/shell-choice (opts :dir))
                    :cost-limits (settings/cost-limits (opts :dir))
@@ -323,7 +331,11 @@
                                           (set r {:status "no_user" :answer (payload :default)}))
                                         (if (= r :unhandled) (errorf "unknown host call %s" call) r))
                         :kernel-extra (merge (get opts :kernel-extra {}) {:mcp-kept (mcp/kept servers)})
-                        :mcp-prompt (mcp/prompt-section servers)
+                        :mcp-prompt (mcp/prompt-section servers mcp-docs)
+                        :child-extra (fn [] {:kernel-extra {:mcp-kept (tuple/slice (servers :changes))}
+                                             :mcp-prompt (mcp/prompt-section servers mcp-docs)})
+                        :project-card (project-card/render card (string (opts :dir) "/spill/" id))
+                        :host (prompt/current-host)
                         :skills (map |($ :name) (continual/entries store "skill"))
                         :notes (map |($ :text) (continual/entries store "prompt"))
                         :disk-skills (res :skills) :context-files (res :context-files)
@@ -342,6 +354,7 @@
   # A launch's --api-key (provider -> key): held in memory, never stored.
   (put s :key-overrides (when-let [o (opts :key-overrides)] (tabseq [[p k] :pairs o] (string p) k)))
   (put s :mcp servers)
+  (put s :mcp-prompt-docs mcp-docs)
   (put s :checkpoints (when (and (conf :checkpoints) (not (opts :kept-nowhere))) (opts :dir)))
   (put s :on-compact
        (fn [cut summary carried]
@@ -392,6 +405,12 @@
   (unless (empty? reaped)
     (array/push (s :messages) {:role :user :text (string/format lost-programs-notice (length reaped))}))
   s)
+
+(defn refresh-mcp-prompt
+  ```Rebuild an open session's system prompt with its MCP servers as they are
+  now (a client's servers changed): the next request names them.```
+  [s]
+  (agent/rebuild-prompt s {:mcp (mcp/prompt-section (s :mcp) (s :mcp-prompt-docs))}))
 
 (defn turn
   ```Run a user turn and save the transcript (also when the turn fails).

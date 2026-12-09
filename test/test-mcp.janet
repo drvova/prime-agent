@@ -8,6 +8,7 @@
 (import ../src/mcp_transforms :as transforms)
 (import ../src/std/http :as http)
 (import ../src/std/json :as json)
+(import ../src/std/sha256 :as sha256)
 (import ../src/runtime/runtime :as runtime)
 (import ../src/runtime/rpc :as rpc)
 
@@ -424,6 +425,19 @@
   (is= [] (mcp/kept changed))
   (is (string/find "first discover its tools with `(mcp-list \"fixture\")`" (mcp/prompt-section changed))))
 
+(deftest the-prompt-lists-each-kept-servers-functions-at-its-detail
+  (def dir (fresh-dir))
+  (def servers {:files {:command "files-server"} :uncatalogued {:command "other"}})
+  (mcp/record-catalog dir "files"
+                      {:fingerprint (sha256/digest (json/encode {:type "stdio" :command "files-server"}))
+                       :tools [{:name "echo" :description "Echo it back.\nMore." :inputSchema {:properties {:message {}}}}
+                               {:name "pid"}]})
+  (def m (mcp/manager (scope) servers :agent-dir dir))
+  (defn listing [detail] (filter |(string/has-prefix? "- `" $) (string/split "\n" (mcp/prompt-section m detail))))
+  (is= [@[] @["- `files`: files/echo, files/pid"] @["- `files`:"]]
+       [(listing "off") (listing "catalog") (listing "full")])
+  (is (string/find "- `files`:\n  - (files/echo :message): Echo it back.\n  - (files/pid)" (mcp/prompt-section m "full"))))
+
 (deftest a-reload-retires-a-server-the-settings-dropped
   (def dir (fresh-dir))
   (var servers {:fixture (stdio (string dir "/log"))})
@@ -514,6 +528,24 @@
   (is (string/find `"connected"` (results 1)) (results 1))
   (is= `"parent"` (results 2)))
 
+(deftest a-childs-kernel-defines-the-kept-namespaces-from-its-start
+  (def dir (fresh-dir))
+  (spit (string dir "/settings.json")
+        (json/encode {:mcpServers {:fixture (stdio (string dir "/log"))}}))
+  (session-results dir "k4" [`(mcp-list "fixture")`])
+  # The child's first cell calls the kept namespace with no MCP call before it.
+  (def child [{:code `(fixture/echo :message "from the start")`} {:text "child done"}])
+  (def st (log/open (string dir "/agent-k5.wal")))
+  (def s (session/open st "k5" {:dir dir :create true :cwd tmp :model "faux"
+                                :env {"PATH" (os/getenv "PATH") "PRIME_AGENT_FAUX_CHILD_SCRIPT" (json/encode child)}
+                                :script @[{:code `(rlm-spawn "use it")`} {:text "done"}]}))
+  (defer (session/close s)
+    (session/turn st s "go")
+    (def kid (first (values (get-in s [:family :children]))))
+    (def results (map |($ :text) (filter |(= ($ :role) :tool) ((kid :session) :messages))))
+    (is= @[`"from the start"`] results)
+    (is (string/find "- `fixture`: fixture/echo" ((kid :session) :system)) ((kid :session) :system))))
+
 (deftest a-client-sets-its-servers-over-the-runtime
   (def dir (fresh-dir))
   (def rt (runtime/make-runtime dir))
@@ -531,6 +563,8 @@
   (def s (get-in rt [:sessions (id :id) :session]))
   (is= (string tmp "|literal") (value (op (s :mcp) "call_tool" {:server "fixture" :tool "where"})))
   (is= {:owner "acp:1" :servers servers} (get-in rt [:sessions (id :id) :opts :client-mcp]))
+  # The prompt's tail names the client's server from the next request on.
+  (is (string/find "Enabled MCP servers: `fixture`." (s :system)) (s :system))
   (call "session.stop" {:id (id :id)}))
 
 (report)
