@@ -237,11 +237,17 @@
     (try (run-command sh body io)
       ([e fib] (if (b/control? e :return) (e :status) (propagate e fib))))))
 
+(def- builtins (table/clone b/table))
+
 (defn- run-utility [sh name argv io env]
   (def u {:name name :args (slice argv 1) :in (io 0) :out (io 1) :err (io 2) :cwd (sh :cwd)
           :env (fn [k] (or (get env k) (when (get-in sh [:exported k]) (vars/scalar (get-in sh [:vars k])))))
           :environment (fn [] (b/env-of sh env))
-          :run (fn [argv io] (run-argv (subshell sh) argv io {} true))
+          :run (fn [argv io &opt cwd]
+                 (def sub (subshell sh))
+                 (when cwd (put sub :cwd cwd) (b/set-var sub "PWD" cwd))
+                 (run-argv sub argv io {} true))
+          :command? (fn [n] (truthy? (or (get builtins n) (get utilities/table n) (find-program sh n))))
           :find-program (fn [n] (find-program sh n))
           :utility? (fn [n] (truthy? (get utilities/table n)))})
   (def handed
@@ -279,7 +285,6 @@
     (do (report sh (io 2) (string "bash: " name ": " (if (string/find "/" name) "No such file or directory" "command not found")))
       127)))
 
-(def- builtins (table/clone b/table))
 
 (set run-argv
   (fn [sh argv io env no-functions]

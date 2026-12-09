@@ -137,3 +137,42 @@ sed: -e expression #1, char 0: no previous regular expression
 rc=1
 sed: -e expression #1, char 7: number option to `s' command may not be zero
 rc=1
+### find runs commands with -exec and -execdir
+mkdir -p t/a t/b; touch t/a/x.txt t/a/y.log t/b/z.txt; find t -name '*.txt' -exec echo found {} \; | sort; find t -name '*.txt' -exec echo batch {} + | tr ' ' '\n' | sort; find t -name '*.txt' -execdir pwd \; | sed "s|$PWD|.|" | sort; find t -name '*.txt' -execdir echo {} + | sort; find t -name '*.txt' -exec echo pre-{}-post \; | sort; find . -maxdepth 0 -execdir echo {} \;; find t/a -maxdepth 0 -execdir echo {} \;; find t -name '*.txt' -exec false \; -print; echo "rc=$?"; find t -name '*.txt' -exec false {} +; echo "rc=$?"; find t -name z.txt -exec cat {} \; -exec echo after {} \;; find t/b -exec nosuchcmd {} \; ; echo "rc=$?"
+--- 0
+found t/a/x.txt
+found t/b/z.txt
+batch
+t/a/x.txt
+t/b/z.txt
+./t/a
+./t/b
+./x.txt
+./z.txt
+pre-t/a/x.txt-post
+pre-t/b/z.txt-post
+./.
+./a
+rc=0
+rc=1
+after t/b/z.txt
+find: 'nosuchcmd': No such file or directory
+find: 'nosuchcmd': No such file or directory
+rc=0
+### find refuses an -exec without its end and asks with -ok
+mkdir -p t/a; touch t/a/x.txt t/a/y.log; find t -exec; echo "rc=$?"; find t -exec echo {} ; echo "rc=$?"; find t -exec echo {} x +; echo "rc=$?"; find t -ok echo {} +; echo "rc=$?"; printf 'y\n' | find t/a -name 'x*' -ok echo ok {} \; ; printf 'n\n' | find t/a -name 'y*' -ok echo ok {} \; ; echo; printf 'y\n' | find t/a -name 'x*' -okdir echo {} \;; find t -name '*.log' -delete -o -print | sort
+--- 0
+find: missing argument to `-exec'
+rc=1
+find: missing argument to `-exec'
+rc=1
+find: missing argument to `-exec'
+rc=1
+find: missing argument to `-ok'
+rc=1
+< echo ... t/a/x.txt > ? ok t/a/x.txt
+< echo ... t/a/y.log > ? 
+< echo ... t/a/x.txt > ? ./x.txt
+t
+t/a
+t/a/x.txt

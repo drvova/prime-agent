@@ -1,15 +1,19 @@
 # `find [PATH...] [EXPRESSION]` (pa-shell util/find.rs).
 #
 # Tests: -name, -iname, -path, -ipath, -type, -newer, -mtime, -mmin, -size,
-# -empty, -true, -false. Actions: -print, -print0, -delete, -prune.
-# Operators: !, -not, -a, -and, -o, -or, parentheses. Options: -maxdepth,
-# -mindepth, -depth. Links are not followed, and a directory's entries are
-# visited in name order. Anything that runs a command (-exec) is the
-# program's.
+# -empty, -true, -false. Actions: -print, -print0, -delete, -prune, and
+# -exec, -execdir, -ok and -okdir, which run their command on the shell that
+# runs find (`{}` is the path, or `./name` in the entry's directory for the
+# -dir forms; `;` runs once per entry, `+` in batches, one per directory for
+# -execdir; -ok asks on standard error and reads the answer from standard
+# input). Operators: !, -not, -a, -and, -o, -or, parentheses. Options:
+# -maxdepth, -mindepth, -depth. Links are not followed, and a directory's
+# entries are visited in name order.
 
 (import ../expand :as ex)
 (import ./invocation :as inv)
 (import ./files :as files)
+(import ../streams :as io)
 
 (defn- compare-number
   "A test of n against find's numeric argument: +N more, -N less, N exactly."
@@ -17,6 +21,8 @@
   (def m (or (peg/match ~(* (<- (? (set "+-"))) (number (some (range "09"))) -1) arg) (inv/unsupported (string "the number " arg))))
   (def [sign k] m)
   (case sign "+" |(> $ k) "-" |(< $ k) |(= $ k)))
+
+(def- batch-bytes "The most argument bytes one `-exec ... +` command is given." (* 128 1024))
 
 (defn find-cmd
   "`find [PATH...] [EXPRESSION]`"
@@ -34,6 +40,61 @@
     (def v (or (get args i) (inv/unsupported (string (args (dec i)) " without a value"))))
     (++ i)
     v)
+  (var batch-failed false)
+  # The `+` batches waiting to run: @[argv-before cwd paths bytes].
+  (def batches @[])
+  (defn run-batch [b]
+    (def [before cwd paths] b)
+    (unless (empty? paths)
+      (unless (= 0 ((u :run) [;before ;paths] {0 (u :in) 1 (u :out) 2 (u :err)} cwd))
+        (set batch-failed true))
+      (array/clear paths)
+      (put b 3 0)))
+  (defn command [a]
+    # `-exec COMMAND ;` or `-exec COMMAND {} +`: [words batch?].
+    (def start i)
+    (var end nil) (var batch false)
+    (while (and (nil? end) (< i (length args)))
+      (def w (args i))
+      (cond
+        (= w ";") (set end i)
+        (and (= w "+") (> (- i start) 1) (= (args (dec i)) "{}") (not (string/has-prefix? "-ok" a)))
+        (do (set end (dec i)) (set batch true)))
+      (++ i))
+    (when (or (nil? end) (= end start)) (error @{:find/usage (string "missing argument to `" a "'")}))
+    [(slice args start end) batch])
+  (defn exec-action [a]
+    (set has-action true)
+    (def [words batch] (command a))
+    (def in-dir (string/has-suffix? "dir" a))
+    (def ask (string/has-prefix? "-ok" a))
+    (def name (words 0))
+    (defn place [e]
+      # Where the command runs (nil: the shell's directory) and what `{}` is there.
+      (if in-dir
+        (let [shown (e :shown) cut (last (string/find-all "/" shown))]
+          [(inv/path u (cond (nil? cut) "." (= cut 0) "/" (string/slice shown 0 cut)))
+           (string "./" (if cut (string/slice shown (inc cut)) shown))])
+        [nil (e :shown)]))
+    (if batch
+      (fn [e]
+        (def [cwd p] (place e))
+        (def b (or (find |(= ($ 1) cwd) batches)
+                   (last (array/push batches @[words cwd @[] 0]))))
+        (when (> (+ (b 3) (length p) 1) batch-bytes) (run-batch b))
+        (array/push (b 2) p)
+        (put b 3 (+ (b 3) (length p) 1))
+        true)
+      (fn [e]
+        (def [cwd p] (place e))
+        (cond
+          (not ((u :command?) name))
+          (do (inv/err u "find: '" name "': No such file or directory\n") false)
+          (and ask (do (inv/err u "< " name " ... " (e :shown) " > ? ")
+                     (def answer (io/read-line (u :in)))
+                     (not (and answer (index-of (get answer 0) [89 121])))))
+          false
+          (= 0 ((u :run) (map |(string/replace-all "{}" p $) words) {0 (u :in) 1 (u :out) 2 (u :err)} cwd))))))
   (var parse-or nil)
   (defn primary []
     (def a (get args i))
@@ -73,6 +134,10 @@
         "-delete" (do (set has-action true) (set depth-first true)
                     (fn [e] (if (= ((e :st) :mode) :directory) (os/rmdir (e :path)) (os/rm (e :path))) true))
         "-prune" (fn [e] (put e :prune true) true)
+        "-exec" (exec-action a)
+        "-execdir" (exec-action a)
+        "-ok" (exec-action a)
+        "-okdir" (exec-action a)
         "-maxdepth" (do (set maxdepth (scan-number (value))) (fn [_] true))
         "-mindepth" (do (set mindepth (scan-number (value))) (fn [_] true))
         "-depth" (do (set depth-first true) (fn [_] true))
@@ -93,7 +158,10 @@
                     (def r (parse-and))
                     (set t (fn [e] (or (l e) (r e)))))
                   t))
-  (def expr (if (< i (length args)) (parse-or) (fn [_] true)))
+  (def expr (try (if (< i (length args)) (parse-or) (fn [_] true))
+              ([e f] (if (and (table? e) (e :find/usage))
+                       (do (inv/err u "find: " (e :find/usage) "\n") (break 1))
+                       (propagate e f)))))
   (when (< i (length args)) (inv/unsupported (string "the expression " (args i))))
   (def act (if has-action expr (fn [e] (when (expr e) (inv/out u (e :shown) "\n")))))
   (var status 0)
@@ -112,4 +180,5 @@
     (if (os/lstat p)
       (visit (if (= root "/") "/" (string/trimr p "/")) root 0)
       (do (inv/err u "find: " (files/quoted root) ": No such file or directory\n") (set status 1))))
-  status)
+  (each b batches (run-batch b))
+  (if batch-failed 1 status))
