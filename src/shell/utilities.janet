@@ -9,6 +9,7 @@
 (import ./util/ls :as ls)
 (import ./util/find :as find)
 (import ./util/system :as system)
+(import ./util/jq :as jq)
 
 (def table
   "Utility name -> its function."
@@ -20,4 +21,5 @@
    "yes" text/yes
    "grep" grep/grep "sed" sed/sed "ls" ls/ls "find" find/find-cmd
    "xargs" system/xargs "sleep" system/sleep "env" system/env "printenv" system/env
-   "which" system/which "date" system/date "uname" system/uname "whoami" system/whoami})
+   "which" system/which "date" system/date "uname" system/uname "whoami" system/whoami
+   "jq" jq/jq})

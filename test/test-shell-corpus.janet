@@ -1,31 +1,15 @@
 # pa-shell's corpus (crates/pa-shell/src/tests/corpus.txt), replayed on the
 # built-in shell: each case's script in an empty directory with no programs
 # on PATH, its exit code and its output (stdout and stderr together, as one
-# pipe) exactly what GNU bash 5.2 and the GNU tools printed for it.
-#
-# `pending` names the cases whose features the built-in shell does not have
-# yet (docs/janet-port-plan.md, W4b); each must still differ, so a case that
-# starts passing leaves the list in the same change.
+# pipe) exactly what GNU bash 5.2 and the GNU tools printed for it (jq
+# runs on the built-in jq, src/shell/jq). SHELL_CORPUS_ONLY picks cases by
+# name and SHELL_CORPUS_VERBOSE prints each one's differences.
 
 (use ./harness)
 (import ../src/shell/interp :as interp)
 (import ../src/shell/streams :as streams)
 
 (def corpus-file (string (string/slice (dyn :current-file) 0 -24) "/fixtures/shell/corpus.txt"))
-
-(def pending
-  "Cases the built-in shell does not pass yet, by name."
-  @{
-    "jq prints a value pretty, compact, raw and joined" true
-    "jq -n, -s, -e, -S, --tab and --indent" true
-    "jq binds --arg, --argjson, --slurpfile, --rawfile, --args and --jsonargs" true
-    "jq reads standard input, files in turn, and raw lines" true
-    "jq selects, maps and reshapes" true
-    "jq works on strings" true
-    "jq computes numbers and prints them as jq does" true
-    "jq dates, types, paths and assignments" true
-    "jq exit codes for errors, missing files and halts" true
-    "jq edits objects as jq does" true})
 
 (defn- cases []
   (seq [c :in (string/split "\n### " (slurp corpus-file))]
@@ -71,20 +55,16 @@
 
 (deftest every-corpus-script-prints-what-bash-and-the-gnu-tools-print
   (def differing @[])
-  (def passing-pending @[])
   (def only (os/getenv "SHELL_CORPUS_ONLY"))
   (eachp [k c] (filter |(or (nil? only) (string/find only ($ :name))) (cases))
     (def [code printed] (try (run-case k c) ([e] [:raised (string e)])))
     (def same (and (= code (c :code)) (= printed (c :output))))
-    (cond
-      (and same (pending (c :name))) (array/push passing-pending (c :name))
-      (and (not same) (not (pending (c :name))))
+    (unless same
       (array/push differing (string/format "%s: exit %v and %q, expected exit %v and %q"
                                            (c :name) code printed (c :code) (c :output))))
     (when (os/getenv "SHELL_CORPUS_VERBOSE")
       (eprint (if same "PASS " "DIFF ") (c :name))
       (unless same (eprintf "%s\n--- got exit %v:\n%s\n--- expected exit %v:\n%s\n" (c :script) code printed (c :code) (c :output)))))
-  (is= @[] passing-pending)
   (is= @[] differing))
 
 (remove-tree tmp)

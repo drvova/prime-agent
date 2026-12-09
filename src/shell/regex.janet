@@ -47,6 +47,7 @@
   [pat ere]
   (var i 0)
   (var ngroups 0)
+  (def names @{})
   (def n (length pat))
   (defn op? [s]
     # Whether an operator is at i: bare in ERE, escaped in BRE.
@@ -59,11 +60,20 @@
     (def c (pat i))
     (cond
       (op? "(") (do (+= i (op-len))
-                  (def g (++ ngroups))
+                  # In ERE, `(?:...)` groups without capturing and
+                  # `(?<name>...)` captures under a name (jq's regexes).
+                  (def named (when (and ere (= (get pat i) 63) (= (get pat (inc i)) 60))
+                               (def close (or (string/find ">" pat i) (error "regex: unterminated group name")))
+                               (def name (string/slice pat (+ i 2) close))
+                               (set i (inc close))
+                               name))
+                  (def plain (when (and ere (not named) (= (get pat i) 63) (= (get pat (inc i)) 58)) (+= i 2) true))
+                  (def g (unless plain (++ ngroups)))
+                  (when named (put names g named))
                   (def inner (parse-alt))
                   (unless (op? ")") (error "regex: unmatched ("))
                   (+= i (op-len))
-                  [:group g inner])
+                  (if plain inner [:group g inner]))
       (= c 46) (do (++ i) [:any])
       (= c 91) (let [[node next] (parse-bracket pat (inc i))] (set i next) node)
       (and (= c 94) (= i 0)) (do (++ i) [:bol])
@@ -119,7 +129,7 @@
          (if (= 1 (length alts)) (first alts) [:alt alts])))
   (def tree (parse-alt))
   (when (< i n) (error "regex: unmatched )"))
-  {:tree tree :groups ngroups})
+  {:tree tree :groups ngroups :names names})
 
 (defn compile
   ```Compile a POSIX regular expression: :extended for ERE (else BRE), :icase
