@@ -28,6 +28,7 @@
 (import ./effort_picker)
 (import ./sessions_picker)
 (import ./heartbeats_picker)
+(import ./mcp_view)
 (import ./settings_menu)
 (import ./tree_selector)
 (import ./bash_card :as bash-card)

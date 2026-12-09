@@ -11,6 +11,7 @@
 (import ../src/std/sha256 :as sha256)
 (import ../src/runtime/runtime :as runtime)
 (import ../src/runtime/rpc :as rpc)
+(import ../src/runtime/bus :as bus)
 
 (def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-mcp-" (os/time) (math/floor (* 1e6 (os/clock)))))
 (os/mkdir tmp)
@@ -366,6 +367,42 @@
     (def headless (mcp/manager (scope) {:remote {:url (string issuer "/mcp") :oauth true}} :agent-dir dir :open open))
     (is= "unavailable" ((value (op headless "login" {:server "remote"})) :status))
     (is= "failed" ((value (op m "login" {:server "ghost"})) :status))))
+
+(deftest a-login-over-the-wire-takes-a-pasted-redirect-and-the-page-shows-it
+  (def dir (fresh-dir))
+  (def issuer "https://mcp.example.test")
+  (def f (http-fixture :bearer "issued" :oauth issuer))
+  (defn open [method url opts]
+    (http/open method (string/replace issuer (string "http://127.0.0.1:" (f :port)) url) opts))
+  (spit (string dir "/settings.json") (json/encode {:mcpServers {:remote {:url (string issuer "/mcp") :oauth true}}}))
+  (def rt (runtime/make-runtime dir))
+  (def conn (rpc/make-conn (fn [_] nil)))
+  (defn call [m p] (table/to-struct (rpc/dispatch rt conn {:id 1 :method m :params p})))
+  (runtime/open-session rt "w1" {:create true :cwd tmp :model "faux" :env {"PATH" (os/getenv "PATH")} :mcp-open open})
+  (def sub (bus/subscribe (rt :bus) "agent/w1/stream"))
+  (defn next-notice []
+    (var d nil)
+    (while (not= "notify" (get d :type)) (set d ((ev/take (sub :chan)) :data)))
+    (d :text))
+  (defer (do (call "session.stop" {:id "w1"}) ((f :close)))
+    (is= {:id 1 :error "no login to 'remote' is waiting"}
+         (call "session.mcp_login_paste" {:id "w1" :server "remote" :text "x"}))
+    (is= {:id 1 :result {:started true}} (call "session.mcp_login" {:id "w1" :server "remote"}))
+    # The browser is elsewhere: the user pastes the address it ended on.
+    (def shown (next-notice))
+    (is (string/has-prefix? (string "Log in to remote: open " issuer "/authorize?client_id=client-1&") shown) shown)
+    (def state (get (peg/match ~(* (thru "state=") (<- (some (if-not (set "&\n") 1)))) shown) 0))
+    (put (f :codes) "the-code" true)
+    (is= {:id 1 :result true}
+         (call "session.mcp_login_paste" {:id "w1" :server "remote"
+                                          :text (string "http://localhost:53700/callback?code=the-code&state=" state)}))
+    (is= "MCP remote: logged_in (logged in to remote)" (next-notice))
+    (def page (get (call "session.mcp_connections" {:id "w1"}) :result))
+    (is= @[{:connectionId "remote" :transport "http" :status "not_connected" :source "settings"
+           :login "oauth" :credential true :waiting false}]
+         (map |(table/to-struct (put (merge $) :tools nil)) page))
+    (is= {:id 1 :result {:removed true}} (call "session.mcp_logout" {:id "w1" :server "remote"}))
+    (is= false ((first ((call "session.mcp_connections" {:id "w1"}) :result)) :credential))))
 
 (deftest a-refresh-keeps-every-binding-of-the-login
   (def issuer "https://mcp.example.test")

@@ -423,6 +423,8 @@
                                                     :client-id (config :clientId) :client-secret (config :clientSecret)}
                                               stored)))
     :conns @{} :locks @{} :errors @{}
+    # Per server waiting on a login: the channel a pasted code goes to.
+    :pastes @{}
     # Per server: the tools its namespace was last defined from.
     :defined @{}
     :kept kept
@@ -813,12 +815,18 @@
       (unless (and (= (config :type) "http") (config :oauth))
         (errorf "MCP server '%s' does not sign in with OAuth" server))
       (unless (auth-file m) (errorf "no agent dir keeps the credentials of '%s'" server))
-      (def credential (mcp-oauth/login (m :open)
-                                       {:server server :label server :url (config :url)
-                                        :client-id (config :clientId) :callback-port (config :callbackPort)
-                                        :client-secret (config :clientSecret) :scopes (config :scopes)}
-                                       {:progress |(log m :info "mcp: login" {:server server :step $})
-                                        :auth |(ui server $)}))
+      (when (get-in m [:pastes server]) (errorf "a login to '%s' is already waiting" server))
+      # What the user pastes (the redirect URL from a browser elsewhere) arrives here.
+      (def paste (ev/chan 1))
+      (put (m :pastes) server paste)
+      (def credential
+        (defer (put (m :pastes) server nil)
+          (mcp-oauth/login (m :open)
+                           {:server server :label server :url (config :url)
+                            :client-id (config :clientId) :callback-port (config :callbackPort)
+                            :client-secret (config :clientSecret) :scopes (config :scopes)}
+                           {:progress |(log m :info "mcp: login" {:server server :step $})
+                            :auth |(ui server $) :manual paste})))
       (auth/set-credential (auth-file m) (string "mcp:" server) credential)
       {:status "logged_in"})))
 
@@ -902,7 +910,7 @@
           (outcome "failed" (string "the login did not complete; ask the user to run /mcp login " server " in Prime Agent")))
         (= (r :status) "unavailable") (outcome "unavailable" (r :message))
         # A connection opened before the credential existed is not the one to keep.
-        (do (close-server m server) (outcome "logged_in" (string "logged in to " server)))))
+        (do (close-server m server) (put (m :errors) server nil) (outcome "logged_in" (string "logged in to " server)))))
     "reload"
     (let [server (when (payload :server) (named payload :server))]
       (when-let [read (m :read-servers)] (put m :specs (named-servers (read))))
@@ -999,6 +1007,49 @@
             (array/push lines (string "Instructions from `" s "`:")
                         (if (> (length text) instructions-shown) (string (string/slice text 0 instructions-shown) "…") text)))))
       (string/join lines "\n"))))
+
+(defn login
+  ```Log the user in to `server` (an OAuth HTTP server) and wait:
+  {:server :status :message}, status "logged_in", "unavailable" (no login
+  can be shown here) or "failed".```
+  [m server]
+  (dispatch m "login" {:server server}))
+
+(defn paste-login
+  ```Give a waiting login to `server` what the user pasted: the redirect URL
+  their browser ended on (or its code); nil cancels the login.```
+  [m server text]
+  (def paste (or (get-in m [:pastes server]) (errorf "no login to '%s' is waiting" server)))
+  (ev/give paste text)
+  true)
+
+(defn logout
+  ```Forget the stored credential of `server` and close its connection: the
+  next call needs a login again. Returns whether one was stored.```
+  [m server]
+  (def path (or (auth-file m) (errorf "no agent dir keeps the credentials of '%s'" server)))
+  (def stored (not (nil? (get (auth/load path) (string "mcp:" server)))))
+  (when stored (auth/remove-credential path (string "mcp:" server)))
+  (close-server m server)
+  stored)
+
+(defn connections-view
+  ```The /mcp page: each configured server (the settings' and a client's),
+  sorted: {:connectionId :transport :status :source :error :tools (how many
+  the open connection lists, else the catalog keeps) :login ("oauth",
+  "token" or "none") :credential (whether one is stored) :waiting (a
+  login waits for its paste)}.```
+  [m]
+  (def kept (current-kept m))
+  (def stored (if-let [path (auth-file m)] (auth/load path) {}))
+  (seq [row :in (dispatch m "list_connections" {})
+        :let [server (row :connectionId) spec (spec-of m server)
+              conn (get-in m [:conns server])]]
+    (merge row
+           {:tools (cond conn (length (tools-of conn)) (kept server) (length (get-in kept [server :tools])))
+            :login (cond (get spec :oauth) "oauth" (= (get spec :credentialSource) "static-token") "token" "none")
+            :credential (not (nil? (get stored (string "mcp:" server))))
+            :waiting (not (nil? (get-in m [:pastes server])))})))
 
 (defn between-cells
   ```What a kernel's next cell is sent with (src/mcp.janet's before-cell):

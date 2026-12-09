@@ -1,0 +1,56 @@
+# The daemon's MCP methods: what the TUI's /mcp page and /mcp login,
+# paste and logout call (pa-runtime `session.mcp_connections` and the
+# composition root's MCP auth commands), on the session's own MCP client
+# (src/mcp_client.janet).
+#
+#   session.mcp_connections {id}          the /mcp page's rows
+#   session.mcp_login {id server}         start a login; its progress and
+#                                         outcome are `notify` events on the
+#                                         session's stream
+#   session.mcp_login_paste {id server text}  the redirect URL (or code) the
+#                                         user pasted, for a login waiting
+#   session.mcp_logout {id server}        forget the stored credential
+#
+# A login's authorization URL reaches the user the same way, as a `notify`
+# event (the session opens its MCP client with the runtime's login UI), so
+# the kernel's `(mcp-reload "server" :login true)` shows it too.
+
+(import ../mcp_client :as mcp)
+(import ./bus :as bus)
+
+(defn- client-of [rt p]
+  (def id (or (p :id) (error "missing parameter id")))
+  (or (get-in rt [:sessions id :session :mcp]) (errorf "no open session %s" id)))
+
+(defn- server-of [p]
+  (def server (p :server))
+  (unless (and (string? server) (not (empty? server))) (error "missing parameter server"))
+  server)
+
+(defn login-ui
+  ```The login UI of session `id`'s MCP client: the authorization URL as a
+  `notify` event on its stream, with how to finish from another machine.```
+  [rt id]
+  (fn [server url]
+    (bus/publish (rt :bus) (string "agent/" id "/stream")
+                 {:type "notify"
+                  :text (string "Log in to " server ": open " url
+                                "\nIf the browser is on another machine, paste the address it ends on with /mcp paste "
+                                server " <url>")})))
+
+(def methods
+  @{"session.mcp_connections" (fn [rt conn p] (mcp/connections-view (client-of rt p)))
+    "session.mcp_login"
+    (fn [rt conn p]
+      (def m (client-of rt p))
+      (def server (server-of p))
+      (def topic (string "agent/" (p :id) "/stream"))
+      (ev/go (fn []
+               (def r (mcp/login m server))
+               (bus/publish (rt :bus) topic
+                            {:type "notify" :text (string "MCP " server ": " (r :status) " (" (r :message) ")")}))
+             nil (ev/chan 1))
+      {:started true})
+    "session.mcp_login_paste"
+    (fn [rt conn p] (mcp/paste-login (client-of rt p) (server-of p) (or (p :text) (error "missing parameter text"))))
+    "session.mcp_logout" (fn [rt conn p] {:removed (mcp/logout (client-of rt p) (server-of p))})})
