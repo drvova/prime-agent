@@ -343,8 +343,25 @@ Status (branch `port/w5-state`):
   the guard tests in `test-store.janet`, the entries and sidecar tests in
   `test-session-files.janet`; the sqlite3 stand-in (`test/sqlite3_standin.janet`)
   answers only the exact queries it knows, in sqlite3's own `-json` form.
-- Remains. Run the verifier against a real Rust `agent.db` with the real
-  `sqlite3` program (neither is in this build environment); the event-bus
+- Review (branch `port/w5-state-review`). Fixed: a directory both agent
+  dirs hold (`skills/`, `prompts/`) is merged entry by entry in the move,
+  where it used to stay behind whole; a second daemon death under a turn
+  now settles its task as failed with the death's reason (the lanes used to
+  fail it themselves, an answered one too, with no crash record) and still
+  rebuilds the session so its lost calls are answered; the
+  `[turn-interrupted]` notice no longer says read-only calls were run
+  again. One-off run (not coverage): a database built by the Rust
+  migrations 1-4 (`crates/pa-log/src/schema.rs`, WAL) with a transcript,
+  a migration-1 session, a crash partition and a reuse partition, read by
+  `agent_db/transcripts`, `agent_db/partitions` and `agent_state/import-all`
+  through the real `sqlite3` 3.45: every transcript byte for byte, every
+  partition imported; a migration-1-only database likewise.
+- Remains. The import reads every transcript's lines from `agent.db` at
+  each boot before it checks the markers (read the locators first, then
+  only the unmarked transcripts); its report (failures included) reaches
+  no log, only `(d :imported)`; the reuse ledger file a session open
+  imports can win over a newer `reuse:` partition the boot imports later;
+  the event-bus
   partition into the Janet event registry; a session's own harness store
   and Scheme skills (no Janet form); the read-only rerun of an interrupted
   call whose cell only reads files (every call is answered as of unknown
