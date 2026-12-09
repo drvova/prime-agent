@@ -399,7 +399,8 @@
       (cost/record (s :meter) (models/cost (refiner :model) (get t :usage {})))
       {:text (get-in t [:message :text] "") :stop (t :stop)})
     (def [ok r] (protect (refinement/run (s :harness-store) (s :messages) (refiner :model) ask
-                                         :instructions (req :instructions) :rollback (req :rollback))))
+                                         :instructions (req :instructions) :rollback (req :rollback)
+                                         :note (s :harness-note))))
     (push-context (if ok
                     (string "[refinement: " (r :id) "]\n\n" (refinement/notice-body r))
                     (string "[refinement failed]\n\n" r))

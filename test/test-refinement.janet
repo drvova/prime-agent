@@ -64,6 +64,17 @@
   (throws (refinement/run st [] {:context 100000 :max-output 4096} (fn [&] nil) :rollback "refine_none")
           "Refinement refine_none not found"))
 
+(deftest a-pass-tells-the-reuse-ledger-what-it-created-and-deleted
+  (def st (fresh))
+  (log/put-key st "harness/memory/old" {:kind "memory" :name "old" :text "stale"})
+  (log/put-key st "harness/memory/gone" {:kind "memory" :name "gone" :text "x"})
+  (def heard @[])
+  (refinement/apply-proposal st (proposal (memory-edit "create" "new" "New" "n")
+                                          (memory-edit "update" "old" "Old" "fresh")
+                                          (memory-edit "delete" "gone"))
+                             "refine_2" :note (fn [event keys] (array/push heard [event keys])))
+  (is= @[[:created ["harness/memory/new"]] [:forget ["harness/memory/gone"]]] heard))
+
 (deftest an-entry-changed-while-planning-is-not-overwritten
   (def st (fresh))
   (log/put-key st "harness/memory/m" {:kind "memory" :name "m" :text "before"})

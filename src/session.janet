@@ -309,7 +309,7 @@
                   opts {:scope scope :model model-id
                         :spill-dir (string (opts :dir) "/spill/" id)
                         :auth-file (string (opts :dir) "/auth.json")
-                        :harness-store store
+                        :harness-store store :harness-note note-reuse
                         :host-handler (fn [call payload]
                                         (var r (continual/handle store call payload note-reuse id))
                                         (when (= r :unhandled) (set r (mcp/handle servers call payload)))

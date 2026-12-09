@@ -195,9 +195,11 @@ Return JSON only:
 (defn apply-proposal
   ```Apply `proposal` to `store`: each valid edit writes or removes its entry.
   `baseline` (a `snapshot` taken before planning) refuses an edit whose entry
-  changed since. Records the pass as harness/refinement/<id> and returns the
-  result.```
-  [store proposal id &named baseline rollback-of]
+  changed since. `note` (fn [event keys]), when given, hears the entries the
+  pass created (:created) and deleted (:forget) for the reuse ledger.
+  Records the pass as harness/refinement/<id> and returns the result.```
+  [store proposal id &named baseline rollback-of note]
+  (default note (fn [_ _]))
   (def at (schedule/iso (now-ms)))
   (def modified @{})
   (def rows
@@ -220,7 +222,8 @@ Return JSON only:
                  (put row :error "entry changed during refinement planning")
                  (= (edit :action) "delete")
                  (if before
-                   (do (log/delete-key store k) (put modified k true) (put row :applied true))
+                   (do (log/delete-key store k) (put modified k true) (put row :applied true)
+                     (note :forget [k]))
                    (put row :error "entry not found"))
                  (and (= (edit :action) "create") before) (put row :error "entry already exists")
                  (and (= (edit :action) "update") (nil? before)) (put row :error "entry not found")
@@ -229,6 +232,7 @@ Return JSON only:
                               :created_at (get before :created_at at) :updated_at at
                               :version (inc (get before :version 0)) :at (os/time)}]
                    (log/put-key store k after)
+                   (when (nil? before) (note :created [k]))
                    (put modified k true)
                    (merge-into row {:after after :applied true})))))
            (table/to-struct row))
@@ -378,11 +382,12 @@ Return JSON only:
 
 (defn run
   ```One pass: plan it, then apply it to the store as it is now (refusing
-  edits to entries that changed meanwhile). Returns the recorded result.```
-  [store messages model ask &named instructions rollback]
+  edits to entries that changed meanwhile; `note` as `apply-proposal`'s).
+  Returns the recorded result.```
+  [store messages model ask &named instructions rollback note]
   (def baseline (snapshot store))
   (def p (plan store messages model ask :instructions instructions :rollback rollback))
-  (apply-proposal store (p :proposal) (p :id) :baseline baseline :rollback-of (p :rollback-of)))
+  (apply-proposal store (p :proposal) (p :id) :baseline baseline :rollback-of (p :rollback-of) :note note))
 
 (defn review
   ```The automatic review gate: whether this checkpoint (`reason`, after
