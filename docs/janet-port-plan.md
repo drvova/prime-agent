@@ -302,16 +302,55 @@ Status (branch `port/w5-storage`):
   (a Rust transcript fixture and a database served through a stand-in
   sqlite3 program: imported once, listed, resumed, written, exported back
   byte for byte), with `test-transcript.janet` for the rules.
+Status (branch `port/w5-state`):
+
+- Done. The agent dir (`src/agent_dir.janet`): the `--agent-dir` flag,
+  else `PRIME_AGENT_CODING_AGENT_DIR` (`~`/`~/` expanded as the Rust build
+  does), else `PRIME_AGENT_DIR`, else `~/.prime/agent`, so a Janet release
+  over a Rust one opens the same sessions, settings, auth and `agent.db`;
+  the earlier Janet build's `~/.prime-agent` is moved in once (each entry
+  renamed only where the new dir has none, the rest left in place and
+  named in `<old>/moved.json`; an old dir whose daemon runs is used as it
+  is). `agent.db` is read through `src/agent_db.janet`: one statement per
+  `sqlite3 -batch -init /dev/null -readonly -json` run, its output parsed
+  as sqlite3 writes it (nothing for no rows, else `[{` ... `,\n{` ... `}]\n`),
+  tables found first, so a database at migration 1 (`sessions`/`entries`,
+  lines joined with the final-newline flag) is imported as well as one at
+  2. The agent state besides transcripts (`src/agent_state.janet`): every
+  migration-3 partition (`cron:` into the scheduled-jobs store, a newer
+  copy replacing a stale one; the agent dir's `harness:` memory and prompt
+  entries; `reuse:`; `crashes:`) and the files no partition replaced
+  (the global harness store, both crash logs, `session-artifacts/*/scheduled-jobs.json`),
+  each marked once; event-bus, context-window and MCP-catalog partitions,
+  Scheme skills and a session's own harness store are reported as kept.
+  The daemon runs it after the transcripts at boot, off its serving path;
+  `export-jsonl --all` writes the state back as `scheduled-jobs.json`,
+  `reuse/ledger.json`, `harness/harness_state.json` (the Rust
+  `HarnessState`) and `runtime-daemon/session-crashes.jsonl`. The catalog's
+  info sidecar: a session's fold kept under `catalog/info/<id>` (version,
+  line count, last line's CRC-32), written by a cold fold and when a
+  session stops, so a cold process folds only the appended rows. The lease
+  guard lock (`<lease>.guard`, fast and through-stale waits, a stale guard
+  reclaimed only from a dead owner) around take, release and reclaim.
+  Revival (`src/revival.janet`): a turn saves its rows at each step; a
+  task the dead daemon was running is judged by the rows saved since its
+  pickup (`pickedUpMs`): answered is settled done, interrupted continues
+  behind the `[turn-interrupted]` notice with its calls left without a
+  result answered as of unknown outcome (naming the effects their code can
+  have had and the programs the orphan reap stopped), unstarted runs again;
+  each death is a `daemon_restart` crash record. Tests:
+  `test-agent-dir.janet`, `test-agent-state.janet`, `test-revival.janet`,
+  the guard tests in `test-store.janet`, the entries and sidecar tests in
+  `test-session-files.janet`; the sqlite3 stand-in (`test/sqlite3_standin.janet`)
+  answers only the exact queries it knows, in sqlite3's own `-json` form.
 - Remains. Run the verifier against a real Rust `agent.db` with the real
-  `sqlite3` program (neither is in this build environment; the stand-in
-  answers with sqlite3's `-json` output form); the migration-1 `entries`
-  table of older databases; the agent state besides transcripts
-  (`agent_state`: schedules, harness stores, reuse ledger, event bus, crash
-  log tables, and their `export-jsonl` files); the catalog's info sidecar
-  (a cold process refolds every transcript once); the lease guard lock and
-  hosted-session owners; revival's interrupted-turn continuation and the
-  orphan reap (`revival.rs`); the harness-digest dedupe in the context
-  fold; JPEG/GIF image dimensions; the `export-jsonl` command and
+  `sqlite3` program (neither is in this build environment); the event-bus
+  partition into the Janet event registry; a session's own harness store
+  and Scheme skills (no Janet form); the read-only rerun of an interrupted
+  call whose cell only reads files (every call is answered as of unknown
+  outcome); the deliberate stop's `UPDATE_RESTART_CONTINUATION_PROMPT`
+  queued at the front (W9's daemon stop); hosted-session lease owners; the
+  harness-digest dedupe in the context fold; JPEG/GIF image dimensions;
   `session.navigate_tree`/`fork {entryId}`/`transcript.page`/saved-shape
   `sessions.list` on the wire (W9/W11 wire them to these functions).
 
