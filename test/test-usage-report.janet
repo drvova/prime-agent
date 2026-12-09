@@ -227,6 +227,27 @@
   (is= 4 ((ledger :spent-today)))
   (is= ledger (usage-report/day-ledger store)))
 
+(deftest a-runtime-sessions-per-day-cap-counts-the-agent-dirs-saved-spend
+  # Another session of the agent dir billed $3 today: a new session under a
+  # $1 per-day cap is refused once the day's scan has landed.
+  (def dir (fresh-dir "perday"))
+  (spit (string dir "/settings.json") `{"costLimits": {"perDay": 1}}`)
+  (def rt (runtime/make-runtime dir :launch-env {"DO_NOT_TRACK" "1"}))
+  (defer (runtime/shutdown rt)
+    (def other ((session/create (rt :store) :cwd dir) :id))
+    (session/append-line (rt :store) other
+                         (transcript/line (assistant "a1" (math/floor (* 1000 (os/clock :realtime))) "claude-opus" 10 1 3)))
+    (runtime/open-session rt "p1" {:create true :cwd dir :model "faux" :script @[{:text "one"} {:text "two"}]})
+    (def ledger ((usage-report/day-ledger (rt :store)) :day))
+    # The first read starts the scan; the session's first request is admitted meanwhile.
+    (runtime/wait-task rt ((runtime/prompt rt "p1" "first") :id) 10)
+    (def deadline (+ (os/clock :monotonic) 10))
+    (while (and (not= 3 (ledger :scanned)) (< (os/clock :monotonic) deadline)) (ev/sleep 0.01))
+    (def t (runtime/wait-task rt ((runtime/prompt rt "p1" "second") :id) 10))
+    (is= "failed" (t :status))
+    (is (string/find "Spending limit reached: $3.00 of $1.00 per day (costLimits.perDay)" (string (t :error)))
+        (string/format "%j" t))))
+
 (deftest a-cell-reads-its-sessions-spend-and-the-quota-cards
   (def dir (fresh-dir "kernel"))
   (spit (string dir "/auth.json") (json/encode {"synthetic" {"type" "api_key" "key" "syn-key"}}))
