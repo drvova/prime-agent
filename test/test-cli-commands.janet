@@ -22,6 +22,9 @@
 (import ../src/session :as session)
 (import ../src/runtime/daemon :as daemon)
 (import ../src/telemetry/platform :as platform)
+(import ../src/export_html :as export-html)
+(import ../src/transcript :as transcript)
+(import ../src/ai/oauth :as oauth)
 
 (def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-cli-cmd-" (os/time) "-" (math/floor (* 1e6 (os/clock)))))
 (os/mkdir tmp)
@@ -578,5 +581,51 @@
          (run-cli ["shutdown" "--force"] dir))
     (os/proc-wait holder)
     (is= {:code 0 :out "No background services found.\n" :err ""} (run-cli ["status"] dir))))
+
+
+(deftest session-export-writes-the-html-viewer-of-a-session-file
+  (def dir (string tmp "/export"))
+  (os/mkdir dir)
+  (def input (string dir "/fixture-session.jsonl"))
+  (spit input (string `{"type":"session","id":"sess-1","version":3,"timestamp":"2026-01-01T00:00:00.000Z","cwd":"/tmp"}` "\n"
+                      `{"type":"message","id":"e1","parentId":null,"timestamp":"2026-01-01T00:00:01.000Z","message":{"role":"user","content":"hello"}}` "\n"
+                      `{"type":"message","id":"e2","parentId":"e1","timestamp":"2026-01-01T00:00:02.000Z","message":{"role":"assistant","content":[{"type":"text","text":"hi there"}]}}` "\n"))
+  (def out (string dir "/out.html"))
+  (is= {:code 0 :out (string "Exported to: " out "\n") :err ""} (run-cli ["session" "export" input out] dir))
+  (def page (string (slurp out)))
+  (is (string/find "<title>Session Export</title>" page))
+  (is (string/find "--accent: #7c6faf;" page))
+  (def marker `session-data" type="application/json">`)
+  (def blob (string/trim (first (string/split "<" (string/slice page (+ (string/find marker page) (length marker)))))))
+  (is= {"header" {"type" "session" "id" "sess-1" "version" 3 "timestamp" "2026-01-01T00:00:00.000Z" "cwd" "/tmp"}
+        "entries" [{"type" "message" "id" "e1" "parentId" :null "timestamp" "2026-01-01T00:00:01.000Z"
+                    "message" {"role" "user" "content" "hello"}}
+                   {"type" "message" "id" "e2" "parentId" "e1" "timestamp" "2026-01-01T00:00:02.000Z"
+                    "message" {"role" "assistant" "content" [{"type" "text" "text" "hi there"}]}}]
+        "leafId" "e2"}
+       (json/decode (oauth/base64url-decode (string/replace-all "/" "_" (string/replace-all "+" "-" (string/trimr blob "=")))) :string))
+  # Without an output the file is named after the session file, in the working directory.
+  (is= "prime-agent-session-fixture-session.html"
+       (export-html/export (transcript/split-lines (slurp input)) input nil dir dir {}))
+  (is (os/stat (string dir "/prime-agent-session-fixture-session.html")))
+  (is= {:code 1 :out "" :err "Error: File not found: nope.jsonl\n"} (run-cli ["session" "export" "nope.jsonl"] dir)))
+
+(deftest export-themes-resolve-like-the-rust-exporter
+  (def prime (export-html/resolve-theme "prime" "/nonexistent-agent-dir" {}))
+  (is= ["#050506" "#0d0d10" "#151518"] [(prime :body-bg) (prime :container-bg) (prime :info-bg)])
+  (is (string/find "--accent: #7c6faf;" (prime :vars)))
+  (is (string/find "--error: #cc6666;" ((export-html/resolve-theme "dark" "/nonexistent-agent-dir" {}) :vars)))
+  (def dir (string tmp "/themes-agent"))
+  (os/mkdir dir)
+  (os/mkdir (string dir "/themes"))
+  (spit (string dir "/themes/custom.json")
+        `{"name": "custom", "vars": {"base": "#101010"}, "colors": {"accent": "base", "text": "", "deep": 196}, "export": {"pageBg": "base"}}`)
+  (is= {:vars (string/join ["--accent: #101010;" "--deep: #ff0000;" "--refinementHeader: #9575cd;" "--refinementSummary: #b7a1d6;"
+                            "--text: #e5e5e7;" "--exportPageBg: #101010;" "--exportCardBg: rgb(44, 45, 55);"
+                            "--exportInfoBg: rgb(72, 68, 65);"] "\n      ")
+        :body-bg "#101010" :container-bg "rgb(44, 45, 55)" :info-bg "rgb(72, 68, 65)"}
+       (export-html/resolve-theme "custom" dir {}))
+  (is= "light" (export-html/default-theme-name {"COLORFGBG" "0;15"}))
+  (is= [false "Theme not found: missing"] (protect (export-html/resolve-theme "missing" dir {}))))
 
 (report)

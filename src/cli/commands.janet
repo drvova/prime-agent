@@ -248,6 +248,14 @@
                                "Run \"prime-agent help model\" for usage."))
                 (> (length rest) 2) (report/fail "Usage: prime-agent model list [search]")
                 (model-list/run (slice rest 1) dir env))
+      "session" (cond
+                  (nil? (first rest)) (report/fail "Missing session command." "Run \"prime-agent help session\" for usage.")
+                  (not= (first rest) "export")
+                  (report/fail (string "Unknown session command: " (first rest))
+                               (if (registry/find-suggestion (first rest) ["export"])
+                                 "Did you mean \"prime-agent session export\"?"
+                                 "Run \"prime-agent help session\" for usage."))
+                  (session-store/export-html (slice rest 1) dir cwd env))
       "prompt" (prompt-command/run rest cwd dir :home (get env "HOME" ""))
       "reuse" (reuse-command/run rest dir cwd env)
       # Only the release binary (csrc/standalone.c) is an installed one.

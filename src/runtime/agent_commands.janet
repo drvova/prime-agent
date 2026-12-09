@@ -97,6 +97,8 @@
     "sessions.export_jsonl"
     (fn [rt conn p]
       (session-files/export-jsonl (rt :store) (need p :out) :session (p :session) :base (rt :dir)))
+    "sessions.stored_lines"
+    (fn [rt conn p] (session-files/stored-lines (rt :store) (need p :locator)))
     "sessions.import"
     (fn [rt conn p]
       (session-files/import-all (rt :store) (rt :dir) :env (get p :env {})))
