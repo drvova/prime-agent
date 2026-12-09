@@ -93,6 +93,10 @@
   (put env 'api-help
        @{:value (fn api-help [& args] (api-help-call all-tools args))
          :doc "(api-help [topic] :search query :limit n)"})
+  # A tool module may define what the kernel holds from its start (an MCP
+  # server's namespace): its `kernel-init` runs once with the call context.
+  (each m (or (msg :tool-modules) [])
+    (when-let [init (get-in (require m) ['kernel-init :value])] (init ctx)))
   (ev/give out-ch {:op :ready})
   (def start-cell (S scheduler "start-cell"))
   (def wait-cell (S scheduler "wait-cell"))

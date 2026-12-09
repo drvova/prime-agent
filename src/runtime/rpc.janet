@@ -68,6 +68,8 @@
     "task.get" (fn [rt conn p] (runtime/task rt (need p :id)))
     "task.wait" (fn [rt conn p] (runtime/wait-task rt (need p :id) (p :timeout)))
     "session.set_model" (fn [rt conn p] (runtime/set-model rt (need p :id) (need p :model)))
+    "session.set_mcp_servers"
+    (fn [rt conn p] (runtime/set-mcp-servers rt (need p :id) (p :owner) (get p :servers [])))
     "session.fork" (fn [rt conn p]
                      (def new-id (runtime/fork rt (need p :id) (p :new_id)))
                      (runtime/open-session rt new-id {:env (get p :env {})})

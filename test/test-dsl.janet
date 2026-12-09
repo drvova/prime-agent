@@ -18,6 +18,9 @@
 
 (def-tool joined "Join strings." [sep :string & parts] (string/join parts sep))
 
+(def-tool listing "List a server's entries." [&opt server :string &named kind [:string "tools"]]
+  [server kind])
+
 (def env (curenv))
 (def scope (types/make-scope :cwd "/work/proj"))
 
@@ -31,6 +34,15 @@
   (throws (f 1 2 :scale 1 :scale 2) "given twice")
   (throws (f 1 2 :scale) "needs a value")
   (throws (f 1 "x") "add-up: b expected number"))
+
+(deftest optional-positionals-may-be-left-out
+  (def f (dsl/bind-tool listing {}))
+  (is= [nil "tools"] (f))
+  (is= ["a" "prompts"] (f "a" :kind "prompts"))
+  (is= [nil "prompts"] (f :kind "prompts"))
+  (throws (f "a" "b") "listing: expected 0 to 1 arguments, got 2")
+  (throws (f 5) "listing: server expected string")
+  (is= "(listing [server] :kind \"tools\")\n  List a server's entries." (dsl/tool-doc listing)))
 
 (deftest rest-parameters-are-exempt
   (is= "a-b-c" ((dsl/bind-tool joined {}) "-" "a" "b" "c")))
@@ -57,7 +69,7 @@
        ((dsl/tool-json-schema add-up) :input_schema)))
 
 (deftest environment-is-the-registry
-  (is= @["add-up" "joined" "touch"] (map |($ :name) (dsl/tools-in env))))
+  (is= @["add-up" "joined" "listing" "touch"] (map |($ :name) (dsl/tools-in env))))
 
 (def-skill greeter "Says hello." (defn greet [who] (string "hello " who)))
 (def-agent reviewer "Reviews a diff." {:reach :read-only :max-turns 4} [diff]

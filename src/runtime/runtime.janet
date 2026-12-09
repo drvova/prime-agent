@@ -21,6 +21,7 @@
 (import ../kernel/worker :as worker)
 (import ../ai/models :as models)
 (import ../engine/wire :as wire)
+(import ../mcp_client :as mcp)
 
 (tm/defevent session-created {:model :string :revived :boolean})
 (tm/defevent turn-finished {:steps :number :stop :string})
@@ -183,6 +184,20 @@
   (put s :model-id model-id)
   (log/put-key (rt :store) (string "session/" id) (merge (session/record (rt :store) id) {:model model-id}))
   model-id)
+
+(defn set-mcp-servers
+  ```Replace the MCP servers client `owner` supplies session `id`, fenced by
+  its owner id (mcp_client's set-client-servers); a non-empty list is
+  refused while a turn runs. The session's rebuilds keep them, in memory
+  only. Returns {:changed :servers}.```
+  [rt id owner servers]
+  (def entry (entry-of rt id))
+  (when (and (not (empty? servers)) (get-in entry [:lane :running]))
+    (error "MCP servers cannot change while a turn runs"))
+  (def r (mcp/set-client-servers ((entry :session) :mcp) owner servers))
+  (when (r :changed)
+    (put (entry :opts) :client-mcp (unless (empty? servers) {:owner owner :servers servers})))
+  r)
 
 (defn fork
   "A new session holding a copy of `id`'s conversation; returns the new id."

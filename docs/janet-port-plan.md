@@ -289,6 +289,54 @@ Status (branch `port/w5-storage`):
   servers over ACP.
 - Verifier: the Rust MCP tests' fixtures; a fixture OAuth server.
 
+Status (branch `port/w6-mcp`):
+
+- Done. The session's MCP client (`src/mcp_client.janet`) opens each
+  server on first use (one lock per server; reopened when its resolved
+  settings change) over stdio (its own process group, HOME/PATH/temp from
+  the session scope, settings `env` as `{"env": "NAME"}` references, a
+  startup failure with its redacted stderr tail) or streamable HTTP (JSON
+  or event-stream replies, the session id and negotiated protocol header,
+  a DELETE on close, 401/403 as missing credentials). Startup and call
+  timeouts (`startupTimeoutMs`, `callTimeoutMs`; a timed-out call sends
+  `notifications/cancelled`), at most 25 listing pages, server `ping`
+  answered, `enabledTools`/`disabledTools`. HTTP bearers: a stored
+  `mcp:<server>` credential bound to its endpoint and refreshed within
+  30 s of expiry, `bearerTokenEnvVar`, `credentialSource: "static-token"`.
+  OAuth login (`src/mcp_oauth.janet`): protected-resource and
+  authorization-server discovery, dynamic registration, PKCE on callback
+  ports 53700-53709, the Rust credential shape, and a refresh that checks
+  every binding; `(mcp-reload "s" :login true)` answers
+  logged_in/unavailable/failed. The kept catalog
+  (`<agent dir>/mcp-tool-catalog.json`, tools and instructions under a
+  fingerprint of the settings): a later session's kernel defines the
+  `server/tool` functions from its start and the prompt tail names them
+  and each server's instructions. `mcp-list :kind` tools (with `:tool`,
+  `:search`), resources (read, subscribe, unsubscribe), templates,
+  prompts (render) and connections; `[mcp]` lines for mounts, changed
+  tool lists and subscribed resource changes; a dropped server's
+  functions raise after `mcp-reload`. Arguments a tool's closed schema
+  does not list, and options its function does not take, are refused
+  before anything is sent. Per-client servers: `session.set_mcp_servers`
+  on the runtime's RPC, fenced by owner id, kept for the session's
+  rebuilds. The namespace changes are one log per session that each
+  kernel replays from where it stopped, so a server a child's call mounts
+  is defined in its parent's kernel too (and a child's kernel, started
+  without the catalog, replays it at its first MCP call). The OAuth
+  refresh's binding checks are tested against the fixture OAuth server.
+  `def-tool` takes `&opt` positionals. Verifier:
+  `test/test-mcp.janet` with the stdio fixture ported to
+  `test/mcp-fixture-server.janet`, an HTTP fixture and a fixture OAuth
+  server reached through the `:mcp-open` seam.
+- Remains. Result transforms (`raw:`) and the plugin catalog kind; a stdio
+  server pool shared between a session's children; `[mcp]` notices
+  between cells without an MCP call, and a background relist; the
+  manual-paste login and a TUI `/mcp login` and `/mcp` page; the
+  `mcpPromptDocs` setting; ACP `session/new` `mcpServers` (W11 passes them
+  to `session.set_mcp_servers`); a client's servers in the prompt tail
+  before the session's next rebuild; a child's kernel defining the kept
+  namespaces from its start (it has them after its first MCP call).
+
 ### W7 — Settings, skills, packages, resources (settings 5k, skills 2k, packages 5k, resources 1k, prompts 2k)
 - The full settings schema and switches, model-prompts TOML rule map, skill
   loading from disk with Janet sources, packages (install, resolve), the

@@ -1,251 +1,254 @@
-# MCP: the Model Context Protocol client.
+# MCP in the kernel: the `mcp-*` functions and each server's namespace.
 #
-# A session's MCP servers come from the settings' `mcpServers`:
-#   {"name": {"command": "prog", "args": [...], "env": {...}}}   stdio
-#   {"name": {"url": "https://...", "headers": {...}}}           streamable HTTP
-# The manager lives on the host side of the session (the kernel thread holds
-# no process or socket); cells reach it through host calls. A stdio server
-# starts in the session's directory with the session's environment plus its
-# own, as its own process group, and is killed when the session closes.
-# Every listed tool is also a kernel function `server/tool` taking keyword
-# arguments; an argument its input schema does not list is refused before
-# the call is sent.
+# The MCP client itself (connections, transports, the kept tool catalog,
+# logins) lives on the host side of the session (src/mcp_client.janet); a
+# cell reaches it through the one host call "mcp", whose reply carries the
+# operation's value or error, the `[mcp]` lines the cell prints (a server
+# mounted or changed, a subscribed resource that changed), and the
+# namespace changes the kernel applies at once.
+#
+# A namespace is a server's tools as functions, `(server/tool :name value)`:
+# each property of the tool's input schema whose name can be a keyword (a
+# letter or `_`, then letters, digits, `_` or `-`; at most 64) is an option,
+# and an optional leading struct or table carries any argument (keys the
+# keywords cannot spell); an option's value wins over the struct's. An option
+# the tool does not declare is refused before anything is sent. Names:
+# `server/tool`, each part with every character outside ASCII letters,
+# digits and `_-!?*+<>=` written as `-`; a tool whose name collides with an
+# earlier tool's is left out (`mcp-call` still reaches it). A server the
+# settings no longer declare has its functions turned into ones that raise.
 
 (use ./dsl)
-(import ./std/json :as json)
-(import ./std/http :as http)
-(import ./shell :as shell)
-(import ./kernel/processes :as processes)
 
-(def protocol-version "2025-06-18")
-(def call-timeout "Seconds an MCP request may take." 120)
+(def max-keywords "The most options one namespace function takes." 64)
+(def listed-functions "The most functions a mount notice or the prompt names." 40)
 
-# ------------------------------------------------------------------
-# Transports: each is {:request (fn [method params]) :notify (fn [method params]) :close (fn [])}
+(defn symbol-part
+  "`name` as one part of a namespace function's name; nil when nothing of it is left."
+  [name]
+  (def part (string/join (map |(if (or (and (>= $ 48) (<= $ 57)) (and (>= $ 65) (<= $ 90))
+                                         (and (>= $ 97) (<= $ 122)) (index-of $ (string/bytes "_-!?*+<>=")))
+                                     (string/from-bytes $) "-")
+                              (string/bytes name))))
+  (when (some |(not= $ (chr "-")) part) part))
 
-(defn- rpc-error [server method e]
-  (errorf "mcp: %s %s: %s" server method (or (get e :message) (string/format "%j" e))))
+(defn- keyword-name? [name]
+  (truthy? (peg/match ~(* (+ (range "az" "AZ") "_") (any (+ (range "az" "AZ" "09") (set "_-"))) -1) name)))
 
-(defn- stdio-transport [name spec scope]
-  (def argv [(spec :command) ;(get spec :args [])])
-  (def script (string "cd -- " (shell/sh-quote (scope :cwd)) " && exec "
-                      (string/join (map shell/sh-quote argv) " ")))
-  (def setsid (if (os/stat "/usr/bin/setsid") ["/usr/bin/setsid"] []))
-  (def env (merge (scope :env) (tabseq [[k v] :pairs (get spec :env {})] (string k) v) {:in :pipe :out :pipe :err :pipe}))
-  (def proc (os/spawn [;setsid "/bin/sh" "-c" script] :e env))
-  (def pending @{})
-  (var next-id 0)
-  (var closed false)
-  # Drain stderr so a chatty server cannot stall on a full pipe.
-  (ev/go (fn [] (while (ev/read (proc :err) 65536)) nil) nil (ev/chan 1))
-  (ev/go
-    (fn []
-      (def buf @"")
-      (forever
-        (def chunk (ev/read (proc :out) 65536))
-        (unless chunk (break))
-        (buffer/push buf chunk)
-        (while (def i (string/find "\n" buf))
-          (def line (string/slice buf 0 i))
-          (buffer/blit buf buf 0 (inc i))
-          (buffer/popn buf (inc i))
-          (def msg (try (json/decode line) ([_] nil)))
-          (when-let [id (and (dictionary? msg) (msg :id))]
-            (when-let [ch (pending id)]
-              (put pending id nil)
-              (ev/give ch msg)))))
-      (each ch pending (ev/give ch {:error {:message "the server exited"}})))
-    nil (ev/chan 1))
-  (defn send [msg] (ev/write (proc :in) (string (json/encode msg) "\n")))
-  {:request (fn [method params]
-              (def id (++ next-id))
-              (def ch (ev/chan 1))
-              (put pending id ch)
-              (send {:jsonrpc "2.0" :id id :method method :params (or params {})})
-              (def r (ev/with-deadline call-timeout (ev/take ch)))
-              (if (r :error) (rpc-error name method (r :error)) (r :result)))
-   :notify (fn [method params] (send {:jsonrpc "2.0" :method method :params (or params {})}))
-   :close (fn []
-            (unless closed
-              (set closed true)
-              (try (ev/close (proc :in)) ([_] nil))
-              (processes/signal-group (proc :pid) "KILL")
-              (try (os/proc-kill proc) ([_] nil))
-              (try (os/proc-wait proc) ([_] nil))))})
+(defn functions
+  ```The functions of `server`'s namespace from `tools`: one per tool whose
+  name keeps a character, the first of colliding names only. Each is
+  {:name "server/tool" :tool name :keywords [...] :description text}.```
+  [server tools]
+  (def prefix (symbol-part server))
+  (def out @[])
+  (when prefix
+    (each t tools
+      (when-let [tool (get t :name)
+                 part (and (string? tool) (symbol-part tool))]
+        (def name (string prefix "/" part))
+        (unless (find |(= ($ :name) name) out)
+          (def props (get-in t [:inputSchema :properties]))
+          (def kws (if (dictionary? props)
+                     (take max-keywords (filter keyword-name? (sort (map string (keys props)))))
+                     []))
+          (array/push out {:name name :tool tool :keywords (tuple/slice kws)
+                           :description (let [d (get t :description)] (if (string? d) d ""))})))))
+  out)
 
-(defn- sse-result [body id]
-  (var found nil)
-  (each line (string/split "\n" body)
-    (when (string/has-prefix? "data:" line)
-      (def msg (try (json/decode (string/trim (string/slice line 5))) ([_] nil)))
-      (when (and (dictionary? msg) (= (msg :id) id)) (set found msg))))
-  found)
+(defn call-form "How a namespace function is called: `(files/echo :message)`." [f]
+  (string "(" (string/join [(f :name) ;(map |(string ":" $) (f :keywords))] " ") ")"))
 
-(defn- http-transport [name spec scope]
-  (def url (spec :url))
-  (var session-id nil)
-  (var next-id 0)
-  (defn post [msg]
-    (def r (http/request "POST" url
-                         {:timeout call-timeout
-                          :proxy (http/proxy-for (scope :env) (http/parse-url url))
-                          :headers (merge {"Content-Type" "application/json"
-                                           "Accept" "application/json, text/event-stream"
-                                           "MCP-Protocol-Version" protocol-version}
-                                          (if session-id {"Mcp-Session-Id" session-id} {})
-                                          (get spec :headers {}))
-                          :body (json/encode msg)}))
-    (when-let [sid (get-in r [:headers "mcp-session-id"])] (set session-id sid))
-    r)
-  {:request (fn [method params]
-              (def id (++ next-id))
-              (def r (post {:jsonrpc "2.0" :id id :method method :params (or params {})}))
-              (unless (<= 200 (r :status) 299) (errorf "mcp: %s %s: HTTP %d" name method (r :status)))
-              (def body (string (r :body)))
-              (def msg (if (string/find "event-stream" (get-in r [:headers "content-type"] ""))
-                         (sse-result body id)
-                         (json/decode body)))
-              (unless msg (errorf "mcp: %s %s: no response" name method))
-              (if (msg :error) (rpc-error name method (msg :error)) (msg :result)))
-   :notify (fn [method params] (post {:jsonrpc "2.0" :method method :params (or params {})}) nil)
-   :close (fn [] nil)})
+(defn listed
+  "The forms of `fs` (at most `listed-functions`), and how to list the rest."
+  [server fs form]
+  (def shown (map form (take listed-functions fs)))
+  (if (> (length fs) listed-functions)
+    [;shown (string/format "and %d more: (mcp-list %j)" (- (length fs) listed-functions) server)]
+    shown))
+
+(defn- distance [a b]
+  (var row (range (inc (length b))))
+  (eachp [i x] a
+    (def next-row @[(inc i)])
+    (eachp [j y] b
+      (array/push next-row (min (+ (row j) (if (= x y) 0 1)) (inc (row (inc j))) (inc (last next-row)))))
+    (set row next-row))
+  (last row))
+
+(defn undeclared
+  ```The refusal of a name `function` does not declare: `noun` is "option" or
+  "argument", `written` spells a name; the nearest accepted name is offered
+  when it is within a third of the longer name (and always within two edits).```
+  [function noun written given accepted]
+  (def near (sort (seq [c :in accepted
+                        :let [d (distance given c)]
+                        :when (<= d (max 2 (div (max (length given) (length c)) 3)))]
+                    [d c])))
+  (string "unknown " noun " " (written given) "."
+          (if (empty? near) "" (string " Did you mean " (written ((first near) 1)) "?"))
+          (if (empty? accepted)
+            (string " " function " takes no " noun "s")
+            (string " " function " accepts " (string/join (map written accepted) " ")))))
 
 # ------------------------------------------------------------------
-# The manager
+# Kernel side
 
-(defn manager
-  "An MCP manager for a session `scope` over `servers` (the settings' map)."
-  [scope servers]
-  @{:scope scope :specs (table/to-struct (tabseq [[k v] :pairs (or servers {})] (string k) v))
-    :conns @{} :errors @{}})
+(var- apply-changes nil)
 
-(defn- connect [m name]
-  (or (get-in m [:conns name])
-      (let [spec (or (get-in m [:specs name]) (errorf "mcp: no server named %s" name))
-            t ((if (spec :url) http-transport stdio-transport) name spec (m :scope))]
-        (try
-          (do
-            ((t :request) "initialize" {:protocolVersion protocol-version :capabilities {}
-                                        :clientInfo {:name "prime-agent" :version "0"}})
-            ((t :notify) "notifications/initialized" {})
-            (def tools (get ((t :request) "tools/list" {}) :tools []))
-            (def conn @{:transport t :tools (tuple/slice tools)})
-            (put (m :conns) name conn)
-            (put (m :errors) name nil)
-            conn)
-          ([err] ((t :close)) (put (m :errors) name (string err)) (error err))))))
+(defn- operate
+  ```Send one operation to the session's MCP client: apply the namespace
+  changes and print the lines its reply carries, then return its value or
+  raise its error as `who`'s.```
+  [ctx who operation payload]
+  (def k (ctx :kernel))
+  (def r ((ctx :host-call) "mcp" {:operation operation :payload payload :seen (get k :mcp-seen 0)}))
+  (apply-changes ctx (get r :namespaces []))
+  (put k :mcp-seen (r :seen))
+  (when-let [n (r :notice)] (prin n))
+  (if-let [e (r :error)] (errorf "%s: %s" who e) (r :value)))
 
-(defn connect-all
-  "Connect every configured server; a failing one is recorded, not raised."
-  [m]
-  (eachk name (m :specs) (try (connect m name) ([_] nil)))
-  m)
+(defn- namespace-fn [ctx server f]
+  (def name (f :name))
+  (fn [& args]
+    (def [given pairs] (if (dictionary? (first args)) [(first args) (slice args 1)] [nil args]))
+    (when (odd? (length pairs)) (errorf "%s: options come in :name value pairs" name))
+    (def arguments (if given (tabseq [[k v] :pairs given] (string k) v) @{}))
+    (def seen @{})
+    (loop [[k v] :in (partition 2 pairs)]
+      (unless (keyword? k) (errorf "%s: expected an option keyword, got %j" name k))
+      (unless (index-of (string k) (f :keywords))
+        (errorf "%s: %s" name (undeclared name "option" |(string ":" $) (string k) (f :keywords))))
+      (when (seen k) (errorf "%s: option %v given twice" name k))
+      (put seen k true)
+      (put arguments (string k) v))
+    (def call (string "(" (string/join [name ;(map |(string/format "%q" $) args)] " ") ")"))
+    (def verdict ((ctx :policy) {:tool name :effect :exec :args args :call call}))
+    (unless (= verdict true) (error (if (string? verdict) verdict (string "refused: " call))))
+    (operate ctx name "call_tool" {:server server :tool (f :tool) :arguments (table/to-struct arguments)
+                                   :via "namespace"})))
 
-(defn inventory
-  "What `mcp-list` shows: {:servers [...] :tools [...]}."
-  [m]
-  {:servers (tuple/slice
-              (map (fn [name]
-                     {:name name :connected (truthy? (get-in m [:conns name]))
-                      :error (get-in m [:errors name])
-                      :transport (if (get-in m [:specs name :url]) "http" "stdio")})
-                   (sort (keys (m :specs)))))
-   :tools (tuple/slice
-            (mapcat (fn [[name conn]]
-                      (map |{:server name :name ($ :name) :description (get $ :description "")
-                             :params (tuple/slice (sort (keys (get-in $ [:inputSchema :properties] {}))))
-                             :required (tuple/slice (get-in $ [:inputSchema :required] []))}
-                           (conn :tools)))
-                    (sort-by first (pairs (m :conns)))))})
+(defn- retired-fn [server name]
+  (fn [& _]
+    (errorf "%s: MCP server '%s' is no longer configured; see (mcp-list :kind \"connections\")" name server)))
 
-(defn- check-args [server tool-spec args]
-  (def schema (get tool-spec :inputSchema {}))
-  (def props (get schema :properties {}))
-  (eachk k args
-    (unless (has-key? props k)
-      (errorf "mcp: %s/%s takes no argument %s (it takes: %s)" server (tool-spec :name) k
-              (string/join (sort (map string (keys props))) ", "))))
-  (each r (get schema :required [])
-    (unless (has-key? args (keyword r))
-      (errorf "mcp: %s/%s needs argument %s" server (tool-spec :name) r))))
+(set apply-changes
+  (fn [ctx changes]
+    (def env (get-in ctx [:kernel :env]))
+    (def defined (or (get-in ctx [:kernel :mcp-defined])
+                     (let [t @{}] (put (ctx :kernel) :mcp-defined t) t)))
+    (each [server change tools] changes
+      (def before (get defined server []))
+      (def now (if (= change :define) (functions server tools) []))
+      (each f now
+        (put env (symbol (f :name)) @{:value (namespace-fn ctx server f) :doc (string (call-form f) "\n  " (f :description))}))
+      (each name before
+        (unless (find |(= ($ :name) name) now)
+          (put env (symbol name) @{:value (retired-fn server name)})))
+      (put defined server (map |($ :name) now)))))
 
-(defn call
-  ```Call `tool` on `server` with `args` (a struct). Returns the text of its
-  content, or {:content [...] :structured ...} when it is not all text; a tool
-  error raises its text.```
-  [m server tool args]
-  (def conn (connect m server))
-  (def spec (or (find |(= ($ :name) tool) (conn :tools))
-                (errorf "mcp: %s has no tool %s" server tool)))
-  (check-args server spec args)
-  (def r (((conn :transport) :request) "tools/call" {:name tool :arguments args}))
-  (def content (get r :content []))
-  (def texts (map |($ :text) (filter |(= ($ :type) "text") content)))
-  (def text (string/join texts "\n"))
-  (when (get r :isError) (errorf "mcp: %s/%s: %s" server tool text))
-  (cond
-    (r :structuredContent) {:content content :structured (r :structuredContent)}
-    (= (length texts) (length content)) text
-    {:content content}))
-
-(defn close "Stop every server." [m]
-  (each conn (m :conns) (((conn :transport) :close)))
-  (table/clear (m :conns)))
-
-(defn reload
-  "Reconnect every server; returns the inventory."
-  [m]
-  (close m)
-  (table/clear (m :errors))
-  (connect-all m)
-  (inventory m))
-
-(defn handle
-  "Serve a kernel host call; :unhandled when it is not an MCP call."
-  [m op payload]
-  (case op
-    "mcp.list" (inventory m)
-    "mcp.call" (call m (payload :server) (payload :tool) (or (payload :args) {}))
-    "mcp.reload" (reload m)
-    :unhandled))
-
-(defn- lisp-name [s] (string/replace-all "_" "-" s))
-
-(defn kernel-source
-  ```Janet source defining a `server/tool` function per listed tool, each
-  passing its keyword arguments to `mcp-call` (which checks them).```
-  [m]
-  (def out @"")
-  (each t ((inventory m) :tools)
-    (buffer/push out
-      (string/format "(defn %s/%s %j\n  [& kvs] (mcp-call %j %j ;kvs))\n"
-                     (lisp-name (t :server)) (lisp-name (t :name)) (string (t :description)) (t :server) (t :name))))
-  (string out))
+(defn kernel-init
+  ```Define the namespaces the session's kept catalog holds, as the kernel
+  starts: the first changes of the MCP client's log. A kernel started
+  without them (a child's) applies the whole log at its first MCP call.```
+  [ctx]
+  (def kept (get-in ctx [:extra :mcp-kept] []))
+  (apply-changes ctx kept)
+  (put (ctx :kernel) :mcp-seen (length kept)))
 
 # ------------------------------------------------------------------
 # Kernel tools
 
+(def- kinds
+  [["tools" [:tool :search :limit]] ["resources" [:uri :subscribe :remove]] ["templates" []]
+   ["prompts" [:name :arguments]] ["connections" [:timeout-ms]]])
+
 (def-tool mcp-list
-  "The MCP servers (connected or not, with their errors) and their tools."
-  {:effect :read}
-  []
-  ((ctx :host-call) "mcp.list" {}))
+  ```What `server` (or the user's MCP setup) offers, by :kind:
+  - "tools" (the default): the server's tools, each {:name :description :inputSchema},
+    complete or an error. :tool names one tool. :search finds tools whose name
+    or description holds it, in `server` or (without one) in up to 8 configured
+    servers: {:tools :searched :unavailable :truncated}, at most :limit (20).
+  - "resources": the server's resources; :uri reads one ({:contents}); with
+    :subscribe true, subscribe to its updates too (each is an [mcp] line a
+    later cell prints); :remove true beside :subscribe ends it.
+  - "templates": the server's resource templates.
+  - "prompts": the server's prompts; :name renders one with :arguments (a
+    struct of strings): {:description :messages}.
+  - "connections": without `server`, every configured server and whether it is
+    connected; with `server`, open it and list its tools within :timeout-ms
+    (10000): [{:server :tools :error}].
+  An option the kind does not take is refused.```
+  {:effect :exec}
+  [&opt server :string &named kind [:string "tools"] tool [:maybe :string] search [:maybe :string]
+   limit [:maybe :integer] uri [:maybe :string] name [:maybe :string] arguments [:maybe :any]
+   subscribe [:maybe :boolean] remove [:maybe :boolean] timeout-ms [:maybe :integer]]
+  (def takes (or (get (from-pairs kinds) kind)
+                 (error `mcp-list: :kind is "tools", "resources", "templates", "prompts" or "connections"`)))
+  (def given {:tool tool :search search :limit limit :uri uri :name name :arguments arguments
+              :subscribe subscribe :remove remove :timeout-ms timeout-ms})
+  (each [option _] (sort (pairs given))
+    (when (and (given option) (not (index-of option takes)))
+      (errorf "mcp-list: %v does not apply to :kind %j, %s" option kind
+              (if (empty? takes) "which takes no options"
+                (string "which takes " (string/join (map |(string/format "%v" $) takes) " "))))))
+  (when (and (not server) (index-of kind ["resources" "templates" "prompts"]))
+    (errorf "mcp-list: :kind %j needs a server" kind))
+  (defn op [operation payload] (operate ctx "mcp-list" operation payload))
+  (case kind
+    "tools"
+    (cond
+      (and tool search) (error "mcp-list: pass :tool or :search, not both")
+      (and limit (not search)) (error "mcp-list: :limit bounds a :search")
+      search (op "search_tools" {:query search :server server :limit (or limit 20)})
+      (not server) (error "mcp-list: name a server, or pass :search")
+      tool (op "describe_tool" {:server server :tool tool})
+      (op "list_tools" {:server server}))
+    "resources"
+    (cond
+      (and remove (not subscribe)) (error "mcp-list: :remove ends a :subscribe")
+      (and subscribe (not uri)) (error "mcp-list: :subscribe names its resource by :uri")
+      remove (op "unsubscribe_resource" {:server server :uri uri})
+      subscribe (op "subscribe_resource" {:server server :uri uri})
+      uri (op "read_resource" {:server server :uri uri})
+      (op "list_resources" {:server server}))
+    "templates" (op "list_resource_templates" {:server server})
+    "prompts"
+    (cond
+      (and arguments (not name)) (error "mcp-list: :arguments render the prompt :name names")
+      name (op "get_prompt" {:server server :name name :arguments (or arguments {})})
+      (op "list_prompts" {:server server}))
+    "connections"
+    (cond
+      server (op "status" {:servers [server] :timeout-ms (or timeout-ms 10000)})
+      timeout-ms (error "mcp-list: :timeout-ms bounds opening the servers named")
+      (op "list_connections" {}))))
 
 (def-tool mcp-call
-  ```Call an MCP tool with keyword arguments: (mcp-call "server" "tool" :path "x").
-  The generated `server/tool` functions call this.```
+  ```Call `tool` on `server` with `arguments` (a struct or table; none by
+  default) and return its structured content when it has any, else its text,
+  else its content blocks. An argument the tool's schema does not list is
+  refused before the call is sent; a result the server flags as an error
+  raises. Each server's tools are also functions: (server/tool :name value).```
   {:effect :exec}
-  [server :string tool :string & args]
-  (when (odd? (length args)) (errorf "mcp-call: arguments come in :name value pairs"))
-  (def m @{})
-  (loop [[k v] :in (partition 2 args)]
-    (unless (keyword? k) (errorf "mcp-call: expected a keyword argument name, got %q" k))
-    (when (has-key? m k) (errorf "mcp-call: argument %s given twice" k))
-    (put m k v))
-  ((ctx :host-call) "mcp.call" {:server server :tool tool :args (table/to-struct m)}))
+  [server :string tool :string &opt arguments :any]
+  (unless (or (nil? arguments) (dictionary? arguments))
+    (error "mcp-call: arguments must be a struct or a table"))
+  (operate ctx "mcp-call" "call_tool"
+           {:server server :tool tool
+            :arguments (table/to-struct (tabseq [[k v] :pairs (or arguments {})] (string k) v))}))
 
 (def-tool mcp-reload
-  "Reconnect every MCP server and return the new inventory."
+  ```Close the connection to `server`, or every connection when none is named;
+  the next call opens it again with the current settings, and a server the
+  settings no longer declare has its functions retired. With :login true,
+  start the user's interactive login to `server` and wait for it instead:
+  {:server :status :message}, status "logged_in" (usable now), "unavailable"
+  (this run cannot show a login: ask the user to run /mcp login <server>) or
+  "failed". No credential is returned.```
   {:effect :exec}
-  []
-  ((ctx :host-call) "mcp.reload" {}))
+  [&opt server :string &named login [:maybe :boolean]]
+  (cond
+    (and login (not server)) (error "mcp-reload: :login needs the server to log in to")
+    login (operate ctx "mcp-reload" "login" {:server server})
+    (operate ctx "mcp-reload" "reload" {:server server})))

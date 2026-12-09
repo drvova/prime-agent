@@ -46,7 +46,8 @@ instead of copying it into cells.```)
 
 (defn build
   ```Assemble the prompt. `info`: {:api-help text :cwd dir :session-id id
-  :role :root|:child :skills [names] :task text}. Returns {:text :layers}.```
+  :role :root|:child :skills [names] :task text
+  :mcp text}. Returns {:text :layers}.```
   [info]
   (def tail
     (string "Kernel reference:\n" (info :api-help) "\n\n"
@@ -56,6 +57,7 @@ instead of copying it into cells.```)
             (if (empty? (get info :notes [])) ""
               (string "\nNotes kept from earlier sessions:\n"
                       (string/join (map |(string "- " $) (info :notes)) "\n") "\n"))
+            (if (empty? (get info :mcp "")) "" (string "\n" (info :mcp) "\n"))
             (if (= (info :role) :child)
               "\nYou are a sub-agent: do the task you were given, then end the turn with your answer as its message.\n"
               "")))
