@@ -33,6 +33,7 @@
 (import ./effort_picker)
 (import ./sessions_picker)
 (import ./heartbeats_picker)
+(import ./mcp_view)
 (import ./settings_menu)
 (import ./tree_selector)
 (import ./bash_card :as bash-card)
@@ -94,7 +95,7 @@
     (effect app :index-files (get-in app [:info :cwd])))
   (def items (cond
                mention (when-let [idx (app :file-index)] (autocomplete/mentions word idx))
-               (and (= 1 (length (ed :lines))) (zero? start)) (autocomplete/slash word)))
+               (and (= 1 (length (ed :lines))) (zero? start)) (autocomplete/slash word (app :session-commands))))
   (cond
     (and items (not (empty? items)))
     (put app :complete {:kind (if mention :mention :slash) :start start :items items
@@ -124,7 +125,15 @@
 (defn- run-text
   "Run a submitted line: a slash command, else a prompt to the session (of lane task `kind`, default a prompt)."
   [app text &opt kind]
-  (def c (commands/parse (string/trim text)))
+  # A session's own command (a template or `/skill:name`) is a prompt: the
+  # session expands it. A TUI command of the same name wins, as the
+  # autocomplete lists it.
+  (def line (string/trim text))
+  (def own (when (string/has-prefix? "/" line)
+             (def name (first (string/split " " (string/slice line 1))))
+             (and (nil? (commands/registry name))
+                  (find |(= ($ :name) name) (or (app :session-commands) [])))))
+  (def c (unless own (commands/parse (string/trim text))))
   (def bang (bash-card/parse-bang text))
   (when (and c (not (c :error))) (effect app :track "agent command used" {:command_name (c :name)}))
   (cond
@@ -251,6 +260,7 @@
     (each d (app :held) (stream-event app {:event (stream-of sid) :data d}))
     (array/clear (app :held)))
   (effect app :call "session.usage" {} :usage)
+  (effect app :call "session.commands" {} :commands)
   # The views' feeds, and the kernel's questions: this client answers them.
   (each topic [(string "agent/" sid "/side_question") "runtime/roster" "runtime/traffic"]
     (effect app :call "subscribe" {:topic topic} :silent))
@@ -328,6 +338,7 @@
     (when-let [s (screens/named app (tag :screen))] ((s :reply) s app tag ok r))
     (not ok) (chat/notice c (string "error: " r) :error)
     (= tag :usage) (put st :cost (get r :cost))
+    (= tag :commands) (put app :session-commands (r :commands))
     (= tag :effort) (when r (put st :effort (r :level)))
     (= tag :silent) nil
     (dictionary? tag)

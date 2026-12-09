@@ -11,6 +11,7 @@
 (import ../src/tui/effort_picker :as effort-picker)
 (import ../src/tui/sessions_picker :as sessions-picker)
 (import ../src/tui/heartbeats_picker :as heartbeats-picker)
+(import ../src/tui/mcp_view :as mcp-view)
 (import ../src/tui/settings_menu :as settings-menu)
 (import ../src/tui/tree_selector :as tree-selector)
 
@@ -155,6 +156,26 @@
   (is= ["› Resume" "  Stop"] [(detail 9) (detail 10)])
   (is= [:manage (jobs 1) "stop"] (press heartbeats-picker/apply-key v "down" "enter"))
   (is= :close (press heartbeats-picker/apply-key v "escape")))
+
+(deftest the-mcp-page-lists-servers-and-logs-in-to-one
+  (def v (mcp-view/make [{:connectionId "web" :transport "http" :status "not_connected" :login "oauth" :credential false :tools 3}
+                         {:connectionId "files" :transport "stdio" :status "connected" :login "none" :tools 7}]))
+  (def lines (texts (mcp-view/render v @{:keymap km} 80 10)))
+  (is (string/has-prefix? "› ● files  stdio" (lines 1)) (lines 1))
+  (is (string/has-suffix? "connected  7 tools" (string/trimr (lines 1))) (lines 1))
+  (is (string/has-suffix? "not_connected, login needed  3 tools" (string/trimr (lines 2))) (lines 2))
+  # Only a server that signs in with OAuth logs in.
+  (is= nil (press mcp-view/apply-key v "enter"))
+  (is= [:login "web"] (press mcp-view/apply-key v "down" "enter"))
+  (is= :close (press mcp-view/apply-key v "escape"))
+  (is= @[{:screen "mcp" :name "mcp"}
+        {:method "session.mcp_login" :params {:server "web"} :name "mcp"}
+        {:method "session.mcp_login_paste" :params {:server "web" :text "http://x/cb?code=c"} :name "mcp"}
+        {:method "session.mcp_logout" :params {:server "web"} :name "mcp"}
+        {:error "Usage: /mcp login <name>"}
+        {:error mcp-view/usage}]
+       (map commands/parse ["/mcp" "/mcp login web" "/mcp paste web http://x/cb?code=c" "/mcp logout web"
+                            "/mcp login" "/mcp add x"])))
 
 (def settings-answer
   {:autoCompaction true :autoRetry true :steeringMode "all" :followUpMode "one-at-a-time" :transport "web-socket"

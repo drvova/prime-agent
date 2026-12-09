@@ -181,8 +181,11 @@
                           {:role :user :entry-id id
                            :text (bash-context-text (get m :command "") (get m :output ""))})
         nil))
+    # A display-only notice (a broken rule map, an MCP login's outcome) is
+    # the user's to read, never the model's.
     "custom_message" (let [text (content-text (row :content))]
-                       (unless (empty? text) {:role :user :text text :entry-id id :custom (row :customType)}))
+                       (unless (or (empty? text) (index-of (row :customType) ["model_prompt_error" "mcp_connection_outcome"]))
+                         {:role :user :text text :entry-id id :custom (row :customType)}))
     "branch_summary" {:role :user :entry-id id
                       :text (string "[Summary of a branch the conversation left]\n" (get row :summary ""))}
     nil))

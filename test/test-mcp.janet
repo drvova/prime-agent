@@ -5,10 +5,14 @@
 (import ../src/auth :as auth)
 (import ../src/mcp_client :as mcp)
 (import ../src/mcp_oauth :as mcp-oauth)
+(import ../src/mcp_transforms :as transforms)
 (import ../src/std/http :as http)
 (import ../src/std/json :as json)
+(import ../src/std/sha256 :as sha256)
+(use ../src/std/deadline)
 (import ../src/runtime/runtime :as runtime)
 (import ../src/runtime/rpc :as rpc)
+(import ../src/runtime/bus :as bus)
 
 (def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-mcp-" (os/time) (math/floor (* 1e6 (os/clock)))))
 (os/mkdir tmp)
@@ -123,6 +127,22 @@
     (is= ["fixture" :define] (slice (first (r :namespaces)) 0 2))
     (is (find |(= ($ :name) "added") (get-in r [:namespaces 0 2])))))
 
+(deftest a-changed-tool-list-is-relisted-in-the-background-and-told-between-cells
+  (def m (mcp/manager (scope) {:fixture (stdio (string (fresh-dir) "/log"))}))
+  (defer (mcp/close m)
+    (is= {:changes [] :notice nil} (mcp/between-cells m))
+    (is= @[{:server "fixture" :tools @["echo" "pid" "fail" "hang" "shape" "ask" "secret"]}]
+         (map |{:server ($ :server) :tools (map (fn [t] (t :name)) ($ :tools))} (mcp/settle m 10)))
+    (def mounted (mcp/between-cells m))
+    (is (string/has-prefix? "[mcp] fixture is mounted" (mounted :notice)) (mounted :notice))
+    (is= nil ((mcp/between-cells m) :notice))
+    (value (op m "call_tool" {:server "fixture" :tool "echo" :arguments {"message" "relist"}}))
+    # No call follows: the server's notice alone has the tools listed again.
+    (wait-for 10 |(= 2 (length (m :changes))))
+    (def relisted (mcp/between-cells m))
+    (is (string/has-prefix? "[mcp] fixture changed its tools" (relisted :notice)) (relisted :notice))
+    (is (find |(= ($ :name) "added") (get-in relisted [:changes 1 2])))))
+
 (deftest a-call-past-its-time-is-cancelled
   (def log (string (fresh-dir) "/log"))
   (def m (mcp/manager (scope) {:fixture (merge (stdio log) {:callTimeoutMs 300})}))
@@ -132,6 +152,19 @@
     # The server hears the cancel before it answers the next request.
     (value (op m "call_tool" {:server "fixture" :tool "echo" :arguments {"message" "after"}}))
     (is= ["call hang" "cancelled 4" "call echo"] (slice (log-lines log) 4))))
+
+(deftest a-wait-for-a-busy-server-that-times-out-leaves-it-free
+  (def m (mcp/manager (scope) {:fixture (merge (stdio (string (fresh-dir) "/log")) {:callTimeoutMs 500})}))
+  (defer (mcp/close m)
+    (value (op m "list_tools" {:server "fixture"}))
+    (def held (ev/chan 1))
+    (ev/go (fn [] (ev/give held (op m "call_tool" {:server "fixture" :tool "hang"}))) nil (ev/chan 1))
+    # The background listing waits on the busy server and gives up first.
+    (is= [{:server "fixture" :error "Timeout: no tool listing within 50 ms"}]
+         (tuple ;(value (op m "status" {:servers ["fixture"] :timeout-ms 50}))))
+    (ev/take held)
+    (is= {:value "free"}
+         (within 10 |(struct :value ((op m "call_tool" {:server "fixture" :tool "echo" :arguments {"message" "free"}}) :value))))))
 
 (deftest a-server-that-dies-at-startup-shows-its-stderr-redacted
   (def log (string (fresh-dir) "/log"))
@@ -349,6 +382,42 @@
     (is= "unavailable" ((value (op headless "login" {:server "remote"})) :status))
     (is= "failed" ((value (op m "login" {:server "ghost"})) :status))))
 
+(deftest a-login-over-the-wire-takes-a-pasted-redirect-and-the-page-shows-it
+  (def dir (fresh-dir))
+  (def issuer "https://mcp.example.test")
+  (def f (http-fixture :bearer "issued" :oauth issuer))
+  (defn open [method url opts]
+    (http/open method (string/replace issuer (string "http://127.0.0.1:" (f :port)) url) opts))
+  (spit (string dir "/settings.json") (json/encode {:mcpServers {:remote {:url (string issuer "/mcp") :oauth true}}}))
+  (def rt (runtime/make-runtime dir))
+  (def conn (rpc/make-conn (fn [_] nil)))
+  (defn call [m p] (table/to-struct (rpc/dispatch rt conn {:id 1 :method m :params p})))
+  (runtime/open-session rt "w1" {:create true :cwd tmp :model "faux" :env {"PATH" (os/getenv "PATH")} :mcp-open open})
+  (def sub (bus/subscribe (rt :bus) "agent/w1/stream"))
+  (defn next-notice []
+    (var d nil)
+    (while (not= "notify" (get d :type)) (set d ((ev/take (sub :chan)) :data)))
+    (d :text))
+  (defer (do (call "session.stop" {:id "w1"}) ((f :close)))
+    (is= {:id 1 :error "no login to 'remote' is waiting"}
+         (call "session.mcp_login_paste" {:id "w1" :server "remote" :text "x"}))
+    (is= {:id 1 :result {:started true}} (call "session.mcp_login" {:id "w1" :server "remote"}))
+    # The browser is elsewhere: the user pastes the address it ended on.
+    (def shown (next-notice))
+    (is (string/has-prefix? (string "Log in to remote: open " issuer "/authorize?client_id=client-1&") shown) shown)
+    (def state (get (peg/match ~(* (thru "state=") (<- (some (if-not (set "&\n") 1)))) shown) 0))
+    (put (f :codes) "the-code" true)
+    (is= {:id 1 :result true}
+         (call "session.mcp_login_paste" {:id "w1" :server "remote"
+                                          :text (string "http://localhost:53700/callback?code=the-code&state=" state)}))
+    (is= "MCP remote: logged_in (logged in to remote)" (next-notice))
+    (def page (get (call "session.mcp_connections" {:id "w1"}) :result))
+    (is= @[{:connectionId "remote" :transport "http" :status "not_connected" :source "settings"
+           :login "oauth" :credential true :waiting false}]
+         (map |(table/to-struct (put (merge $) :tools nil)) page))
+    (is= {:id 1 :result {:removed true}} (call "session.mcp_logout" {:id "w1" :server "remote"}))
+    (is= false ((first ((call "session.mcp_connections" {:id "w1"}) :result)) :credential))))
+
 (deftest a-refresh-keeps-every-binding-of-the-login
   (def issuer "https://mcp.example.test")
   (def f (http-fixture :oauth issuer))
@@ -374,6 +443,32 @@
     (is= before (length (filter |(= ($ 1) "/token") (f :seen))))))
 
 # ------------------------------------------------------------------
+# Result transforms
+
+(deftest each-built-in-reshapes-the-result-and-a-bad-spec-or-pointer-is-an-error
+  (def pipeline (transforms/configured "files" {:resultTransforms ["parse-json" {:pick "/page"} "html-to-markdown" {:maxChars 22}]}))
+  (defn run [ts v] (try [:ok (transforms/apply-transforms ts v)] ([err] [:err err])))
+  (is= [[:ok "# Title\n\nSome **bold**\n[5 more characters cut by {\"maxChars\": 22}]"]
+        [:ok "short"]
+        [:err `{"pick": "/page"} found no value at "/page"`]
+        [:ok "not json"]]
+       [(run pipeline `{"page": "<h1>Title</h1><p>Some <b>bold</b> text</p>"}`)
+        (run pipeline {:page "short"})
+        (run pipeline `{"other": 1}`)
+        (run (transforms/configured "files" {:resultTransforms ["parse-json"]}) "not json")])
+  (throws (transforms/configured "files" {:resultTransforms ["parse-json" "to-yaml"]})
+          `MCP server 'files' resultTransforms: unknown transform "to-yaml"; the built-ins are "parse-json", "html-to-markdown", {"pick": "/json/pointer"} and {"maxChars": N}`))
+
+(deftest a-servers-result-transforms-apply-unless-the-call-asks-for-the-raw-result
+  (def m (mcp/manager (scope) {:fixture (merge (stdio (string (fresh-dir) "/log"))
+                                               {:resultTransforms ["parse-json" {:pick "/1"}]})}))
+  (defer (mcp/close m)
+    (is= [2 "[1,2]" `MCP server 'fixture' tool 'shape': result transform {"pick": "/1"} found no value at "/1"`]
+         [(value (op m "call_tool" {:server "fixture" :tool "echo" :arguments {"message" "[1,2]"}}))
+          (value (op m "call_tool" {:server "fixture" :tool "echo" :arguments {"message" "[1,2]"} :raw true}))
+          ((op m "call_tool" {:server "fixture" :tool "shape"}) :error)])))
+
+# ------------------------------------------------------------------
 # The kept catalog and the prompt
 
 (deftest the-catalog-keeps-tools-and-instructions-under-their-settings
@@ -396,6 +491,19 @@
   (def changed (mcp/manager (scope) {:fixture (merge (servers :fixture) {:disabledTools ["pid"]})} :agent-dir dir))
   (is= [] (mcp/kept changed))
   (is (string/find "first discover its tools with `(mcp-list \"fixture\")`" (mcp/prompt-section changed))))
+
+(deftest the-prompt-lists-each-kept-servers-functions-at-its-detail
+  (def dir (fresh-dir))
+  (def servers {:files {:command "files-server"} :uncatalogued {:command "other"}})
+  (mcp/record-catalog dir "files"
+                      {:fingerprint (sha256/digest (json/encode {:type "stdio" :command "files-server"}))
+                       :tools [{:name "echo" :description "Echo it back.\nMore." :inputSchema {:properties {:message {}}}}
+                               {:name "pid"}]})
+  (def m (mcp/manager (scope) servers :agent-dir dir))
+  (defn listing [detail] (filter |(string/has-prefix? "- `" $) (string/split "\n" (mcp/prompt-section m detail))))
+  (is= [@[] @["- `files`: files/echo, files/pid"] @["- `files`:"]]
+       [(listing "off") (listing "catalog") (listing "full")])
+  (is (string/find "- `files`:\n  - (files/echo :message): Echo it back.\n  - (files/pid)" (mcp/prompt-section m "full"))))
 
 (deftest a-reload-retires-a-server-the-settings-dropped
   (def dir (fresh-dir))
@@ -445,7 +553,7 @@
                      [`(map |($ :name) (mcp-list "fixture"))`
                       `(fixture/echo :message "ab")`
                       `(fixture/echo :mesage "ab")`
-                      `(mcp-call "fixture" "echo" {:message "c"})`
+                      `(mcp-call "fixture" "echo" {:message "c"} :raw true)`
                       `(mcp-list "fixture" :kind "resources" :tool "echo")`
                       `(mcp-list :kind "connections")`
                       `(mcp-reload "fixture" :login true)`]))
@@ -471,6 +579,22 @@
   (is (string/find "[mcp] fixture is no longer configured" (later 2)) (later 2))
   (is (string/find "fixture/echo: MCP server 'fixture' is no longer configured" (later 3)) (later 3)))
 
+(deftest a-server-the-background-listing-mounts-is-told-by-the-next-cell
+  (def dir (fresh-dir))
+  (spit (string dir "/settings.json")
+        (json/encode {:mcpServers {:fixture (stdio (string dir "/log"))}}))
+  (def st (log/open (string dir "/agent-k6.wal")))
+  (def s (session/open st "k6" {:dir dir :create true :cwd tmp :model "faux"
+                                :env {"PATH" (os/getenv "PATH")}
+                                :script @[{:code `(+ 1 2)`} {:code `(fixture/echo :message "x")`} {:text "done"}]}))
+  (defer (session/close s)
+    (wait-for 10 |(= 1 (length ((s :mcp) :changes))))
+    (session/turn st s "go")
+    (def results (map |($ :text) (filter |(= ($ :role) :tool) (s :messages))))
+    (is (string/has-prefix? "[mcp] fixture is mounted: call its tools as functions from the next cell" (results 0)) (results 0))
+    (is (string/has-suffix? "3" (results 0)) (results 0))
+    (is= `"x"` (results 1))))
+
 (deftest a-server-a-child-mounts-is-defined-in-its-parent-too
   # A child's kernel shares its parent's MCP client: the namespace the
   # child's call mounts reaches the parent's kernel at its next MCP call.
@@ -483,9 +607,27 @@
                                `(mcp-list :kind "connections")`
                                `(fixture/echo :message "parent")`]
                      {"PRIME_AGENT_FAUX_CHILD_SCRIPT" (json/encode child)}))
-  (is= `"child done"` (results 0))
+  (is (string/has-suffix? `"child done"` (results 0)) (results 0))
   (is (string/find `"connected"` (results 1)) (results 1))
   (is= `"parent"` (results 2)))
+
+(deftest a-childs-kernel-defines-the-kept-namespaces-from-its-start
+  (def dir (fresh-dir))
+  (spit (string dir "/settings.json")
+        (json/encode {:mcpServers {:fixture (stdio (string dir "/log"))}}))
+  (session-results dir "k4" [`(mcp-list "fixture")`])
+  # The child's first cell calls the kept namespace with no MCP call before it.
+  (def child [{:code `(fixture/echo :message "from the start")`} {:text "child done"}])
+  (def st (log/open (string dir "/agent-k5.wal")))
+  (def s (session/open st "k5" {:dir dir :create true :cwd tmp :model "faux"
+                                :env {"PATH" (os/getenv "PATH") "PRIME_AGENT_FAUX_CHILD_SCRIPT" (json/encode child)}
+                                :script @[{:code `(rlm-spawn "use it")`} {:text "done"}]}))
+  (defer (session/close s)
+    (session/turn st s "go")
+    (def kid (first (values (get-in s [:family :children]))))
+    (def results (map |($ :text) (filter |(= ($ :role) :tool) ((kid :session) :messages))))
+    (is= @[`"from the start"`] results)
+    (is (string/find "- `fixture`: fixture/echo" ((kid :session) :system)) ((kid :session) :system))))
 
 (deftest a-client-sets-its-servers-over-the-runtime
   (def dir (fresh-dir))
@@ -504,6 +646,8 @@
   (def s (get-in rt [:sessions (id :id) :session]))
   (is= (string tmp "|literal") (value (op (s :mcp) "call_tool" {:server "fixture" :tool "where"})))
   (is= {:owner "acp:1" :servers servers} (get-in rt [:sessions (id :id) :opts :client-mcp]))
+  # The prompt's tail names the client's server from the next request on.
+  (is (string/find "Enabled MCP servers: `fixture`." (s :system)) (s :system))
   (call "session.stop" {:id (id :id)}))
 
 (report)

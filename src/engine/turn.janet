@@ -250,7 +250,7 @@
   (var owed nil)
   (var guard-stop false)
   (loop [call :in (msg :calls) :until guard-stop]
-    (def r (worker/kernel-eval k (call :code) :timeout (s :cell-timeout)))
+    (def r (worker/kernel-eval k (call :code) :timeout (s :cell-timeout) :announce true))
     # A dead kernel ends the turn: there is nothing left to run cells on.
     (when-let [why (k :crashed)] (errorf "kernel crashed: %s" why))
     ((s :on-event) {:type :result :id (call :id) :result r})

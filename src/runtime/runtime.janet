@@ -27,6 +27,7 @@
 (import ../ai/models :as models)
 (import ../engine/wire :as wire)
 (import ../mcp_client :as mcp)
+(import ./mcp_commands :as mcp-commands)
 (import ../events :as events)
 (import ../types :as types)
 
@@ -122,6 +123,7 @@
     (def stream-seq (bus/stream-counter (rt :bus) id))
     (def counts @{})
     (def sopts (merge opts {:dir (rt :dir) :on-family (subagents/on-family rt id)
+                            :mcp-login-ui (mcp-commands/login-ui rt id)
                             :on-fact |(facts/note counts $0 $1)
                             # The runtime's host calls: the user's questions, the daemon's scheduled jobs, then events.
                             :runtime-host-call (fn [call payload]
@@ -372,7 +374,8 @@
     (error "MCP servers cannot change while a turn runs"))
   (def r (mcp/set-client-servers ((entry :session) :mcp) owner servers))
   (when (r :changed)
-    (put (entry :opts) :client-mcp (unless (empty? servers) {:owner owner :servers servers})))
+    (put (entry :opts) :client-mcp (unless (empty? servers) {:owner owner :servers servers}))
+    (session/refresh-mcp-prompt (entry :session)))
   r)
 
 (defn fork

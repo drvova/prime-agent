@@ -205,19 +205,25 @@
        (string/replace-all `"` "&quot;") (string/replace-all "'" "&apos;")))
 
 (defn inventory-block
-  "One skill's block in the prompt's skills inventory."
-  [skill]
+  ```One skill's block in the prompt's skills inventory; `mark` is its reuse
+  standing ("reused", "used-once", "unused"), or nil for none.```
+  [skill &opt mark]
   (string/join ["  <skill>"
                 (string "    <name>" (escape-xml (skill :name)) "</name>")
                 (string "    <type>" (skill :kind) "</type>")
+                ;(if mark [(string "    <reuse>" mark "</reuse>")] [])
                 (string "    <description>" (escape-xml (skill :description)) "</description>")
                 (string "    <location>" (escape-xml (skill :file)) "</location>")
                 "  </skill>"] "\n"))
 
 (defn format-for-prompt
-  "The skills inventory for the system prompt (empty when no skill is visible to the model)."
-  [skills]
+  ```The skills inventory for the system prompt (empty when no skill is
+  visible to the model). `standings` (skill name -> the reuse ledger's
+  standing) marks each skill whose reuse is known with a `<reuse>` element;
+  a skill it does not name, or names as "new", is unmarked.```
+  [skills &opt standings]
   (def visible (filter |(not ($ :disable-model-invocation)) skills))
+  (def marks (map |(let [m (get standings ($ :name))] (unless (= m "new") m)) visible))
   (if (empty? visible)
     ""
     (string/join
@@ -225,9 +231,12 @@
        "Read a skill's file when the task matches its description: `(print (fs-read \"<location>\"))`."
        "A skill of type janet defines Janet functions you can call from `eval`; its file describes them."
        "When a skill file references a relative path, resolve it against the skill directory (parent of SKILL.md / dirname of the path) and use that absolute path in tool commands."
+       ;(if (some identity marks)
+          ["`<reuse>` says how sessions other than the one that made a skill used it: `reused` (two or more), `used-once`, or `unused` (listed in 3 or more, read by none); `(reuse-report)` has the counts and each skill's prompt cost."]
+          [])
        ""
        "<available_skills>"
-       ;(map inventory-block visible)
+       ;(map inventory-block visible marks)
        "</available_skills>"]
       "\n")))
 

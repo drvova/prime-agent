@@ -99,6 +99,12 @@
   # server's namespace): its `kernel-init` runs once with the call context.
   (each m (or (msg :tool-modules) [])
     (when-let [init (get-in (require m) ['kernel-init :value])] (init ctx)))
+  # And what it applies between cells (an MCP server mounted or changed since
+  # the last cell): its `before-cell` takes the host's data the cell came
+  # with and answers what the cell prints first.
+  (def before-cell-hooks (seq [m :in (or (msg :tool-modules) [])
+                               :let [h (get-in (require m) ['before-cell :value])] :when h]
+                           h))
   (ev/give out-ch {:op :ready})
   (def start-cell (S scheduler "start-cell"))
   (def wait-cell (S scheduler "wait-cell"))
@@ -110,7 +116,10 @@
     (def m (ev/take in-ch))
     (case (m :op)
       :eval
-      (let [cell (start-cell K (m :code) :id (m :id) :timeout (m :timeout) :budget (m :budget))]
+      (let [first-lines (when-let [pre (m :pre)] (string ;(keep |($ ctx pre) before-cell-hooks)))
+            cell (start-cell K (m :code) :id (m :id) :timeout (m :timeout) :budget (m :budget))]
+        # The cell's task has not run yet: these lines come first in its output.
+        (when first-lines (buffer/push (cell :output) first-lines))
         (ev/go (fn []
                  (def r (wait-cell cell (m :park-after)))
                  # The todo list rides every reply, so the host's copy follows it.
@@ -189,13 +198,14 @@
   host calls, :output-store (the host answers "output.keep" with a spill
   handle), :orphan-journal (where its commands' programs are journaled),
   :persistent-home (where its persistent shells are recorded), :shell (which
-  shell `bash` runs on, settings/shell-choice) and :on-fact (fn [name props], the kernel's adoption facts). Returns the kernel handle once the thread is ready.```
+  shell `bash` runs on, settings/shell-choice), :on-fact (fn [name props], the kernel's adoption facts) and :before-cell (fn [] data: what each cell is sent with, for the modules' `before-cell` hooks). Returns the kernel handle once the thread is ready.```
   [opts]
   (def in-ch (ev/thread-chan 1024))
   (def out-ch (ev/thread-chan 1024))
   (def scope (or (opts :scope) (types/make-scope :cwd "/")))
   (def k @{:in in-ch :out out-ch :pending @{} :seq 0 :open true
-           :log (scope :log) :host-handler (opts :host-handler) :on-fact (opts :on-fact)})
+           :log (scope :log) :host-handler (opts :host-handler) :on-fact (opts :on-fact)
+           :before-cell (opts :before-cell)})
   (ev/thread thread-main
              {:in in-ch :out out-ch :worker (string src-dir "/kernel/worker")
               :native-dir (natives/native-dir) :scope (table/to-struct (put (merge scope) :log nil))
@@ -244,10 +254,13 @@
 (defn kernel-eval
   ```Run a cell. Options: :id, :timeout (wall seconds before it is stopped),
   :park-after (seconds before the call returns {:status :parked :job id} and
-  the cell keeps running), :budget (steps). Returns the cell's result.```
-  [k code &named id timeout park-after budget]
+  the cell keeps running), :budget (steps), :announce (a model's cell: it is
+  sent with the kernel's :before-cell data, and prints what the modules'
+  hooks answer first). Returns the cell's result.```
+  [k code &named id timeout park-after budget announce]
   (request k {:op :eval :code code :id (or id (string "cell-" ((update k :seq inc) :seq)))
-              :timeout timeout :park-after park-after :budget budget}))
+              :timeout timeout :park-after park-after :budget budget
+              :pre (when-let [f (and announce (k :before-cell))] (f))}))
 
 (defn kernel-cancel
   "Stop a running cell or job."

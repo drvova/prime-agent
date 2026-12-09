@@ -11,15 +11,18 @@
 
 (defn slash
   ```The commands whose name starts with the typed `word` ("/mo"), then
-  those that contain it; nil when `word` is not a slash word.```
-  [word]
+  those that contain it; nil when `word` is not a slash word. `extra` are
+  the session's own commands (session.commands: its prompt templates and
+  `skill:` commands), {:name :description}, listed after the TUI's.```
+  [word &opt extra]
   (when (string/has-prefix? "/" word)
     (def typed (string/ascii-lower (string/slice word 1)))
-    (def names commands/order)
-    (def items (map |{:label (string "/" $) :value (string "/" $ " ")
-                      :detail (get-in commands/registry [$ :doc])}
-                    [;(filter |(string/has-prefix? typed $) names)
-                     ;(filter |(and (not (string/has-prefix? typed $)) (string/find typed $)) names)]))
+    (def docs (merge (tabseq [name :in commands/order] name (get-in commands/registry [name :doc]))
+                     (tabseq [c :in (or extra [])] (c :name) (c :description))))
+    (def names [;commands/order ;(filter |(nil? (commands/registry $)) (map |($ :name) (or extra [])))])
+    (def items (map |{:label (string "/" $) :value (string "/" $ " ") :detail (docs $)}
+                    [;(filter |(string/has-prefix? typed (string/ascii-lower $)) names)
+                     ;(filter |(and (not (string/has-prefix? typed (string/ascii-lower $))) (string/find typed (string/ascii-lower $))) names)]))
     (unless (empty? items) items)))
 
 (defn paths

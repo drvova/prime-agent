@@ -40,6 +40,7 @@
 (import ./auth :as auth)
 (import ./mcp :as mcp)
 (import ./mcp_oauth :as mcp-oauth)
+(import ./mcp_transforms :as transforms)
 
 # A stdio server that exits before reading its input leaves a pipe with no
 # reader; a write to it must be that server's "closed its connection" error,
@@ -63,7 +64,7 @@
 (def- kind-names
   {:credentials "CredentialsUnavailable" :startup "StartupError" :not-declared "NotDeclared"
    :excluded "Excluded" :timeout "Timeout" :tool "ToolError" :protocol "ProtocolError"
-   :invalid "InvalidRequest" :host "HostError"})
+   :invalid "InvalidRequest" :host "HostError" :transform "TransformError"})
 
 (defn- fail [kind & parts] (error @{:mcp-failure kind :message (string ;parts)}))
 (defn- failure-kind [err] (when (table? err) (err :mcp-failure)))
@@ -422,6 +423,8 @@
                                                     :client-id (config :clientId) :client-secret (config :clientSecret)}
                                               stored)))
     :conns @{} :locks @{} :errors @{}
+    # Per server waiting on a login: the channel a pasted code goes to.
+    :pastes @{}
     # Per server: the tools its namespace was last defined from.
     :defined @{}
     :kept kept
@@ -514,6 +517,9 @@
 
 # --- Notifications and the lines they leave for the next cell
 
+# List a server's tools again (defined with the connections below).
+(var- relist nil)
+
 (defn- hear [m server msg]
   (def u (m :updates))
   (def full (>= (u :queued) max-waiting))
@@ -530,7 +536,12 @@
     (unless (get-in u [:waiting server :listed])
       (if full (update u :dropped inc)
         (do (update u :queued inc) (put (waiting) :listed true))))
-    "notifications/tools/list_changed" (put (u :stale) server true)
+    # Listed again in the background, so the next cell is told of the change.
+    "notifications/tools/list_changed"
+    (do (put (u :stale) server true)
+      (ev/go (fn [] (try (relist m server)
+                         ([err] (log m :warn "mcp: a relist failed" {:server server :error (failure-message err)}))))
+             nil (ev/chan 1)))
     nil))
 
 (defn- update-lines [m]
@@ -628,11 +639,14 @@
       (fail :invalid "MCP server '" name "' " key " must be positive milliseconds")))
   (def startup (seconds :startupTimeoutMs default-startup-timeout))
   (def call-timeout (seconds :callTimeoutMs default-call-timeout))
+  (def [valid result-transforms] (protect (transforms/configured name config)))
+  (unless valid (fail :invalid result-transforms))
   (def on-notice |(hear m name $))
   (def t (if (= (config :type) "http")
            (http-transport name config (settings :bearer) on-notice (m :open) |(log m $0 $1 $2))
            (stdio-transport name config (settings :launch) on-notice)))
-  (def conn @{:server name :settings settings :transport t :call-timeout call-timeout :tools @[]})
+  (def conn @{:server name :settings settings :transport t :call-timeout call-timeout :tools @[]
+              :transforms result-transforms})
   (def [done r] (protect (within startup
                  (fn []
                    (def hello (request conn "initialize"
@@ -688,9 +702,12 @@
         # A server opened again forgot its subscriptions.
         (put (get-in m [:updates :subscribed]) name nil)
         (put (get-in m [:updates :stale]) name nil)
+        (when (m :closed) (fail :host "the session's MCP client is closed"))
         (def [ok c] (protect (open-connection m name settings)))
         (put (m :errors) name (unless ok (failure-message c)))
         (unless ok (error c))
+        # A session closed while the server started does not keep it.
+        (when (m :closed) (((c :transport) :close)) (fail :host "the session's MCP client is closed"))
         (put (m :conns) name c)
         (tools-of c))))
   (def conn (get-in m [:conns name]))
@@ -706,10 +723,19 @@
   conn)
 
 (defn- with-server
-  "Run (f conn) on `name`'s open connection: a session's calls to one server run one at a time."
+  ```Run (f conn) on `name`'s open connection: a session's calls to one
+  server run one at a time. The lock is a one-slot channel holding its
+  token, which parks the fibers that wait on it (an `ev/lock` is a thread
+  mutex: fibers of one thread all pass it). A waiter takes the token: one
+  cancelled while it waits (a timed-out `within`) takes nothing, where a
+  cancelled `ev/give` would still leave its item and hold the lock for good.```
   [m name f]
-  (def lock (or (get-in m [:locks name]) (let [l (ev/lock)] (put (m :locks) name l) l)))
-  (ev/with-lock lock (f (connect m name))))
+  (def lock (or (get-in m [:locks name])
+                (let [l (ev/chan 1)] (ev/give l true) (put (m :locks) name l) l)))
+  (ev/take lock)
+  (defer (ev/give lock true) (f (connect m name))))
+
+(set relist (fn [m server] (with-server m server tools-of)))
 
 (defn- tool-of [conn tool]
   (def d (find |(= ($ :name) tool) (conn :tools)))
@@ -723,10 +749,11 @@
 
 (defn- call-tool
   ```Call `tool` and return its structured content when it has any, else its
-  text, else its content blocks. A schema that lists its properties and opens
-  no other door is the whole of what the tool reads: an argument outside it
-  is refused before the call is sent.```
-  [conn tool arguments]
+  text, else its content blocks, reshaped by the server's result transforms
+  unless `raw` asks for it as returned. A schema that lists its properties
+  and opens no other door is the whole of what the tool reads: an argument
+  outside it is refused before the call is sent.```
+  [conn tool arguments raw]
   (def schema ((tool-of conn tool) :inputSchema))
   (def props (schema :properties))
   (def extra (schema :additionalProperties))
@@ -746,11 +773,16 @@
   (def text (unless (empty? texts) (string/join texts "\n")))
   (when (= true (get r :isError)) (fail :tool (or text "the MCP tool returned an error")))
   (def structured (get r :structuredContent))
-  (cond
-    (and structured (not= structured :null)) structured
-    text text
-    (and (indexed? content) (not (empty? content))) content
-    r))
+  (def returned
+    (cond
+      (and structured (not= structured :null)) structured
+      text text
+      (and (indexed? content) (not (empty? content))) content
+      r))
+  (if (or raw (empty? (conn :transforms)))
+    returned
+    (let [[ok v] (protect (transforms/apply-transforms (conn :transforms) returned))]
+      (if ok v (fail :transform "MCP server '" (conn :server) "' tool '" tool "': result transform " v)))))
 
 (defn- named [payload key]
   (def v (get payload key))
@@ -788,12 +820,18 @@
       (unless (and (= (config :type) "http") (config :oauth))
         (errorf "MCP server '%s' does not sign in with OAuth" server))
       (unless (auth-file m) (errorf "no agent dir keeps the credentials of '%s'" server))
-      (def credential (mcp-oauth/login (m :open)
-                                       {:server server :label server :url (config :url)
-                                        :client-id (config :clientId) :callback-port (config :callbackPort)
-                                        :client-secret (config :clientSecret) :scopes (config :scopes)}
-                                       {:progress |(log m :info "mcp: login" {:server server :step $})
-                                        :auth |(ui server $)}))
+      (when (get-in m [:pastes server]) (errorf "a login to '%s' is already waiting" server))
+      # What the user pastes (the redirect URL from a browser elsewhere) arrives here.
+      (def paste (ev/chan 1))
+      (put (m :pastes) server paste)
+      (def credential
+        (defer (put (m :pastes) server nil)
+          (mcp-oauth/login (m :open)
+                           {:server server :label server :url (config :url)
+                            :client-id (config :clientId) :callback-port (config :callbackPort)
+                            :client-secret (config :clientSecret) :scopes (config :scopes)}
+                           {:progress |(log m :info "mcp: login" {:server server :step $})
+                            :auth |(ui server $) :manual paste})))
       (auth/set-credential (auth-file m) (string "mcp:" server) credential)
       {:status "logged_in"})))
 
@@ -804,7 +842,7 @@
     "describe_tool" (let [tool (named payload :tool)] (with-server m (named payload :server) |(tool-of $ tool)))
     "call_tool"
     (let [tool (named payload :tool) arguments (get payload :arguments {})]
-      (with-server m (named payload :server) |(call-tool $ tool arguments)))
+      (with-server m (named payload :server) |(call-tool $ tool arguments (payload :raw))))
     "list_resources" (listing "resources/list" :resources)
     "list_resource_templates" (listing "resources/templates/list" :resourceTemplates)
     "list_prompts" (listing "prompts/list" :prompts)
@@ -877,7 +915,7 @@
           (outcome "failed" (string "the login did not complete; ask the user to run /mcp login " server " in Prime Agent")))
         (= (r :status) "unavailable") (outcome "unavailable" (r :message))
         # A connection opened before the credential existed is not the one to keep.
-        (do (close-server m server) (outcome "logged_in" (string "logged in to " server)))))
+        (do (close-server m server) (put (m :errors) server nil) (outcome "logged_in" (string "logged in to " server)))))
     "reload"
     (let [server (when (payload :server) (named payload :server))]
       (when-let [read (m :read-servers)] (put m :specs (named-servers (read))))
@@ -936,17 +974,28 @@
 
 (defn prompt-section
   ```The MCP part of the system prompt's tail: the enabled servers, each the
-  catalog keeps named with its functions (the others with how to discover
-  theirs), and the instructions each server gave; "" with no server.```
-  [m]
+  catalog keeps named with its functions at `detail` (`mcpPromptDocs`:
+  "catalog", the default, names them; "full" adds their options and the
+  first line of each description; "off" names none), the others with how to
+  discover theirs, and the instructions each server gave; "" with no server.```
+  [m &opt detail]
+  (def detail (or detail "catalog"))
   (def servers (enabled-servers m))
   (def kept (current-kept m))
+  (defn form [f]
+    (if (= detail "full")
+      (let [summary (string/trim (first (string/split "\n" (f :description))))
+            summary (string/slice summary 0 (min 120 (length summary)))]
+        (if (empty? summary) (mcp/call-form f) (string (mcp/call-form f) ": " summary)))
+      (f :name)))
   (if (empty? servers)
     ""
     (let [listed (seq [s :in servers
                        :let [fs (mcp/functions s (get-in kept [s :tools] []))]
-                       :unless (empty? fs)]
-                   [s (string "`" s "`: " (string/join (mcp/listed s fs |($ :name)) ", "))])
+                       :unless (or (= detail "off") (empty? fs))]
+                   [s (if (= detail "full")
+                        (string "`" s "`:\n  - " (string/join (mcp/listed s fs form) "\n  - "))
+                        (string "`" s "`: " (string/join (mcp/listed s fs form) ", ")))])
           lines @["# MCP servers" ""
                   "MCP servers are reached through the kernel's `mcp-*` functions."
                   (string "Enabled MCP servers: " (string/join (map |(string "`" $ "`") servers) ", ") ".")]]
@@ -964,5 +1013,68 @@
                         (if (> (length text) instructions-shown) (string (string/slice text 0 instructions-shown) "…") text)))))
       (string/join lines "\n"))))
 
-(defn close "Stop every server." [m]
+(defn login
+  ```Log the user in to `server` (an OAuth HTTP server) and wait:
+  {:server :status :message}, status "logged_in", "unavailable" (no login
+  can be shown here) or "failed".```
+  [m server]
+  (dispatch m "login" {:server server}))
+
+(defn paste-login
+  ```Give a waiting login to `server` what the user pasted: the redirect URL
+  their browser ended on (or its code); nil cancels the login.```
+  [m server text]
+  (def paste (or (get-in m [:pastes server]) (errorf "no login to '%s' is waiting" server)))
+  (ev/give paste text)
+  true)
+
+(defn logout
+  ```Forget the stored credential of `server` and close its connection: the
+  next call needs a login again. Returns whether one was stored.```
+  [m server]
+  (def path (or (auth-file m) (errorf "no agent dir keeps the credentials of '%s'" server)))
+  (def stored (not (nil? (get (auth/load path) (string "mcp:" server)))))
+  (when stored (auth/remove-credential path (string "mcp:" server)))
+  (close-server m server)
+  stored)
+
+(defn connections-view
+  ```The /mcp page: each configured server (the settings' and a client's),
+  sorted: {:connectionId :transport :status :source :error :tools (how many
+  the open connection lists, else the catalog keeps) :login ("oauth",
+  "token" or "none") :credential (whether one is stored) :waiting (a
+  login waits for its paste)}.```
+  [m]
+  (def kept (current-kept m))
+  (def stored (if-let [path (auth-file m)] (auth/load path) {}))
+  (seq [row :in (dispatch m "list_connections" {})
+        :let [server (row :connectionId) spec (spec-of m server)
+              conn (get-in m [:conns server])]]
+    (merge row
+           {:tools (cond conn (length (tools-of conn)) (kept server) (length (get-in kept [server :tools])))
+            :login (cond (get spec :oauth) "oauth" (= (get spec :credentialSource) "static-token") "token" "none")
+            :credential (not (nil? (get stored (string "mcp:" server))))
+            :waiting (not (nil? (get-in m [:pastes server])))})))
+
+(defn between-cells
+  ```What a kernel's next cell is sent with (src/mcp.janet's before-cell):
+  {:changes the whole namespace log :notice the [mcp] lines waiting}; the
+  lines then count as told.```
+  [m]
+  (def lines [;(m :lines) ;(update-lines m)])
+  (array/clear (m :lines))
+  {:changes (tuple/slice (m :changes)) :notice (unless (empty? lines) (string/join lines))})
+
+(defn settle
+  ```Open and list every enabled server, each within `secs` (the background
+  listing a session starts with, so tool discovery is warm by its first
+  turn; a cell that reaches a server first joins its open): the status rows,
+  [{:server :tools} or {:server :error}].```
+  [m secs]
+  (dispatch m "status" {:servers (enabled-servers m) :timeout-ms (math/round (* 1000 secs))}))
+
+(defn close
+  "Stop every server; nothing opens one afterwards."
+  [m]
+  (put m :closed true)
   (each name (keys (m :conns)) (close-server m name)))

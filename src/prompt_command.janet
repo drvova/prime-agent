@@ -10,6 +10,7 @@
 (import ./model_prompts :as model-prompts)
 (import ./kernel/api_help :as api-help)
 (import ./engine/session :as engine-session)
+(import ./project_card :as project-card)
 
 (def- src-dir
   (let [f (dyn :current-file)
@@ -59,7 +60,8 @@ breakdown as JSON.```)
   [(prompt/build {:api-help (api-help/call tools []) :cwd cwd :session-id "(new session)" :role :root :depth 0
                   :disk-skills (res :skills) :context-files (res :context-files)
                   :custom-prompt (res :system-prompt) :append-prompt (res :append-prompt)
-                  :model-extras (extras :extras)})
+                  :model-extras (extras :extras) :host (prompt/current-host)
+                  :project-card (project-card/render (project-card/load (project-card/card cwd agent-dir)))})
    (extras :errors)])
 
 (defn run

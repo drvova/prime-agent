@@ -265,9 +265,11 @@
 (defn login
   ```Run one interactive login and return the credential to store under
   `mcp:<server>`. `config`: {:server :label :url :client-id :callback-port
-  :client-secret :scopes}; `ui`: {:progress (fn [message]) :auth (fn [url])},
-  where :auth shows the authorization URL to the user (their browser's
-  redirect to the local callback ends the wait).```
+  :client-secret :scopes}; `ui`: {:progress (fn [message]) :auth (fn [url])
+  :manual channel}, where :auth shows the authorization URL to the user and
+  the wait ends with their browser's redirect to the local callback or, when
+  the browser is on another machine, the redirect URL (or the code) they
+  paste, which arrives on :manual; nil there cancels the login.```
   [open config ui]
   (when (= (config :callback-port) 0) (error "OAuth callbackPort must be between 1 and 65535"))
   (def d (discover open (config :url)))
@@ -295,8 +297,18 @@
       (array/push params ["access_type" "offline"] ["prompt" "consent"]))
     (def authorize (meta :authorization-endpoint))
     ((ui :auth) (string authorize (if (string/find "?" authorize) "&" "?") (form-encode params)))
-    (def result (within login-timeout |(ev/take (callback :result))))
-    (when (= result :timed-out) (error "Missing authorization code"))
+    (def sources (filter identity [(callback :result) (ui :manual)]))
+    (def picked (within login-timeout |(ev/select ;sources)))
+    (when (= picked :timed-out) (error "Missing authorization code"))
+    (def [kind ch answer] picked)
+    (def result
+      (cond
+        (= ch (callback :result)) answer
+        (or (= kind :close) (nil? answer)) (error "Login cancelled")
+        # A paste without its state is the code alone.
+        (let [parsed (oauth/parse-authorization-input answer)]
+          (unless (parsed :code) (error "Missing authorization code"))
+          {:code (parsed :code) :state (or (parsed :state) state)})))
     (unless (= (result :state) state) (error "OAuth state mismatch"))
     ((ui :progress) "Exchanging authorization code for tokens…")
     (def token-params @[["grant_type" "authorization_code"] ["code" (result :code)]

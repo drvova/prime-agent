@@ -156,6 +156,19 @@
   (apply-changes ctx kept)
   (put (ctx :kernel) :mcp-seen (length kept)))
 
+(defn before-cell
+  ```Apply what the MCP client says changed since this kernel's last cell
+  (`pre`'s :mcp, mcp_client's between-cells: a server a background listing
+  mounted or relisted, a resource that changed) and answer the `[mcp]` lines
+  the cell prints first.```
+  [ctx pre]
+  (when-let [m (pre :mcp)]
+    (def k (ctx :kernel))
+    (def changes (m :changes))
+    (apply-changes ctx (tuple/slice changes (min (get k :mcp-seen 0) (length changes))))
+    (put k :mcp-seen (length changes))
+    (m :notice)))
+
 # ------------------------------------------------------------------
 # Kernel tools
 
@@ -227,15 +240,19 @@
 (def-tool mcp-call
   ```Call `tool` on `server` with `arguments` (a struct or table; none by
   default) and return its structured content when it has any, else its text,
-  else its content blocks. An argument the tool's schema does not list is
-  refused before the call is sent; a result the server flags as an error
-  raises. Each server's tools are also functions: (server/tool :name value).```
+  else its content blocks, reshaped by the server's `resultTransforms` (the
+  user's settings: "parse-json", "html-to-markdown", {"pick": "/pointer"},
+  {"maxChars": N}); :raw true returns it as the server sent it, and a
+  transform that fails raises naming the server, tool and transform. An
+  argument the tool's schema does not list is refused before the call is
+  sent; a result the server flags as an error raises. Each server's tools are
+  also functions: (server/tool :name value).```
   {:effect :exec}
-  [server :string tool :string &opt arguments :any]
+  [server :string tool :string &opt arguments :any &named raw [:maybe :boolean]]
   (unless (or (nil? arguments) (dictionary? arguments))
     (error "mcp-call: arguments must be a struct or a table"))
   (operate ctx "mcp-call" "call_tool"
-           {:server server :tool tool
+           {:server server :tool tool :raw (truthy? raw)
             :arguments (table/to-struct (tabseq [[k v] :pairs (or arguments {})] (string k) v))}))
 
 (def-tool mcp-reload

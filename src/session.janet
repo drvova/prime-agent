@@ -24,6 +24,8 @@
 (import ./kernel/orphan_journal :as orphans)
 (import ./revival :as revival)
 (import ./mcp_client :as mcp)
+(import ./project_card :as project-card)
+(import ./prompt :as prompt)
 (import ./checkpoints :as checkpoints)
 (import ./lease :as lease)
 (import ./transcript :as transcript)
@@ -34,6 +36,8 @@
 (import ./model_prompts :as model-prompts)
 (import ./engine/goals :as goals)
 (import ./engine/context-edits :as context-edits)
+
+(def mcp-settle-seconds "How long the background listing waits on each MCP server." 10)
 
 (def kernel-reset-notice
   "The note a revived session's model gets once."
@@ -103,7 +107,8 @@
       (put msgs i (struct ;(kvs m) :entry-id id))))
   (put s :saved (length msgs))
   # The engine's state rows: each context edit, and the goal's state when it
-  # changed, as custom entries the model's context never holds.
+  # changed, as custom entries the model's context never holds; an entry
+  # with :content is a display-only notice row the user reads.
   (def owed (array/slice (get s :custom-entries [])))
   (when-let [entries (s :custom-entries)] (array/clear entries))
   (when-let [g (s :goal)]
@@ -113,9 +118,12 @@
       (put s :goal-saved goal-state)))
   (each e owed
     (def id (transcript/new-entry-id (s :entry-ids)))
-    (append-line store (s :id) (transcript/line {:type "custom" :id id :parentId (s :leaf)
-                                                 :timestamp (transcript/iso-time (transcript/now-ms))
-                                                 :customType (e :customType) :data (e :data)}))
+    (def at (transcript/iso-time (transcript/now-ms)))
+    (append-line store (s :id) (transcript/line (if (e :content)
+                                                  {:type "custom_message" :id id :parentId (s :leaf) :timestamp at
+                                                   :customType (e :customType) :content (e :content) :display true}
+                                                  {:type "custom" :id id :parentId (s :leaf) :timestamp at
+                                                   :customType (e :customType) :data (e :data)})))
     (put (s :entry-ids) id true)
     (put s :leaf id))
   (- (length msgs) from))
@@ -276,12 +284,17 @@
   (when-let [client (opts :client-mcp)] (mcp/set-client-servers servers (client :owner) (client :servers)))
   (def model-id (or (rec :model) (opts :model) (conf :defaultModel)))
   (def res (resources/load (settings/open (opts :dir) :cwd (rec :cwd) :profile (launch :profile))
-                           :home (get (get opts :env {}) "HOME" "")
+                           :home (get (get opts :env {}) "HOME" "") :env (get opts :env {})
                            :system-prompt (launch :system-prompt) :append-prompt (launch :append-prompt)
                            :skill-paths (launch :skill-paths) :prompt-paths (launch :prompt-paths)
                            :no-skills (launch :no-skills) :no-prompt-templates (launch :no-prompt-templates)
                            :no-context-files (launch :no-context-files)))
   (def extras (model-prompts/resolve model-id (opts :dir)))
+  # The card the last refresh stored, read under a short budget; this
+  # session's refresh is for the next one.
+  (def card (project-card/load (project-card/card (rec :cwd) (opts :dir))))
+  (project-card/refresh card (get (get opts :env {}) "HOME"))
+  (def mcp-docs (conf :mcpPromptDocs))
   # The reuse ledger hears what this session does with the harness entries;
   # every entry is offered to it (its prompt, digest or kernel carries it).
   (defn note-reuse [event keys]
@@ -290,6 +303,15 @@
       (reuse/record store event keys id (rec :cwd))))
   (reuse/import-file store (string (opts :dir) "/reuse/ledger.json"))
   (note-reuse :offered (log/keys-with-prefix store "harness/"))
+  # The disk skills the prompt lists are offered too, and marked with what
+  # the ledger knows of them; a shipped skill is not tracked.
+  (def tracked-skills (filter |(and (not ($ :disable-model-invocation)) (not= "builtin" ($ :source))) (res :skills)))
+  (def skill-standings
+    (tabseq [skill :in tracked-skills
+             :let [record (reuse/record-of store (string "skill/" (skill :name)))]
+             :when record]
+      (skill :name) (reuse/standing record)))
+  (note-reuse :offered (map |(string "skill/" ($ :name)) tracked-skills))
   (def s (agent/open-session
            (merge {:auto-compact (conf :autoCompaction) :compact-threshold (conf :compactionThreshold)
                    :compact-keep-tokens (conf :compactionKeepTokens) :cell-timeout (conf :cellTimeout)
@@ -300,6 +322,7 @@
                    :auxiliary-model (conf :auxiliaryModel) :agent-dir (opts :dir)
                    :model-allowlist (conf :model-allowlist)
                    :max-steps (conf :maxSteps) :step-budget (conf :kernelCellStepBudget)
+                   :todo-eager (conf :todoEager) :todo-reminders-max (conf :todoRemindersMax)
                    :orphan-journal journal :persistent-home (string (opts :dir) "/persistent-shells")
                    :shell (settings/shell-choice (opts :dir))
                    :cost-limits (settings/cost-limits (opts :dir))
@@ -323,10 +346,17 @@
                                           (set r {:status "no_user" :answer (payload :default)}))
                                         (if (= r :unhandled) (errorf "unknown host call %s" call) r))
                         :kernel-extra (merge (get opts :kernel-extra {}) {:mcp-kept (mcp/kept servers)})
-                        :mcp-prompt (mcp/prompt-section servers)
+                        :mcp-prompt (mcp/prompt-section servers mcp-docs)
+                        :before-cell (fn [] {:mcp (mcp/between-cells servers)})
+                        :child-extra (fn [] {:kernel-extra {:mcp-kept (tuple/slice (servers :changes))}
+                                             :mcp-prompt (mcp/prompt-section servers mcp-docs)
+                                             :before-cell (fn [] {:mcp (mcp/between-cells servers)})})
+                        :project-card (project-card/render card (string (opts :dir) "/spill/" id))
+                        :host (prompt/current-host)
                         :skills (map |($ :name) (continual/entries store "skill"))
                         :notes (map |($ :text) (continual/entries store "prompt"))
-                        :disk-skills (res :skills) :context-files (res :context-files)
+                        :disk-skills (res :skills) :skill-standings skill-standings
+                        :context-files (res :context-files)
                         :custom-prompt (res :system-prompt) :append-prompt (res :append-prompt)
                         :model-extras (extras :extras)
                         :harness-state |(mapcat |(continual/entries store $) continual/kinds)})))
@@ -342,6 +372,10 @@
   # A launch's --api-key (provider -> key): held in memory, never stored.
   (put s :key-overrides (when-let [o (opts :key-overrides)] (tabseq [[p k] :pairs o] (string p) k)))
   (put s :mcp servers)
+  (put s :mcp-prompt-docs mcp-docs)
+  # The configured servers open and list in the background: nothing waits on
+  # it, and a cell that reaches a server first joins its open.
+  (put s :mcp-settle (ev/go (fn [] (protect (mcp/settle servers mcp-settle-seconds))) nil (ev/chan 1)))
   (put s :checkpoints (when (and (conf :checkpoints) (not (opts :kept-nowhere))) (opts :dir)))
   (put s :on-compact
        (fn [cut summary carried]
@@ -366,9 +400,14 @@
                                       {:name (skill :name) :status (r :status) :error (r :error)})))
   (put s :resource-diagnostics (res :diagnostics))
   (put s :prompt-templates (res :prompts))
+  (put s :disk-skills (res :skills))
+  (put s :note-reuse note-reuse)
   (unless (empty? (extras :errors))
     (put s :model-prompt-errors (extras :errors))
-    ((s :on-event) {:type :notify :text (model-prompts/error-text (extras :errors))}))
+    ((s :on-event) {:type :notify :text (model-prompts/error-text (extras :errors))})
+    # The transcript keeps it as a display-only row, saved with the session's next rows.
+    (array/push (s :custom-entries) {:customType model-prompts/error-custom-type
+                                     :content (model-prompts/error-text (extras :errors))}))
   # A new session's reasoning level and goal, as its launch asked.
   (unless known
     (when-let [level (launch :thinking)]
@@ -393,11 +432,24 @@
     (array/push (s :messages) {:role :user :text (string/format lost-programs-notice (length reaped))}))
   s)
 
+(defn refresh-mcp-prompt
+  ```Rebuild an open session's system prompt with its MCP servers as they are
+  now (a client's servers changed): the next request names them.```
+  [s]
+  (agent/rebuild-prompt s {:mcp (mcp/prompt-section (s :mcp) (s :mcp-prompt-docs))}))
+
 (defn turn
   ```Run a user turn and save the transcript (also when the turn fails).
   With :trust :untrusted the turn's calls pass the trust gate's untrusted
   set (src/kernel/policy.janet); the session's own policy returns after it.```
-  [store s text &named trust]
+  [store s given &named trust]
+  # A `/skill:name` input becomes the skill's block (a use of it), then a
+  # `/template` input its template's text; an untrusted event's text is
+  # wrapped already, so it never expands.
+  (def [skill-text used] (skills/expand-skill-command given (get s :disk-skills [])))
+  (when (and used (not= "builtin" (used :source)))
+    ((s :note-reuse) :used [(string "skill/" (used :name))]))
+  (def text (skills/expand-prompt-template skill-text (get s :prompt-templates [])))
   (when-let [dir (s :checkpoints)]
     # A workspace that cannot be recorded still runs its turn.
     (try (checkpoints/record dir (s :scope) (string "before: " (string/slice text 0 (min 60 (length text)))))
@@ -416,4 +468,5 @@
 (defn close "Close a session's kernel, its MCP servers, and release its lease." [s]
   (agent/close-session s)
   (mcp/close (s :mcp))
+  (ev/cancel (s :mcp-settle) "session closed")
   (lease/release (s :lease)))
