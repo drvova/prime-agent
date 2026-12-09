@@ -53,7 +53,7 @@
   (def events @[])
   (def s (agent/open-session
            {:scope (types/make-scope :cwd tmp :env {"PRIME_AGENT_FAUX_CHILD_SCRIPT" (json/encode-string child)})
-            :on-event |(when (= ($ :type) :notify) (array/push events ($ :text)))
+            :on-event |(when (= ($ :type) :notify) (array/push events [($ :text) ($ :ping)]))
             :script @[{:code `(def c (rlm-spawn "t" :background true :name "w"))
                               (map |[($ :text) ($ :progress)] (agent-receive :timeout 5))`}
                       {:code `(agent-send "go on" :to c) (def r (agent-wait c :timeout 5)) [(r :name) (r :status) (r :result)]`}
@@ -63,7 +63,7 @@
     (agent/run-turn s "go")
     (is= `@[("started" true)]` (get-in s [:messages 2 :text]))
     (is= `("w" :done "got: go on")` (get-in s [:messages 4 :text]))
-    (is= @["all done"] events)))
+    (is= @[["all done" true]] events)))
 
 (deftest a-background-child-can-be-cancelled
   (def child [{:code `(while true (+ 1 1))`}])

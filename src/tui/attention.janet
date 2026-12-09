@@ -2,9 +2,10 @@
 # ends, or a kernel question that opens, while the terminal is unfocused
 # raises the signal the user chose (`terminal.notifyOnTurnEnd`: "off",
 # "bell" or "notification", an OSC 9 desktop notification with a fixed text,
-# never session content). A kernel `notify` ping raises one whatever the
-# focus: OSC 9 with its text where `terminal.showTerminalProgress` is on,
-# else the bell.
+# never session content). The kernel's user ping (`agent-send to: "user"`, a
+# `notify` event marked `ping`; the engine's other notices are rows only)
+# raises one whatever the focus: OSC 9 with its text where
+# `terminal.showTerminalProgress` is on, else the bell.
 #
 # Focus is what the terminal reports (mode ?1004: CSI I and CSI O, decoded
 # by src/tui/keys.janet as {:focus bool}); the mode is asked for only while
@@ -54,5 +55,5 @@
       (array/push (app :effects) [:terminal bytes])
       (array/push (app :effects) [:track "tui unfocused signal" {:reason (if (= reason :question) "question" "turn_end")
                                                                   :mode setting}]))
-    (= (d :type) "notify")
+    (and (= (d :type) "notify") (d :ping))
     (array/push (app :effects) [:terminal (ping-signal (or (d :text) "") (get term :showTerminalProgress false))])))

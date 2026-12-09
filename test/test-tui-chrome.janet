@@ -15,6 +15,7 @@
 (import ../src/tui/chat :as chat)
 (import ../src/tui/app :as app)
 (import ../src/tui/layout :as layout)
+(import ../src/engine/wire :as engine-wire)
 
 (def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-tui-chrome-" (os/time) (math/floor (* 1e6 (os/clock)))))
 (os/mkdir tmp)
@@ -152,7 +153,16 @@
   (app/stream-event a {:event "agent/s1/stream" :data {:type "turn_end" :stop "answered" :sequence 2}})
   (def effects (app/take-effects a))
   (is= [:terminal "\a"] (find |(= :terminal (first $)) effects))
-  (is= [:track "tui unfocused signal" {:reason "turn_end" :mode "bell"}] (find |(= :track (first $)) effects)))
+  (is= [:track "tui unfocused signal" {:reason "turn_end" :mode "bell"}] (find |(= :track (first $)) effects))
+  # Only the user ping (agent-send to: "user") rings; the engine's other
+  # notices (a budget warning, a model-prompt error) are rows only.
+  (def build (engine-wire/make-builder))
+  (app/stream-event a {:event "agent/s1/stream" :data (merge (build {:type :notify :text "Spending passed 80%"})
+                                                             {:sequence 3})})
+  (is= nil (find |(= :terminal (first $)) (app/take-effects a)))
+  (app/stream-event a {:event "agent/s1/stream" :data (merge (build {:type :notify :text "all done" :ping true})
+                                                             {:sequence 4})})
+  (is= [:terminal "\a"] (find |(= :terminal (first $)) (app/take-effects a))))
 
 (deftest a-click-opens-a-cell-places-the-caret-and-leaves-a-screen
   (def a (attached))

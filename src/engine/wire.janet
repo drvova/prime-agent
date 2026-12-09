@@ -28,7 +28,7 @@
                # What attach-image loaded rides the result, for the TUI to draw.
                :images (when-let [xs (get-in e [:result :images])]
                          (map |{:mimeType ($ :mime) :data ($ :data)} xs))}
-      :notify {:type "notify" :text (e :text)}
+      :notify {:type "notify" :text (e :text) :ping (e :ping)}
       :compaction {:type "compaction" :phase (string (e :phase)) :replaced (e :replaced)}
       :retry {:type "retry" :attempt (e :attempt) :delay (e :delay) :error (e :error)}
       :retry-end {:type "retry_end" :success (e :success) :attempt (e :attempt) :error (e :error)}
