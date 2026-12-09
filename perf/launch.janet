@@ -56,7 +56,7 @@
   (def err-file (os/open err-path :wct))
   (def t0 (now))
   (def p (os/spawn [janet bin "--model" "faux" "--script" (script-file dir)]
-                   :pe (merge env {"PRIME_AGENT_DIR" dir :in :pipe :out :pipe :err err-file})))
+                   :pe (merge env {"PRIME_AGENT_DIR" dir "PRIME_AGENT_TUI_STDIN" "1" :in :pipe :out :pipe :err err-file})))
   (:close err-file)
   (def seen @"")
   (def marks @{})

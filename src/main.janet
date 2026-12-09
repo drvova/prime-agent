@@ -126,7 +126,10 @@
   (when (p :version) (print registry/version) (break 0))
   (when (p :help) (print (registry/top-level-help)) (break 0))
   (def dir (commands/agent-dir (p :agent-dir) env))
-  (def mode (launch/app-mode p stdin-tty))
+  # A launch harness without a terminal (perf/launch.janet) drives the TUI
+  # through a pipe; everywhere else a piped stdin makes a print run, as in
+  # the Rust release.
+  (def mode (launch/app-mode p (or stdin-tty (= "1" (get env "PRIME_AGENT_TUI_STDIN")))))
   (when-let [refused (launch/check p mode dir env)]
     (eprint "Error: " refused)
     (break 1))
