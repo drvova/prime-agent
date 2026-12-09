@@ -160,7 +160,9 @@
 (deftest provider-and-model-name-one-model
   (is= "anthropic/claude-x" (launch/model-ref (args/parse ["--provider" "anthropic" "--model" "claude-x"])))
   (is= "faux" (launch/model-ref (args/parse ["--model" "faux"])))
-  (throws (launch/model-ref (args/parse ["--provider" "nowhere"])) "Unknown provider: nowhere")
+  (is= "anthropic/claude-x" (launch/model-ref (args/parse ["--provider" "Anthropic" "--model" "claude-x"])))
+  (throws (launch/model-ref (args/parse ["--provider" "nowhere"]))
+          "Unknown provider \"nowhere\". Use \"prime-agent model list\" to see available providers/models.")
   (is= {"anthropic" "k"} (launch/key-overrides (args/parse ["--provider" "anthropic" "--api-key" "k"]) nil)))
 
 (deftest the-first-prompt-joins-stdin-files-and-the-first-message
@@ -419,6 +421,9 @@
   (is= 1 (length files))
   (def text (string (slurp (string out "/sessions/" (first files)))))
   (is= [true true] [(truthy? (string/find "hello" text)) (truthy? (string/find "again" text))])
+  # A selector that names no session is the run's one-line error.
+  (is= {:code 1 :out "" :err "Error: No session found matching 'nosuch'\n"}
+       (run-cli ["-p" "--resume" "nosuch" "--model" "faux" "--cwd" work "hi"] dir))
   (is= {:code 1 :out "" :err "Error: attach cannot be combined with --resume, --continue, or --fork.\n"}
        (run-cli ["attach" "x" "--continue"] dir))
   (is= {:code 1 :out "" :err "Error: Usage: prime-agent attach <agent>\n"} (run-cli ["attach"] dir)))
@@ -463,7 +468,11 @@
   (def rows (map json/decode (filter |(not (empty? $)) (string/split "\n" (slurp (string out "/sessions/" (first (os/dir (string out "/sessions")))))))))
   (def users (map |(let [c (get-in $ [:message :content])] (if (string? c) c (get-in c [0 :text]))) (filter |(= "user" (get-in $ [:message :role])) rows)))
   (is= @[(string "piped text\n\n<file name=\"" tmp "/attached.txt\">\nattached text\n</file>\n\n\nfirst") "second"] users)
-  # A run with --no-session leaves no session behind.
+  # A run with --no-session leaves no session behind, and no checkpoint of
+  # its workspace (the test's working directory).
+  (def fresh (string tmp "/print-fresh"))
+  (is= {:code 0 :out "one\n" :err ""} (run-cli ["-p" "--no-session" "--model" "faux" "--script" script "hi"] fresh))
+  (is= nil (os/stat (string fresh "/checkpoints")))
   (is= {:code 0 :out "one\n" :err ""} (run-cli ["-p" "--no-session" "--model" "faux" "--script" script "hi"] dir))
   (is= 1 (length (os/dir (string out "/sessions"))))
   (is (string/has-prefix? "Exported 1 " ((run-cli ["export-jsonl" "--all" "--out" (string tmp "/print-out2")] dir) :out)))

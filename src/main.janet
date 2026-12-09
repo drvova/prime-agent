@@ -77,39 +77,48 @@
                                 :store-path (when scratch (string scratch "/agent.wal"))))
   (defer (do (runtime/shutdown rt)
            (when scratch (each f (os/dir scratch) (os/rm (string scratch "/" f))) (os/rmdir scratch)))
-    (def rows (map |{:id ($ :id) :path ($ :locator) :cwd ($ :cwd)} (session/list-sessions (rt :store))))
-    (def chosen (when-let [sel (or (p :session) (p :resume) (p :fork))]
-                  (if (p :session) sel (launch/find-session rows sel cwd))))
-    (def id (cond
-              (p :fork) ((runtime/fork rt chosen) :id)
-              chosen chosen
-              (or (when (p :continue) (previous-session ((catalog/page (rt :store)) :rows) cwd))
-                  (new-session-id))))
-    (def entry (runtime/open-session rt id {:create true :cwd cwd :model model :env env :script (load-script p)
-                                            :launch (launch/launch-options p cwd env)
-                                            :key-overrides (launch/key-overrides p model)}))
-    (def ch (when json-mode
-              (print (json/encode (first (session/transcript-rows (rt :store) id))))
-              ((bus/subscribe (rt :bus) (string "agent/" id "/stream")) :chan)))
-    (def printer (when ch (ev/go (fn [] (forever (print (json/encode ((ev/take ch) :data))))) nil (ev/chan 1))))
-    (var code 0)
-    (var last-text nil)
-    (each text prompts
-      (when (zero? code)
-        (def done (runtime/wait-task rt ((runtime/prompt rt id text) :id) 3600))
-        (if (= (done :status) "done")
-          (set last-text (get-in done [:result :text]))
-          (do (eprint "prime-agent: " (or (done :error) (done :status))) (set code 1)))))
-    (when printer
-      (ev/cancel printer "done")
-      (while (pos? (ev/count ch)) (print (json/encode ((ev/take ch) :data)))))
-    (when (and (zero? code) last-text (not json-mode)) (print last-text))
-    # The autonomous contract holds in both output modes.
-    (when-let [run (get-in entry [:session :autonomous])
-               failure (autonomous/exit-stderr run (autonomous/now-ms))]
-      (eprint failure)
-      (set code 1))
-    code))
+    # A session the flags cannot name or open is the run's error, as in the
+    # Rust release: one line on stderr, exit 1.
+    (def [opened id entry]
+      (try
+        (let [rows (map |{:id ($ :id) :path ($ :locator) :cwd ($ :cwd)} (session/list-sessions (rt :store)))
+              chosen (when-let [sel (or (p :session) (p :resume) (p :fork))]
+                       (if (p :session) sel (launch/find-session rows sel cwd)))
+              id (cond
+                   (p :fork) ((runtime/fork rt chosen) :id)
+                   chosen chosen
+                   (or (when (p :continue) (previous-session ((catalog/page (rt :store)) :rows) cwd))
+                       (new-session-id)))]
+          [true id (runtime/open-session rt id {:create true :cwd cwd :model model :env env :script (load-script p)
+                                                 :kept-nowhere (p :no-session)
+                                                 :launch (launch/launch-options p cwd env)
+                                                 :key-overrides (launch/key-overrides p model)})])
+        ([err] (eprint "Error: " err) [false])))
+    (if (not opened)
+      1
+      (do
+        (def ch (when json-mode
+                  (print (json/encode (first (session/transcript-rows (rt :store) id))))
+                  ((bus/subscribe (rt :bus) (string "agent/" id "/stream")) :chan)))
+        (def printer (when ch (ev/go (fn [] (forever (print (json/encode ((ev/take ch) :data))))) nil (ev/chan 1))))
+        (var code 0)
+        (var last-text nil)
+        (each text prompts
+          (when (zero? code)
+            (def done (runtime/wait-task rt ((runtime/prompt rt id text) :id) 3600))
+            (if (= (done :status) "done")
+              (set last-text (get-in done [:result :text]))
+              (do (eprint "prime-agent: " (or (done :error) (done :status))) (set code 1)))))
+        (when printer
+          (ev/cancel printer "done")
+          (while (pos? (ev/count ch)) (print (json/encode ((ev/take ch) :data)))))
+        (when (and (zero? code) last-text (not json-mode)) (print last-text))
+        # The autonomous contract holds in both output modes.
+        (when-let [run (get-in entry [:session :autonomous])
+                   failure (autonomous/exit-stderr run (autonomous/now-ms))]
+          (eprint failure)
+          (set code 1))
+        code))))
 
 (defn run
   "Run the command with `args` (without the program name). Returns an exit code."

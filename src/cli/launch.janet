@@ -61,14 +61,17 @@
   provider's first catalog model for --provider alone, else --model (nil:
   the settings' default). Raises for a provider the catalog does not have.```
   [parsed]
-  (def provider (parsed :provider))
+  (def given (parsed :provider))
   (def model (parsed :model))
+  # The provider is matched without case, as the Rust resolver does.
+  (def entry (when given (find |(= (string/ascii-lower (string ($ :provider))) (string/ascii-lower given)) models/catalog)))
+  (when (and given (nil? entry))
+    (errorf "Unknown provider \"%s\". Use \"prime-agent model list\" to see available providers/models." given))
+  (def provider (when entry (string (entry :provider))))
   (cond
     (nil? provider) model
     model (if (string/has-prefix? (string provider "/") model) model (string provider "/" model))
-    (if-let [m (find |(= (string ($ :provider)) provider) models/catalog)]
-      (string provider "/" (m :id))
-      (errorf "Unknown provider: %s" provider))))
+    (string provider "/" (entry :id))))
 
 (defn key-overrides
   ```The run's --api-key, as the provider -> key table a session holds in

@@ -221,7 +221,8 @@
   :append-prompt (texts or files), :skill-paths, :prompt-paths, :no-skills,
   :no-prompt-templates, :no-context-files, and for its first open
   :thinking, :autonomous (src/autonomous.janet's configuration), :goal and
-  :goal-token-budget.```
+  :goal-token-budget. :kept-nowhere marks a session a run keeps no trace of
+  (--no-session): it records no workspace checkpoints.```
   [store id opts]
   (def known (record store id))
   (def launch (or (get known :launch) (opts :launch) {}))
@@ -297,7 +298,7 @@
   # A launch's --api-key (provider -> key): held in memory, never stored.
   (put s :key-overrides (when-let [o (opts :key-overrides)] (tabseq [[p k] :pairs o] (string p) k)))
   (put s :mcp servers)
-  (put s :checkpoints (when (conf :checkpoints) (opts :dir)))
+  (put s :checkpoints (when (and (conf :checkpoints) (not (opts :kept-nowhere))) (opts :dir)))
   (put s :on-compact
        (fn [cut summary]
          (save-new-messages store s)
