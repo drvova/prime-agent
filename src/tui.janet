@@ -51,8 +51,9 @@
 (import ./tui/editor :as editor)
 (import ./tui/external_editor :as external-editor)
 
-(def- enter-modes "\e[?1049h\e[?2004h\e[?1000h\e[?1006h")
-(def- leave-modes "\e[?1000l\e[?1006l\e[?2004l\e[?25h\e[?1049l")
+(import ./tui/notices :as notices)
+(import ./tui/images :as images)
+(import ./tui/attention :as attention)
 
 (defn run
   ```Run the TUI. `connect` returns a daemon client (called on a background
@@ -70,14 +71,39 @@
   (def raw? (and tty-lib ((tty-lib "isatty") 0)))
   (defn size [] (or (and tty-lib ((tty-lib "isatty") 1) ((tty-lib "size") 1)) [80 24]))
   (def overrides (if (info :agent-dir) (kb/load-user (info :agent-dir)) {:overrides {} :dropped []}))
-  (def a (app/make info (kb/keymap (overrides :overrides))))
+  (def km (kb/keymap (overrides :overrides)))
+  (def a (app/make info km))
   (unless (empty? (overrides :dropped))
     (chat/notice (a :chat) (string "keybindings.json: ignored " (string/join (overrides :dropped) ", ")) :warning))
+  (when-let [t (kb/takeover-notice km)]
+    (chat/notice (a :chat) t :warning)
+    (track "tui keybinding takeovers" {:takeovers (length (km :takeovers))}))
+  # The terminal modes: the alternate screen, bracketed paste, the mouse
+  # (button and drag reports, SGR) while terminal.fullscreenMouse is on, and
+  # focus reports while terminal.notifyOnTurnEnd asks for a signal.
+  (def term (or (info :terminal) {}))
+  (def mouse? (get term :fullscreenMouse true))
+  (def focus? (index-of (get term :notifyOnTurnEnd "off") ["bell" "notification"]))
+  (def enter-modes (string "\e[?1049h\e[?2004h" (if mouse? "\e[?1002h\e[?1006h" "")
+                           (if focus? attention/enable-focus-reports "")))
+  (def leave-modes (string (if focus? attention/disable-focus-reports "") (if mouse? "\e[?1002l\e[?1006l" "")
+                           "\e[?2004l\e[?25h\e[?1049l"))
+  # Bytes a frame carries besides its cells (a clipboard request, the
+  # attention signal), and the images it shows.
+  (def extra @"")
+  (def image-state @{:ids @{} :next-id 0 :drawn @{}})
+  (var placed @[])
   (var shown nil)
   (defn paint []
     (def [cols rows] (size))
     (def next (layout/frame a cols rows))
-    (write (screen/diff shown next))
+    (def full (nil? shown))
+    (def placements (a :placements))
+    (write (string (screen/diff shown next)
+                   (images/draw image-state (a :image-protocol) placed placements full)
+                   extra))
+    (buffer/clear extra)
+    (set placed placements)
     (set shown next))
   # First paint: before raw mode settles and before any connection.
   (when raw? ((tty-lib "raw") 0))
@@ -120,6 +146,10 @@
                                                  :duration_ms (ms-since started) :timing_scope "system_work"})
                    (when telemetry (tm/flush-now telemetry))
                    (ev/give inbox [:connected c (r 0) (r 1)])
+                   # A first run with no model signed in says how to sign in.
+                   (when-let [check (info :onboarding)
+                              row (check (get-in r [1 :model]))]
+                     (ev/give inbox [:notice row]))
                    (forever
                      (def e (ev/take (c :events)))
                      (unless e (ev/give inbox [:closed]) (break))
@@ -182,18 +212,31 @@
           (cond (not ok) (chat/notice (a :chat) (string "external editor: " r) :error)
                 (string? r) (editor/set-text (a :editor) r)))
         (chat/notice (a :chat) "no external editor: set $VISUAL or $EDITOR" :warning))
+      [:terminal bytes] (buffer/push extra bytes)
       [:quit reason] (set quit reason)
       [:track name props] (track name props)))
+  (defn show [[text role]] (chat/notice (a :chat) text role))
   (defn handle [msg]
     (match msg
       [:keys ks] (each k ks (app/key a k))
       [:event e] (app/stream-event a e)
       [:reply tag ok r] (app/reply a tag ok r)
       [:aborted] (put a :running false)
-      [:connected c sid snap] (do (set client c) (app/attach a sid snap))
+      [:connected c sid snap]
+      (do
+        # A window opening says so when its daemon was restarted after a
+        # recent death (the keeper's record rides the welcome).
+        (when-let [_ (nil? client)
+                   rec (get-in c [:welcome :lastDeath])
+                   row (notices/daemon-death-row rec (math/floor (* 1000 (os/clock :realtime))))]
+          (show row)
+          (track "tui crash notice" {:kind "daemon_death"}))
+        (set client c)
+        (app/attach a sid snap))
+      [:notice row] (show row)
       [:connect-failed err] (do (set failure err) (set quit "daemon_closed"))
       [:task-failed err] (do (set failure err) (set quit "daemon_closed"))
-      [:closed] (set quit "daemon_closed")
+      [:closed] (do (set failure notices/shutdown-text) (set quit "daemon_closed"))
       [:eof] (set quit "daemon_closed")
       [:resize] (set shown nil))
     (each e (app/take-effects a) (perform e)))
@@ -207,6 +250,14 @@
   (when failure (eprint "error: " failure))
   # The counters of what this run used ride its exit event.
   (track "tui exit" (table/to-struct (merge (a :counters) {:exit_reason quit :turn_active (a :running)})))
+  (def drawn (length (image-state :drawn)))
+  (when (pos? drawn)
+    (def proto (a :image-protocol))
+    (track "tui inline images rendered" {:protocol (string proto) :kitty_count (if (= proto :kitty) drawn 0)
+                                         :iterm2_count (if (= proto :iterm2) drawn 0) :sixel_count 0
+                                         :half_block_count 0}))
+  (when-let [n (a :card-toggles)]
+    (track "tui blocks toggled" {:card_toggle_count n :thinking_toggle_count 0 :diff_toggle_count 0}))
   # The screen is already left: the last delivery is bounded, never a hang.
   (when telemetry (tm/shutdown telemetry 1))
   (if (a :connected) 0 1))

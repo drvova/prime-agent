@@ -24,7 +24,10 @@
       :call {:type "call" :id (e :id) :code (e :code)}
       :result {:type "result" :id (e :id) :status (string (get-in e [:result :status]))
                :value (get-in e [:result :value]) :error (get-in e [:result :error])
-               :output (get-in e [:result :output])}
+               :output (get-in e [:result :output])
+               # What attach-image loaded rides the result, for the TUI to draw.
+               :images (when-let [xs (get-in e [:result :images])]
+                         (map |{:mimeType ($ :mime) :data ($ :data)} xs))}
       :notify {:type "notify" :text (e :text)}
       :compaction {:type "compaction" :phase (string (e :phase)) :replaced (e :replaced)}
       :retry {:type "retry" :attempt (e :attempt) :delay (e :delay) :error (e :error)}

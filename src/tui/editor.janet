@@ -360,6 +360,39 @@
     (array/push rows (string buf)))
   {:rows rows :cursor cursor})
 
+(defn place
+  ```Put the cursor at visual row `vrow` and column `vcol` of the editor's
+  layout at `width` columns (a click): on the cluster under that column, or
+  at the end of that visual row; a row past the last is the text's end.```
+  [ed vrow vcol width]
+  (def width (max 1 width))
+  (var vr 0)
+  (var placed false)
+  (eachp [r ln] (ed :lines)
+    (unless placed
+      (var w 0)
+      (var c 0)
+      (while (and (not placed) (< c (length ln)))
+        (def gw (width/str-width (ln c)))
+        (when (> (+ w gw) width)
+          # The visual row ends before this cluster.
+          (when (= vr vrow) (put ed :row r) (put ed :col c) (set placed true))
+          (++ vr)
+          (set w 0))
+        (unless placed
+          (when (and (= vr vrow) (< vcol (+ w gw))) (put ed :row r) (put ed :col c) (set placed true))
+          (+= w gw)
+          (++ c)))
+      (unless placed
+        (when (= vr vrow) (put ed :row r) (put ed :col (length ln)) (set placed true))
+        (++ vr))))
+  (unless placed
+    (put ed :row (dec (length (ed :lines))))
+    (put ed :col (length (last (ed :lines)))))
+  (put ed :goal nil)
+  (put ed :last nil)
+  ed)
+
 (defn token-at-cursor
   ```The text before the cursor on its line back to the last space: the token
   autocomplete completes, with its start column.```

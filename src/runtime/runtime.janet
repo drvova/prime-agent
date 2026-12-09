@@ -70,7 +70,8 @@
   (def rec {:session id :at (os/time) :error (string err) :kind "kernel"})
   (log/append (rt :store) "crashes" rec)
   (bus/publish (rt :bus) (string "agent/" id "/crashed") rec :durable true)
-  (publish-stream rt (get-in rt [:sessions id :stream-seq] @{:n 0}) id {:type "session_crashed" :error (string err)}))
+  (publish-stream rt (get-in rt [:sessions id :stream-seq] @{:n 0}) id
+                  {:type "session_crashed" :kind "kernel" :message (string err) :error (string err)}))
 
 (defn- rebuild
   ```A crashed session's self-heal: close what is left of it and open it again
@@ -83,12 +84,12 @@
   (if (> n crash-give-up)
     (do (put entry :failed true)
       (bus/publish (rt :bus) (string "agent/" id "/failed") {:crashes n} :durable true)
-      (publish-stream rt (entry :stream-seq) id {:type "session_failed"}))
+      (publish-stream rt (entry :stream-seq) id {:type "session_failed" :failures n}))
     (do
       (ev/sleep (min 30 (* (rt :crash-backoff) (math/pow 2 (dec n)))))
       (put entry :session (session/open (rt :store) id (entry :opts)))
       (bus/publish (rt :bus) (string "agent/" id "/recovered") {:crashes n} :durable true)
-      (publish-stream rt (entry :stream-seq) id {:type "session_recovered"}))))
+      (publish-stream rt (entry :stream-seq) id {:type "session_recovered" :failures n}))))
 
 (defn open-session
   ```Open (or create) session `id` in the runtime. Options: :cwd :model

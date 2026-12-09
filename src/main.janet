@@ -15,6 +15,10 @@
 (import ./cli/commands :as commands)
 (import ./cli/registry :as registry)
 (import ./telemetry :as tm)
+(import ./settings :as settings)
+(import ./auth :as auth)
+(import ./ai/models :as models)
+(import ./tui/notices :as notices)
 
 (def spec
   {:name "prime-agent"
@@ -118,8 +122,22 @@
     (let [tty-env (try (native (string (worker/native-dir) "/tty.so")) ([_] nil))]
       # The TUI reads :session once connected, so --continue resolves the
       # previous session after the first paint, on the connecting fiber.
+      (def conf (settings/open dir :cwd session-cwd))
       (def info @{:cwd session-cwd :model (opts :model) :session chosen :env env :script (load-script opts) :agent-dir dir
-                  :telemetry (tm/build-client dir env "interactive")})
+                  :telemetry (tm/build-client dir env "interactive")
+                  :terminal (tabseq [k :in [:showImages :fullscreenMouse :notifyOnTurnEnd :showTerminalProgress]]
+                              k (settings/get-setting conf (string "terminal." k)))
+                  # The first-run row for a model nothing signs in (read on the
+                  # connecting fiber, after first paint; never a refresh).
+                  :onboarding (fn [model-id]
+                                (def m (try (models/find-model model-id) ([_] nil)))
+                                (def vars (if m (get models/key-env-vars (m :provider) []) []))
+                                (def [ok stored] (protect (auth/load (auth/auth-path dir))))
+                                (cond
+                                  (not ok) [(string stored) :error]
+                                  (and m (not (empty? vars)) (nil? (get stored (string (m :provider))))
+                                       (nil? (models/env-key {:env env} (m :provider))))
+                                  (notices/onboarding-row model-id (string (m :provider)) vars)))})
       (tui/run (fn []
                  (def c (ensure-daemon dir env))
                  (when (and (opts :continue) (not chosen))

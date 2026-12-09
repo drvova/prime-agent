@@ -35,8 +35,9 @@
   (is (kb/bound? km "app.editor.external" "ctrl+e"))
   (is (not (kb/bound? km "app.editor.external" "ctrl+g")))
   (is= nil (kb/hint km "tui.editor.undo"))
-  # Both actions on a key are kept, in the table's order.
-  (is= @["tui.editor.cursorLineEnd" "app.editor.external"] (get-in km [:by-key "ctrl+e"]))
+  # A key the user binds is taken from the action it was a default of.
+  (is= @["app.editor.external"] (get-in km [:by-key "ctrl+e"]))
+  (is= @[{:key "ctrl+e" :action "tui.editor.cursorLineEnd" :taken-by @["app.editor.external"]}] (km :takeovers))
   (is= "Ctrl+Shift+Down" (kb/hint (kb/keymap) "tui.viewport.follow")))
 
 (defn- act [ed & ids] (each id ids (editor/act ed id)) ed)
@@ -105,7 +106,7 @@
   (is= "see /tmp/x!" (editor/text ed)))
 
 (deftest autocomplete-lists-commands-and-paths
-  (is= @["/compact" "/checkpoints"] (map |($ :label) (autocomplete/slash "/c")))
+  (is= @["/compact" "/checkpoints" "/copy"] (map |($ :label) (autocomplete/slash "/c")))
   (is= nil (autocomplete/slash "c"))
   (os/mkdir (string tmp "/proj"))
   (os/mkdir (string tmp "/proj/src"))
@@ -202,9 +203,9 @@
   (press a "enter")
   (is= "beta" picked)
   (is= nil (screens/top a))
-  # /help is a registered screen: Escape closes it.
+  # ? on an empty prompt opens the shortcut overview: Escape closes it.
   (press a "?")
-  (is= "help" ((screens/top a) :name))
+  (is= "shortcuts" ((screens/top a) :name))
   (press a "escape")
   (is= nil (screens/top a))
   (is= 2 (get-in a [:counters :tui_menu_open_count])))

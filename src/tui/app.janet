@@ -22,17 +22,25 @@
 (import ./screens :as screens)
 (import ./autocomplete :as autocomplete)
 (import ./width :as width)
+(import ./images :as images)
+(import ./attention :as attention)
+(import ./mouse :as mouse)
+# The chrome's screens and commands (/keys, the ? overview, /copy) register as they load.
+(import ./shortcuts)
+(import ./clipboard)
 
 (defn make
-  ```A fresh app for launch `info` ({:cwd :model :env :agent-dir}) with
-  keymap `km` (default: the table's defaults).```
+  ```A fresh app for launch `info` ({:cwd :model :env :agent-dir :terminal},
+  :terminal the terminal.* settings) with keymap `km` (default: the
+  table's defaults).```
   [info &opt km]
-  (def c (chat/make))
+  (def image-protocol (when (get-in info [:terminal :showImages] true) (images/protocol (or (info :env) {}))))
+  (def c (chat/make image-protocol))
   (chat/add c @{:kind :splash :cwd (info :cwd) :model (info :model)})
   @{:info info :keymap (or km (kb/keymap)) :chat c :editor (editor/make)
     :status @{:name nil :model (info :model)} :screens @[] :complete nil
     :connected false :running false :sid nil :attach-seq 0 :switching nil :held @[] :queue nil :todos nil :question nil
-    :effects @[] :counters @{} :exit-armed false :pending @[]})
+    :effects @[] :counters @{} :exit-armed false :pending @[] :image-protocol image-protocol :focused true})
 
 (defn- effect [app & e] (array/push (app :effects) (tuple ;e)))
 
@@ -85,6 +93,7 @@
     (c :error) (chat/notice (app :chat) (c :error) :error)
     (= (c :local) :quit) (effect app :quit "session_request")
     (c :screen) (screens/open app (c :screen) (c :arg))
+    (function? (c :local)) ((c :local) app)
     (c :method) (effect app :call (c :method) (c :params) {:command (c :name)})))
 
 (defn submit
@@ -108,6 +117,7 @@
   "Fold one stream event's wire payload into the app."
   [app d]
   (chat/apply-event (app :chat) d)
+  (attention/on-event app d)
   (def st (app :status))
   (case (d :type)
     "text" (when-let [u (d :contextUsage)]
@@ -118,6 +128,9 @@
     "todo_update" (put app :todos (d :items))
     "question_open" (put app :question d)
     "question_closed" (put app :question nil)
+    "session_crashed" (effect app :track "tui crash notice" {:kind "session_crashed"})
+    "session_recovered" (effect app :track "tui crash notice" {:kind "session_recovered"})
+    "session_failed" (effect app :track "tui crash notice" {:kind "session_failed"})
     nil)
   app)
 
@@ -147,7 +160,7 @@
   [app sid snap]
   (def switched (= sid (app :switching)))
   (when switched
-    (put app :chat (chat/make))
+    (put app :chat (chat/make (app :image-protocol)))
     (chat/add (app :chat) @{:kind :splash :cwd (get-in app [:info :cwd]) :model (get-in app [:info :model])}))
   (put app :connected true)
   (put app :sid sid)
@@ -204,10 +217,12 @@
   (def km (app :keymap))
   (def complete (app :complete))
   (cond
-    (screens/top app) (screens/key app k)
+    # A mouse or focus report reaches the chrome even under a screen.
+    (and (screens/top app) (not (and (dictionary? k) (or (k :mouse) (has-key? k :focus))))) (screens/key app k)
     (and (dictionary? k) (k :paste)) (do (editor/paste (app :editor) (k :paste)) (complete-live app))
     (and (dictionary? k) (k :mouse))
-    (case (k :mouse) :wheel-up (scroll-by app 3) :wheel-down (scroll-by app -3) nil)
+    (case (k :mouse) :wheel-up (scroll-by app 3) :wheel-down (scroll-by app -3) (mouse/click app k))
+    (and (dictionary? k) (has-key? k :focus)) (put app :focused (k :focus))
     (and complete (kb/bound? km "tui.select.up" k))
     (put complete :selected (max 0 (dec (complete :selected))))
     (and complete (kb/bound? km "tui.select.down" k))
@@ -244,7 +259,7 @@
             "app.input.clear" (do (if (app :running) (effect app :abort) (editor/clear ed)) true)
             "app.exit" (if (editor/empty-text? ed) (do (effect app :quit "ctrl_d") true) false)
             "app.editor.external" (do (effect app :external-editor) true)
-            "app.shortcuts.open" (if (editor/empty-text? ed) (do (screens/open app "help") true) false)
+            "app.shortcuts.open" (if (editor/empty-text? ed) (do (screens/open app "shortcuts") true) false)
             "app.thinking.cycle" (do (when (app :connected) (effect app :call "session.cycle_effort" {} :effort)) true)
             "app.tools.expand" (do (update (app :chat) :expanded not) true)
             "tui.viewport.pageUp" (do (scroll-by app page) true)

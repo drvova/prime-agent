@@ -19,6 +19,7 @@
 (import ./status :as status)
 (import ./screens :as screens)
 (import ./keybindings :as kb)
+(import ./images :as images)
 
 (def editor-rows "The most rows the editor takes before it scrolls." 8)
 (def suggestion-rows "The most suggestions shown at once." 8)
@@ -62,7 +63,16 @@
                                          cols))
   (def chat-h (max 0 (- over-top 1)))
   (put app :rows rows)
-  (eachp [i l] ((chat/view (app :chat) cols chat-h) :lines) (screen/put-line scr (+ 1 i) l))
+  (def window (chat/view (app :chat) cols chat-h))
+  (eachp [i l] (window :lines) (screen/put-line scr (+ 1 i) l))
+  # Where things are, for a click (src/tui/mouse.janet), and the images whose
+  # rows the window shows whole, for the run loop to draw (src/tui/images.janet).
+  (put app :regions {:chat-top 1 :owners (window :owners) :over-top over-top :over-rows (length over-lines)
+                     :editor-top ed-top :editor-rows ed-h :editor-first ed-first :editor-width (max 1 (- cols 2))})
+  (put app :placements (seq [[i l] :pairs (window :lines)
+                             :let [p (images/placement l)]
+                             :when (and p (<= (+ i (p :rows)) chat-h))]
+                         (merge p {:row (+ 1 i) :col 2})))
   (eachp [i l] over-lines (screen/fill-row scr (+ over-top i) 0 nil) (screen/put-line scr (+ over-top i) l))
   # The editor's rule, the editor, the tray.
   (screen/put-line scr rule-row [[(string/repeat "─" cols) :border]])
