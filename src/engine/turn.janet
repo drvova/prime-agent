@@ -9,6 +9,7 @@
 (import ../compaction :as compaction)
 (import ./compaction-carry :as compaction-carry)
 (import ./compaction-files :as compaction-files)
+(import ./compaction-refill :as refill)
 (import ../spill :as spill)
 (import ./retry :as retry)
 (import ./cost :as cost)
@@ -286,6 +287,7 @@
   (def target (session-target s))
   (def window (get-in target [:model :context]))
   (put s :stalls @{:left stalled-reply/max-recoveries})
+  (def refill-guard (refill/make-guard))
   (var final nil)
   (var stop nil)
   (var steps 0)
@@ -298,7 +300,22 @@
   (try
     (while (and (not stop) (< steps (s :max-steps)))
       (++ steps)
-      (when (compaction-due? s) (compact s))
+      # Automatic compaction, unless it keeps refilling the context: then
+      # the turn ends with what to do.
+      (def unreducible
+        (when (compaction-due? s)
+          (or (refill/before-compaction refill-guard (refill/requests-since-compaction (s :messages)))
+              (do (compact s)
+                # The messages' own estimate, the prompt left out, so a stop is never a near miss.
+                (def [_ window max-output] (context-measure s))
+                (def t (compaction/threshold window max-output (compaction-settings s)))
+                (refill/after-compaction refill-guard (and (pos? t) (>= (compaction/estimate-tokens (s :messages)) t)))))))
+      (if unreducible
+        (let [text (refill/messages unreducible)]
+          (push-context text refill/custom-type)
+          (set final text)
+          (set stop :context-unreducible))
+        (do
       (def turn (request-with-retries s target {:system (s :system) :system-prefix-len (s :system-prefix-len) :script (s :script)
                                                 :thinking (s :thinking-level)}))
       (update (s :usage) :input + (get-in turn [:usage :input] 0))
@@ -346,7 +363,7 @@
                       (array/push (s :messages) {:role :user :text (follow :text)}))
           :stop (do (set autonomous-stop {:reason (follow :reason) :status (follow :status)})
                   ((s :on-event) {:type :autonomous-stop :reason (follow :reason) :status (follow :status)}))
-          :inactive nil)))
+          :inactive nil)))))
     ([err fib]
       # An aborted turn drops the compaction and the refinement it scheduled.
       (put s :pending-compaction nil)

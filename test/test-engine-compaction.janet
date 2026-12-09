@@ -5,6 +5,7 @@
 (import ../src/compaction :as compaction)
 (import ../src/engine/compaction-carry :as carry)
 (import ../src/engine/compaction-files :as files)
+(import ../src/engine/compaction-refill :as refill)
 (import ../src/agent :as agent)
 (import ../src/types :as types)
 (import ../src/ai/models :as models)
@@ -153,6 +154,32 @@
     (is= {:text "second answer" :steps 1 :stop :answered} (agent/run-turn s (string/repeat "y" 800)))
     (is= @[:background-start :background-used :start :end] events)
     (is (string/has-prefix? (string compaction/summary-prefix "BACKGROUND-SUMMARY") (get-in s [:messages 0 :text])))))
+
+# ------------------------------------------------------------------
+# The refill guard (compaction_refill.rs)
+
+(deftest the-second-rapid-refill-in-a-row-stops-compaction
+  (def guard (refill/make-guard))
+  (is= @[nil nil nil nil :rapid-refill] (map |(refill/before-compaction guard $) [nil 2 9 3 1])))
+
+(deftest the-second-compaction-in-a-row-left-over-the-threshold-stops
+  (def guard (refill/make-guard))
+  (is= @[nil nil nil :still-over-threshold] (map |(refill/after-compaction guard $) [true false true true])))
+
+(deftest a-turn-whose-compactions-cannot-reduce-the-context-ends-with-the-outcome
+  # The kept tail (5,000 tokens) alone passes the 5,804-token threshold.
+  (def big (string/repeat "x" 8000))
+  (def s (agent/open-session
+           {:scope (types/make-scope :cwd tmp) :model small :compact-keep-tokens 5000
+            :compact-reserve-tokens 0 :compact-threshold 0.01
+            :script @[{:text "S1"} {:code "(+ 1 1)"} {:text "S2"} {:text "never"}]}))
+  (defer (agent/close-session s)
+    (put s :system "")
+    (each _ (range 8) (array/concat (s :messages) [(user big) {:role :assistant :text "ok" :calls []}]))
+    (is= {:text (refill/messages :still-over-threshold) :steps 2 :stop :context-unreducible}
+         (agent/run-turn s "go"))
+    (is= refill/custom-type ((last (s :messages)) :custom))
+    (is= 1 (length (s :script)))))
 
 (os/execute ["rm" "-rf" tmp] :p)
 (report)
