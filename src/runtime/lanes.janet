@@ -17,7 +17,13 @@
 # follow-up queued behind it of its own trust into its one turn (the task
 # the runner gets carries their texts, oldest first, as :texts); the tasks
 # it took settle with its outcome. Under "one-at-a-time" (the default) each
-# follow-up runs as its own turn.
+# follow-up runs as its own turn. Steers that start a turn of their own (no
+# turn was running to take them: after an abort) are delivered together the
+# same way, unless the :steering-mode is "one-at-a-time".
+#
+# `withdraw-all` takes every queued task out (each settles "aborted") and
+# returns them in order, for a client to restore as steers. The queue view
+# goes idle before a finished task's status says so.
 #
 # The queue view (`view`) is the lane's waiting tasks as two rows lists,
 # "steering" and "followUp"; `edit` changes one row of it, addressed by its
@@ -129,6 +135,14 @@
     (queue-changed lane)
     (set-status lane t "aborted")))
 
+(defn withdraw-all
+  "Take every queued task out of the lane, oldest first; each settles \"aborted\". Returns them."
+  [lane]
+  (def taken (array/slice (lane :queue)))
+  (array/clear (lane :queue))
+  (unless (empty? taken) (queue-changed lane))
+  (map |(set-status lane $ "aborted" {:result {:withdrawn true}}) taken))
+
 (defn edit
   ```Apply `change` to row `index` of `list` ("steering" or "followUp") in
   the queue view when that row shows `expected`. `change` is {:action
@@ -174,8 +188,9 @@
                   (while (or (lane :parked) (empty? (lane :queue))) (ev/take (lane :wake)))
                   (def lead (first (lane :queue)))
                   (array/remove (lane :queue) 0)
-                  (def joined (if (and (= (lead :kind) "follow-up") (= (lane :follow-up-mode) "all"))
-                                (filter |(and (= ($ :kind) "follow-up") (= (keyword ($ :trust)) (keyword (lead :trust))))
+                  (def joined (if (or (and (= (lead :kind) "follow-up") (= (lane :follow-up-mode) "all"))
+                                      (and (= (lead :kind) "steer") (not= (lane :steering-mode) "one-at-a-time")))
+                                (filter |(and (= ($ :kind) (lead :kind)) (= (keyword ($ :trust)) (keyword (lead :trust))))
                                         (lane :queue))
                                 @[]))
                   (unless (empty? joined)
@@ -193,12 +208,13 @@
                   (queue-changed lane)
                   (def outcome (ev/take done))
                   (put lane :running nil)
+                  # Idle before done: a client waiting on the task reads the view settled.
+                  (queue-changed lane)
                   (each t [task ;joined]
                     (match outcome
                       [:ok r] (set-status lane t "done" {:result r})
                       [:error e] (set-status lane t "failed" {:error (string e)})
-                      [:aborted] (set-status lane t "aborted")))
-                  (queue-changed lane)))
+                      [:aborted] (set-status lane t "aborted")))))
               nil (ev/chan 1))))
 
 (defn pending

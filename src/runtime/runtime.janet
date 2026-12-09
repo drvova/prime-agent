@@ -26,6 +26,7 @@
 (import ../engine/wire :as wire)
 (import ../mcp_client :as mcp)
 (import ../events :as events)
+(import ../types :as types)
 
 (import ../telemetry/session_events :as session-events)
 
@@ -224,6 +225,25 @@
 
 (defn resume "Unpark a session's lane." [rt id] (lanes/resume ((entry-of rt id) :lane)) true)
 
+(defn abort-and-send-queued
+  ```Abort the running turn and keep the queue going: the steers it had not
+  read run next, together.```
+  [rt id]
+  (abort rt id)
+  (resume rt id)
+  {:parked false})
+
+(defn withdraw
+  "Take a session's queued input out, oldest first: {:withdrawn [{:id :kind :text}]}."
+  [rt id]
+  {:withdrawn (map |{:id ($ :id) :kind ($ :kind) :text ($ :text)} (lanes/withdraw-all ((entry-of rt id) :lane)))})
+
+(defn restore-input
+  ```Put withdrawn `texts` back as steers (a running turn reads them at its
+  next step, together): {:tasks [{:task :admission}]}.```
+  [rt id texts]
+  {:tasks (map |(let [r (submit-input rt id $ :kind "steer")] {:task (r :task) :admission (r :admission)}) texts)})
+
 (defn queue-view "A session's queue view (lanes/view)." [rt id] (lanes/view ((entry-of rt id) :lane)))
 
 (defn edit-queued
@@ -353,9 +373,27 @@
 (defn crashes "Every recorded crash, oldest first." [rt]
   (tuple/slice (log/read-stream (rt :store) "crashes")))
 
+(def continuation-prompt
+  "The prompt that continues a turn a deliberate stop cut off (pa_core::session::revival)."
+  "Prime Agent restarted after an update. Continue the interrupted task from the saved transcript and restored tool/kernel state. Inspect current state before retrying commands when needed.")
+
 (defn shutdown
-  "Stop every session and close the store."
-  [rt]
+  ```Stop every session and close the store. With :continue-turns (a
+  deliberate stop of the daemon) each root session's running task is
+  settled as cut off and the continuation prompt is queued ahead of its
+  queue, for the next daemon's revival to run; a subagent's turn is cut
+  off with nothing queued.```
+  [rt &named continue-turns]
+  (when continue-turns
+    (eachp [id e] (rt :sessions)
+      (when-let [[task] (get-in e [:lane :running])]
+        (unless (log/get-key (rt :store) (string "rlm-ledger/" id))
+          (log/put-key (rt :store) (string "task/" (task :id))
+                       (merge task {:status "aborted" :error "cut off by the daemon's stop" :at (os/time)}))
+          (def next-id (types/new-id "task"))
+          (log/put-key (rt :store) (string "task/" next-id)
+                       {:id next-id :session id :kind "prompt" :text continuation-prompt :status "queued"
+                        :attempts 0 :at 0 :trust (task :trust) :source "daemon"})))))
   (events/stop-all (rt :events))
   (each id (keys (rt :sessions)) (stop-session rt id))
   (bus/close-all (rt :bus))

@@ -61,3 +61,5 @@
   (map |[($ :role) ($ :text)]
        (filter |(and (index-of ($ :role) ["user" "assistant"]) (not (empty? (get $ :text ""))))
                (call "session.messages" {:id sid}))))
+
+(defn daemon-connect "Another client of the daemon of agent dir `dir`." [dir] (daemon/connect dir))
