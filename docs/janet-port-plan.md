@@ -584,7 +584,8 @@ Done (branch `port/w9-e2e`):
   turn (each its own user row); steers that start a turn of their own run
   together unless `steeringMode` is "one-at-a-time".
 - Webhook sources (`src/events.janet`): loopback only, the token in
-  `auth.json` as `webhook:<name>` (shown once, in the define's answer,
+  `auth.json` as `webhook:<name>`, `{"type": "webhook_secret", "token"}` as
+  Rust's `sources/secrets.rs` writes it (shown once, in the define's answer,
   deleted with the source), a new port recorded when its own is taken,
   every event Untrusted; `sources` and `subscriptions` on the wire.
 - The ledger's display files (`session-artifacts/<parent>/<child>/rlm-subagent.json`).
@@ -617,12 +618,17 @@ Remains:
   not run in the lane.
 - The todo list reaches the stream when its cell ends (it rides the cell's
   reply), not as it is set.
+- A webhook takes a bearer token only; Rust's HMAC key (`hmacSecret` in the
+  same entry) is not ported.
 
 Review fixes (branch `port/w9-runtime-review`): a background job an
 untrusted turn spawned keeps that turn's trust after it ends (each cell
 records the trust it started under); an aborted turn or a stopping session
 cancels its open question; the TUI's daemon launch passes its environment
 (`:pde`), so the keeper runs.
+
+Review fixes (branch `port/w9-e2e-review`): a webhook's `auth.json` entry
+has Rust's type `webhook_secret` (it was `webhook`).
 
 ### W10 — Terminal UI (pa-tui 128k)
 - Full parity (D4): chat view with markdown and code, the editor (history,

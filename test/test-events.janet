@@ -65,7 +65,7 @@
   (throws (call "a" "event.define" {:name "ci" :webhook {:path "/ci"}}) "a webhook needs the daemon")
   (def defined (events/handle hooks "a" scope "event.define" {:name "ci" :webhook {:path "/ci"}}))
   (def entry (get (auth/load (auth/auth-path dir)) "webhook:ci"))
-  (is= {"type" "webhook" "token" (defined :token)} entry)
+  (is= {"type" "webhook_secret" "token" (defined :token)} entry)
   (is (nil? (get-in hooks [:sources "ci" :token])))
   (def port (get-in hooks [:sources "ci" :webhook :port]))
   # Started again while its port is held, it listens on a new one, recorded.

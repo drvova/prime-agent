@@ -20,7 +20,8 @@
 # A webhook source (`:webhook {:path "/ci"}`) listens on loopback only, for
 # POSTs carrying `Authorization: Bearer <token>`. Its token is generated
 # when it is defined, kept in the agent dir's auth.json as the entry
-# `webhook:<name>` (a shape no provider list reads), and shown once, in the
+# `webhook:<name>`, {"type": "webhook_secret", "token"} as pa-runtime's
+# sources/secrets.rs writes it (a shape no provider list reads), and shown once, in the
 # defining call's answer; its record names its port, path, body limit and
 # that entry, never the secret, and removing the source deletes it. Started
 # again it takes its own port when free and records a new one otherwise.
@@ -259,7 +260,7 @@
   # The token is generated here and shown once, in this call's answer.
   (def token (when hook (string/join (map |(string/format "%02x" $) (os/cryptorand 24)))))
   (when token
-    (auth/set-credential (auth/auth-path (reg :dir)) (secret-entry name) {:type "webhook" :token token}))
+    (auth/set-credential (auth/auth-path (reg :dir)) (secret-entry name) {:type "webhook_secret" :token token}))
   (def rec (table/to-struct
              @{:name name :description (or (p :description) (get old :description) "")
                :schema (p :schema) :owner sid :defined-at (get old :defined-at (now-ms))

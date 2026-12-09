@@ -26,7 +26,7 @@
     # The defining call's answer is the only place the token shows.
     (def answer (get (find |(= ($ :role) "tool") (call "session.messages" {:id sid})) :text))
     (def token (first (peg/match ~(* (thru ":token \"") (<- (some (range "09" "af"))) "\"") answer)))
-    (is= {"type" "webhook" "token" token} (get (auth/load (auth/auth-path dir)) "webhook:hook"))
+    (is= {"type" "webhook_secret" "token" token} (get (auth/load (auth/auth-path dir)) "webhook:hook"))
     # It listens once defined; its record names its route, never the secret.
     (def src (find |(= ($ :name) "hook") ((call "sources" {}) :sources)))
     (is= [true "/ci" ["token"] "webhook:hook" nil]
