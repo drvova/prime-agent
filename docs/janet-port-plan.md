@@ -319,7 +319,12 @@ Status (branch `port/w6-mcp`):
   does not list, and options its function does not take, are refused
   before anything is sent. Per-client servers: `session.set_mcp_servers`
   on the runtime's RPC, fenced by owner id, kept for the session's
-  rebuilds. `def-tool` takes `&opt` positionals. Verifier:
+  rebuilds. The namespace changes are one log per session that each
+  kernel replays from where it stopped, so a server a child's call mounts
+  is defined in its parent's kernel too (and a child's kernel, started
+  without the catalog, replays it at its first MCP call). The OAuth
+  refresh's binding checks are tested against the fixture OAuth server.
+  `def-tool` takes `&opt` positionals. Verifier:
   `test/test-mcp.janet` with the stdio fixture ported to
   `test/mcp-fixture-server.janet`, an HTTP fixture and a fixture OAuth
   server reached through the `:mcp-open` seam.
@@ -329,7 +334,8 @@ Status (branch `port/w6-mcp`):
   manual-paste login and a TUI `/mcp login` and `/mcp` page; the
   `mcpPromptDocs` setting; ACP `session/new` `mcpServers` (W11 passes them
   to `session.set_mcp_servers`); a client's servers in the prompt tail
-  before the session's next rebuild.
+  before the session's next rebuild; a child's kernel defining the kept
+  namespaces from its start (it has them after its first MCP call).
 
 ### W7 — Settings, skills, packages, resources (settings 5k, skills 2k, packages 5k, resources 1k, prompts 2k)
 - The full settings schema and switches, model-prompts TOML rule map, skill

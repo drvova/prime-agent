@@ -101,8 +101,10 @@
   changes and print the lines its reply carries, then return its value or
   raise its error as `who`'s.```
   [ctx who operation payload]
-  (def r ((ctx :host-call) "mcp" {:operation operation :payload payload}))
+  (def k (ctx :kernel))
+  (def r ((ctx :host-call) "mcp" {:operation operation :payload payload :seen (get k :mcp-seen 0)}))
   (apply-changes ctx (get r :namespaces []))
+  (put k :mcp-seen (r :seen))
   (when-let [n (r :notice)] (prin n))
   (if-let [e (r :error)] (errorf "%s: %s" who e) (r :value)))
 
@@ -146,9 +148,13 @@
       (put defined server (map |($ :name) now)))))
 
 (defn kernel-init
-  "Define the namespaces the session's kept catalog holds, as the kernel starts."
+  ```Define the namespaces the session's kept catalog holds, as the kernel
+  starts: the first changes of the MCP client's log. A kernel started
+  without them (a child's) applies the whole log at its first MCP call.```
   [ctx]
-  (apply-changes ctx (map (fn [[server tools]] [server :define tools]) (get-in ctx [:extra :mcp-kept] []))))
+  (def kept (get-in ctx [:extra :mcp-kept] []))
+  (apply-changes ctx kept)
+  (put (ctx :kernel) :mcp-seen (length kept)))
 
 # ------------------------------------------------------------------
 # Kernel tools

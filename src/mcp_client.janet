@@ -25,7 +25,10 @@
 #
 # The kernel reaches the client through the host call "mcp" (src/mcp.janet):
 # each reply carries the operation's value or error, the namespace changes
-# and the `[mcp]` lines waiting for the cell.
+# the calling kernel has not seen and the `[mcp]` lines waiting for the cell.
+# The changes are one log for the session, and each kernel (the session's
+# and its children's, which share this client) says how much of it it has
+# applied, so a server one kernel mounts is defined in every kernel.
 
 (import ./std/json :as json)
 (import ./std/http :as http)
@@ -413,10 +416,12 @@
                                                     :client-id (config :clientId) :client-secret (config :clientSecret)}
                                               stored)))
     :conns @{} :locks @{} :errors @{}
-    # Per server: the tools the kernel's namespace was defined from.
+    # Per server: the tools its namespace was last defined from.
     :defined @{}
     :kept kept
-    :changes @[] :lines @[]
+    # Every namespace change, in order: [server :define tools] or [server :remove].
+    :changes @[]
+    :lines @[]
     :updates @{:subscribed @{} :waiting @{} :queued 0 :dropped 0 :stale @{}}})
 
 
@@ -443,13 +448,16 @@
     name entry))
 
 (defn kept
-  ```The namespaces the kernel defines as it starts, [[server tools] ...] from
-  the catalog's current entries; they are the namespaces the manager then
-  holds as defined.```
+  ```The namespaces the session's kernel defines as it starts, from the
+  catalog's current entries: the first changes of the manager's log,
+  [[server :define tools] ...]. Called once, on a manager no call has used.```
   [m]
   (def entries (current-kept m))
-  (eachp [name entry] entries (put (m :defined) name (entry :tools)))
-  (sort (seq [[k v] :pairs entries] [k (v :tools)])))
+  (each name (sort (keys entries))
+    (def tools ((entries name) :tools))
+    (put (m :defined) name tools)
+    (array/push (m :changes) [name :define tools]))
+  (tuple/slice (m :changes)))
 
 (defn- auth-file [m] (when (m :agent-dir) (string (m :agent-dir) "/auth.json")))
 
@@ -877,15 +885,17 @@
     (fail :invalid "unknown MCP operation: " operation)))
 
 (defn handle
-  ```Serve a kernel host call; :unhandled when it is not "mcp". The reply:
-  {:value} or {:error}, with the :namespaces changes and the :notice lines
-  waiting for the cell.```
+  ```Serve a kernel host call; :unhandled when it is not "mcp". The payload's
+  :seen is how many of the log's namespace changes the calling kernel has
+  applied. The reply: {:value} or {:error}, with the :namespaces changes it
+  has not, :seen the log's length, and the :notice lines waiting for the cell.```
   [m call payload]
   (if (= call "mcp")
     (let [[ok v] (protect (dispatch m (get payload :operation) (get payload :payload {})))
           lines [;(m :lines) ;(update-lines m)]
-          r @{:namespaces (tuple/slice (m :changes)) :notice (unless (empty? lines) (string/join lines))}]
-      (array/clear (m :changes))
+          log (m :changes)
+          r @{:namespaces (tuple/slice log (min (get payload :seen 0) (length log))) :seen (length log)
+              :notice (unless (empty? lines) (string/join lines))}]
       (array/clear (m :lines))
       (if ok (put r :value v) (put r :error (failure-message v)))
       (table/to-struct r))

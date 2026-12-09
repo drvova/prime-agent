@@ -4,6 +4,7 @@
 (import ../src/types :as types)
 (import ../src/auth :as auth)
 (import ../src/mcp_client :as mcp)
+(import ../src/mcp_oauth :as mcp-oauth)
 (import ../src/std/http :as http)
 (import ../src/std/json :as json)
 (import ../src/runtime/runtime :as runtime)
@@ -28,9 +29,10 @@
 (defn log-lines [path] (if (os/stat path) (filter |(not (empty? $)) (string/split "\n" (slurp path))) @[]))
 
 (defn op
-  "One host call to the manager: {:value|:error :namespaces :notice}."
+  ```One host call to the manager from a kernel that has applied every
+  namespace change before it: {:value|:error :namespaces :seen :notice}.```
   [m operation &opt payload]
-  (mcp/handle m "mcp" {:operation operation :payload (or payload {})}))
+  (mcp/handle m "mcp" {:operation operation :payload (or payload {}) :seen (length (m :changes))}))
 
 (defn wait-for
   "Wait until (ready) holds, checking as the event loop turns; an error after `secs`."
@@ -229,8 +231,11 @@
           (and oauth (= path "/token"))
           (let [form (req :body)
                 code (get (peg/match ~(* (thru "code=") (<- (some (if-not "&" 1)))) form) 0)]
-            (if (and code (codes code) (string/find "code_verifier=" form) (string/find "client_id=client-1" form))
+            (cond
+              (and code (codes code) (string/find "code_verifier=" form) (string/find "client_id=client-1" form))
               (json-reply {:access_token "issued" :refresh_token "r1" :expires_in 3600})
+              (and (string/find "grant_type=refresh_token" form) (string/find "refresh_token=r1" form))
+              (json-reply {:access_token "issued" :expires_in 3600})
               {:status 400 :body "bad grant"}))
           (not= path "/mcp") {:status 404}
           (and bearer (not= auth (string "Bearer " bearer)))
@@ -336,6 +341,30 @@
     (is= "unavailable" ((value (op headless "login" {:server "remote"})) :status))
     (is= "failed" ((value (op m "login" {:server "ghost"})) :status))))
 
+(deftest a-refresh-keeps-every-binding-of-the-login
+  (def issuer "https://mcp.example.test")
+  (def f (http-fixture :oauth issuer))
+  (defn open [method url opts]
+    (http/open method (string/replace issuer (string "http://127.0.0.1:" (f :port)) url) opts))
+  (def config {:server "remote" :label "remote" :url (string issuer "/mcp")})
+  (def stored @{"type" "oauth" "access" "old" "refresh" "r1" "expires" 0 "endpoint" (string issuer "/mcp")
+                "tokenEndpoint" (string issuer "/token") "clientId" "client-1" "resource" (string issuer "/mcp")
+                "issuer" issuer "audienceMode" "exact"})
+  (defer ((f :close))
+    # The refreshed credential keeps the refresh token the server did not replace.
+    (def fresh (mcp-oauth/refresh open config stored))
+    (is= (merge stored {"access" "issued"}) (put (merge fresh) "expires" (stored "expires")))
+    (is (> (fresh "expires") (* 1000 (os/time))))
+    # A binding that drifted needs a fresh login: nothing is sent to the token endpoint.
+    (def before (length (filter |(= ($ 1) "/token") (f :seen))))
+    (throws (mcp-oauth/refresh open config (merge stored {"issuer" "https://other.example.test"}))
+            "do not match current protected-resource metadata")
+    (throws (mcp-oauth/refresh open config (merge stored {"tokenEndpoint" "https://other.example.test/token"}))
+            "token endpoint does not match")
+    (throws (mcp-oauth/refresh open (merge config {:url "https://mcp.example.test/other"}) stored)
+            "not bound to https://mcp.example.test/other")
+    (is= before (length (filter |(= ($ 1) "/token") (f :seen))))))
+
 # ------------------------------------------------------------------
 # The kept catalog and the prompt
 
@@ -348,7 +377,7 @@
   (mcp/close m)
   # A later session defines the namespace and names it in the prompt without opening the server.
   (def later (mcp/manager (scope) servers :agent-dir dir))
-  (is= @["fixture"] (map first (mcp/kept later)))
+  (is= ["fixture" :define] (slice (first (mcp/kept later)) 0 2))
   (def section (mcp/prompt-section later))
   (is (string/find "- `fixture`: fixture/echo, fixture/pid, fixture/fail" section) section)
   (is (string/find "Instructions from `fixture`:\nFixture notes: echo repeats its message." section) section)
@@ -357,7 +386,7 @@
   (mcp/close later)
   # Under changed settings the entry is not current.
   (def changed (mcp/manager (scope) {:fixture (merge (servers :fixture) {:disabledTools ["pid"]})} :agent-dir dir))
-  (is= @[] (mcp/kept changed))
+  (is= [] (mcp/kept changed))
   (is (string/find "first discover its tools with `(mcp-list \"fixture\")`" (mcp/prompt-section changed))))
 
 (deftest a-reload-retires-a-server-the-settings-dropped
@@ -390,9 +419,10 @@
 
 (defn session-results
   "Run `cells` as one turn of a new session in agent dir `dir`: the tool results' texts and the system prompt."
-  [dir name cells]
+  [dir name cells &opt env]
   (def st (log/open (string dir "/agent-" name ".wal")))
-  (def s (session/open st name {:dir dir :create true :cwd tmp :model "faux" :env {"PATH" (os/getenv "PATH")}
+  (def s (session/open st name {:dir dir :create true :cwd tmp :model "faux"
+                                :env (merge {"PATH" (os/getenv "PATH")} (or env {}))
                                 :script @[;(map |{:code $} cells) {:text "done"}]}))
   (defer (session/close s)
     (session/turn st s "go")
@@ -432,6 +462,22 @@
   (is (string/find "Instructions from `fixture`:\nFixture notes" later-system) later-system)
   (is (string/find "[mcp] fixture is no longer configured" (later 2)) (later 2))
   (is (string/find "fixture/echo: MCP server 'fixture' is no longer configured" (later 3)) (later 3)))
+
+(deftest a-server-a-child-mounts-is-defined-in-its-parent-too
+  # A child's kernel shares its parent's MCP client: the namespace the
+  # child's call mounts reaches the parent's kernel at its next MCP call.
+  (def dir (fresh-dir))
+  (spit (string dir "/settings.json")
+        (json/encode {:mcpServers {:fixture (stdio (string dir "/log"))}}))
+  (def child [{:code `(mcp-call "fixture" "echo" {:message "child"})`} {:text "child done"}])
+  (def [results _]
+    (session-results dir "k3" [`(rlm-spawn "mount it")`
+                               `(mcp-list :kind "connections")`
+                               `(fixture/echo :message "parent")`]
+                     {"PRIME_AGENT_FAUX_CHILD_SCRIPT" (json/encode child)}))
+  (is= `"child done"` (results 0))
+  (is (string/find `"connected"` (results 1)) (results 1))
+  (is= `"parent"` (results 2)))
 
 (deftest a-client-sets-its-servers-over-the-runtime
   (def dir (fresh-dir))
