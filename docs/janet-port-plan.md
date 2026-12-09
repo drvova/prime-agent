@@ -977,8 +977,9 @@ module under `src/tui/` where it is new:
   stream (`src/shell.janet` `run :on-output`; at most 1 MiB streamed), the
   card keeps a 64 KiB tail, and a cancelled command keeps what it printed.
 - Selection: Shift+arrows, word and line selections and select-all in the
-  editor (`editor/selection`, painted in the `selected` role; typing or a
-  deletion replaces it); Ctrl+Shift+C / Ctrl+X copy and cut, Ctrl+C copies
+  editor (`editor/selection`, painted in the `selected` role; typing, a
+  newline or a deletion replaces it, one undo step); Ctrl+Shift+C / Ctrl+X
+  copy and cut (a cut goes on the kill ring for Ctrl+Y), Ctrl+C copies
   a selection before it clears; a press-drag-release in the chat selects its
   text, highlighted until the next press, and the release copies it over
   OSC 52 (`tui_selection_count`).
