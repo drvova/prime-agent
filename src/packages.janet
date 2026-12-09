@@ -328,6 +328,38 @@
   enabled)
 
 # ------------------------------------------------------------------
+# npm
+
+(defn- capture
+  "A program's trimmed standard output; an error naming it and its stderr when it fails."
+  [argv &opt dir]
+  (def proc (os/spawn (if dir ["git" "-C" dir ;(slice argv 1)] argv) :p {:out :pipe :err :pipe}))
+  (def got (ev/chan 2))
+  (each k [:out :err] (ev/go (fn [] (ev/give got [k (string (:read (proc k) :all))]))))
+  (def streams (tabseq [_ :range [0 2] :let [[k v] (ev/take got)]] k v))
+  (def code (os/proc-wait proc))
+  (os/proc-close proc)
+  (unless (zero? code)
+    (errorf "%s exited with %d: %s" (string/join argv " ") code (string/trim (or (streams :err) ""))))
+  (string/trim (or (streams :out) "")))
+
+(defn npm-command
+  "The npm command, as argv: the settings' `npmCommand`, else `npm`."
+  [m]
+  (def configured (get-in m [:global :npmCommand]))
+  (if (and (indexed? configured) (not (empty? configured))) (tuple ;configured) ["npm"]))
+
+(def- npm-roots "Each npm command's global module root, asked once per process." @{})
+
+(defn npm-global-root
+  "Where `npm install -g` puts packages (`npm root -g`)."
+  [m]
+  (def command (npm-command m))
+  (def key (string/join command "\0"))
+  (or (npm-roots key)
+      (let [root (capture [;command "root" "-g"])] (put npm-roots key root) root)))
+
+# ------------------------------------------------------------------
 # Resolution
 
 (defn- precedence
@@ -427,7 +459,12 @@
                  (if (mode root)
                    (package-resources root filter-spec (merge meta {:base-dir root}) add)
                    (array/push diagnostics {:type :warning :message (string "package not installed: " source) :path root})))
-          :npm (array/push diagnostics {:type :warning :message (string "npm packages are not supported: " source)})))))
+          :npm (let [[ok root] (protect (npm-global-root m))
+                     path (when ok (string root "/" (parsed :name)))]
+                 (cond
+                   (not ok) (array/push diagnostics {:type :warning :message (string "npm is not available for " source ": " root)})
+                   (= :directory (mode path)) (package-resources path filter-spec (merge meta {:base-dir path}) add)
+                   (array/push diagnostics {:type :warning :message (string "package not installed: " source) :path path})))))))
   # The settings' own entries, project first.
   (each type resource-types
     (each [scope doc] [[:project (m :project)] [:user (m :global)]]
@@ -519,14 +556,14 @@
 (defn- entry-source [e] (if (dictionary? e) (get e :source) e))
 
 (defn install
-  ```Install `source` for the user: clone a git source, and add it to the
-  global settings' `packages` (a local path as given, resolved from the agent
-  dir). Returns true when it was added, false when an equivalent source was
-  configured already.```
+  ```Install `source` for the user: clone a git source, `npm install -g` an
+  npm one, and add it to the global settings' `packages` (a local path as
+  given, resolved from the agent dir). Returns true when it was added, false
+  when an equivalent source was configured already.```
   [m source &named home]
   (def parsed (parse-source source))
   (case (parsed :type)
-    :npm (errorf "npm packages are not supported: %s" source)
+    :npm (run [;(npm-command m) "install" "-g" (parsed :spec)])
     :git (install-git parsed :user (m :cwd) (m :dir))
     :local (unless (mode (resolve-from (parsed :path) (m :dir) (or home "")))
              (errorf "package path does not exist: %s" source)))
@@ -540,6 +577,8 @@
   it is a git source. Returns true when settings named it.```
   [m source &named home]
   (def parsed (parse-source source))
+  (when (= (parsed :type) :npm)
+    (run [;(npm-command m) "uninstall" "-g" (parsed :name)]))
   (when (= (parsed :type) :git)
     (def target (git-install-path parsed :user (m :cwd) (m :dir)))
     (when (os/stat target)
@@ -565,6 +604,53 @@
          (def path (case (parsed :type)
                      :git (git-install-path parsed :user (m :cwd) (m :dir))
                      :local (resolve-from (parsed :path) (m :dir) (or home ""))
-                     nil))
+                     :npm (let [[ok root] (protect (npm-global-root m))] (when ok (string root "/" (parsed :name))))))
          {:source source :type (parsed :type) :installed (when (and path (mode path)) path)})
        (or (get-in m [:global :packages]) [])))
+
+(defn update
+  ```Bring the configured packages up to date, or only those that are
+  `source` (an unknown one is an error naming a configured package it may
+  mean). An unpinned npm package is installed again at its latest version
+  when npm reports a newer one than it holds; an unpinned git package is
+  fetched and reset to its upstream (a missing clone is cloned); pinned and
+  local packages stay as they are. Returns the sources updated.```
+  [m &opt source &named home]
+  (def configured (map entry-source (or (get-in m [:global :packages]) [])))
+  (def chosen (if source (filter |(same-source? $ source (m :dir) (or home "")) configured) configured))
+  (when (and source (empty? chosen))
+    (def trimmed (string/trim source))
+    (def near (find |(let [p (parse-source $)]
+                       (case (p :type)
+                         :npm (or (= trimmed (p :name)) (= trimmed (p :spec)))
+                         :git (or (= trimmed (string (p :host) "/" (p :path)))
+                                  (= trimmed (string (p :host) "/" (p :path) "@" (p :ref))))
+                         false))
+                    configured))
+    (errorf "No matching package found for %s.%s" source (if near (string " Did you mean " near "?") "")))
+  (def updated @[])
+  (each s chosen
+    (def p (parse-source s))
+    (unless (p :pinned)
+      (case (p :type)
+        :npm (let [installed (string (npm-global-root m) "/" (p :name) "/package.json")
+                   have (when (os/stat installed) (get (json/decode (slurp installed) :string) "version"))
+                   [ok latest] (protect (json/decode (capture [;(npm-command m) "view" (p :name) "version" "--json"])))]
+               (unless (and have ok (= have latest))
+                 (run [;(npm-command m) "install" "-g" (string (p :name) "@latest")])
+                 (array/push updated s)))
+        :git (let [dir (git-install-path p :user (m :cwd) (m :dir))]
+               (if (not (os/stat dir))
+                 (do (install-git p :user (m :cwd) (m :dir)) (array/push updated s))
+                 (let [upstream (try (capture ["git" "rev-parse" "--abbrev-ref" "@{upstream}"] dir) ([_] ""))
+                       target (if (string/has-prefix? "origin/" upstream)
+                                "@{upstream}"
+                                (do (run ["git" "remote" "set-head" "origin" "-a"] dir) "origin/HEAD"))]
+                   (run ["git" "fetch" "--quiet" "--prune" "--no-tags" "origin"] dir)
+                   (unless (= (capture ["git" "rev-parse" "HEAD"] dir) (capture ["git" "rev-parse" target] dir))
+                     (run ["git" "reset" "--quiet" "--hard" target] dir)
+                     # Package checkouts are pristine after an update.
+                     (run ["git" "clean" "-fdxq"] dir)
+                     (array/push updated s)))))
+        nil)))
+  updated)

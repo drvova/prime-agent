@@ -68,11 +68,11 @@
   (skill (string by-manifest "/lib") "dropped")
   (skill (string by-manifest "/skills") "ignored-convention")
   (write (string by-manifest "/package.json") `{"pi": {"skills": ["./lib", "!dropped"]}}`)
-  (def m (manager d (string `{"packages": ["` by-convention `", {"source": "` by-manifest `"}, "npm:x"]}`)))
+  (def m (manager d (string `{"packages": ["` by-convention `", {"source": "` by-manifest `"}]}`)))
   (def r (packages/resolve m))
   (is= @["conv/skills/conv-skill/SKILL.md" "man/lib/kept/SKILL.md"] (rel d (r :skills)))
   (is= @["conv/prompts/nested/deep.md" "conv/prompts/review.md"] (rel d (r :prompts)))
-  (is= @[{:type :warning :message "npm packages are not supported: npm:x"}] (r :diagnostics))
+  (is= @[] (r :diagnostics))
   # An object entry's own patterns filter the package's files.
   (def m2 (manager (fresh) (string `{"packages": [{"source": "` by-convention `", "skills": [], "prompts": ["review.md"]}]}`)))
   (def r2 (packages/resolve m2))
@@ -136,6 +136,62 @@
   # The parents the clone left empty go; the install root and its .gitignore stay.
   (is= @[".gitignore"] (os/dir (string d "/agent/git")))
   (is= [pkg] (tuple ;(get-in m [:global :packages]))))
+
+(deftest an-npm-package-installs-resolves-updates-and-goes-through-the-npm-command
+  (def d (fresh))
+  # A stand-in npm: a global root under the test dir, a registry whose latest
+  # version is in a file, and a log of what it was asked.
+  (def npm-root (mkdirs (string d "/npm/lib/node_modules")))
+  (write (string d "/latest") "1.0.0")
+  (def npm (write (string d "/npm.sh") (string `#!/bin/sh
+echo "$*" >> ` d `/npm.log
+case "$1" in
+  root) echo ` npm-root ` ;;
+  view) printf '"%s"
+' "$(cat ` d `/latest)" ;;
+  install) name="${3%@*}"; mkdir -p "` npm-root `/$name/skills/$name"
+           printf -- '---
+name: %s
+description: d
+---
+x' "$name" > "` npm-root `/$name/skills/$name/SKILL.md"
+           printf '{"name": "%s", "version": "%s"}' "$name" "$(cat ` d `/latest)" > "` npm-root `/$name/package.json" ;;
+  uninstall) rm -rf "` npm-root `/$3" ;;
+esac
+`)))
+  (os/chmod npm 8r755)
+  (def m (manager d (string `{"npmCommand": ["` npm `"]}`)))
+  (is (packages/install m "npm:tool"))
+  (is= @[(string npm-root "/tool/skills/tool/SKILL.md")] ((packages/resolve m) :skills))
+  (is= @[{:source "npm:tool" :type :npm :installed (string npm-root "/tool")}] (packages/list-packages m))
+  # Up to date: npm is asked, nothing is installed again.
+  (is= @[] (packages/update m))
+  (write (string d "/latest") "2.0.0")
+  (is= @["npm:tool"] (packages/update m "npm:tool"))
+  (throws (packages/update m "tool") "No matching package found for tool. Did you mean npm:tool?")
+  (is (packages/remove m "npm:tool"))
+  (is= @["install -g tool" "root -g" "view tool version --json" "view tool version --json" "install -g tool@latest" "uninstall -g tool"]
+       (string/split "\n" (string/trim (slurp (string d "/npm.log"))))))
+
+(deftest a-git-package-updates-to-its-upstream
+  (def d (fresh))
+  (def m (manager d))
+  (def repo (mkdirs (string d "/repo")))
+  (defn commit [name]
+    (skill (string repo "/skills") name)
+    (os/execute ["git" "-C" repo "add" "."] :p)
+    (os/execute ["git" "-C" repo "-c" "user.name=t" "-c" "user.email=t@t" "commit" "--quiet" "-m" name] :p))
+  (os/execute ["git" "-C" repo "init" "--quiet"] :p)
+  (commit "first")
+  (def source {:type :git :repo repo :host "example.com" :path "team/tools" :ref nil :pinned false})
+  (def target (packages/install-git source :user (m :cwd) (m :dir)))
+  (settings/persist-field m :global :packages ["git:example.com/team/tools" "git:example.com/team/pinned@v1"])
+  (is= @[] (packages/update m "git:example.com/team/tools"))
+  (commit "second")
+  (spit (string target "/stray") "left behind")
+  (is= @["git:example.com/team/tools"] (packages/update m "git:example.com/team/tools"))
+  (is (os/stat (string target "/skills/second/SKILL.md")))
+  (is (nil? (os/stat (string target "/stray")))))
 
 (deftest resources-load-context-files-system-prompts-and-skills
   (def d (fresh))
