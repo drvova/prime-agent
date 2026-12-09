@@ -69,8 +69,11 @@
     (if (r :error) (error (r :error)) (r :value)))
   # The trust gate: the session's own policy, with the running task's trust
   # set over it per turn (:set-trust); untrusted reads stay under its cwd.
+  # A call is admitted by the trust its cell was started under.
   (def base-policy (merge {:cwd (scope :cwd)} (or (msg :policy) {})))
-  (def gate @{:fn ((S policy "policy-fn") base-policy)})
+  (def gates {:owner ((S policy "policy-fn") base-policy)
+              :untrusted ((S policy "policy-fn") (merge base-policy {:trust :untrusted}))})
+  (def current-trust (S scheduler "current-trust"))
   (def ctx {:scope (table/to-struct scope) :kernel K :depth (or (msg :depth) 0)
             :host-call host-call
             :model (msg :model) :extra (or (msg :extra) {})
@@ -80,7 +83,7 @@
             :persistent-home (msg :persistent-home) :shell (msg :shell)
             # Facts for adoption telemetry: counts only, and never waited on.
             :fact (fn [name props] (ev/give out-ch {:op :fact :fact name :props props}))
-            :policy (fn [call] ((gate :fn) call))})
+            :policy (fn [call] ((gates (if (= (current-trust K) :untrusted) :untrusted :owner)) call))})
   (each [name m] [['def-agent (S dsl "def-agent")] ['def-skill (S dsl "def-skill")]]
     (put env name @{:value m :macro true}))
   (def bind (S dsl "bind-tool"))
@@ -151,8 +154,7 @@
           (reply (m :rid) {:status :ok :tail (string/join (array/slice out-lines (max 0 (- (length out-lines) (m :lines)))) "\n")}))
         (reply (m :rid) {:status :error :error (string "no job " (m :id))}))
       :set-trust
-      (do (put gate :fn ((S policy "policy-fn")
-                          (if (m :trust) (merge base-policy {:trust (m :trust)}) base-policy)))
+      (do (put K :trust (m :trust))
         (reply (m :rid) {:status :ok}))
       :host-reply
       (when-let [ch (tickets (m :ticket))] (ev/give ch m))

@@ -60,6 +60,12 @@
 # ------------------------------------------------------------------
 # Kernel state
 
+(defn current-trust
+  ```The trust the running call is admitted by: its cell's, or the kernel's
+  (set per task) outside a cell.```
+  [K]
+  (if-let [S (cell-of-current)] (S :trust) (K :trust)))
+
 (defn make-kernel
   ```A kernel's state: its session environment, slice handle and jobs.
   `slicer` is {:start (fn []) :stop (fn [])}, turning thread slicing on/off.```
@@ -153,8 +159,12 @@
   :output :steps}.```
   [K code &named id timeout budget]
   (def id (or id (string "cell-" ((update K :seq inc) :seq))))
+  # A cell keeps the trust it was started under (the kernel's, or the cell
+  # that spawned it), so a job an untrusted turn started stays untrusted
+  # after that turn ends.
+  (def trust (if-let [P (cell-of-current)] (P :trust) (K :trust)))
   (def S @{:id id :steps 0 :budget (or budget (K :step-budget)) :output @""
-           :children @[] :waiters @[] :code code :started (os/clock :monotonic)})
+           :children @[] :waiters @[] :code code :started (os/clock :monotonic) :trust trust})
   (def dyns (table/setproto @{:out (S :output) :err (S :output) :pa-cell S} (K :env)))
   (put (K :jobs) id S)
   (running+ K)

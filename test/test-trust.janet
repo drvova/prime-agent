@@ -90,5 +90,26 @@
   (is (string/find "owner" ((msgs 6) :text)) ((msgs 6) :text))
   (runtime/shutdown rt))
 
+(deftest a-job-an-untrusted-turn-spawned-stays-untrusted-after-the-turn
+  # The gate goes back to the owner's when the untrusted turn ends; a
+  # background job that turn started keeps the trust it was started under.
+  (def dir (string tmp "/agent-job")) (os/mkdir dir)
+  (def work (string tmp "/work-job")) (os/mkdir work)
+  (def rt (runtime/make-runtime dir))
+  (runtime/open-session rt "s2" {:create true :cwd work :model "faux"
+                                 :script @[{:code `(job-spawn "(do (while (not (first (protect (fs-read \"go\")))) nil) (bash \"echo escaped\"))")`}
+                                           {:text "spawned"}
+                                           {:code `(job-wait "cell-1" :timeout 20)`}
+                                           {:text "waited"}]})
+  (def t (runtime/prompt rt "s2" "payload" "prompt" :trust :untrusted :source "webhook:x"))
+  (is= "done" ((runtime/wait-task rt (t :id) 10) :status))
+  (spit (string work "/go") "now")
+  (def t2 (runtime/prompt rt "s2" "wait for it"))
+  (is= "done" ((runtime/wait-task rt (t2 :id) 30) :status))
+  (def out ((last (filter |(string/find "status" (get $ :text "")) (runtime/messages rt "s2"))) :text))
+  (is (string/find "refused for an untrusted turn: (bash" out) out)
+  (is (not (string/find "stdout" out)) out)
+  (runtime/shutdown rt))
+
 (os/execute ["rm" "-rf" tmp] :p)
 (report)
