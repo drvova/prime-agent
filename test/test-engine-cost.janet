@@ -45,12 +45,16 @@
   (def refusal "Spending limit reached: $1.25 of $1.00 per session (costLimits.perSession). Raise it in settings to continue.")
   (is= [refusal refusal] [(cost/admit child (fn [_])) (cost/admit grandchild (fn [_]))]))
 
-(deftest the-day-is-shared-through-the-spend-dir
-  (def dir (string tmp "/day"))
-  (def a (cost/make-meter :spend-dir dir :limits {:per-day 1}))
-  (def b (cost/make-meter :spend-dir dir :limits {:per-day 1}))
+(deftest the-day-is-shared-through-the-day-ledger
+  # The agent dir's day (usage_report/day-ledger): what every session
+  # billed today, the other meter's spend among it.
+  (def day @{:spent 0})
+  (def ledger {:spent-today |(day :spent) :record |(update day :spent + $)})
+  (def a (cost/make-meter :day-ledger ledger :limits {:per-day 1}))
+  (def b (cost/make-meter :day-ledger ledger :limits {:per-day 1}))
   (cost/record a 0.6)
   (cost/record b 0.5)
+  (is= 1.1 (day :spent))
   (is (string/find "per day (costLimits.perDay)" (cost/admit a (fn [_])))))
 
 (deftest caps-come-from-the-global-settings-only

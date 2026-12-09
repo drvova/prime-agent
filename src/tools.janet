@@ -259,13 +259,18 @@
   iterations and function calls) one cell may take (:none for no limit) and
   those the running cell took; `(session-info "step-budget" n)` sets it for
   the running cell and this session's later cells (0 for none). Raising or
-  removing it is refused in a turn the user did not start.```
+  removing it is refused in a turn the user did not start. "usage" is
+  {:session :quotas}: this session's tokens and cost in USD so far, and the
+  quota windows of each signed-in subscription provider (cards cached for a
+  few minutes; `(session-info "usage" true)` reads them again). Check it
+  before expensive work and back off before a quota runs out. Neither holds
+  a credential.```
   {:effect :read}
   [& args]
   (def [section value] args)
   (when (> (length args) 2) (error "session-info: expected at most a section and a value"))
-  (when (and (not= section "step-budget") (> (length args) 1))
-    (error "session-info: only the step-budget section takes a value"))
+  (when (and (not (index-of section ["step-budget" "usage"])) (> (length args) 1))
+    (error "session-info: only the step-budget and usage sections take a value"))
   (case section
     nil {:session-id ((ctx :scope) :session-id) :cwd ((ctx :scope) :cwd)
          :trust ((ctx :scope) :trust) :depth (get ctx :depth 0)}
@@ -273,4 +278,13 @@
     (scheduler/step-budget (ctx :kernel) value
                            |((ctx :policy) {:tool "session-info step-budget" :effect :state :args args
                                             :call (string/format "(session-info \"step-budget\" %q)" value)}))
-    (errorf "session-info: unknown section %j (sections: step-budget)" section)))
+    "usage"
+    (do
+      (unless (index-of value [nil true false])
+        (error "session-info: the usage section's value is true (read the quota cards again) or false"))
+      (def verdict ((ctx :policy) {:tool "session-info usage" :effect :read :args args
+                                   :call (string/format "(session-info \"usage\"%s)" (if (nil? value) "" (string " " value)))}))
+      (unless (= verdict true) (error verdict))
+      {:session ((ctx :host-call) "usage.session" {})
+       :quotas ((ctx :host-call) "usage.quotas" {:refresh (= value true)})})
+    (errorf "session-info: unknown section %j (sections: step-budget, usage)" section)))

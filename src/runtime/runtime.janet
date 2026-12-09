@@ -32,6 +32,7 @@
 
 (import ../telemetry/session_events :as session-events)
 (import ../telemetry/run_metrics :as run-metrics)
+(import ../usage_report :as usage-report)
 
 (def crash-backoff "Seconds before the first rebuild after a crash; doubled each time, at most 30." 0.25)
 (def crash-give-up "Crashes in a row after which a session is closed as failed." 5)
@@ -123,11 +124,19 @@
     (def stream-seq (bus/stream-counter (rt :bus) id))
     (def counts @{})
     (def sopts (merge opts {:dir (rt :dir) :on-family (subagents/on-family rt id)
+                            # costLimits.perDay reads the agent dir's day from the spend history.
+                            :day-ledger (usage-report/day-ledger store)
                             :on-fact |(facts/note counts $0 $1)
                             # The runtime's host calls: the user's questions, the daemon's scheduled jobs, then events.
                             :runtime-host-call (fn [call payload]
                                                  (def r (cond
                                                           (= call "user.ask") (interaction/ask rt id payload)
+                                                          # The kernel's usage reads (session-info "usage").
+                                                          (= call "usage.session") (usage-report/session-spend store id)
+                                                          (= call "usage.quotas")
+                                                          (usage-report/quota-report (rt :dir) (types/make-scope :cwd (rt :dir) :env (rt :launch-env))
+                                                                                     (math/floor (* 1000 (os/clock :realtime)))
+                                                                                     :refresh (payload :refresh))
                                                           (rt :host-calls) ((rt :host-calls) id call payload)
                                                           :unhandled))
                                                  (if (= r :unhandled)

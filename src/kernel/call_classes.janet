@@ -34,6 +34,9 @@
    "job-cancel" :kernel "job-list" :kernel
    # Raising or removing the cells' step budget (session-info's "step-budget" section).
    "session-info step-budget" :privileged
+   # Reading the session's spend and the plan quota cards (`usage.session`,
+   # `usage.quotas`), which fetch with the user's sign-ins.
+   "session-info usage" :privileged
    # An untrusted turn reads its own context but never changes what an
    # owner's later turns re-read.
    "context-edit" :privileged "compact" :privileged "goal" :privileged "refine" :privileged
