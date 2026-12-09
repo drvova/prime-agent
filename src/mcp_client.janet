@@ -41,6 +41,12 @@
 (import ./mcp :as mcp)
 (import ./mcp_oauth :as mcp-oauth)
 
+# A stdio server that exits before reading its input leaves a pipe with no
+# reader; a write to it must be that server's "closed its connection" error,
+# not a SIGPIPE that ends the whole process (as Rust's runtime ignores it).
+# A handler, unlike the default action, makes the write fail with EPIPE.
+(os/sigaction :pipe (fn [] nil))
+
 (def protocol-version "2025-06-18")
 (def default-startup-timeout "Seconds a server has to start and list its tools." 20)
 (def default-call-timeout "Seconds one request may take." 60)
