@@ -320,15 +320,55 @@ Status (branch `port/w5-storage`):
   - `src/reuse.janet`: the reuse ledger (created/offered/used, standings,
     bounds, the Rust `reuse/ledger.json` import), fed by the harness calls
     and a session's open; `(harness-query :view "reuse")` reads it.
-  - Refinement passes are recorded as harness kind `"refinement"`
-    (`src/continual.janet`).
+  - `src/autonomous.janet` (branch `port/w8-sched2`): the run state with
+    its limits and usage accounting, the quality gates (the gate lane, a
+    failed gate not rerun over an unchanged git snapshot, the snapshot
+    probes' hook and transport overrides), the driver the turn loop consults
+    after each settled reply (`:autonomous` and `:gate-runner` on
+    `agent/open-session`; a stop is the result's `:autonomous` and an
+    `:autonomous-stop` event), and `/autonomous` (arguments, the status
+    block, `command`).
+  - `src/refinement.janet`: refinement passes. Proposals parsed from the
+    reply (direct, fenced or sliced, truncation diagnosed), edits validated
+    and applied to the harness entries, an entry changed while the model
+    planned refused, a pass recorded as harness kind `"refinement"` (its
+    notice as `:text`, the Rust result shape as `:result`), rollback of a
+    recorded pass, the request fitted to the window, the auto-refine review
+    gate, and the kernel's `refine` (`:instructions`, `:rollback`,
+    `:status`, `:plan-only`), run once the turn has ended (`:harness-store`
+    on `agent/open-session`; a `refinement_notice` row and a `:refinement`
+    event).
+  - `src/agent_traces.janet`: trace uploads. The credential order, the
+    endpoint (`PRIME_AGENT_TRACES_BASE_URL`), retries with jitter and a
+    503's Retry-After, the cursor (`agent-traces/outbox/<id>`, the
+    transcript's bytes and lines), the trace context of a subagent, the git
+    context walk, the preview, the trace log, and continuous delivery: a
+    session's save calls `note`, which only records the session; the
+    store's delivery fiber debounces, keeps one upload a minute per session
+    and retries transient failures. `agentTraces.enabled` joined the
+    settings schema.
   - Tests: `test-schedule`, `test-cron-store`, `test-cron-scheduler`,
     `test-cron-runtime` (a restart fires a due job exactly once; a claim a
-    dying daemon held is released, not run again), `test-reuse`.
+    dying daemon held is released, not run again), `test-reuse`,
+    `test-autonomous`, `test-refinement`, `test-agent-traces`
+    (`delivery-never-holds-a-sessions-turn`: a traces endpoint that never
+    answers does not delay the turn that scheduled the upload).
 - Remains:
-  - Autonomous runs (`autonomous`: driver and gates), the refinement planner,
-    executor and ranking, and agent trace upload (`agent_traces`, continuous
-    and fire-and-forget, with its pacing).
+  - Autonomous: the subagent keep-alive valve and the RLM-work hold, the
+    threshold arm's held continuation, persisting `autonomous_status` rows,
+    and wiring `/autonomous` and the `--autonomous-*` flags into the TUI and
+    CLI (W11).
+  - Refinement: the ranking module (query terms, IDF, the digest's ranked
+    entries and `harness-query` with a query), the auto-refine trigger
+    (when the review gate runs), resuming the turn after a pass, the
+    local/global stores and `subagent` entries (the Janet harness is one
+    store with kinds prompt, memory, skill, refinement), and telling the
+    reuse ledger about entries a pass writes.
+  - Traces: the `/traces` command family (status, login, upload, the
+    upload-all sweep with its shared adaptive rate gate), re-arming a
+    delivery that was disabled when consent is later given (a later save
+    re-notes it), and the outbox's mutation locks (the daemon is the one
+    writer).
   - The reuse ledger's skill tracking for file skills (`note_read`,
     `note_write`, `/skill:` expansion) and the CLI `reuse` report and prune
     (W11).
