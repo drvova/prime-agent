@@ -110,6 +110,14 @@ jobs:
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - name: make janet-dist
         run: make janet-dist
+      - name: "GLIBC baseline gate: no symbols above GLIBC_2.35 (Ubuntu 22.04)"
+        run: |
+          set -euo pipefail
+          for f in build/dist-bin/prime-agent build/dist-bin/*.so; do
+            newest="$(objdump -T "$f" | grep -o 'GLIBC_[0-9.]*' | sed 's/^GLIBC_//' | sort -uV | tail -n 1)"
+            [[ "$(printf '%s\n2.35\n' "$newest" | sort -V | tail -n 1)" == "2.35" ]] \
+              || { echo "$f needs GLIBC_${newest}, above the 2.35 floor"; exit 1; }
+          done
       - name: Install the archive with install.sh in a temporary HOME
         run: |
           set -euo pipefail

@@ -844,8 +844,10 @@ the Janet wire.
   add/list/get/remove`, `package install/remove/list/update`, `telemetry`,
   `model list`, `login`/`logout`, `export-jsonl`, `import-sessions`,
   `prompt`; `-c/--continue` in print mode and the TUI.
-- Remains: `update`/self-update and installer integration (needs Janet
-  releases, W13); `incident`, `config` (its TUI), `reuse`, session HTML
+- Done (W13, branch `port/w13-cutover`): `update` (`src/cli/self_update.janet`;
+  `--check`, `--force`, `--rollback`, `--archive`) and `--prime-agent-bootstrap`
+  accepted as a no-op; see W13.
+- Remains: `incident`, `config` (its TUI), `reuse`, session HTML
   export; the `--no-session`, `--system-prompt`, provider and thinking
   flags; sign-in for providers other than Anthropic; telemetry delivery
   (W12; the switch is stored, no sink); `shutdown` cannot force-kill a
@@ -897,7 +899,8 @@ the Janet wire.
     session ended` (tool counts, token buckets; with W3's turn metrics) and
     the TUI's own counters and events (W10).
   - The analytics endpoint's default: this development build sends only
-    when `PRIME_AGENT_TELEMETRY_ENDPOINT` names one (W13 sets the real one).
+    when `PRIME_AGENT_TELEMETRY_ENDPOINT` names one (the real default is set
+    when the Janet archives are promoted to the channel; see W13).
   - W11's `telemetry` command should reuse `telemetry/switch` once merged.
   - Named credentials (`auth-accounts.json`) on the quota cards, the
     admission pacing rows, the `usage.quotas` kernel request and the
@@ -910,6 +913,88 @@ the Janet wire.
 - Install and upgrade path, release archives, CI on the port, the Rust
   crates retired only once every verifier above passes and a release
   candidate runs as the daily driver.
+
+Done (branch `port/w13-cutover`):
+- The release binary (`csrc/standalone.c`): a C main that embeds libjanet,
+  roots itself at `realpath(/proc/self/exe)`'s directory, puts absolute
+  module paths first and runs `src/main.janet`'s `run`. The archive ships the
+  sources beside it (the kernel threads and the prompt layers are found from
+  their own files) and the shims (`tls.so`, `slice.so`, `tty.so`, `fs.so`),
+  so the user's machine needs no Janet. `src/std/natives.janet` finds the
+  shims beside `src/` (or `PRIME_AGENT_NATIVE`); `http`'s TLS shim was found
+  relative to the cwd before, which a release launched elsewhere hit.
+- `make janet-dist`: `scripts/fetch-janet.sh` clones Janet v1.37.1, checks
+  the commit (83e8aab) and a sha256 over the tracked tree, builds
+  `libjanet.a` and links the binary from it; `scripts/package-janet.sh`
+  packs `prime-agent-<version>-linux-<x64|arm64>.tar.gz` deterministically
+  (sorted, owner 0, mtime 0, `gzip -n`) with the field's members
+  (`package.json`, `install.sh`, `theme/`, `export-html/`, the photon
+  wasm and its license, the two `prime-agent-runtime/` placeholders,
+  `skills/`, `LICENSE`, `README.md`, the third-party notices), a
+  `SHA256SUMS` and a `manifest.json`; `native_compat.py` checks the archive.
+  OpenSSL is the system's `libssl.so.3`; the glibc floor is 2.35.
+- `install.sh` beside `install-rust.sh`: the same channel (`stable`,
+  `latest.json`, `releases/v<version>/`), env names, prefix
+  (`PRIME_AGENT_RUST_PREFIX`, default `~/.local`), share dir and marker,
+  launcher marker, `.old` generations with their record, lock symlink,
+  store guard, managed-root move-aside, foreign-launcher takeover, the old
+  version's daemon stopped through its own `shutdown --force`, `--update`,
+  `--rollback`, `--archive`, and the PATH note. The checksum must agree
+  between `latest.json` and `SHA256SUMS` and match the download; the binary
+  must report the release's version.
+- `prime-agent update`: the same checks, the new tree staged and swapped
+  into place with one `renameat2(RENAME_EXCHANGE)` (`csrc/fs.c`; three
+  renames where the kernel lacks it), the old tree kept as a generation,
+  `--rollback` swapping it back; a TS managed root (`.managed`,
+  `releases/`, `bin/previous`, `.activation-state`) is repointed instead;
+  an install neither layout owns is refused with the Rust words.
+- Tests: `test/test-install.janet`, `test/test-self-update.janet` (a
+  loopback channel on port 0, a temporary HOME and prefix) and
+  `test/test-dist.janet` (builds the archive, runs its binary from another
+  cwd: `--version`, the bootstrap flag, a faux turn, the TLS shim; then
+  install, update and rollback end to end).
+- CI: `.github/workflows/janet.yml` runs `make janet-test` on pushes and
+  PRs (`janet-golden` re-records with `BLESS`; `test-golden.janet` runs
+  inside `janet-test`), and on version tags checks the tag against the
+  registry version, builds both archives in a pinned ubuntu:22.04
+  container, gates on GLIBC 2.35, installs each with `install.sh
+  --archive` in a temporary HOME and uploads the combined `janet-release`
+  artifact.
+
+Remains:
+- Promoting the Janet archives to the release channel (the workflow stops
+  at an artifact; `release.yml` still publishes the Rust build) and the
+  telemetry endpoint's default (W12).
+- macOS, Windows and musl archives; the TS daemon handoff
+  (`--internal-update-restart-coordinator`) and the npm and TS takeover
+  steps of `install-rust.sh`; the old `prime-agent-rust` layout's
+  migration; `--source`; `--archive` for a managed root; the opaque
+  build-tag version rule; the `PRIME_AGENT_ARCHIVE_CHECK`/`ROLLBACK_CHECK`
+  knobs; the TUI's `/update`.
+- A first launch reading the Rust agent dir (`~/.prime/agent`): the Janet
+  build keeps `~/.prime-agent`, so an upgrade from a Rust install does not
+  yet carry its sessions over (W5's importer runs on its own store).
+
+Verifiers that still stand between the port and retiring `crates/`:
+1. Every workstream's Remains above (W1-W12), each closed with its verifier.
+2. W5: the importer run against a real Rust `agent.db` with the real
+   `sqlite3`, and the first launch after an upgrade importing the Rust
+   agent dir.
+3. W9: `runtime_daemon_e2e`'s full scenario list on the Janet daemon.
+4. W10: the tmux tests for every screen and pa-tui's inbound goldens on
+   the Janet wire.
+5. W11: each command's help against the Rust release's, for the commands
+   still missing.
+6. W12: the hanging-sink guard on every launch path with the real
+   endpoint, and the benchmark budgets met in CI.
+7. Legacy upgrade gates (`docs/legacy-upgrade-contract.md`): an install by
+   the field's TS installer, by `install-rust.sh` and by npm upgraded to a
+   Janet release through the field's own updaters and `install.sh`, sessions
+   preserved, and rolled back.
+8. Live provider tests against each supported provider (the suite runs
+   faux providers only).
+9. A Janet release candidate published to the channel and run as the
+   daily driver.
 
 ## Rough sequencing
 
