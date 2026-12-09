@@ -97,13 +97,15 @@
         (queue-changed lane))
       (map |($ :text) taken))))
 
+(def abort-reason "The error an aborted task's runner is cancelled with." "aborted")
+
 (defn abort
   "Stop the running task and park the lane. Returns the aborted task or nil."
   [lane]
   (put lane :parked true)
   (queue-changed lane)
   (when-let [[task f done] (lane :running)]
-    (ev/cancel f "aborted")
+    (ev/cancel f abort-reason)
     (unless (ev/full done) (ev/give done [:aborted]))
     task))
 

@@ -81,23 +81,37 @@
     (throws (call "bogus" {}) "unknown method bogus")
     ((c :close))))
 
-(deftest a-failed-run-ends-on-the-stream-with-its-reason
+(deftest a-run-that-ends-early-ends-on-the-stream
   (def dir (fresh-dir "dfail"))
+  (def work (fresh-dir "dfail-work"))
   (def d (daemon/start dir))
   (defer ((d :stop))
     (def c (daemon/connect dir))
     (def call (c :call))
-    # A faux model out of turns refuses the first request, before any row.
-    (def {:id sid} (call "session.create" {:cwd tmp :model "faux" :script []}))
+    # One turn: a cell that holds until <work>/go exists, which never does.
+    (def {:id sid} (call "session.create" {:cwd work :model "faux"
+                                           :script [{:code `(bash "until [ -f go ]; do sleep 0.02; done")`}]}))
     (call "subscribe" {:topic (string "agent/" sid "/stream")})
+    (defn next-of [type]
+      (var found nil)
+      (ev/with-deadline 10
+        (while (nil? found)
+          (def data ((ev/take (c :events)) :data))
+          (when (= type (get data :type)) (set found data))))
+      found)
+    # An aborted run ends as aborted.
+    (call "session.prompt" {:id sid :text "hold"})
+    (next-of "call")
+    (call "session.abort" {:id sid})
+    (def aborted (next-of "turn_end"))
+    (is= {:type "turn_end" :stop "aborted" :sequence (aborted :sequence)} aborted)
+    (call "session.resume" {:id sid})
+    # A failed one ends with its reason: the faux model, out of turns,
+    # refuses the first request, before any row.
     (def t (call "session.prompt" {:id sid :text "anyone?"}))
     (is= "failed" ((call "task.wait" {:id (t :id) :timeout 10}) :status))
-    (var end nil)
-    (ev/with-deadline 10
-      (while (nil? end)
-        (def data ((ev/take (c :events)) :data))
-        (when (= "turn_end" (get data :type)) (set end data))))
-    (is= {:type "turn_end" :stop "error" :error "provider: the faux script is exhausted" :sequence (end :sequence)} end)
+    (def failed (next-of "turn_end"))
+    (is= {:type "turn_end" :stop "error" :error "provider: the faux script is exhausted" :sequence (failed :sequence)} failed)
     ((c :close))))
 
 (deftest one-daemon-per-agent-dir
