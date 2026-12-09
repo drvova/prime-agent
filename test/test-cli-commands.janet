@@ -5,6 +5,8 @@
 (use ./harness)
 (import ../src/std/json :as json)
 (import ../src/cli/registry :as registry)
+(import ../src/cli/args :as args)
+(import ../src/cli/launch :as launch)
 (import ../src/cli/commands :as commands)
 (import ../src/cli/agents :as agents)
 (import ../src/cli/services :as services)
@@ -15,6 +17,8 @@
 (import ../src/settings :as settings)
 (import ../src/auth :as auth)
 (import ../src/lease :as lease)
+(import ../src/log :as log)
+(import ../src/session :as session)
 (import ../src/runtime/daemon :as daemon)
 
 (def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-cli-cmd-" (os/time) "-" (math/floor (* 1e6 (os/clock)))))
@@ -35,25 +39,57 @@
 # ------------------------------------------------------------------
 # Help and routing
 
-(deftest command-help-matches-the-rust-layout
-  (is= (string "Usage:\n  prime-agent schedule add <agent> <schedule> -- <message>\n\nSchedule a prompt.\n\n"
-               "The schedule may be a cron expression or a supported one-time schedule.\n\n"
-               "Examples:\n  prime-agent schedule add worker \"0 9 * * 1-5\" -- \"Check open work\"")
-       (registry/command-help ["schedule" "add"]))
-  (is= (string "Usage:\n  prime-agent mcp <add|list|get|remove>\n\nManage user MCP servers.\n\nCommands:\n"
-               "  add     Add an HTTP or stdio MCP server\n  list    List user MCP servers\n"
-               "  get     Show a user MCP server\n  remove  Remove a user MCP server")
-       (registry/command-help ["mcp"]))
+(def rust-help
+  ```The Rust release's help texts: `prime-agent --help` and every command's,
+  printed by pa-cli `command_registry.rs` itself (format_top_level_help,
+  format_command_help over COMMAND_SPECS).```
+  (json/decode (slurp "test/fixtures/rust_command_help.json")))
+
+(def janet-worded
+  ```The commands whose help is the port's own, because the Rust text names a
+  fact of the Rust build: the store's file, the import's source and the
+  update's mechanism.```
+  [["export-jsonl"] ["import-sessions"] ["update"]])
+
+(deftest every-command-help-is-the-rust-release-text
+  (def paths (map |(tuple ;($ :path)) (rust-help :commands)))
+  (is= (sort (map |(tuple ;($ :path)) registry/command-specs)) (sort paths))
+  (each c (rust-help :commands)
+    (def path (tuple ;(c :path)))
+    (unless (index-of path janet-worded)
+      (is= (c :help) (registry/command-help path))))
   (is= nil (registry/command-help ["bogus"])))
 
-(deftest top-level-help-lists-every-command-and-option-group
-  (def help (registry/top-level-help))
-  (each name (registry/public-command-names) (is (string/find (string "\n  " name " ") help) name))
-  (each heading ["Run options:" "Model options:" "Session options:" "Prompt options:" "Help:"]
-    (is (string/find heading help) heading))
-  (is (string/find "  stop             Stop an agent\n" help))
-  (is (string/has-suffix? "Run \"prime-agent help <command>\" for command details." help))
-  (is (not (string/find " pi" help))))
+(defn- help-sections
+  "A top-level help split into its text outside the options and the options' {heading [[flag summary] ...]}."
+  [text]
+  (def [before rest] (string/split "Options:\n" text 0 2))
+  (def [options after] (string/split "\n\nCommands:\n" rest 0 2))
+  {:outside (string before "Options:\n…\n\nCommands:\n" after)
+   :groups (seq [block :in (string/split "\n\n" options)]
+             (def lines (string/split "\n" block))
+             [(first lines)
+              (seq [l :in (slice lines 1)]
+                (def m (peg/match ~(* "  " (capture (some (if-not "  " 1))) (some " ") (capture (any 1))) l))
+                [(m 0) (m 1)])])})
+
+(deftest top-level-help-is-the-rust-release-text-for-the-flags-it-takes
+  (def rust (help-sections (rust-help :top)))
+  (def ours (help-sections (registry/top-level-help)))
+  # Outside the options, the kernel's language and import-sessions' summary differ.
+  (is= (->> (rust :outside)
+            (string/replace "Scheme kernel tool" "Janet kernel tool")
+            (string/replace "Import the chats of the official Prime Agent (distribution builds)"
+                            ((registry/command-spec ["import-sessions"]) :summary)))
+       (ours :outside))
+  (is= (map first (rust :groups)) (map first (ours :groups)))
+  # Each group lists the Rust flags in the Rust words and order, less those
+  # this build refuses by name.
+  (def refused (map first (values launch/unsupported-flags)))
+  (map (fn [[heading rust-rows] [_ our-rows]]
+         (is= (filter |(not (index-of (first (string/split " " (last (string/split ", " ($ 0))))) refused)) rust-rows)
+              our-rows))
+       (rust :groups) (ours :groups)))
 
 (deftest suggestions-use-the-rust-thresholds
   (is= "schedule" (registry/find-suggestion "schedul" ["schedule" "list"]))
@@ -61,6 +97,81 @@
   (is= nil (registry/find-suggestion "tmp" ["mcp"]))
   (is= nil (registry/find-suggestion "bogus" ["list"]))
   (is= @[true false true true] (map registry/help-request? [["schedule" "bogus"] ["bogus"] [] ["daemon"]])))
+
+# ------------------------------------------------------------------
+# Top-level arguments (pa-cli args.rs's tests)
+
+(defn- last-error [args] (last ((args/parse args) :diagnostics)))
+
+(deftest unknown-options-are-errors
+  (is= "Unknown option: -x" (last-error ["-x"]))
+  (is= "Unknown option: --bogus-flag" (last-error ["--bogus-flag" "value"])))
+
+(deftest print-takes-the-next-word-as-a-message
+  (def p (args/parse ["-p" "hello" "world"]))
+  (is= [true @["hello" "world"]] [(p :print) (p :messages)]))
+
+(deftest resume-takes-a-selector-bare-and-with-equals
+  (is= "abc" ((args/parse ["-r" "abc"]) :resume))
+  (is ((args/parse ["--resume" "--verbose"]) :resume-bare))
+  (is= "abc" ((args/parse ["--resume=abc"]) :resume))
+  (is ((args/parse ["--resume="]) :resume-bare))
+  (is ((args/parse ["-r" "-x"]) :resume-bare)))
+
+(deftest the-separator-ends-the-options
+  (is= @["-x" "--mode"] ((args/parse ["--" "-x" "--mode"]) :messages)))
+
+(deftest removed-flags-name-their-command
+  (is= "--export was removed. Use \"prime-agent session export <file> [output]\"." (last-error ["--export" "foo"]))
+  (is= "--list-models was removed. Use \"prime-agent model list [search]\"." (last-error ["--list-models"])))
+
+(deftest a-goal-budget-needs-a-goal
+  (is= "--goal-token-budget requires --goal" (last-error ["--goal-token-budget" "5"])))
+
+(deftest positive-integers-are-checked-against-the-field
+  (def u32-refusal "--autonomous-max-turns must be a positive integer between 1 and u32::MAX (4294967295)")
+  (is= @[u32-refusal u32-refusal u32-refusal]
+       (map last-error [["--autonomous-max-turns" "0"] ["--autonomous-max-turns" "abc"]
+                        ["--autonomous-max-turns" "4294967296"]]))
+  (is= 4294967296 ((args/parse ["--autonomous-timeout-ms" "4294967296"]) :autonomous-timeout-ms)))
+
+(deftest autonomous-flags-make-the-run-configuration
+  (is= nil (args/autonomous-config (args/parse ["-p" "x"])))
+  (is= {:enabled true :maxTurns 4 :gates {:commands ["make test"] :maxRetries 2}}
+       (args/autonomous-config (args/parse ["--autonomous-gate" "make test" "--autonomous-gate-retries" "2"
+                                            "--autonomous-max-turns" "4"]))))
+
+(deftest launch-checks-refuse-what-the-rust-release-refuses
+  (def env {})
+  (defn refusal [argv mode] (launch/check (args/parse argv) mode tmp env))
+  (is= "--fork cannot be combined with --continue, --no-session" (refusal ["--fork" "a" "-c" "--no-session"] "print"))
+  (is= "--resume without a session selector requires an interactive terminal" (refusal ["-r"] "print"))
+  (is= "@file arguments are not supported in RPC, daemon, or ACP mode" (refusal ["@a.txt"] "rpc"))
+  (is= "profile 'nope' does not exist; /profile new nope saves one" (refusal ["--profile" "nope"] "print"))
+  (is= "--credential is not supported by this build; a profile pins credentials per provider (--profile)"
+       (refusal ["--credential" "work"] "print"))
+  (is= nil (refusal ["-p" "--thinking" "high" "hi"] "print")))
+
+(deftest provider-and-model-name-one-model
+  (is= "anthropic/claude-x" (launch/model-ref (args/parse ["--provider" "anthropic" "--model" "claude-x"])))
+  (is= "faux" (launch/model-ref (args/parse ["--model" "faux"])))
+  (throws (launch/model-ref (args/parse ["--provider" "nowhere"])) "Unknown provider: nowhere")
+  (is= {"anthropic" "k"} (launch/key-overrides (args/parse ["--provider" "anthropic" "--api-key" "k"]) nil)))
+
+(deftest the-first-prompt-joins-stdin-files-and-the-first-message
+  (is= ["stdin text\n\nfile text\n\nhello" "world"] (launch/prompts ["hello" "world"] "file text" "stdin text"))
+  (is= [] (launch/prompts [] "" nil))
+  (def f (string tmp "/notes.md"))
+  (spit f "the content")
+  (is= (string "<file name=\"" f "\">\nthe content\n</file>\n") (launch/file-text ["notes.md"] tmp))
+  (throws (launch/file-text ["missing.md"] tmp) "Error: File not found:"))
+
+(deftest a-session-is-found-by-path-id-or-prefix
+  (def rows [{:id "session_aa11" :path "/x/a.jsonl"} {:id "session_aa22" :path "/x/b.jsonl"}])
+  (is= "session_aa22" (launch/find-session rows "session_aa22" tmp))
+  (is= "session_aa11" (launch/find-session rows "session_aa1" tmp))
+  (throws (launch/find-session rows "session_aa" tmp) "is the start of several session ids")
+  (throws (launch/find-session rows "nope" tmp) "No session found matching 'nope'"))
 
 (deftest global-flags-rotate-behind-the-command
   (is= ["status" "--agent-dir" "d"] (commands/rotate-global-flags ["--agent-dir" "d" "status"]))
@@ -306,6 +417,54 @@
   (is= {:code 1 :out "" :err "Error: attach cannot be combined with --resume, --continue, or --fork.\n"}
        (run-cli ["attach" "x" "--continue"] dir))
   (is= {:code 1 :out "" :err "Error: Usage: prime-agent attach <agent>\n"} (run-cli ["attach"] dir)))
+
+
+(deftest a-new-session-keeps-its-launch-options
+  (def dir (string tmp "/launch"))
+  (os/mkdir dir)
+  (def st (log/open (string dir "/agent.wal")))
+  (def opts (launch/launch-options (args/parse ["--system-prompt" "You are the launch test." "--append-system-prompt" "Tail one."
+                                                "--thinking" "high" "--goal" "ship it" "--autonomous-max-turns" "2"])
+                                   tmp {}))
+  (def s (session/open st "l1" {:dir dir :create true :cwd tmp :model "faux" :launch opts}))
+  (is= [true true :high "ship it" 2]
+       [(string/has-prefix? "You are the launch test." (s :system)) (truthy? (string/find "Tail one." (s :system)))
+        (s :thinking-level) (get-in s [:goal :objective]) (get-in s [:autonomous :limits :maxTurns])])
+  (session/close s)
+  # A later open builds the prompt the same way; the level and goal were the first open's.
+  (def s2 (session/open st "l1" {:dir dir}))
+  (is= [true nil] [(string/has-prefix? "You are the launch test." (s2 :system)) (s2 :thinking-level)])
+  (session/close s2)
+  (log/close st))
+
+(deftest print-runs-take-stdin-files-json-and-no-session
+  (def dir (string tmp "/print"))
+  (def script (string tmp "/print-script.json"))
+  (spit script (json/encode [{:text "one"} {:text "two"}]))
+  (spit (string tmp "/attached.txt") "attached text")
+  (defn run-with-stdin [argv input]
+    (def p (os/spawn [(or (dyn *executable*) "janet") bin ;argv] :pe
+                     (merge (os/environ) {"PRIME_AGENT_DIR" dir "HOME" tmp} {:out :pipe :err :pipe :in :pipe})))
+    (ev/write (p :in) input)
+    (:close (p :in))
+    (def out (ev/read (p :out) :all))
+    (def err (ev/read (p :err) :all))
+    {:code (os/proc-wait p) :out (string out) :err (string err)})
+  # Each message is a turn of its own; the last answer is printed.
+  (is= {:code 0 :out "two\n" :err ""}
+       (run-with-stdin ["--model" "faux" "--script" script "--cwd" tmp "@attached.txt" "first" "second"] "piped text"))
+  (def out (string tmp "/print-out"))
+  (run-cli ["export-jsonl" "--all" "--out" out] dir)
+  (def rows (map json/decode (filter |(not (empty? $)) (string/split "\n" (slurp (string out "/sessions/" (first (os/dir (string out "/sessions")))))))))
+  (def users (map |(let [c (get-in $ [:message :content])] (if (string? c) c (get-in c [0 :text]))) (filter |(= "user" (get-in $ [:message :role])) rows)))
+  (is= @[(string "piped text\n\n<file name=\"" tmp "/attached.txt\">\nattached text\n</file>\n\n\nfirst") "second"] users)
+  # A run with --no-session leaves no session behind.
+  (is= {:code 0 :out "one\n" :err ""} (run-cli ["-p" "--no-session" "--model" "faux" "--script" script "hi"] dir))
+  (is= 1 (length (os/dir (string out "/sessions"))))
+  (is (string/has-prefix? "Exported 1 " ((run-cli ["export-jsonl" "--all" "--out" (string tmp "/print-out2")] dir) :out)))
+  # json: the session header, then each stream event's data.
+  (def lines (map json/decode (string/split "\n" (string/trim ((run-cli ["--mode" "json" "--model" "faux" "--script" script "hi"] dir) :out)))))
+  (is= ["session" "turn_end"] [((first lines) :type) ((find |(= ($ :type) "turn_end") lines) :type)]))
 
 # ------------------------------------------------------------------
 # Against a daemon
