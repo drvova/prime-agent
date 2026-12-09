@@ -21,6 +21,9 @@
 (def max-check "The longest check command, in characters." 4000)
 (def no-progress-cap "Answers in a row without output before the goal fails." 3)
 (def no-progress-reason "Goal continuation cap reached: consecutive turns made no progress")
+(def no-progress-backoff-base
+  "The wait before continuing after an answer without output, in seconds; it doubles with each in a row."
+  10)
 (def judge-max-tokens "The judge call's output cap." 1024)
 (def- min-quoted-evidence 8)
 (def- max-gap 1500)
@@ -64,6 +67,37 @@
               {:status "active" :goal-id (types/new-id "goal") :objective objective
                :token-budget token-budget :check check :verify (when verify "judge")
                :max-cost-usd max-cost-usd :created-at (os/time)})
+  g)
+
+(def custom-type "The custom transcript entry a goal's state is saved as." "thread_goal_state")
+
+(defn persisted
+  ```A goal's state as the transcript keeps it (the Rust release's
+  `thread_goal_state` data, camelCase; its age is computed from createdAt
+  on every read, so it is not kept).```
+  [g]
+  (table/to-struct
+    @{:active (= (g :status) "active") :status (g :status) :goalId (g :goal-id) :objective (g :objective)
+      :tokenBudget (g :token-budget) :tokensUsed (g :tokens-used) :continuationsUsed (g :continuations-used)
+      :createdAt (when (g :created-at) (* 1000 (g :created-at)))
+      :noProgressStreak (g :no-progress-streak) :lastReason (g :last-reason) :lastError (g :last-error)
+      :check (g :check) :verify (g :verify) :maxCostUsd (g :max-cost-usd)
+      :costUsedUsd (unless (zero? (g :cost-used-usd)) (g :cost-used-usd))
+      :verificationGap (g :verification-gap)}))
+
+(defn adopt
+  "Take up a saved goal state (`persisted`'s shape) into the goal table `g`."
+  [g data]
+  (table/clear g)
+  (merge-into g (make-goal)
+              @{:status (get data :status "idle") :goal-id (data :goalId) :objective (data :objective)
+                :token-budget (data :tokenBudget) :tokens-used (get data :tokensUsed 0)
+                :continuations-used (get data :continuationsUsed 0)
+                :created-at (when-let [ms (data :createdAt)] (math/floor (/ ms 1000)))
+                :no-progress-streak (get data :noProgressStreak 0) :last-reason (data :lastReason)
+                :last-error (data :lastError) :check (data :check) :verify (data :verify)
+                :max-cost-usd (data :maxCostUsd) :cost-used-usd (get data :costUsedUsd 0)
+                :verification-gap (data :verificationGap)})
   g)
 
 (defn completion-report
@@ -133,12 +167,18 @@
 (defn continuation
   ```The continuation message for a reply that answered while the goal is
   active, or nil. A reply without any output counts toward the no-progress
-  cap, which ends the goal as an error.```
-  [g reply]
+  cap, which ends the goal as an error, and arms the backoff window
+  (:backoff-until, on the monotonic clock) the continuation waits out: 10 s,
+  then 20 s, 40 s (`backoff-base` overrides the 10).```
+  [g reply &opt backoff-base]
   (when (= (g :status) "active")
     (if (and (empty? (string/trim (get reply :text ""))) (empty? (get reply :calls [])))
-      (update g :no-progress-streak inc)
-      (put g :no-progress-streak 0))
+      (do (update g :no-progress-streak inc)
+        # The doubling backoff window: the continuation waits it out.
+        (put g :backoff-until (+ (os/clock :monotonic)
+                                 (* (or backoff-base no-progress-backoff-base)
+                                    (math/pow 2 (dec (g :no-progress-streak)))))))
+      (do (put g :no-progress-streak 0) (put g :backoff-until nil)))
     (if (>= (g :no-progress-streak) no-progress-cap)
       (do (merge-into g {:status "error" :last-reason no-progress-reason :last-error no-progress-reason}) nil)
       (let [text (continuation-prompt g)]

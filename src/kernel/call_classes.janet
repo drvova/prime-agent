@@ -37,6 +37,8 @@
    # An untrusted turn reads its own context but never changes what an
    # owner's later turns re-read.
    "context-edit" :privileged "compact" :privileged "goal" :privileged "refine" :privileged
+   # `better` makes model requests and arms checks that run commands.
+   "better" :privileged
    "bash" :privileged "shell-list" :privileged "shell-tail" :privileged "shell-kill" :privileged
    "agent-list" :privileged "agent-wait" :privileged "agent-cancel" :privileged "agent-send" :privileged
    "agent-receive" :privileged "rlm-spawn" :privileged

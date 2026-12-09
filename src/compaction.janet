@@ -7,6 +7,8 @@
 # marker record ({:role :compaction :summary s :kept n}) that loading folds.
 
 (import ./ai/providers :as providers)
+(import ./engine/compaction-carry :as carry)
+(import ./engine/compaction-files :as files)
 
 (def summary-prefix
   "How a compaction summary opens, as the model sees it."
@@ -28,6 +30,49 @@ concise; use headings and bullets. Do not invent anything.```)
   [messages &opt system]
   (math/ceil (/ (+ (length (or system "")) (sum (map |(length (message-text $)) messages))) 4)))
 
+# ------------------------------------------------------------------
+# When a compaction is due (pa-core session_engine/compaction)
+
+(def default-threshold-percent "Past this share of the window a compaction always fires." 95)
+(def default-reserve-tokens "Headroom kept under the combined input+output ceiling." 16384)
+(def default-keep-recent-tokens "The recent conversation a compaction keeps." 20000)
+(def default-background-percent "The share of the compaction point where the summary starts in the background." 85)
+(def combined-limit-headroom-floor "The smallest headroom under the combined ceiling (the estimate's error)." 4096)
+
+(defn- valid-percent? [p] (and (number? p) (= p p) (<= 1 p 100)))
+
+(defn threshold
+  ```The effective compaction threshold in tokens for a `window`-token model
+  whose requests ask for `max-output` tokens: the requested percentage of
+  the window, floored by what a compaction retains (the kept tail, two
+  summary reserves, the carried user messages and the re-read files) so a
+  low percentage never re-summarizes the same context, and capped so the
+  output budget and the headroom still fit. `settings` is {:threshold-percent
+  :reserve-tokens :keep-recent-tokens}; an invalid percentage is 95.```
+  [window max-output settings]
+  (def percent (let [p (settings :threshold-percent)] (if (valid-percent? p) p default-threshold-percent)))
+  (def reserve (get settings :reserve-tokens default-reserve-tokens))
+  (def requested (math/floor (* window (/ percent 100))))
+  (def floor (+ (get settings :keep-recent-tokens default-keep-recent-tokens) (* 2 reserve)
+                (carry/user-budget-tokens window) (files/budget-tokens window) 1))
+  (min (max requested floor) (max 0 (- window max-output (max reserve combined-limit-headroom-floor)))))
+
+(defn should-compact?
+  "Whether `tokens` of context are past the threshold (never with compaction off or an unknown window)."
+  [tokens window max-output settings]
+  (and (not= false (settings :enabled)) (pos? window)
+       (let [t (threshold window max-output settings)] (and (pos? t) (> tokens t)))))
+
+(defn background-due?
+  ```Whether `tokens` sit past the soft threshold (:background-percent of the
+  effective one; off when nil) but not yet past the effective one: a summary
+  can start in the background, and the compaction that comes due adopts it.```
+  [tokens window max-output settings]
+  (when-let [p (settings :background-percent)]
+    (and (not= false (settings :enabled)) (pos? window)
+         (> tokens (math/floor (* (threshold window max-output settings) (/ p 100))))
+         (not (should-compact? tokens window max-output settings)))))
+
 (defn cut-point
   ```The index of the first message to keep so that about `keep-tokens` of
   the recent conversation stays, moved back to a user message. 0 when there
@@ -46,7 +91,8 @@ concise; use headings and bullets. Do not invent anything.```)
   (string/join
     (map (fn [m]
            (string "## " (case (m :role) :user "User" :assistant "Assistant" :tool "Cell result" (string (m :role)))
-                   "\n" (message-text m)))
+                   # A previous summary is updated without the blocks it carried.
+                   "\n" (message-text (if (m :compaction) (merge m {:text (carry/strip (m :text))}) m))))
          messages)
     "\n\n"))
 

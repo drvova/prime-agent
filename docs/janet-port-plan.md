@@ -215,17 +215,49 @@ that closes it. Sizes are the Rust non-test lines it covers.
   `wire` (the one session-event builder the runtime daemon publishes; the
   context-usage estimate rides the next text). Tests:
   `test/test-engine-{errors,retry,cost,todos,context,goals,digest,wire}.janet`.
-- Remains: the compaction family beyond the summary cut (background
-  compaction, carry, files, refill, the threshold tests), context thinning,
-  refine/better and side runs (`/btw`), cache warming, image budgets, the
-  goal driver's backoff timing and stream-drop/stalled-reply continuation,
-  the digest's relevance ranking by query terms (it lists every entry) and
-  reuse counting, the Rust wire's `message_start`/`message_update`
-  coalescing shape (the Janet wire keeps its own event names), and
-  persisting context edits and goal state across a revival (both start
-  fresh with a rebuilt session), and a server's `Retry-After`: the
-  providers do not read it yet, so the retry loop's cap on a requested wait
-  is exercised only through its seams.
+- Done (branch `port/w3-compaction`): the compaction family
+  (`src/compaction.janet` thresholds: `should-compact?` and
+  `background-due?` on the window, reserve and output cap; `engine/compaction-carry`
+  carries the user's own messages, the goal and the todos across a summary;
+  `engine/compaction-files` re-reads the recent files as a
+  `compaction_recent_files` row; `engine/compaction-refill` ends a turn whose
+  context refills right after each compaction; background summaries start
+  at a settled turn and are adopted by the next compaction), context
+  thinning (`engine/context-thinning`: aged `eval` results in the request
+  view as head, spill pointer and tail, replayed at each crossing so the
+  prompt cache breaks only there; `contextThinning`, off by default), image
+  budgets (`engine/image-budget`: each provider's count and byte limits,
+  `images.maxInContext`), the loop guard's session side
+  (`engine/loop-guard`, and a `repetition_loop` stream retried once with the
+  nudge), stalled-reply and stream-drop continuations
+  (`engine/stalled-reply`, `engine/retry`), the goal driver's no-progress
+  backoff, `Retry-After` read by the providers (`src/ai/retry_after.janet`),
+  context edits and goal state persisted as `context_edit` and
+  `thread_goal_state` rows and folded on reopen, `refine` on the auxiliary
+  model (`engine/auxiliary-model`, `auxiliaryModel` and `allowedModels`),
+  `better` (`engine/better`: the read-only helper with its read budget and
+  grounding passes, the reply contract, the verification of cited paths,
+  commands and symbols with one refine pass, acceptance checks armed by a
+  prompt and run in the background at turn end, a failed round steered onto
+  the session, the project's learning), the daemon's
+  `session.record_better_outcome` and side runs' `kind: "better"`,
+  `previousTurns`, tools off in a side thread and its transient retries.
+  Tests: `test/test-engine-{compaction,thinning,images,better,loop-guard,stalled,revival}.janet`
+  and additions to `test-engine-{retry,goals}` and `test-side-runs`.
+- Remains: cache warming; the digest's relevance ranking by query terms
+  (it lists every entry) and reuse counting; the Rust wire's
+  `message_start`/`message_update` coalescing shape (the Janet wire keeps
+  its own event names); `better`'s brief depth rule for a child's
+  delegation levels and its telemetry facts; the compaction estimate's
+  per-provider image sizing (an image counts a flat estimate); a thinned
+  result's informative-lines preview (it keeps head and tail).
+- Review (`port/w3-compaction-review`): a side question's transient
+  retry now runs (a local named `delay` was Janet's macro) and withdraws the
+  failed attempt's text; a call no result answered (the loop guard's cut
+  siblings, a copy taken while a cell runs) gets a failed synthetic result
+  in every provider's request (`turn/transform-messages`). W4's Remains
+  and the runtime list still name `refine`/`better` and
+  `session.record_better_outcome`: they are done here.
 
 ### W4 — Tools to full parity (tools, fs_edit, fs_search, symbol_index, web_*, prefetch: 14k)
 - `fs-symbol`, `output-read`, `context-edit`, `goal`, `refine`, `better`,

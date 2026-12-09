@@ -32,6 +32,8 @@
 (import ./resources :as resources)
 (import ./skills :as skills)
 (import ./model_prompts :as model-prompts)
+(import ./engine/goals :as goals)
+(import ./engine/context-edits :as context-edits)
 
 (def kernel-reset-notice
   "The note a revived session's model gets once."
@@ -98,6 +100,22 @@
       (put s :leaf id)
       (put msgs i (struct ;(kvs m) :entry-id id))))
   (put s :saved (length msgs))
+  # The engine's state rows: each context edit, and the goal's state when it
+  # changed, as custom entries the model's context never holds.
+  (def owed (array/slice (get s :custom-entries [])))
+  (when-let [entries (s :custom-entries)] (array/clear entries))
+  (when-let [g (s :goal)]
+    (def goal-state (goals/persisted g))
+    (unless (deep= goal-state (s :goal-saved))
+      (array/push owed {:customType goals/custom-type :data goal-state})
+      (put s :goal-saved goal-state)))
+  (each e owed
+    (def id (transcript/new-entry-id (s :entry-ids)))
+    (append-line store (s :id) (transcript/line {:type "custom" :id id :parentId (s :leaf)
+                                                 :timestamp (transcript/iso-time (transcript/now-ms))
+                                                 :customType (e :customType) :data (e :data)}))
+    (put (s :entry-ids) id true)
+    (put s :leaf id))
   (- (length msgs) from))
 
 (defn load-messages
@@ -261,6 +279,12 @@
   (def s (agent/open-session
            (merge {:auto-compact (conf :autoCompaction) :compact-threshold (conf :compactionThreshold)
                    :compact-keep-tokens (conf :compactionKeepTokens) :cell-timeout (conf :cellTimeout)
+                   :compact-reserve-tokens (get-in conf [:compaction :reserveTokens])
+                   :compact-background-percent (settings/compaction-background-percent {:merged conf})
+                   :context-thinning (conf :contextThinning)
+                   :images-max-in-context (get-in conf [:images :maxInContext])
+                   :auxiliary-model (conf :auxiliaryModel) :agent-dir (opts :dir)
+                   :model-allowlist (conf :model-allowlist)
                    :max-steps (conf :maxSteps) :step-budget (conf :kernelCellStepBudget)
                    :orphan-journal journal :persistent-home (string (opts :dir) "/persistent-shells")
                    :shell (settings/shell-choice (opts :dir))
@@ -302,7 +326,7 @@
   (put s :mcp servers)
   (put s :checkpoints (when (conf :checkpoints) (opts :dir)))
   (put s :on-compact
-       (fn [cut summary]
+       (fn [cut summary carried]
          (save-new-messages store s)
          (def msgs (s :messages))
          (def id-of (transcript/new-entry-id (s :entry-ids)))
@@ -310,7 +334,8 @@
                                  {:type "compaction" :id id-of :parentId (s :leaf)
                                   :timestamp (transcript/iso-time (transcript/now-ms)) :summary summary
                                   :firstKeptEntryId ((msgs cut) :entry-id)
-                                  :tokensBefore (compaction/estimate-tokens msgs (s :system))}))
+                                  :tokensBefore (compaction/estimate-tokens msgs (s :system))
+                                  :details {:carried carried}}))
          (put (s :entry-ids) id-of true)
          (put s :leaf id-of)
          # The compacted conversation is cut + 1 shorter, and all of it is saved.
@@ -328,6 +353,16 @@
     ((s :on-event) {:type :notify :text (model-prompts/error-text (extras :errors))}))
   (def rows (transcript-rows store id))
   (def history (take-up-branch s rows (transcript/leaf rows)))
+  # The branch's context edits and its last goal state carry over a revival.
+  (each r (transcript/branch rows (s :leaf))
+    (when (= (r :type) "custom")
+      (cond
+        (= (r :customType) context-edits/custom-type) (context-edits/adopt (s :context-edits) (get r :data {}))
+        (= (r :customType) goals/custom-type) (goals/adopt (s :goal) (get r :data {})))))
+  (put s :goal-saved (goals/persisted (s :goal)))
+  # What the last compaction carried, for the next one to merge.
+  (when-let [c (last (filter |(= ($ :type) "compaction") (transcript/branch rows (s :leaf))))]
+    (put s :carried (get-in c [:details :carried])))
   (unless (empty? history)
     (array/push (s :messages) {:role :user :text kernel-reset-notice}))
   (unless (empty? reaped)

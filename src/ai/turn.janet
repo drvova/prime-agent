@@ -17,6 +17,7 @@
 (import ../std/json :as json)
 (import ../std/sse :as sse)
 (import ./loop-guard :as loop-guard)
+(import ./retry_after :as retry-after)
 
 (def eval-tool-doc
   "Run Janet code in this session's persistent kernel. Definitions persist between calls; the result is the last form's value plus anything printed.")
@@ -46,7 +47,8 @@
   (its events reach the caller's `on-event` through the loop guard), closing
   the response either way. A non-200 answer raises
   "provider: <url> returned <status>: <body>" (the retry rule reads the
-  status). A caller header with the same name (any case) replaces a default.
+  status), or, when the server asked for a wait (`retry-after.janet`),
+  "provider: <url> returned <status> (retry after <ms> ms): <body>". A caller header with the same name (any case) replaces a default.
 
   The stall watch: a stream that goes `(request :stall-timeout)` seconds
   (default `stall-timeout`) without an event, counting from the request,
@@ -89,7 +91,9 @@
                                             :proxy (http/proxy-for (target :env) (http/parse-url url))})))
   (defer ((res :close))
     (unless (= (res :status) 200)
-      (errorf "provider: %s returned %d: %s" url (res :status)
+      (def wait (retry-after/wait-ms (res :headers) (res :status) (math/floor (* 1000 (os/clock :realtime)))))
+      (errorf "provider: %s returned %d%s: %s" url (res :status)
+              (if wait (string " (retry after " wait " ms)") "")
               (watched |(http/read-all (res :next-chunk) (* 1024 1024)))))
     (def next-event (sse/events (res :next-chunk)))
     (def guard (loop-guard/guard (get request :loop-guard (loop-guard/default-level ((target :model) :id)))))
@@ -118,12 +122,31 @@
 (def- user-image-placeholder "(image omitted: model does not support images)")
 (def- tool-image-placeholder "(tool image omitted: model does not support images)")
 
+(def no-result-text "The synthetic result of a call the conversation never answered." "No result provided")
+
 (defn transform-messages
   ```The conversation as `model` may read it: images go to a placeholder text
   for a model without image input, and another model's thinking becomes
-  text (its signature means nothing here; redacted thinking is dropped).```
+  text (its signature means nothing here; redacted thinking is dropped). A
+  call no result answers before the next user or model message (or the
+  end) gets a failed `no-result-text` result there, as every API requires
+  (pa-ai transform_messages): a copy of a conversation taken while a cell
+  runs, `better`'s and a side question's, ends with such a call.```
   [messages model]
   (def vision (vision? model))
+  (def answered @[])
+  # The calls of the last model message no result has answered yet.
+  (var pending [])
+  (defn settle []
+    (each c pending (array/push answered {:role :tool :id (c :id) :text no-result-text :error true}))
+    (set pending []))
+  (each m messages
+    (if (= (m :role) :tool)
+      (set pending (filter |(not= ($ :id) (m :id)) pending))
+      (do (settle)
+        (when (= (m :role) :assistant) (set pending (get m :calls [])))))
+    (array/push answered m))
+  (settle)
   (map (fn [m]
          (case (m :role)
            :assistant
@@ -138,7 +161,7 @@
                        :text (string (get m :text "") (if (empty? (get m :text "")) "" "\n")
                                      (if (= (m :role) :tool) tool-image-placeholder user-image-placeholder))})
              m)))
-       messages))
+       answered))
 
 (defn cost
   ```Dollar cost of a usage record on a model: prices are dollars per million

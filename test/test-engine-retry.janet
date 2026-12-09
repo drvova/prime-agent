@@ -1,6 +1,11 @@
 # Ported from pa-core session_engine/auto_retry/tests.rs and provider_retry.rs.
 (use ./harness)
 (import ../src/engine/retry :as retry)
+(import ../src/ai/retry_after :as retry-after)
+(import ../src/ai/providers :as providers)
+(import ../src/ai/models :as models)
+(import ../src/types :as types)
+(import ../src/std/http :as http)
 
 (def fast {:enabled true :max-retries 3 :base-delay 0.005 :max-retry-delay 0.05 :max-delay math/inf})
 
@@ -118,5 +123,31 @@
   (is= @[{:kind "network"} {:kind "network"} {:kind "timeout"} {:kind "overloaded"}]
        (map retry/failure-of ["http: connection closed before a response" "read: Connection reset by peer"
                               "deadline expired" "provider: Overloaded"])))
+
+# pa-ai utils_inner/stream_failure tests (parses_retry_after_headers) and http_retry.
+(deftest retry-after-headers-are-read
+  (def now 1700000000000)
+  (is= @[250 3000 2000 nil 90000 1500 30000 12000 nil]
+       (map |(retry-after/wait-ms ;$)
+            [[{"retry-after-ms" "250" "retry-after" "9"} 200 now]
+             [{"retry-after" "3"} 429 now]
+             # An HTTP date: the wait to it.
+             [{"retry-after" "Tue, 14 Nov 2023 22:13:22 GMT"} 503 now]
+             [{"retry-after" "soon"} 503 now]
+             # A 429 without Retry-After: the latest x-ratelimit reset.
+             [{"x-ratelimit-reset-requests" "1m30s" "x-ratelimit-reset-tokens" "250ms"} 429 now]
+             [{"x-ratelimit-reset" "1.5"} 429 now]
+             [{"x-ratelimit-reset" "1700000030"} 429 now]
+             [{"x-ratelimit-reset" "2023-11-14T22:13:32Z"} 429 now]
+             # Only a 429 falls back to the reset headers.
+             [{"x-ratelimit-reset" "5"} 503 now]])))
+
+(deftest a-providers-retry-after-reaches-the-retry-policy
+  (def server (http/serve "127.0.0.1" 0 (fn [_] {:status 429 :headers {"Retry-After" "7"} :body "slow down"})))
+  (defer (:close server)
+    (def base (string "http://127.0.0.1:" (in (net/localname server) 1)))
+    (def scope (types/make-scope :cwd "/" :env {"OPENAI_API_KEY" "k" "OPENAI_BASE_URL" base}))
+    (def [ok err] (protect (providers/stream-turn (models/target scope "gpt-4.1") {:system "s" :messages []})))
+    (is= {:kind "rate_limit" :status 429 :retry-after 7} (retry/failure-of (string err)))))
 
 (report)

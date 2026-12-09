@@ -259,6 +259,25 @@ data: {"type":"message_stop"}`
        (first (anthropic/convert-messages [{:role :user :text "see" :images [{:data "aGk=" :mime "image/png"}]}]
                                           (claude) nil))))
 
+(deftest a-call-no-result-answered-gets-a-failed-synthetic-one
+  # A cell the loop guard cut leaves its sibling unanswered, and a copy taken
+  # while a cell runs ends with its call: both still pair every tool_use.
+  (is= [{:role "user" :content "hi"}
+        {:role "assistant" :content [{:type "tool_use" :id "a" :name "eval" :input {:code "(x)"}}
+                                     {:type "tool_use" :id "b" :name "eval" :input {:code "(y)"}}]}
+        {:role "user" :content [{:type "tool_result" :tool_use_id "a" :content "1" :is_error false}
+                                {:type "tool_result" :tool_use_id "b" :content turn/no-result-text :is_error true}]}
+        {:role "user" :content "again"}
+        {:role "assistant" :content [{:type "tool_use" :id "c" :name "eval" :input {:code "(better)"}}]}
+        {:role "user" :content [{:type "tool_result" :tool_use_id "c" :content turn/no-result-text :is_error true}]}]
+       (tuple/slice
+         (anthropic/convert-messages [{:role :user :text "hi"}
+                                      {:role :assistant :text "" :calls [{:id "a" :code "(x)"} {:id "b" :code "(y)"}]}
+                                      {:role :tool :id "a" :text "1"}
+                                      {:role :user :text "again"}
+                                      {:role :assistant :text "" :calls [{:id "c" :code "(better)"}]}]
+                                     (claude) nil))))
+
 (deftest anthropic-oauth-requests-claim-the-claude-code-identity
   (def h (anthropic/request-headers (claude {:id "claude-opus-5-5"}) "sk-ant-oat-test" {}))
   (is (string/has-prefix? "claude-cli/" (h "user-agent")))

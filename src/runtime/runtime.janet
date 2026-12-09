@@ -130,7 +130,9 @@
                                                    (events/handle (rt :events) id (get-in rt [:sessions id :session :scope]) call payload)
                                                    r))
                             :on-event (let [build (wire/make-builder)]
-                                        |(when-let [w (build $)] (publish-stream rt id w)))}))
+                                        |(when-let [w (build $)] (publish-stream rt id w)))
+                            # A failed acceptance-check round steers onto the session.
+                            :on-checks-failed |(lanes/submit (get-in rt [:sessions id :lane]) "steer" $)}))
     (def s (session/open store id sopts))
     (def entry @{:id id :session s :crashes 0 :stream-seq stream-seq :capability-counts counts :opened-at (os/clock :monotonic)
                  # A rebuild reopens the saved session, never creates it.
@@ -330,7 +332,8 @@
             # A second death in a row under the same turn: it is not run again.
             (= action :settle) (do (log/put-key store (string "task/" (t :id)) (merge t {:status "failed" :error message}))
                                    (set settled true))
-            (= evidence :interrupted) # The notice replaces the batched texts too: the cut-off turn's rows hold them.
+            # An interrupted turn: the notice replaces its batched texts too (the cut-off turn's rows hold them).
+            (= evidence :interrupted)
             (array/push work (put (merge t {:text revival/turn-interrupted-notice :continuation true}) :texts nil))
             (array/push work t)))
         (array/push work t)))

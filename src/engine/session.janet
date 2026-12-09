@@ -10,6 +10,8 @@
 (import ./todos :as todos)
 (import ./goals :as goals)
 (import ./context-edits :as context-edits)
+(import ./context-thinning :as context-thinning)
+(import ./better :as better)
 (import ../ai/models :as models)
 (import ../autonomous :as autonomous)
 
@@ -21,7 +23,7 @@
   "Modules whose def-tools every session binds."
   [(string src-dir "/tools") (string src-dir "/engine/family") (string src-dir "/engine/todos") (string src-dir "/engine/goals") (string src-dir "/engine/context-edits") (string src-dir "/continual") (string src-dir "/web") (string src-dir "/mcp")
    (string src-dir "/checkpoints") (string src-dir "/worktree") (string src-dir "/history")
-   (string src-dir "/kernel/persistent_shells") (string src-dir "/attach") (string src-dir "/rizin") (string src-dir "/events") (string src-dir "/refinement")
+   (string src-dir "/kernel/persistent_shells") (string src-dir "/attach") (string src-dir "/rizin") (string src-dir "/events") (string src-dir "/refinement") (string src-dir "/engine/better")
    (string src-dir "/user_questions")])
 
 (defn- spill-dir-of [opts scope]
@@ -29,6 +31,9 @@
       (string (string/trimr (get-in scope [:env "TMPDIR"] "/tmp") "/") "/prime-agent-spill/" (scope :session-id))))
 
 (defn close-session "End a session's kernel, and its children's." [s]
+  # A background summary still running ends with the session.
+  (when-let [b (s :background-compaction)]
+    (unless (get b :result) (ev/cancel (b :fiber) "session closed")))
   (family/close-children (s :family))
   (worker/close-kernel (s :kernel)))
 
@@ -38,13 +43,24 @@
   :max-steps, :step-budget (a cell's steps), :orphan-journal, :persistent-home, :shell (the `bash` shell, settings/shell-choice), :on-fact (fn [name props], the
   kernel's adoption facts), :auth-file, :on-event (fn [event]), :tool-modules, :host-handler, :skills
   and :notes (names and texts the prompt's tail lists), :auto-compact,
-  :compact-threshold (share of the context window), :compact-keep-tokens and
-  :on-compact (fn [cut summary], called before the conversation is replaced);
+  :compact-threshold (share of the context window; compaction/threshold
+  floors and caps it), :compact-keep-tokens, :compact-reserve-tokens,
+  :compact-background-percent (the background summary's start, off when nil)
+  and :on-compact (fn [cut summary carried], called before the conversation
+  is replaced; carried is engine/compaction-carry's state);
   :cost-limits {:per-session :per-day}, :read-cost-limits (fn [] limits),
   :spend-dir and :parent-meter for the spending caps (see engine/cost);
   :on-family (fn [kind data]) hears the sub-agent family's changes
   (engine/family);
-  :todo-eager and :todo-reminders-max (engine/todos); :context-edits false
+  :todo-eager and :todo-reminders-max (engine/todos); :goal-backoff-base
+  (seconds, engine/goals); :context-thinning is the `contextThinning`
+  block (engine/context-thinning, off unless enabled);
+  :images-max-in-context caps a request's images (engine/image-budget);
+  :auxiliary-model and :model-allowlist pick the model one-off passes run on
+  (engine/auxiliary-model); :agent-dir keeps `better`'s learning and
+  :on-checks-failed (fn [notice]) takes a failed acceptance round
+  (engine/better);
+  :context-edits false
   turns context-edit off; :harness-state (fn [] entries) is the continual
   harness's state the digest renders (engine/digest), none without it;
   :mcp-prompt is the MCP servers' part of the prompt's tail;
@@ -68,7 +84,9 @@
            :on-event (get opts :on-event (fn [_] nil))
            :auto-compact (get opts :auto-compact true) :compact-threshold (get opts :compact-threshold 0.8)
            :compact-keep-tokens (get opts :compact-keep-tokens 20000)
-           :on-compact (get opts :on-compact (fn [_ _] nil))
+           :on-compact (get opts :on-compact (fn [_ _ _] nil))
+           :compact-reserve-tokens (opts :compact-reserve-tokens)
+           :compact-background-percent (opts :compact-background-percent)
            :spill-dir spill-dir :transcript-cap (get opts :transcript-cap spill/transcript-cap)
            :max-retries (get opts :max-retries 3) :retry-base (get opts :retry-base 1)
            :retry-abort @{:aborted false} :meter meter
@@ -76,11 +94,23 @@
                                                           :eager (opts :todo-eager)
                                                           :turn-end-max (opts :todo-reminders-max))
            :context-edits (context-edits/make-edits (opts :context-edits))
-           :goal (goals/make-goal)
+           # The request view's thinning of aged results (a `contextThinning` block).
+           :thinning (context-thinning/resolve (opts :context-thinning))
+           # `images.maxInContext`: the most images one request carries (engine/image-budget).
+           :images-max-in-context (opts :images-max-in-context)
+           # Custom transcript entries owed to the saved session (context edits).
+           :custom-entries @[]
+           :goal (goals/make-goal) :goal-backoff-base (opts :goal-backoff-base)
            :harness-state (opts :harness-state)
            :autonomous (autonomous/make-state (opts :autonomous))
            :gate-runner (or (opts :gate-runner) (autonomous/shell-runner scope))
-           :harness-store (opts :harness-store)})
+           :harness-store (opts :harness-store)
+           # The model one-off passes run on (engine/auxiliary-model).
+           :auxiliary-model (opts :auxiliary-model) :model-allowlist (opts :model-allowlist)
+           # `better`'s armed acceptance checks, rows owed to the next turn,
+           # and where a failed round goes (engine/better).
+           :better-checks nil :owed-rows @[] :on-checks-failed (opts :on-checks-failed)
+           :agent-dir (opts :agent-dir)})
   (defn judge-with [objective]
     (def target (turn/session-target s))
     (def v (goals/judge target (s :system) (s :messages) objective :script (s :script)))
@@ -98,6 +128,8 @@
                  "context.edit" (context-edits/serve s payload)
                  "goal" (goals/serve s payload judge-with)
                  "refine.status" {:pending (truthy? (s :pending-refine))}
+                 "better.run" (better/run s (turn/session-target s) payload)
+                 "better.checks" (better/checks-status s)
                  "refine.run" (if (s :harness-store)
                                 (do (put s :pending-refine payload) {:scheduled true})
                                 {:scheduled false :reason "this session keeps no harness store"})
