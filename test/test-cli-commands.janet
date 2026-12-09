@@ -14,6 +14,7 @@
 (import ../src/cli/sign_in :as sign-in)
 (import ../src/settings :as settings)
 (import ../src/auth :as auth)
+(import ../src/lease :as lease)
 (import ../src/runtime/daemon :as daemon)
 
 (def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-cli-cmd-" (os/time) "-" (math/floor (* 1e6 (os/clock)))))
@@ -261,6 +262,13 @@
   (def fixture (string (slurp "test/fixtures/rust-session.jsonl")))
   (spit (string dir "/sessions/rust.jsonl") fixture)
   (def env {"PATH" "/nonexistent"})
+  # A daemon that holds the agent dir but does not answer (yet) keeps the
+  # store its own: the command is refused instead of writing beside it.
+  (def held (lease/acquire dir (string dir "/daemon") "daemon"))
+  (def refused (run-cli ["import-sessions"] dir env))
+  (lease/release held)
+  (is= [1 ""] [(refused :code) (refused :out)])
+  (is (string/has-prefix? "Error: the agent dir's daemon holds the store but does not answer" (refused :err)) (refused :err))
   (is= {:code 0 :out "Imported 1 session(s) (0 already there, 0 failed).\n" :err ""}
        (run-cli ["import-sessions"] dir env))
   (is= {:code 0 :out "Imported 0 session(s) (1 already there, 0 failed).\n" :err ""}

@@ -5,19 +5,26 @@
 # `sessions.import`); otherwise this process opens the store itself.
 
 (import ../log :as log)
+(import ../lease :as lease)
 (import ../session_files :as session-files)
 (import ../runtime/daemon :as daemon)
 
 (defn- with-store
   ```(f store) on the agent dir's store, through the daemon's method `method`
-  with `params` when one answers. Returns f's (or the method's) result.```
+  with `params` when one answers. Otherwise this process holds the daemon's
+  lease while it opens the store, so a daemon that holds it without
+  answering (one starting, or wedged) is refused rather than joined as a
+  second writer, and none starts meanwhile. Returns f's (or the method's)
+  result.```
   [dir method params f]
   (if-let [c (when (os/stat (string dir "/daemon.port")) (try (daemon/connect dir) ([_] nil)))]
     (defer ((c :close)) ((c :call) method params))
     (do
-      (unless (os/stat dir) (os/mkdir dir))
-      (def store (log/open (string dir "/agent.wal")))
-      (defer (log/close store) (f store)))))
+      (def held (try (lease/acquire dir (string dir "/daemon") "prime-agent store command")
+                  ([err] (errorf "the agent dir's daemon holds the store but does not answer (%s)" err))))
+      (defer (lease/release held)
+        (def store (log/open (string dir "/agent.wal")))
+        (defer (log/close store) (f store))))))
 
 (defn export-jsonl
   "Run `export-jsonl <args>` for agent dir `dir` from `cwd`. Returns the exit code."
