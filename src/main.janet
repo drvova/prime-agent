@@ -58,7 +58,7 @@
   (def cwd (or cwd (os/cwd)))
   (when (= "prompt" (first args))
     (break (prompt-command/run (slice args 1) cwd
-                               (or (get env "PRIME_AGENT_DIR") (string (get env "HOME" "/tmp") "/.prime-agent"))
+                               (agent-dir {} env)
                                :home (get env "HOME" ""))))
   (def opts (try (cli/parse spec args)
               ([err] (eprint "prime-agent: " err "\n\n" (cli/help spec)) (break 2))))
