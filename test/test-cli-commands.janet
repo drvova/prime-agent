@@ -593,8 +593,11 @@
     (is (string/find "schedule=\"every 5 minutes\" prompt=\"check work\"" (jobs :out)))
     (is= {:code 0 :out (string "Cancelled " job-id "\n") :err ""} (run-cli ["schedule" "cancel" job-id] dir))
     (is= {:code 0 :out "No scheduled prompts.\n" :err ""} (run-cli ["schedule" "list"] dir))
-    (def ops (run-cli ["sessions"] dir))
-    (is (string/has-prefix? "name    status  activity  last heard  error  usage\nworker  idle" (ops :out)) (ops :out))
+    # The reply's row is saved while its turn still ends: wait for the session to settle.
+    (var ops nil)
+    (wait-for |(string/has-prefix? "name    status  activity  last heard  error  usage\nworker  idle"
+                                   ((set ops (run-cli ["sessions"] dir)) :out))
+              "the session idle in the sessions table")
     (def status (run-cli ["status"] dir))
     (is (string/find (string "  " platform/version "  current  1  ") (status :out)) (status :out))
     (def out (string tmp "/exported"))

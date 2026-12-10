@@ -57,8 +57,12 @@
            :prompt (fn [message] (print message) (flush) (when paste (ev/take paste)))})
   (def [ok err]
     (cond
-      # A models.json descriptor names the provider's sign-in first.
-      (index-of provider (descriptor/oauth-providers dir))
+      # A models.json descriptor names the provider's sign-in before the
+      # subscription sign-ins; any other provider is the descriptor's to refuse.
+      (and (= provider "anthropic") (not (index-of provider (descriptor/oauth-providers dir))))
+      (protect (auth/login-anthropic path ui :env env))
+      (and (auth/subscription-logins provider) (not (index-of provider (descriptor/oauth-providers dir))))
+      (protect (auth/login-subscription path provider ui :env env))
       (match ((descriptor/sign-in dir provider (if (= 2 (length args)) :device-code :auto) (terminal-ui env)
                                   :scope (types/make-scope :cwd (os/cwd) :env env)
                                   :resolve-config-value auth/resolve-config-value
@@ -66,10 +70,7 @@
                :result)
         :ok [true nil]
         :cancelled [false "the sign-in was cancelled"]
-        [:failed reason] [false reason])
-      (= provider "anthropic") (protect (auth/login-anthropic path ui :env env))
-      (auth/subscription-logins provider) (protect (auth/login-subscription path provider ui :env env))
-      [false (string provider " has no sign-in in this build; store its API key in " path " or its environment variable")]))
+        [:failed reason] [false reason])))
   (if ok
     (do (print "Signed in to " provider ". Credentials saved to " path) 0)
     (do (eprint "Error: could not sign in to " provider ": " err) 1)))
