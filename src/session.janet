@@ -204,6 +204,34 @@
       (append-line store new-id (string (string/trimr (all-lines i) "\r\n") "\n"))))
   {:id new-id :selected-text (point :selected-text)})
 
+(defn fork-in-place
+  ```Session `id` goes on from its branch up to a fork point (the rules of
+  fork-transcript), under its own id (pa_core::session::replacement): its
+  whole transcript is kept as saved session `archive-id`, which the new
+  transcript names as its parent, and `id`'s transcript is rewritten to the
+  branch. Close the open session first and open it again after. Returns
+  {:archive :selected-text}.```
+  [store id archive-id entry-id position]
+  (def rec (or (record store id) (errorf "no saved session %s" id)))
+  (def all-lines (lines store id))
+  (def parsed (map transcript/parse-row all-lines))
+  (def rows (filter truthy? parsed))
+  (def point (navigation/fork-point (find |(= ($ :id) entry-id) rows) position))
+  (def kept (tabseq [r :in (transcript/branch rows (point :leaf))] (r :id) true))
+  (def archive (create store :cwd (rec :cwd) :model (rec :model) :id archive-id
+                       :parent-session (get (find |(= (get $ :type) "session") rows) :parentSession)))
+  (def line-of |(string (string/trimr (all-lines $) "\r\n") "\n"))
+  (eachp [i row] parsed
+    (unless (= (get row :type) "session") (append-line store archive-id (line-of i))))
+  (log/drop-stream store (string "jsonl/" id))
+  (append-line store id (transcript/line {:type "session" :version transcript/format-version :id id
+                                          :timestamp (transcript/iso-time (transcript/now-ms)) :cwd (rec :cwd)
+                                          :parentSession (archive :locator)}))
+  (eachp [i row] parsed
+    (when (and row (kept (get row :id)) (not= (row :type) "session")) (append-line store id (line-of i))))
+  (when-let [c (store :catalog)] (put (c :folds) id nil))
+  {:archive archive-id :selected-text (point :selected-text)})
+
 # ------------------------------------------------------------------
 # History
 

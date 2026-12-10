@@ -290,7 +290,7 @@
   (is= [:splash :user] (tuple/slice (map |($ :kind) (get-in a [:chat :entries]))))
   (is= 1 (get-in a [:counters :feature_tree_completed_count])))
 
-(deftest the-fork-selector-forks-before-a-message-into-a-new-session
+(deftest the-fork-selector-replaces-the-session-from-before-a-message
   (def a (attached))
   (each k ["/" "f" "o" "r" "k" "enter"] (app/key a k))
   (def [_ [_ method _ tag]] (app/take-effects a))
@@ -299,9 +299,10 @@
   # The newest message is selected.
   (app/key a "enter")
   (def [[_ fork-method fork-params fork-tag]] (app/take-effects a))
-  (is= ["session.fork" {:entryId "u3" :position "before"}] [fork-method fork-params])
-  (app/reply a fork-tag true {:id "s9" :selectedText "second try"})
-  (is= @[[:switch "s9"]] (app/take-effects a))
+  (is= ["session.fork_entry" {:entryId "u3" :position "before"}] [fork-method fork-params])
+  (app/reply a fork-tag true {:cancelled false :selectedText "second try" :archive "s9"})
+  # The same session, gone on from the fork: its snapshot is read again.
+  (is= @[[:switch "s1"]] (app/take-effects a))
   (is= "second try" (editor/text (a :editor))))
 
 (deftest a-kept-settings-change-sends-its-adoption-event

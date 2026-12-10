@@ -90,6 +90,28 @@
     (is= "second" (f :selectedText))
     (is= @["first" "one" session/kernel-reset-notice] (map |($ :text) (call "session.messages" {:id (f :id)})))))
 
+(deftest a-fork-at-an-entry-replaces-the-session-under-its-id
+  (def dir (fresh-dir "fork-entry"))
+  (def rt (runtime/make-runtime dir))
+  (def call (caller rt))
+  (defer (runtime/shutdown rt)
+    (def sid ((call "session.create" {:cwd tmp :model "faux" :script [{:text "one"} {:text "two"} {:text "after"}]}) :id))
+    (prompt call rt sid "first")
+    (prompt call rt sid "second")
+    (def [u1 a1 u2] (map |($ :id) ((call "session.tree" {:id sid}) :nodes)))
+    (throws (call "session.fork_entry" {:id sid :entryId a1 :position "before"}) "Invalid entry ID for forking")
+    (def r (call "session.fork_entry" {:id sid :entryId u2 :position "before"}))
+    (is= [false "second"] [(r :cancelled) (r :selectedText)])
+    # The session goes on under its id from what came before the prompt, with
+    # a fresh kernel; its whole conversation is kept as a saved session.
+    (is= @["first" "one" session/kernel-reset-notice] (map |($ :text) (call "session.messages" {:id sid})))
+    (is= @["user" "assistant"] (map |($ :kind) ((call "session.tree" {:id sid}) :nodes)))
+    (is= @["first" "one" "second" "two"] (map |($ :text) (filter |(index-of ($ :kind) ["user" "assistant"])
+                                                                   ((call "session.tree" {:id (r :archive)}) :nodes))))
+    (prompt call rt sid "third")
+    (is= @["first" "one" "third" "after"]
+         (map |($ :text) (filter |(index-of ($ :kind) ["user" "assistant"]) ((call "session.tree" {:id sid}) :nodes))))))
+
 (deftest a-label-names-an-entry-under-the-leaf-and-a-blank-one-removes-it
   (def dir (fresh-dir "label"))
   (def rt (runtime/make-runtime dir))

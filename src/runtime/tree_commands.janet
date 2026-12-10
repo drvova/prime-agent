@@ -20,7 +20,17 @@
 #   session.fork_messages {id}  the fork selector's list: {:messages
 #     [{:entryId :text}]}, the user messages with text, in file order.
 #
-# A fork at an entry is `session.fork {id entryId position}` (src/runtime/rpc.janet).
+#   session.fork_entry {id entryId position}  the open session goes on from
+#     its branch up to the entry under its own id (pa-runtime
+#     `daemon/handlers/replace.rs`): up to and with it for position "at",
+#     else up to a user message's parent, whose text comes back. Its whole
+#     transcript before is kept as a saved session of its own (:archive), a
+#     running turn is aborted first, the lane held for the move, and the
+#     session is built again from the new transcript with a fresh kernel, as
+#     a crash's rebuild is; its stream and its lane go on. Answers
+#     {:cancelled false :selectedText :archive}.
+#
+# A copy into a new session is `session.fork {id entryId position}` (src/runtime/rpc.janet).
 
 (import ../session :as session)
 (import ../transcript :as transcript)
@@ -93,6 +103,24 @@
   (when running (runtime/resume rt id))
   r)
 
+(defn fork-entry
+  "session.fork_entry (see above)."
+  [rt id target position]
+  (def entry (or (get-in rt [:sessions id]) (errorf "session %s is not open" id)))
+  (def lane (entry :lane))
+  (def was-parked (lane :parked))
+  (runtime/abort rt id)
+  (defer (unless was-parked (runtime/resume rt id))
+    (def store (rt :store))
+    (session/save-new-messages store (entry :session))
+    # A point the fork rules refuse is refused before the session closes.
+    (navigation/fork-point (find |(= ($ :id) target) (session/transcript-rows store id)) position)
+    (session/close (entry :session))
+    (def r (session/fork-in-place store id (string "session_" (string/join (map |(string/format "%02x" $) (os/cryptorand 8))))
+                                  target position))
+    (put entry :session (session/open store id (entry :opts)))
+    {:cancelled false :selectedText (r :selected-text) :archive (r :archive)}))
+
 (defn- need [p k] (or (get p k) (errorf "missing parameter %s" k)))
 
 (defn label
@@ -127,6 +155,7 @@
       (merge (tree rows (if entry (get-in entry [:session :leaf]) (transcript/leaf rows)))
              {:filterMode (settings/tree-filter-mode (settings/open (rt :dir) :cwd (rec :cwd)))}))
     "session.navigate_tree" (fn [rt conn p] (navigate rt (need p :id) (need p :targetId)))
+    "session.fork_entry" (fn [rt conn p] (fork-entry rt (need p :id) (need p :entryId) (p :position)))
     "session.label" (fn [rt conn p] (label rt (or (p :session) (need p :id)) (need p :entry) (p :label)))
     "session.fork_messages"
     (fn [rt conn p]

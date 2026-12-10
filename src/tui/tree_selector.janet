@@ -339,11 +339,11 @@
                                  :items items
                                  :on-pick (fn [app item]
                                             (put s :forked true)
-                                            (screens/call app "session.fork" {:entryId (item :entry) :position "before"}
+                                            (screens/call app "session.fork_entry" {:entryId (item :entry) :position "before"}
                                                           (fn [app ok r]
                                                             (if ok
                                                               (do (screens/count-use app :feature_fork_completed_count)
-                                                                (after-move app (r :id) (r :selectedText)))
+                                                                (after-move app (app :sid) (r :selectedText)))
                                                               (do (screens/count-use app :feature_fork_failed_count)
                                                                 (screens/notice app (string "error: " r) :error))))))})]
                         (put p :selected (dec (length items)))
