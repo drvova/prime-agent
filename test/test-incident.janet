@@ -388,6 +388,23 @@
          ["info" "supervisor-stop" "daemon stopping (update); 0 active session(s) closed"]]
        (map |(let [[e] (classify/collect [$] {})] [($ :level) (e :event-class) (e :summary)]) lines)))
 
+(import ../src/runtime/runtime :as runtime)
+
+(deftest a-daemon-sessions-provider-failure-is-a-line-the-timeline-reads
+  (def dir (agent-dir))
+  (def d (daemon/start dir))
+  (defer ((d :stop))
+    (def rt (d :runtime))
+    (runtime/open-session rt "p1" {:create true :cwd dir :model "faux"
+                                   :script @[{:error "https://faux.test returned 429: slow down"}]})
+    (runtime/wait-task rt ((runtime/prompt rt "p1" "hi") :id) 20)
+    (def lines (keep entries/parse-log-line (string/split "\n" (slurp (agent-log/path dir)))))
+    (def failures (filter |(= ($ :component) "ai.provider") lines))
+    (is= @[["error" "provider stream failure" "rate_limit" 429 "p1"]]
+         (map |[($ :level) ($ :msg) (get-in $ [:fields :kind]) (get-in $ [:fields :status]) (get-in $ [:fields :sessionId])] failures))
+    (is= ["provider" (string "provider stream failure (rate_limit 429) for pid " ((first failures) :pid))]
+         (let [[e] (classify/collect failures {})] [(e :event-class) (e :summary)]))))
+
 (os/execute ["rm" "-rf" tmp] :p)
 
 (report)
