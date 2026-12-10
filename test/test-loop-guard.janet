@@ -104,4 +104,38 @@
           (* 27 41)]
          [ok (string err) (length seen)])))
 
+(deftest the-detector-stays-linear-over-a-megabyte-stream
+  # 4x the bytes costs about 4x the CPU time (a quadratic scan would cost
+  # 16x), at both levels. The measure is the process's CPU time, what the
+  # guard ran, not how long it waited for a core.
+  (defn benign-stream
+    "Varied prose: words drawn from a large pool by an LCG, so no paragraph repeats another."
+    [bytes]
+    (def text @"")
+    (var seed 0x9E3779B9)
+    (var words 0)
+    (while (< (length text) bytes)
+      (set seed (% (+ (* seed 1103515245) 12345) 2147483648))
+      (var index (% (div seed 1024) 20000))
+      (for _ 0 4
+        (buffer/push-byte text (+ 97 (% index 26)))
+        (set index (div index 26)))
+      (++ words)
+      (buffer/push text (cond (zero? (% words 60)) ".\n\n" (zero? (% words 12)) ". " " ")))
+    (string text))
+  (defn cpu [level text]
+    (def g (loop-guard/guard level))
+    (def started (os/clock :cputime))
+    (var hit nil)
+    (each delta (chunks text 16) (set hit (or hit (loop-guard/observe g {:type :text :delta delta}))))
+    [hit (- (os/clock :cputime) started)])
+  (def quarter (benign-stream (* 256 1024)))
+  (def full (benign-stream (* 1024 1024)))
+  (each level [:exact :semantic]
+    (def [small-hit small] (cpu level quarter))
+    (def [large-hit large] (cpu level full))
+    (is= [nil nil] [small-hit large-hit])
+    (is (< large (* 8 small))
+        (string/format "4x the stream must cost well under 16x the CPU time at %v: %.3f s -> %.3f s" level small large))))
+
 (report)
