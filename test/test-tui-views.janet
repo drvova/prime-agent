@@ -327,15 +327,52 @@
          "↑↓ move · Enter output · k stop · r refresh · Esc close"]
        (shown a 70 10))
   (press a "down" "enter")
-  (is= @[[:call "persistent_shells.tail" {:shellId "sh1" :lines 50} {:screen "bash" :what :tail}]] (app/take-effects a))
-  (app/reply a {:screen "bash" :what :tail} true {:shellId "sh1" :tail "one\ntwo"})
-  (is= @["Bash  2 running or kept" "$ sleep 600  finished" "  one" "  two" "k stop · Esc back"] (shown a 70 10))
+  (is= @[[:call "persistent_shells.tail" {:shellId "sh1" :lines 50} {:screen "bash" :what :tail :open 1}]] (app/take-effects a))
+  (app/reply a {:screen "bash" :what :tail :open 1} true {:shellId "sh1" :tail "one\ntwo"})
+  (is= @["Bash  2 running or kept" "$ sleep 600  finished" "  one" "  two" "↑↓ scroll · k stop · Esc back"] (shown a 70 10))
   (press a "escape" "up" "k")
   (is= @[[:call "session.kill_kernel_bash" {:activityId "j1"} {:screen "bash" :what :kill}]] (app/take-effects a))
   (app/reply a {:screen "bash" :what :kill} false "no job j1")
   (is (string/find "✖ no job j1" (string/join (shown a 70 10) "\n")))
   (press a "escape")
   (is= nil (screens/top a)))
+
+(deftest the-bash-views-detail-loads-more-of-the-tail-as-it-scrolls-up
+  (def a (attached))
+  (press a ;(map string/from-bytes "/bash") "enter")
+  (app/take-effects a)
+  (app/reply a {:screen "bash" :what :jobs} true {:activities [{:id "j1" :status "running" :code "(loop)"}]})
+  (app/reply a {:screen "bash" :what :shells} true {:activities []})
+  (press a "enter")
+  (app/take-effects a)
+  (defn numbered [from to] (string/join (map |(string "line " $) (range from (inc to))) "\n"))
+  (app/reply a {:screen "bash" :what :tail :open 1} true {:id "j1" :tail (numbered 51 100)})
+  (is= @["Bash  1 running or kept" "$ (loop)  running" "  line 96" "  line 97" "  line 98"
+         "  line 99" "  line 100" "↑↓ scroll · k stop · Esc back · 45 lines above"]
+       (shown a 70 9))
+  # Up to the top of the window asks for a doubled one; the view stays put.
+  (each _ (range 45) (press a "up"))
+  (is= @[] (app/take-effects a))
+  (press a "up")
+  (is= @[[:call "session.kernel_bash_tail" {:activityId "j1" :lines 100} {:screen "bash" :what :tail :open 1}]]
+       (app/take-effects a))
+  (is= "  loading more…" ((shown a 70 9) 2))
+  (app/reply a {:screen "bash" :what :tail :open 1} true {:id "j1" :tail (numbered 1 100)})
+  (is= @["  line 46" "  line 47" "  line 48" "  line 49" "  line 50" "↑↓ scroll · k stop · Esc back · 45 lines above"]
+       (array/slice (shown a 70 9) 2 8))
+  # A window shorter than asked is the whole output: no more loads.
+  (each _ (range 46) (press a "up"))
+  (is= @[[:call "session.kernel_bash_tail" {:activityId "j1" :lines 200} {:screen "bash" :what :tail :open 1}]]
+       (app/take-effects a))
+  (app/reply a {:screen "bash" :what :tail :open 1} true {:id "j1" :tail (numbered 1 100)})
+  (press a "pageup" "pageup")
+  (is= @[] (app/take-effects a))
+  (is= @["  line 1" "  line 2"] (array/slice (shown a 70 9) 2 4))
+  # A late answer of an earlier open is dropped.
+  (press a "escape" "enter")
+  (app/take-effects a)
+  (app/reply a {:screen "bash" :what :tail :open 1} true {:id "j1" :tail "stale"})
+  (is= "  …" ((shown a 70 9) 2)))
 
 (deftest the-agents-view-follows-the-feeds-cancels-and-pauses
   (def a (attached))

@@ -2,9 +2,13 @@
 # `persistent_shells.rs`): the session kernel's background work and the
 # agent dir's persistent shells as one list, opened by `/bash`. Each row is
 # a status dot, the id and the command (a job's code, its first line);
-# Enter opens a row's detail, the newest `tail-lines` of its output; `k`
-# stops it (`session.kill_kernel_bash`, `persistent_shells.kill`); `r` reads
-# everything again; Esc goes back from a detail, else closes.
+# Enter opens a row's detail, the newest `tail-lines` of its output, which
+# Up/Down and the page keys scroll; scrolling past the top loads more of the
+# tail (pa-tui's lazy load: the window doubles, up to `max-tail-lines`, the
+# view staying where it was; a window that came back shorter than asked is
+# the whole output). `k` stops it (`session.kill_kernel_bash`,
+# `persistent_shells.kill`); `r` reads everything again; Esc goes back from
+# a detail, else closes.
 #
 # Reads: `session.kernel_bash` {:activities [{:id :status :code}]},
 # `persistent_shells` {:activities [{:id :pid :command :status :exit}]} and
@@ -15,7 +19,8 @@
 (import ./commands :as commands)
 (import ./screens :as screens)
 
-(def tail-lines "The output lines a detail asks for." 50)
+(def tail-lines "The output lines a detail asks for first." 50)
+(def max-tail-lines "The most output lines one tail call reads (the daemon's cap)." 200)
 
 (commands/define "bash" {:usage "/bash" :doc "the kernel's background jobs and the persistent shells"
                          :to (fn [_ _] {:screen "bash"})})
@@ -30,6 +35,15 @@
    ;(map |{:kind :shell :id ($ :id) :status (string ($ :status)) :command (or ($ :command) "")
            :exit ($ :exit)}
          (or shells []))])
+
+(defn- load-tail
+  "Ask for detail `d`'s newest `lines` output lines; the answer names the detail's open."
+  [app d lines]
+  (put d :window lines)
+  (def tag {:screen "bash" :what :tail :open (d :open)})
+  (if (= ((d :row) :kind) :job)
+    (screens/call app "session.kernel_bash_tail" {:activityId ((d :row) :id) :lines lines} tag)
+    (screens/call app "persistent_shells.tail" {:shellId ((d :row) :id) :lines lines} tag)))
 
 (defn- refresh [app]
   (screens/call app "session.kernel_bash" {} {:screen "bash" :what :jobs})
@@ -47,11 +61,19 @@
           (do
             (array/push out (width/truncate-line @[["$ " :bash] [(width/clean ((d :row) :command)) :md-bold]
                                                    [(string "  " ((d :row) :status)) :dim]] w))
-            (def body (width/wrap-text (width/clean (or (d :tail) "…")) (max 1 (- w 2)) :text))
-            (def room (max 0 (- h 3)))
-            (each l (if (> (length body) room) (array/slice body (- (length body) room)) body)
-              (array/push out @[["  " nil] ;l]))
-            (array/push out @[["k stop · Esc back" :dim]]))
+            (def body (or (d :lines) []))
+            (def more (not (d :complete)))
+            (def room (max 1 (- h 3 (if more 1 0))))
+            (put d :room room)
+            (def end (- (length body) (min (d :scroll) (max 0 (- (length body) room)))))
+            (def start (max 0 (- end room)))
+            (when (and more (d :lines) (zero? start))
+              (array/push out @[[(if (d :loading) "  loading more…" "  ↑ more output above") :dim]]))
+            (if (nil? (d :lines))
+              (array/push out @[["  …" :dim]])
+              (for i start end (array/push out (width/truncate-line @[["  " nil] [(body i) :text]] w))))
+            (array/push out @[[(string "↑↓ scroll · k stop · Esc back"
+                                       (if (pos? start) (string " · " start " lines above") "")) :dim]]))
           (do
             (if (and (self :jobs) (self :shells) (empty? all))
               (array/push out @[["  no background jobs or persistent shells" :dim]])
@@ -74,7 +96,19 @@
           (case (tag :what)
             :jobs (put self :jobs (r :activities))
             :shells (put self :shells (r :activities))
-            :tail (when (self :detail) (put (self :detail) :tail (r :tail)))
+            :tail
+            (when-let [d (self :detail)
+                       _ (= (tag :open) (d :open))]
+              (def lines (map width/clean (string/split "\n" (string/trimr (or (r :tail) "") "\n"))))
+              (def loaded (length (or (d :lines) [])))
+              (if (d :loading)
+                # A grown window lands just above where the scroll stopped.
+                (when (> (length lines) loaded)
+                  (put d :scroll loaded)
+                  (put d :lines lines))
+                (do (put d :scroll 0) (put d :lines lines)))
+              (put d :loading false)
+              (put d :complete (or (< (length (d :lines)) (d :window)) (>= (d :window) max-tail-lines))))
             :kill (do (put self :message nil) (refresh app)))))
       :key
       (fn bash-key [self app k]
@@ -87,14 +121,25 @@
                       (if (= (row :kind) :job)
                         (screens/call app "session.kill_kernel_bash" {:activityId (row :id)} {:screen "bash" :what :kill})
                         (screens/call app "persistent_shells.kill" {:shellId (row :id)} {:screen "bash" :what :kill})))
-          (self :detail) nil
+          (self :detail)
+          (let [d (self :detail)
+                n (length (or (d :lines) []))
+                top (max 0 (- n (get d :room 1)))
+                step (cond (kb/bound? km "tui.select.up" k) 1 (kb/bound? km "tui.select.down" k) -1
+                           (kb/bound? km "tui.select.pageUp" k) (get d :room 1)
+                           (kb/bound? km "tui.select.pageDown" k) (- (get d :room 1)) 0)]
+            (when (and (pos? step) (>= (d :scroll) top) (d :lines) (not (d :complete)) (not (d :loading)))
+              (put d :loading true)
+              (load-tail app d (min max-tail-lines (* 2 (d :window)))))
+            (put d :scroll (max 0 (min top (+ (d :scroll) step)))))
           (= k "r") (refresh app)
           (kb/bound? km "tui.select.up" k) (put self :selected (max 0 (dec (self :selected))))
           (kb/bound? km "tui.select.down" k) (put self :selected (min (max 0 (dec (length all))) (inc (self :selected))))
           (kb/bound? km "tui.select.confirm" k)
           (when row
-            (put self :detail @{:row row})
-            (if (= (row :kind) :job)
-              (screens/call app "session.kernel_bash_tail" {:activityId (row :id) :lines tail-lines} {:screen "bash" :what :tail})
-              (screens/call app "persistent_shells.tail" {:shellId (row :id) :lines tail-lines} {:screen "bash" :what :tail})))
+            # Each open is numbered: a late answer of an earlier one is dropped.
+            (def d @{:row row :scroll 0 :open (inc (get self :opens 0))})
+            (put self :opens (d :open))
+            (put self :detail d)
+            (load-tail app d tail-lines))
           nil))}))
